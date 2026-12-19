@@ -158,10 +158,13 @@ mod tests {
             parse_args("--control-fd 3 --mounts-fd 8").unwrap(),
             parsed(3, 8, None)
         );
-        assert_eq!(
-            parse_args("--control-fd 3 --mounts-fd 8 --vmm-image-fd 9").unwrap(),
-            parsed(3, 8, Some(9))
-        );
+        // macOS has no signed door: no image argument.
+        let image = parse_args("--control-fd 3 --mounts-fd 8 --vmm-image-fd 9");
+        if cfg!(target_os = "linux") {
+            assert_eq!(image.unwrap(), parsed(3, 8, Some(9)));
+        } else {
+            assert!(image.is_err());
+        }
         for bad in [
             "--control-fd 3 --mounts-fd 8 --vmm-image-fd",
             "--control-fd 3 --mounts-fd 8 --vmm-image-fd 2",

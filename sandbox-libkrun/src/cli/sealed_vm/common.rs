@@ -7,8 +7,11 @@
 //! bytes (`startup`, `entry`) and the grant devices (`grants`). Moved from
 //! `linux/` unchanged. The VM builder stays in each OS file: its kernel,
 //! disk and irqchip settings differ.
-use super::{VmStage, attempting, unsupported};
+use super::attempting;
+use super::{VmStage, unsupported};
+#[cfg(sealed_vmm_abi)]
 use crate::sealed::handoff::ReceivedGrants;
+#[cfg(sealed_vmm_abi)]
 use iii_supervisor::sealed_gate::MountSpec;
 
 pub(super) mod cmdline;

@@ -2,46 +2,559 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 //! Owner: agent B1. The sealed VM on Hypervisor.framework (R8, design
-//! section 3.3 with the S0 order). The boot owner keeps the Linux flow
-//! (progress pipe, gate, release, reap, end proof); the VMM is
+//! section 3.3 with the S0 order). The boot owner (`install.rs`) keeps the
+//! Linux flow (progress pipe, gate, release, reap); the VMM is
 //! `__sealed-vmm` of this same build, spawned with
-//! `sealed::platform::spawn_clean` (cdhash checked before any grant).
+//! `sealed::platform::spawn_clean` (cdhash checked before it runs).
 //!
 //! VMM order in `vmm()`: `confine::deny_attach_first` (from `main`) →
 //! `confine::watch_parent` → `confine::limits` → descriptor inventory and one
 //! thread (before `enter()`; msb_krun adds ~65 pipes and 3 kqueues after) →
 //! every input from held fds → `VmBuilder::build()` (opens the disk) →
 //! `confine::apply_profile(VMM_PROFILE)` → `enter()`.
-use super::{BootPlan, InstalledBackend, ReceivedGrants, SealJournal, unsupported};
-use std::{io, sync::Arc};
+//!
+//! The progress bytes are Linux's (`common/startup.rs`). Here each means:
+//!
+//! | Byte | macOS step |
+//! |---|---|
+//! | `c` | in place of `V`: root or a set-ID exec (refused) |
+//! | `V` | the frame is valid; the init and the static kernel are in this build |
+//! | `N` | parent watch armed and `getppid()` checked; limits; exactly the planned descriptors, stdio pipes, stderr /dev/null; one thread; then the watch thread runs |
+//! | `U` `M` | none (no namespace, no maps) |
+//! | `R` | the ports are unique unnamed stream sockets; output a write-only pipe; lower a regular file; workspace a folder |
+//! | `T` `P` `K` `A` `Q` | none (no mount tree, no `/dev/kvm`, no procfs) |
+//! | `I` | the lower disk is named by its held descriptor (`/dev/fd/N`) only |
+//! | `W` | the workspace export, from its held descriptor |
+//! | `C` | the boot root (`/dev/root`) is served from memory |
+//! | `L` | none (no capabilities to drop) |
+//! | `S` | every export is made |
+//! | `F` | `build()` done (it opened the disk), the held disk descriptor closed, Seatbelt (`sandbox_init`, `VMM_PROFILE`) on. In its place, a VMM failure byte names a failed `build()` |
+//! | `H` | none (the filtered root) |
+//! | `B` `X` | as on Linux: `enter()`, then the placement |
+use super::common::{cmdline, config::Config, entry};
+use super::unsupported;
+use iii_supervisor::{env_channel, sealed_gate};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
+mod bootfs;
 mod confine;
+mod install;
+
+pub(super) use confine::deny_attach_first;
+pub(super) use install::install;
+
+/// CoreFoundation sets this one variable in every process that loads it
+/// (at load, before `main`), also after an exec with an empty environment.
+/// The VMM's clean-exec check allows it and nothing else.
+const CF_ENCODING: &str = "__CF_USER_TEXT_ENCODING";
 
 /// The VMM's Seatbelt profile: deny default, an empty allow list (S0).
 pub(super) const VMM_PROFILE: &str = include_str!("macos/vmm.sb");
 
-/// Design section 3.5, first failure wins: `kern.hv_support == 1`; this
-/// binary has `com.apple.security.hypervisor`; the embedded init with
-/// `iii.seal` and the static kernel; both Seatbelt profiles compile (a short
-/// child, cached); the adapter state folders pass the owner, mode and ACL
-/// rules. Apple Silicon is the `sealed_hvf` cfg itself.
-pub(super) fn prerequisites() -> io::Result<()> {
-    Err(unsupported("sealed VM on macOS is not implemented yet"))
+unsafe extern "C" {
+    fn csops(
+        pid: libc::pid_t,
+        ops: libc::c_uint,
+        useraddr: *mut libc::c_void,
+        usersize: libc::size_t,
+    ) -> libc::c_int;
 }
 
-/// The boot owner's install on macOS: the same contract as
-/// `linux::install` (stages, progress bytes, `StartupFailure`), with the
-/// memory watchdog (`sealed::limits::watch_memory`) on the VMM's pid.
-pub(super) async fn install(
-    plan: BootPlan,
-    grants: ReceivedGrants,
-    journal: Arc<SealJournal>,
-) -> io::Result<Box<dyn InstalledBackend>> {
-    let _ = (plan, grants, journal);
-    Err(unsupported("sealed VM on macOS is not implemented yet"))
+/// Design section 3.5, first failure wins: `kern.hv_support == 1`; this
+/// process has `com.apple.security.hypervisor`; the embedded init and the
+/// static kernel. Apple Silicon is the `sealed_hvf` cfg itself. The VMM
+/// profile is a constant of this build (its unit test compiles it on the
+/// Mac); at run time a refusal is the `F` stage. The proxy profile and the
+/// state folder rules are agents C2 and A/C1.
+pub(super) fn prerequisites() -> io::Result<()> {
+    // The one reading of `kern.hv_support` (agent D): `adapter::info`
+    // and this check never disagree.
+    if !crate::sandbox_daemon::boundary::hv_support() {
+        return Err(unsupported(
+            "this Mac has no Hypervisor.framework support (kern.hv_support is not 1)",
+        ));
+    }
+    if !has_hypervisor_entitlement() {
+        return Err(unsupported(
+            "the adapter is not signed with com.apple.security.hypervisor",
+        ));
+    }
+    boot_assets()
+}
+
+fn boot_assets() -> io::Result<()> {
+    if !iii_filesystem::init::has_init() {
+        return Err(unsupported("this build has no embedded sealed guest init"));
+    }
+    crate::cli::firmware::static_kernel::require().map_err(unsupported)
+}
+
+/// This process's XML entitlements (`CS_OPS_ENTITLEMENTS_BLOB`) grant the
+/// hypervisor: the key, then `<true/>`.
+fn has_hypervisor_entitlement() -> bool {
+    const CS_OPS_ENTITLEMENTS_BLOB: libc::c_uint = 7;
+    // A blob header (magic, big-endian length), then the plist.
+    let mut blob = vec![0u8; 64 * 1024];
+    // SAFETY: a writable buffer of its own length, for this process.
+    let rc = unsafe {
+        csops(
+            libc::getpid(),
+            CS_OPS_ENTITLEMENTS_BLOB,
+            blob.as_mut_ptr().cast(),
+            blob.len(),
+        )
+    };
+    if rc != 0 || blob.len() < 8 || blob[..4] != [0xfa, 0xde, 0x71, 0x71] {
+        return false;
+    }
+    let len = u32::from_be_bytes([blob[4], blob[5], blob[6], blob[7]]) as usize;
+    let Some(xml) = blob.get(8..len.min(blob.len())) else {
+        return false;
+    };
+    grants_hypervisor(&String::from_utf8_lossy(xml))
+}
+
+fn grants_hypervisor(xml: &str) -> bool {
+    let key = "<key>com.apple.security.hypervisor</key>";
+    xml.split_once(key)
+        .is_some_and(|(_, rest)| rest.trim_start().starts_with("<true/>"))
+}
+
+/// Writes one progress byte to the boot owner (stdout, a private pipe).
+fn progress(stage: u8) -> io::Result<()> {
+    let mut pipe = io::stdout().lock();
+    pipe.write_all(&[stage])?;
+    pipe.flush()
+}
+
+/// Bytes for steps that macOS does not have (see the table above).
+fn no_op(stages: &[u8]) -> io::Result<()> {
+    stages.iter().try_for_each(|&s| progress(s))
+}
+
+fn check(rc: libc::c_int) -> io::Result<()> {
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn fstat(fd: RawFd) -> io::Result<std::fs::Metadata> {
+    // F_DUPFD_CLOEXEC: a bad input is refused without taking ownership.
+    // SAFETY: scalar fcntl; one thread here.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    check(copy)?;
+    // SAFETY: fcntl returned a fresh descriptor.
+    unsafe { File::from_raw_fd(copy) }.metadata()
 }
 
 /// The `__sealed-vmm` exec on macOS. Never prints the private plan.
 pub(super) fn vmm() -> io::Result<()> {
-    Err(unsupported("sealed VMM on macOS is not implemented yet"))
+    if std::env::args_os().count() != 2 || std::env::vars_os().any(|(k, _)| k != CF_ENCODING) {
+        return Err(unsupported("private VMM requires a clean exec"));
+    }
+    let mut header = [0u8; 4];
+    let mut input = io::stdin().lock();
+    input.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header) as usize;
+    let cfg = Config::decode(len, &mut input)?;
+    drop(input);
+    cfg.validate()?;
+    enter(cfg)
+}
+
+/// The descriptors that `main` and the frame account for: stdio, the
+/// parent watch and the planned ones. Nothing else is open.
+fn inventory(cfg: &Config, watch: RawFd) -> io::Result<()> {
+    let mut planned = cfg.fds();
+    planned.extend([0, 1, 2, watch]);
+    planned.sort_unstable();
+    if confine::open_fds()? != planned {
+        return Err(unsupported("unaccounted VMM descriptor"));
+    }
+    for fd in [0, 1] {
+        if !fstat(fd)?.file_type().is_fifo() {
+            return Err(unsupported("private setup pipe required"));
+        }
+    }
+    let null = std::fs::metadata("/dev/null")?;
+    let stderr = fstat(2)?;
+    if !stderr.file_type().is_char_device() || stderr.rdev() != null.rdev() {
+        return Err(unsupported("private VMM stderr must be /dev/null"));
+    }
+    if confine::threads()? != 1 {
+        return Err(unsupported(
+            "confinement requires a fresh single-threaded exec",
+        ));
+    }
+    Ok(())
+}
+
+/// An unnamed `AF_UNIX` stream socket (a `socketpair` end).
+fn unnamed_stream(fd: RawFd) -> io::Result<()> {
+    let mut kind: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: a writable int of `size` bytes.
+    check(unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&raw mut kind).cast(),
+            &mut size,
+        )
+    })?;
+    // SAFETY: scalar fcntl; a bad input is refused without taking it.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    check(copy)?;
+    // SAFETY: a fresh descriptor.
+    let copy = std::os::unix::net::UnixStream::from(unsafe { OwnedFd::from_raw_fd(copy) });
+    // `local_addr` fails for a socket that is not AF_UNIX.
+    if kind != libc::SOCK_STREAM
+        || !copy.local_addr()?.is_unnamed()
+        || !copy.peer_addr()?.is_unnamed()
+    {
+        return Err(unsupported("sealed VMM ports must be private stream pairs"));
+    }
+    Ok(())
+}
+
+/// Every port is its own unnamed stream socket; the output a write-only
+/// pipe; the lower disk a regular file; the workspace a folder.
+fn validate_ports(cfg: &Config) -> io::Result<()> {
+    let mut ports = std::collections::HashSet::new();
+    for fd in [cfg.net, cfg.env, cfg.gate]
+        .into_iter()
+        .chain(cfg.folders)
+        .chain(cfg.exact.iter().flat_map(|e| e.channels))
+    {
+        let st = fstat(fd)?;
+        if !st.file_type().is_socket() || !ports.insert((st.dev(), st.ino())) {
+            return Err(unsupported("aliased VMM ports"));
+        }
+        unnamed_stream(fd)?;
+    }
+    let st = fstat(cfg.output)?;
+    // SAFETY: scalar fcntl.
+    let mode = unsafe { libc::fcntl(cfg.output, libc::F_GETFL) };
+    check(mode)?;
+    if !st.file_type().is_fifo() || mode & libc::O_ACCMODE != libc::O_WRONLY {
+        return Err(unsupported(
+            "sealed output must be a private write-only pipe",
+        ));
+    }
+    if !fstat(cfg.lower)?.is_file()
+        || cfg
+            .workspace
+            .map(fstat)
+            .transpose()?
+            .is_some_and(|st| !st.is_dir())
+    {
+        return Err(unsupported("invalid staged disk or snapshot descriptor"));
+    }
+    Ok(())
+}
+
+fn enter(cfg: Config) -> io::Result<()> {
+    // Checked in `main` (`deny_attach_first`); refused again if the exec
+    // came another way.
+    // SAFETY: scalar identity queries.
+    if unsafe { libc::geteuid() == 0 || libc::getuid() != libc::geteuid() } {
+        progress(b'c')?;
+        return Err(unsupported("unprivileged host identity required"));
+    }
+    boot_assets()?;
+    progress(b'V')?;
+    let watch = confine::watch_parent(cfg.parent)?;
+    confine::limits()?;
+    inventory(&cfg, watch.as_raw_fd())?;
+    // From here a second thread runs: it ends the VMM with its parent.
+    confine::exit_with_parent(watch)?;
+    progress(b'N')?;
+    no_op(b"UM")?;
+    validate_ports(&cfg)?;
+    progress(b'R')?;
+    // No host folder stays this process's cwd (Linux: chroot).
+    std::env::set_current_dir("/")?;
+    no_op(b"TPKAQ")?;
+    // msb_krun opens the disk by this name in `build()`, before Seatbelt:
+    // `/dev/fd/N` dups the held descriptor, no host path is resolved.
+    let lower = format!("/dev/fd/{}", cfg.lower);
+    progress(b'I')?;
+    if cfg.workspace.is_some() {
+        // The Linux export (`vm_boot::sealed_snapshot`) is a passthrough of
+        // the folder: it opens files by name while the VM runs, which the
+        // empty Seatbelt allow list refuses. Fail closed until the snapshot
+        // is served another way (coordinator decision).
+        return Err(unsupported(
+            "sealed workspace snapshot on macOS is not available yet",
+        ));
+    }
+    progress(b'W')?;
+    let root = bootfs::BootRoot::new(iii_filesystem::init::INIT_BYTES);
+    progress(b'C')?;
+    no_op(b"L")?;
+    if cfg.folders.is_some() || cfg.exact.is_some() {
+        // `TreeViewFs` and the exact-file client come with agent C2; their
+        // exports are made here, before `build()` and Seatbelt.
+        return Err(unsupported(
+            "sealed folders and exact files on macOS are not available yet",
+        ));
+    }
+    progress(b'S')?;
+    // Keep SDK stdio on /dev/null. The bootstrap status pipe is consumed
+    // before guest execution; it cannot confirm installation or release.
+    let build_status = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    // SAFETY: fresh exec: this process owns the validated connected fd.
+    let net = unsafe { OwnedFd::from_raw_fd(cfg.net) };
+    let builder = msb_krun::VmBuilder::new()
+        .machine(|m| {
+            m.vcpus(cfg.cpus)
+                .memory_mib(cfg.mib as usize)
+                .msb_metrics(false)
+                .split_irqchip(true)
+                .nested_virt(false)
+                .balloon(false)
+                .enable_inet_hijack(false)
+        })
+        // No `krunfw_path`: the kernel linked into this build (B2).
+        .kernel(|k| k.init_path("/init.sealed.krun"))
+        .disk(|d| {
+            d.path(&lower)
+                .format(msb_krun::DiskImageFormat::Raw)
+                .read_only(true)
+        })
+        .fs(|f| f.tag("/dev/root").custom(Box::new(root)))
+        .net(|n| n.mac(cfg.mac).unixstream(net))
+        .console(|c| {
+            c.disable_implicit()
+                .port(sealed_gate::PORT_NAME, cfg.gate, cfg.gate)
+                .port(env_channel::ENV_PORT_NAME, cfg.env, -1)
+                // Output only: the guest never reads a byte from the host here.
+                .port(sealed_gate::OUTPUT_PORT_NAME, -1, cfg.output)
+        })
+        .exec(|e| {
+            e.path("/init.sealed.krun")
+                .workdir("/")
+                .envs(cmdline::guest_env(
+                    &cfg.id, &cfg.cwd, cfg.mib, cfg.ip, cfg.gw,
+                ))
+        });
+    // SAFETY: dup2 onto stdio; the status pipe has its own copy above.
+    check(unsafe { libc::dup2(2, 0) })?;
+    // SAFETY: as above.
+    check(unsafe { libc::dup2(2, 1) })?;
+    let built = match entry::build(builder) {
+        Ok(built) => built,
+        Err(entry::BuildFailed(byte)) => {
+            // In the `F` slot: the boot owner names the build's stage.
+            let _ = (&build_status).write_all(&[byte]);
+            return Err(io::Error::other("sealed VM build failed"));
+        }
+    };
+    // The disk is open in the VM now: drop the held source.
+    // SAFETY: this exec owns the checked lower descriptor; nothing else
+    // uses it after `build()`.
+    drop(unsafe { OwnedFd::from_raw_fd(cfg.lower) });
+    confine::apply_profile(VMM_PROFILE)?;
+    progress_to(&build_status, b'F')?;
+    progress_to(&build_status, b'H')?;
+    entry::enter(built, build_status)
+}
+
+/// After stdout moved to /dev/null: a byte on the status pipe's own copy.
+fn progress_to(mut status: &File, stage: u8) -> io::Result<()> {
+    status.write_all(&[stage])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_entitlement_must_be_true() {
+        let plist = |v: &str| {
+            format!(
+                "<?xml?><plist><dict><key>com.apple.security.hypervisor</key>\n\t{v}</dict></plist>"
+            )
+        };
+        assert!(grants_hypervisor(&plist("<true/>")));
+        assert!(!grants_hypervisor(&plist("<false/>")));
+        assert!(!grants_hypervisor("<plist><dict></dict></plist>"));
+        assert!(!grants_hypervisor(
+            "<key>com.apple.security.hypervisor.x</key><true/>"
+        ));
+    }
+
+    /// A tiny EROFS root: the folders the sealed init expects.
+    #[cfg(feature = "integration-vm")]
+    fn tiny_lower(dir: &std::path::Path) -> File {
+        let tar_file = dir.join("lower.tar");
+        let mut tar = tar::Builder::new(File::create(&tar_file).unwrap());
+        for name in [
+            "./",
+            "bin",
+            "dev",
+            "etc",
+            "proc",
+            "run",
+            "sys",
+            "tmp",
+            "var",
+            "var/tmp",
+            "workspace",
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Directory);
+            h.set_size(0);
+            h.set_mode(0o755);
+            h.set_uid(0);
+            h.set_gid(0);
+            h.set_mtime(0);
+            tar.append_data(&mut h, name, &b""[..]).unwrap();
+        }
+        tar.finish().unwrap();
+        let out = dir.join("lower.erofs");
+        crate::cli::erofs::build_erofs_from_tar(
+            File::open(&tar_file).unwrap(),
+            &out,
+            &dir.join("spool"),
+            &[],
+            &|| false,
+        )
+        .unwrap();
+        File::open(out).unwrap()
+    }
+
+    /// The boot owner's part, played by this test (`install.rs` is the real
+    /// one): the planned descriptors stay open in a plain exec of the signed
+    /// adapter's `__sealed-vmm`; the frame on stdin; every progress byte to
+    /// the placement; then the gate plan, whose `I` is the guest init's own
+    /// word. With `SEALED_TEST_PIDFILE` the VMM's pid goes there and the
+    /// test holds the VM `SEALED_TEST_HOLD` seconds for the outside checks
+    /// (`sandbox_check`, `lsof`, a ptrace probe, a kill of this process).
+    #[cfg(feature = "integration-vm")]
+    #[test]
+    #[ignore = "needs a signed adapter on Apple Silicon: SEALED_TEST_ADAPTER"]
+    fn the_adapter_boots_a_sealed_vm_under_seatbelt() {
+        use crate::sealed::platform;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let adapter = std::env::var_os("SEALED_TEST_ADAPTER").expect("SEALED_TEST_ADAPTER");
+        let dir = tempfile::tempdir().unwrap();
+        let lower = tiny_lower(dir.path());
+        let (net, _net) = platform::stream_pair().unwrap();
+        let (gate, host_gate) = platform::stream_pair().unwrap();
+        let (env, mut host_env) = platform::stream_pair().unwrap();
+        // The read end stays open: the guest's output port has a reader.
+        let (_output_read, output) = platform::pipe().unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        let cfg = Config {
+            id: id.into(),
+            parent: std::process::id() as i32,
+            mib: 256,
+            cpus: 1,
+            cwd: "/".into(),
+            mac: [0x02, 0, 0, 0, 0, 1],
+            ip: [100, 96, 0, 2].into(),
+            gw: [100, 96, 0, 1].into(),
+            net: net.as_raw_fd(),
+            gate: gate.as_raw_fd(),
+            env: env.as_raw_fd(),
+            output: output.as_raw_fd(),
+            hidden: vec![],
+            lower: lower.as_raw_fd(),
+            workspace: None,
+            exact: None,
+            folders: None,
+        };
+        cfg.validate().unwrap();
+        let frame = cfg.encode().unwrap();
+        let keep = cfg.fds();
+        let mut cmd = Command::new(&adapter);
+        cmd.arg(crate::cli::sealed_vm::VMM_MODE)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        // SAFETY: only fcntl between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                for &fd in &keep {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        let mut child = {
+            // No other spawn of this process sees the planned fds open.
+            let _lock = platform::fd_lock();
+            cmd.spawn().unwrap()
+        };
+        drop((net, gate, env, output, lower));
+        let mut input = child.stdin.take().unwrap();
+        input
+            .write_all(&(frame.len() as u32).to_be_bytes())
+            .unwrap();
+        input.write_all(&frame).unwrap();
+        drop(input);
+        let mut progress = Vec::new();
+        let _ = child
+            .stdout
+            .take()
+            .unwrap()
+            .take(32)
+            .read_to_end(&mut progress);
+        let status = child.try_wait().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&progress),
+            "VNUMRTPKAQIWCLSFHBX",
+            "VMM status {status:?}"
+        );
+        // The guest's own words: the env frame, then the gate plan.
+        let argv = iii_supervisor::sealed_gate::encode_argv(&["/bin/true".into()]).unwrap();
+        env_channel::write_frame(
+            &mut host_env,
+            &[(iii_supervisor::sealed_gate::ARGV_ENV.into(), argv)],
+        )
+        .unwrap();
+        host_gate
+            .set_read_timeout(Some(std::time::Duration::from_secs(90)))
+            .unwrap();
+        let installed = sealed_gate::HostGate::install(&host_gate, id, &[]);
+        let pid = child.id();
+        eprintln!(
+            "VMM pid {pid}: gate install {:?}",
+            installed.as_ref().map(|_| "I")
+        );
+        if let Some(file) = std::env::var_os("SEALED_TEST_PIDFILE") {
+            std::fs::write(file, pid.to_string()).unwrap();
+            let hold = std::env::var("SEALED_TEST_HOLD")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            std::thread::sleep(std::time::Duration::from_secs(hold));
+        }
+        let _gate = installed.unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn the_profile_is_the_s0_profile() {
+        let rules: String = VMM_PROFILE
+            .lines()
+            .filter(|l| !l.trim_start().starts_with(';'))
+            .collect();
+        assert_eq!(
+            rules,
+            "(version 1)(deny default)(deny process-info*)(deny process-info-codesignature)"
+        );
+    }
 }

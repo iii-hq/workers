@@ -1,24 +1,26 @@
 //! Dedicated managed VM path. The async boot owner keeps the network policy,
 //! journal and gate. The VMM subprocess receives only connected guest-facing
 //! ports and the objects for this run. Never delegate to ordinary `__vm-boot`.
+//!
+//! R8: on macOS (`sealed_hvf`) the boot owner's side and the VMM are
+//! `macos.rs`.
 use crate::sealed::{boot_plan::BootPlan, handoff::ReceivedGrants, runtime::InstalledBackend};
 use iii_network::seal::SealJournal;
-use std::{io, sync::Arc};
+use std::io;
+use std::sync::Arc;
 
-#[cfg(target_os = "linux")]
-use crate::sealed::control::{StartupFailure, VmStage};
+use crate::sealed::control::StartupFailure;
+use crate::sealed::control::VmStage;
 
 // Scoped to one polled install future, not a process/thread-global last error.
 // Preflight also runs outside installation; feature selection records nothing.
-#[cfg(target_os = "linux")]
 tokio::task_local! { static STAGE: std::cell::Cell<Option<VmStage>>; }
 
-#[cfg(sealed_vmm_abi)]
+#[cfg(any(sealed_vmm_abi, sealed_hvf))]
 fn attempting(stage: VmStage) {
     let _ = STAGE.try_with(|slot| slot.set(Some(stage)));
 }
 
-#[cfg(target_os = "linux")]
 pub(super) async fn observe_install<T>(
     install: impl Future<Output = Result<T, StartupFailure>>,
 ) -> Result<T, StartupFailure> {
@@ -33,14 +35,12 @@ pub(super) async fn observe_install<T>(
         .await
 }
 
-// OS-free parts of the sealed VM. R8: `any(sealed_vmm_abi, sealed_hvf)`
-// once `sealed_vm` is compiled on macOS (agent B1, after A's handoff).
-#[cfg(sealed_vmm_abi)]
+// OS-free parts of the sealed VM, shared by the KVM and HVF VMMs.
+#[cfg(any(sealed_vmm_abi, sealed_hvf))]
 mod common;
 #[cfg(sealed_vmm_abi)]
 mod linux;
-// R8 (agent B1): the HVF VMM. Compiled once `cli/mod.rs` gates `sealed_vm`
-// with `any(target_os = "linux", sealed_hvf)`.
+// The HVF boot owner and VMM (R8).
 #[cfg(sealed_hvf)]
 mod macos;
 
@@ -53,7 +53,11 @@ fn prerequisites() -> io::Result<()> {
     {
         linux::prerequisites()
     }
-    #[cfg(not(sealed_vmm_abi))]
+    #[cfg(sealed_hvf)]
+    {
+        macos::prerequisites()
+    }
+    #[cfg(not(any(sealed_vmm_abi, sealed_hvf)))]
     Err(unsupported(if cfg!(target_os = "linux") {
         "no sealed VMM syscall profile for this Linux ABI"
     } else {
@@ -65,6 +69,10 @@ fn prerequisites() -> io::Result<()> {
 /// On Linux the last prerequisite is `cgroup::delegated()`, with its own
 /// text; then, on a host that restricts user namespaces, the signed door
 /// must run this adapter as the VMM (the reason a start would give, G4).
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "R8: agent D's backend() calls it on macOS")
+)]
 pub(crate) fn unavailable() -> Option<String> {
     if let Err(e) = prerequisites() {
         return Some(e.to_string());
@@ -93,7 +101,11 @@ pub(crate) async fn install(
     {
         linux::install(plan, grants, journal).await
     }
-    #[cfg(not(sealed_vmm_abi))]
+    #[cfg(sealed_hvf)]
+    {
+        macos::install(plan, grants, journal).await
+    }
+    #[cfg(not(any(sealed_vmm_abi, sealed_hvf)))]
     {
         let _ = (grants, journal);
         prerequisites()?;
@@ -105,6 +117,7 @@ pub(crate) async fn install(
 /// (`iii_door::role::VMM_MODES`) and of the direct exec.
 pub(crate) const VMM_MODE: &str = "__sealed-vmm";
 
+#[cfg(target_os = "linux")]
 fn is_vmm(arg1: Option<&std::ffi::OsStr>) -> bool {
     arg1 == Some(std::ffi::OsStr::new(VMM_MODE))
 }
@@ -156,6 +169,25 @@ unsafe fn quiet_stderr() -> bool {
         libc::close(null);
         moved
     }
+}
+
+/// macOS: `main`'s first statement. For the VMM exec, `PT_DENY_ATTACH`,
+/// stderr on /dev/null, no root and no set-ID (P34, P35); it exits if a
+/// step fails. Every other mode runs on, unchanged.
+#[cfg(sealed_hvf)]
+pub(crate) fn undumpable_first() {
+    if !macos::deny_attach_first(std::env::args_os().nth(1).as_deref()) {
+        std::process::exit(1);
+    }
+}
+
+#[cfg(sealed_hvf)]
+pub(crate) fn try_vmm_early() -> Option<i32> {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(VMM_MODE)) {
+        return None;
+    }
+    // Never print the private plan, arguments, paths, environment or errors.
+    Some(if macos::vmm().is_ok() { 0 } else { 1 })
 }
 
 #[cfg(target_os = "linux")]

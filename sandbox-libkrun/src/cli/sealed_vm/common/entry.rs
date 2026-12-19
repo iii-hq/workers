@@ -65,13 +65,48 @@ fn finish(slot: &Mutex<Option<File>>, byte: u8) {
     }
 }
 
-pub(in crate::cli::sealed_vm) fn run(builder: VmBuilder, mut status: File) -> io::Result<()> {
+/// Linux: build the VM, `B`, then enter it.
+#[cfg(sealed_vmm_abi)]
+pub(in crate::cli::sealed_vm) fn run(builder: VmBuilder, status: File) -> io::Result<()> {
+    enter(
+        build(builder).map_err(|_| io::Error::other("sealed VM build failed"))?,
+        status,
+    )
+}
+
+/// A failed `build()`: the fixed byte of its stage ([`failure_stage`]),
+/// never the VMM's text. Linux writes nothing (the missing `B` is
+/// [`VmStage::VmmBuild`]). macOS builds before Seatbelt, so it writes the
+/// byte in the `F` slot, where the boot owner reads its stage.
+pub(in crate::cli::sealed_vm) struct BuildFailed(
+    #[cfg_attr(
+        not(sealed_hvf),
+        allow(dead_code, reason = "Linux writes no byte for a failed build")
+    )]
+    pub(in crate::cli::sealed_vm) u8,
+);
+
+/// A built VM whose placement byte is armed but has no pipe yet.
+pub(in crate::cli::sealed_vm) struct Built {
+    vm: msb_krun::Vm,
+    slot: Arc<Mutex<Option<File>>>,
+}
+
+/// `build()`: configuration checks; msb_krun opens the disk here.
+pub(in crate::cli::sealed_vm) fn build(builder: VmBuilder) -> Result<Built, BuildFailed> {
     let slot = Arc::new(Mutex::new(None));
     let placed = Arc::clone(&slot);
     let vm = builder
         .on_placement(move |_| finish(&placed, PLACED))
         .build()
-        .map_err(|_| io::Error::other("sealed VM build failed"))?;
+        .map_err(|e| BuildFailed(failure_byte(&e)))?;
+    Ok(Built { vm, slot })
+}
+
+/// `B`, then `enter()`: the placement byte, or the failure byte, is the
+/// last one on `status`.
+pub(in crate::cli::sealed_vm) fn enter(built: Built, mut status: File) -> io::Result<()> {
+    let Built { vm, slot } = built;
     status.write_all(b"B")?;
     *slot
         .lock()

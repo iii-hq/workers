@@ -21,18 +21,18 @@ pub mod rootfs_cache;
 mod sealed_boot;
 #[cfg(target_os = "linux")]
 pub(crate) mod sealed_jail;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod sealed_vm;
 #[doc(hidden)]
 pub use sealed_boot::{exit_code as sealed_boot_exit_code, try_sealed_boot_early};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 #[doc(hidden)]
 pub fn undumpable_first() {
     sealed_vm::undumpable_first()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 #[doc(hidden)]
 pub fn try_vmm_early() -> Option<i32> {
     sealed_vm::try_vmm_early()

@@ -6,11 +6,9 @@
 use std::ffi::OsStr;
 use std::io;
 
-// R8: `any(target_os = "linux", sealed_hvf)` with the macOS `sealed_vm`
-// and `runtime` gates (agent B1); the macOS branches below are ready.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 mod endpoints;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 mod lifecycle;
 
 /// Handle only the daemon's private boot argv. Dispatch before Tokio or tracing init.
@@ -24,7 +22,7 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
     if args.next().as_deref() != Some(OsStr::new("__sealed-boot")) {
         return None;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     return Some((|| {
         let endpoints::Parsed {
             control,
@@ -51,7 +49,7 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
             .build()?
             .block_on(run(ends))
     })());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", sealed_hvf)))]
     Some(Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "private sealed boot is unavailable",
@@ -70,7 +68,7 @@ pub fn exit_code(error: &io::Error) -> Option<i32> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
     use std::future::pending;
     use std::os::fd::AsFd;
@@ -176,7 +174,7 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
 /// one exception is the signed door's own refusal line, written before the
 /// door's exec, which arrives here as a root-step refusal. An ambiguous
 /// installer error has no more authority than a failed preparation.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
     use crate::sealed::control::StartupFailure;
     #[cfg(target_os = "linux")]

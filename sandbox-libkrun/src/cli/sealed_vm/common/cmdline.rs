@@ -20,8 +20,15 @@ pub(in crate::cli::sealed_vm) const FIXED_DEVICES: usize = 8;
 /// x86 prolog with `root=` and `init=` (150 B); the `KRUN_INIT`,
 /// `KRUN_WORKDIR`, empty `KRUN_RLIMITS`, `KRUN_ENV=` and 20-digit
 /// `KRUN_BOOT_START_NS` words (95 B); the ` -- ` epilog (5 B); the NUL. That
-/// is 251 B; the rest is room for a word that a VMM update adds.
+/// is 251 B; the rest is room for a word that a VMM update adds. aarch64
+/// (HVF, R8 spike S0): 230 B measured with the NUL, no device on the line
+/// (they are in the device tree, `per_device` 0), and the same 2048 B limit.
 const BASE: usize = 320;
+/// The aarch64 base that S0 measured (`/proc/cmdline` 1082 chars less the
+/// 853 B of the 11 pairs, plus the NUL).
+#[cfg(test)]
+const AARCH64_MEASURED_BASE: usize = 230;
+const _: () = assert!(230 + 64 <= BASE, "room above the aarch64 base");
 /// The quoting of one env pair: ` KEY="value"`.
 const PAIR: usize = 4;
 
@@ -119,6 +126,20 @@ mod tests {
         assert!(length(&widest(), FIXED_DEVICES + 64, DEVICE_ENTRY) > GUEST_CMDLINE_LIMIT);
         assert!(length(&widest(), FIXED_DEVICES + 64, 0) <= GUEST_CMDLINE_LIMIT);
         assert_eq!(check(&widest(), 64).is_err(), cfg!(target_arch = "x86_64"));
+    }
+
+    /// S0 on the Mac: 1082 chars with 11 pairs of 853 B and 15, 45 or 5
+    /// devices alike. The bound covers that base, with room.
+    #[test]
+    fn the_aarch64_line_has_no_devices_and_a_smaller_base() {
+        let measured = |env: &[(String, String)]| {
+            AARCH64_MEASURED_BASE
+                + env
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len() + PAIR)
+                    .sum::<usize>()
+        };
+        assert!(measured(&widest()) <= length(&widest(), FIXED_DEVICES + 2, 0));
     }
 
     #[test]

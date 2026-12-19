@@ -156,8 +156,13 @@ pub fn build_vm_command(
 
     // Fail closed: a VM process runs only with the hardened runtime and the
     // hypervisor entitlement alone (`platform::ensure_macos_entitlements`).
+    // P40: its `codesign` runs as a child of the daemon, under FD_LOCK.
     #[cfg(target_os = "macos")]
-    super::platform::ensure_macos_entitlements(&self_exe).map_err(|e| {
+    {
+        let _fds = crate::sealed::platform::fd_lock();
+        super::platform::ensure_macos_entitlements(&self_exe)
+    }
+    .map_err(|e| {
         format!(
             "the adapter is not signed with the hardened runtime and the hypervisor \
              entitlement, and could not sign itself: {e:#}"
