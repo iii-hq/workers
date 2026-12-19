@@ -74,8 +74,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   it signs in from Settings ›
   Harnesses through pi's own `/login`. pi runs its tools without asking; the
   README's "pi" section shows a pi extension that asks first, with the
-  top-level `auto_allow` off. An entry with the key `pi`, or one that runs
-  `pi-acp`, still replaces it.
+  top-level `auto_allow` off. An entry with the key `pi` replaces it. An entry
+  under another key whose command is `pi-acp` hides it. A run through `npx`
+  is not recognized.
 
 ### Removed
 

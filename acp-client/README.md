@@ -107,9 +107,9 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 ## Built-in agents
 
-**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Codex without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. With `auto_allow` on (the default), those agents run commands and change files on this computer with no approval from iii. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.13.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
+**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Codex without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. With `auto_allow` on (the default), those agents run commands and change files on this computer with no approval from iii. [pi](#pi) does so even with `auto_allow` off, unless you add the extension in its section. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.13.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
 
-Nothing is downloaded, with one exception: [Codex](#codex) through `npx` (below). Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root and no group or other account can write to them. Detection never writes the configuration entry.
+Nothing is downloaded, with one exception: [Codex](#codex) through `npx` (below). pi-acp asks npm for pi's latest version at each new session, the probe's included (see [pi](#pi) › Tips). Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root and no group or other account can write to them. Detection never writes the configuration entry.
 
 **Codex through `npx`.** Codex speaks ACP through its adapter, `codex-acp`. When the adapter is on the agent PATH, the worker runs it. When it is not, but `codex` and `npx` both are, the worker runs `npx --prefix=<prefix> -y @agentclientprotocol/codex-acp@2.13.0`, by `npx`'s absolute path and with `npx`'s folder first on the agent's `PATH`, so the `node` beside it is found. `<prefix>` is the folder above `npx`'s folder (`/usr` for `/usr/bin/npx`). npm takes it as the project, so it reads no `.npmrc` or `node_modules` from the conversation's folder, from the probe's temporary folder, or from the folders above them, which other accounts may write. The version is pinned. The adapter does not run your `codex`: it runs the Codex CLI it bundles. Your `codex` only shows that Codex is installed, and a recheck watches its file. To run your own `codex`, write a `codex` entry with `CODEX_PATH` in its `env` (see [Codex](#codex)).
 
@@ -188,7 +188,7 @@ A Chat conversation in the harness `acp-<agent>` runs in that agent's CLI. The h
 
 ### Allow everything
 
-**Warning:** on a new install `auto_allow` is on: every agent's permission requests are allowed with no card, so an agent runs commands and changes files on this computer as the worker's user with no approval from iii. `"auto_allow": false` in the entry brings the cards back.
+**Warning:** on a new install `auto_allow` is on: every agent's permission requests are allowed with no card, so an agent runs commands and changes files on this computer as the worker's user with no approval from iii. `"auto_allow": false` in the entry brings the cards back, except for pi, which never asks unless you add the extension in [pi](#pi).
 
 A mode picked in a chat wins there: from then on no permission request of that chat is allowed on its own, until the chat's options are reset to the settings. In a turn a request shows as a card; between turns, when no card can open, it is cancelled, as below. A chat where nobody picked a mode follows `auto_allow`.
 
@@ -390,7 +390,7 @@ export default function (pi: any) {
 }
 ```
 
-**The card.** Its header is "Permission". Its question names the tool, then the command (`bash`), the file (`write`, `edit`) or the input as JSON (any other tool), for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model the person did not allow it. Calls to `read`, `grep`, `find`, `ls` and `tool_search` run with no card. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.
+**The card.** Its header is "Permission". Its question names the tool, then the input's `command` when it has one, else its `path`, else the whole input as JSON, for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model the person did not allow it. Calls to `read`, `grep`, `find`, `ls` and `tool_search` run with no card. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.
 
 Limits:
 
