@@ -13,6 +13,12 @@ fn main() {
     {
         println!("cargo::rustc-cfg=sealed_vmm_abi");
     }
+    // R8: the sealed VM on Hypervisor.framework (Apple Silicon macOS). A
+    // compile-time predicate too, not evidence that HVF is usable.
+    println!("cargo::rustc-check-cfg=cfg(sealed_hvf)");
+    if target_is("CARGO_CFG_TARGET_OS", "macos") && target_is("CARGO_CFG_TARGET_ARCH", "aarch64") {
+        println!("cargo::rustc-cfg=sealed_hvf");
+    }
     // Dev self-sign (signed door, design section 12 D2/D3) is compiled into
     // every build except a release: `.github/scripts/deployment_train.py`
     // `build()` sets III_RELEASE_BUILD=1 in cargo's environment.

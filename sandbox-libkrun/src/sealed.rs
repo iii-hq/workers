@@ -20,10 +20,14 @@ pub(crate) mod exact_file;
 pub(crate) mod handoff;
 #[cfg(target_os = "linux")]
 pub(crate) mod inherited;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod limits;
 pub(crate) mod manifest;
 pub(crate) mod mounts;
 #[cfg(target_os = "linux")]
 pub(crate) mod output;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod platform;
 #[cfg(target_os = "linux")]
 pub(crate) mod root_step;
 #[cfg(target_os = "linux")]
