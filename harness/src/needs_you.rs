@@ -96,6 +96,10 @@ pub struct ItemRef {
     pub question_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_call_id: Option<String>,
+    /// The function a held call is for (an `approval` item): the one thing
+    /// of a held call the local control plane may show off the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
 }
 
 /// The sub-agent that asks.
@@ -315,6 +319,7 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         reference: ItemRef {
             question_id: Some(entry.question_id.clone()),
             function_call_id: None,
+            function_id: None,
         },
         since_ms,
         harness_hint: entry.deliver_to.clone(),
@@ -435,6 +440,10 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
         reference: ItemRef {
             question_id: None,
             function_call_id: Some(function_call_id.clone()),
+            function_id: record
+                .get("function_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         },
         since_ms: record
             .get("pending_at")
@@ -928,6 +937,8 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         deps.events.emit_needs_you(event).await;
     }
     persist_revision(deps).await;
+    // The same change, as attention items of the local control plane.
+    deps.activity.needs_you_changed(deps, &events).await;
 }
 
 /// The high-water mark kept in state: 0 when none is (a first run). An

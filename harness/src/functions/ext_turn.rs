@@ -449,6 +449,11 @@ pub async fn send(
         let scope = cwd.as_deref().map(crate::types::turn::fs_scope_metadata);
         init.metadata = crate::subagent::session_metadata_with_scope(init.metadata, scope.as_ref());
     }
+    // What the session is created under, for the local control plane.
+    init.metadata = crate::activity::context::with_creation_context(
+        init.metadata.take(),
+        &iii_activity::ExecutionContext::current(),
+    );
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
     // The metadata the session holds now, for membership on send.

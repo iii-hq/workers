@@ -176,6 +176,7 @@ fn summary(id: &str, parent: Option<&str>, index: usize, updated_at: i64) -> Ses
         created_at: 1,
         updated_at,
         kind: Some("user".into()),
+        ..SessionSummary::default()
     }
 }
 

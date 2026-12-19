@@ -1096,7 +1096,7 @@ answers | dismissed, by }`. `answers` has one row per question, in question orde
 }
 ```
 
-`by.channel` is `chat`, `control-plane`, `kanban`, `notification` or `expiry`
+`by.channel` is `chat`, `control-plane` (the Activity page's answers), `kanban`, `notification` or `expiry`
 (`message` is the harness's own, below, and refused here). The first answer
 reserves the entry, delivers the same text as the chat card with idempotency
 key `ask:<session_id>/<question_id>`, and closes it. Concurrent or later
@@ -1149,7 +1149,7 @@ is tried again (10 tries) when it fails. A send is a person's only when it
 carries an `idempotency_key` (every app, ADE and terminal-client send does),
 has no session stamp (the harness stamps every call an agent makes), is no
 observer's activation, and its engine-stamped caller is not a worker that
-sends on its own: `a2ui`, `acp-client`, `code-runner`, `control-plane`, `eval`,
+sends on its own: `a2ui`, `acp-client`, `code-runner`, `eval`,
 `iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`. `/compact`, a
 message without text, a deduplicated retry and the harness's own in-process
 sends never are; an unkeyed send (the iii CLI, a script) settles nothing. A
@@ -2335,7 +2335,7 @@ turn events.
 `{ items, revision }`: everything that waits on a person across this
 harness's sessions, ordered by `since_ms` (permission-requests §8). An item is
 `{ id, revision, kind, session_id, root_session_id, parent_session_id?,
-ref: { question_id? | function_call_id? }, since_ms, harness, title?,
+ref: { question_id? | function_call_id? , function_id? }, since_ms, harness, title?,
 summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
@@ -2600,3 +2600,61 @@ and `ade::ui::asset` for its console UI.
 See the spec at
 [`tech-specs/2026-06-agentic/harness.md`](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/harness.md)
 for the hook contract and chain semantics.
+## Activity (the local control plane)
+
+The harness is an activity provider of the local control plane (the Activity
+page of the Console). Each session is one activity; the questions and
+approvals waiting on a person are attention items.
+
+**Provider `harness`**, kind `agent.session` (label "Agent session"),
+`external_id` = the session id, id `<namespace>:harness:agent.session:<session_id>`.
+Functions: `harness::activities::snapshot`, `on-changed` (private event),
+`command`, `respond` and `inspect`; the last three accept only the
+control-plane worker. The event goes out after the state is committed and only
+when something observes it.
+
+| State | When |
+|---|---|
+| `running` | a turn is in flight (`stopping` while a stop lands) |
+| `waiting` | a question, permission, trust card or approval is open, or the turn ended on a question |
+| `completed` | idle after a finished turn |
+| `failed` | the last turn failed (`reason: turn_failed`, never the error text) |
+| `stopped` | cancelled (`reason: stopped`), or deleted (`reason: deleted`) |
+
+* `name` is the session's title on one line (80 characters at most), never the
+  prompt. `usage` is the session's own cumulative `{input_tokens, output_tokens,
+  cost_usd?}`. `attributes`: `harness`; on root sessions `workspace_key` (first
+  16 hex characters of the SHA-256 of the canonical working folder) and
+  `workspace_ancestors` (the same for the folders above it, nearest first, at
+  most 16), so two agents in one folder are found without a path leaving the
+  harness; `admission` and `lease_id` for a sub-agent that asked first.
+* Capabilities: `stop` (a session with a turn) and `inspect`. `stop` runs
+  `harness::stop` with `quiet_deadlines: true` and the command's
+  `keep_external_ids` as `keep_job_ids`: jobs the stop must leave running, passed
+  to `shell::kill-session-jobs` as `except_job_ids`. A stop that names none
+  behaves as before.
+* The snapshot lists every session that is not finished, every session something
+  waits on, and (with `since_ms`) those updated since.
+
+**Execution Context.** Every turn step puts the session's activity
+(`iii.activity.id`), the root of its tree (`iii.activity.root`) and its project
+(`iii.project.id`, left out for `none`) in the baggage, next to `iii.session.id`
+and `iii.message.id`. What a session was created under (a workflow node, the
+parent turn of a sub-agent) is stored once in its metadata under
+`activity_context` (the JSON of the creator's context) and is the parent of its
+activity; a session made by a person is its own root.
+
+**Attention items.** Every item of the [Needs-you index](#needs-you-index) is
+one: ids `<ns>:harness:attention:ask:<session_id>:<question_id>` and
+`<ns>:harness:attention:needs-you:<item_id>`; kinds `question` (Answer, Dismiss),
+`approval` (Approve, Deny; the subject is the function id), `action_required`
+(permission, trust) and `failure` (terminal, relay failed). They are set when
+they open and cleared when they close. `harness::activities::respond` routes
+`approve`/`deny` to `approval::resolve`, and `answer`/`dismiss` to
+`harness::ask::answer`/`dismiss` with `by.channel = "control-plane"`.
+
+**Sub-agents.** Before `harness::spawn` creates a sub-agent it asks the control
+plane for admission (class `agent`). A held spawn (`admission_queued`,
+`admission_denied`, `admission_requires_approval`) is refused with the reason;
+no answer lets it go on.
+

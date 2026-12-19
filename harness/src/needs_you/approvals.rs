@@ -62,6 +62,26 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
     }
 }
 
+/// The namespace the gate holds a call in, which an answer must repeat to
+/// allow it; `None` when the call is not held or has none.
+pub(crate) async fn namespace_of(
+    deps: &Deps,
+    session_id: &str,
+    function_call_id: &str,
+) -> Option<String> {
+    let held = pending(deps).await?;
+    held.records
+        .iter()
+        .find(|record| {
+            record.get("session_id").and_then(Value::as_str) == Some(session_id)
+                && record.get("function_call_id").and_then(Value::as_str) == Some(function_call_id)
+        })?
+        .get("namespace")
+        .and_then(Value::as_str)
+        .filter(|namespace| !namespace.is_empty())
+        .map(str::to_owned)
+}
+
 /// What the gate holds, as read.
 pub(crate) struct Pending {
     pub records: Vec<Value>,

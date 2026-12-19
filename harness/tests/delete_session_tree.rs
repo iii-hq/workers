@@ -1166,6 +1166,7 @@ async fn stop_with(stack: &Stack, session_id: &str, quiet_deadlines: bool) {
             session_id: session_id.into(),
             turn_id: None,
             quiet_deadlines,
+            keep_job_ids: Vec::new(),
         },
     )
     .await

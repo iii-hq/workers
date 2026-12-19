@@ -848,6 +848,23 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
 
+    // The local control plane's provider and the observer targets that feed it.
+    crate::activity::register(iii, deps);
+    register_internal(
+        iii,
+        deps,
+        crate::activity::ON_STATUS_ID,
+        crate::activity::ON_STATUS_DESC,
+        |d, r| async move { crate::activity::on_status(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::activity::ON_META_ID,
+        crate::activity::ON_META_DESC,
+        |d, r| async move { crate::activity::on_meta(&d, r).await },
+    );
+
     tracing::info!("all harness::* functions registered");
 }
 
@@ -1006,6 +1023,13 @@ mod tests {
         assert_eq!(
             public,
             [
+                // The provider contract's functions (`iii-activity` registers
+                // them): callable only by the control plane, and denied to
+                // agents by `iii-permissions.yaml`.
+                "harness::activities::command",
+                "harness::activities::inspect",
+                "harness::activities::respond",
+                "harness::activities::snapshot",
                 "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",

@@ -161,6 +161,12 @@ pub struct SessionSummary {
     pub description: String,
     #[serde(default)]
     pub status: Option<String>,
+    /// The short lifecycle detail kept with `working`, `done` and `error`.
+    #[serde(default)]
+    pub status_reason: Option<String>,
+    /// The harness that runs the session, as stored.
+    #[serde(default)]
+    pub harness: Option<String>,
     #[serde(default)]
     pub metadata: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
@@ -285,6 +291,9 @@ impl MetaPatch {
 pub struct TurnHints {
     pub title: Option<String>,
     pub judge_provider: Option<String>,
+    /// The session's whole metadata: the turn's Execution Context (the
+    /// creator's activity, the project) is read from it.
+    pub metadata: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -334,6 +343,7 @@ impl SessionClient {
         TurnHints {
             title,
             judge_provider,
+            metadata: meta["metadata"].as_object().cloned().unwrap_or_default(),
         }
     }
 
@@ -400,6 +410,22 @@ impl SessionClient {
             }
         }
         Ok(out)
+    }
+
+    /// One `session::list` page for `payload` (its `limit`, `order`, `status`,
+    /// `cursor`): the sessions and the cursor of the next page.
+    pub async fn list_page(
+        &self,
+        payload: Value,
+    ) -> Result<(Vec<SessionSummary>, Option<String>), HarnessError> {
+        let response = self.call("session::list", payload).await?;
+        let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
+            HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
+        })?;
+        Ok((
+            page.sessions,
+            page.next_cursor.filter(|value| !value.is_empty()),
+        ))
     }
 
     /// The root sessions (no `spawned_by`) among `wanted`, by id, from one

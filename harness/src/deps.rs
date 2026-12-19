@@ -74,6 +74,8 @@ pub struct Deps {
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// The activity provider of the local control plane; see [`crate::activity`].
+    pub activity: crate::activity::Hub,
 }
 
 impl Deps {
@@ -115,6 +117,7 @@ impl Deps {
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            activity: crate::activity::Hub::default(),
         }
     }
 

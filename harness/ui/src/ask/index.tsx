@@ -706,7 +706,7 @@ function answeredBy(by: { channel: string; user?: string }): string {
     case 'chat':
       return 'Answered in the chat.'
     case 'control-plane':
-      return 'Answered from Needs you.'
+      return 'Answered from Activity.'
     case 'kanban':
       return 'Answered from the board.'
     case 'expiry':
