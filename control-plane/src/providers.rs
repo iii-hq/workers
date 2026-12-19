@@ -413,6 +413,10 @@ pub struct SnapshotRun {
     /// Every external activity id the provider listed.
     pub seen: HashSet<String>,
     pub complete: bool,
+    /// Every attention item id the provider listed.
+    pub seen_attention: HashSet<String>,
+    /// The inventory's `cp_rev` when the run began.
+    pub started_rev: i64,
     /// The run of the provider the snapshot describes, and where its events
     /// stood: what changed after is not the snapshot's to judge.
     pub instance_id: String,
@@ -437,7 +441,10 @@ pub async fn snapshot(
         .as_ref()
         .and_then(|m| serde_json::from_value(m.clone()).ok())
         .ok_or_else(|| "the provider has no manifest".to_owned())?;
-    let mut run = SnapshotRun::default();
+    let mut run = SnapshotRun {
+        started_rev: ctx.store.cp_rev().map_err(|e| e.to_string())?,
+        ..SnapshotRun::default()
+    };
     let mut cursor: Option<String> = None;
     loop {
         let request = SnapshotRequest {
@@ -464,6 +471,9 @@ pub async fn snapshot(
         }
         for record in &page.activities {
             run.seen.insert(record.external_id.clone());
+        }
+        for item in &page.attention {
+            run.seen_attention.insert(item.id.clone());
         }
         let applied = ingest::apply_page(&ctx.store, namespace, provider, &page, now_ms())
             .map_err(|e| e.to_string())?;

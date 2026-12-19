@@ -210,6 +210,52 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
     .await
     .expect("a run that fails a second time raises a second item");
 
+    // An item the provider cleared while the control plane was not told: the next
+    // complete snapshot no longer lists it, and it closes.
+    let lost = AttentionRecord {
+        id: "default:ag:attention:ask:a:lost".into(),
+        activity_id: None,
+        project_id: None,
+        source: "ag".into(),
+        kind: "question".into(),
+        severity: AttentionSeverity::Info,
+        title: "Lost clear".into(),
+        description: String::new(),
+        subject: None,
+        actions: vec![],
+        state: iii_activity::AttentionState::Open,
+        created_at: 1,
+        resolved_at: None,
+        resolved_by: None,
+    };
+    runtime.emit_attention_set(lost).await;
+    until(5, || async {
+        items(&caller, "question")
+            .await
+            .iter()
+            .any(|i| i["id"] == "default:ag:attention:ask:a:lost")
+            .then_some(())
+    })
+    .await
+    .expect("the item arrives");
+    // The provider's snapshot does not list it (its clear was lost).
+    let resynced = call(
+        &caller,
+        "control-plane::providers::snapshot",
+        json!({ "provider": "ag" }),
+    )
+    .await;
+    assert!(resynced.is_ok(), "{resynced:?}");
+    until(10, || async {
+        (!items(&caller, "question")
+            .await
+            .iter()
+            .any(|i| i["id"] == "default:ag:attention:ask:a:lost"))
+        .then_some(())
+    })
+    .await
+    .expect("a complete snapshot closes the item the provider no longer lists");
+
     // A provider's own item is answered by the provider, with who answered.
     let id = "default:ag:attention:ask:a:q1";
     runtime

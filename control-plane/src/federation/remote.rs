@@ -40,6 +40,17 @@ fn refused(reason: &str) -> Outcome {
     }
 }
 
+/// A refusal that carries the provider's own words in `result.message`.
+fn refused_with(code: &str, message: &str) -> Outcome {
+    let text: String = message.chars().take(200).collect();
+    Outcome {
+        status: "refused",
+        reason: Some(code.to_owned()),
+        result: Some(json!({ "message": text })),
+        activity_id: None,
+    }
+}
+
 fn failed(reason: &str) -> Outcome {
     Outcome {
         status: "failed",
@@ -516,10 +527,18 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
         }),
     )
     .await;
-    let response = started
-        .ok()
-        .and_then(|v| serde_json::from_value::<StartResponse>(v).ok());
-    let Some(response) = response else {
+    let started = match started {
+        Ok(answer) => answer,
+        // The provider looked at the input and said no (e.g. "no default
+        // model"): that is `invalid_input`, with its words as the reason.
+        Err(Error::Remote { code, message, .. })
+            if !matches!(code.as_str(), "function_not_found" | "timeout") =>
+        {
+            return refused_with("invalid_input", &message);
+        }
+        Err(_) => return failed("start_failed"),
+    };
+    let Ok(response) = serde_json::from_value::<StartResponse>(started) else {
         return failed("start_failed");
     };
     let activity = activity_id(

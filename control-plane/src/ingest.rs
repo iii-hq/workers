@@ -19,6 +19,7 @@ use iii_activity::{
     ActivityRecord, AttentionRecord, EventOp, ProviderEvent, SnapshotPage, SnapshotResponse,
 };
 use rusqlite::Connection;
+use rusqlite::params;
 use serde_json::{Value, json};
 
 use crate::graph;
@@ -379,6 +380,56 @@ fn attention_clear(
         out.changed += 1;
     }
     Ok(())
+}
+
+/// Closes the open attention items of `source` that a complete snapshot did
+/// not list (a clear the control plane never got). Items written after the
+/// snapshot began (`cp_rev` above `started_rev`) are newer than it and stay.
+pub fn close_unlisted_attention(
+    conn: &Connection,
+    source: &str,
+    listed: &std::collections::HashSet<String>,
+    started_rev: i64,
+    now: i64,
+) -> std::result::Result<Applied, rusqlite::Error> {
+    let mut out = Applied::default();
+    let mut statement = conn.prepare(
+        "SELECT id, COALESCE(kind,''), COALESCE(severity,'') FROM attention
+         WHERE source = ?1 AND state = 'open' AND COALESCE(cp_rev, 0) <= ?2",
+    )?;
+    let open: Vec<(String, String, String)> = statement
+        .query_map(params![source, started_rev], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    for (id, kind, severity) in open {
+        if listed.contains(&id) {
+            continue;
+        }
+        let rev = rows::next_rev(conn)?;
+        conn.execute(
+            "UPDATE attention SET state = 'resolved', resolved_at = ?2, resolved_by = ?3, cp_rev = ?4
+             WHERE id = ?1 AND state = 'open'",
+            params![
+                id,
+                now,
+                json!({ "type": "system", "reason": "provider_no_longer_lists_it" }).to_string(),
+                rev
+            ],
+        )?;
+        out.emits.push(Emit {
+            function: ATTENTION,
+            payload: json!(AttentionEvent {
+                item_id: id,
+                op: "clear".into(),
+                cp_rev: rev,
+                kind,
+                severity,
+            }),
+        });
+        out.changed += 1;
+    }
+    Ok(out)
 }
 
 /// Applies one event of `provider`. Unknown providers are ignored: discovery

@@ -120,8 +120,12 @@ async fn world() -> Option<World> {
         async { Ok::<_, Error>(RespondResponse::completed()) }
     })
     .start(move |request: StartRequest| {
+        let refuse = request.input["command"] == "refuse-me";
         starts.lock().unwrap().starts.push(request);
-        async {
+        async move {
+            if refuse {
+                return Err(Error::Handler("no default model".into()));
+            }
             Ok::<_, Error>(StartResponse {
                 external_id: "job-from-cloud".into(),
             })
@@ -976,6 +980,46 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
         !dump.contains("packages/api") && !dump.contains("npm"),
         "the opened input is not stored: {dump}"
     );
+    // The provider's own refusal is `invalid_input` with its words, not a failure.
+    let refusal = w
+        .offer(
+            "w-refuse",
+            "shell.job",
+            "p1",
+            "machine",
+            &json!({ "command": "refuse-me" }),
+        )
+        .await;
+    assert_eq!(refusal["status"], "refused", "{refusal}");
+    assert_eq!(reason(&refusal), "invalid_input");
+    assert!(
+        refusal["result"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no default model")),
+        "{refusal}"
+    );
+    // What iii cloud asked is listed, refused ones too, with the reason and its text.
+    let log = call(
+        &w.person,
+        "control-plane::commands::list",
+        json!({ "origin": "cloud" }),
+    )
+    .await
+    .unwrap();
+    let rows = log["commands"].as_array().unwrap();
+    assert!(rows.len() >= 8, "{log}");
+    let refused = rows.iter().find(|r| r["target"] == "w-refuse").unwrap();
+    assert_eq!(refused["origin"], "cloud");
+    assert_eq!(refused["kind"], "work.offer");
+    assert_eq!(refused["result"], "refused");
+    assert_eq!(refused["reason"], "invalid_input");
+    assert!(!refused["text"].as_str().unwrap().is_empty());
+    assert!(refused["received_at"].as_i64().unwrap() > 0);
+    let accepted = rows
+        .iter()
+        .find(|r| r["target"] == "w-ok" && r["result"] == "accepted")
+        .unwrap();
+    assert_eq!(accepted["activity_id"], activity.as_str());
     // The grant is separate: switched off, the same offer is refused.
     call(
         &w.person,
