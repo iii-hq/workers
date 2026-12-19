@@ -669,6 +669,8 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         incognito,
                         ttl_ms: req.ttl_ms,
                         proxy,
+                        context: Some(iii_activity::ExecutionContext::current())
+                            .filter(|context| !context.is_empty()),
                     })
                     .await
                     .map_err(handler_err)?;
@@ -679,6 +681,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| "about:blank".to_string());
+                sx.publish(&session.tab).await;
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
@@ -816,6 +819,8 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         req.url,
                         req.adopt_url_substring,
                         req.read_only.unwrap_or(false),
+                        Some(iii_activity::ExecutionContext::current())
+                            .filter(|context| !context.is_empty()),
                     )
                     .await
                     .map_err(handler_err)?;
@@ -830,6 +835,7 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| "about:blank".to_string());
+                sx.publish(&session.tab).await;
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
