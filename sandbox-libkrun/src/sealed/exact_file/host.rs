@@ -40,6 +40,7 @@ impl Channels {
         self.hangups(timeout).map(|r| r != [0, 0])
     }
     /// The terminal poll events of the control and byte lanes.
+    #[cfg(target_os = "linux")]
     fn hangups(&self, timeout: i32) -> io::Result<[i16; 2]> {
         let mut fds = [&self.ctrl, &self.bytes].map(|s| libc::pollfd {
             fd: s.as_raw_fd(),
@@ -55,6 +56,82 @@ impl Channels {
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::Interrupted {
                 return Err(e);
+            }
+        }
+    }
+    /// macOS has no `POLLRDHUP`: a kqueue read filter whose low-water mark
+    /// no payload reaches (capped at the buffer size, so a full lane may
+    /// fire once; `EV_CLEAR`) reports the end of each lane (`EV_EOF`, as
+    /// `POLLHUP`) or its error (`POLLERR`). Payload alone is `[0, 0]`.
+    #[cfg(target_os = "macos")]
+    fn hangups(&self, timeout: i32) -> io::Result<[i16; 2]> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: kqueue takes no arguments; the descriptor is ours.
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new descriptor that nothing else owns.
+        let kq = unsafe { OwnedFd::from_raw_fd(kq) };
+        let watch = |i: usize, fd: i32| libc::kevent {
+            ident: fd as libc::uintptr_t,
+            filter: libc::EVFILT_READ,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: libc::NOTE_LOWAT,
+            data: libc::intptr_t::MAX,
+            udata: i as *mut libc::c_void,
+        };
+        let changes = [watch(0, self.ctrl.as_raw_fd()), watch(1, self.bytes.as_raw_fd())];
+        let deadline = (timeout >= 0).then(|| {
+            std::time::Instant::now() + std::time::Duration::from_millis(timeout as u64)
+        });
+        let mut registered = false;
+        loop {
+            let left = deadline.map(|d| {
+                let left = d.saturating_duration_since(std::time::Instant::now());
+                libc::timespec {
+                    tv_sec: left.as_secs() as libc::time_t,
+                    tv_nsec: left.subsec_nanos() as libc::c_long,
+                }
+            });
+            // SAFETY: an all-zero kevent array is a valid output buffer.
+            let mut events: [libc::kevent; 2] = unsafe { std::mem::zeroed() };
+            let (list, count) = if registered {
+                (std::ptr::null(), 0)
+            } else {
+                (changes.as_ptr(), 2)
+            };
+            // SAFETY: a live kqueue, live change and event arrays of their
+            // lengths, and a timeout that outlives the call.
+            let n = unsafe {
+                libc::kevent(
+                    kq.as_raw_fd(),
+                    list,
+                    count,
+                    events.as_mut_ptr(),
+                    2,
+                    left.as_ref().map_or(std::ptr::null(), |t| t),
+                )
+            };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            registered = true;
+            let mut out = [0i16; 2];
+            for ev in &events[..n as usize] {
+                let i = ev.udata as usize;
+                if ev.flags & libc::EV_ERROR != 0 {
+                    out[i] |= libc::POLLERR;
+                } else if ev.flags & libc::EV_EOF != 0 {
+                    out[i] |= libc::POLLHUP;
+                }
+            }
+            if out != [0, 0] || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return Ok(out);
             }
         }
     }

@@ -59,6 +59,7 @@ pub(crate) const ROOTS_BYTE: u8 = b'F';
 /// Control bytes: the proxy is ready; the manager revokes.
 pub(crate) const READY: u8 = b'K';
 /// The manager sends it; here any byte or EOF on fd 0 revokes.
+#[cfg_attr(sealed_hvf, allow(dead_code))] // R8: the macOS manager side lands with D.
 pub(crate) const REVOKE: u8 = b'R';
 /// Metadata only: nodes the worker holds. Not a limit on folder contents.
 pub(crate) const MAX_NODES: usize = 1 << 20;

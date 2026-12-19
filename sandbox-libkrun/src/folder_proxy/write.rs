@@ -143,9 +143,9 @@ pub(super) fn create(
     let (file, new) = match made {
         Ok(fd) => {
             let file = File::from(fd);
-            if let Err(e) = undo_if_iii(&dir, name, &stat(&file)?, 0) {
-                return Err(e);
-            }
+            // macOS (R8): no `.iii` made under another spelling.
+            #[cfg(target_os = "macos")]
+            undo_if_iii(&dir, name, &stat(&file)?, 0)?;
             // Exactly the asked mode: the proxy's umask plays no part.
             if let Err(e) = file.set_permissions(Permissions::from_mode(mode)) {
                 if let Ok(st) = stat(&file) {

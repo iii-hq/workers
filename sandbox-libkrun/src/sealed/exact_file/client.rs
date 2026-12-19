@@ -130,9 +130,14 @@ impl Read for ReadBody<'_> {
                     Err(e) if self.received == 0 => {
                         // The terminal record follows all payload writes. Recheck
                         // after decoding it, including when max == 0.
+                        // macOS has no POLLRDHUP; an end is POLLIN (and POLLHUP).
+                        #[cfg(target_os = "linux")]
+                        let events = libc::POLLIN | libc::POLLRDHUP;
+                        #[cfg(target_os = "macos")]
+                        let events = libc::POLLIN;
                         let mut data = libc::pollfd {
                             fd: self.wire.data.as_raw_fd(),
-                            events: libc::POLLIN | libc::POLLRDHUP,
+                            events,
                             revents: 0,
                         };
                         // SAFETY: the exclusively borrowed wire owns this descriptor.
@@ -173,7 +178,7 @@ pub(crate) struct Client {
 impl Client {
     /// `modes` from the trusted manifest: the owner's hello must state
     /// exactly these (EACCES otherwise). Only the sealed VMM uses it.
-    #[cfg(any(sealed_vmm_abi, test))]
+    #[cfg(any(sealed_vmm_abi, sealed_hvf, test))]
     pub(crate) fn new(
         generation: [u8; 32],
         lanes: (UnixStream, UnixStream),
@@ -185,7 +190,10 @@ impl Client {
         }
         // The owner says nothing more until the first request: anything
         // queued after its hello, or a hang-up, is no lane.
+        #[cfg(target_os = "linux")]
         iii_filesystem::require_idle(wire.control.as_raw_fd())?;
+        #[cfg(target_os = "macos")]
+        require_idle(wire.control.as_raw_fd())?;
         Ok(Self::with(generation, wire, modes))
     }
     /// `count` slots, each in the mode the owner's hello states: the jail's
@@ -360,5 +368,25 @@ impl Slot {
         self.request(5, handle, 0, 0, 0, |_, n| {
             if n == 0 { Ok(()) } else { Err(invalid()) }
         })
+    }
+}
+
+/// `iii_filesystem::require_idle` on macOS (R8): no bytes and no end queued.
+/// No POLLRDHUP there; an end reads as POLLIN (and POLLHUP).
+#[cfg(all(target_os = "macos", any(sealed_hvf, test)))]
+fn require_idle(fd: std::os::fd::RawFd) -> io::Result<()> {
+    let mut ready = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one live pollfd, inspected without blocking or consuming data.
+    match unsafe { libc::poll(&mut ready, 1, 0) } {
+        0 => Ok(()),
+        -1 => Err(io::Error::last_os_error()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "grant channel is not idle before installation",
+        )),
     }
 }

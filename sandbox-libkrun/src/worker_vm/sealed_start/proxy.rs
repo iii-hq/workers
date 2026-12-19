@@ -24,19 +24,56 @@
 //! no provider loss. Exit 3, or any other end while the run lives, is one. A
 //! drain accepts 0 and 3: in both, every operation is done and every handle
 //! closed.
+//!
+//! macOS (R8): `platform::spawn_clean` in place of fork/exec (no
+//! no_new_privs there; the proxy's Seatbelt profile confines it), and a
+//! kqueue `NOTE_EXIT` watch in place of the pidfd (`proxy/child.rs`).
 
-use super::folder::{AdmittedFolder, Health};
+#[cfg(target_os = "macos")]
+mod child;
+
+#[cfg(target_os = "linux")]
+use super::folder::Health;
+use super::folder::AdmittedFolder;
 use super::*;
 use crate::folder_proxy::{FDS_PER_MESSAGE, ProxyRoot, ProxyStart, READY, REVOKE, ROOTS_BYTE};
 use crate::sealed::handoff::packet;
 use crate::sealed::mounts::ObjectIdentity;
 use crate::wire::SealMount;
 use std::net::Shutdown;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::ExitStatus;
+#[cfg(target_os = "linux")]
+use std::process::{Child, Stdio};
 use tokio::io::unix::AsyncFd;
+
+/// The proxy child. macOS: a clean spawn's child (`proxy/child.rs`).
+#[cfg(target_os = "linux")]
+type ProxyChild = Child;
+#[cfg(target_os = "macos")]
+type ProxyChild = crate::sealed::platform::CleanChild;
+/// Readable when the child exits. macOS: a kqueue and the unreaped pid.
+#[cfg(target_os = "linux")]
+type ExitFd = OwnedFd;
+#[cfg(target_os = "macos")]
+type ExitFd = child::Watch;
+/// The lease's exit watch.
+#[cfg(target_os = "linux")]
+type Exited = Health;
+#[cfg(target_os = "macos")]
+type Exited = child::Exited;
+/// How the proxy is spawned. macOS: always this build (`spawn_clean`).
+#[cfg(target_os = "linux")]
+type ProxyCommand = std::process::Command;
+#[cfg(target_os = "macos")]
+struct ProxyCommand;
+#[cfg(target_os = "macos")]
+use child::peek_exit;
 
 /// The bound of the ready byte, and of the drain after a revoke.
 const PROXY_LIMIT: Duration = Duration::from_secs(5);
@@ -52,9 +89,9 @@ fn not_drained(why: impl std::fmt::Display) -> io::Error {
 pub(super) struct FolderProxy {
     control: UnixStream,
     /// `None` once reaped, or handed to a reaper after a kill.
-    child: Option<Child>,
+    child: Option<ProxyChild>,
     /// Readable when the child exits; valid while `child` is unreaped.
-    pidfd: OwnedFd,
+    pidfd: ExitFd,
     lease: Option<Arc<Lease>>,
 }
 
@@ -65,8 +102,8 @@ pub(super) struct FolderProxy {
 pub(super) struct Lease {
     /// Readable once the proxy exited. Only the pidfd: the control end
     /// hangs up before the exit status can be read.
-    exited: Health,
-    pidfd: OwnedFd,
+    exited: Exited,
+    pidfd: ExitFd,
     /// The end proof, read once from the exit status.
     in_order: std::sync::OnceLock<bool>,
 }
@@ -99,6 +136,7 @@ impl Lease {
 
 /// How the child behind `pidfd` ended (`si_code`, `si_status`), read without
 /// a reap. `None` while it runs, or once it is reaped.
+#[cfg(target_os = "linux")]
 fn peek_exit(pidfd: &OwnedFd) -> Option<(i32, i32)> {
     // SAFETY: an all-zero siginfo_t is a valid output buffer.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -255,6 +293,12 @@ fn raised(soft: u64, hard: u64, folders: usize, files: usize) -> Result<u64, Str
 
 /// This exact build in `__folder-proxy` mode, even if the file on disk was
 /// replaced (K6). The unit tests start a fake proxy that ends like it.
+#[cfg(target_os = "macos")]
+fn proxy_command() -> ProxyCommand {
+    ProxyCommand
+}
+
+#[cfg(target_os = "linux")]
 fn proxy_command() -> std::process::Command {
     #[cfg(not(test))]
     {
@@ -269,7 +313,7 @@ fn proxy_command() -> std::process::Command {
 /// Spawns `cmd` as the folder proxy and hands it the run's roots. The child
 /// is killed on every failure before its ready byte.
 async fn spawn_proxy(
-    cmd: std::process::Command,
+    cmd: ProxyCommand,
     run: &SealRun,
     folders: Vec<AdmittedFolder>,
     reserved: Vec<ObjectIdentity>,
@@ -318,6 +362,46 @@ fn writable(fd: RawFd, end: std::time::Instant) -> io::Result<()> {
 
 impl FolderProxy {
     /// Blocking: spawn, `ProxyStart`, the roots, then `READY` before `ready_within`.
+    #[cfg(target_os = "macos")]
+    fn start(
+        _: ProxyCommand,
+        start: &ProxyStart,
+        roots: &[File],
+        ready_within: Duration,
+        spawned: impl FnOnce(u32),
+    ) -> io::Result<(Self, UnixStream)> {
+        let end = std::time::Instant::now() + ready_within;
+        let (control, child_control) = crate::sealed::platform::stream_pair()?;
+        let (tree, child_tree) = crate::sealed::platform::stream_pair()?;
+        let mut child = child::spawn(child_control, child_tree)?;
+        // The parent's copies of the child ends are closed: EOF means the child.
+        spawned(child.id());
+        let pidfd = match child::Watch::of(&child) {
+            Ok(watch) => watch,
+            Err(error) => {
+                // SAFETY: signal only the new private process group of the unreaped child.
+                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                std::thread::spawn(move || child.wait());
+                return Err(error);
+            }
+        };
+        let mut proxy = Self {
+            control,
+            child: Some(child),
+            pidfd,
+            lease: None,
+        };
+        match proxy.hand_over(start, roots, end) {
+            Ok(()) => Ok((proxy, tree)),
+            Err(e) => {
+                proxy.kill();
+                Err(e)
+            }
+        }
+    }
+
+    /// Blocking: spawn, `ProxyStart`, the roots, then `READY` before `ready_within`.
+    #[cfg(target_os = "linux")]
     fn start(
         mut cmd: std::process::Command,
         start: &ProxyStart,
@@ -429,8 +513,12 @@ impl FolderProxy {
         if let Some(lease) = &self.lease {
             return Ok(lease.clone());
         }
+        #[cfg(target_os = "linux")]
+        let exited = Health::watching(&[(self.pidfd.as_fd(), libc::EPOLLIN)]).map_err(boot_error)?;
+        #[cfg(target_os = "macos")]
+        let exited = Exited::watching(&self.pidfd).map_err(boot_error)?;
         let lease = Arc::new(Lease {
-            exited: Health::watching(&[(self.pidfd.as_fd(), libc::EPOLLIN)]).map_err(boot_error)?,
+            exited,
             pidfd: self.pidfd.try_clone().map_err(boot_error)?,
             in_order: Default::default(),
         });
@@ -447,13 +535,19 @@ impl FolderProxy {
 
     /// Sends the revoke byte: no new operation starts.
     pub(super) fn revoke(&mut self) -> io::Result<()> {
-        // SAFETY: one live byte for the call; no SIGPIPE on a gone proxy.
+        // No SIGPIPE on a gone proxy: MSG_NOSIGNAL (Linux); macOS: the
+        // daemon ignores SIGPIPE (Rust's runtime does), and the error stays.
+        #[cfg(target_os = "linux")]
+        let flags = libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT;
+        #[cfg(target_os = "macos")]
+        let flags = libc::MSG_DONTWAIT;
+        // SAFETY: one live byte for the call.
         let sent = unsafe {
             libc::send(
                 self.control.as_raw_fd(),
                 std::ptr::from_ref(&REVOKE).cast(),
                 1,
-                libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+                flags,
             )
         };
         if sent != 1 {
@@ -469,7 +563,10 @@ impl FolderProxy {
     }
 
     async fn drain_within(self, limit: Duration) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
         let pidfd = self.pidfd.try_clone();
+        #[cfg(target_os = "macos")]
+        let pidfd = self.pidfd.try_clone().map(child::Watch::into_fd);
         let exited = async move {
             // SAFETY: the AsyncFd owns this duplicate until it drops.
             unsafe { AsyncFd::register_with_interest(pidfd?, tokio::io::Interest::READABLE) }
@@ -509,10 +606,14 @@ impl FolderProxy {
     /// reap takes the exit status.
     fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
         self.settle();
+        #[cfg(target_os = "macos")]
+        if self.child.is_some() && peek_exit(&self.pidfd).is_some() {
+            self.pidfd.reaping();
+        }
         let status = self
             .child
             .as_mut()
-            .map(Child::try_wait)
+            .map(ProxyChild::try_wait)
             .transpose()?
             .flatten();
         if status.is_some() {
@@ -527,6 +628,8 @@ impl FolderProxy {
     fn kill(&mut self) -> Option<ExitStatus> {
         self.settle();
         let mut child = self.child.take()?;
+        #[cfg(target_os = "macos")]
+        self.pidfd.reaping();
         // SAFETY: the group leader is our unreaped child: its pid is not reused.
         unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
         match child.try_wait() {
@@ -551,6 +654,8 @@ impl Drop for FolderProxy {
         let Some(mut child) = self.child.take() else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        self.pidfd.reaping();
         let _ = self.control.shutdown(Shutdown::Both);
         std::thread::spawn(move || {
             let end = std::time::Instant::now() + PROXY_LIMIT;

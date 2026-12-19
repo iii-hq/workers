@@ -91,8 +91,41 @@ impl Drop for Peer {
     }
 }
 
+/// The FUSE errno of `e`, as the host errno it stands for: a test names
+/// host constants (macOS: the view sends their Linux values).
 fn errno(e: io::Error) -> i32 {
-    e.raw_os_error().unwrap()
+    let got = e.raw_os_error().unwrap();
+    (1..200).find(|&host| linux_errno(host) == got).unwrap_or(got)
+}
+
+/// Linux open flags as a guest sends them (equal on x86_64 and aarch64).
+mod guest {
+    pub(super) const O_WRONLY: u32 = 0o1;
+    pub(super) const O_RDWR: u32 = 0o2;
+    pub(super) const O_CREAT: u32 = 0o100;
+    pub(super) const O_EXCL: u32 = 0o200;
+    pub(super) const O_TRUNC: u32 = 0o1000;
+    pub(super) const O_APPEND: u32 = 0o2000;
+    pub(super) const O_CLOEXEC: u32 = 0o2000000;
+}
+
+#[test]
+fn errors_reach_the_guest_as_linux_errnos() {
+    for (host, linux) in [
+        (libc::ENOENT, 2),
+        (libc::EACCES, 13),
+        (libc::EXDEV, 18),
+        (libc::ESTALE, 116),
+        (libc::ENAMETOOLONG, 36),
+        (libc::ENOTEMPTY, 39),
+        (libc::ELOOP, 40),
+        (libc::EOVERFLOW, 75),
+        (libc::ENOTSUP, 95),
+        (libc::EOPNOTSUPP, 95),
+    ] {
+        assert_eq!(linux_errno(host), linux, "host errno {host}");
+        assert_eq!(err(host).raw_os_error(), Some(linux));
+    }
 }
 
 #[test]
@@ -179,8 +212,9 @@ fn open_and_create_send_only_the_protocol_flags() {
     let view = Arc::new(view);
     let v = view.clone();
     let open = thread::spawn(move || {
-        let flags = libc::O_WRONLY | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CREAT | 0x8000;
-        v.open(CTX, 9, true, flags as u32).unwrap()
+        // Guest (Linux) values; 0x8000 is no flag the view keeps.
+        let flags = guest::O_WRONLY | guest::O_TRUNC | guest::O_CREAT | 0x8000;
+        v.open(CTX, 9, true, flags).unwrap()
     });
     assert_eq!(
         peer.answer(Ok(&Reply::Handle(4))),
@@ -195,14 +229,14 @@ fn open_and_create_send_only_the_protocol_flags() {
 
     let v = view.clone();
     let create = thread::spawn(move || {
-        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_APPEND | libc::O_CLOEXEC;
+        let flags = guest::O_RDWR | guest::O_CREAT | guest::O_EXCL | guest::O_APPEND | guest::O_CLOEXEC;
         v.create(
             CTX,
             9,
             c"new",
             0o4777,
             false,
-            flags as u32,
+            flags,
             0o022,
             Extensions::default(),
         )

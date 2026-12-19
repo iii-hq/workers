@@ -25,6 +25,12 @@
 //! until the proxy ends the stream: no reply write of the proxy fails
 //! before it reads the `ABORT`, so the proxy never takes the end for an
 //! orderly close.
+//!
+//! macOS (R8): the guest speaks Linux values, the proxy and this host
+//! macOS ones. OPEN and CREATE flags go to host values before the mask
+//! (`translate_open_flags`); every error, the proxy's and this view's, goes
+//! to its Linux errno (`linux_errno`) as the FUSE reply. RENAME flags and
+//! file modes are the same numbers on both.
 use crate::tree_proto::{self, Attr, RawReply, Reply, Request, TOP, VERSION};
 use crate::{
     AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, GetxattrReply,
@@ -38,7 +44,7 @@ use std::{
     io::{Read, Write},
     net::Shutdown,
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::AsRawFd,
         unix::fs::FileExt,
         unix::net::UnixStream,
     },
@@ -52,13 +58,50 @@ use std::{
 };
 
 const ZERO: Duration = Duration::ZERO;
+/// Host values: OPEN and CREATE flags are host values after `host_flags`.
 const OPEN_FLAGS: u32 = (libc::O_ACCMODE | libc::O_APPEND | libc::O_TRUNC) as u32;
 const CREATE_FLAGS: u32 = OPEN_FLAGS | libc::O_EXCL as u32;
 /// The smallest page the proxy accepts: one entry with a 255-byte name.
 const MIN_PAGE: u32 = 18 + tree_proto::MAX_NAME as u32;
 
+/// The FUSE error for the host errno `code` (macOS: its Linux value).
 fn err(code: i32) -> io::Error {
-    io::Error::from_raw_os_error(code)
+    io::Error::from_raw_os_error(linux_errno(code))
+}
+
+/// The Linux errno of the host errno `code`, as a FUSE reply carries it.
+/// Linux: `code`. macOS: the shared map; `ENOTSUP` is Linux `EOPNOTSUPP`
+/// (one value there); an errno with no Linux twin is `EIO`.
+#[cfg(target_os = "linux")]
+pub fn linux_errno(code: i32) -> i32 {
+    code
+}
+
+#[cfg(target_os = "macos")]
+pub fn linux_errno(code: i32) -> i32 {
+    use crate::backends::shared::platform;
+    if code == libc::ENOTSUP {
+        return platform::eopnotsupp().raw_os_error().unwrap_or(95);
+    }
+    platform::linux_error(io::Error::from_raw_os_error(code))
+        .raw_os_error()
+        .unwrap_or(5)
+}
+
+/// A host `io::Error` as a FUSE error (`EIO` when it has no errno).
+fn linux(e: io::Error) -> io::Error {
+    err(e.raw_os_error().unwrap_or(libc::EIO))
+}
+
+/// OPEN and CREATE flags from the guest (Linux values) as host values.
+#[cfg(target_os = "linux")]
+fn host_flags(flags: u32) -> u32 {
+    flags
+}
+
+#[cfg(target_os = "macos")]
+fn host_flags(flags: u32) -> u32 {
+    crate::backends::passthroughfs::inode::translate_open_flags(flags as i32) as u32
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -440,8 +483,9 @@ fn stat(a: &Attr, (uid, gid): (u32, u32)) -> io::Result<stat64> {
     s.st_ino = a.node;
     s.st_uid = uid;
     s.st_gid = gid;
-    s.st_mode = a.mode;
-    s.st_nlink = a.nlink as _;
+    s.st_mode = a.mode as _;
+    // macOS `nlink_t` is u16: saturate, never wrap.
+    s.st_nlink = a.nlink.try_into().unwrap_or(!0);
     s.st_size = a.size.try_into().map_err(|_| err(libc::EOVERFLOW))?;
     s.st_blocks = a.blocks.try_into().map_err(|_| err(libc::EOVERFLOW))?;
     s.st_blksize = a.blksize as _;
@@ -476,7 +520,7 @@ fn time(sec: i64, nsec: i64) -> tree_proto::Time {
 fn take(r: &mut dyn ZeroCopyReader, size: usize) -> io::Result<Vec<u8>> {
     let mut data = vec![0; size];
     if let Some(r) = r.as_sequential_reader() {
-        r.read_exact(&mut data)?;
+        r.read_exact(&mut data).map_err(linux)?;
         return Ok(data);
     }
     let file = memfd()?;
@@ -497,7 +541,7 @@ fn give(w: &mut dyn ZeroCopyWriter, data: &[u8]) -> io::Result<usize> {
         return Ok(0);
     }
     if let Some(w) = w.as_sequential_writer() {
-        w.write_all(data)?;
+        w.write_all(data).map_err(linux)?;
         return Ok(data.len());
     }
     let file = memfd()?;
@@ -505,7 +549,17 @@ fn give(w: &mut dyn ZeroCopyWriter, data: &[u8]) -> io::Result<usize> {
     w.write_from(&file, data.len(), 0)
 }
 
+/// The bounce file of `take` and `give`. Unused with the vendored server
+/// (its reader and writer are sequential). macOS has no `memfd_create`:
+/// `EIO` there, fail closed.
+#[cfg(target_os = "macos")]
 fn memfd() -> io::Result<File> {
+    Err(err(libc::EIO))
+}
+
+#[cfg(target_os = "linux")]
+fn memfd() -> io::Result<File> {
+    use std::os::fd::FromRawFd;
     // SAFETY: static NUL-terminated name; the new fd is ours.
     let fd = unsafe { libc::memfd_create(c"tree-view".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
@@ -585,10 +639,13 @@ impl DynFileSystem for TreeViewFs {
         if bits == 0 {
             return self.getattr(ctx, node, None);
         }
+        // `mode_t` is u16 on macOS.
+        #[allow(clippy::unnecessary_cast)]
+        let mode = attr.st_mode as u32 & 0o7777;
         let req = Request::Setattr {
             node,
             valid: bits,
-            mode: attr.st_mode & 0o7777,
+            mode,
             size: if bits & set::SIZE != 0 {
                 attr.st_size.try_into().map_err(|_| err(libc::EINVAL))?
             } else {
@@ -701,7 +758,7 @@ impl DynFileSystem for TreeViewFs {
     ) -> io::Result<(Option<u64>, OpenOptions)> {
         match self.call(Request::Open {
             node,
-            flags: flags & OPEN_FLAGS,
+            flags: host_flags(flags) & OPEN_FLAGS,
         })? {
             Reply::Handle(h) => Ok((Some(h), OpenOptions::empty())),
             _ => Err(wrong()),
@@ -722,7 +779,7 @@ impl DynFileSystem for TreeViewFs {
         match self.call(Request::Create {
             parent,
             mode: mode & !umask & 0o7777,
-            flags: flags & CREATE_FLAGS,
+            flags: host_flags(flags) & CREATE_FLAGS,
             name: name(n)?,
         })? {
             Reply::Created(a, h) => Ok((entry(&a, self.owner)?, Some(h), OpenOptions::empty())),

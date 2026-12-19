@@ -9,6 +9,7 @@ mod export;
 mod host;
 
 pub(crate) use client::Client;
+#[cfg_attr(sealed_hvf, allow(unused_imports))] // R8: the macOS manager lands with D.
 pub(crate) use host::Owner;
 
 /// Raise this process's soft `RLIMIT_NOFILE` to its hard limit before the
