@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::media::{blank_images, not_shown, unresolved};
 use crate::permission::single_line;
+use crate::wire::{MAX_TERMINAL_BYTES, shown};
 
 /// Tool results are capped like iii's own.
 pub const MAX_RESULT_BYTES: usize = 256 * 1024;
@@ -121,6 +122,11 @@ struct Call {
     /// is built from these.
     content: Option<Value>,
     raw_output: Option<Value>,
+    /// The raw output a v1 agent gave only in `_meta.terminal_output` (Zed's
+    /// convention, pi-acp's shell), its last `MAX_TERMINAL_BYTES`. Kept past
+    /// the result until `_meta.terminal_exit`: a replay sends it after.
+    terminal: Option<String>,
+    exited: bool,
 }
 
 pub struct Mapper {
@@ -270,7 +276,7 @@ impl Mapper {
     }
 
     /// `update` is a `tool_call` or `tool_call_update` of a call that has
-    /// its result already: nothing it carries is written.
+    /// its result already: none of its pictures is written.
     pub fn settled(&self, update: &Value) -> bool {
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
         matches!(kind, Some("tool_call" | "tool_call_update"))
@@ -396,14 +402,21 @@ impl Mapper {
                 out.extend(self.close(StopReason::Error));
             }
         }
-        let pending: Vec<String> = self
+        let pending: Vec<(String, String)> = self
             .calls
             .iter()
             .filter(|c| !c.done && !c.detached)
-            .map(|c| c.id.clone())
+            .map(|c| {
+                let output = c.terminal.as_deref().map(shown).unwrap_or_default();
+                let line = match output.trim_end() {
+                    "" => NO_RESULT.to_string(),
+                    output => format!("{output}\n\n{NO_RESULT}"),
+                };
+                (c.id.clone(), cap(line))
+            })
             .collect();
-        for id in pending {
-            out.extend(self.result(&id, vec![text(NO_RESULT)], Value::Null, true));
+        for (id, line) in pending {
+            out.extend(self.result(&id, vec![text(&line)], Value::Null, true));
         }
         out
     }
@@ -615,14 +628,58 @@ impl Mapper {
         if let Some(raw) = present(update, "rawOutput").filter(|_| !call.done) {
             call.raw_output = Some(raw.clone());
         }
+        let meta = update.get("_meta");
+        let data = meta
+            .and_then(|m| m.pointer("/terminal_output/data"))
+            .and_then(Value::as_str);
+        if !call.done && (data.is_some() || meta.is_some_and(|m| m.get("terminal_info").is_some()))
+        {
+            call.terminal.get_or_insert_default();
+        }
+        if let (Some(data), Some(output)) = (data, &mut call.terminal) {
+            // shortcut: pi-acp resends pi's whole window once pi cuts its output (2000 lines or 50 KB), so earlier lines can repeat above it; drop the shortcut once pi-acp sends only the new part.
+            output.push_str(data);
+            if output.len() > MAX_TERMINAL_BYTES {
+                let cut = output.ceil_char_boundary(output.len() - MAX_TERMINAL_BYTES);
+                output.drain(..cut);
+            }
+        }
+        call.exited |= meta.is_some_and(|m| m.get("terminal_exit").is_some());
+        if call.done {
+            // A replay gives a command's final status first and its output after.
+            let output = call
+                .terminal
+                .as_deref()
+                .filter(|_| data.is_some())
+                .map(shown);
+            if call.exited {
+                call.terminal = None;
+            }
+            if let Some(output) = output {
+                let entry_id = result_id(&self.turn_id, id);
+                out.push(Write::UpdateResult {
+                    entry_id,
+                    content: vec![text(&cap(output))],
+                });
+                return out;
+            }
+        }
         match update.get("status").and_then(Value::as_str) {
             Some(status @ ("completed" | "failed")) => {
                 let content = self.result_content(at);
                 out.extend(self.result(id, content, Value::Null, status == "failed"));
             }
             _ if !call.done => {
-                if let Some(content) = present(update, "content") {
-                    let progress = json!(cap(content_lines(content).join("\n")));
+                let lines = present(update, "content").map(content_lines);
+                let progress = match (lines, &call.terminal) {
+                    (Some(lines), _) if !lines.is_empty() => Some(lines.join("\n")),
+                    (_, Some(output)) if data.is_some() && !has_text(call.content.as_ref()) => {
+                        Some(shown(output))
+                    }
+                    (lines, _) => lines.map(|lines| lines.join("\n")),
+                };
+                if let Some(progress) = progress {
+                    let progress = json!(cap(progress));
                     let writes = self.rewrite_call(id, |arguments| {
                         let changed = arguments["progress"] != progress;
                         arguments["progress"] = progress;
@@ -663,7 +720,8 @@ impl Mapper {
             blank_images(raw, &known);
         }
         let merged = json!({"content": call.content, "rawOutput": raw});
-        let mut content: Vec<Value> = result_text(&merged, !images.is_empty())
+        let terminal = call.terminal.as_deref().map(shown);
+        let mut content: Vec<Value> = result_text(&merged, terminal, !images.is_empty())
             .map(|t| text(&cap(t)))
             .into_iter()
             .collect();
@@ -756,6 +814,8 @@ impl Mapper {
             detached: false,
             content: None,
             raw_output: None,
+            terminal: None,
+            exited: false,
         });
         self.edit(|m| {
             m.blocks.push(block);
@@ -778,6 +838,9 @@ impl Mapper {
         // Read already: a settled call's output is not kept for the mapper's life.
         let content_kept = call.content.take();
         call.raw_output = None;
+        if call.exited {
+            call.terminal = None;
+        }
         let function_id = call.function_id.clone();
         // Nor are its pictures' bytes: `content` was built from them, or
         // `finish` settles the call without them.
@@ -982,18 +1045,26 @@ fn present<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// The text content of a finished call and one line per diff; without
-/// either, its raw output as JSON; without that, `(no output)`, unless the
-/// call has pictures to show, which say it then.
-fn result_text(update: &Value, pictures: bool) -> Option<String> {
+/// either, its terminal's output; without that, its raw output as JSON;
+/// without that, `(no output)`, unless the call has pictures to show, which
+/// say it then.
+fn result_text(update: &Value, terminal: Option<String>, pictures: bool) -> Option<String> {
     let lines = update.get("content").map(content_lines).unwrap_or_default();
     if !lines.is_empty() {
         return Some(lines.join("\n"));
+    }
+    if let Some(output) = terminal.filter(|t| !t.is_empty()) {
+        return Some(output);
     }
     match present(update, "rawOutput") {
         Some(raw) => Some(raw.to_string()),
         None if pictures => None,
         None => Some("(no output)".to_string()),
     }
+}
+
+fn has_text(content: Option<&Value>) -> bool {
+    content.is_some_and(|c| !content_lines(c).is_empty())
 }
 
 /// A tool call's `content`: its text, and one line per diff.
@@ -2156,5 +2227,216 @@ mod tests {
         }
         let no_id = json!({"sessionUpdate": "compaction_update", "status": "completed"});
         assert!(m.update(&no_id).is_empty());
+    }
+
+    /// pi-acp's first frame of a shell command: a terminal item and
+    /// `_meta.terminal_info`, no text.
+    fn bash_call(status: &str) -> Value {
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "b1",
+            "title": "ls",
+            "kind": "execute",
+            "status": status,
+            "content": [{"type": "terminal", "terminalId": "b1"}],
+            "_meta": {"terminal_info": {"terminal_id": "b1", "cwd": "/work"}},
+        })
+    }
+
+    /// pi-acp's later frames: the output only in `_meta.terminal_output`, the
+    /// end in `_meta.terminal_exit`.
+    fn bash_output(status: &str, data: Option<&str>, exit: Option<i64>) -> Value {
+        let mut meta = json!({});
+        if let Some(data) = data {
+            meta["terminal_output"] = json!({"terminal_id": "b1", "data": data});
+        }
+        if let Some(code) = exit {
+            meta["terminal_exit"] = json!({"terminal_id": "b1", "exit_code": code, "signal": null});
+        }
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": status, "_meta": meta})
+    }
+
+    /// The content and error flag of the last result in `writes`.
+    fn last_result(writes: &[Write]) -> (Vec<Value>, bool) {
+        match writes.last() {
+            Some(Write::AppendResult {
+                content, is_error, ..
+            }) => (content.clone(), *is_error),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn progress_of(writes: &[Write]) -> Value {
+        let [Write::Stream { content, .. }] = writes else {
+            panic!("{writes:?}")
+        };
+        content[0]["arguments"]["progress"].clone()
+    }
+
+    #[test]
+    fn a_commands_meta_output_is_its_progress_then_its_result_when_the_last_frame_has_only_the_exit()
+     {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("pending"));
+        // pi's first, empty, partial result.
+        assert!(m.update(&bash_output("in_progress", None, None)).is_empty());
+        let writes = m.update(&bash_output("in_progress", Some("a.txt\n"), None));
+        assert_eq!(progress_of(&writes), "a.txt\n");
+        let writes = m.update(&bash_output("in_progress", Some("b.txt\n"), None));
+        assert_eq!(progress_of(&writes), "a.txt\nb.txt\n");
+        let writes = m.update(&bash_output("completed", None, Some(0)));
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(matches!(&writes[0], Write::CloseAssistant { .. }));
+        assert_eq!(last_result(&writes), (vec![text("a.txt\nb.txt\n")], false));
+    }
+
+    #[test]
+    fn a_short_command_settles_with_the_output_its_last_frame_carries() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let writes = m.update(&bash_output("completed", Some("ok\n"), Some(0)));
+        assert_eq!(last_result(&writes), (vec![text("ok\n")], false));
+    }
+
+    #[test]
+    fn a_failed_command_keeps_the_agents_own_exit_line_and_gets_none_added() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let out = "boom\n\nCommand exited with code 2";
+        let writes = m.update(&bash_output("failed", Some(out), Some(1)));
+        assert_eq!(last_result(&writes), (vec![text(out)], true));
+    }
+
+    #[test]
+    fn a_command_that_printed_nothing_keeps_no_output() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let writes = m.update(&bash_output("completed", None, Some(0)));
+        assert_eq!(last_result(&writes), (vec![text("(no output)")], false));
+    }
+
+    #[test]
+    fn text_content_wins_over_meta_terminal_output() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let mut both = bash_output("in_progress", Some("raw\n"), None);
+        both["content"] = completed("b1", "text")["content"].clone();
+        assert_eq!(progress_of(&m.update(&both)), "text");
+        // Output alone leaves the text in the card.
+        assert!(
+            m.update(&bash_output("in_progress", Some("more\n"), None))
+                .is_empty()
+        );
+        let writes = m.update(&bash_output("completed", None, Some(0)));
+        assert_eq!(last_result(&writes), (vec![text("text")], false));
+    }
+
+    #[test]
+    fn meta_output_drops_escape_sequences_and_keeps_its_last_64_kib_on_a_character_boundary() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let out = "\x1b[32mok\x1b[0m\r\n50%\r100%\n";
+        let writes = m.update(&bash_output("completed", Some(out), Some(0)));
+        assert_eq!(last_result(&writes), (vec![text("ok\n100%\n")], false));
+
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let half = "é".repeat(MAX_TERMINAL_BYTES / 3);
+        m.update(&bash_output("in_progress", Some(&half), None));
+        // An odd total puts the 64 KiB cut inside a character.
+        let writes = m.update(&bash_output(
+            "completed",
+            Some(&format!("{half}!")),
+            Some(0),
+        ));
+        let (content, _) = last_result(&writes);
+        let out = content[0]["text"].as_str().unwrap();
+        assert!(out.len() <= MAX_TERMINAL_BYTES && out.len() > MAX_TERMINAL_BYTES - 2);
+        assert!(out.starts_with('é') && out.ends_with("é!"), "{}", &out[..8]);
+        assert!(!out.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn identical_repeated_output_is_appended_whole() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let lines = "ok\n".repeat(200);
+        m.update(&bash_output("in_progress", Some(&lines), None));
+        m.update(&bash_output("in_progress", Some(&lines), None));
+        let writes = m.update(&bash_output("completed", None, Some(0)));
+        assert_eq!(last_result(&writes), (vec![text(&lines.repeat(2))], false));
+    }
+
+    #[test]
+    fn a_stopped_command_keeps_its_partial_output() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        m.update(&bash_output("in_progress", Some("partial\n"), None));
+        let stopped =
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": "failed"});
+        let writes = m.update(&stopped);
+        assert_eq!(last_result(&writes), (vec![text("partial\n")], true));
+    }
+
+    #[test]
+    fn finish_puts_a_running_commands_output_before_the_no_result_line() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        m.update(&bash_output("in_progress", Some("partial\n"), None));
+        let writes = m.finish(End::Stop(StopReason::Aborted));
+        let line = format!("partial\n\n{NO_RESULT}");
+        assert_eq!(last_result(&writes), (vec![text(&line)], true));
+    }
+
+    #[test]
+    fn a_replayed_commands_output_after_its_final_status_becomes_its_result() {
+        let mut m = Mapper::new("t1");
+        let writes = m.update(&bash_call("completed"));
+        assert_eq!(last_result(&writes), (vec![text("(no output)")], false));
+        assert_eq!(
+            m.update(&bash_output("completed", Some("a.txt\n"), Some(0))),
+            vec![Write::UpdateResult {
+                entry_id: "e_t1_b1".into(),
+                content: vec![text("a.txt\n")],
+            }]
+        );
+        // Its terminal exited: nothing changes it any more.
+        assert!(
+            m.update(&bash_output("completed", Some("x"), None))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn frames_without_terminal_meta_map_as_before() {
+        let mut m = Mapper::new("t1");
+        let other_meta = json!({"claudeCode": {"toolName": "Bash"}});
+        let mut call = ls_call();
+        call["_meta"] = other_meta.clone();
+        m.update(&call);
+        let mut nothing = progress("c1", "x");
+        nothing["content"] = Value::Null;
+        nothing["_meta"] = other_meta.clone();
+        assert_eq!(m.update(&nothing), vec![]);
+        let mut done = completed("c1", "a.txt");
+        done["_meta"] = other_meta.clone();
+        let writes = m.update(&done);
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert_eq!(last_result(&writes), (vec![text("a.txt")], false));
+        for late in [
+            completed("c1", "late"),
+            progress("c1", "late"),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+                   "content": null, "rawOutput": {"n": 1}, "_meta": other_meta}),
+        ] {
+            assert_eq!(m.update(&late), vec![], "{late}");
+        }
+        // No content and no raw output: `(no output)`, and nothing after it.
+        let empty = json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "x",
+                           "status": "completed", "content": null});
+        let writes = m.update(&empty);
+        assert_eq!(last_result(&writes), (vec![text("(no output)")], false));
+        let bare = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "_meta": {}});
+        assert_eq!(m.update(&bare), vec![]);
     }
 }
