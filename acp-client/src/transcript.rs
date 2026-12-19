@@ -2480,6 +2480,21 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_calls_picture_result_stays_when_a_later_update_brings_text() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                          "status": "completed",
+                          "content": [{"type": "content", "content": image("a_1", "QUJD")}]});
+        let writes = m.update_prepared(&done);
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content, &vec![image("a_1", "QUJD")]);
+        assert!(m.update(&completed("c1", "late")).is_empty());
+    }
+
+    #[test]
     fn a_finished_calls_own_text_result_stays() {
         let mut m = Mapper::new("t1");
         m.update(&ls_call());
