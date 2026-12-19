@@ -320,7 +320,18 @@ pub async fn get(ctx: &Ctx) -> Result<FederationResponse, Error> {
             .setting(ALLOWANCE)
             .ok()
             .flatten()
-            .and_then(|text| serde_json::from_str(&text).ok()),
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .map(|mut allowance| {
+                // When it arrived, so the UI can show its age against `fleet_budgets_stale_s`.
+                allowance["received_at"] = json!(
+                    ctx.store
+                        .setting(ALLOWANCE_AT)
+                        .ok()
+                        .flatten()
+                        .and_then(|t| t.parse::<i64>().ok())
+                );
+                allowance
+            }),
         link: link(ctx).await,
     })
 }
