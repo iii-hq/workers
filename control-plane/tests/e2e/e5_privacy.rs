@@ -9,10 +9,26 @@
 //! killed), in `activities::history`, `resources::usage`, `federation::view`,
 //! `federation::history`, `activities::get`, or in the control plane's log.
 //!
+//! The DB scan covers the job sentinels only: the local audit of commands
+//! (`commands::list {origin:'cloud'}`, `detail`) may hold the words of a
+//! provider that refused work from iii cloud, because it never leaves the
+//! machine. The second test, `a_refusal_keeps_the_input_it_names_on_the_machine`,
+//! checks that case: a work offer refused by the provider with a sentinel in
+//! its input puts the sentinel in nothing sent to iii cloud.
+//!
 //! Not covered: a browser tab's URL query and fragment (no browser in the
 //! stack).
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use hpke::aead::AesGcm256;
+use hpke::kdf::HkdfSha256;
+use hpke::kem::X25519HkdfSha256;
+use hpke::{Deserializable, OpModeS, Serializable, single_shot_seal};
+use iii_sdk::RegisterFunction;
 
 use serde_json::{Value, json};
 
@@ -247,6 +263,151 @@ async fn no_secret_of_a_job_is_stored_answered_or_logged() {
             .iter()
             .any(|f| f.starts_with("control-plane.db:")),
         "no control-plane.db in {data:?}: {seen_files:?}"
+    );
+    assert!(leaks.is_empty(), "E5 found:\n- {}", leaks.join("\n- "));
+}
+
+const CLOUD_MACHINE: &str = "0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a";
+
+/// The input of a work offer sealed for this machine, as iii cloud does.
+fn seal(public_key: &str, work: &str, kind: &str, input: &Value) -> Value {
+    let pk =
+        <X25519HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(&B64.decode(public_key).unwrap())
+            .unwrap();
+    let (enc, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+        &OpModeS::Base,
+        &pk,
+        b"iii-fleet-work-v1",
+        input.to_string().as_bytes(),
+        format!("{work}:{CLOUD_MACHINE}:{kind}").as_bytes(),
+    )
+    .unwrap();
+    json!({ "enc": B64.encode(enc.to_bytes()), "ct": B64.encode(ct) })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_keeps_the_input_it_names_on_the_machine() {
+    let Some(mut stack) = Stack::start("e5b", Parts::all()).await else {
+        return;
+    };
+    let caller = stack.start_control_plane().await;
+    let secret = sentinel("node");
+
+    // The stand-in for the iii-cloud worker: the machine it is linked as, and
+    // what it is told when the shared state changes.
+    let cloud = connect(&stack.url, "iii-cloud-fake").await;
+    cloud.register_function(
+        "iii-cloud::machine::status",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, iii_sdk::Error>(json!({ "state": "linked", "machine_id": CLOUD_MACHINE }))
+        }),
+    );
+    let told: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = told.clone();
+    cloud.register_function(
+        "iii-cloud::on-federation",
+        RegisterFunction::new(move |event: Value| {
+            sink.lock().unwrap().push(event);
+            Ok::<_, iii_sdk::Error>(json!({ "ok": true }))
+        }),
+    );
+    cloud.observe(
+        iii_sdk::Source::function("control-plane::on-federation-changed")
+            .capture([iii_sdk::Capture::Input]),
+        "iii-cloud::on-federation",
+    );
+
+    let folder = stack.root.join("data/work");
+    let created = ok(
+        &caller,
+        "harness::projects::create",
+        json!({ "name": "e2e-refusal", "color": "teal", "folders": [folder.display().to_string()] }),
+    )
+    .await;
+    let project = created["project"]["id"]
+        .as_str()
+        .or_else(|| created["id"].as_str())
+        .unwrap_or_else(|| panic!("no project id in {created}"))
+        .to_owned();
+    let shared = ok(
+        &caller,
+        "control-plane::federation::set",
+        json!({
+            "sharing": true, "history_sync": true, "projects": { project.clone(): true },
+            "accept_work": { "enabled": true, "kinds": ["workflow.run"] },
+        }),
+    )
+    .await;
+    let public_key = shared["public_key"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| None)
+        .unwrap_or_default();
+    let public_key = if public_key.is_empty() {
+        ok(&caller, "control-plane::federation::get", json!({})).await["public_key"]
+            .as_str()
+            .expect("the machine's public key")
+            .to_owned()
+    } else {
+        public_key
+    };
+
+    // A run whose output names a node that does not exist: the workflow worker
+    // refuses it, and its words repeat the name.
+    let input = json!({ "definition": { "nodes": { "a": { "task": "t" } }, "output": secret } });
+    let sealed = seal(&public_key, "w-refused", "workflow.run", &input);
+    let now = now_ms();
+    let command = json!({
+        "id": format!("cmd-{}", uuid::Uuid::new_v4()), "machine_id": CLOUD_MACHINE,
+        "kind": "work.offer", "issued_by": { "platform": "web" },
+        "issued_at": now, "expires_at": now + 60_000,
+        "payload": {
+            "work_id": "w-refused", "kind": "workflow.run", "label": "x",
+            "project_id": project, "mode": "machine", "sealed": sealed,
+        },
+    });
+    let answer = ok(
+        &cloud,
+        "control-plane::remote::execute",
+        json!({ "command": command }),
+    )
+    .await;
+    assert_eq!(answer["status"], "refused", "{answer}");
+    assert_eq!(answer["reason"], "invalid_input", "{answer}");
+
+    let mut leaks: Vec<String> = Vec::new();
+    let mut check = |name: &str, value: &Value| {
+        if value.to_string().contains(&secret) {
+            leaks.push(format!("{name} has {secret}: {value}"));
+        }
+    };
+    check("the answer of remote::execute", &answer);
+    let view = ok(&caller, "control-plane::federation::view", json!({})).await;
+    check("federation::view", &view);
+    let history = ok(
+        &caller,
+        "control-plane::federation::history",
+        json!({ "after_seq": 0 }),
+    )
+    .await;
+    check("federation::history", &history);
+    for event in told.lock().unwrap().iter() {
+        check("an event for iii cloud", event);
+    }
+
+    // The words stay in the local audit, where the person can read them.
+    let audit = ok(
+        &caller,
+        "control-plane::commands::list",
+        json!({ "origin": "cloud" }),
+    )
+    .await;
+    let row = audit["commands"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r.to_string().contains(&secret)));
+    assert!(
+        row.is_some_and(|r| r["detail"].as_str().is_some_and(|d| d.contains(&secret))),
+        "the local audit has no `detail` with the provider's words: {audit}"
     );
     assert!(leaks.is_empty(), "E5 found:\n- {}", leaks.join("\n- "));
 }
