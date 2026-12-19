@@ -14,8 +14,47 @@ use iii_activity::{
     ActivityRecord, CommandRequest, CommandResponse, ExecutionContext, Handlers, KindManifest,
     ObservedState, ProviderManifest, ProviderRuntime, SnapshotPage, with_context,
 };
-use iii_sdk::Error;
+use iii_sdk::{Error, RegisterFunction};
 use serde_json::{Value, json};
+
+#[tokio::test]
+async fn projects_read_before_the_harness_is_up_are_named_once_it_answers() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    // At boot the Activity page can ask before the harness is up.
+    let early = call(&caller, "control-plane::projects::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(early["projects"], json!([]));
+    // The harness comes up later and its projects did not change, so it says nothing.
+    let harness = connect(&engine.url, "harness-fake").await;
+    harness.register_function(
+        "harness::projects::list",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "projects": [{ "id": "p1", "name": "Loja" }] }))
+        }),
+    );
+    let named = until(10, || async {
+        let list = call(&caller, "control-plane::projects::list", json!({}))
+            .await
+            .ok()?;
+        list["projects"]
+            .as_array()?
+            .iter()
+            .any(|p| p["id"] == "p1" && p["name"] == "Loja")
+            .then_some(())
+    })
+    .await;
+    assert!(
+        named.is_some(),
+        "a read that failed is not kept: the next one finds the harness's projects"
+    );
+}
 
 #[tokio::test]
 async fn a_person_previews_executes_and_the_audit_remembers() {

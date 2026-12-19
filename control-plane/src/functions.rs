@@ -272,29 +272,10 @@ fn check_relation(ctx: &Ctx, req: &RelationRequest) -> Result<(), Error> {
     Ok(())
 }
 
-/// The projects the harness knows (cached until it says they changed), with
-/// counts from the inventory; without the harness, the ids the activities carry.
+/// The projects the harness knows, with counts from the inventory; without
+/// the harness, the ids the activities carry.
 async fn projects(ctx: &Ctx) -> Result<ProjectsResponse, Error> {
-    let known = ctx.projects_cache();
-    let known = match known {
-        Some(known) => known,
-        None => {
-            let fetched = ctx
-                .iii
-                .call(iii_sdk::CallRequest {
-                    function_id: "harness::projects::list".into(),
-                    payload: serde_json::json!({ "version": 2 }),
-                    action: None,
-                    timeout_ms: Some(2_000),
-                })
-                .await
-                .ok()
-                .and_then(|answer| answer["projects"].as_array().cloned())
-                .unwrap_or_default();
-            ctx.set_projects_cache(fetched.clone());
-            fetched
-        }
-    };
+    let known = crate::federation::project_list(ctx).await;
     let scope = read_scope(ctx);
     let counts = ctx.store.project_counts().map_err(db)?;
     let mut projects: Vec<Value> = Vec::new();

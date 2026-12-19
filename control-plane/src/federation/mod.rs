@@ -171,37 +171,46 @@ pub fn machine_name(store: &Store) -> String {
     store.setting(NAME).ok().flatten().unwrap_or_else(hostname)
 }
 
-/// The projects the harness knows (`id`, `name`), cached until it says they changed.
-pub async fn known_projects(ctx: &Ctx) -> Vec<(String, String)> {
-    let list = match ctx.projects_cache() {
-        Some(list) => list,
-        None => {
-            let fetched = ctx
-                .iii
-                .call(CallRequest {
-                    function_id: "harness::projects::list".into(),
-                    payload: json!({ "version": 2 }),
-                    action: None,
-                    timeout_ms: Some(2_000),
-                })
-                .await
-                .ok()
-                .and_then(|answer| answer["projects"].as_array().cloned())
-                .unwrap_or_default();
-            ctx.set_projects_cache(fetched.clone());
-            fetched
+/// The harness's projects, cached until it says they changed. A read that
+/// fails (the harness is not up yet, as at boot) is not kept: the next one
+/// asks again, so a project does not stay shown by its id.
+pub async fn project_list(ctx: &Ctx) -> Vec<Value> {
+    if let Some(list) = ctx.projects_cache() {
+        return list;
+    }
+    let fetched = ctx
+        .iii
+        .call(CallRequest {
+            function_id: "harness::projects::list".into(),
+            payload: json!({ "version": 2 }),
+            action: None,
+            timeout_ms: Some(2_000),
+        })
+        .await
+        .ok()
+        .and_then(|answer| answer["projects"].as_array().cloned());
+    match fetched {
+        Some(list) => {
+            ctx.set_projects_cache(list.clone());
+            list
         }
-    };
-    list.iter()
+        None => Vec::new(),
+    }
+}
+
+/// The projects the harness knows (`id`, `name`).
+pub async fn known_projects(ctx: &Ctx) -> Vec<(String, String)> {
+    project_list(ctx)
+        .await
+        .iter()
         .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
         .collect()
 }
 
 /// The folders of a project on this machine; they never leave it.
 pub async fn folders_of(ctx: &Ctx, project: &str) -> Vec<String> {
-    known_projects(ctx).await;
-    ctx.projects_cache()
-        .unwrap_or_default()
+    project_list(ctx)
+        .await
         .iter()
         .find(|p| p["id"].as_str() == Some(project))
         .and_then(|p| p["folders"].as_array().cloned())
