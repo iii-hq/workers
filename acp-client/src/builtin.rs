@@ -175,6 +175,7 @@ pub const BUILTINS: &[Builtin] = &[
     row("kimi", "Kimi Code", "kimi", &["acp"]),
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
+    row("pi", "pi", "pi-acp", &[]),
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -579,7 +580,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 30);
+        assert_eq!(BUILTINS.len(), 31);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -590,6 +591,7 @@ mod tests {
                 &["exec", "--output-format", "acp-daemon"][..],
             ),
             ("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[][..]),
+            ("pi", "pi", "pi-acp", &[][..]),
             (
                 "qwen",
                 "Qwen Code",
@@ -642,7 +644,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[29].key, "vibe");
+        assert_eq!(BUILTINS[30].key, "vibe");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }

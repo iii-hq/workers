@@ -154,10 +154,13 @@ The agent CLIs the worker knows:
 | `kimi` | Kimi Code | `kimi acp` | ACP registry |
 | `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
 | `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
+| `pi` | pi | `pi-acp` | ACP registry |
 | `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
 | `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
 | `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
+
+The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi).
 
 ## Conversations
 
@@ -312,3 +315,96 @@ The built-in `codex` speaks version 2 of ACP with the adapter, while `protocol_v
 Not there yet: work Codex keeps running in the background after a turn, the lines a file change adds and removes (the card names the file), going back to an earlier point of a session or forking it, the harness capability `retry`, the details beyond the question and its reason that Codex sends with a permission request, and steering a message that has files attached.
 
 Version 2 was run live with adapter 2.13.0 as an own entry of a test build, on Linux, with a stand-in for the engine (not through a running engine or the ADE): a plain turn; a command, with its output in the card and as the result; a message sent while the command ran, which Codex followed; a permission card in `read-only` mode, with Codex's question and its reason; the effort and the mode set for a turn; a turn stopped while Codex worked; and a session's earlier messages copied with the command and its output. Not run live on version 2: sub-agents, plans, `/review` and `/compact`, an adapter that refuses version 2, a signed-out Codex, a command that fails, and the cards as a console draws them. The rest of this section comes from the adapter's code and the fake agent's tests.
+
+## pi
+
+The `pi` [built-in](#built-in-agents) runs pi, the pi coding agent, through `pi-acp`, a community ACP adapter that speaks ACP version 1.
+
+**Warning:** pi runs its tools, shell commands and file writes and edits included, without asking: it has no approval mode. So no permission card opens for pi's own tools, whatever `auto_allow` says. To be asked, add the extension below.
+
+**What it needs.** `pi-acp` and `pi`, both on the agent PATH:
+
+```bash
+npm install -g @earendil-works/pi-coding-agent pi-acp
+```
+
+With `pi-acp` but no `pi`, pi shows as `soon`, and its `detail` says pi could not start. The install command in that `detail` is cut: use the one above. The 5-minute recheck does not start a built-in that failed again until its own file (`pi-acp`) changes, so after you install `pi`, probe it, or restart the worker:
+
+```bash
+iii call acp-client::agents::probe --json '{"agent":"pi"}'
+```
+
+**Sign-in.** On Linux and macOS, **Sign in** in Settings › Harnesses opens pi in a terminal in the app. Type `/login`, finish the sign-in, then quit pi with `/quit`. The worker then probes pi, and the sign-in ends once pi opens a session.
+
+**Command output** shows in the tool card and as the result, live and in a session's earlier messages, with a limit on long output (see **Chat cards** under [Conversations](#conversations)).
+
+### Approving pi's tools
+
+pi asks only when one of its extensions opens a dialog, and pi-acp sends that dialog as a permission request. The extension below asks before each tool call that can change something.
+
+It works only with `"auto_allow": false` at the top level of the worker's configuration (see [Configuration](#configuration)); it is not a key of the `agents.pi` entry. With `auto_allow` on, the default, the worker answers the extension's question Allow by itself: every call runs and no card shows.
+
+1. Save the file below as `~/.pi/agent/extensions/iii-approval.ts`. pi loads the files in that folder when it starts. A project's own `.pi/extensions` folder loads only in a trusted project, and pi under pi-acp cannot ask about trust, so use this global folder.
+2. Set the top-level `"auto_allow": false`.
+3. A chat loads the extension when its agent process starts.
+
+```ts
+// Asks the person in an iii chat before pi runs a tool that can change something.
+
+// pi's tools that only read. Every other tool (built-in, extension or MCP) asks.
+const READ_ONLY = new Set(["read", "grep", "find", "ls", "tool_search"]);
+// Keeps the question short enough to read on a card.
+const MAX_SHOWN = 900;
+
+export default function (pi: any) {
+  // acp-client sets III_SESSION_ID for a chat's agent process; pi in a terminal is left alone.
+  if (!process.env.III_SESSION_ID) return;
+
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    if (READ_ONLY.has(event.toolName)) return;
+    const input = (event.input ?? {}) as Record<string, unknown>;
+    const target =
+      typeof input.command === "string" ? input.command
+      : typeof input.path === "string" ? input.path
+      : JSON.stringify(input);
+    const chars = Array.from(target);
+    const shown =
+      chars.length > MAX_SHOWN
+        ? `${chars.slice(0, MAX_SHOWN).join("")} … (${chars.length - MAX_SHOWN} more characters not shown)`
+        : target;
+    // Print and JSON modes have no dialog: nobody can say yes, so the call is refused.
+    if (!ctx.hasUI) {
+      return { block: true, reason: `${event.toolName} needs approval in the iii chat, and no one can answer here.` };
+    }
+    // pi-acp makes "Allow" an allow_once option and "Deny" a reject_once option.
+    const choice = await ctx.ui.select(`Allow ${event.toolName}? ${shown}`, ["Allow", "Deny"], {
+      signal: ctx.signal,
+    });
+    if (choice !== "Allow") {
+      return {
+        block: true,
+        reason: `The person did not allow this ${event.toolName} call. Do not retry it unless the person asks.`,
+      };
+    }
+  });
+}
+```
+
+**The card.** Its header is "Permission". Its question names the tool, then the command (`bash`), the file (`write`, `edit`) or the input as JSON (any other tool), for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model the person did not allow it. Calls to `read`, `grep`, `find`, `ls` and `tool_search` run with no card. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.
+
+Limits:
+
+- `auto_allow` is worker-wide: with it off, every other agent shows its permission cards again.
+- For `write` and `edit` the card shows the file, not the change. A command longer than 900 characters is cut, and the question says how many characters are not shown.
+- The extension asks for every call. It does not remember an answer.
+- Between turns no card can open: a call pi makes then is answered cancelled, so it is blocked.
+- A `pi -p` run started from the shell of any iii chat agent has `III_SESSION_ID` but no dialog, so the extension blocks its calls.
+
+### Tips
+
+- pi-acp writes a startup message (`pi vX` and what it loaded) into the chat at the start of each new pi session. `"quietStartup": true` in pi's settings (`~/.pi/agent/settings.json`) removes it; only a notice that a newer pi exists can still show.
+- Each new pi session runs `pi --version` and asks npm for pi's latest version. To skip the npm request, write your own `pi` entry with `PI_SKIP_VERSION_CHECK` in its `env`. An entry with the key `pi` replaces the built-in and keeps its harness `acp-pi` and its chats:
+
+```json
+{ "agents": { "pi": { "name": "pi", "command": "pi-acp", "env": { "PI_SKIP_VERSION_CHECK": "1" } } } }
+```

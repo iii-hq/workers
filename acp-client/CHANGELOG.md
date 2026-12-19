@@ -68,6 +68,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Codex turn after a change of them waits for the next turn. Older `modes`
   that are all values of the agent's effort option, as pi-acp's thinking
   levels are, are no mode. See "Options in a chat" in the README.
+- **pi as a built-in agent.** With `pi-acp`, the community ACP adapter for
+  the pi coding agent, on the agent PATH, the worker adds the agent `pi`
+  (harness `acp-pi`) with no entry. It needs `pi` on the agent PATH too, and
+  it signs in from Settings ›
+  Harnesses through pi's own `/login`. pi runs its tools without asking; the
+  README's "pi" section shows a pi extension that asks first, with the
+  top-level `auto_allow` off. An entry with the key `pi`, or one that runs
+  `pi-acp`, still replaces it.
 
 ### Removed
 
