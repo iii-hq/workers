@@ -35,12 +35,12 @@ pub(in crate::folder_proxy) const O_PATH: i32 = 0x0000_1000;
 
 /// A probe of a regular file: no data access (`O_EVTONLY`, the descriptor
 /// kqueue watches use; it needs read permission), no download of a
-/// dataless file. `O_NONBLOCK`: a FIFO swapped in never blocks the open.
+/// dataless file (the `O_EXEC` fallback may start one). `O_NONBLOCK`: a FIFO swapped in never blocks the open.
 const FILE_PROBE: i32 = libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
 /// The probe of a regular file without read permission: open for execute.
 const FILE_PROBE_X: i32 = libc::O_EXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
 /// The probe of a directory without search permission: open for events.
-const DIR_PROBE_R: i32 = libc::O_EVTONLY | libc::O_DIRECTORY;
+const DIR_PROBE_R: i32 = libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_NONBLOCK;
 /// A host rename that raced the walk: try again, then `EAGAIN`.
 const RETRIES: usize = 8;
 

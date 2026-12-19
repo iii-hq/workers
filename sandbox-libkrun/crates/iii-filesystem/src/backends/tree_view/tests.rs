@@ -825,21 +825,15 @@ fn the_readers_abort_never_blocks_on_a_full_stream() {
         assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) }, 0);
         n
     };
-    // macOS: SO_NWRITE, the bytes sent and not yet read by the peer.
+    // macOS: a Unix stream queues at the receiver (the sender's SO_NWRITE
+    // stays 0); the bytes the peer has not read yet.
+    #[cfg(target_os = "macos")]
+    let unread = std::os::fd::AsRawFd::as_raw_fd(&peer);
     #[cfg(target_os = "macos")]
     let queued = || {
-        let (mut n, mut len): (libc::c_int, libc::socklen_t) = (0, int);
-        // SAFETY: a valid socket and an int option of its size.
-        let got = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_NWRITE,
-                (&mut n as *mut libc::c_int).cast(),
-                &mut len,
-            )
-        };
-        assert_eq!(got, 0);
+        let mut n: libc::c_int = 0;
+        // SAFETY: FIONREAD writes one int: the bytes ready to read.
+        assert_eq!(unsafe { libc::ioctl(unread, libc::FIONREAD, &mut n) }, 0);
         n
     };
     let mut calls = Vec::new();
