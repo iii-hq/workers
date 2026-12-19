@@ -9,6 +9,8 @@ export interface Owner {
 
 export interface ActivitySummary {
   id: string
+  /** Work started from iii cloud. */
+  from_cloud?: boolean
   kind: string
   label: string
   name: string
@@ -70,6 +72,8 @@ export interface AttentionItem {
   state: string
   created_at: number | null
   activity_kind?: string | null
+  resolved_at?: number | null
+  resolved_by?: string | null
 }
 
 export interface AttentionList {
@@ -94,11 +98,78 @@ export interface MachineNumbers {
   sampled_at: number | null
 }
 
+export interface ProjectUse {
+  project_id: string
+  active_count: number
+  attention_count: number
+  cpu_percent: number | null
+  rss_bytes: number | null
+  cost_today_usd: number
+  tokens_today: number
+}
+
+export interface Listener {
+  protocol: string
+  address: string
+  port: number
+  pid: number
+  activity_id: string | null
+}
+
+export interface Capabilities {
+  hard_limits?: boolean | string
+  admission?: boolean | string
+  pressure?: boolean | string
+  [key: string]: unknown
+}
+
 export interface ResourcesSummary {
   machine: MachineNumbers | null
+  by_project: ProjectUse[]
+  top: ActivitySummary[]
+  ports: Listener[]
   cost_today: { usd?: number | null; tokens?: number | null } | null
+  capabilities: Capabilities
   /** present | missing */
   system_worker: string
+}
+
+export interface Lease {
+  lease_id?: string
+  activity_id?: string | null
+  class?: string | null
+  state?: string | null
+  position?: number | null
+  [key: string]: unknown
+}
+
+export interface Policy {
+  when: string
+  kinds: string[]
+  level?: string | null
+  do: string
+}
+
+export interface PolicyConfig {
+  priorities: string[]
+  classes: { class: string; kinds: string[]; commands: string[] }[]
+  budgets: {
+    machine: { reserve_memory_bytes?: number | null; max_concurrent?: Record<string, number | null> }
+    projects: Record<string, { max_concurrent_agents?: number | null; max_memory_bytes?: number | null; daily_cost_usd?: number | null }>
+    kinds: Record<string, { idle_timeout_s?: number | null; max_duration_s?: number | null; max_cost_usd?: number | null }>
+  }
+  policies: Policy[]
+}
+
+export interface PoliciesResponse {
+  effective: PolicyConfig
+  enforceable: Capabilities
+  warnings: string[]
+}
+
+export interface HistoryPage {
+  entries: HistoryEntry[]
+  cursor: string | null
 }
 
 export interface Relation {

@@ -118,10 +118,10 @@ describe('the state of an activity', () => {
     expect(rowActions(activity('a', { management: 'observed', capabilities: ['stop'] }))).toEqual([])
   })
 
-  it('reads the chip "From iii cloud" from the owner or the reason', () => {
-    expect(fromCloud({ owner: { type: 'cloud' }, reason: null })).toBe(true)
-    expect(fromCloud({ owner: null, reason: 'started_from_cloud' })).toBe(true)
-    expect(fromCloud({ owner: { type: 'user' }, reason: null })).toBe(false)
+  it('reads the chip "From iii cloud" from from_cloud', () => {
+    expect(fromCloud({ from_cloud: true })).toBe(true)
+    expect(fromCloud({ from_cloud: false })).toBe(false)
+    expect(fromCloud({})).toBe(false)
   })
 })
 

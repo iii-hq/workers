@@ -9,6 +9,10 @@ import type {
   GetResponse,
   GraphResponse,
   HistoryEntry,
+  HistoryPage,
+  Lease,
+  PoliciesResponse,
+  UsagePoint,
   ListResponse,
   Preview,
   PreviewTarget,
@@ -134,4 +138,33 @@ export function respond(
   input?: unknown,
 ): Promise<{ result: 'applied' | 'refused' | 'failed'; message?: string }> {
   return iii.call('control-plane::attention::respond', { item_id: itemId, action_id: actionId, input })
+}
+
+export function fetchResolved(iii: ExtensionIii): Promise<AttentionItem[]> {
+  return iii
+    .call<{ items: AttentionItem[] }>('control-plane::attention::list', { state: 'resolved', limit: 12 })
+    .then((r) => r.items)
+}
+
+export interface ResourcesView {
+  summary: ResourcesSummary
+  cpu: UsagePoint[]
+  leases: Lease[]
+}
+
+export async function fetchResourcesView(iii: ExtensionIii): Promise<ResourcesView> {
+  const [summary, usage, leases] = await Promise.all([
+    fetchResources(iii),
+    iii.call<{ series: UsagePoint[] }>('control-plane::resources::usage', { window: '30m' }).catch(() => null),
+    iii.call<{ leases: Lease[] }>('control-plane::resources::reservations', {}).catch(() => null),
+  ])
+  return { summary, cpu: usage?.series ?? [], leases: leases?.leases ?? [] }
+}
+
+export function fetchHistoryPage(iii: ExtensionIii, types: string[] | null, cursor: string | null): Promise<HistoryPage> {
+  return iii.call<HistoryPage>('control-plane::activities::history', { types: types ?? undefined, cursor: cursor ?? undefined, limit: 50 })
+}
+
+export function fetchPolicies(iii: ExtensionIii): Promise<PoliciesResponse> {
+  return iii.call<PoliciesResponse>('control-plane::policies::get', {})
 }

@@ -79,9 +79,9 @@ export function glyphOf(kind: string): GlyphName {
   return 'other'
 }
 
-/** The chip "From iii cloud" (§7.11). The summary has no explicit field, so the owner or the reason says it. */
-export function fromCloud(activity: Pick<ActivitySummary, 'owner' | 'reason'>): boolean {
-  return activity.owner?.type === 'cloud' || activity.reason === 'started_from_cloud'
+/** The chip "From iii cloud" (§7.11): the control plane says so with `from_cloud`. */
+export function fromCloud(activity: Pick<ActivitySummary, 'from_cloud'>): boolean {
+  return activity.from_cloud === true
 }
 
 export function managedByIii(activity: Pick<ActivitySummary, 'management'>): boolean {
