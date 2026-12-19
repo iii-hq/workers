@@ -3024,6 +3024,13 @@ pub fn sealed_backend_unavailable() -> Option<Vec<String>> {
     sealed_start::unavailable()
 }
 
+/// From one check of the host: [`sealed_backend_unavailable`], and when a
+/// sealed start runs in the jail, why not in a VM (the VM's first failed
+/// check, as its `vm: ` line would give it).
+pub fn sealed_backend_reasons() -> (Option<Vec<String>>, Option<String>) {
+    sealed_start::unavailable_and_vm()
+}
+
 /// Stable per `state_key`: the first 32 hex chars of its SHA-256.
 pub fn vm_id(state_key: &str) -> String {
     hex::encode(Sha256::digest(state_key))[..32].to_string()
