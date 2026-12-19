@@ -53,7 +53,12 @@ use std::time::Duration;
 #[cfg_attr(any(test, target_os = "macos"), allow(dead_code))]
 pub(crate) const MODE: &str = "__folder-proxy";
 /// Below the kernel's SCM_MAX_FD (253).
+#[cfg(target_os = "linux")]
 pub(crate) const FDS_PER_MESSAGE: usize = 250;
+/// macOS (R8): the sealed descriptor batch of the platform facade, well
+/// inside what one XNU `SCM_RIGHTS` message carries.
+#[cfg(target_os = "macos")]
+pub(crate) const FDS_PER_MESSAGE: usize = crate::sealed::platform::MAX_RECEIVED_FDS;
 /// The data byte of each message that carries root fds.
 pub(crate) const ROOTS_BYTE: u8 = b'F';
 /// Control bytes: the proxy is ready; the manager revokes.
