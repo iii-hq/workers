@@ -1,8 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-phase=60
+phase=64
 trap 'rc=$?; if (( rc != 0 )); then exit "$phase"; fi' EXIT
 umask 077
+# The signed door refuses a process under any seccomp filter: the unit gives none.
+grep -qx $'Seccomp:\t0' /proc/self/status
+phase=60
 [[ $# == 4 ]]
 scenario=$1; name=$2; uid=$3; gid=$4
 [[ $(findmnt -no PROPAGATION /) == private ]]

@@ -14,6 +14,7 @@ r7_failure_label() {
     build:54) echo test-inventory;; build:55) echo jail-copy;;
     accept:60) echo acceptance-namespace;; accept:61) echo acceptance-cgroup;;
     accept:62) echo acceptance-placement;; accept:63) echo acceptance-identity;;
+    accept:64) echo acceptance-seccomp;;
     accept:70) echo verifier-setup;; accept:71) echo verifier-placement;;
     accept:72) echo start-command;; accept:73) echo peer-challenge;;
     accept:74) echo file-effects;; accept:75) echo stop-receipt;;

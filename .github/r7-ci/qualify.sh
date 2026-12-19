@@ -227,10 +227,18 @@ stage=device-setup
 # after the host folders exist. The manager raises its own soft file limit
 # for the exact files (two descriptors each).
 accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=420s -p LimitNOFILE=1024:524288)
+# The signed door refuses a process under any seccomp filter (its first
+# entry check, Seccomp: 0). Two common settings install one (systemd 255
+# exec-invoke.c): ProtectKernelModules= (the module calls) and, on x86_64,
+# ProtectKernelTunables= (one legacy call the kernel removed in 5.5). This unit
+# turns both off and keeps the module part without a filter: no
+# CAP_SYS_MODULE in the bounding set and no /usr/lib/modules. accept.sh checks
+# Seccomp: 0 first.
+accept_props+=(-p ProtectKernelModules=no -p ProtectKernelTunables=no -p 'CapabilityBoundingSet=~CAP_SYS_MODULE' -p 'InaccessiblePaths=-/usr/lib/modules')
 # The jail (every arch but x86_64) mounts a fresh procfs in its PID namespace,
 # as NC7c's probe does: the kernel refuses that under the overmounts of
-# ProtectKernelTunables= and ProtectProc=. The VMM mounts no procfs.
-[[ $arch == x86_64 ]] || accept_props+=(-p ProtectKernelTunables=no -p ProtectProc=default)
+# ProtectKernelTunables= (off above) and ProtectProc=. The VMM mounts no procfs.
+[[ $arch == x86_64 ]] || accept_props+=(-p ProtectProc=default)
 devices=(/dev/net/tun)
 [[ $arch != x86_64 ]] || devices+=(/dev/kvm)
 # The jail serves its folder and exact-file views on /dev/fuse. The VM's
