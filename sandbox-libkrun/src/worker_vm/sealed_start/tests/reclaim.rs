@@ -72,14 +72,7 @@ async fn a_claim_left_by_a_killed_adapter_is_released_for_the_next_start() {
         };
         // The gate closed with the boot owner's descriptors; it ends just after.
         if let Ok(record) = std::fs::read(left.join(".sealed-boot-v1")) {
-            let pid = serde_json::from_slice::<serde_json::Value>(&record).unwrap()["pid"]
-                .as_u64()
-                .unwrap();
-            while std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|s| !matches!(s.rsplit_once(") "), Some((_, r)) if r.starts_with('Z')))
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            whole_end(&serde_json::from_slice(&record).unwrap()).await;
         }
         let req = exact_req(&f, "killed");
         let mut start = launch_on(&vms, &req, &listener, SealBoundary::Vm);
@@ -94,6 +87,38 @@ async fn a_claim_left_by_a_killed_adapter_is_released_for_the_next_start() {
     })
     .await
     .unwrap();
+}
+
+/// Waits until the recorded process has ended as a whole: reaped, its pid
+/// another process's, or a zombie with no other thread. The fake boot owner
+/// exits from a test thread: its main thread can be a zombie while the
+/// exiting thread still holds the run's files.
+async fn whole_end(who: &serde_json::Value) {
+    let (pid, start) = (who["pid"].as_u64().unwrap(), who["start"].as_u64().unwrap());
+    let deadline = tokio::time::Instant::now() + LIMIT;
+    loop {
+        let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                return;
+            }
+            stat => stat.unwrap(),
+        };
+        // `state` is field 3 and `starttime` field 22, after the last `)`.
+        let (_, rest) = stat.rsplit_once(") ").unwrap();
+        let fields = rest.split_whitespace().collect::<Vec<_>>();
+        let threads = std::fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
+        if fields[19].parse::<u64>().unwrap() != start || (fields[0] == "Z" && threads <= 1) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the boot owner (pid {pid}) did not end in {LIMIT:?}: state {}, {threads} threads",
+            fields[0]
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// The adapter that is killed: it starts the run, says so, and waits.
