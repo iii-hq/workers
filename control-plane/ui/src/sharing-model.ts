@@ -107,7 +107,7 @@ export function pendingWords(pending: readonly string[]): string[] {
 
 /** How old the limits from iii cloud are; null when none arrived. */
 export function allowanceAgeMs(allowance: Federation['fleet_allowance'], now: number): number | null {
-  const at = allowance?.at
+  const at = allowance?.received_at ?? allowance?.at
   // Seconds or milliseconds since the epoch, or a timestamp.
   const ms = typeof at === 'number' ? (at < 1e11 ? at * 1000 : at) : typeof at === 'string' ? Date.parse(at) : Number.NaN
   return Number.isNaN(ms) ? null : Math.max(0, now - ms)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  allowanceAgeMs,
   allowanceState,
   budgetLimit,
   canTurnOn,
@@ -100,6 +101,13 @@ describe('budgets across machines', () => {
     expect(allowanceState(fed({ fleet_budgets: true, fleet_allowance: { budgets: [] } }), now)).toBe('fresh')
     expect(allowanceState(fed({ fleet_budgets: true, fleet_allowance: { at: now - 60_000, budgets: [] } }), now)).toBe('fresh')
     expect(allowanceState(fed({ fleet_budgets: true, fleet_allowance: { at: now - 3_600_000, budgets: [] } }), now)).toBe('stale')
+  })
+})
+
+describe('age of the limits', () => {
+  it('prefers when this machine received them', () => {
+    const now = 1_800_000_000_000
+    expect(allowanceAgeMs({ at: now - 9_000_000, received_at: now - 1000, budgets: [] }, now)).toBe(1000)
   })
 })
 

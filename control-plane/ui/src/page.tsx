@@ -17,7 +17,7 @@ import {
 import { formatRelative } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, RefreshCw } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityDetailPage } from './detail'
 import { useMachine, useWork } from './live'
 import { useIsPhone } from './media'
@@ -62,6 +62,11 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ project: 'all', kind: 'all', origin: 'any' })
   const [inline, setInline] = useState<string | null>(null)
   const [request, setRequest] = useState<PreviewRequest | null>(null)
+  const segRow = useRef<HTMLDivElement>(null)
+  // On a phone the tabs scroll: keep the chosen one in sight.
+  useEffect(() => {
+    segRow.current?.querySelector('[aria-selected="true"], [aria-checked="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' })
+  }, [view])
   const work = useWork(host)
   const machine = useMachine(host)
 
@@ -232,7 +237,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       <PageBody side={pane.panelSide}>
         <PageMain>
           <div className="cp-ui-pane">
-            <div className="cp-ui-segrow">
+            <div className="cp-ui-segrow" ref={segRow}>
               <SegmentedControl<ViewId>
                 aria-label="View"
                 variant="tabs"

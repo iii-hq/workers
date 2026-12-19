@@ -355,6 +355,8 @@ export interface FleetBudget {
 }
 
 export interface FleetAllowance {
+  /** When this machine received it, in ms. */
+  received_at?: number | null
   at?: number | string | null
   timezone?: string
   budgets: FleetBudget[]
