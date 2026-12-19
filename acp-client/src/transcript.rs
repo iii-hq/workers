@@ -640,7 +640,7 @@ impl Mapper {
             call.terminal.get_or_insert_default();
         }
         if let (Some(data), Some(output)) = (data, &mut call.terminal) {
-            // shortcut: pi-acp resends pi's whole window once pi cuts its output (2000 lines or 50 KB), so earlier lines can repeat above it; drop the shortcut once pi-acp sends only the new part.
+            // shortcut: pi-acp resends pi's whole window on each update once pi cuts its output (2000 lines or 50 KB), so the 64 KiB tail can repeat earlier windows several times; drop the shortcut once pi-acp sends only the new part.
             output.push_str(data);
             if output.len() > MAX_TERMINAL_BYTES {
                 let cut = output.ceil_char_boundary(output.len() - MAX_TERMINAL_BYTES);
