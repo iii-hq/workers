@@ -91,6 +91,7 @@ fn probe(
         args,
         keep: &[(write.as_fd(), REPORT_FD)],
         new_group: true,
+        env: &[],
     })?;
     drop(write);
     let deadline = Instant::now() + limit;
