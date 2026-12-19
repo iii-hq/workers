@@ -350,6 +350,45 @@ async fn a_backends_own_end_sends_its_last_page_then_its_end_record() {
     }
 }
 
+/// A health check due at the same poll as the backend's own end does not win:
+/// a journal that lost a record sends no end record, and the workload's own
+/// code stays the result (not `Journal`, which exits 1). Without the end, the
+/// same poll fails on the health check: it is due.
+#[tokio::test(start_paused = true)]
+async fn an_end_already_signalled_wins_over_a_due_health_check() {
+    for signalled in [false, true] {
+        let (p, c) = duplex(4096);
+        let child = tokio::spawn(install_and_wait(c, run(), |journal| async move {
+            journal.record_refusal("example.test", 443);
+            Ok(installed(SealBoundary::Vm))
+        }));
+        let parent = await_install(p, run()).await.unwrap();
+        let parent = parent.release().await.unwrap();
+        let child = child.await.unwrap().unwrap();
+        let journal = child.journal.clone();
+        let (send_end, wait_end) = tokio::sync::oneshot::channel();
+        // Not a task: it runs only when polled here.
+        let mut forward =
+            std::pin::pin!(child.forward_until(async move { wait_end.await.unwrap() }));
+        assert!(futures::poll!(forward.as_mut()).is_pending());
+        let (parent, live) = parent.next().await.unwrap();
+        assert!(matches!(live, Next::Page(ref page) if page.next == 1));
+        // Before the next poll: the journal loses a record (no notice), a health
+        // check falls due, and the backend ends with code 3.
+        journal.record_refusal("not a host", 443);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let want = if signalled {
+            let code = std::num::NonZeroU8::new(3);
+            send_end.send(Err(Error::Ended(code))).unwrap();
+            Error::Ended(code)
+        } else {
+            Error::Journal
+        };
+        assert_eq!(forward.await, Err(want), "{signalled}");
+        assert!(matches!(parent.next().await, Err(Error::Disconnected)));
+    }
+}
+
 /// A parent that is gone at the backend's end gets no record: the boot owner keeps the
 /// workload's code, and an exit 0 becomes 1, so its manager holds no final page.
 #[tokio::test]

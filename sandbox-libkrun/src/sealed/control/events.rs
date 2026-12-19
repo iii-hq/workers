@@ -124,8 +124,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Released<S> {
                 tokio::select! {
                     biased;
                     result = io.read_u8() => return Err(if result.is_ok() { Error::Protocol } else { Error::Disconnected }),
-                    _ = health.tick() => if !journal.is_healthy() { return Err(Error::Journal); },
+                    // Before a due health check: the end is the backend's result, and
+                    // `finish` checks the journal before any end record.
                     ended = &mut end => return finish(&mut io, &run, &journal, after, ended).await,
+                    _ = health.tick() => if !journal.is_healthy() { return Err(Error::Journal); },
                     notice = notices.recv() => match notice {
                         Ok(n) if n.event.sequence <= after => continue,
                         Ok(_) | Err(RecvError::Lagged(_)) => break,
