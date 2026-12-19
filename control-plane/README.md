@@ -169,3 +169,24 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 * **Without `system`**: `resources::summary.system_worker` is `missing`, `memory_in_use_bytes` stays
   null and ticks back off to 30 s. Everything else works.
 * `resources::summary.capabilities` is `system::capabilities` with `admission_control: true`.
+
+## Attention (phase 5)
+
+`attention::list` is the one queue. Items come from two places:
+
+* **Providers** publish theirs (snapshot pages and `attention_set`/`attention_clear` events): the
+  harness's approvals, questions, permissions and trust items. They close when the provider clears them.
+  `attention::respond` forwards the answer to `<provider>::activities::respond` with the authority of
+  whoever answered; the provider validates it and executes it.
+* **The control plane** derives its own, and closes them itself:
+
+| Kind | Raised when | Closes when | Actions |
+| --- | --- | --- | --- |
+| `approval` | an agent's command outside its own tree waits for a person | answered, or after `commands.approval_ttl_s` (refused) | Approve, Deny |
+| `failure` | a `workflow.run` or `worker.instance` (the kinds of the `failed` policies that notify or ask) reaches `failed`; or a command did not settle | the activity runs again; dismissed | Restart (when it can), Dismiss |
+| `resource_warning` | the system reports `warning` or `critical` memory pressure | the level changes | Pause background work (a preview), Dismiss |
+| `conflict` | two independent root agent sessions are active in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path) | one of them ends or moves | Dismiss |
+| `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
+
+A shell job that fails inside an agent's work raises nothing: the agent handles it. Only a person
+answers (`local` origin); an agent is refused. `on-attention-required` carries every set and clear.

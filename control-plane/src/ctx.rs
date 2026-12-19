@@ -112,6 +112,9 @@ impl Ctx {
             self.request_resync(namespace, provider);
         }
         self.send(applied.emits).await;
+        if !applied.touched.is_empty() {
+            crate::attention::scan(self, &applied.touched).await;
+        }
     }
 
     pub async fn send(&self, emits: Vec<Emit>) {
