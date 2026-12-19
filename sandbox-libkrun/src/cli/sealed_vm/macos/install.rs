@@ -13,9 +13,10 @@
 //! same lock ([`Vmm`]): a kill never reaches a pid that was reaped and
 //! reused.
 //!
-//! R8: folders, exact files and the workspace snapshot come with the folder
-//! proxy (agent C2); until then a plan with any of them is refused, typed,
-//! before any VMM resource.
+//! R8: folders and exact files come with the folder proxy (agent C2); until
+//! then a plan with any of them is refused, typed, before any VMM resource.
+//! The workspace snapshot is a staged folder the VMM reads from its held
+//! descriptor (`macos/snapshot.rs`).
 use super::super::common::{cmdline, config::Config, startup};
 use super::super::{VMM_MODE, VmStage, attempting, unsupported};
 use crate::sealed::boot_plan::{BootPlan, Lower};
@@ -259,9 +260,9 @@ pub(in crate::cli::sealed_vm) async fn install(
     let no_grants = matches!(&received, ReceivedGrants::Files(files) if files.is_empty())
         && plan.folders.is_empty()
         && plan.mediated_files.is_empty();
-    if !no_grants || work.workspace.is_some() {
+    if !no_grants {
         return Err(unsupported(
-            "the sealed VM on macOS has no folder, file or workspace grants yet",
+            "the sealed VM on macOS has no folder or file grants yet",
         ));
     }
     drop(received);
@@ -344,6 +345,25 @@ pub(in crate::cli::sealed_vm) async fn install(
         Mode::empty(),
         true,
     )?);
+    // The workspace snapshot: a private staged folder. The VMM opens every
+    // entry of it from this descriptor before its Seatbelt profile.
+    let workspace = work
+        .workspace
+        .as_deref()
+        .map(|dir| {
+            let rel = dir
+                .strip_prefix(&work.scratch)
+                .map_err(|_| unsupported("sealed VMM requires private per-run staged objects"))?;
+            let dir = File::from(platform::open_beneath(
+                root.as_fd(),
+                rel,
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY,
+                Mode::empty(),
+                true,
+            )?);
+            Ok::<_, io::Error>(dir)
+        })
+        .transpose()?;
     drop(root);
     if !lower.metadata()?.is_file() {
         return Err(io::Error::other("invalid staged object type"));
@@ -368,11 +388,16 @@ pub(in crate::cli::sealed_vm) async fn install(
         output: output_write.as_raw_fd(),
         hidden: plan.hidden_dirs,
         lower: lower.as_raw_fd(),
-        workspace: None,
+        workspace: workspace.as_ref().map(AsRawFd::as_raw_fd),
         exact: None,
         folders: None,
     };
     cfg.validate()?;
+    let specs: Vec<_> = cfg
+        .workspace
+        .map(|_| iii_supervisor::sealed_gate::MountSpec::source_snapshot())
+        .into_iter()
+        .collect();
     let frame = cfg.encode()?;
     // The VMM's stdin (the frame) and stdout (the progress bytes).
     let (setup_read, setup_write) = platform::pipe()?;
@@ -382,8 +407,12 @@ pub(in crate::cli::sealed_vm) async fn install(
     let output = crate::sealed::output::Relay::start(output_read)?;
     // P48: the record is empty before the spawn, so a VMM never runs
     // unrecorded (an empty record keeps the run's claim).
-    let record = VmmRecord::expect(&work.scratch)?;
-    let child = {
+    // The record calls sync the disk: not on this runtime's thread.
+    let scratch = work.scratch.clone();
+    let record = tokio::task::spawn_blocking(move || VmmRecord::expect(&scratch))
+        .await
+        .map_err(io::Error::other)??;
+    let spawned = {
         // Each kept descriptor keeps its number in the VMM (the frame names
         // them); stdin and stdout are the setup pipes, stderr /dev/null.
         let keep = [
@@ -395,12 +424,29 @@ pub(in crate::cli::sealed_vm) async fn install(
             (setup_read.as_fd(), 0),
             (status_write.as_fd(), 1),
         ];
+        let workspace = workspace.as_ref().zip(cfg.workspace);
+        let keep: Vec<_> = keep
+            .into_iter()
+            .chain(workspace.map(|(dir, n)| (dir.as_fd(), n)))
+            .collect();
+        // Its own group: if this boot owner dies before the resume, the
+        // suspended VMM's group is orphaned and the kernel ends it
+        // (`spawn_clean`).
         platform::spawn_clean(Spawn {
             mode: OsStr::new(VMM_MODE),
             args: &[],
             keep: &keep,
-            new_group: false,
-        })?
+            new_group: true,
+        })
+    };
+    let child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            // No VMM is left (`spawn_clean`): the empty record must not keep
+            // the run's claim.
+            let _ = tokio::task::spawn_blocking(move || record.forget()).await;
+            return Err(e);
+        }
     };
     // The VMM holds the only other copies now: its output write end too, so
     // the copy ends with it.
@@ -410,19 +456,12 @@ pub(in crate::cli::sealed_vm) async fn install(
         guest_env,
         output_write,
         lower,
+        workspace,
         setup_read,
         status_write,
     ));
     let pid = child.id();
     let vmm = Arc::new(Vmm(Mutex::new(child)));
-    // Before the VMM gets anything of the run: its identity in the record.
-    if let Err(e) = record.spawned(pid) {
-        vmm.kill();
-        let waiter = vmm.clone();
-        let _ = tokio::task::spawn_blocking(move || waiter.wait()).await;
-        return Err(e);
-    }
-    drop(record);
     // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
     // outer future cannot cancel the reap.
     let waiter = vmm.clone();
@@ -445,13 +484,18 @@ pub(in crate::cli::sealed_vm) async fn install(
         gate: None,
         interrupt,
     };
+    // Before the VMM gets anything of the run: its identity in the record.
+    // The owner already kills and reaps it on any error or a cancel.
+    tokio::task::spawn_blocking(move || record.spawned(pid))
+        .await
+        .map_err(io::Error::other)??;
     attempting(VmStage::SetupPipe);
     let input = Sender::from_owned_fd(setup_write)?;
     let status = Receiver::from_owned_fd(status_read)?;
     timeout(DEADLINE, startup::deliver(input, &frame, status)).await??;
     attempting(VmStage::GuestInstallGate);
     let id = cfg.id;
-    let install = tokio::task::spawn_blocking(move || HostGate::install(host_gate, &id, &[]));
+    let install = tokio::task::spawn_blocking(move || HostGate::install(host_gate, &id, &specs));
     let (_, gate) = timeout(DEADLINE, async {
         tokio::try_join!(env.write_all(&env_frame), async {
             use iii_supervisor::sealed_gate::InstallRefusal;

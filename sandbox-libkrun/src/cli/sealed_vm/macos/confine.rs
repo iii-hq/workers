@@ -155,9 +155,10 @@ pub(in crate::cli::sealed_vm) fn exit_with_parent(kq: OwnedFd) -> io::Result<()>
         .map(drop)
 }
 
-/// P45: `RLIMIT_CORE 0`, `RLIMIT_NOFILE 2048` (or the hard limit, when
-/// lower). Both soft and hard: the VMM cannot raise them again.
-pub(in crate::cli::sealed_vm) fn limits() -> io::Result<()> {
+/// P45: `RLIMIT_CORE 0`, `RLIMIT_NOFILE 2048` + `held` (the workspace
+/// snapshot's files; or the hard limit, when lower). Both soft and hard:
+/// the VMM cannot raise them again.
+pub(in crate::cli::sealed_vm) fn limits(held: usize) -> io::Result<()> {
     let set = |resource, value: libc::rlim_t| {
         // SAFETY: rlimit is plain data.
         let mut now: libc::rlimit = unsafe { std::mem::zeroed() };
@@ -172,7 +173,7 @@ pub(in crate::cli::sealed_vm) fn limits() -> io::Result<()> {
         check(unsafe { libc::setrlimit(resource, &new) })
     };
     set(libc::RLIMIT_CORE, 0)?;
-    set(libc::RLIMIT_NOFILE, 2048)
+    set(libc::RLIMIT_NOFILE, 2048 + held as libc::rlim_t)
 }
 
 /// The VMM's open descriptors (`PROC_PIDLISTFDS`), sorted.
@@ -323,9 +324,25 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_gets_room_for_its_files() {
+        let code = in_child(|| {
+            if limits(64 * 1024).is_err() {
+                return 9;
+            }
+            let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) };
+            if r.rlim_cur != 2048 + 64 * 1024 || r.rlim_max != r.rlim_cur {
+                return 1;
+            }
+            0
+        });
+        assert_eq!(code, 0);
+    }
+
+    #[test]
     fn limits_are_hard_and_low() {
         let code = in_child(|| {
-            if limits().is_err() {
+            if limits(0).is_err() {
                 return 9;
             }
             let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
