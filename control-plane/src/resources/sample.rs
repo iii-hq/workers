@@ -117,6 +117,50 @@ pub async fn run(ctx: Arc<Ctx>) {
     }
 }
 
+/// Each process belongs to one activity: the nearest one above it. The
+/// `system` worker measures every target's whole tree, so a worker's tree
+/// includes the jobs it started, which are targets themselves. What a nested
+/// target uses is taken from the targets that contain it (a worker is not
+/// blamed for its job, and the treemap does not count the job twice).
+pub fn own_processes_once(samples: &mut [ProcSample], targets: &[Target]) {
+    let root_of: HashMap<&str, u32> = targets
+        .iter()
+        .map(|t| (t.key.as_str(), t.process.pid))
+        .collect();
+    let whole: Vec<ProcSample> = samples.to_vec();
+    for sample in samples.iter_mut().filter(|s| s.live()) {
+        let Some(&own_root) = root_of.get(sample.key.as_str()) else {
+            continue;
+        };
+        // The live targets inside this one's tree, other than itself.
+        let inside: Vec<&ProcSample> = whole
+            .iter()
+            .filter(|other| {
+                other.live()
+                    && other.key != sample.key
+                    && root_of
+                        .get(other.key.as_str())
+                        .is_some_and(|root| *root != own_root && sample.pids.contains(root))
+            })
+            .collect();
+        // Only the outermost ones: a target inside another of them is counted there.
+        for nested in inside.iter().filter(|n| {
+            let root = root_of[n.key.as_str()];
+            !inside
+                .iter()
+                .any(|o| o.key != n.key && o.pids.contains(&root))
+        }) {
+            sample.cpu_percent = match (sample.cpu_percent, nested.cpu_percent) {
+                (Some(all), Some(part)) => Some((all - part).max(0.0)),
+                (all, _) => all,
+            };
+            sample.rss_bytes = sample.rss_bytes.saturating_sub(nested.rss_bytes);
+            sample.process_count = sample.process_count.saturating_sub(nested.process_count);
+            sample.pids.retain(|pid| !nested.pids.contains(pid));
+        }
+    }
+}
+
 /// An active activity with a process, as the tick asks about it.
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -397,7 +441,8 @@ pub async fn tick(ctx: &Arc<Ctx>, observed: bool) {
         }
     };
     let now = now_ms();
-    let parsed = parse(&answer, now);
+    let mut parsed = parse(&answer, now);
+    own_processes_once(&mut parsed.samples, &targets);
     let outcome = match ctx
         .store
         .with_tx(|conn| apply(conn, &parsed, &targets, now))
@@ -522,6 +567,55 @@ mod tests {
             ..none
         };
         assert_eq!(interval(&listeners, &s), Some(30));
+    }
+
+    #[test]
+    fn a_job_inside_a_worker_is_the_jobs_and_not_the_workers() {
+        let target = |key: &str, pid: u32| Target {
+            key: key.into(),
+            process: ProcessIdentity {
+                pid,
+                start_time: 1,
+                pgid: None,
+            },
+            project_id: None,
+            wants_ports: false,
+        };
+        let sample = |key: &str, cpu: f64, rss: u64, pids: &[u32]| ProcSample {
+            key: key.into(),
+            alive: true,
+            same_process: true,
+            cpu_percent: Some(cpu),
+            rss_bytes: rss,
+            process_count: pids.len() as u32,
+            pids: pids.to_vec(),
+        };
+        // worker 10 started job 20, which started helper 30 (also a target).
+        let targets = [
+            target("worker", 10),
+            target("job", 20),
+            target("helper", 30),
+        ];
+        let mut samples = vec![
+            sample("worker", 130.0, 700, &[10, 11, 20, 21, 30]),
+            sample("job", 120.0, 400, &[20, 21, 30]),
+            sample("helper", 100.0, 100, &[30]),
+        ];
+        own_processes_once(&mut samples, &targets);
+        assert_eq!(
+            samples[0].cpu_percent,
+            Some(10.0),
+            "the worker keeps its own"
+        );
+        assert_eq!(samples[0].rss_bytes, 300);
+        assert_eq!(samples[0].pids, vec![10, 11]);
+        assert_eq!(
+            samples[1].cpu_percent,
+            Some(20.0),
+            "the job without its helper"
+        );
+        assert_eq!(samples[1].pids, vec![20, 21]);
+        assert_eq!(samples[2].cpu_percent, Some(100.0));
     }
 
     #[test]

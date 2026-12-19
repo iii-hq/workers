@@ -1011,6 +1011,13 @@ async fn limits_here_and_across_machines_hold_work_from_iii_cloud_and_the_tighte
     .await
     .unwrap();
     assert_eq!(applied["applied"], true);
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        shown["fleet_allowance"]["received_at"].as_i64().unwrap() > 0,
+        "the allowance says when it arrived: {shown}"
+    );
     assert_eq!(
         reason(&w.offer("w-fleet", "shell.job", "p1", "any", &input).await),
         "budget",
