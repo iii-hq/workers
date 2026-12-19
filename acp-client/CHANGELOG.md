@@ -65,9 +65,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   there: its permission requests show as cards, and between turns they are
   answered `cancelled` with a notice line. `harness::release` empties the
   chat's options and tells the windows, and a message sent into a running
-  Codex turn after a change of them waits for the next turn. Older `modes`
-  that are all values of the agent's effort option, as pi-acp's thinking
-  levels are, are no mode. See "Options in a chat" in the README.
+  Codex turn after a change of them waits for the next turn. See "Options in
+  a chat" in the README.
 - **pi as a built-in agent.** With `pi-acp`, the community ACP adapter for
   the pi coding agent, on the agent PATH, the worker adds the agent `pi`
   (harness `acp-pi`) with no entry. It needs `pi` on the agent PATH too, and
@@ -128,6 +127,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- Thinking levels that an agent sends as its older `modes`, as pi does
+  through pi-acp, are no longer offered as a Mode: the effort picker sets
+  them. A chat that had picked one as its Mode keeps working instead of
+  failing every message with "has no mode".
 - A command run by an ACP version 1 agent that reports its output only in
   `_meta.terminal_output`, as pi-acp does, shows that output in its card and
   its result, also in a session's earlier messages, instead of "(no output)".

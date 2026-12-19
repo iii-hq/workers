@@ -1165,9 +1165,9 @@ async fn legacy_modes_do_not_speak_for_a_mode_taken_from_the_shared_list() {
     assert_eq!(logged(&s, "session/prompt").len(), 1);
 }
 
-#[tokio::test]
-async fn thinking_levels_sent_as_legacy_modes_are_no_mode_of_the_chat() {
-    // pi-acp builds both from pi's thinking levels, and its `set_mode` sets the level.
+/// An agent like pi-acp, which builds both its legacy `modes` and its
+/// `thought_level` option from pi's thinking levels; its `set_mode` sets the level.
+fn thinking_levels_as_modes() -> Value {
     let levels = ["off", "low", "medium", "high", "xhigh", "max"];
     let as_modes: Vec<Value> = (levels.iter())
         .map(|id| json!({"id": id, "name": format!("Thinking: {id}"), "description": null}))
@@ -1177,11 +1177,20 @@ async fn thinking_levels_sent_as_legacy_modes_are_no_mode_of_the_chat() {
     let session = json!({"sessionId": "fake-1",
         "configOptions": [select("model", "fake-smart", &["fake-fast", "fake-smart"]), thinking],
         "modes": {"currentModeId": "medium", "availableModes": as_modes}});
-    let script = json!({
+    json!({
         "answers": {"session/new": {"result": session}},
         "prompts": [{"updates": [msg("ok")]}],
-    });
-    let s = boot(script, json!({"mode": "high"}), fast_run()).await;
+    })
+}
+
+#[tokio::test]
+async fn thinking_levels_sent_as_legacy_modes_are_no_mode_of_the_chat() {
+    let s = boot(
+        thinking_levels_as_modes(),
+        json!({"mode": "high"}),
+        fast_run(),
+    )
+    .await;
     assert_eq!(get(&s, "s1").await["options"], json!([]));
     assert_eq!(
         set(&s, "s1", "mode", json!("high")).await.unwrap_err(),
@@ -1191,6 +1200,21 @@ async fn thinking_levels_sent_as_legacy_modes_are_no_mode_of_the_chat() {
     // The entry's `mode` would set the thinking level behind the chat's effort.
     assert!(logged(&s, "session/set_mode").is_empty());
     assert!(logged(&s, "session/set_config_option").is_empty());
+}
+
+#[tokio::test]
+async fn a_thinking_level_a_chat_picked_as_its_mode_before_is_skipped() {
+    let s = boot(thinking_levels_as_modes(), json!({}), fast_run()).await;
+    let picked = stored(json!({"mode": "high"}), json!(["mode"]));
+    s.host.set_state_value(SCOPE, "s1", picked);
+    for turn in ["t1", "t2"] {
+        let done = run(&s, "s1", turn).await;
+        assert_eq!(done["status"], "completed", "{done}");
+    }
+    assert!(logged(&s, "session/set_mode").is_empty());
+    assert!(logged(&s, "session/set_config_option").is_empty());
+    // The pick still asks, as it did when it was offered.
+    assert_eq!(get(&s, "s1").await["asks"], true);
 }
 
 #[tokio::test]

@@ -97,6 +97,10 @@ pub struct AgentCache {
     /// v1; a cache stored before this reads false.
     #[serde(default)]
     pub v2_refused: bool,
+    /// The legacy `modes` were dropped as thinking levels; a cache stored
+    /// before this reads false.
+    #[serde(default)]
+    pub modes_were_thinking_levels: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -307,6 +311,7 @@ impl AgentCache {
             probed_at_ms: 0,
             available_commands: None,
             v2_refused: false,
+            modes_were_thinking_levels: false,
         }
     }
 
@@ -398,7 +403,8 @@ impl AgentCache {
             self.legacy_models = Some(models.clone());
         }
         if let Some(modes) = result.get("modes").filter(|v| !v.is_null()) {
-            self.legacy_modes = (!self.thinking_levels(modes)).then(|| modes.clone());
+            self.modes_were_thinking_levels = self.thinking_levels(modes);
+            self.legacy_modes = (!self.modes_were_thinking_levels).then(|| modes.clone());
         }
     }
 
@@ -1322,6 +1328,7 @@ mod tests {
         cache.protocol_version = Some(1);
         cache.absorb_session(&pi_session());
         assert!(cache.chat_options().is_empty());
+        assert!(cache.modes_were_thinking_levels);
         assert_eq!(cache.mode(), None);
         assert_eq!(cache.mode_id(), None);
         assert_eq!(cache.effort().map(|e| e.id), Some("thought_level".into()));
