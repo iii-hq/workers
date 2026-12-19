@@ -145,6 +145,8 @@ def test_assemble_packs_the_signed_archive_in_place_of_the_built_one() -> None:
     assert jobs["build"]["with"]["door_payloads"] == (
         "${{ needs.resolve.outputs.door_sign == 'true' && endsWith(matrix.target, '-unknown-linux-gnu') }}"
     )
+    # A glibc door unit builds in the pinned glibc image: its door step runs in that container.
+    assert jobs["build"]["with"]["container"] == "${{ matrix.container }}"
 
 
 # ── resolve: which units ─────────────────────────────────────────────────────
