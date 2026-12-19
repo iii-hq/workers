@@ -132,9 +132,9 @@ pub(crate) fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     imp::pipe()
 }
 
-/// The most descriptors one [`recv_fds`] takes (the handoff's own limit, 64
-/// mounts and one more).
-pub(crate) const MAX_RECEIVED_FDS: usize = 65;
+/// The most descriptors one [`recv_fds`] takes: the handoff's own limit
+/// (64 mounts). A message with more is an error; its descriptors are closed.
+pub(crate) const MAX_RECEIVED_FDS: usize = 64;
 
 /// One message from `socket` into `buf`, with the descriptors it carries,
 /// each close-on-exec. Linux: `recvmsg(MSG_CMSG_CLOEXEC)` (atomic). macOS:
@@ -150,7 +150,13 @@ pub(crate) fn recv_fds(
 
 /// Held while sealed descriptors are made close-on-exec in two steps and
 /// while the daemon spawns any process (P40). Linux: a no-op guard (every
-/// step there is atomic). macOS: one process-wide lock.
+/// step there is atomic). macOS: one process-wide lock, not re-entrant.
+/// [`stream_pair`], [`datagram_pair`], [`pipe`], [`recv_fds`] and
+/// [`spawn_clean`] take it themselves: never call them while holding it.
+/// Take it with [`fd_lock`] around any other spawn of the daemon on macOS
+/// (`std::process::Command`, `tokio::process::Command`), so no child
+/// inherits a sealed descriptor in the window between its creation and
+/// its `FD_CLOEXEC` (agent B1 wraps every spawn site).
 pub(crate) struct FdLock {
     _guard: imp::FdGuard,
 }
@@ -174,9 +180,13 @@ pub(crate) struct Spawn<'a> {
     pub(crate) mode: &'a OsStr,
     /// `argv[2..]`.
     pub(crate) args: &'a [&'a OsStr],
-    /// `(descriptor, number in the child)`. Every descriptor here is 3 or
-    /// more. Child numbers 0, 1 and 2 not listed are `/dev/null`; every other
-    /// descriptor of this process stays out of the child.
+    /// `(descriptor, number in the child)`: at most 64 pairs, every
+    /// descriptor 3 or more, every child number different. Child numbers 0,
+    /// 1 and 2 not listed are `/dev/null`; every other descriptor of this
+    /// process stays out of the child. Linux: a child number can be the
+    /// number of std's exec-error pipe in the child, so an exec failure then
+    /// reads as a spawn that succeeded: callers confirm the child with their
+    /// own handshake (a ready byte, the control stream).
     pub(crate) keep: &'a [(BorrowedFd<'a>, RawFd)],
     /// The child leads a new process group (`killpg` ends it all).
     pub(crate) new_group: bool,
@@ -204,8 +214,12 @@ pub(crate) struct CleanChild {
 
 impl CleanChild {
     /// Adopts `pid`, a child of this process that nothing else reaps.
+    /// Pid 0 is refused: `kill(0)` and `waitpid(0)` name a process group.
     pub(crate) fn from_pid(pid: u32) -> io::Result<Self> {
-        let pid = libc::pid_t::try_from(pid).map_err(|_| io::Error::other("invalid child pid"))?;
+        let pid = libc::pid_t::try_from(pid)
+            .ok()
+            .filter(|&pid| pid > 0)
+            .ok_or_else(|| io::Error::other("invalid child pid"))?;
         Ok(Self { pid, status: None })
     }
 
@@ -272,8 +286,9 @@ impl CleanChild {
 // Files (P9-P17)
 // ---------------------------------------------------------------------------
 
-/// Opens `rel` beneath `dir`: plain names only (no `.`, `..`, root or empty
-/// part), no symlink anywhere, no magic link, `O_CLOEXEC` always, and with
+/// Opens `rel` beneath `dir`: plain names only (no `..`, root or empty
+/// part; a lone `.` reopens `dir` itself), no symlink anywhere, no magic
+/// link, `O_CLOEXEC` always, and with
 /// `same_fs` no other mount. Linux: one `openat2` (`RESOLVE_BENEATH`,
 /// `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_XDEV` with
 /// `same_fs`), retried on `EAGAIN`. macOS: one `openat(O_NOFOLLOW)` per part

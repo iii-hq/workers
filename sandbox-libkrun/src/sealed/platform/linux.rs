@@ -124,8 +124,9 @@ pub(super) fn fd_lock() -> FdGuard {
 }
 
 /// `/proc/self/exe`, an empty environment, stdio on `/dev/null` unless kept,
-/// then (as the folder proxy's spawn) every descriptor from 3 on
-/// close-on-exec but the kept ones.
+/// every descriptor from 3 on close-on-exec, then the kept ones placed.
+/// Unlike the folder proxy's own spawn it sets no `no_new_privs` and keeps no
+/// stderr: callers that need either keep their own `Command`.
 pub(super) fn spawn_clean(spawn: Spawn<'_>) -> io::Result<super::CleanChild> {
     use std::process::{Command, Stdio};
     let keep: Vec<(RawFd, RawFd)> = spawn
@@ -133,12 +134,19 @@ pub(super) fn spawn_clean(spawn: Spawn<'_>) -> io::Result<super::CleanChild> {
         .iter()
         .map(|(fd, to)| (fd.as_raw_fd(), *to))
         .collect();
-    if keep.iter().any(|&(from, to)| from < 3 || to < 0) {
+    let mut targets: Vec<RawFd> = keep.iter().map(|&(_, to)| to).collect();
+    targets.sort_unstable();
+    targets.dedup();
+    if keep.len() > 64
+        || targets.len() != keep.len()
+        || keep.iter().any(|&(from, to)| from < 3 || to < 0)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a kept descriptor must be 3 or more",
+            "at most 64 kept descriptors, each 3 or more, to different numbers",
         ));
     }
+    let high = targets.last().map_or(3, |&to| (to + 1).max(3));
     let mut cmd = Command::new("/proc/self/exe");
     cmd.arg(spawn.mode)
         .args(spawn.args)
@@ -150,27 +158,19 @@ pub(super) fn spawn_clean(spawn: Spawn<'_>) -> io::Result<super::CleanChild> {
         cmd.process_group(0);
     }
     // SAFETY: only async-signal-safe syscalls between fork and exec, on a
-    // vector made before the fork.
+    // vector made before the fork. Every step that can fail comes before the
+    // first `dup2`: a target can take the number of std's exec-error pipe.
     unsafe {
         cmd.pre_exec(move || {
-            // First lift every source above every target, so no `dup2`
-            // overwrites a source that a later pair still needs.
+            // Lift every source above every target (close-on-exec copies),
+            // so no `dup2` overwrites a source that a later pair needs.
             let mut lifted = [0 as RawFd; 64];
-            if keep.len() > lifted.len() {
-                return Err(io::Error::from_raw_os_error(libc::EMFILE));
-            }
-            let high = keep.iter().map(|&(_, to)| to).max().unwrap_or(0) + 1;
             for (slot, &(from, _)) in lifted.iter_mut().zip(&keep) {
-                let fd = libc::fcntl(from, libc::F_DUPFD_CLOEXEC, high.max(3));
+                let fd = libc::fcntl(from, libc::F_DUPFD_CLOEXEC, high);
                 if fd < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 *slot = fd;
-            }
-            for (&fd, &(_, to)) in lifted.iter().zip(&keep) {
-                if libc::dup2(fd, to) != to {
-                    return Err(io::Error::last_os_error());
-                }
             }
             if libc::syscall(
                 libc::SYS_close_range,
@@ -181,9 +181,12 @@ pub(super) fn spawn_clean(spawn: Spawn<'_>) -> io::Result<super::CleanChild> {
             {
                 return Err(io::Error::last_os_error());
             }
-            for &(_, to) in &keep {
-                if libc::fcntl(to, libc::F_SETFD, 0) != 0 {
-                    return Err(io::Error::last_os_error());
+            // `dup2` clears close-on-exec on each target.
+            for (&fd, &(_, to)) in lifted.iter().zip(&keep) {
+                while libc::dup2(fd, to) < 0 {
+                    if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
             }
             Ok(())
@@ -193,7 +196,7 @@ pub(super) fn spawn_clean(spawn: Spawn<'_>) -> io::Result<super::CleanChild> {
     super::CleanChild::from_pid(child.id())
 }
 
-/// As `sealed_vm/linux.rs` `pin` and `folder_proxy/sys.rs` `open`.
+/// As `folder_proxy/sys.rs` `open` (with `same_fs`); a lone `.` reopens `dir`.
 pub(super) fn open_beneath(
     dir: BorrowedFd<'_>,
     rel: &Path,
@@ -201,7 +204,8 @@ pub(super) fn open_beneath(
     mode: Mode,
     same_fs: bool,
 ) -> io::Result<OwnedFd> {
-    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+    let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
+    if rel.as_os_str().is_empty() || !(plain || rel == Path::new(".")) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a plain relative path",

@@ -11,8 +11,8 @@ use std::os::fd::OwnedFd;
 /// stderr to `/dev/null`, refuse euid 0 and a set-ID binary. `false` only
 /// when a step fails (the caller exits 1). Other modes: `true`, no change.
 pub(in crate::cli::sealed_vm) fn deny_attach_first(arg1: Option<&std::ffi::OsStr>) -> bool {
-    let _ = arg1;
-    false
+    // Not done yet: only the VMM mode fails (closed); every other mode runs.
+    arg1 != Some(std::ffi::OsStr::new(crate::cli::sealed_vm::VMM_MODE))
 }
 
 /// P39: kqueue `EVFILT_PROC NOTE_EXIT` on `parent`, then `getppid()` must

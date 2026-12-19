@@ -31,7 +31,6 @@ fn descriptors_are_close_on_exec() {
         )
         .contains(nix::fcntl::FdFlag::FD_CLOEXEC)
     };
-    let _lock = fd_lock();
     let (a, b) = stream_pair().unwrap();
     let (c, d) = datagram_pair().unwrap();
     let (r, w) = pipe().unwrap();
@@ -45,6 +44,8 @@ fn descriptors_are_close_on_exec() {
     ] {
         assert!(cloexec(fd));
     }
+    // Not re-entrant on macOS: taken alone, around other spawns.
+    let _taken = fd_lock();
 }
 
 #[cfg(target_os = "linux")]
@@ -65,7 +66,11 @@ fn the_beneath_walk_takes_plain_names_only_and_no_link() {
         )
     };
     open("a/f").unwrap();
-    for refused in ["", ".", "..", "a/../a/f", "/etc/hosts", "l/f", "l"] {
+    open("a/./f").unwrap();
+    // A lone `.` reopens the folder itself.
+    let again = open(".").unwrap();
+    assert!(File::from(again).metadata().unwrap().is_dir());
+    for refused in ["", "./a", "..", "a/../a/f", "/etc/hosts", "l/f", "l"] {
         assert!(open(refused).is_err(), "{refused}");
     }
 }
@@ -99,8 +104,8 @@ fn file_rules_on_a_plain_folder() {
     assert!(!is_iii_object(root.as_fd(), (meta.dev(), meta.ino() + 1)).unwrap());
 }
 
-/// The test binary itself, in a mode that runs no test: an empty
-/// environment, only the kept descriptor, reaped once.
+/// The test binary itself, in a mode that runs no test: it starts, the kept
+/// descriptor reaches it (EOF once it exits), and it is reaped once.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_clean_spawn_runs_this_build_and_is_reaped_once() {
@@ -123,6 +128,29 @@ fn a_clean_spawn_runs_this_build_and_is_reaped_once() {
     assert!(rest.is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clean_spawn_refuses_a_bad_keep_list_before_the_fork() {
+    let (_r, w) = pipe().unwrap();
+    let spawn = |keep: &[(BorrowedFd<'_>, RawFd)]| {
+        spawn_clean(Spawn {
+            mode: OsStr::new("--exact"),
+            args: &[],
+            keep,
+            new_group: false,
+        })
+        .map(|_| ())
+        .unwrap_err()
+        .kind()
+    };
+    let invalid = io::ErrorKind::InvalidInput;
+    assert_eq!(spawn(&[(w.as_fd(), 7), (w.as_fd(), 7)]), invalid);
+    assert_eq!(spawn(&[(w.as_fd(), -1)]), invalid);
+    // SAFETY: fd 0 outlives the call; it is only compared, never used.
+    let stdin = unsafe { BorrowedFd::borrow_raw(0) };
+    assert_eq!(spawn(&[(stdin, 7)]), invalid);
+}
+
 #[test]
 // `CleanChild` reaps it.
 #[allow(clippy::zombie_processes)]
@@ -135,6 +163,12 @@ fn a_killed_child_ends_by_signal() {
     assert_eq!(child.try_wait().unwrap(), None);
     child.kill().unwrap();
     assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+}
+
+#[test]
+fn pid_zero_is_no_child() {
+    assert!(CleanChild::from_pid(0).is_err());
+    assert!(CleanChild::from_pid(u32::MAX).is_err());
 }
 
 #[test]

@@ -52,7 +52,9 @@ impl std::error::Error for MemoryOver {}
 /// P42: samples `pid` (the VMM) every [`WATCH_PERIOD`] and returns when its
 /// footprint passes `limit`. The caller (the boot owner, the VMM's parent)
 /// then kills the VMM and records the end as [`MemoryOver`]. An error: the
-/// sample failed, or `NotFound` once no process has `pid`.
+/// sample failed, or `NotFound` once no process has `pid`. The caller drops
+/// this watch before it reaps the VMM: after the reap the pid can be
+/// another process's.
 pub(crate) async fn watch_memory(pid: u32, limit: u64) -> io::Result<MemoryOver> {
     loop {
         match crate::sealed::platform::memory_footprint(pid)? {
