@@ -2567,6 +2567,7 @@ async fn a_stop_that_finds_the_promise_under_the_lock_takes_it_back() {
                     session_id: "s".into(),
                     turn_id: None,
                     quiet_deadlines: false,
+                    keep_job_ids: Vec::new(),
                 };
                 crate::functions::stop::stop_one(&stopping, req).await
             });
@@ -2639,6 +2640,7 @@ async fn a_stop_that_cannot_take_back_the_promised_turn_ends_nothing() {
                 session_id: "s".into(),
                 turn_id: None,
                 quiet_deadlines: false,
+                keep_job_ids: Vec::new(),
             };
             crate::functions::stop::stop_one(&deps, req).await
         },
@@ -2692,6 +2694,7 @@ async fn a_stop_that_cannot_end_the_exchange_leaves_its_completion_owed() {
                     session_id: "s".into(),
                     turn_id: None,
                     quiet_deadlines: false,
+                    keep_job_ids: Vec::new(),
                 };
                 let stopped = crate::functions::stop::stop_one(&deps, req).await;
                 let after =
@@ -2767,6 +2770,7 @@ async fn a_stop_that_waited_out_the_reseed_stops_the_turn_it_seeded() {
                         session_id: "s".into(),
                         turn_id: None,
                         quiet_deadlines: true,
+                        keep_job_ids: Vec::new(),
                     };
                     crate::functions::stop::stop_one(&deps, req).await
                 }
@@ -2997,6 +3001,7 @@ async fn a_stop_with_a_wake_left_takes_back_the_promised_turn_and_ends_nothing()
                 session_id: "s".into(),
                 turn_id: None,
                 quiet_deadlines: false,
+                keep_job_ids: Vec::new(),
             };
             let outcome = crate::functions::stop::stop_one(&deps, req).await.unwrap();
             (outcome.stopping, step_one(deps.clone()).await)
@@ -3064,6 +3069,7 @@ async fn redeliver_finished(
                     session_id: "s".into(),
                     turn_id: None,
                     quiet_deadlines: true,
+                    keep_job_ids: Vec::new(),
                 };
                 let outcome = crate::functions::stop::stop_one(&deps, req).await.unwrap();
                 assert!(outcome.stopping);
