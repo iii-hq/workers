@@ -16,7 +16,8 @@ use crate::wire::SealBoundary;
 
 // The installer is the only injection point: in production it returns an owner only
 // after positive enforcement, never on feature detection, preflight, or process spawn.
-#[cfg_attr(sealed_hvf, allow(dead_code))]
+/// Tests only: the boot owner runs [`supervise_limited`].
+#[cfg(test)]
 pub(super) async fn supervise<S, F, Fut>(
     control: S,
     expected: SealRun,
