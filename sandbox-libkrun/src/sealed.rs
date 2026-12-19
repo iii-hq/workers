@@ -23,6 +23,8 @@ pub(crate) mod inherited;
 pub(crate) mod manifest;
 pub(crate) mod mounts;
 #[cfg(target_os = "linux")]
+pub(crate) mod output;
+#[cfg(target_os = "linux")]
 pub(crate) mod root_step;
 #[cfg(target_os = "linux")]
 pub(crate) mod runtime;

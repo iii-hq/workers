@@ -98,6 +98,8 @@ struct Config {
     net: RawFd,
     gate: RawFd,
     env: RawFd,
+    /// The write end of the workload output pipe: the `iii.output` port.
+    output: RawFd,
     hidden: Vec<(u64, u64)>,
     lower: RawFd,
     workspace: Option<RawFd>,
@@ -120,7 +122,7 @@ fn cfg_max(files: u32) -> Option<usize> {
 }
 impl Config {
     fn fds(&self) -> Vec<RawFd> {
-        let mut v = vec![self.net, self.gate, self.env, self.lower];
+        let mut v = vec![self.net, self.gate, self.env, self.output, self.lower];
         v.extend(self.workspace);
         v.extend(self.folders);
         v.extend(self.exact.iter().flat_map(|e| e.channels));
@@ -657,6 +659,8 @@ async fn boot(
     let (host_env, guest_env) = UnixStream::pair()?;
     host_env.set_nonblocking(true)?;
     let mut env = tokio::net::UnixStream::from_std(host_env)?;
+    // The workload's stdout and stderr (the `iii.output` port), never parsed.
+    let (output_read, output_write) = crate::sealed::output::pipe()?;
     attempting(VmStage::StagedObjects);
     let root = pin(
         &File::open("/")?,
@@ -699,6 +703,7 @@ async fn boot(
         net: net.as_raw_fd(),
         gate: guest_gate.as_raw_fd(),
         env: guest_env.as_raw_fd(),
+        output: output_write.as_raw_fd(),
         hidden: plan.hidden_dirs,
         lower: lower.as_raw_fd(),
         workspace: workspace.as_ref().map(AsRawFd::as_raw_fd),
@@ -718,7 +723,13 @@ async fn boot(
     let enrollment = group.enrollment()?;
     let mut cmd = vmm_command(door.as_ref());
     let door_keep = door.as_ref().map(door::DoorStart::keep).unwrap_or_default();
-    keep.extend([net, guest_gate.into(), guest_env.into(), lower.into()]);
+    keep.extend([
+        net,
+        guest_gate.into(),
+        guest_env.into(),
+        output_write,
+        lower.into(),
+    ]);
     keep.extend(workspace.map(OwnedFd::from));
     let parent = cfg.parent;
     // SAFETY: `vmm_pre_exec` makes only async-signal-safe syscalls on held
@@ -738,7 +749,9 @@ async fn boot(
     }
     let interrupt = host_gate.try_clone()?;
     attempting(VmStage::ChildExecEnrollment);
+    let output = crate::sealed::output::Relay::start(output_read)?;
     let mut child = cmd.spawn()?;
+    // Our copy of the output's write end goes with `cmd`: the VMM holds the only one.
     drop(cmd);
     // From here the VMM's own end decides the exact files' proof.
     let end = end.take();
@@ -782,6 +795,8 @@ async fn boot(
     // outer future cannot cancel wait(2) or release/remove the cgroup early.
     let reaped = tokio::task::spawn_blocking(move || {
         let status = child.wait();
+        // The VMM was the only writer: its last bytes reach the log before the end.
+        output.finish(crate::sealed::output::DRAIN_WAIT);
         end_exact(end, &status);
         let result = status.and_then(vmm_exit);
         group.retire()?;
@@ -956,18 +971,20 @@ mod tests {
         let (net, _net) = UnixStream::pair().unwrap();
         let (gate, _gate) = UnixStream::pair().unwrap();
         let (env, _env) = UnixStream::pair().unwrap();
+        let (_output, output) = crate::sealed::output::pipe().unwrap();
         let cfg = Config {
             parent: std::process::id() as i32,
             net: net.as_raw_fd(),
             gate: gate.as_raw_fd(),
             env: env.as_raw_fd(),
+            output: output.as_raw_fd(),
             lower: lower.as_raw_fd(),
             workspace: None,
             ..fixture()
         };
         cfg.validate().unwrap();
         let frame = cfg.encode().unwrap();
-        let keep: Vec<OwnedFd> = vec![net.into(), gate.into(), env.into(), lower.into()];
+        let keep: Vec<OwnedFd> = vec![net.into(), gate.into(), env.into(), output, lower.into()];
         let (enrolled, enrollment) = std::io::pipe().unwrap();
         let mut cmd = vmm_command(Some(&start));
         let door_keep = start.keep();
@@ -1196,6 +1213,7 @@ mod tests {
             net: 3,
             gate: 4,
             env: 5,
+            output: 8,
             lower: 6,
             workspace: Some(7),
             exact: None,
@@ -1490,6 +1508,9 @@ mod tests {
         assert!(cfg.validate().is_err());
         let mut cfg = fixture();
         cfg.lower = 1;
+        assert!(cfg.validate().is_err());
+        let mut cfg = fixture();
+        cfg.output = cfg.env;
         assert!(cfg.validate().is_err());
     }
     #[test]
