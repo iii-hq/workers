@@ -110,6 +110,10 @@ impl Identity {
         })
     }
 
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
+    }
+
     pub(super) fn life(&self) -> Life {
         let Ok((machine, boot, pidns)) = host() else {
             return Life::Unknown;
@@ -185,12 +189,15 @@ impl Helper {
         create(&File::open(stage)?, name).map(Self)
     }
     pub(in crate::worker_vm) fn spawned(&self, pid: u32) {
-        if let Err(e) = Identity::of(pid)
-            .and_then(|who| encode(&who))
-            .and_then(|data| self.0.write_all_at(&data, 0))
-        {
+        if let Err(e) = self.record(pid) {
             tracing::warn!(error = %e, pid, "cannot record a helper of a sealed run; a later adapter cannot release its write claim");
         }
+    }
+    /// Writes the identity of `pid` into the record.
+    pub(super) fn record(&self, pid: u32) -> io::Result<()> {
+        Identity::of(pid)
+            .and_then(|who| encode(&who))
+            .and_then(|data| self.0.write_all_at(&data, 0))
     }
 }
 
@@ -232,7 +239,7 @@ impl Held {
 
 /// A record of `stage`: `None` when there is none, `Some(None)` when it
 /// holds no identity yet (a helper whose spawn was not recorded).
-fn recorded(stage: &File, name: &str) -> Result<Option<Option<Identity>>, Held> {
+pub(super) fn recorded(stage: &File, name: &str) -> Result<Option<Option<Identity>>, Held> {
     let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
     let file: File = match openat(stage, name, flags, Mode::empty()) {
         Err(nix::errno::Errno::ENOENT) => return Ok(None),
