@@ -387,6 +387,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::stream::unfollow"
             | "iii-cloud::on-change"
             | "iii-cloud::on-config-change"
+            | "iii-cloud::on-federation"
             | "iii-cloud::ui-content"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
