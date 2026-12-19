@@ -27,6 +27,7 @@ import { PreviewHost } from './preview'
 import { MachineStrip } from './strip'
 import type { ActivitySummary, PreviewRequest } from './types'
 import { MapDrawing } from './ui'
+import { SharingView } from './sharing'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView, type TypeFilter } from './views'
 import { WorkError, WorkSkeleton, WorkView, type WorkMode } from './work'
 
@@ -50,10 +51,6 @@ export function openActivity(host: Host, activityId: string): boolean {
 
 function openView(host: Host, view: ViewId) {
   host.panels?.open({ pageId: PAGE_ID, context: { view } })
-}
-
-function Placeholder({ view }: { view: string }) {
-  return <EmptyState icon={Activity} title={view} description="This view is being built." compact />
 }
 
 export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps) {
@@ -169,7 +166,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else if (view === 'policies') {
       body = <PoliciesView host={host} projects={snapshot?.projects ?? []} />
     } else {
-      body = <Placeholder view="Sharing" />
+      body = <SharingView host={host} active={active} />
     }
   } else if (state === 'loading') body = <WorkSkeleton />
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />

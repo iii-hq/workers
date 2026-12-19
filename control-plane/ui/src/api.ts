@@ -4,8 +4,11 @@ import type { ExtensionIii } from '@iii-dev/console-ui'
 import type {
   ActivitySummary,
   AttentionItem,
+  CloudConnection,
   Command,
   Explain,
+  Federation,
+  FederationChange,
   GetResponse,
   GraphResponse,
   HistoryEntry,
@@ -16,6 +19,7 @@ import type {
   Preview,
   PreviewTarget,
   ProjectRow,
+  RemoteRequest,
   ResourcesSummary,
   StatusResponse,
   UsagePoint,
@@ -166,4 +170,43 @@ export function fetchHistoryPage(iii: ExtensionIii, types: string[] | null, curs
 
 export function fetchPolicies(iii: ExtensionIii): Promise<PoliciesResponse> {
   return iii.call<PoliciesResponse>('control-plane::policies::get', {})
+}
+
+// --- sharing ---------------------------------------------------------------------
+
+export function fetchFederation(iii: ExtensionIii): Promise<Federation> {
+  return iii.call<Federation>('control-plane::federation::get', {})
+}
+
+/** Only a person's click calls this: the console's calls are local. */
+export function setFederation(iii: ExtensionIii, change: FederationChange): Promise<Federation> {
+  return iii.call<Federation>('control-plane::federation::set', { ...change })
+}
+
+export interface SharedViewAnswer {
+  contract: number
+  revision: number
+  generated_at: number
+  machine: Record<string, unknown>
+  projects: Record<string, unknown>[]
+  activities: Record<string, unknown>[]
+  attention: Record<string, unknown>[]
+}
+
+export function fetchSharedView(iii: ExtensionIii): Promise<SharedViewAnswer> {
+  return iii.call<SharedViewAnswer>('control-plane::federation::view', {})
+}
+
+export function fetchCloudRequests(iii: ExtensionIii): Promise<RemoteRequest[]> {
+  return iii
+    .call<{ commands: RemoteRequest[] }>('control-plane::commands::list', { origin: 'cloud', limit: 20 })
+    .then((r) => r.commands)
+}
+
+export function connectCloud(iii: ExtensionIii): Promise<CloudConnection> {
+  return iii.call<CloudConnection>('iii-cloud::connect', { method: 'browser' })
+}
+
+export function cloudConnection(iii: ExtensionIii): Promise<CloudConnection> {
+  return iii.call<{ connection: CloudConnection }>('iii-cloud::status', {}).then((s) => s.connection)
 }
