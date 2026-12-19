@@ -452,10 +452,25 @@ jobs:
 
       # The jail launcher and PID 1 ship as static musl binaries, where libc
       # and std differ (musl's O_ACCMODE includes O_PATH). build-init.sh above
-      # added the target.
+      # added the target. The user-namespace tests (the sealed root's mounts)
+      # skip where AppArmor restricts unprivileged user namespaces, as on this
+      # runner: lift that for this step only, and fail if they skip.
       - name: iii-init tests on musl (sandbox-libkrun)
         if: matrix.worker == 'sandbox-libkrun'
-        run: cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl
+        run: |
+          knob=kernel.apparmor_restrict_unprivileged_userns
+          was=$(sysctl -n "$knob" 2>/dev/null || true)
+          if [ -n "$was" ]; then
+            sudo sysctl -qw "$knob=0"
+            trap 'sudo sysctl -qw "$knob=$was"' EXIT
+          fi
+          cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl
+          out=$(cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl sealed::mounts -- --nocapture 2>&1)
+          printf '%s\n' "$out"
+          if grep -q '\[skip\]' <<<"$out"; then
+            echo "::error::the sealed root tests skipped: no user namespace with mounts"
+            exit 1
+          fi
 
       # computer vendors xa11y-linux (AT-SPI only, patched; see
       # computer/vendor/xa11y-linux/PATCHES.md) outside its workspace, so its

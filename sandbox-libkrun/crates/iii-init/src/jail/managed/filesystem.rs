@@ -249,6 +249,9 @@ pub fn build(args: &Args, specs: &[MountSpec], roots: &view::Roots) -> io::Resul
         use std::io::Write;
         fs::File::create_new(dst)?.write_all(value.as_bytes())?;
     }
+    // As in the VM, after the last trusted write: the workload writes only in
+    // /workspace, /var/tmp, /tmp, /dev/shm and its grants (EROFS elsewhere).
+    crate::sealed::seal_root(Path::new("/"))?;
     // New workspace, HOME and temporary files have the same default privacy
     // as in the VM, independent of the launching service's umask.
     unsafe { libc::umask(0o077) };

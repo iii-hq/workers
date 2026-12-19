@@ -100,7 +100,26 @@ the overlay rootfs mode`). The feature comes with two routes:
   init's own (1 in the VM, 111 in the jail). Any other end (a stop, a kill
   by the boot owner, a cleanup failure) gives 1, or the boot owner's
   signal. An exit 0 whose end record the boot owner cannot send (its
-  journal lost a record, or its manager is gone) gives 1. The workload's output is discarded.
+  journal lost a record, or its manager is gone) gives 1.
+- **Output.** The workload's stdout and stderr, merged in the order written,
+  go to the run's console log as `stdout` records (`worker::logs`), so the
+  last lines before an early exit are there. In a VM they come through an
+  output-only console port (`iii.output`), in a jail through the launcher's
+  stdout; the boot owner copies them to its stdout and waits at most 2 s
+  after the reap for the last bytes. Its own lines stay on its stderr. The
+  text is never parsed: no receipt, refusal or end record comes from it. The
+  readers are those of `worker::logs` (the project token or the run's own
+  scoped token); the seal already lets the workload write to the engine's
+  log (`engine::log::*`). A line over 64 KiB is cut, and the log rotates at
+  10 MiB.
+- **Writable paths.** The same in a VM and in a jail: `/workspace` (`HOME`),
+  `/var/tmp` (when the image has it as a real folder), `/tmp` (`TMPDIR`),
+  `/dev/shm` and the writable grants. The rest of the root, `/run`, `/dev`
+  and `/sys` are read-only before the release, so a write there (a
+  relative store path resolved against `III_COMPOSE_DIR`, a host path)
+  fails with `EROFS` ("Read-only file system") in both boundaries. Grant
+  the folder to keep data on the host, or use a path in `/workspace` or
+  `/tmp` for data of one run.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
   is refused at setup.
 - **A killed adapter.** A run's write claim
@@ -326,7 +345,8 @@ A jail serves `exec`, `fs::read`, `fs::write`, `network::set`,
 interface is a TAP device that the adapter's smoltcp stack reads, so the
 network policy and its events are the VM's. Its root is an overlay on the
 image's rootfs cache; `/tmp`, `/run` and `/dev/shm` are fresh tmpfs of
-`memory_mb` each. One uid is mapped (root in the jail, the adapter's user on
+`memory_mb` each. A sealed run in a jail writes only where a sealed VM does
+(see **Writable paths**). One uid is mapped (root in the jail, the adapter's user on
 the host), and PID 1 drops every capability and sets `no_new_privs` before the
 first command. `worker::*` runs in VMs, except a sealed start in a jail (see
 "Contract 1.8 and sealed workers") and `worker::build` on a Linux host with no

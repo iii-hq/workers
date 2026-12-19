@@ -150,6 +150,119 @@ fn prepare_entry(
     Ok(())
 }
 
+/// The folders of the root where a sealed workload writes, besides its tmpfs
+/// mounts (`/tmp`, `/dev/shm`) and its writable grants. The same on both
+/// boundaries; a missing `var/tmp`, or one that is a link, is skipped.
+pub(crate) const WRITABLE_DIRS: [&str; 2] = ["workspace", "var/tmp"];
+/// What [`seal_root`] makes read-only: the root overlay and the system
+/// mounts that only a jail's uid 0 owns (`/dev`, `/sys` and `/run` are tmpfs
+/// there; a VM's are root's). Device nodes still open for writing.
+const READ_ONLY_MOUNTS: [&str; 4] = ["", "run", "dev", "sys"];
+
+/// Before the release, on both boundaries: bind each [`WRITABLE_DIRS`] entry
+/// onto itself, then remount the root mount and [`READ_ONLY_MOUNTS`]
+/// read-only, with their other flags kept. A write elsewhere in the root
+/// fails with EROFS in a VM (uid 65534) and in a jail (uid 0 of its user
+/// namespace) alike, instead of EACCES in one and a silent private write in
+/// the other. `root` is the root mount (`/` after the pivot);
+/// `prepare_workspace` made `workspace`.
+pub(crate) fn seal_root(root: &Path) -> io::Result<()> {
+    use nix::sys::statvfs::{FsFlags, fstatvfs, statvfs};
+    let base = File::open(root)?;
+    let expected = mount_id(&base)?;
+    let mut bound = Vec::new();
+    for (i, rel) in WRITABLE_DIRS.iter().enumerate() {
+        let dir = match real_dir(&base, rel) {
+            Ok(dir) => dir,
+            Err(e) if i > 0 && missing(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        // A folder that is already its own mount keeps its own mode.
+        if mount_id(&dir)? != expected {
+            continue;
+        }
+        let at = fd_path(&dir);
+        mount(
+            Some(at.as_path()),
+            at.as_path(),
+            None::<&str>,
+            MsFlags::MS_BIND,
+            None::<&str>,
+        )?;
+        bound.push(*rel);
+    }
+    for rel in READ_ONLY_MOUNTS {
+        let at = root.join(rel);
+        if !rel.is_empty() && !is_mount_point(&at)? {
+            continue;
+        }
+        // No atime flag: the remount keeps the mount's (in a user namespace
+        // it is locked). nosuid, nodev and noexec are kept, never cleared.
+        let held = statvfs(&at)?.flags();
+        let mut flags = MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY;
+        for (st, ms) in [
+            (FsFlags::ST_NOSUID, MsFlags::MS_NOSUID),
+            (FsFlags::ST_NODEV, MsFlags::MS_NODEV),
+            (FsFlags::ST_NOEXEC, MsFlags::MS_NOEXEC),
+        ] {
+            if held.contains(st) {
+                flags |= ms;
+            }
+        }
+        mount(
+            None::<&str>,
+            at.as_path(),
+            None::<&str>,
+            flags,
+            None::<&str>,
+        )?;
+        if !statvfs(&at)?.flags().contains(FsFlags::ST_RDONLY) {
+            return Err(invalid());
+        }
+    }
+    // Resolved again: the walk now enters each new bind.
+    for rel in bound {
+        if fstatvfs(real_dir(&base, rel)?)?
+            .flags()
+            .contains(FsFlags::ST_RDONLY)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+/// `rel` below `root`, every component a real directory (no link followed).
+fn real_dir(root: &File, rel: &str) -> io::Result<File> {
+    let mut at = root.try_clone()?;
+    for name in rel.split('/') {
+        let flags = OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        at = File::from(openat(&at, name, flags, Mode::empty())?);
+    }
+    Ok(at)
+}
+
+/// Absent, or not a real directory (a link or a file on the way).
+fn missing(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+    )
+}
+
+fn is_mount_point(path: &Path) -> io::Result<bool> {
+    let Some(parent) = path.parent() else {
+        return Ok(true);
+    };
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => (),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    Ok(mount_id(&File::open(path)?)? != mount_id(&File::open(parent)?)?)
+}
+
 fn restrictions(slot: &MountSpec) -> MsFlags {
     let base = MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC;
     if slot.read_only {
@@ -309,6 +422,161 @@ fn install_entries(slots: &[MountSpec]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run `body` in a forked child with its own user and mount namespaces.
+    /// Exit 77: no user namespace with mounts here (skip).
+    fn in_mount_namespace(body: impl FnOnce() -> i32) -> Option<i32> {
+        // SAFETY: getuid and getgid have no preconditions.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let maps = [
+            (c"/proc/self/setgroups", "deny".to_string()),
+            (c"/proc/self/uid_map", format!("0 {uid} 1")),
+            (c"/proc/self/gid_map", format!("0 {gid} 1")),
+        ];
+        // SAFETY: the child sets up its own namespaces, runs `body`, then
+        // `_exit`s.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: syscalls on this child's own state.
+            let code = unsafe {
+                let ready = libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) == 0
+                    && maps.iter().all(|(file, text)| {
+                        let fd = libc::open(file.as_ptr(), libc::O_WRONLY);
+                        fd >= 0
+                            && libc::write(fd, text.as_ptr().cast(), text.len())
+                                == text.len() as isize
+                    })
+                    && libc::mount(
+                        std::ptr::null(),
+                        c"/".as_ptr(),
+                        std::ptr::null(),
+                        libc::MS_REC | libc::MS_PRIVATE,
+                        std::ptr::null(),
+                    ) == 0;
+                if ready { body() } else { 77 }
+            };
+            unsafe { libc::_exit(code) }
+        }
+        let mut status = 0;
+        // SAFETY: valid out pointer.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status), "{status:#x}");
+        match libc::WEXITSTATUS(status) {
+            77 => {
+                eprintln!("[skip] no user namespace with mounts here");
+                None
+            }
+            code => Some(code),
+        }
+    }
+
+    fn errno(r: io::Result<()>) -> i32 {
+        match r {
+            Ok(()) => 0,
+            Err(e) => e.raw_os_error().unwrap_or(-1),
+        }
+    }
+
+    /// A fake guest root: a tmpfs with `workspace`, `var/tmp`, `etc` and a
+    /// `run` tmpfs, as `prepare_workspace` and the system mounts leave it.
+    fn fake_root(root: &Path) -> io::Result<()> {
+        let tmpfs = |at: &Path| {
+            mount(
+                Some("tmpfs"),
+                at,
+                Some("tmpfs"),
+                MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+                Some("mode=0755"),
+            )
+            .map_err(io::Error::from)
+        };
+        tmpfs(root)?;
+        for dir in ["workspace", "var/tmp", "etc", "run", "data"] {
+            fs::create_dir_all(root.join(dir))?;
+        }
+        tmpfs(&root.join("run"))
+    }
+
+    #[test]
+    fn a_sealed_root_refuses_writes_outside_the_scratch_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let Some(code) = in_mount_namespace(move || {
+            if fake_root(&root).is_err() {
+                return 77;
+            }
+            if seal_root(&root).is_err() {
+                return 2;
+            }
+            let write = |rel: &str| errno(fs::write(root.join(rel), b"x"));
+            let checks = [
+                // A cwd-relative or absolute store outside the scratch: EROFS.
+                (write("data/queue"), libc::EROFS),
+                (write("new-file"), libc::EROFS),
+                (write("etc/hosts"), libc::EROFS),
+                (errno(fs::create_dir(root.join("data/x"))), libc::EROFS),
+                (write("run/pid"), libc::EROFS),
+                // The workload's own scratch stays writable.
+                (write("workspace/queue"), 0),
+                (errno(fs::create_dir(root.join("workspace/db"))), 0),
+                (write("var/tmp/x"), 0),
+            ];
+            for (i, (got, want)) in checks.into_iter().enumerate() {
+                if got != want {
+                    return 10 + i as i32;
+                }
+            }
+            0
+        }) else {
+            return;
+        };
+        assert_eq!(code, 0, "check {} failed", code - 10);
+    }
+
+    #[test]
+    fn a_linked_var_tmp_is_not_made_writable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let Some(code) = in_mount_namespace(move || {
+            if fake_root(&root).is_err() {
+                return 77;
+            }
+            // An image's var/tmp that points at its own root stays read-only.
+            if fs::remove_dir(root.join("var/tmp")).is_err()
+                || std::os::unix::fs::symlink("/", root.join("var/tmp")).is_err()
+                || seal_root(&root).is_err()
+            {
+                return 2;
+            }
+            let wrote = errno(fs::write(root.join("var/x"), b"x"));
+            if wrote == libc::EROFS { 0 } else { 3 }
+        }) else {
+            return;
+        };
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_root_without_workspace_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let Some(code) = in_mount_namespace(move || {
+            if fake_root(&root).is_err() {
+                return 77;
+            }
+            if fs::remove_dir(root.join("workspace")).is_err() {
+                return 2;
+            }
+            match seal_root(&root) {
+                Err(_) => 0,
+                Ok(()) => 3,
+            }
+        }) else {
+            return;
+        };
+        assert_eq!(code, 0);
+    }
     #[test]
     fn slots_never_allow_devices_setid_or_execution() {
         let mut slot = MountSpec {

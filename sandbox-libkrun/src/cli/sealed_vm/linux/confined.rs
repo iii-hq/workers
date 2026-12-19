@@ -264,6 +264,26 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
         // Client::new checks it. Only the byte lane must be idle.
         iii_filesystem::require_idle(exact.channels[1])?;
     }
+    output_pipe(cfg.output, &mut ports)
+}
+
+/// The workload output lane: the write end of a pipe, aliasing no port.
+fn output_pipe(fd: RawFd, ports: &mut std::collections::HashSet<(u64, u64)>) -> io::Result<()> {
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    check(copy)?;
+    // SAFETY: fcntl returned a fresh descriptor.
+    let file = unsafe { File::from_raw_fd(copy) };
+    let st = file.metadata()?;
+    let mode = unsafe { libc::fcntl(copy, libc::F_GETFL) };
+    check(mode)?;
+    if st.mode() & libc::S_IFMT != libc::S_IFIFO
+        || mode & libc::O_ACCMODE != libc::O_WRONLY
+        || !ports.insert((st.dev(), st.ino()))
+    {
+        return Err(unsupported(
+            "sealed output must be a private write-only pipe",
+        ));
+    }
     Ok(())
 }
 
@@ -402,7 +422,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     // the old mount tree, even for a read-only grant. stdin and stdout here
     // are anonymous private setup pipes, stderr is /dev/null.
     for fd in cfg.fds() {
-        if ![cfg.net, cfg.env, cfg.gate].contains(&fd)
+        if ![cfg.net, cfg.env, cfg.gate, cfg.output].contains(&fd)
             && cfg.exact.as_ref().is_none_or(|e| !e.channels.contains(&fd))
             && cfg.folders != Some(fd)
         {
@@ -484,6 +504,8 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
             c.disable_implicit()
                 .port(sealed_gate::PORT_NAME, cfg.gate, cfg.gate)
                 .port(env_channel::ENV_PORT_NAME, cfg.env, -1)
+                // Output only: the guest never reads a byte from the host here.
+                .port(sealed_gate::OUTPUT_PORT_NAME, -1, cfg.output)
         })
         // The same pairs that the boot owner's command line check counted.
         .exec(|e| {

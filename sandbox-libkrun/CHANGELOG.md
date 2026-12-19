@@ -459,6 +459,28 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   `registry <host> did not answer: <connect|read> timeout after <limit>`
   (`RegistryTimeout` in the error). Digest checks and the rootfs cache rules
   are unchanged.
+- **A sealed workload's own output reaches the run's log.** Its stdout and
+  stderr went to `/dev/null`, so a sealed worker that exited at start left
+  only `Error: sealed run ended after its release` (and, in a jail, the
+  launcher's exit status) in `compose logs` and `last_error`, never its own
+  error. Now they go, merged in order, to the console log as `stdout`
+  records of `worker::logs`: in a VM through a third, output-only console
+  port (`iii.output`, write-only in the guest), in a jail through the
+  launcher's stdout. The boot owner copies them to its stdout, waits at
+  most 2 s after the reap for the last bytes, and never parses them; its
+  trusted lines stay on its stderr. The readers are those of
+  `worker::logs`, and the seal already opens `engine::log::*` to the
+  workload, so the seal's reach does not change.
+- **A sealed jail writes where a sealed VM writes.** A sealed VM's
+  workload (uid 65534) got `EACCES` for a write outside `/workspace`,
+  `/tmp` and `/dev/shm` (for example a store path relative to
+  `III_COMPOSE_DIR`, a host path), while a jail's workload (uid 0 of its
+  namespace) wrote it in the jail's private upper, where the data was lost
+  at the end of the run. Both boundaries now bind `/workspace` and
+  `/var/tmp` onto themselves and make the rest of the root, `/run`, `/dev`
+  and `/sys` read-only before the release: such a write is `EROFS`
+  ("Read-only file system") in both, and the writable paths are
+  `/workspace`, `/var/tmp`, `/tmp`, `/dev/shm` and the writable grants.
 - **A sealed workload that ends by itself keeps its final page.** A
   workload that exited after it registered with a code other than 0 (a
   crash, `exit 3`, SIGKILL, SIGABRT) had no final page: the adapter served

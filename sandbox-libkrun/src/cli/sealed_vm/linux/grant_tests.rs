@@ -226,6 +226,8 @@ fn exact_handoff_requires_ordered_destinations_and_modes() {
     assert!(cfg.fds().ends_with(&exact.channels));
     let ports = [(); 3].map(|_| UnixStream::pair().unwrap());
     [cfg.net, cfg.env, cfg.gate] = ports.each_ref().map(|p| p.0.as_raw_fd());
+    let (_output, output) = crate::sealed::output::pipe().unwrap();
+    cfg.output = output.as_raw_fd();
     confined::validate_ports(&cfg).unwrap();
     let alias = plan.keep[0].try_clone().unwrap();
     cfg.exact.as_mut().unwrap().channels[1] = alias.as_raw_fd();
@@ -330,6 +332,8 @@ fn a_mixed_plan_has_one_folders_and_one_files_device_in_order() {
         let mut cfg = super::tests::fixture();
         let ports = [(); 3].map(|_| UnixStream::pair().unwrap());
         [cfg.net, cfg.env, cfg.gate] = ports.each_ref().map(|p| p.0.as_raw_fd());
+        let (_output, output) = crate::sealed::output::pipe().unwrap();
+        cfg.output = output.as_raw_fd();
         // Real descriptors: the fixture's numbers could be any of the above.
         let (lower, workspace) = (tempfile::tempfile().unwrap(), tempfile::tempfile().unwrap());
         (cfg.lower, cfg.workspace) = (lower.as_raw_fd(), Some(workspace.as_raw_fd()));
@@ -483,4 +487,23 @@ fn the_vmm_accepts_the_owners_queued_hello() {
     confined::validate_ports(&cfg).unwrap();
     drop((ctrl, bytes));
     let _ = owner.drain();
+}
+
+/// The workload output lane is the write end of a pipe and nothing else: not
+/// its read end, not a socket, not a copy of another lane.
+#[test]
+fn the_output_lane_is_only_a_write_only_pipe() {
+    let mut cfg = super::tests::fixture();
+    let ports = [(); 3].map(|_| UnixStream::pair().unwrap());
+    [cfg.net, cfg.env, cfg.gate] = ports.each_ref().map(|p| p.0.as_raw_fd());
+    let (read, write) = crate::sealed::output::pipe().unwrap();
+    cfg.output = write.as_raw_fd();
+    confined::validate_ports(&cfg).unwrap();
+    for wrong in [read.as_raw_fd(), ports[0].1.as_raw_fd(), cfg.gate] {
+        cfg.output = wrong;
+        assert!(confined::validate_ports(&cfg).is_err(), "{wrong}");
+    }
+    let file = tempfile::tempfile().unwrap();
+    cfg.output = file.as_raw_fd();
+    assert!(confined::validate_ports(&cfg).is_err());
 }
