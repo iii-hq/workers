@@ -11,11 +11,12 @@
 //! Linux: the existing sealed code keeps its own calls; these bodies repeat
 //! them with the same behavior, for shared code and tests. Do not move a
 //! Linux call site onto this facade in R8 (a behavior change). macOS: every
-//! body that is not done yet answers a typed `Unsupported` error, never a
-//! panic: a sealed start then fails closed (S305/S501, never unsealed).
-// R8 skeleton: the callers land with agents A-D; the integration (gate G3 in
-// r8-interfaces.md) removes this line.
-#![allow(dead_code)]
+//! body is real; an OS error fails the sealed start closed (S305/S501,
+//! never unsealed).
+// Linux keeps its own call sites (no behavior change), so there only the
+// tests use this facade. On Apple Silicon (`sealed_hvf`) every item must
+// have a caller: dead code there is an error.
+#![cfg_attr(not(sealed_hvf), allow(dead_code))]
 
 use crate::sealed::mounts::ObjectIdentity;
 use nix::fcntl::OFlag;
@@ -38,15 +39,6 @@ mod macos;
 use macos as imp;
 #[cfg(test)]
 mod tests;
-
-/// A typed refusal for a call this OS does not have (yet). Callers map it to
-/// a sealed start failure; it is never a reason to start unsealed.
-pub(crate) fn unsupported(what: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!("{what} is not available on this platform"),
-    )
-}
 
 // ---------------------------------------------------------------------------
 // Identity (P47, P48: reclaim after a crash)
@@ -82,6 +74,7 @@ pub(crate) enum ProcState {
     /// (the caller checks `/proc/<pid>/task`). macOS: `SZOMB`.
     Zombie,
     /// Ending, holds nothing more. Linux: `X` or `x`. macOS: never.
+    #[cfg_attr(sealed_hvf, allow(dead_code))]
     Dead,
 }
 
@@ -309,13 +302,16 @@ impl CleanChild {
 
 /// Opens `rel` beneath `dir`: plain names only (no `..`, root or empty
 /// part; a lone `.` reopens `dir` itself), no symlink anywhere, no magic
-/// link, `O_CLOEXEC` always, and with
-/// `same_fs` no other mount. Linux: one `openat2` (`RESOLVE_BENEATH`,
-/// `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_XDEV` with
-/// `same_fs`), retried on `EAGAIN`. macOS: one `openat(O_NOFOLLOW)` per part
-/// from `dir`, `st_dev` equal at each step with `same_fs` (the macOS
-/// `mounts::open_relative` checks only the end). `flags` must not hold
-/// `O_PATH` on macOS (there is none); `mode` is for `O_CREAT`.
+/// link, `O_CLOEXEC` always, and with `same_fs` no other mount. Linux: one
+/// `openat2` (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`,
+/// `RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_XDEV` with `same_fs`), retried on
+/// `EAGAIN`. macOS: one `openat(O_NOFOLLOW)` per part from `dir`, `st_dev`
+/// equal at each step with `same_fs` (the macOS `mounts::open_relative`
+/// checks only the end); each folder on the way is opened for search only
+/// (`O_SEARCH`, as `O_PATH`), so a folder this user cannot search is
+/// `EACCES`; no step enters `devfs` (`/dev/fd/N` would reopen a descriptor:
+/// the magic link rule). `flags` must not hold `O_PATH` on macOS (there is
+/// none); `mode` is for `O_CREAT`.
 pub(crate) fn open_beneath(
     dir: BorrowedFd<'_>,
     rel: &Path,
@@ -382,9 +378,13 @@ pub(crate) fn hidden_iii(
 }
 
 /// P10 on CREATE, MKDIR, RENAME target: whether a new `name` in `dir` would
-/// be `.iii`. Linux: the ASCII rule. macOS: the ASCII rule, or, on a
-/// case-insensitive volume (`pathconf(_PC_CASE_SENSITIVE)`), Unicode NFD and
-/// case fold of `name` without trailing `.` and ` ` equal `.iii`.
+/// be `.iii`. Linux: the ASCII rule. macOS: the ASCII rule, which is the
+/// whole Unicode rule (NFD and full case folding map only `.`, `I` and `i`
+/// onto `.iii`; look-alikes such as `.ııı` stay allowed), on case-sensitive
+/// and case-insensitive APFS alike; then the volume answers for itself: a
+/// `name` that already resolves to the object `.iii` resolves to is `.iii`.
+/// A fold APFS makes and Unicode does not is caught after the create by
+/// [`is_iii_object`].
 pub(crate) fn iii_alias(dir: BorrowedFd<'_>, name: &[u8]) -> io::Result<bool> {
     imp::iii_alias(dir, name)
 }

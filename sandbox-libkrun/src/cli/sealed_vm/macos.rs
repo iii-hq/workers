@@ -80,7 +80,8 @@ pub(super) fn prerequisites() -> io::Result<()> {
     }
     if !has_hypervisor_entitlement() {
         return Err(unsupported(
-            "the adapter is not signed with com.apple.security.hypervisor",
+            "the adapter is not signed with the hardened runtime and exactly the \
+             com.apple.security.hypervisor entitlement",
         ));
     }
     boot_assets()
@@ -93,9 +94,35 @@ fn boot_assets() -> io::Result<()> {
     crate::cli::firmware::static_kernel::require().map_err(unsupported)
 }
 
-/// This process's XML entitlements (`CS_OPS_ENTITLEMENTS_BLOB`) grant the
-/// hypervisor: the key, then `<true/>`.
+/// This process runs with a valid signature, the hardened runtime
+/// (`CS_RUNTIME`), and its XML entitlements (`CS_OPS_ENTITLEMENTS_BLOB`) are
+/// exactly `com.apple.security.hypervisor` = `<true/>`: no other key (no
+/// `disable-library-validation`, no `get-task-allow`, no JIT). Any doubt is
+/// `false` (fail closed: no seal).
 fn has_hypervisor_entitlement() -> bool {
+    hardened_runtime() && entitlements().is_some_and(|xml| only_hypervisor(&xml))
+}
+
+/// `CS_OPS_STATUS` of this process has `CS_VALID` and `CS_RUNTIME`.
+fn hardened_runtime() -> bool {
+    const CS_OPS_STATUS: libc::c_uint = 0;
+    const CS_VALID: u32 = 0x0000_0001;
+    const CS_RUNTIME: u32 = 0x0001_0000;
+    let mut flags: u32 = 0;
+    // SAFETY: a writable u32 of its own size, for this process.
+    let rc = unsafe {
+        csops(
+            libc::getpid(),
+            CS_OPS_STATUS,
+            (&mut flags as *mut u32).cast(),
+            size_of::<u32>(),
+        )
+    };
+    rc == 0 && flags & (CS_VALID | CS_RUNTIME) == CS_VALID | CS_RUNTIME
+}
+
+/// This process's entitlements plist (XML), `None` if it has none.
+fn entitlements() -> Option<String> {
     const CS_OPS_ENTITLEMENTS_BLOB: libc::c_uint = 7;
     // A blob header (magic, big-endian length), then the plist.
     let mut blob = vec![0u8; 64 * 1024];
@@ -108,20 +135,26 @@ fn has_hypervisor_entitlement() -> bool {
             blob.len(),
         )
     };
-    if rc != 0 || blob.len() < 8 || blob[..4] != [0xfa, 0xde, 0x71, 0x71] {
-        return false;
+    if rc != 0 || blob[..4] != [0xfa, 0xde, 0x71, 0x71] {
+        return None;
     }
     let len = u32::from_be_bytes([blob[4], blob[5], blob[6], blob[7]]) as usize;
-    let Some(xml) = blob.get(8..len.min(blob.len())) else {
-        return false;
-    };
-    grants_hypervisor(&String::from_utf8_lossy(xml))
+    let xml = blob.get(8..len)?;
+    String::from_utf8(xml.to_vec()).ok()
 }
 
-fn grants_hypervisor(xml: &str) -> bool {
-    let key = "<key>com.apple.security.hypervisor</key>";
-    xml.split_once(key)
-        .is_some_and(|(_, rest)| rest.trim_start().starts_with("<true/>"))
+/// The plist's one dictionary holds exactly the hypervisor key, `<true/>`.
+/// Whitespace between tags is ignored; anything else (another key, a nested
+/// value, a comment, a second dictionary) is `false`.
+fn only_hypervisor(xml: &str) -> bool {
+    const EXACT: &str = "<key>com.apple.security.hypervisor</key><true/>";
+    let (Some(start), Some(end)) = (xml.find("<dict>"), xml.rfind("</dict>")) else {
+        return false;
+    };
+    let Some(inner) = xml.get(start + "<dict>".len()..end) else {
+        return false;
+    };
+    inner.split_whitespace().collect::<String>() == EXACT
 }
 
 /// Writes one progress byte to the boot owner (stdout, a private pipe).
@@ -417,18 +450,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_entitlement_must_be_true() {
-        let plist = |v: &str| {
-            format!(
-                "<?xml?><plist><dict><key>com.apple.security.hypervisor</key>\n\t{v}</dict></plist>"
-            )
-        };
-        assert!(grants_hypervisor(&plist("<true/>")));
-        assert!(!grants_hypervisor(&plist("<false/>")));
-        assert!(!grants_hypervisor("<plist><dict></dict></plist>"));
-        assert!(!grants_hypervisor(
-            "<key>com.apple.security.hypervisor.x</key><true/>"
-        ));
+    fn the_entitlements_must_be_exactly_the_hypervisor() {
+        let plist = |body: &str| format!("<?xml?><plist><dict>{body}</dict></plist>");
+        let hv = "<key>com.apple.security.hypervisor</key>\n\t<true/>";
+        assert!(only_hypervisor(&plist(hv)));
+        // The file the release and the dev self-sign use.
+        assert!(only_hypervisor(include_str!("../../../entitlements.plist")));
+        for refused in [
+            plist("<key>com.apple.security.hypervisor</key><false/>"),
+            plist(""),
+            "<plist><dict/></plist>".to_owned(),
+            plist("<key>com.apple.security.hypervisor.x</key><true/>"),
+            plist(&format!(
+                "{hv}<key>com.apple.security.cs.disable-library-validation</key><true/>"
+            )),
+            plist(&format!(
+                "<key>com.apple.security.get-task-allow</key><true/>{hv}"
+            )),
+            plist(&format!("{hv}<key>a</key><dict>{hv}</dict>")),
+            plist(&format!("{hv}<!-- x -->")),
+            "<key>com.apple.security.hypervisor</key><true/>".to_owned(),
+        ] {
+            assert!(!only_hypervisor(&refused), "{refused}");
+        }
+    }
+
+    /// The test binary is signed by the linker only (no hardened runtime, no
+    /// entitlement): the check refuses it, so no seal is offered.
+    #[test]
+    fn an_unsigned_build_has_no_seal() {
+        assert!(!hardened_runtime());
+        assert!(!has_hypervisor_entitlement());
+        assert!(prerequisites().is_err());
     }
 
     /// A tiny EROFS root: the folders the sealed init expects.
