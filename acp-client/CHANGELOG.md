@@ -137,6 +137,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - A finished tool call whose result was its raw output or "(no output)" now
   shows the text a later update brings. A session pi-acp loads showed pi's
   raw message as JSON in every read, edit and write card.
+- A chat that moves to another folder runs its agent there: the next message
+  opens a new agent session in the new folder, which gets the earlier
+  messages as text, and the transcript says so. The worker used to resume the
+  old session with the new folder, which pi and Antigravity kept running in
+  the first folder. The built-in Codex moves its session and keeps it.
 - The README says that listing an agent's sessions records whether the
   built-in Codex refused ACP version 2.
 - A turn no longer fails as `agent_exited` when the agent exits right after
