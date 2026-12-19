@@ -17,8 +17,9 @@
 //!
 //! | Byte | macOS step |
 //! |---|---|
+//! | `c` | in place of `V`: root or a set-ID exec (refused) |
 //! | `V` | the frame is valid; the init and the static kernel are in this build |
-//! | `N` | parent watch armed and `getppid()` checked; limits; exactly the planned descriptors, stdio pipes, stderr /dev/null; one thread |
+//! | `N` | parent watch armed and `getppid()` checked; limits; exactly the planned descriptors, stdio pipes, stderr /dev/null; one thread; then the watch thread runs |
 //! | `U` `M` | none (no namespace, no maps) |
 //! | `R` | the ports are unique unnamed stream sockets; output a write-only pipe; lower a regular file; workspace a folder |
 //! | `T` `P` `K` `A` `Q` | none (no mount tree, no `/dev/kvm`, no procfs) |
@@ -42,6 +43,11 @@ mod bootfs;
 mod confine;
 
 pub(super) use confine::deny_attach_first;
+
+/// CoreFoundation sets this one variable in every process that loads it
+/// (at load, before `main`), also after an exec with an empty environment.
+/// The VMM's clean-exec check allows it and nothing else.
+const CF_ENCODING: &str = "__CF_USER_TEXT_ENCODING";
 
 /// The VMM's Seatbelt profile: deny default, an empty allow list (S0).
 pub(super) const VMM_PROFILE: &str = include_str!("macos/vmm.sb");
@@ -160,7 +166,7 @@ fn fstat(fd: RawFd) -> io::Result<std::fs::Metadata> {
 
 /// The `__sealed-vmm` exec on macOS. Never prints the private plan.
 pub(super) fn vmm() -> io::Result<()> {
-    if std::env::args_os().count() != 2 || std::env::vars_os().next().is_some() {
+    if std::env::args_os().count() != 2 || std::env::vars_os().any(|(k, _)| k != CF_ENCODING) {
         return Err(unsupported("private VMM requires a clean exec"));
     }
     let mut header = [0u8; 4];
@@ -278,9 +284,9 @@ fn enter(cfg: Config) -> io::Result<()> {
     let watch = confine::watch_parent(cfg.parent)?;
     confine::limits()?;
     inventory(&cfg, watch.as_raw_fd())?;
-    progress(b'N')?;
     // From here a second thread runs: it ends the VMM with its parent.
     confine::exit_with_parent(watch)?;
+    progress(b'N')?;
     no_op(b"UM")?;
     validate_ports(&cfg)?;
     progress(b'R')?;
@@ -416,6 +422,8 @@ mod tests {
             h.set_entry_type(tar::EntryType::Directory);
             h.set_size(0);
             h.set_mode(0o755);
+            h.set_uid(0);
+            h.set_gid(0);
             h.set_mtime(0);
             tar.append_data(&mut h, name, &b""[..]).unwrap();
         }

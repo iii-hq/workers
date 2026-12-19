@@ -139,7 +139,13 @@ pub(in crate::sealed::platform) fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 // Receive
 // ---------------------------------------------------------------------------
 
-const RIGHTS_BYTES: usize = MAX_RECEIVED_FDS * size_of::<RawFd>();
+/// Room for the largest `SCM_RIGHTS` xnu sends: its control data is at most
+/// `MCLBYTES` (2048 B), so under 512 descriptors. xnu installs every
+/// descriptor of a message before it copies the control data out, and a
+/// truncated copy leaves the rest open in this process with no owner: so
+/// every message's descriptors must fit, and more than
+/// [`MAX_RECEIVED_FDS`] is refused only after all are owned (and closed).
+const RIGHTS_BYTES: usize = 512 * size_of::<RawFd>();
 // SAFETY: a pure size computation.
 const SPACE: usize = unsafe { libc::CMSG_SPACE(RIGHTS_BYTES as libc::c_uint) } as usize;
 /// Aligned for `cmsghdr`; one spare word for the kernel's padding.
@@ -224,11 +230,18 @@ fn receive_now(socket: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Vec
             return last_error();
         }
         let mut bad = msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0;
+        // The control bytes the kernel copied out. A truncated header keeps
+        // its full `cmsg_len`: read only what is there.
+        let end = control.as_ptr().cast::<u8>() as usize
+            + (msg.msg_controllen as usize).min(size_of::<Control>());
         let mut hdr = libc::CMSG_FIRSTHDR(&msg);
         while !hdr.is_null() {
             if (*hdr).cmsg_level == libc::SOL_SOCKET && (*hdr).cmsg_type == libc::SCM_RIGHTS {
-                let bytes = ((*hdr).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize);
                 let data = libc::CMSG_DATA(hdr).cast::<RawFd>();
+                let stated = ((*hdr).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize);
+                let there = end.saturating_sub(data as usize);
+                let bytes = stated.min(there);
+                bad |= stated > there;
                 for i in 0..bytes / size_of::<RawFd>() {
                     files.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
                 }
@@ -477,7 +490,18 @@ fn spawn_image(
         // `lifted` closes here: the child holds its own copies.
         pid
     };
-    let mut child = CleanChild::from_pid(pid as u32)?;
+    // posix_spawn gives a positive pid; else end the child here.
+    let mut child = match CleanChild::from_pid(pid as u32) {
+        Ok(child) => child,
+        Err(e) => {
+            // SAFETY: scalar calls on our own unreaped child, if any.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+            return Err(e);
+        }
+    };
     let refused = match cdhash(pid) {
         Ok(hash) if hash == *expected => {
             // SAFETY: a scalar signal to our own unreaped, suspended child.
@@ -603,23 +627,14 @@ mod tests {
         assert_eq!(recv_fds(b.as_fd(), &mut buf).unwrap().0, 0);
     }
 
-    /// The child side of the spawn tests: run only as a spawned child (fd 7
-    /// is the report pipe), else a no-op.
-    #[test]
-    #[ignore = "the child of a_clean_spawn_keeps_only_its_descriptors"]
-    fn clean_child_probe() {
-        // SAFETY: a scalar fcntl.
-        if unsafe { libc::fcntl(7, libc::F_GETFD) } < 0 {
-            return;
-        }
-        // SAFETY: fd 7 is the report pipe the parent kept for this child.
-        let mut report = unsafe { File::from_raw_fd(7) };
+    /// This process's open descriptors (`PROC_PIDLISTFDS`).
+    fn open_fds() -> Vec<RawFd> {
         let mut fds = vec![
             libc::proc_fdinfo {
                 proc_fd: 0,
                 proc_fdtype: 0,
             };
-            256
+            1024
         ];
         // SAFETY: a writable buffer of the stated size.
         let n = unsafe {
@@ -631,10 +646,24 @@ mod tests {
                 (fds.len() * size_of::<libc::proc_fdinfo>()) as i32,
             )
         };
-        let listed: Vec<i32> = fds[..n.max(0) as usize / size_of::<libc::proc_fdinfo>()]
+        fds[..n.max(0) as usize / size_of::<libc::proc_fdinfo>()]
             .iter()
             .map(|f| f.proc_fd)
-            .collect();
+            .collect()
+    }
+
+    /// The child side of the spawn tests: run only as a spawned child (fd 7
+    /// is the report pipe), else a no-op.
+    #[test]
+    #[ignore = "the child of a_clean_spawn_keeps_only_its_descriptors"]
+    fn clean_child_probe() {
+        // SAFETY: a scalar fcntl.
+        if unsafe { libc::fcntl(7, libc::F_GETFD) } < 0 {
+            return;
+        }
+        // SAFETY: fd 7 is the report pipe the parent kept for this child.
+        let mut report = unsafe { File::from_raw_fd(7) };
+        let listed = open_fds();
         let null = std::fs::metadata("/dev/null").unwrap();
         let stdio_null = (0..3).all(|fd| {
             // SAFETY: zero is a valid stat; a scalar fstat.
@@ -651,11 +680,69 @@ mod tests {
         }
         writeln!(
             report,
-            "fds={listed:?} env={} stdio_null={stdio_null} own_group={}",
-            std::env::vars_os().count(),
+            "fds={listed:?} env={:?} stdio_null={stdio_null} own_group={}",
+            // CoreFoundation sets its one variable at load, in any exec.
+            std::env::vars_os()
+                .map(|(k, _)| k)
+                .filter(|k| k != "__CF_USER_TEXT_ENCODING")
+                .collect::<Vec<_>>(),
             group == me
         )
         .unwrap();
+    }
+
+    /// The child side of `too_many_descriptors_are_refused_and_none_stays`:
+    /// in a clean child (fds 0, 1, 2 and the report on 7), messages with 65
+    /// and 200 descriptors are refused, and afterwards the child holds only
+    /// what it held before.
+    #[test]
+    #[ignore = "the child of too_many_descriptors_are_refused_and_none_stays"]
+    fn many_rights_probe() {
+        // SAFETY: a scalar fcntl.
+        if unsafe { libc::fcntl(7, libc::F_GETFD) } < 0 {
+            return;
+        }
+        // SAFETY: fd 7 is the report pipe the parent kept for this child.
+        let mut report = unsafe { File::from_raw_fd(7) };
+        let (tx, rx) = datagram_pair().unwrap();
+        let before = open_fds();
+        let mut said = Vec::new();
+        for n in [65, 200] {
+            let null = File::open("/dev/null").unwrap();
+            let fds = vec![null.as_raw_fd(); n];
+            send(&tx, b"x", &fds);
+            drop(null);
+            let mut buf = [0u8; 4];
+            let refused = recv_fds(rx.as_fd(), &mut buf).is_err();
+            // SAFETY: a scalar fcntl.
+            let stdin_open = unsafe { libc::fcntl(0, libc::F_GETFD) } >= 0;
+            said.push(format!("{n}:refused={refused},stdin={stdin_open}"));
+        }
+        let after = open_fds();
+        writeln!(report, "{} same_fds={}", said.join(" "), before == after).unwrap();
+    }
+
+    #[test]
+    fn too_many_descriptors_are_refused_and_none_stays() {
+        let (r, w) = pipe().unwrap();
+        let args = [
+            OsStr::new("--exact"),
+            OsStr::new("--ignored"),
+            OsStr::new("--test-threads=1"),
+        ];
+        let child = spawn_clean(Spawn {
+            mode: OsStr::new("sealed::platform::macos::spawn::tests::many_rights_probe"),
+            args: &args,
+            keep: &[(w.as_fd(), 7)],
+            new_group: true,
+        })
+        .unwrap();
+        drop(w);
+        let said = report_of(child, r);
+        assert!(
+            said.contains("65:refused=true,stdin=true 200:refused=true,stdin=true same_fds=true"),
+            "{said}"
+        );
     }
 
     fn report_of(mut child: CleanChild, read: OwnedFd) -> String {
@@ -691,7 +778,7 @@ mod tests {
         drop(w);
         let said = report_of(child, r);
         assert!(
-            said.contains("fds=[0, 1, 2, 7] env=0 stdio_null=true own_group=true"),
+            said.contains("fds=[0, 1, 2, 7] env=[] stdio_null=true own_group=true"),
             "{said}"
         );
     }
@@ -705,7 +792,7 @@ mod tests {
         let (r2, w2) = pipe().unwrap();
         let high = |fd: &OwnedFd| {
             // SAFETY: a scalar fcntl; the copy is ours.
-            unsafe { OwnedFd::from_raw_fd(libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 300)) }
+            unsafe { OwnedFd::from_raw_fd(libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 200)) }
         };
         let (a, b) = (high(&w1), high(&w2));
         drop((w1, w2));

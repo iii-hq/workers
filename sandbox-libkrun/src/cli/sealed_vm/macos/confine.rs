@@ -35,7 +35,8 @@ pub(in crate::cli::sealed_vm) fn deny_attach_first(arg1: Option<&OsStr>) -> bool
     }
     // SAFETY: raw syscalls on this process only, before any other code runs.
     unsafe {
-        // A tracer already attached makes this fail (EBUSY): refuse.
+        // A process already traced is ended by the kernel here (ENOTSUP
+        // exit); any other failure is refused by the caller.
         libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) == 0
             && quiet_stderr()
             && unprivileged()

@@ -74,8 +74,9 @@ pub(in crate::cli::sealed_vm) async fn checkpoints(
             let detail = match expected {
                 entry::PLACED => entry::failure_stage(byte),
                 b'V' => helper_failure(byte),
-                // A failed build: only the macOS VMM builds before this
-                // step (Seatbelt), so only it writes a VMM byte here.
+                // A failed build: the macOS VMM builds before this step
+                // (Seatbelt), so it writes a VMM byte here.
+                #[cfg(sealed_hvf)]
                 b'F' => entry::failure_stage(byte),
                 _ => None,
             };
@@ -131,6 +132,7 @@ mod tests {
     /// macOS builds the VM before Seatbelt: a build failure's byte in the
     /// `F` slot names the build's stage; a Seatbelt failure (no byte) stays
     /// the `F` stage.
+    #[cfg(sealed_hvf)]
     #[tokio::test]
     async fn a_build_failure_in_the_seatbelt_slot_names_its_stage() {
         let before_f = b"VNUMRTPKAQIWCLS";
@@ -252,7 +254,10 @@ mod tests {
                     .map_err(Into::into)
                 });
                 let (result, reply) = tokio::join!(install, control::await_install(manager, run));
-                let reported = if stage == VmStage::VmmPlacement && tail == b"f" {
+                // macOS: a failed build's byte in the `F` slot too.
+                let failed_build = stage == VmStage::VmmPlacement
+                    || (cfg!(sealed_hvf) && stage == VmStage::Seccomp);
+                let reported = if failed_build && tail == b"f" {
                     VmStage::VmmFirmware
                 } else {
                     stage

@@ -195,6 +195,8 @@ impl VmLauncher for VmBootLauncher {
                 let t0 = Instant::now();
                 // Fail closed: a VM process runs only with the hardened
                 // runtime and the hypervisor entitlement alone.
+                // P40: `codesign` runs as a child of the daemon.
+                let _fds = crate::sealed::platform::fd_lock();
                 crate::cli::worker_manager::platform::ensure_macos_entitlements(&bin).map_err(
                     |e| {
                         SandboxError::BootFailed(format!(
