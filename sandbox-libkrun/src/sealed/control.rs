@@ -300,7 +300,16 @@ pub(crate) enum Error {
     Startup(#[from] StartupFailure),
     #[error("sealed event journal incomplete")]
     Journal,
+    /// P42 (macOS): the memory watchdog ended the run after its release. The
+    /// boot owner sends it as its typed end record ([`Next::MemoryOver`]),
+    /// then exits [`MEMORY_OVER_EXIT`].
+    #[error(transparent)]
+    MemoryOver(#[from] crate::sealed::limits::MemoryOver),
 }
+
+/// The boot owner's exit code after a [`Error::MemoryOver`] end (its own
+/// failure, never a workload's end record).
+pub(crate) const MEMORY_OVER_EXIT: u8 = 1;
 type Result<T> = std::result::Result<T, Error>;
 
 /// Report from the trusted installer, not requested settings or a spawned PID.
@@ -349,6 +358,14 @@ enum Frame {
         run: SealRun,
         code: u8,
         next: u64,
+    },
+    /// The boot owner's typed end record of a run that the memory watchdog
+    /// ended (P42, macOS): in place of `Ended`, after the last page.
+    MemoryOver {
+        run: SealRun,
+        next: u64,
+        footprint: u64,
+        limit: u64,
     },
 }
 

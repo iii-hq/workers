@@ -124,10 +124,35 @@ async fn run(
         let run = (&plan.run)
             .try_into()
             .map_err(|_| io::Error::other(StartupFailure::Preparation))?;
+        // P42 (macOS, no cgroup): the memory watchdog on the VMM. Over the
+        // limit, the run ends with a typed end record (`supervise_limited`):
+        // the backend kills and reaps the VMM, and this process exits 1 with
+        // the `MemoryOver` text on stderr (the run's console log). A VMM
+        // that cannot be sampled ends the run here, with no end record.
         #[cfg(sealed_hvf)]
-        let memory_mib = plan.workload.memory_mib;
+        let (over, unsampled) = {
+            let memory_mib = plan.workload.memory_mib;
+            let (failed, unsampled) = tokio::sync::oneshot::channel();
+            let over = async move {
+                let e = crate::sealed::limits::watch_vmm(memory_mib).await;
+                let typed = e
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<crate::sealed::limits::MemoryOver>())
+                    .copied();
+                match typed {
+                    Some(over) => over,
+                    None => {
+                        let _ = failed.send(e);
+                        pending().await
+                    }
+                }
+            };
+            (over, unsampled)
+        };
+        #[cfg(not(sealed_hvf))]
+        let over = pending();
         let supervised =
-            lifecycle::supervise(control, run, plan.selected, move |journal| async move {
+            lifecycle::supervise_limited(control, run, plan.selected, over, move |journal| async move {
                 // Bounded SCM_RIGHTS packets in the plan's order (FRV3, EFM1, or
                 // MFD1 alone), each checked against the plan and the run. No
                 // backend resource is created in this blocking task.
@@ -161,17 +186,12 @@ async fn run(
                 }
                 .map_err(backend_failure)
             });
-        // P42 (macOS, no cgroup): the memory watchdog on the VMM. Its end
-        // drops the run: the backend kills and reaps the VMM, and this
-        // process exits 1 with the `MemoryOver` text on stderr (the run's
-        // console log). No end record: the run did not end by itself.
         #[cfg(sealed_hvf)]
         {
-            let watchdog = crate::sealed::limits::watch_vmm(memory_mib);
             tokio::select! {
                 biased;
                 result = supervised => result.map_err(io::Error::other),
-                over = watchdog => Err(over),
+                Ok(e) = unsampled => Err(e),
             }
         }
         #[cfg(not(sealed_hvf))]
