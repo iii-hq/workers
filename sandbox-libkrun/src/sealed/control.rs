@@ -154,6 +154,27 @@ impl<'de> Deserialize<'de> for DoorToken {
 }
 
 impl RootStepReason {
+    /// A fault in this adapter (its door check did not run or did not answer,
+    /// or its file was replaced), not the host's setup: no root step helps.
+    pub(crate) fn is_adapter_fault(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            crate::sealed::door::DoorUnready::from(*self).is_adapter_fault()
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// The S300 text: the cause, then the reason line `adapter::info` gives.
+    pub(crate) fn message(&self) -> String {
+        let cause = if self.is_adapter_fault() {
+            "the adapter could not use the signed door"
+        } else {
+            "this host restricts unprivileged user namespaces"
+        };
+        format!("{cause}: {}", self.text())
+    }
+
     /// The reason line, with the folder of this running adapter.
     pub(crate) fn text(&self) -> String {
         #[cfg(target_os = "linux")]
@@ -228,9 +249,11 @@ pub(crate) enum StartupFailure {
         "selected sealed backend could not satisfy the requested configuration; check platform prerequisites and grant types"
     )]
     Unsupported,
-    /// Before any exec, on a restricting host: the signed door cannot run
-    /// this adapter's payload. The text is the reason `adapter::info` gives.
-    #[error("this host restricts unprivileged user namespaces: {}", .0.text())]
+    /// On a restricting host: the signed door cannot run this adapter's
+    /// payload (before any exec, or the door's own refusal at its exec). The
+    /// text is the reason `adapter::info` gives; an adapter fault does not
+    /// read as the host's setup ([`RootStepReason::message`]).
+    #[error("{}", .0.message())]
     RootStep(RootStepReason),
     #[error("sealed mount admission failed; check the private grant handoff")]
     MountAdmission,

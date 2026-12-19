@@ -64,8 +64,8 @@ pub(crate) const REASON_MAX: usize = 200;
 /// build but a release, see `build.rs`). A release build never names
 /// `--trust-dev-key`.
 pub(crate) const DEV_SIGN: bool = cfg!(door_dev_sign);
-/// The note `adapter::info` adds when
-/// `/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined` is 0.
+/// The note the adapter logs once (a warning, at the first `adapter::info`)
+/// when `/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined` is 0.
 pub(crate) const UNCONFINED_NOTE: &str = "apparmor_restrict_unprivileged_unconfined=0: any local \
      program can take the iii-door label with aa-exec";
 
@@ -138,6 +138,20 @@ pub(crate) const KNOWN_TOKENS: &[&str] = &[
     "unknown",
 ];
 
+/// The tokens of a fault in this adapter, not in the host's setup: its
+/// check did not start or did not answer, or its file was replaced while it
+/// runs. Their reasons name no root step.
+pub(crate) const ADAPTER_FAULT_TOKENS: &[&str] = &[
+    "image",
+    "sig-memfd",
+    "spawn",
+    "timeout",
+    "signal",
+    "restart",
+];
+/// The end of an adapter fault's reason.
+const ADAPTER_FAULT_REMEDY: &str = "an adapter fault, not the host's setup: restart the adapter";
+
 /// The signature tokens: another candidate may pass where one of these
 /// refused. Every other token is the host's or the door's and refuses
 /// every candidate alike.
@@ -208,6 +222,11 @@ pub(crate) enum DoorUnready {
 }
 
 impl DoorUnready {
+    /// A fault in this adapter ([`ADAPTER_FAULT_TOKENS`]), not the host's.
+    pub(crate) fn is_adapter_fault(&self) -> bool {
+        matches!(self, DoorUnready::Refused(t) if ADAPTER_FAULT_TOKENS.contains(t))
+    }
+
     /// The `check` token's reason (stderr `iii-door: <token>: …`, exit 2 or 3).
     /// Signature tokens map to [`DoorUnready::SignatureMissing`]; in a dev
     /// build the caller tries the next signature candidate first. A token
@@ -241,8 +260,8 @@ impl DoorUnready {
     /// | MemfdNoexec         | `vm.memfd_noexec=2 forbids the door's memfd exec` |
     /// | SuidDumpable        | `fs.suid_dumpable=1 makes the door refuse: set it to 0 or 2` |
     /// | Seccomp             | `the adapter runs under a seccomp filter (systemd SystemCallFilter= or a container): the door refuses` |
-    /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check: {token}` |
-    /// | Refused(timeout, signal) | `the door check did not finish: {token}` |
+    /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check ({token}): an adapter fault, not the host's setup: restart the adapter` |
+    /// | Refused(timeout, signal) | `the door check did not finish ({token}): an adapter fault, not the host's setup: restart the adapter` |
     /// | Refused(userns)     | `the adapter runs inside a user namespace (a container or a rootless runtime): the door refuses` |
     /// | Refused(dynamic-payload) | `the door refuses a jail payload that is not static: reinstall the adapter` |
     /// | Refused(restart)    | `the adapter's file was replaced while it runs: restart the adapter` |
@@ -299,11 +318,11 @@ impl DoorUnready {
             DoorUnready::Seccomp => "the adapter runs under a seccomp filter (systemd \
                  SystemCallFilter= or a container): the door refuses"
                 .into(),
-            DoorUnready::Refused(token @ ("image" | "sig-memfd" | "spawn")) => {
-                format!("the adapter could not start the door check: {token}")
-            }
+            DoorUnready::Refused(token @ ("image" | "sig-memfd" | "spawn")) => format!(
+                "the adapter could not start the door check ({token}): {ADAPTER_FAULT_REMEDY}"
+            ),
             DoorUnready::Refused(token @ ("timeout" | "signal")) => {
-                format!("the door check did not finish: {token}")
+                format!("the door check did not finish ({token}): {ADAPTER_FAULT_REMEDY}")
             }
             DoorUnready::Refused("userns") => "the adapter runs inside a user namespace \
                  (a container or a rootless runtime): the door refuses"

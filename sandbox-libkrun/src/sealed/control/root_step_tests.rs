@@ -77,3 +77,33 @@ fn the_refusal_text_is_the_door_reason() {
     assert!(reason.starts_with("root step needed: sudo "), "{text}");
     assert!(reason.contains("/iii-door install"), "{text}");
 }
+
+/// A fault in this adapter reads as the adapter's, names no root step and
+/// says to restart the adapter; a refusal of the door names the host.
+#[test]
+fn an_adapter_fault_does_not_read_as_the_hosts_setup() {
+    for &token in crate::sealed::door::ADAPTER_FAULT_TOKENS {
+        let reason = RootStepReason::Refused(DoorToken(token));
+        assert!(reason.is_adapter_fault(), "{token}");
+        let text = StartupFailure::RootStep(reason).to_string();
+        assert!(
+            text.starts_with("the adapter could not use the signed door: "),
+            "{text}"
+        );
+        assert!(text.ends_with("restart the adapter"), "{text}");
+        assert!(!text.contains("iii-door install"), "{text}");
+        assert!(!text.contains("restricts"), "{text}");
+    }
+    for reason in [
+        RootStepReason::Refused(DoorToken("traced")),
+        RootStepReason::Refused(DoorToken::UNKNOWN),
+        RootStepReason::KeyNotTrusted,
+    ] {
+        assert!(!reason.is_adapter_fault(), "{reason:?}");
+        let text = StartupFailure::RootStep(reason).to_string();
+        assert!(
+            text.starts_with("this host restricts unprivileged user namespaces: "),
+            "{text}"
+        );
+    }
+}
