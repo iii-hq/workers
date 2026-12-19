@@ -105,7 +105,9 @@ fn is_vmm(arg1: Option<&std::ffi::OsStr>) -> bool {
 /// work: after the door's exec no process of the same user can attach to it
 /// or read its memory (design section 12, review H2). Only its namespace
 /// step opens a short window again (`confined::enter_user_ns_scoped_dumpable`).
-/// It exits if the kernel does not confirm it.
+/// Then its stderr is /dev/null: the boot owner's stderr pipe carries only
+/// the door's own refusal line, and the VMM never blocks on it. It exits if
+/// the kernel does not confirm either.
 #[cfg(target_os = "linux")]
 pub(crate) fn undumpable_first() {
     if !undumpable_if_vmm(std::env::args_os().nth(1).as_deref()) {
@@ -113,16 +115,39 @@ pub(crate) fn undumpable_first() {
     }
 }
 
-/// For the VMM mode: not dumpable, confirmed. `false` only when that fails.
-/// Raw syscalls only.
+/// For the VMM mode: not dumpable, confirmed, then stderr on /dev/null.
+/// `false` only when that fails. Raw syscalls only.
 #[cfg(target_os = "linux")]
 fn undumpable_if_vmm(arg1: Option<&std::ffi::OsStr>) -> bool {
-    // SAFETY: scalar prctls.
+    // SAFETY: scalar prctls; `quiet_stderr` is raw syscalls on fd 2.
     !is_vmm(arg1)
         || unsafe {
             libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
                 && libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) == 0
+                && quiet_stderr()
         }
+}
+
+/// fd 2 on /dev/null, inherited by nothing else.
+///
+/// # Safety
+/// Raw syscalls that replace fd 2; call before any other code uses it.
+#[cfg(target_os = "linux")]
+unsafe fn quiet_stderr() -> bool {
+    // SAFETY: open, dup2, fcntl and close on descriptors this function owns.
+    unsafe {
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if null < 0 {
+            return false;
+        }
+        if null == 2 {
+            // fd 2 was closed: the new descriptor is fd 2 itself.
+            return libc::fcntl(2, libc::F_SETFD, 0) == 0;
+        }
+        let moved = libc::dup2(null, 2) == 2;
+        libc::close(null);
+        moved
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -179,6 +204,45 @@ mod tests {
         assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
         assert!(libc::WIFEXITED(status));
         libc::WEXITSTATUS(status)
+    }
+
+    /// In a forked child whose fd 2 is a pipe: whether fd 2 is /dev/null
+    /// after the step (0 yes, 1 no, 9 the step failed).
+    fn stderr_null_after(arg1: Option<&'static str>) -> i32 {
+        // SAFETY: the child makes raw syscalls only and `_exit`s.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            unsafe {
+                let mut pipe = [0; 2];
+                if libc::pipe(pipe.as_mut_ptr()) != 0 || libc::dup2(pipe[1], 2) != 2 {
+                    libc::_exit(8);
+                }
+                if !undumpable_if_vmm(arg1.map(OsStr::new)) {
+                    libc::_exit(9);
+                }
+                let (mut fd2, mut null) = (std::mem::zeroed::<libc::stat>(), std::mem::zeroed());
+                let same = libc::fstat(2, &mut fd2) == 0
+                    && libc::stat(c"/dev/null".as_ptr(), &mut null) == 0
+                    && fd2.st_mode & libc::S_IFMT == libc::S_IFCHR
+                    && fd2.st_rdev == null.st_rdev;
+                libc::_exit(if same { 0 } else { 1 });
+            }
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        libc::WEXITSTATUS(status)
+    }
+
+    /// Through the door, the VMM's stderr is the boot owner's pipe for the
+    /// door's refusal line: the VMM moves its own to /dev/null at once.
+    #[test]
+    fn only_the_vmm_exec_moves_its_stderr_to_null() {
+        assert_eq!(stderr_null_after(Some(VMM_MODE)), 0);
+        for other in [None, Some("__sealed-boot"), Some("serve")] {
+            assert_eq!(stderr_null_after(other), 1, "{other:?}");
+        }
     }
 
     #[test]

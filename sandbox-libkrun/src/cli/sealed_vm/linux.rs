@@ -452,7 +452,9 @@ pub(super) fn door_unavailable() -> Option<String> {
 /// memfd of this adapter; the door execs it in place, and `__sealed-vmm`
 /// makes its own namespaces under the door's label. Else `/proc/self/exe
 /// __sealed-vmm`. Either way: an empty env (the door's role `vmm` refuses any
-/// other), the setup and progress pipes, stderr on /dev/null.
+/// other), the setup and progress pipes. Stderr: through the door a pipe for
+/// the door's own refusal line (`__sealed-vmm` moves its stderr to /dev/null
+/// first, so nothing else writes it), else /dev/null.
 fn vmm_command(door: Option<&door::DoorStart>) -> Command {
     let mut cmd = match door {
         Some(start) => start.command(super::VMM_MODE, &[]),
@@ -465,8 +467,59 @@ fn vmm_command(door: Option<&door::DoorStart>) -> Command {
     cmd.env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(if door.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     cmd
+}
+
+/// The most bytes read from the door's stderr, and how long a failed setup
+/// waits for them.
+const SAID_MAX: u64 = 4096;
+const SAID_WAIT: Duration = Duration::from_secs(2);
+
+/// The door's stderr until it closes: the door's line, or nothing once
+/// `__sealed-vmm` moved its own stderr to /dev/null.
+fn door_said(pipe: std::process::ChildStderr) -> tokio::task::JoinHandle<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut said = Vec::new();
+        let _ = pipe.take(SAID_MAX).read_to_end(&mut said);
+        said
+    })
+}
+
+/// The door's own refusal at its exec (a state its check before did not
+/// see, such as a tracer): the root-step refusal with the door's reason, as
+/// on the jail. `said` is only the door's stderr, never the guest's.
+fn door_refusal(said: &[u8]) -> Option<io::Error> {
+    let said = String::from_utf8_lossy(said);
+    let token = crate::sandbox_daemon::jail::door_token(&said)?;
+    Some(root_step::refused(door::DoorUnready::from_check_token(
+        token,
+    )))
+}
+
+/// The setup frame and the VMM's progress bytes. When they fail and the door
+/// said why, its refusal replaces the stage.
+async fn setup(
+    input: Sender,
+    frame: &[u8],
+    status: Receiver,
+    said: Option<tokio::task::JoinHandle<Vec<u8>>>,
+) -> io::Result<()> {
+    let failed = match timeout(DEADLINE, startup::deliver(input, frame, status)).await {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(e)) => e,
+        Err(elapsed) => elapsed.into(),
+    };
+    let said = match said {
+        Some(said) => timeout(SAID_WAIT, said).await.ok().and_then(Result::ok),
+        None => None,
+    };
+    Err(said.as_deref().and_then(door_refusal).unwrap_or(failed))
 }
 
 /// The VMM child before its exec. First the state of every door child (its
@@ -714,6 +767,7 @@ async fn boot(
     let enrolled = group.verify(pid);
     let input = child.stdin.take();
     let status = child.stdout.take();
+    let said = child.stderr.take().map(door_said);
     // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
     // outer future cannot cancel wait(2) or release/remove the cgroup early.
     let reaped = tokio::task::spawn_blocking(move || {
@@ -749,7 +803,7 @@ async fn boot(
             .ok_or_else(|| io::Error::other("missing VMM hardening pipe"))?
             .into(),
     )?;
-    timeout(DEADLINE, startup::deliver(input, &frame, status)).await??;
+    setup(input, &frame, status, said).await?;
     attempting(VmStage::GuestInstallGate);
     let install =
         tokio::task::spawn_blocking(move || HostGate::install(host_gate, &cfg.id, &specs));
@@ -944,6 +998,65 @@ mod tests {
         cmd.get_args()
             .map(|a| a.to_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// The door's own refusal at its exec is the root step with its reason;
+    /// any other text keeps the stage.
+    #[test]
+    fn the_doors_exec_refusal_is_the_root_step() {
+        use crate::sealed::control::{DoorToken, RootStepReason as R, StartupFailure as F};
+        let typed = |said: &str| door_refusal(said.as_bytes()).map(|e| root_step::refusal(&e));
+        assert_eq!(
+            typed("iii-door: traced: a process traces the door\n"),
+            Some(Some(F::RootStep(R::Refused(DoorToken("traced")))))
+        );
+        assert_eq!(
+            typed("iii-door: unknown-key: no such key\n"),
+            Some(Some(F::RootStep(R::KeyNotTrusted)))
+        );
+        assert_eq!(
+            typed("iii-door: made-up: x\n"),
+            Some(Some(F::RootStep(R::Refused(DoorToken::UNKNOWN))))
+        );
+        for not in [
+            "",
+            "warning\niii-door: traced: x",
+            "iii-jail: mount: EPERM\n",
+        ] {
+            assert!(door_refusal(not.as_bytes()).is_none(), "{not:?}");
+        }
+    }
+
+    /// A stand-in door that refuses at its exec: it says why on stderr and
+    /// exits before the frame. The setup fails with its reason, not a stage;
+    /// a child that says nothing keeps the setup's own error.
+    #[tokio::test]
+    async fn a_door_that_refuses_at_exec_gives_its_reason() {
+        use crate::sealed::control::{DoorToken, RootStepReason as R, StartupFailure as F};
+        for (script, typed) in [
+            (
+                "printf 'iii-door: traced: a process traces the door\\n' >&2; exit 2",
+                Some(F::RootStep(R::Refused(DoorToken("traced")))),
+            ),
+            ("exit 2", None),
+        ] {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = child.stderr.take().map(door_said);
+            let input = Sender::from_owned_fd(OwnedFd::from(child.stdin.take().unwrap())).unwrap();
+            let status =
+                Receiver::from_owned_fd(OwnedFd::from(child.stdout.take().unwrap())).unwrap();
+            let result = setup(input, b"{}", status, said).await;
+            child.wait().unwrap();
+            let error = result.expect_err(script);
+            assert_eq!(root_step::refusal(&error), typed, "{script}: {error}");
+        }
     }
 
     /// The door's reason is the VM's line in `seal_unavailable` (G4), within
