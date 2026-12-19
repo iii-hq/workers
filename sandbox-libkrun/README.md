@@ -149,10 +149,14 @@ VMs. The feature comes with two routes:
   and the boot owner's witnesses show no cgroup leaf and, on the jail, no
   stage left; or this machine (`/etc/machine-id`) booted again since. On
   the jail, a launcher killed before it unmounted its stages (a kill of
-  Compose's whole unit kills it with the adapter) leaves no unmount
-  receipt; there the run's leaf, retired by the boot owner after it, is the
-  proof: every process of the jail ran in that leaf (a boot owner killed
-  before it retired the leaf proves nothing). Else
+  Compose's whole unit kills it with the adapter), or a start cut after the
+  boot owner started its stage helpers (a kill of the adapter alone), leaves
+  no unmount receipt; there the run's leaf, retired by the boot owner after
+  it, is the proof: every process of the jail ran in that leaf, the boot
+  owner retires it only after it killed every stage helper, and no mount
+  point may be in the staging folder. A boot owner killed before it retired
+  the leaf (a kill of the whole unit at once, or of the adapter and the boot
+  owner, or a stop timeout) proves nothing. Else
   the start of that key is S501 "state key already has a write generation",
   with why and what to do: restart the adapter that holds it, start again
   when a process of the run has ended, or, when the end cannot be proved (a

@@ -62,6 +62,9 @@ fn state(file: &File, expected: &[u8]) -> io::Result<u8> {
 // Negative outcomes are diagnostic only. No value other than COMPLETE can
 // confirm a drain, including unknown bytes or a record for a different run.
 const COMPLETE: u8 = 1;
+/// The boot owner took the witness (before it spawns the launcher); only
+/// `Pending::finish` writes another byte.
+const TAKEN: u8 = 255;
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub(crate) enum Failure {
@@ -81,7 +84,7 @@ impl Failure {
         }
     }
     /// Whether `byte` is a failure that `Pending::finish` wrote at the run's
-    /// end. Not 255 (taken, never finished) and no unknown byte.
+    /// end. Not `TAKEN` (never finished) and no unknown byte.
     fn at_end(byte: u8) -> bool {
         [
             Self::LauncherWait,
@@ -140,10 +143,10 @@ impl Pending {
             ))
         })?;
         if !matches!(state(&f, &record(run)?), Ok(0)) {
-            f.write_all_at(&[255], 0)?;
+            f.write_all_at(&[TAKEN], 0)?;
             return Err(unsupported("filtered drain already consumed"));
         }
-        f.write_all_at(&[255], 0)?; // Before spawn; only explicit completion clears this.
+        f.write_all_at(&[TAKEN], 0)?; // Before spawn; only explicit completion clears this.
         Ok(Self(f, None))
     }
     /// Keep `held` (the mediated lanes) until `finish` wrote the witness: the
@@ -235,25 +238,42 @@ impl LeafOwner {
 /// would release the run's write claim): no cgroup leaf of the run is left,
 /// as its witness was never claimed or the leaf was retired; and on the jail
 /// no stage is left, as its drain witness was never taken or completed, or
-/// the boot owner wrote a failure at the run's end (`Failure::at_end`) and
-/// then retired the leaf of the same run. On the VM that witness only orders
-/// the exact files' lanes: the leaf holds the VMM. A missing witness was
-/// never armed. Else the reason the run is not known to have ended.
+/// the leaf of the same run was retired with the witness not completed
+/// (`TAKEN`, or a failure written at the run's end: `Failure::at_end`) and
+/// no mount point of this process's mount namespace is in the run's staging
+/// folder. On the VM that witness only orders the exact files' lanes: the
+/// leaf holds the VMM. A missing witness was never armed. Else the reason
+/// the run is not known to have ended.
 ///
-/// The failure case is a launcher killed before its unmount receipt (smoke
-/// case 47, a kill of Compose's unit). The boot owner writes such a failure
-/// only after its wait for the launcher returned (`LauncherWait`: the wait
-/// failed) and after it killed and reaped every stage helper; the leaf is
-/// retired after it (by `Group::drop`, as the failure ends the cleanup). A
-/// boot owner that dies before that leaves the witness taken (255): not an
-/// end. The launcher enters the leaf before exec, and PID 1 and the workload
-/// are its children under a cgroup namespace rooted there: every process of
-/// the jail's namespaces ran in the leaf, so a retired leaf (killed, seen
-/// empty, removed) ended those namespaces and the stages mounted in them.
-/// The caller proves the boot owner, the folder proxy and the adapter (the
+/// The jail cases with no unmount receipt: a launcher killed before it
+/// (smoke case 47, a kill of Compose's unit: `Failure::Unmount`), and a
+/// start or a run cut after the boot owner took the witness (a killed
+/// adapter, an install refused after a helper started: `TAKEN`). The proof
+/// is the leaf. The launcher enters it before exec, and PID 1 and the
+/// workload are its children under a cgroup namespace rooted there: every
+/// process of the jail's namespaces ran in the leaf. A task leaves its
+/// namespaces before its cgroup, so a retired leaf (killed, seen empty,
+/// removed) ended those namespaces and the FUSE stages mounted in them. The
+/// launcher makes its mount namespace in a new user namespace and private
+/// before its first stage: no stage is in the host's. In `linux::run` a
+/// leaf is retired only after the stage helpers were dropped (killed and
+/// reaped: `Helper::drop`): in the cleanup, in `Group::drop` after an error,
+/// or for an install refused before the first helper. A boot owner killed
+/// before it retired the leaf leaves the leaf allocating: not an end. The
+/// caller proves the boot owner, the folder proxy and the adapter (the
 /// exact-file owner) gone: no process is left that holds a host descriptor
 /// of a grant.
 pub(crate) fn ended_without_leaf(scratch: &File, vm_id: &str) -> Result<(), &'static str> {
+    ended(scratch, vm_id, || nothing_mounted_in(scratch))
+}
+
+/// `ended_without_leaf`; `unmounted` tells whether no mount point is in the
+/// staging folder.
+fn ended(
+    scratch: &File,
+    vm_id: &str,
+    unmounted: impl FnOnce() -> io::Result<bool>,
+) -> Result<(), &'static str> {
     use std::io::Read;
     const UNREAD: &str = "a witness of its run cannot be read";
     let read = |name: &str| match open_named(scratch, name, OFlag::O_RDONLY) {
@@ -292,14 +312,64 @@ pub(crate) fn ended_without_leaf(scratch: &File, vm_id: &str) -> Result<(), &'st
                 _ if matches!(byte, 0 | COMPLETE) => Ok(()),
                 Some((_, crate::wire::SealBoundary::Vm, _)) => Ok(()),
                 Some((leaf_run, crate::wire::SealBoundary::Jail, true))
-                    if *leaf_run == run && Failure::at_end(byte) =>
+                    if *leaf_run == run && (byte == TAKEN || Failure::at_end(byte)) =>
                 {
-                    Ok(())
+                    match unmounted() {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err("a mount is left in its staging folder"),
+                        Err(_) => Err("the mounts of its staging folder cannot be read"),
+                    }
                 }
                 _ => Err("its jail stages were not confirmed unmounted"),
             }
         }
     }
+}
+
+/// Whether no mount point of this process's mount namespace is `dir` or in
+/// it.
+fn nothing_mounted_in(dir: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let path = std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
+    if !path.is_absolute() {
+        return Err(io::Error::other("the staging folder has no path"));
+    }
+    Ok(!mounted_in(&std::fs::read("/proc/self/mountinfo")?, &path)?)
+}
+
+/// Whether a mount point of `mountinfo` (`proc_pid_mountinfo(5)`: the fifth
+/// field, with a space, tab, newline or backslash as `\ooo`) is `dir` or in
+/// it. A line it cannot read is an error.
+fn mounted_in(mountinfo: &[u8], dir: &Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let unread = || io::Error::other("unreadable mountinfo line");
+    for line in mountinfo.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let mut field = line.split(|&b| b == b' ').nth(4).ok_or_else(unread)?;
+        let mut point = Vec::with_capacity(field.len());
+        while let Some((&b, rest)) = field.split_first() {
+            field = rest;
+            if b != b'\\' {
+                point.push(b);
+                continue;
+            }
+            let code = rest.get(..3).ok_or_else(unread)?;
+            let value = code.iter().try_fold(0u32, |n, &d| {
+                (b'0'..=b'7')
+                    .contains(&d)
+                    .then(|| n * 8 + u32::from(d - b'0'))
+            });
+            point.push(
+                value
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or_else(unread)?,
+            );
+            field = &rest[3..];
+        }
+        if Path::new(std::ffi::OsStr::from_bytes(&point)).starts_with(dir) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A failed install's drain is whole only when no stage helper ran, the
@@ -508,8 +578,8 @@ mod tests {
             // Nor with a drain witness of another run of the key.
             check(Some((COMPLETE, Jail)), Some((byte, &other)), Err(STAGES));
         }
-        // Taken and never finished, or a byte no end writes: unproved.
-        for byte in [255, 6, 0x80] {
+        // A byte no end writes: unproved. (`TAKEN`: the next test.)
+        for byte in [6, 0x80] {
             check(Some((COMPLETE, Jail)), Some((byte, &run)), Err(STAGES));
         }
         // As before: a drain never taken or completed, any drain on the VM.
@@ -521,5 +591,145 @@ mod tests {
             check(Some((COMPLETE, Vm)), Some((byte, &run)), Ok(()));
         }
         check(Some((COMPLETE, Jail)), None, Ok(()));
+    }
+    /// `ended` on the witnesses as bytes: (leaf state, its boundary) of the
+    /// `demo` run, (drain state, its run); `None` for one never armed. The
+    /// mount check answers `mounts`; `None`: it must not be asked.
+    fn witnessed(
+        leaf: Option<(u8, crate::wire::SealBoundary)>,
+        drain: Option<(u8, &SealRun)>,
+        mounts: Option<io::Result<bool>>,
+    ) -> Result<(), &'static str> {
+        let d = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        if let Some((byte, boundary)) = leaf {
+            drop(LeafDrain::arm(d.path(), &demo(), boundary).unwrap());
+            let f = open_named(&File::open(d.path()).unwrap(), LEAF, OFlag::O_RDWR).unwrap();
+            f.write_all_at(&[byte], 0).unwrap();
+        }
+        if let Some((byte, drained)) = drain {
+            drop(FilteredDrain::arm(d.path(), drained).unwrap());
+            let f = open(&File::open(d.path()).unwrap(), OFlag::O_RDWR).unwrap();
+            f.write_all_at(&[byte], 0).unwrap();
+        }
+        ended(&File::open(d.path()).unwrap(), "demo", || {
+            mounts.expect("the mount check was asked")
+        })
+    }
+    fn demo() -> SealRun {
+        SealRun {
+            vm_id: "demo".into(),
+            instance: 1.try_into().unwrap(),
+            seal_id: "a".repeat(32).try_into().unwrap(),
+        }
+    }
+    /// A start or a run cut after the boot owner took the drain witness (a
+    /// killed adapter): the witness stays `TAKEN`, and the boot owner retired
+    /// the leaf after it dropped the stage helpers. That leaf of the same run
+    /// ends the run, as for a failure at the end; neither does with a mount
+    /// point in the staging folder, or when the mounts cannot be read.
+    #[test]
+    fn a_taken_jail_drain_ends_the_run_only_with_its_leaf_retired_and_no_mount() {
+        use crate::wire::SealBoundary::{Jail, Vm};
+        const LEAF_HELD: &str = "its cgroup leaf was not confirmed retired";
+        const STAGES: &str = "its jail stages were not confirmed unmounted";
+        const MOUNTED: &str = "a mount is left in its staging folder";
+        const UNREAD: &str = "the mounts of its staging folder cannot be read";
+        let run = demo();
+        let other = SealRun {
+            instance: 2.try_into().unwrap(),
+            ..run.clone()
+        };
+        let unread = || Some(Err(io::Error::other("no /proc")));
+        let unproved = [TAKEN].into_iter().chain(
+            [
+                Failure::LauncherWait,
+                Failure::Unmount,
+                Failure::HelperWait,
+                Failure::MonitorJoin,
+            ]
+            .map(|f| f as u8),
+        );
+        for byte in unproved {
+            let drain = Some((byte, &run));
+            let leaf = Some((COMPLETE, Jail));
+            assert_eq!(witnessed(leaf, drain, Some(Ok(true))), Ok(()), "{byte}");
+            assert_eq!(witnessed(leaf, drain, Some(Ok(false))), Err(MOUNTED));
+            assert_eq!(witnessed(leaf, drain, unread()), Err(UNREAD));
+            // Not with a leaf held, failed, never claimed or not armed, nor
+            // with the drain witness of another run of the key.
+            for held in [ALLOCATING, FAILED] {
+                assert_eq!(witnessed(Some((held, Jail)), drain, None), Err(LEAF_HELD));
+            }
+            assert_eq!(witnessed(Some((0, Jail)), drain, None), Err(STAGES));
+            assert_eq!(witnessed(None, drain, None), Err(STAGES));
+            assert_eq!(witnessed(leaf, Some((byte, &other)), None), Err(STAGES));
+            // The VM: the drain witness is not read for the end.
+            assert_eq!(witnessed(Some((COMPLETE, Vm)), drain, None), Ok(()));
+        }
+        // A drain never taken or completed needs no mount check.
+        for byte in [0, COMPLETE] {
+            assert_eq!(
+                witnessed(Some((COMPLETE, Jail)), Some((byte, &run)), None),
+                Ok(())
+            );
+        }
+        // The production check: a fresh staging folder has no mount point.
+        let d = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        drop(LeafDrain::arm(d.path(), &run, Jail).unwrap());
+        drop(FilteredDrain::arm(d.path(), &run).unwrap());
+        let dir = File::open(d.path()).unwrap();
+        let owner = LeafOwner::claim(&dir, &run, Jail).unwrap();
+        drop(Pending::take(&dir, &run).unwrap());
+        owner.finish(Ok(())).unwrap();
+        assert_eq!(ended_without_leaf(&dir, "demo"), Ok(()));
+    }
+    /// The mount points of `mountinfo` (field 5, escaped) in a folder.
+    #[test]
+    fn a_mount_point_in_the_staging_folder_is_found() {
+        let dir = Path::new("/home/a b/.iii/sandbox/workers/.sealed-stage-x");
+        let info = |points: &[&str]| -> Vec<u8> {
+            points
+                .iter()
+                .map(|p| format!("36 35 0:41 / {p} rw,relatime shared:1 - tmpfs none rw\n"))
+                .collect::<String>()
+                .into_bytes()
+        };
+        let outside = [
+            "/",
+            "/home",
+            "/home/a\\040b/.iii",
+            "/home/a\\040b/.iii/sandbox/workers/.sealed-stage-xy",
+            "/home/a/b/.iii/sandbox/workers/.sealed-stage-x",
+        ];
+        assert!(!mounted_in(&info(&outside), dir).unwrap());
+        for inside in [
+            "/home/a\\040b/.iii/sandbox/workers/.sealed-stage-x",
+            "/home/a\\040b/.iii/sandbox/workers/.sealed-stage-x/jail-grant-stage/files",
+        ] {
+            let points: Vec<&str> = outside.iter().copied().chain([inside]).collect();
+            assert!(mounted_in(&info(&points), dir).unwrap(), "{inside}");
+        }
+        assert!(mounted_in(&info(&["/x\\134y\\011z"]), Path::new("/x\\y\tz")).unwrap());
+        // A line it cannot read: too few fields, a short, non-octal or too
+        // large escape.
+        for bad in [
+            b"36 35 0:41 /\n".to_vec(),
+            info(&["/x\\04"]),
+            info(&["/x\\08a"]),
+            info(&["/x\\400"]),
+        ] {
+            assert!(mounted_in(&bad, dir).is_err());
+        }
+        // This process's own mounts: `/` and `/proc` are mount points.
+        for point in ["/", "/proc"] {
+            let dir = File::open(point).unwrap();
+            assert!(!nothing_mounted_in(&dir).unwrap(), "{point}");
+        }
     }
 }

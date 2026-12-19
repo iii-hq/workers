@@ -392,6 +392,22 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   a record of another key with no proved footprint now names that record
   and why it is kept too ("unproved writer footprint: ..."). The record
   limit (128) now counts the records kept, after the release.
+- **A killed adapter during a jail start no longer locks the key.** A
+  `kill -9` of the adapter alone during a sealed jail start, after the boot
+  owner started the stage helpers, left the drain witness taken (255): the
+  boot owner stopped the start, killed and reaped the helpers and retired
+  the run's leaf, but wrote no witness. The next start of the key was
+  refused with S501 "its jail stages were not confirmed unmounted" until
+  the operator deleted the claim. A later sealed start now releases that
+  claim too when the leaf of the same run is retired and the adapter, the
+  folder proxy and the boot owner are gone: the boot owner retires the leaf
+  only after the helpers, and every process of the jail's namespaces ran in
+  that leaf. For this case and for a failure written at the run's end, the
+  claim also stays while a mount point is in the run's staging folder. A
+  boot owner killed before it retired the leaf (a kill of the whole unit, or
+  of the adapter and the boot owner at once) still keeps the claim, with
+  the refusal's remedy. The `iii-jail` launcher is unchanged: no root step
+  to run again.
 - **A VM worker with exact files that ends by itself no longer holds its
   key.** The boot owner wrote the exact files' end proof only for the VMM's
   exit 0. A workload that exited with another code (before or after it
