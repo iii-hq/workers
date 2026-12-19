@@ -64,6 +64,10 @@ cd /
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 base=/opt/r7-qualification
 if [[ $0 == "$src/qualify.sh" ]]; then
+  # GitHub's runner images make /opt 0777 (chmod -R 777 /opt). The door's
+  # root step reads key.pub below $base only when root owns every folder
+  # above it without group or other write (r7_root_chain).
+  chmod go-w /opt
   mkdir -m 0755 "$base"
   for f in qualify.sh diagnostics.sh grant.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c ns-reference.c; do install -m 0555 "$src/$f" "$base/$f"; done
   exec /bin/bash "$base/qualify.sh" "$@"
@@ -271,6 +275,7 @@ if [[ $r7_kind == door ]]; then
   epoch=$(< "$base/EPOCH")
   [[ $epoch =~ ^[1-9][0-9]{0,9}$ ]]
   r7_door_key "$base/door-key"
+  r7_root_chain "$base/door-key"
   if [[ $role == candidate ]]; then
     r7_door_sign "$base/door-key" "$base/adapter/iii-jail" jail "$arch" "$epoch" "$r/infra/iii-jail.iii-sig"
     if [[ $arch == x86_64 ]]; then

@@ -208,6 +208,22 @@ r7_hex_bytes() {
   for (( i = 0; i < ${#1}; i += 2 )); do printf '%b' "\\x${1:i:2}"; done
 }
 
+# Each folder from / down to <folder> as the door's check_root_path walks
+# it: a real folder, owned by uid 0, without group or other write. Without
+# SUDO_USER the door reads `--trust-key` only through such folders.
+# usage: r7_root_chain <absolute folder>
+r7_root_chain() {
+  local d='' part mode parts=()
+  [[ $1 == / || ( $1 == /* && $1/ != *//* && $1/ != */./* && $1/ != */../* ) ]]
+  if [[ $1 != / ]]; then IFS=/ read -ra parts <<< "${1#/}"; fi
+  for part in '' "${parts[@]}"; do
+    d=${d%/}/$part
+    [[ -d $d && ! -L $d && $(stat -c %u -- "$d") == 0 ]]
+    mode=$(stat -c %a -- "$d")
+    (( (8#$mode & 8#022) == 0 ))
+  done
+}
+
 # The job's door key (door kind): made by the controller, root-only, never in
 # the image or a unit. key.pub is the 65-byte `--trust-key` form; key.id the
 # id the door computes (the first 16 hex of the sha256 of the raw key).
