@@ -34,7 +34,10 @@ const REAP_WAIT: Duration = Duration::from_secs(30);
 /// SDK's runtime drops its tasks) ends the lifeline, and the boot owner stops
 /// the run and retires its leaf itself. A kill there can come before the
 /// retire and leave the leaf allocating: no later adapter can prove that
-/// run's end. The stop's escalation (`reap_boot`) still kills.
+/// run's end. The stop's escalation (`reap_boot`) still kills. Once the
+/// adapter has let go, only the boot owner's own bounds (`RETIRE_DEADLINE`)
+/// and the supervisor's group kill (Compose's) end it; while it lives, a later
+/// start of its key is refused and names it.
 pub(super) const BOOT_KILL_ON_DROP: bool = false;
 
 enum Phase {
