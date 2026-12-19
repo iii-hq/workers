@@ -151,22 +151,22 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   cgroup, no root step). `adapter::info` offers `worker.seal` with
   `boundaries: ["vm"]` and the same `seal_limits` as on Linux, writable
   folders and writable exact files included; else `seal_unavailable` gives
-  `vm: ` and the first failed check, and `jail: needs Linux` (an Intel Mac:
-  `vm: needs Apple Silicon`). The guest, the grants and the network policy
+  `vm: <check>` (the first failed check) and `jail: needs Linux` (a build for
+  an Intel Mac: `vm: needs Apple Silicon`). The guest, the grants and the network policy
   are the Linux ones. The VMM is started with `posix_spawn`
   (`POSIX_SPAWN_CLOEXEC_DEFAULT`) and checked by its code-signing hash, sets
   `PT_DENY_ATTACH` first, watches its parent, and runs under a deny-default
-  Seatbelt profile. A memory watchdog ends a run whose VMM is over
-  `memory_mb` plus a margin; a fractional `cpus` is rounded up to whole
-  vCPUs, with a warning. Grants must be on a local APFS volume (S305 "a
+  Seatbelt profile. A memory watchdog samples the VMM every 0.5 s and ends a
+  run whose VMM passed `resources.memory` plus a margin; a `resources.cpus`
+  that is not a whole number is rounded up to whole vCPUs, with a warning. Grants must be on a local APFS volume (S305 "a
   sealed grant needs a local APFS volume" names any other type); `.iii` is
-  hidden by identity on case-insensitive volumes; a folder that macOS
+  hidden by identity too, under every spelling on a case-insensitive volume; a folder that macOS
   protects (TCC) without access is S305 at once; an ACL that lets another
   user write a grant or a state folder is refused. What holds less strongly
-  than on Linux (no syscall filter, Seatbelt rules, debugger attach by root,
-  the code check after the exec, non-atomic close-on-exec, no host quota on
-  the VMM's overhead or CPU, threads not capped) is in the README's Known
-  limits.
+  than on Linux (no syscall filter, Seatbelt rules, debugger attach by root
+  or a debugger that developer tools allow, the code check after the exec,
+  non-atomic close-on-exec, a sampled memory limit with no swap limit, no CPU
+  quota, threads not capped) is in the README's Known limits.
 
 ### Changed
 

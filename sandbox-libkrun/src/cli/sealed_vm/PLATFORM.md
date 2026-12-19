@@ -24,9 +24,9 @@ boot owner ── posix_spawn(POSIX_SPAWN_CLOEXEC_DEFAULT, kept fds only, empty 
 
 `vmm.sb` is `(version 1)(deny default)(deny process-info*)(deny process-info-codesignature)`, with an empty allow list: deny default leaves process information of same-user processes, and `csops` on them, open. With `build()` before `sandbox_init` the disk needs no rule. After `enter()` msb_krun holds about 65 pipes and 3 kqueues of its own, so the inventory check stays before it. The progress bytes are the Linux ones: a step that macOS does not have is written as its byte, in order, without the Linux work, and a Seatbelt failure is `F` (`VmStage::Seccomp`). The VMM cannot fork, so the boot owner's `SIGKILL` of its own unreaped child ends the whole VMM. Close-on-exec is not atomic on macOS: every sealed spawn uses `POSIX_SPAWN_CLOEXEC_DEFAULT`, and the daemon makes sealed descriptors and its own spawns under one lock (`platform::fd_lock`).
 
-Memory: the guest RAM is the cap; a watchdog in the boot owner samples the VMM's `phys_footprint` and kills the VMM, with the typed end `MemoryOver`, when it is over `memory_mb` plus a fixed margin for the VMM (`sealed::limits`). CPU: no quota; a fractional request is rounded up to whole vCPUs, with a warning. What holds less strongly than on Linux, and why, is in the README's Known limits.
+Memory: the guest RAM is the cap. It is not a hard limit: a watchdog in the boot owner samples the VMM's `phys_footprint` every 0.5 s (`sealed::limits::WATCH_PERIOD`) and kills the VMM, with the typed end `MemoryOver`, after it passes `resources.memory` plus a fixed margin for the VMM (`VMM_OVERHEAD_MIB`); there is no swap limit. CPU: no quota; a `resources.cpus` that is not a whole number is rounded up to whole vCPUs, with a warning. What holds less strongly than on Linux, and why, is in the README's Known limits.
 
-Platform job on a Mac: one VM at a time, on Apple Silicon with HVF; GitHub's arm64 macOS runners cannot run HVF guests (no nested virtualization), so CI builds, lints and runs the unit tests only.
+Tests: real VM tests run only on an Apple Silicon Mac. GitHub's arm64 macOS runners cannot run HVF guests (no nested virtualization), so CI builds, lints and runs the unit tests only.
 
 ## Hosts that restrict user namespaces
 

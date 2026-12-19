@@ -61,17 +61,17 @@ prerequisites and, on a host that restricts user namespaces, the signed door;
 else the jail's); the legacy mode never does. Without it,
 `adapter::info.seal_unavailable` lists why, one line per failed check,
 prefixed `vm:`, `jail:` or `cgroup:` (the legacy mode: `worker.seal needs
-the overlay rootfs mode`). On macOS on Apple Silicon the one sealed backend
-is the VM on Hypervisor.framework, with no jail and no cgroup: its lines are
-`vm: ` and the VM's first failed check, and `jail: needs Linux`; an Intel Mac
-gives `vm: needs Apple Silicon` (see
-[A sealed VM on macOS](#a-sealed-vm-on-macos)). With it, when a sealed start selects the jail
+the overlay rootfs mode`). With it, when a sealed start selects the jail
 because the sealed VM does not run here, `adapter::info.seal_vm_unavailable`
 gives the VM's first failed check, as its `vm:` line would give it without
 the prefix (e.g. `missing KVM device`, or the signed door's reason for role
 `vmm`); absent when a sealed start selects the VM. Compose shows it as
 `vm_unavailable` in `compose::status`, and warns with it when the host runs
-VMs. The feature comes with two routes:
+VMs. On macOS on Apple Silicon the one sealed backend is the VM on
+Hypervisor.framework, with no jail and no cgroup: without it,
+`seal_unavailable` gives `vm: <check>` (the VM's first failed check) and
+`jail: needs Linux`; a build for an Intel Mac gives `vm: needs Apple Silicon`
+(see [A sealed VM on macOS](#a-sealed-vm-on-macos)). The feature comes with two routes:
 
 | Route | What it does |
 |-------|--------------|
@@ -388,7 +388,7 @@ A boundary the host cannot make is S305 (`BoundaryUnavailable`).
 
 | Boundary | Host | What it is |
 |---|---|---|
-| `vm` | Linux with read-write `/dev/kvm`, macOS on Apple Silicon | A libkrun microVM with its own kernel (the default when the host offers it) |
+| `vm` | Linux with read-write `/dev/kvm`, macOS on Apple Silicon when `kern.hv_support` is 1 | A libkrun microVM with its own kernel (the default when the host offers it) |
 | `jail` | Linux | A process tree in new user, mount, network, PID, IPC and UTS namespaces on the host kernel |
 
 A jail serves `exec`, `fs::read`, `fs::write`, `network::set`,
@@ -554,9 +554,10 @@ network stream to the boot owner, whose policy, journal and DNS are the
 Linux code. `adapter::info` offers `worker.seal` with `boundaries: ["vm"]`
 and the same `seal_limits` as on Linux (writable folders and writable exact
 files included) when `kern.hv_support` is 1, the adapter's signature has the
-hypervisor entitlement, the build has its embedded init and kernel, and the
-state folders pass their checks; else `seal_unavailable` gives `vm: ` and the
-first failed check, and `jail: needs Linux`.
+hypervisor entitlement, the build has its embedded init and kernel, both
+Seatbelt profiles compile, and the state folders pass their checks; else
+`seal_unavailable` gives `vm: <check>` (the first failed check) and
+`jail: needs Linux`.
 
 The host side differs:
 
@@ -571,10 +572,9 @@ The host side differs:
   that denies everything (`vmm.sb`: deny default, and deny `process-info*`
   and `process-info-codesignature`, which deny default leaves open). No file
   path, no network, no fork or exec, no view of other processes.
-- **Resources.** The guest RAM and vCPUs are the caps. A watchdog in the boot
-  owner samples the VMM's memory footprint and ends the run, with that reason,
-  when it is over `memory_mb` plus a fixed margin for the VMM. A `cpus` value
-  that is not a whole number is rounded up to whole vCPUs, with a warning.
+- **Resources.** The guest RAM and vCPUs are the caps. The memory cap is
+  not a hard limit: a watchdog in the boot owner samples the VMM's memory footprint every 0.5 s and ends the run (`MemoryOver`) after it passes `resources.memory` plus a fixed margin for the VMM; there is no swap limit. A `resources.cpus` that is not a whole number is rounded
+  up to whole vCPUs, with a warning.
 - **Files.** Each grant must be on a local APFS volume, case-sensitive or not:
   any other type is S305 "a sealed grant needs a local APFS volume", with the
   type. `.iii` is hidden by name and by identity, so `.III` on a
@@ -982,6 +982,9 @@ on the host is weaker):
   send with it.
 - No view of host processes or host IPC is a Seatbelt rule too; the VMM
   still gets exit events of other processes (it watches its parent so).
+- No syscall filter means that after an escape from the guest into the VMM,
+  the macOS kernel is reachable through every system call that the profile
+  does not deny.
 - `PT_DENY_ATTACH` and the hardened runtime stop a debugger of the same
   user; root, or a debugger that developer tools allow, can still attach.
 - The VMM is this adapter's code by its code-signing hash, checked after the
@@ -989,16 +992,20 @@ on the host is weaker):
   prevented.
 - Close-on-exec is not atomic on macOS. Every sealed spawn closes all other
   descriptors, and the adapter makes sealed descriptors under one lock; a
-  spawn of the adapter outside that lock can get one for a short time.
-- Memory: the guest RAM is the cap; the watchdog ends a run whose VMM is over
-  `memory_mb` plus the margin, between two samples and below the margin the
-  VMM's overhead is not capped, and macOS can compress or swap guest pages.
+  process that the adapter starts outside that lock can get one for a short
+  time.
+- Memory: not a hard limit: a watchdog in the boot owner samples the VMM's memory footprint every 0.5 s and ends the run (`MemoryOver`) after it passes `resources.memory` plus a fixed margin for the VMM; there is no swap limit. macOS can compress or swap guest pages.
 - CPU: no quota; the vCPU count bounds the guest, device threads are not
-  capped, and a fractional `cpus` is rounded up, with a warning.
+  capped, and a `resources.cpus` that is not a whole number is rounded up,
+  with a warning.
 - Tasks: the VMM cannot fork, but its threads are not capped.
 - Grants: local APFS only; TCC-protected folders need Full Disk Access for
   the app that runs Compose. On a case-insensitive volume a name that the
-  guest did not list can find an object (`A` finds `a`).
+  guest did not list can find an object (`A` finds `a`). Every folder on the
+  path to a grant must be searchable (macOS has no `O_PATH`); one that is not
+  is a typed refusal. The folder proxy's Seatbelt rules name the grant roots
+  by path: when the host renames a granted root during a run, its operations
+  fail with ESTALE.
 - Exact files are not placed on `/dev/shm` (no tmpfs); Compose does not use
   that placement.
 
