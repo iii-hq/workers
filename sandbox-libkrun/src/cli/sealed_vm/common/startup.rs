@@ -39,7 +39,7 @@ fn helper_failure(byte: u8) -> Option<VmStage> {
 /// Send the setup frame, then follow the progress bytes. The signed door
 /// can refuse and exit before the VMM reads the frame, so the write can fail
 /// with EPIPE: a failure byte, if any, still names the stage.
-pub(super) async fn deliver(
+pub(in crate::cli::sealed_vm) async fn deliver(
     mut input: impl AsyncWrite + Unpin,
     frame: &[u8],
     mut status: impl AsyncRead + Unpin,
@@ -64,7 +64,9 @@ pub(super) async fn deliver(
     }
 }
 
-pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Result<()> {
+pub(in crate::cli::sealed_vm) async fn checkpoints(
+    mut status: impl AsyncRead + Unpin,
+) -> io::Result<()> {
     for &(expected, stage) in CHECKPOINTS {
         attempting(stage);
         let byte = status.read_u8().await?;

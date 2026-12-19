@@ -24,6 +24,9 @@
 //! ABORT (rev 3.5; `serve::End`). A start failure exits 1.
 
 mod confine; // C
+// R8 (agent C2): compiled once `lib.rs` gates `folder_proxy` for macOS too.
+#[cfg(target_os = "macos")]
+mod confine_macos;
 mod read; // C
 mod serve; // C
 mod start; // C

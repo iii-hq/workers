@@ -1,0 +1,11 @@
+(version 1)
+; The folder proxy on macOS (R8, agent C2). A template: confine_macos.rs adds
+; one rule per pinned root, from F_GETPATH taken before sandbox_init:
+;   (allow file-read* (subpath "<root>"))                      ; every root
+;   (allow file-read* file-write* (subpath "<root>"))          ; a writable root
+; No network, no fork, no exec. A host rename of a root makes its rule miss:
+; the operation fails, a fail-closed ESTALE.
+(deny default)
+; Same-user process-info stays open under deny default (S0, P33).
+(deny process-info*)
+(deny process-info-codesignature)

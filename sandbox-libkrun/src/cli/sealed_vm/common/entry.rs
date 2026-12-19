@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(super) const PLACED: u8 = b'X';
+pub(in crate::cli::sealed_vm) const PLACED: u8 = b'X';
 
 fn failure_byte(error: &Error) -> u8 {
     match error {
@@ -44,7 +44,7 @@ fn failure_byte(error: &Error) -> u8 {
     }
 }
 
-pub(super) fn failure_stage(byte: u8) -> Option<VmStage> {
+pub(in crate::cli::sealed_vm) fn failure_stage(byte: u8) -> Option<VmStage> {
     Some(match byte {
         b'f' => VmStage::VmmFirmware,
         b'm' => VmStage::VmmMemory,
@@ -65,7 +65,7 @@ fn finish(slot: &Mutex<Option<File>>, byte: u8) {
     }
 }
 
-pub(super) fn run(builder: VmBuilder, mut status: File) -> io::Result<()> {
+pub(in crate::cli::sealed_vm) fn run(builder: VmBuilder, mut status: File) -> io::Result<()> {
     let slot = Arc::new(Mutex::new(None));
     let placed = Arc::clone(&slot);
     let vm = builder

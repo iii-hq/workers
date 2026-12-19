@@ -33,8 +33,16 @@ pub(super) async fn observe_install<T>(
         .await
 }
 
+// OS-free parts of the sealed VM. R8: `any(sealed_vmm_abi, sealed_hvf)`
+// once `sealed_vm` is compiled on macOS (agent B1, after A's handoff).
+#[cfg(sealed_vmm_abi)]
+mod common;
 #[cfg(sealed_vmm_abi)]
 mod linux;
+// R8 (agent B1): the HVF VMM. Compiled once `cli/mod.rs` gates `sealed_vm`
+// with `any(target_os = "linux", sealed_hvf)`.
+#[cfg(sealed_hvf)]
+mod macos;
 
 fn unsupported(s: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, s.into())

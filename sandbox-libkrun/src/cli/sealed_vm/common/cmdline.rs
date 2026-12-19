@@ -8,14 +8,14 @@ use iii_supervisor::{env_channel, sealed_gate};
 use std::net::Ipv4Addr;
 
 /// `COMMAND_LINE_SIZE` of the embedded x86 guest kernel, terminating NUL included.
-pub(super) const GUEST_CMDLINE_LIMIT: usize = 2048;
+pub(in crate::cli::sealed_vm) const GUEST_CMDLINE_LIMIT: usize = 2048;
 /// Upper bound of one ` virtio_mmio.device=4K@0x<addr>:<irq>` entry (x86).
-pub(super) const DEVICE_ENTRY: usize = 37;
+pub(in crate::cli::sealed_vm) const DEVICE_ENTRY: usize = 37;
 /// Every virtio-mmio device of `confined.rs` besides the grant devices,
 /// counted wide: rng and generation (msb_krun defaults), the console,
 /// `/dev/root`, the workspace snapshot, the lower disk, the network, and the
 /// vsock that the VMM adds only for TSI.
-pub(super) const FIXED_DEVICES: usize = 8;
+pub(in crate::cli::sealed_vm) const FIXED_DEVICES: usize = 8;
 /// Everything else on the line (msb_krun 0.1.42, msb_krun_vmm 0.1.45): the
 /// x86 prolog with `root=` and `init=` (150 B); the `KRUN_INIT`,
 /// `KRUN_WORKDIR`, empty `KRUN_RLIMITS`, `KRUN_ENV=` and 20-digit
@@ -26,7 +26,7 @@ const BASE: usize = 320;
 const PAIR: usize = 4;
 
 /// The guest env pairs that go on the command line, as the VMM gets them.
-pub(super) fn guest_env(
+pub(in crate::cli::sealed_vm) fn guest_env(
     id: &str,
     cwd: &str,
     mib: u32,
@@ -55,7 +55,11 @@ pub(super) fn guest_env(
 }
 
 /// `guest_env` before the network stack exists: the widest IPv4 strings.
-pub(super) fn planned_env(id: &str, cwd: &str, mib: u32) -> Vec<(String, String)> {
+pub(in crate::cli::sealed_vm) fn planned_env(
+    id: &str,
+    cwd: &str,
+    mib: u32,
+) -> Vec<(String, String)> {
     guest_env(id, cwd, mib, Ipv4Addr::BROADCAST, Ipv4Addr::BROADCAST)
 }
 
@@ -70,7 +74,10 @@ fn length(env: &[(String, String)], devices: usize, per_device: usize) -> usize 
 /// `grant_devices` are the virtio-fs grant devices (at most `folders` and
 /// `files`); the fixed device set comes from `confined.rs`. On aarch64 the
 /// devices are in the FDT, not on the line.
-pub(super) fn check(env: &[(String, String)], grant_devices: usize) -> Result<(), StartupFailure> {
+pub(in crate::cli::sealed_vm) fn check(
+    env: &[(String, String)],
+    grant_devices: usize,
+) -> Result<(), StartupFailure> {
     let per_device = if cfg!(target_arch = "x86_64") {
         DEVICE_ENTRY
     } else {

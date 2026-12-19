@@ -177,6 +177,12 @@ pub enum SandboxError {
     #[error("boundary unavailable: {0}")]
     UnsupportedFilesystem(String),
 
+    /// S305 too (R8, macOS): a grant is in a folder that macOS privacy
+    /// (TCC) keeps from this adapter (`sealed::platform::privacy_refusal`).
+    /// Found before use, without a prompt; never a retry, never unsealed.
+    #[error("boundary unavailable: {0}")]
+    PrivacyProtected(String),
+
     #[error("resource limit exceeded: {0}")]
     ResourceLimit(String),
 
@@ -323,7 +329,9 @@ impl SandboxError {
             Self::FsChannelAborted(_) => SandboxErrorCode::S218,
             Self::FsUnsupported => SandboxErrorCode::S219,
             Self::BootFailed(_) | Self::StateFolderRefused(_) => SandboxErrorCode::S300,
-            Self::BoundaryUnavailable(_) | Self::UnsupportedFilesystem(_) => SandboxErrorCode::S305,
+            Self::BoundaryUnavailable(_)
+            | Self::UnsupportedFilesystem(_)
+            | Self::PrivacyProtected(_) => SandboxErrorCode::S305,
             Self::ResourceLimit(_) => SandboxErrorCode::S400,
             Self::SourceRejected(_) => SandboxErrorCode::S501,
             Self::StateBusy { .. } => SandboxErrorCode::S502,
@@ -472,6 +480,16 @@ impl SandboxError {
                      refuses vfat/msdos, exfat, cifs, smb, smb2, ntfs, ntfs3 and FUSE for every \
                      grant, read-only too, and overlayfs for a writable exact file. Another \
                      boundary, /dev/kvm or the root step does not change this",
+                ),
+            ),
+            Self::PrivacyProtected(_) => (
+                None,
+                Some(
+                    "operator action required: macOS privacy settings (TCC) keep the adapter out \
+                     of the granted folder. Give Full Disk Access to the app that runs Compose \
+                     (System Settings > Privacy & Security > Full Disk Access), or move the \
+                     folder out of Desktop, Documents, Downloads, iCloud Drive or a removable \
+                     volume, then start again",
                 ),
             ),
             // S502/S503 carry the live VM so Compose can stop that instance
@@ -964,6 +982,7 @@ mod tests {
             (SandboxError::StateFolderRefused("x".into()), "S300"),
             (SandboxError::BoundaryUnavailable("x".into()), "S305"),
             (SandboxError::UnsupportedFilesystem("x".into()), "S305"),
+            (SandboxError::PrivacyProtected("x".into()), "S305"),
             (SandboxError::ResourceLimit("x".into()), "S400"),
         ];
         for (err, expected) in cases {
