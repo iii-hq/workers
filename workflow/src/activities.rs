@@ -209,12 +209,17 @@ struct Provider {
 static PROVIDER: OnceLock<Provider> = OnceLock::new();
 
 /// Registers `workflow::activities::{snapshot,on-changed,command}` (once).
-pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
+pub fn register(iii: &Arc<IIIClient>, deps: &Deps, gate: crate::functions::StartGate) {
     let manifest = ProviderManifest::new(PROVIDER_ID, env!("CARGO_PKG_VERSION"))
-        .kind(KindManifest::new(KIND_RUN, "Workflow run").capabilities(["stop", "pause", "resume"]))
+        .kind(
+            KindManifest::new(KIND_RUN, "Workflow run")
+                .capabilities(["stop", "pause", "resume"])
+                .start_input(start_input_schema()),
+        )
         .kind(KindManifest::new(KIND_NODE, "Workflow step").attributes(["retries"]));
     let snapshot_deps = deps.clone();
     let command_deps = deps.clone();
+    let start_deps = deps.clone();
     let handlers = Handlers::new(move |req: SnapshotRequest| {
         let deps = snapshot_deps.clone();
         async move { snapshot(&deps, req.since_ms).await }
@@ -222,12 +227,135 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     .command(move |req| {
         let deps = command_deps.clone();
         async move { Ok(command(&deps, req).await) }
+    })
+    .start(move |req| {
+        let (deps, gate) = (start_deps.clone(), gate.clone());
+        async move { start(&deps, &gate, req).await }
     });
     let runtime = ProviderRuntime::register(iii, manifest, handlers);
     let _ = PROVIDER.set(Provider {
         runtime,
         sent: Mutex::new(HashMap::new()),
     });
+}
+
+/// `start_input` of `workflow.run` (work sent from iii cloud, §7.11), closed.
+/// `definition` is the body `workflow::start` takes (`nodes`, `output`, ...);
+/// `input` is its `input`; `budget` is `{max_total_tokens?, max_cost_usd?,
+/// objective?, max_parallel?}`.
+pub fn start_input_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["definition"],
+        "properties": {
+            "definition": { "type": "object" },
+            "input": { "type": "object" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "budget": { "type": "object" }
+        }
+    })
+}
+
+/// Keys of `definition` that the machine fills or that must not come from outside.
+const FORBIDDEN_IN_DEFINITION: &[&str] = &[
+    "caller_session_id",
+    "caller_fs_root",
+    "notify",
+    "from_run",
+    "idempotency_key",
+    "input",
+    "title",
+    "max_total_tokens",
+    "max_cost_usd",
+    "objective",
+    "max_parallel",
+];
+const BUDGET_KEYS: &[&str] = &[
+    "max_total_tokens",
+    "max_cost_usd",
+    "objective",
+    "max_parallel",
+];
+
+fn invalid(why: impl std::fmt::Display) -> iii_activity::Error {
+    iii_activity::Error::Handler(format!("invalid_input: {why}"))
+}
+
+/// The `workflow::start` body for work from iii cloud: the definition, plus what
+/// the person sent beside it, plus what the machine fills (`caller_fs_root` = the
+/// project's first folder, `idempotency_key` = the order id). Pure.
+pub fn start_body(
+    input: &serde_json::Value,
+    folder: Option<&str>,
+    order_id: &str,
+) -> Result<serde_json::Value, String> {
+    iii_activity::validate_start_input(&start_input_schema(), input)?;
+    let mut body = input["definition"].as_object().cloned().unwrap_or_default();
+    if let Some(key) = FORBIDDEN_IN_DEFINITION
+        .iter()
+        .find(|k| body.contains_key(**k))
+    {
+        return Err(format!(
+            "`definition.{key}` is not accepted: send it beside `definition` or leave it out"
+        ));
+    }
+    if let Some(value) = input.get("input") {
+        body.insert("input".into(), value.clone());
+    }
+    if let Some(title) = input.get("title") {
+        body.insert("title".into(), title.clone());
+    }
+    if let Some(budget) = input.get("budget").and_then(|b| b.as_object()) {
+        for (key, value) in budget {
+            if !BUDGET_KEYS.contains(&key.as_str()) {
+                return Err(format!("`budget.{key}` is not accepted"));
+            }
+            body.insert(key.clone(), value.clone());
+        }
+    }
+    let folder = folder.ok_or("the project has no folder to run in")?;
+    body.insert("caller_fs_root".into(), serde_json::json!(folder));
+    body.insert("idempotency_key".into(), serde_json::json!(order_id));
+    Ok(serde_json::Value::Object(body))
+}
+
+/// `workflow::activities::start`: a new run for the person, in the project's
+/// first folder. A repeat of the same order returns the same run.
+async fn start(
+    deps: &Deps,
+    gate: &crate::functions::StartGate,
+    req: iii_activity::StartRequest,
+) -> Result<iii_activity::StartResponse, iii_activity::Error> {
+    if req.kind != KIND_RUN {
+        return Err(invalid(format!(
+            "this worker does not start `{}`",
+            req.kind
+        )));
+    }
+    gate.check("workflow::start")
+        .map_err(iii_activity::Error::Handler)?;
+    let body = start_body(
+        &req.input,
+        req.project.folders.first().map(String::as_str),
+        &req.order_id,
+    )
+    .map_err(invalid)?;
+    let request: crate::functions::start::StartRequest =
+        serde_json::from_value(body).map_err(invalid)?;
+    // The run is the person's: no parent, so none of the caller's context is stored.
+    let started = iii_activity::with_context(
+        &ExecutionContext::default(),
+        crate::functions::start::handle(deps, request),
+    )
+    .await
+    .map_err(|e| match e {
+        crate::error::WorkflowError::InvalidDef(why) => invalid(why),
+        other => iii_activity::Error::Handler(other.to_string()),
+    })?;
+    Ok(iii_activity::StartResponse {
+        external_id: started.run_id,
+    })
 }
 
 /// Publishes a committed run record: the run, and each node that changed since
@@ -431,6 +559,33 @@ mod tests {
                 .get("activity_context")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn start_body_fills_folder_and_order_and_refuses_the_rest() {
+        let input = serde_json::json!({
+            "definition": {"nodes": {"a": {"task": "t"}}},
+            "input": {"x": 1}, "title": "T", "budget": {"max_total_tokens": 10}
+        });
+        let body = start_body(&input, Some("/p"), "ord_1").unwrap();
+        assert_eq!(body["caller_fs_root"], "/p");
+        assert_eq!(body["idempotency_key"], "ord_1");
+        assert_eq!(body["max_total_tokens"], 10);
+        assert_eq!(body["title"], "T");
+        assert_eq!(body["input"]["x"], 1);
+        assert!(body.get("caller_session_id").is_none() && body.get("notify").is_none());
+        // Outside `start_input`, or smuggled in the definition, or without a folder.
+        for bad in [
+            serde_json::json!({"definition": {}, "notify": {}}),
+            serde_json::json!({"definition": {}, "from_run": "r_0"}),
+            serde_json::json!({"definition": {"notify": {"function_id": "x::y"}}}),
+            serde_json::json!({"definition": {"caller_fs_root": "/etc"}}),
+            serde_json::json!({"definition": {}, "budget": {"nope": 1}}),
+            serde_json::json!({"title": "no definition"}),
+        ] {
+            assert!(start_body(&bad, Some("/p"), "o").is_err(), "{bad}");
+        }
+        assert!(start_body(&input, None, "o").is_err());
     }
 
     #[test]

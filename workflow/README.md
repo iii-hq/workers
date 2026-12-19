@@ -1184,6 +1184,14 @@ control plane (provider `workflow`, contract in `crates/activity`). The worker r
   `iii.workflow.run`, `iii.workflow.node`), whichever tick drives the run: the queue, the sweep or a
   wake. So a job a node starts is traced to its node, run and session.
 
+### Work sent from iii cloud (`workflow::activities::start`)
+
+`workflow.run` declares a closed `start_input`: `{definition (required object: the `workflow::start`
+body), input?: object, title?, budget?: {max_total_tokens?, max_cost_usd?, objective?, max_parallel?}}`.
+Only the control plane may call it. It runs `workflow::start` with `caller_fs_root` = the project's
+first folder and `idempotency_key` = the order id (a repeat returns the same run); `caller_session_id`,
+`notify`, `from_run` and `caller_fs_root` are refused, also inside `definition`. The run has no parent.
+
 ## Limits
 
 - **Parked nodes and stop.** A node whose session waits on an armed wake stays
