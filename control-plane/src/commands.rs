@@ -406,6 +406,15 @@ pub fn preview(ctx: &Ctx, request: &PreviewRequest) -> Result<Value, Error> {
     store_preview(ctx, request, &authority, scope.as_ref())
 }
 
+/// A preview for `authority` (the federation's remote previews).
+pub fn preview_as(
+    ctx: &Ctx,
+    request: &PreviewRequest,
+    authority: &Authority,
+) -> Result<Value, Error> {
+    store_preview(ctx, request, authority, None)
+}
+
 fn store_preview(
     ctx: &Ctx,
     request: &PreviewRequest,
@@ -476,6 +485,15 @@ pub fn command_json(conn: &Connection, id: &str) -> rusqlite::Result<Option<Valu
 
 pub async fn execute(ctx: &Arc<Ctx>, request: ExecuteRequest) -> Result<Value, Error> {
     let (authority, scope) = who(ctx);
+    execute_as(ctx, request, authority, scope).await
+}
+
+pub async fn execute_as(
+    ctx: &Arc<Ctx>,
+    request: ExecuteRequest,
+    authority: Authority,
+    scope: Option<Scope>,
+) -> Result<Value, Error> {
     let origin = origin_str(authority.origin);
     // Idempotency: the same (origin, key) is the same command.
     let existing = ctx

@@ -368,8 +368,14 @@ pub struct StatusResponse {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CloudLink {
-    /// `signed_out`, `offline` or `linked`.
+    /// What the `iii-cloud` worker says (`signed_out`, `off`, `linking`, `linked`,
+    /// `offline`, `removed`, `error`), or `worker_missing` when it is not installed.
     pub state: String,
+    pub machine_id: Option<String>,
+    pub last_push_at: Option<String>,
+    pub error: Option<String>,
+    /// What waits for the connection: `machine_removal`, `history_deletion`.
+    pub pending: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -384,7 +390,7 @@ pub struct FederationResponse {
     pub machine_id: String,
     pub machine_name: String,
     pub public_key: Option<String>,
-    pub projects: Vec<Value>,
+    pub projects: Vec<SharingProject>,
     /// `off`, `respond` or `respond_and_control`.
     pub remote_commands: String,
     pub accept_work: AcceptWork,
@@ -394,22 +400,40 @@ pub struct FederationResponse {
     pub link: CloudLink,
 }
 
+/// A project of the harness, and whether it is shown to iii cloud.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SharingProject {
+    pub id: String,
+    pub name: String,
+    pub shared: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AcceptWorkChange {
+    pub enabled: Option<bool>,
+    pub kinds: Option<Vec<String>>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FederationSetRequest {
     pub sharing: Option<bool>,
     pub machine_name: Option<String>,
     pub projects: Option<std::collections::BTreeMap<String, bool>>,
     pub remote_commands: Option<String>,
-    pub accept_work: Option<Value>,
+    pub accept_work: Option<AcceptWorkChange>,
     pub fleet_budgets: Option<bool>,
     pub history_sync: Option<bool>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SharedViewResponse {
+    pub contract: u32,
     pub revision: u64,
-    pub machine_id: String,
-    pub activities: Vec<Value>,
+    pub generated_at: i64,
+    pub machine: Json,
+    pub projects: Vec<Json>,
+    pub activities: Vec<Json>,
+    pub attention: Vec<Json>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -421,13 +445,13 @@ pub struct FederationHistoryRequest {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FederationHistoryResponse {
-    pub entries: Vec<Value>,
+    pub entries: Vec<Json>,
     pub last_seq: i64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FederationBudgetsRequest {
-    pub allowance: Value,
+    pub allowance: Json,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -437,7 +461,16 @@ pub struct AppliedFlag {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RemoteExecuteRequest {
-    pub command: Value,
+    pub command: Json,
+}
+
+/// `{status, reason?, result?}`: iii cloud's `FleetCommandResult`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RemoteExecuteResponse {
+    /// `completed`, `refused` or `failed`.
+    pub status: String,
+    pub reason: Option<String>,
+    pub result: Option<Json>,
 }
 
 // --- events ------------------------------------------------------------------

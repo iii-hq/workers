@@ -296,8 +296,9 @@ impl ProviderRuntime {
     }
 
     /// Publishes the whole record. Sets `record.instance_id` and
-    /// `record.revision` (= the returned `seq`) on the copy it sends; set
-    /// `revision` on your own copy from the return value.
+    /// `record.revision` (= the returned `seq`) on the copy it sends. A
+    /// snapshot needs no revision on its records: the control plane takes the
+    /// page's `as_of_seq` as the revision of every record in it.
     ///
     /// **Call it after committing your own state**, so a snapshot taken right
     /// after the event already shows the change. The event goes out only when

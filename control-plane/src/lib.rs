@@ -8,6 +8,7 @@ pub mod commands;
 pub mod config;
 pub mod ctx;
 pub mod engine_provider;
+pub mod federation;
 pub mod functions;
 pub mod graph;
 pub mod ingest;

@@ -1,9 +1,7 @@
 //! Registration of every `control-plane::*` function and event (ARCHITECTURE
 //! §4.2). Request and response schemas come from the types in
-//! [`crate::types`]. In this release the read functions answer from the
-//! database (empty until providers are ingested); what a later phase builds
-//! answers a correct empty shape, and the command and remote paths refuse with
-//! the code `not_ready` until their phase lands.
+//! [`crate::types`]; every handler has typed ones, which the registry's
+//! interface check requires.
 
 use std::sync::Arc;
 
@@ -37,13 +35,6 @@ fn remote(code: &str, message: impl Into<String>) -> Error {
 
 fn db(error: StoreError) -> Error {
     remote("database_error", error.to_string())
-}
-
-fn not_ready(what: &str) -> Error {
-    remote(
-        "not_ready",
-        format!("{what} is not available yet in this version of the control plane"),
-    )
 }
 
 fn not_found(what: &str) -> Error {
@@ -546,85 +537,51 @@ fn state(iii: &IIIClient, ctx: &Arc<Ctx>) {
 }
 
 fn federation(iii: &IIIClient, ctx: &Arc<Ctx>) {
-    register(
+    // `get` answers from the store even while the control plane starts: the
+    // iii-cloud worker treats a failing `get` as "unknown", never as "off".
+    register_async(
         iii,
         ctx,
         "federation::get",
         "What this machine shares with iii cloud, and what it allows.",
-        |ctx, _: Empty| {
-            let policy = config::current(&ctx.policy).federation;
-            let machine_name = ctx
-                .store
-                .setting("machine_name")
-                .map_err(db)?
-                .unwrap_or_else(|| "This machine".into());
-            Ok(FederationResponse {
-                sharing: policy.sharing,
-                machine_id: ctx.store.machine_id().map_err(db)?,
-                machine_name,
-                public_key: None,
-                projects: vec![],
-                remote_commands: policy.remote_commands,
-                accept_work: AcceptWork {
-                    enabled: policy.accept_work.enabled,
-                    kinds: policy.accept_work.kinds,
-                },
-                fleet_budgets: policy.fleet_budgets,
-                history_sync: policy.history_sync,
-                fleet_allowance: None,
-                link: CloudLink {
-                    state: "signed_out".into(),
-                },
-            })
-        },
+        |ctx, _: Empty| async move { crate::federation::get(&ctx).await },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "federation::set",
         "Changes what is shared with iii cloud. People only.",
-        |_, _: FederationSetRequest| -> Result<FederationResponse, Error> {
-            Err(not_ready("Sharing with iii cloud"))
-        },
+        |ctx, req: FederationSetRequest| async move { crate::federation::set(&ctx, req).await },
     );
     register(
         iii,
         ctx,
         "federation::view",
         "What would leave this machine, as iii cloud sees it.",
-        |ctx, _: Empty| {
-            Ok(SharedViewResponse {
-                revision: 0,
-                machine_id: ctx.store.machine_id().map_err(db)?,
-                activities: vec![],
-            })
-        },
+        |ctx, _: Empty| crate::federation::view::view(ctx).map_err(db),
     );
     register(
         iii,
         ctx,
         "federation::history",
         "Redacted history for sync.",
-        |_, req: FederationHistoryRequest| {
-            Ok(FederationHistoryResponse {
-                entries: vec![],
-                last_seq: req.after_seq,
-            })
-        },
+        |ctx, req: FederationHistoryRequest| crate::federation::view::history(ctx, req).map_err(db),
     );
-    register(
+    register_async(
         iii,
         ctx,
         "federation::budgets",
-        "Limits across machines, from iii cloud.",
-        |_, _: FederationBudgetsRequest| Ok(AppliedFlag { applied: false }),
+        "Limits across machines, from iii cloud. Only the iii-cloud worker.",
+        |ctx, req: FederationBudgetsRequest| async move { crate::federation::budgets(&ctx, req).await },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "remote::execute",
         "Runs a command that iii cloud sent. Only the iii-cloud worker.",
-        |_, _: RemoteExecuteRequest| -> Result<Json, Error> { Err(not_ready("Remote commands")) },
+        |ctx, req: RemoteExecuteRequest| async move {
+            crate::federation::remote::execute(&ctx, req).await
+        },
     );
 }
 

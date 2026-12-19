@@ -401,6 +401,19 @@ pub struct FederationSettings {
     /// Seconds after which an allowance from iii cloud no longer limits anything.
     #[serde(default = "stale_s")]
     pub fleet_budgets_stale_s: u32,
+    /// Milliseconds the view waits for more changes before it is announced.
+    #[serde(default = "debounce_ms")]
+    pub debounce_ms: u32,
+    /// Seconds a command may be past its `expires_at` and still be taken
+    /// (the two clocks differ a little).
+    #[serde(default = "clock_skew_s")]
+    pub clock_skew_s: u32,
+}
+fn debounce_ms() -> u32 {
+    2000
+}
+fn clock_skew_s() -> u32 {
+    60
 }
 fn stale_s() -> u32 {
     900
@@ -418,6 +431,8 @@ impl Default for FederationSettings {
             fleet_budgets: false,
             history_sync: false,
             fleet_budgets_stale_s: stale_s(),
+            debounce_ms: debounce_ms(),
+            clock_skew_s: clock_skew_s(),
         }
     }
 }
@@ -484,6 +499,25 @@ async fn replace_with_defaults(iii: &IIIClient) -> Result<(), iii_sdk::Error> {
     )
     .await
     .map(|_| ())
+}
+
+/// Stores the configuration entry and makes it the one in force. For the
+/// changes this worker makes itself (what is shared); a person's edit of the
+/// entry arrives through [`bind_reload`].
+pub async fn store(ctx: &crate::ctx::Ctx, config: &PolicyConfig) -> Result<(), iii_sdk::Error> {
+    ctx.iii
+        .call(
+            iii_sdk::CallRequest {
+                function_id: "configuration::set".into(),
+                payload: json!({ "id": config_id(), "value": config.to_json() }),
+                action: None,
+                timeout_ms: Some(5_000),
+            }
+            .namespace("default"),
+        )
+        .await?;
+    *ctx.policy.write().unwrap_or_else(|e| e.into_inner()) = config.clone();
+    Ok(())
 }
 
 /// Follows `configuration::on-updated` for this entry: refetch and swap. An

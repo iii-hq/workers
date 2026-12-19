@@ -1,0 +1,606 @@
+//! The federation with iii cloud, this machine's side (ARCHITECTURE §7). This
+//! worker knows nothing about iii cloud: it decides what is shared, builds the
+//! one view that may leave ([`view`]), judges every command and every piece of
+//! work that comes back ([`remote`]), and opens what is sealed for this
+//! machine ([`seal`]). The `iii-cloud` worker carries.
+//!
+//! Nothing here is on until the person turns sharing on, and each thing iii
+//! cloud may ask or send has a grant of its own, all off by default (§7.10).
+
+pub mod remote;
+pub mod seal;
+pub mod view;
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use iii_activity::{CallerCheck, IIICLOUD_REFERENCE, Origin, now_ms};
+use iii_sdk::{CallRequest, Error};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use crate::config::{self, PolicyConfig};
+use crate::ctx::Ctx;
+use crate::ingest::Emit;
+use crate::store::{Result as StoreResult, Store};
+use crate::types::{
+    AcceptWork, AppliedFlag, CloudLink, FederationBudgetsRequest, FederationChangedEvent,
+    FederationResponse, FederationSetRequest, SharingProject,
+};
+
+pub const CHANGED: &str = "control-plane::on-federation-changed";
+const STATUS_FN: &str = IIICLOUD_REFERENCE;
+const STATUS_TIMEOUT_MS: u64 = 1_500;
+
+const SHARED: &str = "shared_projects";
+const HISTORY_SINCE: &str = "history_since_seq";
+const NAME: &str = "machine_name";
+pub const ALLOWANCE: &str = "fleet_allowance";
+pub const ALLOWANCE_AT: &str = "fleet_allowance_received_at";
+
+pub(crate) fn remote(code: &str, message: impl Into<String>) -> Error {
+    Error::Remote {
+        code: code.into(),
+        message: message.into(),
+        stacktrace: None,
+    }
+}
+
+fn db(error: impl std::fmt::Display) -> Error {
+    remote("database_error", error.to_string())
+}
+
+/// What the runtime keeps between announcements of a changed view.
+#[derive(Default)]
+pub struct State {
+    /// Wakes the announcer: something that may be in the view changed.
+    pub kick: Notify,
+    announced: Mutex<Announced>,
+}
+
+#[derive(Default)]
+struct Announced {
+    structural: Option<String>,
+    history_seq: i64,
+}
+
+impl State {
+    /// Something the view shows may have changed; the announcer looks.
+    pub fn kick(&self) {
+        self.kick.notify_one();
+    }
+
+    /// The next look announces, even when the view looks the same (the
+    /// sharing settings changed).
+    fn forget(&self) {
+        *self.announced.lock().unwrap_or_else(|e| e.into_inner()) = Announced::default();
+    }
+}
+
+// --- the grants -----------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Control {
+    Off,
+    Respond,
+    RespondAndControl,
+}
+
+/// What iii cloud may do, as the person set it. Turning sharing off turns
+/// every grant off (§7.10).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grants {
+    pub sharing: bool,
+    pub remote_commands: Control,
+    pub accept_work: Vec<String>,
+    pub accept_work_on: bool,
+    pub fleet_budgets: bool,
+    pub history_sync: bool,
+}
+
+pub fn grants(config: &PolicyConfig) -> Grants {
+    let f = &config.federation;
+    let on = f.sharing;
+    Grants {
+        sharing: on,
+        remote_commands: match (on, f.remote_commands.as_str()) {
+            (true, "respond") => Control::Respond,
+            (true, "respond_and_control") => Control::RespondAndControl,
+            _ => Control::Off,
+        },
+        accept_work_on: on && f.accept_work.enabled,
+        accept_work: if on && f.accept_work.enabled {
+            f.accept_work.kinds.clone()
+        } else {
+            vec![]
+        },
+        fleet_budgets: on && f.fleet_budgets,
+        history_sync: on && f.history_sync,
+    }
+}
+
+// --- what the person chose to show ----------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SharedProject {
+    pub name: String,
+    /// The history `seq` at which it started to be shared: nothing before it leaves.
+    pub since_seq: i64,
+}
+
+pub fn shared(store: &Store) -> BTreeMap<String, SharedProject> {
+    store
+        .setting(SHARED)
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_shared(store: &Store, projects: &BTreeMap<String, SharedProject>) -> StoreResult<()> {
+    store.set_setting(SHARED, &json!(projects).to_string())
+}
+
+pub fn max_seq(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM history", [], |r| {
+        r.get(0)
+    })
+}
+
+/// The seq at which the history sync was turned on, while it is on.
+pub fn history_since(store: &Store) -> Option<i64> {
+    store.setting(HISTORY_SINCE).ok().flatten()?.parse().ok()
+}
+
+fn hostname() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "This machine".into())
+}
+
+pub fn machine_name(store: &Store) -> String {
+    store.setting(NAME).ok().flatten().unwrap_or_else(hostname)
+}
+
+/// The projects the harness knows (`id`, `name`), cached until it says they changed.
+pub async fn known_projects(ctx: &Ctx) -> Vec<(String, String)> {
+    let list = match ctx.projects_cache() {
+        Some(list) => list,
+        None => {
+            let fetched = ctx
+                .iii
+                .call(CallRequest {
+                    function_id: "harness::projects::list".into(),
+                    payload: json!({ "version": 2 }),
+                    action: None,
+                    timeout_ms: Some(2_000),
+                })
+                .await
+                .ok()
+                .and_then(|answer| answer["projects"].as_array().cloned())
+                .unwrap_or_default();
+            ctx.set_projects_cache(fetched.clone());
+            fetched
+        }
+    };
+    list.iter()
+        .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
+        .collect()
+}
+
+/// The folders of a project on this machine; they never leave it.
+pub async fn folders_of(ctx: &Ctx, project: &str) -> Vec<String> {
+    known_projects(ctx).await;
+    ctx.projects_cache()
+        .unwrap_or_default()
+        .iter()
+        .find(|p| p["id"].as_str() == Some(project))
+        .and_then(|p| p["folders"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|f| f.as_str().map(str::to_owned))
+        .collect()
+}
+
+// --- the link ---------------------------------------------------------------
+
+const LINK_STATES: [&str; 7] = [
+    "signed_out",
+    "off",
+    "linking",
+    "linked",
+    "offline",
+    "removed",
+    "error",
+];
+
+/// What the `iii-cloud` worker says about the link; where it is not
+/// installed, `worker_missing`.
+async fn link(ctx: &Ctx) -> CloudLink {
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: STATUS_FN.into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(STATUS_TIMEOUT_MS),
+        })
+        .await;
+    let blank = |state: &str, error: Option<String>| CloudLink {
+        state: state.into(),
+        machine_id: None,
+        last_push_at: None,
+        error,
+        pending: vec![],
+    };
+    match answer {
+        Err(Error::Remote { code, .. }) if code == "function_not_found" => {
+            blank("worker_missing", None)
+        }
+        Err(error) => blank(
+            "error",
+            Some(format!("The iii-cloud worker did not answer: {error}")),
+        ),
+        Ok(status) => {
+            let text = |key: &str| status[key].as_str().map(str::to_owned);
+            let state = text("state").unwrap_or_default();
+            if LINK_STATES.contains(&state.as_str()) {
+                CloudLink {
+                    state,
+                    machine_id: text("machine_id"),
+                    last_push_at: text("last_push_at"),
+                    error: text("error"),
+                    pending: status["pending"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p.as_str().map(str::to_owned))
+                        .collect(),
+                }
+            } else {
+                blank(
+                    "error",
+                    Some(
+                        "The iii-cloud worker reported a state this control plane does not know."
+                            .into(),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+// --- federation::get / ::set ---------------------------------------------------
+
+/// What is shared and allowed, from the store: it answers while the control
+/// plane is still starting, because iii cloud's worker reads it to decide
+/// whether sharing is on and a failure there must never look like "off".
+pub async fn get(ctx: &Ctx) -> Result<FederationResponse, Error> {
+    let config = config::current(&ctx.policy).federation;
+    let chosen = shared(&ctx.store);
+    let mut projects: Vec<SharingProject> = known_projects(ctx)
+        .await
+        .into_iter()
+        .map(|(id, name)| SharingProject {
+            shared: chosen.contains_key(&id),
+            id,
+            name,
+        })
+        .collect();
+    for (id, project) in &chosen {
+        if !projects.iter().any(|p| p.id == *id) {
+            projects.push(SharingProject {
+                id: id.clone(),
+                name: project.name.clone(),
+                shared: true,
+            });
+        }
+    }
+    Ok(FederationResponse {
+        sharing: config.sharing,
+        machine_id: ctx.store.machine_id().map_err(db)?,
+        machine_name: machine_name(&ctx.store),
+        public_key: seal::public_key(&ctx.store),
+        projects,
+        remote_commands: config.remote_commands,
+        accept_work: AcceptWork {
+            enabled: config.accept_work.enabled,
+            kinds: config.accept_work.kinds,
+        },
+        fleet_budgets: config.fleet_budgets,
+        history_sync: config.history_sync,
+        fleet_allowance: ctx
+            .store
+            .setting(ALLOWANCE)
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok()),
+        link: link(ctx).await,
+    })
+}
+
+/// A connected provider that accepts work of a kind (§7.11).
+#[derive(Debug, Clone)]
+pub struct Startable {
+    pub namespace: String,
+    pub provider: String,
+    /// `<p>::activities::start`.
+    pub start: String,
+    /// The closed schema of the input.
+    pub schema: Value,
+}
+
+/// The kinds a connected provider accepts work for (§7.11): they declare
+/// `start_input` and register `start`.
+pub fn startable(store: &Store) -> BTreeMap<String, Startable> {
+    let mut found = BTreeMap::new();
+    for provider in store.providers().unwrap_or_default() {
+        if provider.status != "connected" {
+            continue;
+        }
+        let Some(manifest) = store
+            .with_conn(|c| {
+                crate::store::rows::provider_get(c, &provider.namespace, &provider.provider)
+            })
+            .ok()
+            .flatten()
+            .and_then(|p| p.manifest)
+        else {
+            continue;
+        };
+        let Some(start) = manifest["start"].as_str() else {
+            continue;
+        };
+        for kind in manifest["kinds"].as_array().into_iter().flatten() {
+            if let (Some(name), schema) = (kind["kind"].as_str(), &kind["start_input"])
+                && schema.is_object()
+            {
+                found.insert(
+                    name.to_owned(),
+                    Startable {
+                        namespace: provider.namespace.clone(),
+                        provider: provider.provider.clone(),
+                        start: start.to_owned(),
+                        schema: schema.clone(),
+                    },
+                );
+            }
+        }
+    }
+    found
+}
+
+fn person_only() -> Result<(), Error> {
+    if crate::authority::current().origin == Origin::Local {
+        Ok(())
+    } else {
+        Err(remote(
+            "forbidden",
+            "Only a person changes what is shared; neither an agent nor iii cloud can.",
+        ))
+    }
+}
+
+/// Changes what is shared, and what iii cloud may do. People only.
+pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationResponse, Error> {
+    person_only()?;
+    let mut config = config::current(&ctx.policy);
+    let before = grants(&config);
+    let turning_on = req.sharing.unwrap_or(config.federation.sharing);
+    let grant_asked = req.remote_commands.is_some()
+        || req.accept_work.is_some()
+        || req.fleet_budgets.is_some()
+        || req.history_sync.is_some();
+    if grant_asked && !turning_on {
+        return Err(remote(
+            "sharing_off",
+            "Turn sharing on first: every permission for iii cloud needs it.",
+        ));
+    }
+    let f = &mut config.federation;
+    f.sharing = turning_on;
+    if !turning_on {
+        // Turning sharing off turns every grant off with it.
+        f.remote_commands = "off".into();
+        f.accept_work.enabled = false;
+        f.accept_work.kinds.clear();
+        f.fleet_budgets = false;
+        f.history_sync = false;
+    }
+    if let Some(value) = req.remote_commands {
+        if !matches!(value.as_str(), "off" | "respond" | "respond_and_control") {
+            return Err(remote(
+                "invalid_request",
+                "remote_commands is `off`, `respond` or `respond_and_control`.",
+            ));
+        }
+        f.remote_commands = value;
+    }
+    if let Some(change) = req.accept_work {
+        if let Some(enabled) = change.enabled {
+            f.accept_work.enabled = enabled;
+        }
+        if let Some(kinds) = change.kinds {
+            let accepted = startable(&ctx.store);
+            if let Some(bad) = kinds.iter().find(|k| !accepted.contains_key(*k)) {
+                return Err(remote(
+                    "kind_not_startable",
+                    format!(
+                        "{bad} cannot be started from iii cloud: no connected provider accepts work of that kind."
+                    ),
+                ));
+            }
+            f.accept_work.kinds = kinds;
+        }
+    }
+    if let Some(value) = req.fleet_budgets {
+        f.fleet_budgets = value;
+    }
+    if let Some(value) = req.history_sync {
+        f.history_sync = value;
+    }
+    if let Some(name) = req.machine_name {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(remote(
+                "invalid_request",
+                "The machine's name is 1 to 64 characters.",
+            ));
+        }
+        ctx.store.set_setting(NAME, name).map_err(db)?;
+    }
+    let seq = ctx.store.with_conn(max_seq).map_err(db)?;
+    if let Some(choice) = req.projects {
+        let known = known_projects(ctx).await;
+        let mut chosen = shared(&ctx.store);
+        for (id, on) in choice {
+            if !on {
+                chosen.remove(&id);
+            } else if let std::collections::btree_map::Entry::Vacant(slot) =
+                chosen.entry(id.clone())
+            {
+                let name = known
+                    .iter()
+                    .find(|(known_id, _)| *known_id == id)
+                    .map(|(_, name)| name.clone())
+                    .ok_or_else(|| {
+                        remote("not_found", format!("The harness has no project {id}."))
+                    })?;
+                slot.insert(SharedProject {
+                    name,
+                    since_seq: seq,
+                });
+            }
+        }
+        save_shared(&ctx.store, &chosen).map_err(db)?;
+    }
+    // The history starts where the person turned it on, and never before.
+    match (
+        before.history_sync,
+        config.federation.history_sync && turning_on,
+    ) {
+        (false, true) => ctx
+            .store
+            .set_setting(HISTORY_SINCE, &seq.to_string())
+            .map_err(db)?,
+        (true, false) => {
+            ctx.store
+                .with_conn(|c| {
+                    c.execute("DELETE FROM settings WHERE key = ?1", [HISTORY_SINCE])
+                        .map(|_| ())
+                })
+                .map_err(db)?;
+        }
+        _ => {}
+    }
+    if !config.federation.fleet_budgets {
+        ctx.store
+            .with_conn(|c| {
+                c.execute(
+                    "DELETE FROM settings WHERE key IN (?1, ?2)",
+                    [ALLOWANCE, ALLOWANCE_AT],
+                )
+                .map(|_| ())
+            })
+            .map_err(db)?;
+    }
+    config::store(ctx, &config).await?;
+    ctx.federation.forget();
+    ctx.federation.kick();
+    crate::admission::promote(ctx).await;
+    get(ctx).await
+}
+
+// --- federation::budgets -------------------------------------------------------
+
+fn valid_allowance(allowance: &Value) -> bool {
+    allowance["budgets"].as_array().is_some_and(|budgets| {
+        budgets.iter().all(|b| {
+            b["scope"].is_string()
+                && matches!(
+                    b["kind"].as_str(),
+                    Some("daily_cost_usd" | "max_concurrent_agents")
+                )
+                && b["limit"].is_number()
+                && b["used_elsewhere"].is_number()
+        })
+    })
+}
+
+/// The limits across machines, sent by iii cloud's worker. Stored only while
+/// the person lets this machine count in them; they only ever tighten (§7.12).
+pub async fn budgets(ctx: &Ctx, req: FederationBudgetsRequest) -> Result<AppliedFlag, Error> {
+    CallerCheck::new(IIICLOUD_REFERENCE)
+        .require(&ctx.iii)
+        .await?;
+    let allowance = req.allowance.0;
+    if !grants(&config::current(&ctx.policy)).fleet_budgets || !valid_allowance(&allowance) {
+        return Ok(AppliedFlag { applied: false });
+    }
+    ctx.store
+        .set_setting(ALLOWANCE, &allowance.to_string())
+        .map_err(db)?;
+    ctx.store
+        .set_setting(ALLOWANCE_AT, &now_ms().to_string())
+        .map_err(db)?;
+    crate::admission::promote(ctx).await;
+    Ok(AppliedFlag { applied: true })
+}
+
+// --- the announcer ----------------------------------------------------------------
+
+/// Tells whoever observes `on-federation-changed` when the view changed: the
+/// hash of the view without the resource numbers, at most once per
+/// `federation.debounce_ms`; new history entries announce themselves too.
+pub async fn run(ctx: std::sync::Arc<Ctx>) {
+    loop {
+        ctx.federation.kick.notified().await;
+        let debounce = config::current(&ctx.policy).federation.debounce_ms;
+        tokio::time::sleep(std::time::Duration::from_millis(u64::from(debounce))).await;
+        announce(&ctx).await;
+    }
+}
+
+async fn announce(ctx: &Ctx) {
+    let Ok(built) = view::build(ctx) else {
+        return;
+    };
+    let structural = view::structural_hash(&built.json);
+    let history_seq = built.history_seq;
+    let changed = {
+        let mut announced = ctx.federation.announced();
+        let same = announced.structural.as_deref() == Some(structural.as_str());
+        let more_history = history_seq > announced.history_seq;
+        if same && !more_history {
+            false
+        } else {
+            announced.structural = Some(structural);
+            announced.history_seq = announced.history_seq.max(history_seq);
+            true
+        }
+    };
+    if !changed || !ctx.iii.is_observed(CHANGED) {
+        return;
+    }
+    let revision = view::revision_of(&ctx.store, &built.json).unwrap_or(0);
+    ctx.send(vec![Emit {
+        function: CHANGED,
+        payload: json!(FederationChangedEvent {
+            revision,
+            history_seq: (history_seq > 0).then_some(history_seq),
+        }),
+    }])
+    .await;
+}
+
+impl State {
+    fn announced(&self) -> std::sync::MutexGuard<'_, Announced> {
+        self.announced.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}

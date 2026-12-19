@@ -90,7 +90,7 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
-type Result<T> = std::result::Result<T, StoreError>;
+pub type Result<T> = std::result::Result<T, StoreError>;
 
 impl Store {
     /// Opens (creating folder and file) `<data_dir>/control-plane.db`, applies

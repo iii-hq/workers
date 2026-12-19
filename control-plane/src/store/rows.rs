@@ -28,8 +28,9 @@ pub struct Meta {
     pub fingerprint: String,
 }
 
-/// What a person sees of a row: when this changes, `on-activity-changed` fires.
-const FINGERPRINT: &str = "COALESCE(observed_state,'')||'|'||COALESCE(health,'')||'|'||COALESCE(reason,'')||'|'||COALESCE(name,'')||'|'||COALESCE(capabilities,'')||'|'||COALESCE(parent_id,'')||'|'||COALESCE(owner_type,'')||'|'||COALESCE(owner_id,'')||'|'||COALESCE(project_id,'')||'|'||COALESCE(management,'')";
+/// Every column of the record except `last_seen_at`, `revision`, `cp_rev` and
+/// the bookkeeping times: when any of them changes, `on-activity-changed` fires.
+const FINGERPRINT: &str = "COALESCE(name,'')||'|'||COALESCE(label,'')||'|'||COALESCE(description,'')||'|'||COALESCE(parent_id,'')||'|'||COALESCE(root_id,'')||'|'||COALESCE(project_id,'')||'|'||COALESCE(session_id,'')||'|'||COALESCE(turn_id,'')||'|'||COALESCE(workflow_run_id,'')||'|'||COALESCE(workflow_node_id,'')||'|'||COALESCE(owner_type,'')||'|'||COALESCE(owner_id,'')||'|'||COALESCE(management,'')||'|'||COALESCE(priority,'')||'|'||COALESCE(class,'')||'|'||COALESCE(desired_state,'')||'|'||COALESCE(observed_state,'')||'|'||COALESCE(health,'')||'|'||COALESCE(reason,'')||'|'||COALESCE(capabilities,'')||'|'||COALESCE(process,'')||'|'||COALESCE(local_port_targets,'')||'|'||COALESCE(usage,'')||'|'||COALESCE(attributes,'')||'|'||COALESCE(started_at,'')||'|'||COALESCE(finished_at,'')";
 
 /// The next `cp_rev`: one counter for every change of the inventory, never
 /// reused (it survives the deletion of old rows).
@@ -146,13 +147,15 @@ pub fn put(
             capabilities, process, local_port_targets, usage, attributes,
             instance_started_at, revision, cp_rev,
             created_at, started_at, finished_at, last_seen_at, updated_at,
-            cpu_permille, rss_bytes, listening_ports)
+            cpu_permille, rss_bytes, listening_ports, work_id)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
                  (SELECT class FROM activities WHERE id = ?1),
                  ?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,
                  (SELECT cpu_permille FROM activities WHERE id = ?1),
                  (SELECT rss_bytes FROM activities WHERE id = ?1),
-                 (SELECT listening_ports FROM activities WHERE id = ?1))",
+                 (SELECT listening_ports FROM activities WHERE id = ?1),
+                 COALESCE((SELECT work_id FROM activities WHERE id = ?1),
+                          (SELECT target FROM remote_commands WHERE activity_id = ?1 AND kind = 'work.offer')))",
         params![
             record.id,
             record.provider,
