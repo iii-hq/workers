@@ -343,7 +343,8 @@ fn iii_alias_name(name: &str) -> bool {
 /// One attached disk image of `fs`, under a private mount point; detached
 /// on drop.
 struct Image {
-    dir: tempfile::TempDir,
+    /// Holds the image file until drop.
+    _dir: tempfile::TempDir,
     mount: PathBuf,
 }
 
@@ -362,7 +363,7 @@ impl Image {
             .args(["attach", "-quiet", "-nobrowse", "-noverify", "-mountpoint"])
             .arg(&mount)
             .arg(&image));
-        Self { dir, mount }
+        Self { _dir: dir, mount }
     }
 }
 

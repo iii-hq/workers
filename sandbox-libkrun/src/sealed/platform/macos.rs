@@ -4,8 +4,8 @@
 //! macOS bodies of the sealed platform facade (R8). One submodule per owner
 //! (`fx-handoff/r8-interfaces.md`): `identity` and `walk` (agent A), `spawn`
 //! (agent B1: descriptors, `FD_LOCK`, `posix_spawn`, cdhash), `files` (agent
-//! C1: file system allowlist, ACL, privacy, `.iii`). A body that is not done
-//! answers `super::unsupported`, never `todo!()`.
+//! C1: file system allowlist, ACL, privacy, `.iii`). An OS error is an
+//! error, never a panic: the sealed start fails closed.
 
 mod files;
 mod identity;

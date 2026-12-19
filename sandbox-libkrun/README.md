@@ -153,16 +153,25 @@ Hypervisor.framework, with no jail and no cgroup: without it,
   and the boot owner's witnesses show no cgroup leaf and, on the jail, no
   stage left; or this machine (`/etc/machine-id`) booted again since. On
   the jail, a launcher killed before it unmounted its stages (a kill of
-  Compose's whole unit kills it with the adapter) leaves no unmount
-  receipt; there the run's leaf, retired by the boot owner after it, is the
-  proof: every process of the jail ran in that leaf (a boot owner killed
-  before it retired the leaf proves nothing). Else
-  the start of that key is S501 "state key already has a write generation",
-  with why and what to do: restart the adapter that holds it, start again
-  when a process of the run has ended, or, when the end cannot be proved (a
-  claim of an earlier release, an adapter in another pid namespace, as after
-  a container restart, or another machine that shares the folder), delete
-  that claim file and the staging folder once no process of the run is left.
+  Compose's whole unit kills it with the adapter), or a start cut after the
+  boot owner started its stage helpers (a kill of the adapter alone), leaves
+  no unmount receipt; there the run's leaf, retired by the boot owner after
+  it, is the proof: every process of the jail ran in that leaf, the boot
+  owner retires it only after it killed every stage helper, and, as an
+  extra check, no mount point of the adapter's own mount namespace may be in
+  the staging folder. A boot owner killed before it retired the leaf (a
+  kill of the whole unit at once, or of the adapter and the boot owner, or a
+  stop timeout) proves nothing. The adapter never kills a boot owner when it
+  lets go of it (its own exit included): the boot owner sees its lifeline
+  end, stops the run and retires the leaf. Compose's SIGKILL after its stop
+  timeout (`stop_timeout`, 10 s by default) can still come first. When the
+  end is not proved, the start of that key is S501 "state key already has a
+  write generation", with why and what to do: restart the adapter that
+  holds it, start again when a process of the run has ended, or, when the
+  end cannot be proved (a claim of an earlier release, an adapter in another
+  pid namespace, as after a container restart, or another machine that
+  shares the folder), delete that claim file and the staging folder once no
+  process of the run is left.
 - **A killed build.** A build records its writes in
   `~/.iii/sandbox/workers/.active-build-writer-<generation>`. On Linux its
   adapter (machine, boot, pid namespace, pid and start time) is recorded

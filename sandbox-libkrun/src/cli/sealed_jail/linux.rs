@@ -597,6 +597,41 @@ fn expect_tap(message: Option<(Vec<u8>, Option<OwnedFd>)>) -> io::Result<OwnedFd
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A later adapter takes a retired leaf with the drain witness taken
+    /// and not written as the run's end (`drain::ended_without_leaf`): the
+    /// leaf must be retired only after every stage helper was killed and
+    /// reaped. Keep this order in `run`: the leaf is claimed before the
+    /// witness is taken; the helpers come after `running`, so they drop
+    /// first (`Group::drop` retires the leaf); a failed install retires only
+    /// before the first helper; the cleanup retires after `helpers.finish`.
+    #[test]
+    fn the_leaf_is_retired_only_after_the_stage_helpers() {
+        let src = include_str!("linux.rs");
+        let run = &src[src.find("\nfn run(").unwrap()..src.find("\nfn run_result(").unwrap()];
+        let at = |step: &str| run.find(step).unwrap_or_else(|| panic!("{step}"));
+        assert!(at("Group::create(") < at("drain::Pending::take("));
+        let running = at("let mut running = Running { child, group };");
+        assert!(running < at("Helpers::start("));
+        assert!(running < at("let (gate, _relay, helpers) = match handshake"));
+        assert_eq!(run.matches("Helpers::start(").count(), 1);
+        assert_eq!(run.matches(".retire()").count(), 2);
+        assert!(run.contains(
+            "failed_install_whole(helped, reaped, || {\n                running.group.retire().is_ok()"
+        ));
+        assert!(
+            at(".and_then(|_| helpers.finish(&ctl));")
+                < at("        running.group.retire()\n    })();")
+        );
+        // `helped` is set before the first helper; a helper's drop kills
+        // and waits for it.
+        let filtered = include_str!("filtered.rs");
+        let at = |step: &str| filtered.find(step).unwrap_or_else(|| panic!("{step}"));
+        assert!(at("*helped = true;") < at("helpers.0.push(Helper::spawn("));
+        let dropped = &filtered[at("impl Drop for Helper {")..];
+        assert!(
+            dropped.find("self.child.kill()").unwrap() < dropped.find("self.child.wait()").unwrap()
+        );
+    }
     #[test]
     fn ordinary_ready_and_missing_tap_cannot_install_a_backend() {
         for msg in [

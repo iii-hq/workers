@@ -39,12 +39,16 @@ def test_self_declared_changes_only_the_grade_of_each_function_of_state() -> Non
     after = fx_publish.self_declared(before)
 
     expected = json.loads(before)
-    for function in expected["functions"]:
+    lowered = [f for f in expected["functions"] if f["grade"] != "unknown"]
+    for function in lowered:
         function["grade"] = "self-declared"
     assert json.loads(after) == expected
     changed = [(a, b) for a, b in zip(before.splitlines(), after.splitlines(), strict=True) if a != b]
-    assert len(changed) == len(expected["functions"])
-    assert all(a.strip() == '"grade": "declared",' and b.strip() == '"grade": "self-declared",' for a, b in changed)
+    assert len(changed) == len(lowered)
+    assert all(
+        a.strip() in ('"grade": "declared",', '"grade": "confirmed",') and b.strip() == '"grade": "self-declared",'
+        for a, b in changed
+    )
 
 
 def test_self_declared_lowers_each_grade_and_never_raises_unknown() -> None:

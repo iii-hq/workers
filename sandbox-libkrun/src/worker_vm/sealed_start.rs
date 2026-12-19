@@ -968,7 +968,7 @@ impl WorkerVms {
             let input = plan.encode_frame().map_err(boot_error)?;
             let (parent, ends) = handoff::private_pair().map_err(boot_error)?;
             let mut cmd = command(ends).map_err(boot_error)?;
-            cmd.kill_on_drop(true);
+            cmd.kill_on_drop(process::BOOT_KILL_ON_DROP);
             // Bounded packets on a fresh empty socket, in the plan's order. Queue them
             // before spawn, never let a child pick a label/fd, and keep the admission
             // evidence until reap.

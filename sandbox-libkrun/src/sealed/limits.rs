@@ -5,8 +5,8 @@
 //! cgroup (macOS, owner decisions on P42 and P43, design section 7). Linux
 //! caps the VMM with its delegated cgroup leaf (`cgroup.rs`) and uses none
 //! of this.
-// R8 skeleton: the callers land with agent A; the integration removes this.
-#![allow(dead_code)]
+// Linux uses none of this outside its tests.
+#![cfg_attr(not(sealed_hvf), allow(dead_code))]
 
 use std::fmt;
 use std::io;

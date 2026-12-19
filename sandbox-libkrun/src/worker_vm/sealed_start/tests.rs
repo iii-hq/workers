@@ -55,6 +55,7 @@ async fn trusted_child() {
         let withhold = plan.workload.env.contains_key(WITHHOLD)
             || std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_some();
         let refused = plan.workload.env.contains_key(REFUSAL);
+        let slow = plan.workload.env.contains_key(SLOW_RETIRE);
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
         let mounted = crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
@@ -68,6 +69,9 @@ async fn trusted_child() {
             () = inert_boot(plan, ends, peer.into(), None) => true,
             () = stopped => false,
         };
+        if slow {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         leaf.finish(Ok(())).unwrap();
         // A refusal drains by the boot owner's rule: withheld stands for a
         // helper that ran; the inert launcher is reaped and retired.
@@ -104,6 +108,9 @@ const REFUSAL: &str = "INERT_GUEST_COMMAND_LINE";
 /// In the request's env: a jail boot with folders never writes its drain
 /// witness, so the manager's stop stays unconfirmed.
 const WITHHOLD: &str = "INERT_WITHHOLD_DRAIN";
+/// In the request's env: a jail boot with folders takes 500 ms from its end
+/// to its leaf's retire, as a jail's ordered end can.
+const SLOW_RETIRE: &str = "INERT_SLOW_RETIRE";
 
 async fn inert_boot(
     plan: BootPlan,

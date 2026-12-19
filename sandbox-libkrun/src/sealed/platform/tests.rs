@@ -399,8 +399,3 @@ fn pid_zero_is_no_child() {
     assert!(CleanChild::from_pid(0).is_err());
     assert!(CleanChild::from_pid(u32::MAX).is_err());
 }
-
-#[test]
-fn unsupported_is_typed() {
-    assert_eq!(unsupported("x").kind(), io::ErrorKind::Unsupported);
-}

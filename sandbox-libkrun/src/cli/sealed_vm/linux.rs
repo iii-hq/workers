@@ -977,10 +977,18 @@ mod tests {
         assert_eq!(root_step::refusal(&unread), None, "{unread}");
         let (quiet, plain) = (start("exit 2", true).await, start("exit 2", false).await);
         assert_eq!(root_step::refusal(&quiet), None, "{quiet}");
-        assert_eq!(
-            (quiet.kind(), quiet.to_string()),
-            (plain.kind(), plain.to_string())
-        );
+        // Both keep the setup's own error. Which one depends on whether the
+        // child's exit closes the pipe before or after the write, so accept
+        // either, but only those two (never a door reason or a timeout).
+        for kept in [&quiet, &plain] {
+            assert!(
+                matches!(
+                    kept.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+                ),
+                "{kept:?}"
+            );
+        }
     }
 
     /// A door that refused and exited before the cgroup check: the failed
