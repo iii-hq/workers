@@ -262,6 +262,10 @@ pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Re
     }
     let (_, dir) = t.dir(handle)?;
     let mut dir = dir.lock().unwrap_or_else(|e| e.into_inner());
+    // A removed directory: Linux's own answer (ENOENT); APFS's is ESTALE.
+    if sys::stat(dir.fd.as_fd())?.nlink == 0 {
+        return Err(libc::ENOENT);
+    }
     dir.seek(cookie)?;
     let mut page = Vec::new();
     let mut used = 0;

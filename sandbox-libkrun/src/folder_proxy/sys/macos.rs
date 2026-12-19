@@ -16,6 +16,12 @@
 //! `..`, `.` (but a whole path of `.`) and empty parts are `EXDEV`: they
 //! leave the walk. `O_NOFOLLOW_ANY` refuses a symlink at any part (`ELOOP`).
 //! The proxy never follows a link it did not make, and it makes none.
+//!
+//! Unlike `O_PATH`, a probe needs a permission of the host user: a
+//! directory opens for search (x) or else for events (r); a regular file
+//! for events (r) or else for execute (x). An object with neither is
+//! `EACCES` (Linux probes it): LOOKUP, GETATTR and SETATTR of it fail and
+//! a listing skips it. Fail closed.
 use super::super::tree::Errno;
 use super::{Stat, errno};
 use std::ffi::CString;
@@ -27,10 +33,14 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 /// (`FMARK`, an open flag of the kernel only).
 pub(in crate::folder_proxy) const O_PATH: i32 = 0x0000_1000;
 
-/// A probe of a regular file: no data access and no permission to read it
-/// needed (`O_EVTONLY`, the descriptor kqueue watches use), no download of
-/// a dataless file. `O_NONBLOCK`: a FIFO swapped in never blocks the open.
+/// A probe of a regular file: no data access (`O_EVTONLY`, the descriptor
+/// kqueue watches use; it needs read permission), no download of a
+/// dataless file. `O_NONBLOCK`: a FIFO swapped in never blocks the open.
 const FILE_PROBE: i32 = libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+/// The probe of a regular file without read permission: open for execute.
+const FILE_PROBE_X: i32 = libc::O_EXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+/// The probe of a directory without search permission: open for events.
+const DIR_PROBE_R: i32 = libc::O_EVTONLY | libc::O_DIRECTORY;
 /// A host rename that raced the walk: try again, then `EAGAIN`.
 const RETRIES: usize = 8;
 
@@ -111,15 +121,19 @@ fn probe(dir: BorrowedFd<'_>, name: &CString, directory: bool, dev: u64) -> Resu
             return Err(libc::EXDEV);
         }
         let kind = seen.st_mode & libc::S_IFMT;
-        let flags = match kind {
-            libc::S_IFDIR => libc::O_SEARCH | libc::O_NOFOLLOW_ANY,
+        let (flags, fallback) = match kind {
+            libc::S_IFDIR => (libc::O_SEARCH, DIR_PROBE_R),
             libc::S_IFLNK => return Err(libc::ELOOP),
             _ if directory => return Err(libc::ENOTDIR),
-            libc::S_IFREG => FILE_PROBE | libc::O_NOFOLLOW_ANY,
+            libc::S_IFREG => (FILE_PROBE, FILE_PROBE_X),
             // A FIFO, socket or device is never opened.
             _ => return Err(libc::ELOOP),
         };
-        let fd = match raw(dir, name, flags, 0) {
+        let opened = match raw(dir, name, flags | libc::O_NOFOLLOW_ANY, 0) {
+            Err(libc::EACCES) => raw(dir, name, fallback | libc::O_NOFOLLOW_ANY, 0),
+            other => other,
+        };
+        let fd = match opened {
             Ok(fd) => fd,
             // Swapped since the fstatat: look again.
             Err(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EISDIR) => continue,

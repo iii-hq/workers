@@ -282,6 +282,10 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     // `mode_t` is u16 on macOS; the mode is at most 0o1777.
     #[allow(clippy::unnecessary_cast)]
     let host_mode = mode as libc::mode_t;
+    // macOS (R8): the probe below needs a permission (`sys/macos.rs`): made
+    // with owner rwx, then the chmod below sets the asked mode.
+    #[cfg(target_os = "macos")]
+    let host_mode = host_mode | 0o700;
     // SAFETY: a live directory fd and a C string.
     if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), host_mode) } != 0 {
         return Err(match sys::errno() {
@@ -323,9 +327,25 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
         Some(end) if end <= i64::MAX as u64 => (),
         _ => return Err(libc::EFBIG),
     }
+    // macOS (R8): `pwrite` ignores O_APPEND there; Linux appends. An
+    // append handle writes at the end, as on Linux.
+    #[cfg(target_os = "macos")]
+    let append = {
+        // SAFETY: F_GETFL on a live descriptor.
+        let fl = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        fl >= 0 && fl & libc::O_APPEND != 0
+    };
     let mut done = 0;
     while done < data.len() {
-        match file.write_at(&data[done..], offset + done as u64) {
+        #[cfg(target_os = "macos")]
+        let wrote = if append {
+            std::io::Write::write(&mut &*file, &data[done..])
+        } else {
+            file.write_at(&data[done..], offset + done as u64)
+        };
+        #[cfg(target_os = "linux")]
+        let wrote = file.write_at(&data[done..], offset + done as u64);
+        match wrote {
             Ok(0) => break,
             Ok(n) => done += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),

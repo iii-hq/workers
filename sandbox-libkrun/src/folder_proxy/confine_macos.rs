@@ -157,6 +157,8 @@ mod tests {
         let open = |p: &str| std::fs::File::open(base.join(p)).unwrap();
         let roots = [(OwnedFd::from(open("ro")), true), (OwnedFd::from(open("rw")), false)];
         confine(&paths(&roots).unwrap()).unwrap();
+        // The harness prints the test name before this line.
+        println!();
         let report = |name: &str, r: std::io::Result<()>| match r {
             Ok(()) => println!("{name} ok"),
             Err(e) => println!("{name} {}", e.raw_os_error().unwrap_or(-1)),

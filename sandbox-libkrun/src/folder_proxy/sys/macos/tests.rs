@@ -79,18 +79,42 @@ fn a_probe_opens_no_fifo_socket_or_device_and_never_blocks() {
 }
 
 #[test]
-fn a_probe_needs_no_read_permission_and_keeps_the_identity() {
+fn a_probe_needs_one_permission_and_keeps_the_identity() {
     let d = tempfile::tempdir().unwrap();
+    let r = dir(d.path());
+    let probe = |name: &str, mode: u32, directory: bool| {
+        let p = d.path().join(name);
+        if directory {
+            fs::create_dir(&p).unwrap();
+        } else {
+            fs::write(&p, b"x").unwrap();
+        }
+        let before = stat(open(r.as_fd(), name.as_bytes(), O_PATH, 0).unwrap().as_fd()).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+        let got = open(r.as_fd(), name.as_bytes(), O_PATH | libc::O_NOFOLLOW, 0)
+            .map(|fd| stat(fd.as_fd()).unwrap().id);
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        got.map(|id| assert_eq!(id, before.id))
+    };
+    // A file: read, else execute. A directory: search, else read.
+    for (name, mode, dir, ok) in [
+        ("f400", 0o400, false, true),
+        ("f100", 0o100, false, true),
+        ("f200", 0o200, false, false),
+        ("f000", 0o000, false, false),
+        ("d100", 0o100, true, true),
+        ("d600", 0o600, true, true),
+        ("d2655", 0o2655, true, true),
+        ("d000", 0o000, true, false),
+    ] {
+        let got = probe(name, mode, dir);
+        assert_eq!(got.is_ok(), ok, "{name}: {got:?}");
+        if !ok {
+            assert_eq!(got.err(), Some(libc::EACCES), "{name}");
+        }
+    }
     fs::write(d.path().join("f"), b"x").unwrap();
     fs::create_dir(d.path().join("sub")).unwrap();
-    let r = dir(d.path());
-    let before = stat(open(r.as_fd(), b"f", O_PATH, 0).unwrap().as_fd()).unwrap();
-    fs::set_permissions(d.path().join("f"), fs::Permissions::from_mode(0o000)).unwrap();
-    let probe = open(r.as_fd(), b"f", O_PATH | libc::O_NOFOLLOW, 0);
-    fs::set_permissions(d.path().join("f"), fs::Permissions::from_mode(0o600)).unwrap();
-    let after = stat(probe.expect("an O_EVTONLY probe of a 000 file").as_fd()).unwrap();
-    assert_eq!(after.id, before.id);
-    assert!(after.is_file());
     // A probe fd takes fchmod and futimens (setattr acts on it).
     let p = open(r.as_fd(), b"f", O_PATH, 0).unwrap();
     // SAFETY: a live fd and a scalar mode.

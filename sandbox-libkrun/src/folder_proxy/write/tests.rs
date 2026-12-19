@@ -233,14 +233,19 @@ fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
     entry(mkdir(&e.t, sub, b"asked", 0o2755));
     assert_eq!(mode(&e.rw.join("d/asked")), 0o755);
     // A set-group-ID parent passes its bit on (host inheritance, rev 3.5d).
+    // macOS (BSD) passes the group on, never the bit.
+    #[cfg(target_os = "linux")]
+    let g = 0o2000;
+    #[cfg(target_os = "macos")]
+    let g = 0;
     fs::set_permissions(e.rw.join("d"), fs::Permissions::from_mode(0o2777)).unwrap();
     let a = entry(mkdir(&e.t, sub, b"g", 0o755));
-    assert_eq!(mode(&e.rw.join("d/g")), 0o2755);
-    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFDIR | 0o2755);
-    // A mode with no owner bits still works (the fd is O_PATH); g+s is
-    // the parent's.
+    assert_eq!(mode(&e.rw.join("d/g")), g | 0o755);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFDIR | g | 0o755);
+    // A mode with no owner bits still works (Linux: the fd is O_PATH;
+    // macOS: made u+rwx, then the chmod); g+s is the parent's.
     entry(mkdir(&e.t, sub, b"none", 0));
-    assert_eq!(mode(&e.rw.join("d/none")), 0o2000);
+    assert_eq!(mode(&e.rw.join("d/none")), g);
     assert_eq!(err(mkdir(&e.t, RW, b"d", 0o755)), libc::EEXIST);
 }
 
@@ -366,9 +371,14 @@ fn setattr_sets_size_mode_and_times() {
     assert_eq!(mode(&e.rw.join("f")), 0o777);
     attr(chmod_node(&e.t, node, 0o755));
     assert_eq!(mode(&e.rw.join("f")), 0o755);
-    // A mode with no owner bits, then back: chmod needs no open.
-    attr(chmod_node(&e.t, node, 0));
-    assert_eq!(mode(&e.rw.join("f")), 0);
+    // A mode with no owner bits, then back: chmod needs no open. macOS:
+    // the probe needs read or execute (`sys/macos.rs`): x only, then back.
+    #[cfg(target_os = "linux")]
+    let bare = 0;
+    #[cfg(target_os = "macos")]
+    let bare = 0o100;
+    attr(chmod_node(&e.t, node, bare));
+    assert_eq!(mode(&e.rw.join("f")), bare);
     attr(chmod_node(&e.t, node, 0o644));
     let at = Time {
         sec: 1_000_000,
@@ -485,13 +495,19 @@ fn a_write_or_truncation_of_a_set_id_file_passes_and_keeps_set_group_id() {
     let f = lookup(&e.t, RW, b"f").unwrap();
     let h = open(&e.t, f, RDWR).unwrap();
     assert_eq!(attr(chmod_node(&e.t, f, KILLPRIV)).mode & 0o7777, 0o2745);
+    // A write clears set-user-ID; Linux keeps a set-group-ID without group
+    // execute, macOS clears it too.
+    #[cfg(target_os = "linux")]
+    let kept = 0o2745;
+    #[cfg(target_os = "macos")]
+    let kept = 0o745;
     assert_eq!(written(write(&e.t, h, 0, b"DATA")), 4);
     assert_eq!(fs::read(&p).unwrap(), b"DATA");
-    assert_eq!(mode(&p), 0o2745);
+    assert_eq!(mode(&p), kept);
     // A write alone: the host clears set-user-ID the same way.
     fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
     assert_eq!(written(write(&e.t, h, 4, b"!")), 1);
-    assert_eq!(mode(&p), 0o2745);
+    assert_eq!(mode(&p), kept);
 
     fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
     let both = set::MODE | set::SIZE;

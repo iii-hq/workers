@@ -284,6 +284,11 @@ impl Server {
             clean &= w.join().is_ok();
         }
         let _ = shared.stream.shutdown(Shutdown::Both);
+        // macOS (R8): after the revoke's SHUT_RD, SHUT_RDWR fails
+        // (ENOTCONN) and leaves the write side open: the view would see no
+        // EOF while this process lives. SHUT_WR alone still works.
+        #[cfg(target_os = "macos")]
+        let _ = shared.stream.shutdown(Shutdown::Write);
         shared.tree.close_all();
         if clean {
             Ok(lock(&shared.end).unwrap_or(why))

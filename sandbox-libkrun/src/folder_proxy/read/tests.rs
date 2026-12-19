@@ -144,6 +144,8 @@ fn listings_page_through_admitted_entries_only() {
     expected.insert("sub".into());
     symlink("/etc/passwd", r.join("link")).unwrap();
     std::fs::create_dir(r.join(".iii")).unwrap();
+    // APFS folds case: `.IIi` is `.iii` there.
+    #[cfg(target_os = "linux")]
     std::fs::write(r.join(".IIi"), b"").unwrap();
     nix::unistd::mkfifo(&r.join("fifo"), nix::sys::stat::Mode::S_IRWXU).unwrap();
     let t = tree(&[(r, false)]);
