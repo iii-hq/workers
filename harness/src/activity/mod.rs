@@ -11,12 +11,14 @@
 //!   is the one action: `harness::stop` with `keep_job_ids`.
 //! * [`attention`]: needs-you items as attention items, and the answers.
 //! * [`admission`]: the control plane's say before a sub-agent starts.
+//! * [`start`]: new root sessions sent from iii cloud.
 //! * [`record`]: the pure mapping from a session to its record.
 
 pub mod admission;
 pub mod attention;
 pub mod context;
 pub mod record;
+pub mod start;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -363,6 +365,13 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             async move { command(&deps, request).await }
         }
     })
+    .start({
+        let deps = deps.clone();
+        move |request| {
+            let deps = deps.clone();
+            async move { start::start(&deps, request).await }
+        }
+    })
     .respond({
         let deps = deps.clone();
         move |request| {
@@ -497,17 +506,7 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
     }
     let mut ids: Vec<String> = found.keys().cloned().collect();
     ids.sort();
-    let offset = request
-        .cursor
-        .as_deref()
-        .and_then(|cursor| cursor.parse::<usize>().ok())
-        .unwrap_or(0)
-        .min(ids.len());
-    let limit = request
-        .limit
-        .map_or(PAGE_DEFAULT, |limit| limit as usize)
-        .clamp(1, PAGE_MAX);
-    let end = (offset + limit).min(ids.len());
+    let (offset, end) = page_bounds(ids.len(), request.cursor.as_deref(), request.limit);
 
     let page: Vec<SessionSummary> = ids[offset..end]
         .iter()
@@ -558,6 +557,25 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
     })
 }
 
+/// The slice of `total` sorted ids a request names: from its cursor (an
+/// offset) for `limit` records, 500 by default and 1000 at most.
+fn page_bounds(total: usize, cursor: Option<&str>, limit: Option<u32>) -> (usize, usize) {
+    let offset = cursor
+        .and_then(|cursor| cursor.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(total);
+    let limit = limit
+        .map_or(PAGE_DEFAULT, |limit| limit as usize)
+        .clamp(1, PAGE_MAX);
+    (offset, (offset + limit).min(total))
+}
+
+/// Whether a session last updated at `updated_at` is in a scan that reads
+/// back to `since` (the list is newest first, so the first older one ends it).
+fn updated_since(updated_at: i64, since: Option<i64>) -> bool {
+    since.is_none_or(|since| updated_at >= since)
+}
+
 /// Pages of `session::list` for `filter` into `found`: all of them, or,
 /// with `since`, the ones updated at or after it (the list is newest first).
 async fn scan(
@@ -577,7 +595,7 @@ async fn scan(
         let (page, next) = session.list_page(payload).await?;
         let mut reached_older = false;
         for summary in page {
-            if since.is_some_and(|since| summary.updated_at < since) {
+            if !updated_since(summary.updated_at, since) {
                 reached_older = true;
                 continue;
             }
@@ -636,28 +654,17 @@ async fn attention_respond(
             "this item does not belong to the harness",
         ));
     };
-    let by = crate::ask_store::AnswerBy {
-        channel: crate::ask_store::Channel::ControlPlane,
-        user: request.by.actor.id.clone(),
-    };
-    let outcome = match (target, request.action_id.as_str()) {
-        (attention::Target::NeedsYou { item_id }, decision @ ("approve" | "deny")) => {
-            resolve_approval(deps, &item_id, decision == "approve").await
-        }
-        (
-            attention::Target::Ask {
-                session_id,
-                question_id,
-            },
-            "answer",
-        ) => answer_ask(deps, &session_id, &question_id, request.input.as_ref(), by).await,
-        (
-            attention::Target::Ask {
-                session_id,
-                question_id,
-            },
-            "dismiss",
-        ) => crate::ask_store::dismiss(
+    let by = answer_by(&request.by.actor.id);
+    let outcome = match route(target, request.action_id.as_str()) {
+        Route::Resolve { item_id, allow } => resolve_approval(deps, &item_id, allow).await,
+        Route::Answer {
+            session_id,
+            question_id,
+        } => answer_ask(deps, &session_id, &question_id, request.input.as_ref(), by).await,
+        Route::Dismiss {
+            session_id,
+            question_id,
+        } => crate::ask_store::dismiss(
             deps,
             crate::ask_store::DismissRequest {
                 session_id,
@@ -668,7 +675,7 @@ async fn attention_respond(
         .await
         .map(|_| ())
         .map_err(Refusal::from),
-        _ => Err(Refusal::new(
+        Route::Unsupported => Err(Refusal::new(
             "unsupported_action",
             "this item does not take that action",
         )),
@@ -677,6 +684,87 @@ async fn attention_respond(
         Ok(()) => RespondResponse::completed(),
         Err(refusal) => RespondResponse::refused(refusal.reason, &refusal.message),
     })
+}
+
+/// Who answered: the Activity page, on behalf of `actor_id`.
+fn answer_by(actor_id: &Option<String>) -> crate::ask_store::AnswerBy {
+    crate::ask_store::AnswerBy {
+        channel: crate::ask_store::Channel::ControlPlane,
+        user: actor_id.clone(),
+    }
+}
+
+/// Where an action on an attention item goes (C6).
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    /// `approval::resolve` with `allow` or `deny`.
+    Resolve {
+        item_id: String,
+        allow: bool,
+    },
+    /// `harness::ask::answer`.
+    Answer {
+        session_id: String,
+        question_id: String,
+    },
+    /// `harness::ask::dismiss`.
+    Dismiss {
+        session_id: String,
+        question_id: String,
+    },
+    Unsupported,
+}
+
+fn route(target: attention::Target, action_id: &str) -> Route {
+    match (target, action_id) {
+        (attention::Target::NeedsYou { item_id }, "approve") => Route::Resolve {
+            item_id,
+            allow: true,
+        },
+        (attention::Target::NeedsYou { item_id }, "deny") => Route::Resolve {
+            item_id,
+            allow: false,
+        },
+        (
+            attention::Target::Ask {
+                session_id,
+                question_id,
+            },
+            "answer",
+        ) => Route::Answer {
+            session_id,
+            question_id,
+        },
+        (
+            attention::Target::Ask {
+                session_id,
+                question_id,
+            },
+            "dismiss",
+        ) => Route::Dismiss {
+            session_id,
+            question_id,
+        },
+        _ => Route::Unsupported,
+    }
+}
+
+/// The `approval::resolve` request for a held call.
+fn resolve_payload(
+    session_id: &str,
+    call_id: &str,
+    allow: bool,
+    namespace: Option<String>,
+) -> Value {
+    let mut payload = json!({
+        "session_id": session_id,
+        "function_call_id": call_id,
+        "decision": if allow { "allow" } else { "deny" },
+    });
+    if let Some(namespace) = namespace {
+        payload["namespace"] = json!(namespace);
+    }
+    payload
 }
 
 struct Refusal {
@@ -749,14 +837,7 @@ async fn resolve_approval(deps: &Deps, item_id: &str, allow: bool) -> Result<(),
     let call_id = item.reference.function_call_id.clone().ok_or_else(gone)?;
     let namespace =
         crate::needs_you::approvals::namespace_of(deps, &item.session_id, &call_id).await;
-    let mut payload = json!({
-        "session_id": item.session_id,
-        "function_call_id": call_id,
-        "decision": if allow { "allow" } else { "deny" },
-    });
-    if let Some(namespace) = namespace {
-        payload["namespace"] = json!(namespace);
-    }
+    let payload = resolve_payload(&item.session_id, &call_id, allow, namespace);
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
     deps.iii
         .call(iii_sdk::protocol::CallRequest {

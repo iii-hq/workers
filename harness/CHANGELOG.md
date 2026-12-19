@@ -14,6 +14,9 @@
   `harness::stop` takes `keep_job_ids`, passed to `shell::kill-session-jobs` as `except_job_ids`.
   `harness::spawn` asks the control plane for admission first and refuses a held spawn with its
   reason. A needs-you item's `ref` gains `function_id` for a held call.
+- `harness::activities::start`: iii cloud's orders start a new root `agent.session` in a project's
+  folder on the machine's default model (`start_input`: `message`, optional `title`), idempotent by
+  order id.
 - `control-plane` is no longer an automated sender (`AUTOMATED_SENDERS` has nine entries), and a
   card answered from the Activity page reads "Answered from Activity."
 
