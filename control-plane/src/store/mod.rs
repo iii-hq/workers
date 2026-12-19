@@ -407,7 +407,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 2);
+        assert_eq!(first.schema_version().unwrap(), 3);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);

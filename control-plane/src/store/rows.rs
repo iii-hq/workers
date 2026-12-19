@@ -349,7 +349,10 @@ pub struct ProviderRec {
     pub worker_id: Option<String>,
     pub instance_id: String,
     pub instance_started_at: i64,
+    /// Highest seq such that every event up to it was applied.
     pub last_seq: i64,
+    /// Seqs applied above `last_seq` (events that arrived ahead of a gap).
+    pub beyond: Vec<i64>,
     pub manifest: Option<Value>,
     pub status: String,
     pub last_event_at: Option<i64>,
@@ -364,7 +367,7 @@ pub fn provider_get(
 ) -> Result<Option<ProviderRec>> {
     conn.query_row(
         "SELECT worker_id, COALESCE(instance_id,''), COALESCE(instance_started_at,0), COALESCE(last_seq,0),
-                manifest, COALESCE(status,'disconnected'), last_event_at, last_snapshot_at, error
+                manifest, COALESCE(status,'disconnected'), last_event_at, last_snapshot_at, error, beyond
          FROM providers WHERE namespace = ?1 AND provider = ?2",
         params![namespace, provider],
         |row| {
@@ -376,6 +379,10 @@ pub fn provider_get(
                 instance_id: row.get(1)?,
                 instance_started_at: row.get(2)?,
                 last_seq: row.get(3)?,
+                beyond: row
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default(),
                 manifest: manifest.and_then(|text| serde_json::from_str(&text).ok()),
                 status: row.get(5)?,
                 last_event_at: row.get(6)?,
@@ -390,8 +397,8 @@ pub fn provider_get(
 pub fn provider_put(conn: &Connection, p: &ProviderRec) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO providers (namespace, provider, worker_id, instance_id, instance_started_at,
-            last_seq, manifest, status, last_event_at, last_snapshot_at, error)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            last_seq, manifest, status, last_event_at, last_snapshot_at, error, beyond)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
             p.namespace,
             p.provider,
@@ -404,6 +411,7 @@ pub fn provider_put(conn: &Connection, p: &ProviderRec) -> Result<()> {
             p.last_event_at,
             p.last_snapshot_at,
             p.error,
+            (!p.beyond.is_empty()).then(|| json_text(&p.beyond)),
         ],
     )?;
     Ok(())
