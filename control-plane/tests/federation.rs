@@ -23,7 +23,6 @@ use iii_activity::{
 };
 use iii_control_plane::config::{PolicyConfig, config_id};
 use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction};
-use rand::SeedableRng;
 use serde_json::{Value, json};
 
 const CLOUD_MACHINE: &str = "0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a";
@@ -256,14 +255,12 @@ impl World {
             &B64.decode(public_key).unwrap(),
         )
         .unwrap();
-        let mut rng = rand::rngs::StdRng::try_from_os_rng().unwrap();
-        let (enc, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256, _>(
+        let (enc, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
             &OpModeS::Base,
             &pk,
             b"iii-fleet-work-v1",
             input.to_string().as_bytes(),
             format!("{work}:{CLOUD_MACHINE}:{kind}").as_bytes(),
-            &mut rng,
         )
         .unwrap();
         json!({ "enc": B64.encode(enc.to_bytes()), "ct": B64.encode(ct) })

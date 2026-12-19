@@ -12,7 +12,6 @@ use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Kem, OpModeR, Serializable, single_shot_open};
-use rand::SeedableRng;
 
 use crate::store::{Result, Store};
 
@@ -36,9 +35,7 @@ pub fn ensure_keys(store: &Store) -> Result<()> {
     if store.setting(SECRET)?.is_some() && store.setting(PUBLIC)?.is_some() {
         return Ok(());
     }
-    let mut rng = rand::rngs::StdRng::try_from_os_rng()
-        .map_err(|e| crate::store::StoreError(e.to_string()))?;
-    let (secret, public) = X25519HkdfSha256::gen_keypair(&mut rng);
+    let (secret, public) = X25519HkdfSha256::gen_keypair();
     store.set_setting(SECRET, &B64.encode(secret.to_bytes()))?;
     store.set_setting(PUBLIC, &B64.encode(public.to_bytes()))?;
     Ok(())
@@ -196,14 +193,12 @@ mod tests {
         );
         let pk = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&B64.decode(&public).unwrap())
             .unwrap();
-        let mut rng = rand::rngs::StdRng::try_from_os_rng().unwrap();
-        let (encapped, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256, _>(
+        let (encapped, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
             &OpModeS::Base,
             &pk,
             INFO,
             b"{\"command\":\"ls\"}",
             aad("w", "m", "shell.job").as_bytes(),
-            &mut rng,
         )
         .unwrap();
         let opened = open(

@@ -35,8 +35,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 base64 = "0.22"
-hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
-rand = { version = "0.9", default-features = false, features = ["os_rng", "std_rng"] }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "aes", "getrandom"] }
 
 [dev-dependencies]
 tempfile = "3"
