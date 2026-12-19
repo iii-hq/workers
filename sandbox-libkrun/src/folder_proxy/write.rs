@@ -145,7 +145,7 @@ pub(super) fn create(
             let file = File::from(fd);
             // macOS (R8): no `.iii` made under another spelling.
             #[cfg(target_os = "macos")]
-            undo_if_iii(&dir, name, &stat(&file)?, 0)?;
+            undo_if_iii(t, &dir, name, &stat(&file)?, 0)?;
             // Exactly the asked mode: the proxy's umask plays no part.
             if let Err(e) = file.set_permissions(Permissions::from_mode(mode)) {
                 if let Ok(st) = stat(&file) {
@@ -240,7 +240,23 @@ fn blocking(file: &File) -> Result<(), Errno> {
 
 /// macOS (R8): when `.iii` in `dir` is now `made` (a fold the name rule did
 /// not foresee), remove it: `errno::RESERVED`. `how` as `undo_new`.
-fn undo_if_iii(dir: &OwnedFd, name: &[u8], made: &Stat, how: libc::c_int) -> Result<(), Errno> {
+///
+/// Only an object this op made (`O_CREAT | O_EXCL`, `mkdirat`) comes here,
+/// never one that was there: a `.iii` already there makes the create
+/// `EEXIST`. The removal takes `name` only while it still names `made`, and
+/// holds the write side of `moves`, so no RENAME or UNLINK of the guest
+/// puts another object under `name` between the check and the unlink.
+fn undo_if_iii(
+    t: &Tree,
+    dir: &OwnedFd,
+    name: &[u8],
+    made: &Stat,
+    how: libc::c_int,
+) -> Result<(), Errno> {
+    #[cfg(target_os = "macos")]
+    let _moving = t.hold_moves();
+    #[cfg(target_os = "linux")]
+    let _ = t;
     match super::tree::made_iii(dir, made.id) {
         Ok(false) => Ok(()),
         Ok(true) => {
@@ -305,7 +321,7 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
             return Err(e);
         }
     };
-    undo_if_iii(&dir, name, &st, libc::AT_REMOVEDIR)?;
+    undo_if_iii(t, &dir, name, &st, libc::AT_REMOVEDIR)?;
     let undo = || undo_new(&dir, name, &st, libc::AT_REMOVEDIR);
     let inherited = st.mode & sys::mode::S_ISGID;
     // A chmod by a user outside the directory's group clears its

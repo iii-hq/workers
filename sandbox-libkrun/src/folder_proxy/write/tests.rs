@@ -700,6 +700,23 @@ fn a_new_iii_name_is_eacces_at_any_depth() {
     assert_eq!(names.len(), 3, "{names:?}");
 }
 
+/// A create or mkdir under any `.iii` spelling never removes or changes the
+/// `.iii` that is there (C1): only an object the op itself made is undone.
+#[test]
+fn a_create_over_an_existing_iii_never_removes_it() {
+    let e = env();
+    fs::write(e.rw.join(".iii"), b"state").unwrap();
+    let before = fs::metadata(e.rw.join(".iii")).unwrap().ino();
+    for name in [&b".iii"[..], b".III", b".Iii", b".iii.", b".III "] {
+        for flags in [WR, WR | libc::O_EXCL as u32, WR | TRUNC] {
+            assert_eq!(err(create(&e.t, RW, name, 0o644, flags)), libc::EACCES);
+        }
+        assert_eq!(err(mkdir(&e.t, RW, name, 0o755)), libc::EACCES);
+    }
+    assert_eq!(fs::read(e.rw.join(".iii")).unwrap(), b"state");
+    assert_eq!(fs::metadata(e.rw.join(".iii")).unwrap().ino(), before);
+}
+
 // ---- read-only folder ----
 
 #[test]

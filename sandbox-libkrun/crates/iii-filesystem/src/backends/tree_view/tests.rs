@@ -405,9 +405,34 @@ fn the_reported_owner_is_the_boundarys_worker_and_never_changes() {
     chmod.join().unwrap();
 }
 
+/// Linux: through the memfd bounce, 3 bytes a call. macOS (no memfd):
+/// sequential, as the vendored server's reader and writer always are.
 #[derive(Default)]
 struct Bytes(Vec<u8>, usize);
+#[cfg(target_os = "macos")]
+impl io::Read for Bytes {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = buf.len().min(self.0.len() - self.1).min(3);
+        buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+        self.1 += n;
+        Ok(n)
+    }
+}
+#[cfg(target_os = "macos")]
+impl io::Write for Bytes {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 impl ZeroCopyWriter for Bytes {
+    #[cfg(target_os = "macos")]
+    fn as_sequential_writer(&mut self) -> Option<&mut dyn io::Write> {
+        Some(self)
+    }
     fn write_from(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
         let mut buf = vec![0; count];
         f.read_exact_at(&mut buf, off)?;
@@ -416,6 +441,10 @@ impl ZeroCopyWriter for Bytes {
     }
 }
 impl ZeroCopyReader for Bytes {
+    #[cfg(target_os = "macos")]
+    fn as_sequential_reader(&mut self) -> Option<&mut dyn io::Read> {
+        Some(self)
+    }
     fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
         let n = count.min(self.0.len() - self.1).min(3);
         f.write_all_at(&self.0[self.1..self.1 + n], off)?;
@@ -639,7 +668,20 @@ fn a_name_over_255_bytes_fails_alone_and_the_stream_stays_up() {
 #[test]
 fn a_reader_fault_mid_frame_sends_abort_after_the_frame_and_reads_on() {
     struct Whole(Vec<u8>);
+    #[cfg(target_os = "macos")]
+    impl io::Read for Whole {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = buf.len().min(self.0.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0.drain(..n);
+            Ok(n)
+        }
+    }
     impl ZeroCopyReader for Whole {
+        #[cfg(target_os = "macos")]
+        fn as_sequential_reader(&mut self) -> Option<&mut dyn io::Read> {
+            Some(self)
+        }
         fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
             f.write_all_at(&self.0[..count], off)?;
             Ok(count)
@@ -776,10 +818,28 @@ fn the_readers_abort_never_blocks_on_a_full_stream() {
         )
     };
     assert_eq!(got, 0);
+    #[cfg(target_os = "linux")]
     let queued = || {
         let mut n: libc::c_int = 0;
         // SAFETY: TIOCOUTQ writes one int: the bytes the send buffer holds.
         assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) }, 0);
+        n
+    };
+    // macOS: SO_NWRITE, the bytes sent and not yet read by the peer.
+    #[cfg(target_os = "macos")]
+    let queued = || {
+        let (mut n, mut len): (libc::c_int, libc::socklen_t) = (0, int);
+        // SAFETY: a valid socket and an int option of its size.
+        let got = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_NWRITE,
+                (&mut n as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(got, 0);
         n
     };
     let mut calls = Vec::new();

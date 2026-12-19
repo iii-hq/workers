@@ -296,6 +296,10 @@ mod tests {
     /// The host errno a FUSE error stands for (macOS: from its Linux value).
     fn code<T>(r: io::Result<T>) -> Option<i32> {
         let got = r.err().and_then(|e| e.raw_os_error())?;
+        // macOS: ENOTSUP and EOPNOTSUPP both reach the guest as one value.
+        if got == iii_filesystem::linux_errno(libc::EOPNOTSUPP) {
+            return Some(libc::EOPNOTSUPP);
+        }
         (1..200)
             .find(|&host| iii_filesystem::linux_errno(host) == got)
             .or(Some(got))
@@ -579,7 +583,13 @@ mod tests {
             fs.write(ctx, LEAF, h, &mut In(b"x"), 1, 0, None, false, true, 2)?,
             1
         );
-        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o2660);
+        // The host's own rule: Linux keeps a set-group-ID without group
+        // execute; macOS clears it on a write too.
+        #[cfg(target_os = "linux")]
+        let kept = 0o2660;
+        #[cfg(target_os = "macos")]
+        let kept = 0o660;
+        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, kept);
         owner.revoke()?;
         owner.drain()
     }

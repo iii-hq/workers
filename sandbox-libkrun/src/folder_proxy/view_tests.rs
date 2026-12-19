@@ -57,6 +57,9 @@ fn c(name: &str) -> CString {
 /// The host errno a FUSE error stands for (macOS: from its Linux value).
 fn errno<T>(r: io::Result<T>) -> i32 {
     let got = r.err().expect("an error").raw_os_error().unwrap();
+    if got == iii_filesystem::linux_errno(libc::EOPNOTSUPP) {
+        return libc::EOPNOTSUPP;
+    }
     (1..200)
         .find(|&host| iii_filesystem::linux_errno(host) == got)
         .unwrap_or(got)

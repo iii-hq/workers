@@ -440,6 +440,12 @@ impl Tree {
         Ok(())
     }
 
+    /// The write side of `moves`: no walk, RENAME or UNLINK runs while held.
+    #[cfg(target_os = "macos")]
+    pub(super) fn hold_moves(&self) -> RwLockWriteGuard<'_, ()> {
+        write(&self.moves)
+    }
+
     /// UNLINK or RMDIR: `host` removes `name` on the host and returns the
     /// identity it saw there just before; then the record goes, with no
     /// walk between. Its open handles are detached (`detach`).
@@ -467,6 +473,10 @@ impl Tree {
                 h.detached = true;
             }
         }
+        // macOS (R8): APFS keeps a removed directory's nlink (2), but a
+        // directory has one name only: removed by name, it is gone.
+        #[cfg(target_os = "macos")]
+        let gone = |_: BorrowedFd<'_>| true;
         for d in lock(&self.dirs).values_mut() {
             if d.id == id && gone(lock(&d.dir).as_fd()) {
                 d.detached = true;
