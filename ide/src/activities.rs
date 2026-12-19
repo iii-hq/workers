@@ -137,6 +137,16 @@ pub fn start_request(req: &StartRequest) -> Result<crate::functions::types::Exec
     serde_json::from_value(body).map_err(|e| e.to_string())
 }
 
+/// The context of work sent from iii cloud: a root (the caller is the control
+/// plane, not a parent), in the project the order names. The project id is what
+/// puts the job in the shared view; the control plane links the order itself.
+pub fn order_context(project_id: &str) -> ExecutionContext {
+    ExecutionContext {
+        project_id: Some(project_id.to_owned()),
+        ..Default::default()
+    }
+}
+
 /// The job id of an order: the same order is the same job.
 pub fn job_id_of(order_id: &str) -> String {
     format!("order-{order_id}")
@@ -156,7 +166,7 @@ async fn start(
     }
     let cfg = config().await;
     let started = iii_activity::with_context(
-        &ExecutionContext::default(),
+        &order_context(&req.project.id),
         crate::functions::exec_bg::start_for_person(cfg, request),
     )
     .await;
@@ -584,8 +594,10 @@ mod tests {
         assert_eq!(h.record.stdout.trim(), folder.join("sub").to_string_lossy());
         // The person's job: no agent context, so no admission was asked.
         assert!(h.activity.admission.is_none());
-        assert!(h.activity.context.is_empty());
+        assert_eq!(h.activity.context, order_context("prj_1"));
         let rec = record_of("default", &h);
+        assert_eq!(rec.context.project_id.as_deref(), Some("prj_1"));
+        assert_eq!(rec.parent_id, None);
         let json = serde_json::to_string(&rec).unwrap();
         assert!(
             !json.contains(&*folder.to_string_lossy()),
