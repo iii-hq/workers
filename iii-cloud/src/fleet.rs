@@ -38,9 +38,10 @@ pub const CHANGED_FN: &str = "control-plane::on-federation-changed";
 /// The internal handler that observes `CHANGED_FN`.
 pub const ON_FEDERATION_FN: &str = "iii-cloud::on-federation";
 
-/// A view is sent at least this often (seconds) while sharing, so the machine stays online
-/// and its resources stay fresh.
-pub const KEEPALIVE_S: u64 = 300;
+/// A view is sent at least this often (seconds) while sharing, even when its revision did not
+/// change: iii cloud counts the machine online only from what this worker sends, within a few
+/// of these intervals, so a machine that slept goes offline. Fixed, not a setting.
+pub const KEEPALIVE_S: u64 = 30;
 /// The most history entries one `fleet.history_put` takes.
 const HISTORY_BATCH: u64 = 500;
 /// Batches of history one pass sends before it lets go (the next pass goes on).
@@ -234,6 +235,9 @@ pub async fn reconcile(ctx: &Arc<Ctx>) {
             // The control plane is not there (or restarting): it is not "sharing off". Nothing
             // is removed and the link stays as it is until it answers.
             tracing::debug!(code = %e.code, "control plane did not answer federation::get");
+            if ctx.credential().await.is_err() {
+                return settle(ctx, Fail::SignedOut);
+            }
             if ctx.store.read(|s| s.fleet.machine_id.is_none()) {
                 ctx.fleet.set(MachineState::Off, None);
             }
@@ -332,13 +336,14 @@ async fn unshare(ctx: &Arc<Ctx>, get: &Value) -> Result<(), Fail> {
         inner.last_event = None;
     }
     ctx.store.update(|s| s.fleet.removed = false);
+    // A person who is not signed in is `signed_out` whatever sharing says: the screen asks them to sign in.
+    if ctx.credential().await.is_err() {
+        return Err(Fail::SignedOut);
+    }
     let Some(id) = ctx.store.read(|s| s.fleet.machine_id.clone()) else {
         ctx.fleet.set(MachineState::Off, None);
         return Ok(());
     };
-    if ctx.credential().await.is_err() {
-        return Err(Fail::SignedOut);
-    }
     let mut result = http(ctx, Method::DELETE, machine_path(&id), None, None).await;
     if matches!(result, Err(Fail::NotLinked)) {
         // The session that enrolled it is gone: this one takes it over, then removes it.
