@@ -466,21 +466,25 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   error. Now they go, merged in order, to the console log as `stdout`
   records of `worker::logs`: in a VM through a third, output-only console
   port (`iii.output`, write-only in the guest), in a jail through the
-  launcher's stdout. The boot owner copies them to its stdout, waits at
-  most 2 s after the reap for the last bytes, and never parses them; its
-  trusted lines stay on its stderr. The readers are those of
-  `worker::logs`, and the seal already opens `engine::log::*` to the
-  workload, so the seal's reach does not change.
+  launcher's stdout. The boot owner starts the copy before the backend and
+  fails the start when it cannot; it copies the bytes to its stdout, waits
+  at most 2 s after the reap for the last ones, and never parses them. Its
+  trusted lines stay on its stderr. In a VM, PID 1 waits 200 ms after the
+  workload ends, so that the VMM takes the queued bytes before the VM ends.
+  The readers are those of `worker::logs`, and the seal already opens
+  `engine::log::*` to the workload, so the seal's reach does not change.
 - **A sealed jail writes where a sealed VM writes.** A sealed VM's
   workload (uid 65534) got `EACCES` for a write outside `/workspace`,
   `/tmp` and `/dev/shm` (for example a store path relative to
   `III_COMPOSE_DIR`, a host path), while a jail's workload (uid 0 of its
   namespace) wrote it in the jail's private upper, where the data was lost
-  at the end of the run. Both boundaries now bind `/workspace` and
-  `/var/tmp` onto themselves and make the rest of the root, `/run`, `/dev`
-  and `/sys` read-only before the release: such a write is `EROFS`
-  ("Read-only file system") in both, and the writable paths are
-  `/workspace`, `/var/tmp`, `/tmp`, `/dev/shm` and the writable grants.
+  at the end of the run. Both boundaries now bind `/workspace`, and
+  `/var/tmp` when others can write it, onto themselves and make the rest of
+  the root, `/run`, `/dev` and `/sys` read-only before the release: a new
+  file or folder there is `EROFS` ("Read-only file system") in both. The
+  writable paths are `/workspace`, `/var/tmp`, `/tmp`, `/dev/shm` and the
+  writable grants. A change for the VM too: another folder of the image that
+  others can write (or that uid 65534 owns) is read-only now.
 - **A sealed workload that ends by itself keeps its final page.** A
   workload that exited after it registered with a code other than 0 (a
   crash, `exit 3`, SIGKILL, SIGABRT) had no final page: the adapter served

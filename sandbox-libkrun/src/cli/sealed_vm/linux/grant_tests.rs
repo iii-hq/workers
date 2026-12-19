@@ -263,6 +263,8 @@ fn filtered_config_rejects_mixed_overlapping_or_nonstream_descriptors() {
     cfg.gate = pairs[1].0.as_raw_fd();
     cfg.env = pairs[2].0.as_raw_fd();
     cfg.folders = Some(pairs[3].0.as_raw_fd());
+    let (_output, output) = crate::sealed::output::pipe().unwrap();
+    cfg.output = output.as_raw_fd();
     confined::validate_ports(&cfg).unwrap();
     let duplicate = pairs[1].0.try_clone().unwrap();
     let file = tempfile::tempfile().unwrap();
@@ -484,6 +486,8 @@ fn the_vmm_accepts_the_owners_queued_hello() {
         generation: g,
         read_only: vec![true],
     });
+    let (_output, output) = crate::sealed::output::pipe().unwrap();
+    cfg.output = output.as_raw_fd();
     confined::validate_ports(&cfg).unwrap();
     drop((ctrl, bytes));
     let _ = owner.drain();

@@ -106,20 +106,26 @@ the overlay rootfs mode`). The feature comes with two routes:
   last lines before an early exit are there. In a VM they come through an
   output-only console port (`iii.output`), in a jail through the launcher's
   stdout; the boot owner copies them to its stdout and waits at most 2 s
-  after the reap for the last bytes. Its own lines stay on its stderr. The
-  text is never parsed: no receipt, refusal or end record comes from it. The
-  readers are those of `worker::logs` (the project token or the run's own
-  scoped token); the seal already lets the workload write to the engine's
-  log (`engine::log::*`). A line over 64 KiB is cut, and the log rotates at
-  10 MiB.
-- **Writable paths.** The same in a VM and in a jail: `/workspace` (`HOME`),
-  `/var/tmp` (when the image has it as a real folder), `/tmp` (`TMPDIR`),
-  `/dev/shm` and the writable grants. The rest of the root, `/run`, `/dev`
-  and `/sys` are read-only before the release, so a write there (a
-  relative store path resolved against `III_COMPOSE_DIR`, a host path)
-  fails with `EROFS` ("Read-only file system") in both boundaries. Grant
-  the folder to keep data on the host, or use a path in `/workspace` or
-  `/tmp` for data of one run.
+  after the reap for the last bytes (when it waits longer, it says so on its
+  stderr). In a VM, PID 1 waits 200 ms after the workload ends, so that the
+  VMM takes the queued bytes before the VM ends. The boot owner's own lines
+  stay on its stderr. The text is never parsed: no receipt, refusal or end
+  record comes from it, and the readers are those of `worker::logs` (the
+  project token or the run's own scoped token). The seal already lets the
+  workload write to the engine's log (`engine::log::*`). The pump splits a
+  line over 64 KiB into records, and the log rotates at 10 MiB, so a
+  workload that writes much moves older lines, the boot owner's too, out of
+  the log.
+- **Writable paths.** The same in a VM and in a jail: `/workspace` (`HOME`
+  unless the image sets it), `/var/tmp` (when the image has it as a real
+  folder that others can write, as 1777), `/tmp` (`TMPDIR`), `/dev/shm` and
+  the writable grants. The rest of the root, `/run`, `/dev` and `/sys` are
+  read-only before the release. A new file or folder there (for example a
+  relative store path resolved against `III_COMPOSE_DIR`, a host path) is
+  `EROFS` ("Read-only file system") in both boundaries; opening an image
+  file for write is `EACCES` in a VM (uid 65534 does not own it) and `EROFS`
+  in a jail. Grant the folder to keep data on the host, or use `/workspace`
+  or `/tmp` for data of one run.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
   is refused at setup.
 - **A killed adapter.** A run's write claim

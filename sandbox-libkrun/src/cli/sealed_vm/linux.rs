@@ -749,10 +749,10 @@ async fn boot(
     }
     let interrupt = host_gate.try_clone()?;
     attempting(VmStage::ChildExecEnrollment);
+    let output = crate::sealed::output::Relay::start(output_read)?;
     let mut child = cmd.spawn()?;
     // Our copy of the output's write end goes with `cmd`: the VMM holds the only one.
     drop(cmd);
-    let output = crate::sealed::output::Relay::start(output_read);
     // From here the VMM's own end decides the exact files' proof.
     let end = end.take();
     let pid = child.id();
@@ -796,9 +796,7 @@ async fn boot(
     let reaped = tokio::task::spawn_blocking(move || {
         let status = child.wait();
         // The VMM was the only writer: its last bytes reach the log before the end.
-        if let Ok(output) = output {
-            output.finish(crate::sealed::output::DRAIN_WAIT);
-        }
+        output.finish(crate::sealed::output::DRAIN_WAIT);
         end_exact(end, &status);
         let result = status.and_then(vmm_exit);
         group.retire()?;

@@ -315,6 +315,7 @@ fn run(
     // the workload inherit. Its bytes are never parsed (the trusted lines
     // stay on fd 2, the piped stderr below).
     let (output_read, output_write) = crate::sealed::output::pipe()?;
+    let output = crate::sealed::output::Relay::start(output_read)?;
     let mut cmd = launch.command(&args);
     cmd.env_clear()
         .stdin(Stdio::null())
@@ -376,7 +377,6 @@ fn run(
     drop((
         cmd, child_gate, child_ctl, child_data, launch, enroll, lower, scratch, workspace,
     ));
-    let output = crate::sealed::output::Relay::start(output_read);
     let mut helped = false;
     let killed = stop.clone();
     let handshake = (|| {
@@ -455,9 +455,7 @@ fn run(
         None => (),
     }
     // The launcher's PID namespace is gone: so is every writer of the output.
-    if let Ok(output) = output {
-        output.finish(crate::sealed::output::DRAIN_WAIT);
-    }
+    output.finish(crate::sealed::output::DRAIN_WAIT);
     let cleanup = (|| {
         match (helpers, drain) {
             (Some(helpers), Some(drain)) => {

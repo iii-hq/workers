@@ -465,7 +465,8 @@ jobs:
             trap 'sudo sysctl -qw "$knob=$was"' EXIT
           fi
           cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl
-          out=$(cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl sealed::mounts -- --nocapture 2>&1)
+          out=$(cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl sealed::mounts -- --nocapture 2>&1) \
+            || { printf '%s\n' "$out"; exit 1; }
           printf '%s\n' "$out"
           if grep -q '\[skip\]' <<<"$out"; then
             echo "::error::the sealed root tests skipped: no user namespace with mounts"

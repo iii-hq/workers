@@ -264,11 +264,12 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
         // Client::new checks it. Only the byte lane must be idle.
         iii_filesystem::require_idle(exact.channels[1])?;
     }
-    output_pipe(cfg.output, &mut ports)
+    output_pipe(cfg.output)
 }
 
-/// The workload output lane: the write end of a pipe, aliasing no port.
-fn output_pipe(fd: RawFd, ports: &mut std::collections::HashSet<(u64, u64)>) -> io::Result<()> {
+/// The workload output lane: the write end of a pipe (every port above is a
+/// socket, so it aliases none).
+fn output_pipe(fd: RawFd) -> io::Result<()> {
     let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
     check(copy)?;
     // SAFETY: fcntl returned a fresh descriptor.
@@ -276,10 +277,7 @@ fn output_pipe(fd: RawFd, ports: &mut std::collections::HashSet<(u64, u64)>) -> 
     let st = file.metadata()?;
     let mode = unsafe { libc::fcntl(copy, libc::F_GETFL) };
     check(mode)?;
-    if st.mode() & libc::S_IFMT != libc::S_IFIFO
-        || mode & libc::O_ACCMODE != libc::O_WRONLY
-        || !ports.insert((st.dev(), st.ino()))
-    {
+    if st.mode() & libc::S_IFMT != libc::S_IFIFO || mode & libc::O_ACCMODE != libc::O_WRONLY {
         return Err(unsupported(
             "sealed output must be a private write-only pipe",
         ));

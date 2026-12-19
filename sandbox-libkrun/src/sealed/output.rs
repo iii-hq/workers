@@ -32,6 +32,9 @@ pub(crate) fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 
 impl Relay {
     /// Copy `read` to this process's stdout until every writer closed it.
+    /// Start it before the spawn and fail the start when it fails: with no
+    /// reader, the workload's first write gets EPIPE (the jail) or never
+    /// completes (the VMM's console retries it).
     pub(crate) fn start(read: OwnedFd) -> io::Result<Self> {
         // A raw descriptor: no line buffer holds a partial last line.
         let stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
@@ -51,8 +54,18 @@ impl Relay {
 
     /// Wait, at most `wait`, for the copy to reach the end of the pipe. Call
     /// it after the reap: the run's writers are gone, so the end is near.
-    pub(crate) fn finish(self, wait: Duration) {
-        let _ = self.0.recv_timeout(wait);
+    /// False: the end did not come in time, and the log can miss the last
+    /// bytes; the boot owner says so on its own stderr.
+    pub(crate) fn finish(self, wait: Duration) -> bool {
+        let ended = self.0.recv_timeout(wait).is_ok();
+        if !ended {
+            let _ = writeln!(
+                io::stderr(),
+                "sealed output: the copy did not end within {} s; the log can miss the last lines",
+                wait.as_secs()
+            );
+        }
+        ended
     }
 }
 
@@ -110,12 +123,7 @@ mod tests {
         w.write_all(b"out 1\nerr: Permission denied (os error 13)\npartial")
             .unwrap();
         drop(w);
-        let (done, ended) = mpsc::channel();
-        std::thread::spawn(move || {
-            relay.finish(Duration::from_secs(10));
-            done.send(()).unwrap();
-        });
-        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(relay.finish(Duration::from_secs(10)), "the end of the pipe");
         assert_eq!(
             sink.0.lock().unwrap().as_slice(),
             b"out 1\nerr: Permission denied (os error 13)\npartial"
@@ -133,7 +141,7 @@ mod tests {
             w.write_all(&chunk).unwrap();
         }
         drop(w);
-        relay.finish(Duration::from_secs(10));
+        assert!(relay.finish(Duration::from_secs(10)));
     }
 
     #[test]
@@ -141,7 +149,7 @@ mod tests {
         let (read, write) = pipe().unwrap();
         let relay = Relay::start_into(read, Sink::default()).unwrap();
         let started = std::time::Instant::now();
-        relay.finish(Duration::from_millis(50));
+        assert!(!relay.finish(Duration::from_millis(50)));
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(write);
     }

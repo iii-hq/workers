@@ -152,7 +152,8 @@ fn prepare_entry(
 
 /// The folders of the root where a sealed workload writes, besides its tmpfs
 /// mounts (`/tmp`, `/dev/shm`) and its writable grants. The same on both
-/// boundaries; a missing `var/tmp`, or one that is a link, is skipped.
+/// boundaries: `var/tmp` only when it is a real folder that others can write
+/// (1777 in most images), as for the VM's uid 65534.
 pub(crate) const WRITABLE_DIRS: [&str; 2] = ["workspace", "var/tmp"];
 /// What [`seal_root`] makes read-only: the root overlay and the system
 /// mounts that only a jail's uid 0 owns (`/dev`, `/sys` and `/run` are tmpfs
@@ -179,6 +180,11 @@ pub(crate) fn seal_root(root: &Path) -> io::Result<()> {
         };
         // A folder that is already its own mount keeps its own mode.
         if mount_id(&dir)? != expected {
+            continue;
+        }
+        // In the jail the workload owns every folder: open only what the
+        // VM's uid 65534 could write too.
+        if i > 0 && nix::sys::stat::fstat(&dir)?.st_mode & 0o002 == 0 {
             continue;
         }
         let at = fd_path(&dir);
@@ -495,7 +501,12 @@ mod tests {
         for dir in ["workspace", "var/tmp", "etc", "run", "data"] {
             fs::create_dir_all(root.join(dir))?;
         }
+        fs::set_permissions(root.join("var/tmp"), fs::Permissions::from_mode(0o1777))?;
         tmpfs(&root.join("run"))
+    }
+
+    fn flags(path: &Path) -> nix::sys::statvfs::FsFlags {
+        nix::sys::statvfs::statvfs(path).unwrap().flags()
     }
 
     #[test]
@@ -527,11 +538,20 @@ mod tests {
                     return 10 + i as i32;
                 }
             }
+            // The other flags stay: nosuid and nodev on the root and /run.
+            use nix::sys::statvfs::FsFlags;
+            let kept = FsFlags::ST_NOSUID | FsFlags::ST_NODEV;
+            if !flags(&root).contains(kept | FsFlags::ST_RDONLY)
+                || !flags(&root.join("run")).contains(kept | FsFlags::ST_RDONLY)
+                || !flags(&root.join("workspace")).contains(kept)
+            {
+                return 9;
+            }
             0
         }) else {
             return;
         };
-        assert_eq!(code, 0, "check {} failed", code - 10);
+        assert_eq!(code, 0, "check {code} failed (9: flags, 10+: writes)");
     }
 
     #[test]
@@ -542,14 +562,42 @@ mod tests {
             if fake_root(&root).is_err() {
                 return 77;
             }
-            // An image's var/tmp that points at its own root stays read-only.
+            // An image's var/tmp that is a link into the root: the link is not
+            // followed, so its target stays read-only.
             if fs::remove_dir(root.join("var/tmp")).is_err()
-                || std::os::unix::fs::symlink("/", root.join("var/tmp")).is_err()
+                || std::os::unix::fs::symlink("../etc", root.join("var/tmp")).is_err()
                 || seal_root(&root).is_err()
             {
                 return 2;
             }
-            let wrote = errno(fs::write(root.join("var/x"), b"x"));
+            let through = errno(fs::write(root.join("var/tmp/x"), b"x"));
+            let target = errno(fs::write(root.join("etc/x"), b"x"));
+            if (through, target) == (libc::EROFS, libc::EROFS) {
+                0
+            } else {
+                3
+            }
+        }) else {
+            return;
+        };
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_var_tmp_that_others_cannot_write_stays_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let Some(code) = in_mount_namespace(move || {
+            if fake_root(&root).is_err() {
+                return 77;
+            }
+            if fs::set_permissions(root.join("var/tmp"), fs::Permissions::from_mode(0o755)).is_err()
+                || seal_root(&root).is_err()
+            {
+                return 2;
+            }
+            // The jail's uid 0 owns it, the VM's 65534 does not: the same EROFS.
+            let wrote = errno(fs::write(root.join("var/tmp/x"), b"x"));
             if wrote == libc::EROFS { 0 } else { 3 }
         }) else {
             return;
