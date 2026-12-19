@@ -13,10 +13,14 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use iii_activity::now_ms;
+
+use crate::authority::{self, Scope};
 use crate::config;
 use crate::ctx::Ctx;
 use crate::store::StoreError;
 use crate::types::*;
+use crate::{ingest, providers, queries, recovery};
 
 /// `status` is the reference function of the "only the control plane may call
 /// this" checks (§5.3): providers and `system::processes::stop` look for the
@@ -59,6 +63,32 @@ where
     );
 }
 
+fn register_async<Req, Res, F, Fut>(
+    iii: &IIIClient,
+    ctx: &Arc<Ctx>,
+    id: &str,
+    description: &str,
+    handler: F,
+) where
+    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Res: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Ctx>, Req) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Res, Error>> + Send + 'static,
+{
+    let ctx = ctx.clone();
+    iii.register_function(
+        format!("control-plane::{id}"),
+        RegisterFunction::new_async(move |request: Req| handler(ctx.clone(), request))
+            .description(description),
+    );
+}
+
+/// What the caller of the current invocation may read.
+fn read_scope(ctx: &Ctx) -> Option<Scope> {
+    let mut authority = authority::current();
+    authority::scope(&ctx.store, &mut authority)
+}
+
 /// A private event function: its handler returns the event it is called with.
 fn event<T>(iii: &IIIClient, id: &str, description: &str)
 where
@@ -96,7 +126,8 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "activities::list",
         "Lists what runs, or ran, on this machine.",
-        |ctx, req: ListActivitiesRequest| {
+        |ctx, mut req: ListActivitiesRequest| {
+            req.filter.scope = read_scope(ctx);
             let (activities, cursor) = ctx
                 .store
                 .list_activities(&req.filter, req.order, req.cursor.as_deref(), req.limit)
@@ -113,19 +144,33 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "activities::get",
-        "One activity with its relations, usage and attention items.",
-        |_, _: ActivityIdRequest| -> Result<Value, Error> { Err(not_found("activity")) },
+        "One activity with its relations and open attention items.",
+        |ctx, req: ActivityIdRequest| {
+            queries::get(&ctx.store, &req.activity_id, read_scope(ctx).as_ref())
+                .map_err(db)?
+                .ok_or_else(|| not_found("activity"))
+        },
     );
     register(
         iii,
         ctx,
         "activities::graph",
         "The activities around one, as nodes and relations.",
-        |_, _: GraphRequest| {
-            Ok(GraphResponse {
-                nodes: vec![],
-                edges: vec![],
-            })
+        |ctx, req: GraphRequest| {
+            if req.activity_id.is_none() && req.root_id.is_none() && req.project_id.is_none() {
+                return Err(remote(
+                    "invalid_request",
+                    "Give an activity_id, a root_id or a project_id.",
+                ));
+            }
+            let query = queries::GraphQuery {
+                activity_id: req.activity_id.as_deref(),
+                root_id: req.root_id.as_deref(),
+                project_id: req.project_id.as_deref(),
+                depth: req.depth.unwrap_or(4),
+                relations: req.relations.as_deref(),
+            };
+            queries::graph(&ctx.store, &query, read_scope(ctx).as_ref()).map_err(db)
         },
     );
     register(
@@ -133,11 +178,17 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "activities::history",
         "Transitions of activities over time.",
-        |_, _: HistoryRequest| {
-            Ok(HistoryResponse {
-                entries: vec![],
-                cursor: None,
-            })
+        |ctx, req: HistoryRequest| {
+            queries::history(
+                &ctx.store,
+                req.activity_id.as_deref(),
+                req.project_id.as_deref(),
+                req.types.as_deref(),
+                req.cursor.as_deref(),
+                req.limit,
+                read_scope(ctx).as_ref(),
+            )
+            .map_err(db)
         },
     );
     register(
@@ -145,15 +196,34 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "activities::explain",
         "Why an activity exists and what stopping it would affect.",
-        |_, _: ActivityIdRequest| -> Result<Value, Error> { Err(not_found("activity")) },
+        |ctx, req: ActivityIdRequest| {
+            queries::explain(
+                &ctx.store,
+                &req.activity_id,
+                read_scope(ctx).as_ref(),
+                now_ms(),
+            )
+            .map_err(db)?
+            .ok_or_else(|| not_found("activity"))
+        },
     );
     register(
         iii,
         ctx,
         "relations::add",
         "Declares that one activity uses or depends on another.",
-        |_, _: RelationRequest| -> Result<RelationResponse, Error> {
-            Err(not_ready("Declaring relations"))
+        |ctx, req: RelationRequest| {
+            check_relation(ctx, &req)?;
+            queries::add_relation(
+                &ctx.store,
+                &req.source_id,
+                &req.target_id,
+                &req.relation,
+                now_ms(),
+            )
+            .map_err(db)?
+            .map(|relation| RelationResponse { relation })
+            .ok_or_else(|| not_found("activity"))
         },
     );
     register(
@@ -161,15 +231,109 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "relations::remove",
         "Removes a declared relation.",
-        |_, _: RelationRequest| Ok(RemovedResponse { removed: false }),
+        |ctx, req: RelationRequest| {
+            check_relation(ctx, &req)?;
+            Ok(RemovedResponse {
+                removed: queries::remove_relation(
+                    &ctx.store,
+                    &req.source_id,
+                    &req.target_id,
+                    &req.relation,
+                    now_ms(),
+                )
+                .map_err(db)?,
+            })
+        },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "projects::list",
         "Projects with their active and attention counts.",
-        |_, _: Empty| Ok(ProjectsResponse { projects: vec![] }),
+        |ctx, _: Empty| async move { projects(&ctx).await },
     );
+}
+
+/// `uses` and `depends_on` only; an agent only from its own tree.
+fn check_relation(ctx: &Ctx, req: &RelationRequest) -> Result<(), Error> {
+    if !matches!(req.relation.as_str(), "uses" | "depends_on") {
+        return Err(remote(
+            "invalid_request",
+            "A relation declared by hand is `uses` or `depends_on`.",
+        ));
+    }
+    let mut who = authority::current();
+    if who.origin == iii_activity::Origin::Agent {
+        authority::resolve_agent(&ctx.store, &mut who);
+        let tree_root = who.actor.activity_id.clone().unwrap_or_default();
+        if tree_root.is_empty() || !authority::in_agent_tree(&ctx.store, &tree_root, &req.source_id)
+        {
+            return Err(remote(
+                "forbidden",
+                "An agent can declare relations only from activities in its own tree.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The projects the harness knows (cached until it says they changed), with
+/// counts from the inventory; without the harness, the ids the activities carry.
+async fn projects(ctx: &Ctx) -> Result<ProjectsResponse, Error> {
+    let known = ctx.projects_cache();
+    let known = match known {
+        Some(known) => known,
+        None => {
+            let fetched = ctx
+                .iii
+                .call(iii_sdk::CallRequest {
+                    function_id: "harness::projects::list".into(),
+                    payload: serde_json::json!({ "version": 2 }),
+                    action: None,
+                    timeout_ms: Some(2_000),
+                })
+                .await
+                .ok()
+                .and_then(|answer| answer["projects"].as_array().cloned())
+                .unwrap_or_default();
+            ctx.set_projects_cache(fetched.clone());
+            fetched
+        }
+    };
+    let scope = read_scope(ctx);
+    let counts = ctx.store.project_counts().map_err(db)?;
+    let mut projects: Vec<Value> = Vec::new();
+    let mut listed = std::collections::HashSet::new();
+    for project in &known {
+        let Some(id) = project["id"].as_str() else {
+            continue;
+        };
+        listed.insert(id.to_owned());
+        if scope
+            .as_ref()
+            .is_some_and(|s| s.project_id.as_deref() != Some(id))
+        {
+            continue;
+        }
+        let (active, attention) = counts.get(id).copied().unwrap_or((0, 0));
+        projects.push(serde_json::json!({
+            "id": id, "name": project["name"], "color": project["color"], "folders": project["folders"],
+            "active_count": active, "attention_count": attention,
+        }));
+    }
+    for (id, (active, attention)) in &counts {
+        if listed.contains(id)
+            || scope
+                .as_ref()
+                .is_some_and(|s| s.project_id.as_deref() != Some(id.as_str()))
+        {
+            continue;
+        }
+        projects.push(serde_json::json!({
+            "id": id, "name": id, "active_count": active, "attention_count": attention,
+        }));
+    }
+    Ok(ProjectsResponse { projects })
 }
 
 fn control(iii: &IIIClient, ctx: &Arc<Ctx>) {
@@ -276,11 +440,20 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "attention::list",
         "Items that need a person.",
-        |_, _: AttentionListRequest| {
+        |ctx, req: AttentionListRequest| {
+            let (items, open_count, cursor) = queries::attention_list(
+                &ctx.store,
+                req.state.as_deref().unwrap_or("open"),
+                req.project_id.as_deref(),
+                req.cursor.as_deref(),
+                req.limit,
+                read_scope(ctx).as_ref(),
+            )
+            .map_err(db)?;
             Ok(AttentionListResponse {
-                items: vec![],
-                open_count: 0,
-                cursor: None,
+                items,
+                open_count,
+                cursor,
             })
         },
     );
@@ -289,7 +462,11 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "attention::get",
         "One attention item.",
-        |_, _: AttentionGetRequest| -> Result<Value, Error> { Err(not_found("attention item")) },
+        |ctx, req: AttentionGetRequest| {
+            queries::attention_get(&ctx.store, &req.item_id, read_scope(ctx).as_ref())
+                .map_err(db)?
+                .ok_or_else(|| not_found("attention item"))
+        },
     );
     register(
         iii,
@@ -314,12 +491,23 @@ fn state(iii: &IIIClient, ctx: &Arc<Ctx>) {
             })
         },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "providers::snapshot",
         "Forces a snapshot of one provider.",
-        |_, _: ProviderSnapshotRequest| Ok(AppliedResponse { applied: 0 }),
+        |ctx, req: ProviderSnapshotRequest| async move {
+            let namespace = req.namespace.unwrap_or_else(|| "default".into());
+            if providers::INTERNAL_PROVIDERS.contains(&req.provider.as_str()) {
+                return Ok(AppliedResponse { applied: 0 });
+            }
+            let run = recovery::snapshot_and_reconcile(&ctx, &namespace, &req.provider, None)
+                .await
+                .map_err(|why| remote("snapshot_failed", why))?;
+            Ok(AppliedResponse {
+                applied: run.applied,
+            })
+        },
     );
     register(
         iii,
@@ -434,6 +622,69 @@ fn federation(iii: &IIIClient, ctx: &Arc<Ctx>) {
         "remote::execute",
         "Runs a command that iii cloud sent. Only the iii-cloud worker.",
         |_, _: RemoteExecuteRequest| -> Result<Value, Error> { Err(not_ready("Remote commands")) },
+    );
+}
+
+/// Private targets of this worker's own observers: what providers send
+/// (`ingest`) and what the engine says changed.
+pub fn internal(iii: &IIIClient, ctx: &Arc<Ctx>, discovery: &Arc<providers::Discovery>) {
+    let ingest_ctx = ctx.clone();
+    let ingest_discovery = discovery.clone();
+    iii.register_function(
+        providers::INGEST_FN,
+        RegisterFunction::new_async(move |observed: Value| {
+            let ctx = ingest_ctx.clone();
+            let discovery = ingest_discovery.clone();
+            async move {
+                // Observer targets cannot be private (the source belongs to
+                // another worker), so the delivery itself is what is checked.
+                let delivered = iii_sdk::current_invocation()
+                    .and_then(|i| i.activation)
+                    .is_some_and(|a| discovery.owns_observer(&a.observer_id));
+                if !delivered {
+                    return Err(remote(
+                        "forbidden",
+                        "Only the engine's delivery of an observed event may call this.",
+                    ));
+                }
+                let Some((namespace, provider)) = providers::source_of(&observed) else {
+                    return Ok::<_, Error>(Value::Null);
+                };
+                let Some(event) = providers::event_of(&observed) else {
+                    tracing::warn!(%provider, "an event of a provider could not be read");
+                    return Ok(Value::Null);
+                };
+                match ingest::apply_event(&ctx.store, &namespace, &provider, &event, now_ms()) {
+                    Ok(applied) => ctx.publish(&namespace, &provider, applied).await,
+                    Err(error) => tracing::warn!(%provider, %error, "could not apply an event"),
+                }
+                Ok(Value::Null)
+            }
+        })
+        .description("Applies one event of an activity provider.")
+        .metadata(iii_activity::provider::internal_metadata()),
+    );
+    for id in [providers::REDISCOVER_FN, providers::WORKERS_CHANGED_FN] {
+        let discovery = discovery.clone();
+        iii.register_function(
+            id,
+            RegisterFunction::new(move |_: Value| {
+                discovery.kick.notify_one();
+                Ok::<_, Error>(Value::Null)
+            })
+            .description("Something changed in the engine: look at the providers again.")
+            .metadata(iii_activity::provider::internal_metadata()),
+        );
+    }
+    let projects_ctx = ctx.clone();
+    iii.register_function(
+        providers::PROJECTS_CHANGED_FN,
+        RegisterFunction::new(move |_: Value| {
+            projects_ctx.clear_projects_cache();
+            Ok::<_, Error>(Value::Null)
+        })
+        .description("The harness's projects changed: read them again.")
+        .metadata(iii_activity::provider::internal_metadata()),
     );
 }
 

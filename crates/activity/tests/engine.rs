@@ -101,9 +101,13 @@ async fn a_provider_is_discovered_observed_snapshotted_and_guarded() {
     // Discovery: the manifest is in the metadata of the snapshot function.
     let mut manifest = None;
     for _ in 0..40 {
-        let list = call(&cp, "engine::functions::list", json!({}))
-            .await
-            .unwrap();
+        let list = call(
+            &cp,
+            "engine::functions::list",
+            json!({ "include_internal": true }),
+        )
+        .await
+        .unwrap();
         manifest = list["functions"]
             .as_array()
             .into_iter()
@@ -192,6 +196,41 @@ async fn a_provider_is_discovered_observed_snapshotted_and_guarded() {
     .await
     .expect("the control plane may command");
     assert_eq!(allowed["status"], json!(CommandStatus::Completed));
+
+    // Every provider function is tagged internal: hidden from the default
+    // catalog, listed with `include_internal`.
+    let default_list = call(&other, "engine::functions::list", json!({}))
+        .await
+        .unwrap();
+    let all = call(
+        &other,
+        "engine::functions::list",
+        json!({ "include_internal": true }),
+    )
+    .await
+    .unwrap();
+    let ours = |list: &Value| -> Vec<Value> {
+        list["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| {
+                f["function_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("::activities::"))
+            })
+            .cloned()
+            .collect()
+    };
+    assert!(ours(&default_list).is_empty(), "hidden by default");
+    let tagged = ours(&all);
+    assert!(
+        tagged.len() >= 4,
+        "snapshot, on-changed, command, start: {tagged:?}"
+    );
+    for function in &tagged {
+        assert_eq!(function["metadata"]["internal"], true, "{function}");
+    }
 
     // start: only the control plane; idempotent by order_id; the item is born.
     assert_eq!(

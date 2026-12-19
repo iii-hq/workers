@@ -1,27 +1,51 @@
 //! What every function handler shares.
 
-use std::sync::{Mutex, RwLock};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, RwLock};
+
+use iii_sdk::{CallAction, CallRequest, IIIClient};
+use tokio::sync::mpsc;
 
 use crate::config::SharedPolicy;
+use crate::ingest::{Applied, Emit};
 use crate::store::Store;
 use crate::types::RunState;
 
 pub struct Ctx {
     pub store: Store,
     pub policy: SharedPolicy,
+    pub iii: Arc<IIIClient>,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
+    /// Providers that need a snapshot (a gap, a new instance, a request).
+    resync: mpsc::UnboundedSender<(String, String)>,
+    pending: Mutex<HashSet<(String, String)>>,
+    /// The harness's projects, until it says they changed.
+    projects: Mutex<Option<Vec<serde_json::Value>>>,
 }
 
 impl Ctx {
-    pub fn new(store: Store, policy: SharedPolicy) -> Self {
-        Self {
-            store,
-            policy,
-            state: RwLock::new(RunState::Starting),
-            reconcile: Mutex::new(None),
-        }
+    /// The receiver is consumed by [`crate::recovery::run_resync`].
+    pub fn new(
+        store: Store,
+        policy: SharedPolicy,
+        iii: Arc<IIIClient>,
+    ) -> (Self, mpsc::UnboundedReceiver<(String, String)>) {
+        let (resync, receiver) = mpsc::unbounded_channel();
+        (
+            Self {
+                store,
+                policy,
+                iii,
+                state: RwLock::new(RunState::Starting),
+                reconcile: Mutex::new(None),
+                resync,
+                pending: Mutex::new(HashSet::new()),
+                projects: Mutex::new(None),
+            },
+            receiver,
+        )
     }
 
     pub fn state(&self) -> RunState {
@@ -38,5 +62,68 @@ impl Ctx {
 
     pub fn record_reconcile(&self, at: i64, took_ms: u64) {
         *self.reconcile.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, took_ms));
+    }
+
+    pub fn projects_cache(&self) -> Option<Vec<serde_json::Value>> {
+        self.projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_projects_cache(&self, projects: Vec<serde_json::Value>) {
+        *self.projects.lock().unwrap_or_else(|e| e.into_inner()) = Some(projects);
+    }
+
+    pub fn clear_projects_cache(&self) {
+        *self.projects.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Asks for a snapshot of one provider; repeated asks while one is
+    /// waiting count once.
+    pub fn request_resync(&self, namespace: &str, provider: &str) {
+        let key = (namespace.to_owned(), provider.to_owned());
+        let fresh = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+        if fresh {
+            let _ = self.resync.send(key);
+        }
+    }
+
+    /// Called by the resync task when it starts a provider: later asks queue again.
+    pub fn resync_started(&self, namespace: &str, provider: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(namespace.to_owned(), provider.to_owned()));
+    }
+
+    /// Sends what an applied change implies, only to what somebody observes,
+    /// after the commit; and asks for the snapshot a gap needs.
+    pub async fn publish(&self, namespace: &str, provider: &str, applied: Applied) {
+        if applied.resync {
+            self.request_resync(namespace, provider);
+        }
+        self.send(applied.emits).await;
+    }
+
+    pub async fn send(&self, emits: Vec<Emit>) {
+        for emit in emits {
+            if !self.iii.is_observed(emit.function) {
+                continue;
+            }
+            let request = CallRequest {
+                function_id: emit.function.to_owned(),
+                payload: emit.payload,
+                action: Some(CallAction::Void),
+                timeout_ms: None,
+            };
+            if let Err(error) = self.iii.call(request).await {
+                tracing::warn!(function_id = emit.function, %error, "event call failed");
+            }
+        }
     }
 }

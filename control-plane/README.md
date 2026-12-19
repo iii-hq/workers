@@ -59,3 +59,25 @@ output, prompts, URLs, paths, file contents or credentials.
 cd control-plane/ui && pnpm install && pnpm build      # the console page (build.rs does it when needed)
 cargo test --locked --all-features                      # III_ENGINE_WS_URL=ws://… runs tests/engine.rs
 ```
+
+## Visibility (phase 1)
+
+* **Discovery.** The worker lists `engine::functions::list {include_internal: true}`, takes every
+  function whose metadata carries an `iii.activity_provider` manifest (contract 1; another version is
+  ignored), checks it (the snapshot function is the manifest's, the events function is private and of
+  the same worker, every declared function exists) and shows an invalid one in `providers::list` with
+  the reason. It observes `engine::on-functions-changed` and `engine::on-workers-changed`, and the
+  optional `compose::on-operation-progress` and `harness::projects::on-changed` while they exist.
+* **Observe before snapshot.** A provider's events are observed (and the observer is `ready`) before
+  its snapshot is asked, so nothing between the two is lost. `control-plane::ingest` accepts only the
+  engine's delivery through an observer this worker made.
+* **Merge.** Per provider `(instance_id, instance_started_at, last_seq)`: the next `seq` applies, a
+  repeat is dropped, a gap or a new instance applies and asks for a snapshot. Per activity a record
+  applies only if `(instance_started_at, revision)` is newer. History keeps transitions only.
+* **Owner and relations** are derived from the stored parent chain (`graph.rs`): the nearest
+  `agent.session` above owns it; `spawned_by` and `owned_by` are derived, `uses`/`depends_on` are
+  declared with `relations::add`.
+* **Internal provider `engine`**: one `worker.instance` per worker, from `engine::workers::list/info`
+  and `compose::status`.
+* **Read authority.** A call born in an agent's chain (baggage `iii.session.id` or the harness's
+  `__harness_session` stamp) reads its own project and infrastructure only.
