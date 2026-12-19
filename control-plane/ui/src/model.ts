@@ -366,7 +366,7 @@ export function costLabel(cost: ResourcesSummary['cost_today'] | undefined): str
 }
 
 export function stripView(
-  summary: ResourcesSummary | null,
+  summary: Pick<ResourcesSummary, 'machine' | 'cost_today' | 'system_worker'> | null,
   active: ActivitySummary[],
   unresponsive = false,
 ): StripView {

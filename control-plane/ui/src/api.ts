@@ -12,7 +12,6 @@ import type {
   HistoryPage,
   Lease,
   PoliciesResponse,
-  UsagePoint,
   ListResponse,
   Preview,
   PreviewTarget,

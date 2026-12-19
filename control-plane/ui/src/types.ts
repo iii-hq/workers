@@ -73,7 +73,7 @@ export interface AttentionItem {
   created_at: number | null
   activity_kind?: string | null
   resolved_at?: number | null
-  resolved_by?: string | null
+  resolved_by?: { actor?: { id?: string; type?: string }; origin?: string } | null
 }
 
 export interface AttentionList {
@@ -117,9 +117,13 @@ export interface Listener {
 }
 
 export interface Capabilities {
-  hard_limits?: boolean | string
-  admission?: boolean | string
-  pressure?: boolean | string
+  cpu_monitoring?: boolean
+  memory_monitoring?: boolean
+  cpu_hard_limit?: boolean
+  memory_hard_limit?: boolean
+  /** none | partial | full */
+  process_grouping?: string
+  admission_control?: boolean
   [key: string]: unknown
 }
 

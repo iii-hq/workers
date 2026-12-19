@@ -6,7 +6,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { fetchHistoryPage, fetchPolicies, fetchResolved, fetchResourcesView, LIVE_EVENTS, SAMPLE_EVENTS } from './api'
 import { useRead } from './live'
 import { MemBar, Sparkline } from './ui'
-import type { ActivitySummary, AttentionItem, HistoryEntry, PolicyConfig, ProjectRow } from './types'
+import type { ActivitySummary, AttentionItem, Capabilities, HistoryEntry, PolicyConfig, ProjectRow } from './types'
 import { actionWord, stateWord, toneOf } from './model'
 
 function Retry({ onClick }: { onClick: () => void }) {
@@ -38,6 +38,13 @@ const nameOf = (id: string | null, known: Map<string, ActivitySummary>) => (id ?
 
 const RESOLVER_WORD: Record<string, string> = { user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
 
+function resolver(by: AttentionItem['resolved_by']): string {
+  if (!by) return 'resolved'
+  const type = by.actor?.type ?? ''
+  const who = RESOLVER_WORD[type] ?? (type || 'someone')
+  return by.origin && by.origin !== 'local' ? `by ${who} · ${by.origin}` : `by ${who} · here`
+}
+
 /** What was resolved, the result and who answered. */
 export function RecentlyResolved({ host }: { host: Host }) {
   const read = useCallback(() => fetchResolved(host.iii), [host])
@@ -53,7 +60,7 @@ export function RecentlyResolved({ host }: { host: Host }) {
             <Check size={16} />
             <b>{item.title ?? item.kind}</b>
             <span className="cp-ui-faint">
-              {item.resolved_by ? `by ${RESOLVER_WORD[item.resolved_by.split(':')[0]] ?? item.resolved_by}` : 'resolved'}
+              {resolver(item.resolved_by)}
               {item.resolved_at ? ` · ${formatRelative(item.resolved_at)}` : ''}
             </span>
           </span>
@@ -75,7 +82,17 @@ function Gauge({ label, value, fraction, series, warn }: { label: string; value:
   )
 }
 
-const YES = (v: unknown) => (v === true ? 'Yes' : v === false || v == null ? 'No' : 'Partial')
+const YES = (v: unknown) => (v === true || v === 'full' ? 'Yes' : v === false || v === 'none' || v == null ? 'No' : 'Partial')
+
+/** The three things the machine can guarantee, from what the system worker can do. */
+function guaranteeRows(c: Capabilities): [string, string][] {
+  const both = (a: unknown, b: unknown) => (a === true && b === true ? true : a === true || b === true ? 'partial' : false)
+  return [
+    ['CPU and memory monitoring', YES(both(c.cpu_monitoring, c.memory_monitoring))],
+    ['Hard limits', YES(both(c.cpu_hard_limit, c.memory_hard_limit))],
+    ['Process grouping', YES(c.process_grouping)],
+  ]
+}
 
 export function ResourcesView({ host, active, projects, onOpen, onStop }: { host: Host; active: ActivitySummary[]; projects: ProjectRow[]; onOpen: (id: string) => void; onStop: (a: ActivitySummary) => void }) {
   const read = useCallback(() => fetchResourcesView(host.iii), [host])
@@ -87,11 +104,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
   if (!live.data) return null
   const { summary, cpu, leases } = live.data
   const m = summary.machine
-  const guarantees: [string, string][] = [
-    ['CPU and memory monitoring', summary.system_worker === 'present' ? 'Yes' : 'No'],
-    ['Hard limits', YES(summary.capabilities.hard_limits)],
-    ['Process grouping', YES(summary.capabilities.pressure)],
-  ]
+  const guarantees = guaranteeRows(summary.capabilities)
   const maxRss = Math.max(1, ...summary.top.map((a) => a.rss_bytes ?? 0))
   return (
     <div className="cp-ui-col">
@@ -103,7 +116,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
         />
       ) : (
         <>
-          {m.pressure && m.pressure !== 'normal' && (
+          {(m.pressure === 'warning' || m.pressure === 'critical') && (
             <StatusPanel variant={m.pressure === 'critical' ? 'alert' : 'warn'} headline="Under pressure" detail="New work waits its turn." />
           )}
           <section className="cp-ui-res3" aria-label="This machine">
@@ -114,7 +127,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
               fraction={m.memory_used != null && m.memory_total ? m.memory_used / m.memory_total : null}
               warn={m.pressure === 'warning' || m.pressure === 'critical'}
             />
-            <Gauge label="Pressure" value={m.pressure ? m.pressure.charAt(0).toUpperCase() + m.pressure.slice(1) : '—'} fraction={m.pressure === 'critical' ? 1 : m.pressure === 'warning' ? 0.66 : 0.2} warn={m.pressure !== 'normal'} />
+            <Gauge label="Pressure" value={m.pressure ? m.pressure.charAt(0).toUpperCase() + m.pressure.slice(1) : '—'} fraction={m.pressure === 'critical' ? 1 : m.pressure === 'warning' ? 0.66 : m.pressure === 'normal' ? 0.2 : null} warn={m.pressure === 'warning' || m.pressure === 'critical'} />
           </section>
         </>
       )}
@@ -274,7 +287,7 @@ export function HistoryView({ host, active, onOpen, filter, onFilter }: {
       <ol className="cp-ui-events" aria-label="History, newest first">
         {entries.map((e) => (
           <li key={e.seq} className="cp-ui-ev">
-            <span className="cp-ui-meta cp-ui-ev-t">{e.at ? new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}</span>
+            <span className="cp-ui-meta cp-ui-ev-t">{e.at ? new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '—'}</span>
             <span className={`cp-ui-ev-dot cp-ui-t-${e.type === 'state' ? toneOf({ observed_state: e.to ?? 'unknown' }) : 'run'}`} aria-hidden="true" />
             {e.activity_id ? (
               <button type="button" className="cp-ui-trmain" onClick={() => onOpen(e.activity_id as string)}>
@@ -291,7 +304,7 @@ export function HistoryView({ host, active, onOpen, filter, onFilter }: {
     )
   return (
     <div className="cp-ui-col">
-      <SegmentedControl<TypeFilter> aria-label="Kind of event" variant="tabs" value={filter} onChange={changeFilter} options={TYPE_FILTERS.map((f) => ({ value: f.value, label: f.label }))} />
+      <SegmentedControl<TypeFilter> aria-label="Kind of event" variant="tabs" value={filter} onChange={changeFilter} options={TYPE_FILTERS.map((f) => ({ value: f.value, label: f.label, icon: false }))} />
       {body}
       {next && (
         <Button variant="secondary" size="sm" disabled={busy} onClick={loadMore}>
@@ -362,9 +375,18 @@ export function PoliciesView({ host, projects }: { host: Host; projects: Project
           Edit limits
         </Button>
       </div>
-      {warnings.map((w) => (
-        <StatusPanel key={w} variant="warn" headline="A rule can't run" detail={w} action={<Button size="sm" variant="secondary" onClick={edit}>Edit</Button>} />
-      ))}
+      {warnings.length > 0 && (
+        <StatusPanel
+          variant="warn"
+          headline={warnings.length === 1 ? "A rule can't act yet" : `${warnings.length} rules can't act yet`}
+          detail={warnings.map((w) => w.replace(/`/g, '')).join(' ')}
+          action={
+            <Button size="sm" variant="secondary" onClick={edit}>
+              Edit
+            </Button>
+          }
+        />
+      )}
       <section className="cp-ui-pnl" aria-label="Budgets">
         <div className="cp-ui-pnl-h">
           <span className="cp-ui-pnl-t">Budgets</span>
@@ -416,13 +438,7 @@ export function PoliciesView({ host, projects }: { host: Host; projects: Project
           ))}
         </ul>
       </section>
-      <Guarantees
-        rows={[
-          ['CPU and memory monitoring', YES(enforceable.pressure)],
-          ['Hard limits', YES(enforceable.hard_limits)],
-          ['Admission', YES(enforceable.admission)],
-        ]}
-      />
+      <Guarantees rows={guaranteeRows(enforceable)} />
       <p className="cp-ui-meta">
         {budgets.length} {budgets.length === 1 ? 'budget' : 'budgets'} · {rulesOn} {rulesOn === 1 ? 'rule' : 'rules'} on
       </p>
