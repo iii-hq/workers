@@ -2082,6 +2082,8 @@ An iii agent cannot send to a session another harness runs
 `::answer`, `::steer`, `::release`, `::adopt` or `::sessions` (the list of every session
 that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `::on-changed` (another agent's background processes, H26),
+`<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
+(the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::ask::relay`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or

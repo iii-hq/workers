@@ -106,6 +106,8 @@
   `root_session_id`, the root of the asking session's tree, so an app can observe one
   conversation with `input.root_session_id $eq …`; it is left out when the tree does not
   resolve.
+- Agents cannot call or observe another harness's agent options:
+  `<ns>::harness::options::get|set|reset|on-changed` are the person's, from the composer.
 
 ### Fixed
 
