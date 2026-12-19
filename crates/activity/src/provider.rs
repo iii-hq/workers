@@ -6,7 +6,7 @@ use crate::caller::{CONTROL_PLANE_REFERENCE, CallerCheck};
 use crate::types::{
     ActivityRecord, AttentionRecord, CommandRequest, CommandResponse, EventOp, InspectRequest,
     InspectResponse, ProviderEvent, ProviderManifest, RespondRequest, RespondResponse,
-    SnapshotHeader, SnapshotPage, SnapshotRequest, SnapshotResponse,
+    SnapshotHeader, SnapshotPage, SnapshotRequest, SnapshotResponse, StartRequest, StartResponse,
 };
 use iii_sdk::{CallAction, CallRequest, Error, IIIClient, RegisterFunction};
 use std::future::Future;
@@ -40,6 +40,7 @@ pub struct Handlers {
     command: Option<Handler<CommandRequest, CommandResponse>>,
     respond: Option<Handler<RespondRequest, RespondResponse>>,
     inspect: Option<Handler<InspectRequest, InspectResponse>>,
+    start: Option<Handler<StartRequest, StartResponse>>,
     caller_reference: String,
 }
 
@@ -58,6 +59,7 @@ impl Handlers {
             command: None,
             respond: None,
             inspect: None,
+            start: None,
             caller_reference: CONTROL_PLANE_REFERENCE.to_owned(),
         }
     }
@@ -86,6 +88,17 @@ impl Handlers {
         Fut: Future<Output = Result<InspectResponse, Error>> + Send + 'static,
     {
         self.inspect = Some(handler(f));
+        self
+    }
+
+    /// Starts new work from iii cloud (§7.11); registers `<p>::activities::start`
+    /// (control-plane only). Declare `start_input` on the kinds that accept it.
+    pub fn start<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(StartRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<StartResponse, Error>> + Send + 'static,
+    {
+        self.start = Some(handler(f));
         self
     }
 
@@ -129,6 +142,7 @@ impl ProviderRuntime {
         manifest.command = handlers.command.as_ref().and_then(|_| fn_id("command"));
         manifest.respond = handlers.respond.as_ref().and_then(|_| fn_id("respond"));
         manifest.inspect = handlers.inspect.as_ref().and_then(|_| fn_id("inspect"));
+        manifest.start = handlers.start.as_ref().and_then(|_| fn_id("start"));
 
         let runtime = Self {
             inner: Arc::new(Inner {
@@ -210,6 +224,22 @@ impl ProviderRuntime {
                     }
                 })
                 .description("Local details of an activity; only the control plane may call it."),
+            );
+        }
+        if let (Some(f), Some(id)) = (handlers.start, manifest.start.clone()) {
+            let (iii, check) = (iii.clone(), check.clone());
+            iii.clone().register_function(
+                id,
+                RegisterFunction::new_async(move |req: StartRequest| {
+                    let (iii, check, f) = (iii.clone(), check.clone(), f.clone());
+                    async move {
+                        check.require(&iii).await?;
+                        f(req).await
+                    }
+                })
+                .description(
+                    "Starts new work sent from iii cloud; only the control plane may call it.",
+                ),
             );
         }
         runtime
@@ -361,6 +391,21 @@ mod tests {
         assert_eq!(m.command.as_deref(), Some("demo::activities::command"));
         assert_eq!(m.respond, None);
         assert_eq!(m.inspect.as_deref(), Some("demo::activities::inspect"));
+        assert_eq!(m.start, None);
+
+        let rt = ProviderRuntime::register(
+            &offline(),
+            manifest(),
+            page_handlers().start(|_r| async {
+                Ok(StartResponse {
+                    external_id: "x".into(),
+                })
+            }),
+        );
+        assert_eq!(
+            rt.manifest().start.as_deref(),
+            Some("demo::activities::start")
+        );
     }
 
     #[tokio::test]

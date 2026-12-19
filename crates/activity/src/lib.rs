@@ -8,6 +8,7 @@ pub mod context;
 pub mod ids;
 pub mod process;
 pub mod provider;
+pub mod start_input;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod types;
@@ -21,6 +22,7 @@ pub use ids::activity_id;
 pub use iii_sdk::Error;
 pub use process::same_process;
 pub use provider::{Handlers, ProviderRuntime};
+pub use start_input::validate_start_input;
 pub use types::*;
 
 /// Milliseconds since the epoch.

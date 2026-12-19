@@ -348,6 +348,10 @@ pub struct KindManifest {
     /// Keys allowed in `attributes`.
     #[serde(default)]
     pub attributes: Vec<String>,
+    /// The kind accepts new work from iii cloud (§7.11): a closed JSON Schema
+    /// for the input, in the subset [`crate::validate_start_input`] checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_input: Option<Value>,
 }
 
 impl KindManifest {
@@ -359,7 +363,14 @@ impl KindManifest {
             process: false,
             capabilities: Vec::new(),
             attributes: Vec::new(),
+            start_input: None,
         }
+    }
+
+    /// Declares that this kind accepts work started from iii cloud.
+    pub fn start_input(mut self, schema: Value) -> Self {
+        self.start_input = Some(schema);
+        self
     }
 
     pub fn capabilities<I, S>(mut self, capabilities: I) -> Self
@@ -405,6 +416,9 @@ pub struct ProviderManifest {
     pub respond: Option<String>,
     #[serde(default)]
     pub inspect: Option<String>,
+    /// `<p>::activities::start`, when some kind declares `start_input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
     #[serde(default)]
     pub kinds: Vec<KindManifest>,
 }
@@ -420,6 +434,7 @@ impl ProviderManifest {
             command: None,
             respond: None,
             inspect: None,
+            start: None,
             kinds: Vec::new(),
         }
     }
@@ -728,4 +743,32 @@ pub struct InspectRequest {
 pub struct InspectResponse {
     #[serde(default)]
     pub details: Value,
+}
+
+// --- start (work from iii cloud, §7.11) --------------------------------------
+
+/// The project the work starts in. `folders` never leave the machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StartProject {
+    pub id: String,
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
+/// The input of `<p>::activities::start`: only the control plane calls it, with
+/// `input` already validated against the kind's `start_input`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StartRequest {
+    pub kind: String,
+    pub project: StartProject,
+    pub input: Value,
+    /// The order's id: the provider's idempotency key (a repeat starts nothing new).
+    pub order_id: String,
+    pub by: Authority,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StartResponse {
+    /// The new activity's external id; it arrives as any other, by event.
+    pub external_id: String,
 }

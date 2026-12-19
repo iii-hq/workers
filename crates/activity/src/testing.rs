@@ -8,7 +8,7 @@
 use crate::provider::{Handlers, ProviderRuntime};
 use crate::types::{
     ActivityRecord, CommandRequest, CommandResponse, KindManifest, ObservedState, ProviderManifest,
-    SnapshotPage, SnapshotRequest,
+    SnapshotPage, SnapshotRequest, StartRequest, StartResponse,
 };
 use iii_sdk::IIIClient;
 use serde_json::json;
@@ -22,6 +22,8 @@ pub const EMITTED_AT_ATTRIBUTE: &str = "emitted_at_ms";
 struct State {
     items: BTreeMap<String, ActivityRecord>,
     next: usize,
+    /// `order_id` -> external id: a repeated order starts nothing new.
+    orders: BTreeMap<String, String>,
 }
 
 /// A registered fake provider. Cheap to clone.
@@ -42,7 +44,7 @@ impl FakeProvider {
         let namespace = iii.namespace().unwrap_or_else(|| "default".to_owned());
         let state = Arc::new(Mutex::new(State::default()));
         let fake = Self {
-            runtime: register(iii, provider, state.clone()),
+            runtime: register(iii, provider, &namespace, state.clone()),
             state,
             namespace,
             provider: provider.to_owned(),
@@ -67,19 +69,7 @@ impl FakeProvider {
     }
 
     fn new_item(&self, state: &mut State) -> ActivityRecord {
-        let n = state.next;
-        state.next += 1;
-        let external_id = format!("item-{n:05}");
-        let mut record = ActivityRecord::new(
-            &self.namespace,
-            &self.provider,
-            KIND,
-            &external_id,
-            format!("Item {n}"),
-        );
-        record.label = "Fake item".into();
-        record.capabilities = vec!["stop".into()];
-        record
+        new_item(&self.namespace, &self.provider, state)
     }
 
     /// Adds `n` running activities and publishes each. Returns their external ids.
@@ -150,18 +140,47 @@ impl FakeProvider {
     }
 }
 
+fn new_item(namespace: &str, provider: &str, state: &mut State) -> ActivityRecord {
+    let n = state.next;
+    state.next += 1;
+    let external_id = format!("item-{n:05}");
+    let mut record =
+        ActivityRecord::new(namespace, provider, KIND, &external_id, format!("Item {n}"));
+    record.label = "Fake item".into();
+    record.capabilities = vec!["stop".into()];
+    record
+}
+
 fn end(record: &mut ActivityRecord, state: ObservedState) {
     record.observed_state = state;
     record.finished_at = Some(crate::now_ms());
     record.capabilities.clear();
 }
 
-fn register(iii: &IIIClient, provider: &str, state: Arc<Mutex<State>>) -> ProviderRuntime {
+/// The input the fake accepts when work is started from iii cloud.
+pub fn start_input_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "title": { "type": "string", "maxLength": 64 } }
+    })
+}
+
+fn register(
+    iii: &IIIClient,
+    provider: &str,
+    namespace: &str,
+    state: Arc<Mutex<State>>,
+) -> ProviderRuntime {
     let manifest = ProviderManifest::new(provider, "0.0.0").kind(
         KindManifest::new(KIND, "Fake item")
             .capabilities(["stop"])
-            .attributes([EMITTED_AT_ATTRIBUTE]),
+            .attributes([EMITTED_AT_ATTRIBUTE])
+            .start_input(start_input_schema()),
     );
+    let runtime: Arc<std::sync::OnceLock<ProviderRuntime>> = Arc::default();
+    let (start_state, start_runtime) = (state.clone(), runtime.clone());
+    let (ns, prov) = (namespace.to_owned(), provider.to_owned());
     let snapshot_state = state.clone();
     let handlers = Handlers::new(move |req: SnapshotRequest| {
         let state = snapshot_state.clone();
@@ -170,8 +189,43 @@ fn register(iii: &IIIClient, provider: &str, state: Arc<Mutex<State>>) -> Provid
     .command(move |req: CommandRequest| {
         let state = state.clone();
         async move { Ok(command(&state, &req)) }
+    })
+    .start(move |req: StartRequest| {
+        let (state, runtime, ns, prov) = (
+            start_state.clone(),
+            start_runtime.clone(),
+            ns.clone(),
+            prov.clone(),
+        );
+        async move {
+            let (external_id, created) = {
+                let mut state = state.lock().unwrap();
+                match state.orders.get(&req.order_id).cloned() {
+                    Some(existing) => (existing, None),
+                    None => {
+                        let mut record = new_item(&ns, &prov, &mut state);
+                        if let Some(title) = req.input["title"].as_str() {
+                            record.name = title.to_owned();
+                        }
+                        state
+                            .orders
+                            .insert(req.order_id.clone(), record.external_id.clone());
+                        state
+                            .items
+                            .insert(record.external_id.clone(), record.clone());
+                        (record.external_id.clone(), Some(record))
+                    }
+                }
+            };
+            if let (Some(record), Some(runtime)) = (created, runtime.get()) {
+                runtime.emit_upsert(record).await;
+            }
+            Ok(StartResponse { external_id })
+        }
     });
-    ProviderRuntime::register(iii, manifest, handlers)
+    let registered = ProviderRuntime::register(iii, manifest, handlers);
+    let _ = runtime.set(registered.clone());
+    registered
 }
 
 /// One page: non-terminal activities plus those finished after `since_ms`,
@@ -234,6 +288,13 @@ mod tests {
             s.next = n;
         }
         state
+    }
+
+    #[test]
+    fn the_fake_declares_start_for_its_kind() {
+        let schema = start_input_schema();
+        assert!(crate::validate_start_input(&schema, &json!({ "title": "x" })).is_ok());
+        assert!(crate::validate_start_input(&schema, &json!({ "cmd": "x" })).is_err());
     }
 
     #[test]

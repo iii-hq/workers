@@ -193,6 +193,27 @@ async fn a_provider_is_discovered_observed_snapshotted_and_guarded() {
     .expect("the control plane may command");
     assert_eq!(allowed["status"], json!(CommandStatus::Completed));
 
+    // start: only the control plane; idempotent by order_id; the item is born.
+    assert_eq!(
+        manifest.kinds[0].start_input,
+        Some(iii_activity::testing::start_input_schema())
+    );
+    let start_fn = manifest.start.clone().expect("start declared");
+    let order = json!({
+        "kind": "fake.item", "project": { "id": "prj_1", "folders": [] },
+        "input": { "title": "From cloud" }, "order_id": "ord_1",
+        "by": { "origin": "cloud", "actor": { "type": "user" } }
+    });
+    let denied = call(&other, &start_fn, order.clone()).await;
+    assert!(
+        matches!(&denied, Err(Error::Remote { code, .. }) if code == "FORBIDDEN"),
+        "{denied:?}"
+    );
+    let first = call(&cp, &start_fn, order.clone()).await.unwrap();
+    let again = call(&cp, &start_fn, order).await.unwrap();
+    assert_eq!(first, again, "a repeated order starts nothing new");
+    assert_eq!(fake.external_ids().len(), 6);
+
     for client in [&host, &cp, &other] {
         client.shutdown_async().await;
     }
