@@ -156,7 +156,8 @@ build units (the organization's Hetzner runners, `hetzner-8cpu-once`: a fresh
 group), and `RELEASE_LINUX_RUNNER` the pool of `resolve`, `assemble`, `upload`
 and `manifest`. sandbox-libkrun's Linux build units ignore
 `RELEASE_LINUX_BUILD_RUNNER` and stay on `workers-release-linux-8core`: the
-signed door's release key signs only bytes built on fresh GitHub-hosted VMs.
+signed door's release key signs only bytes built on fresh GitHub-hosted VMs
+(`resolve` stops a run whose matrix puts a door unit on another pool).
 The legacy `rust` self-hosted label is not part of the Workers routing contract.
 
 ### Harness integration recovery and benchmark

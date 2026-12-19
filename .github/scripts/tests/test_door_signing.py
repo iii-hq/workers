@@ -154,8 +154,8 @@ def test_assemble_packs_the_signed_archive_in_place_of_the_built_one() -> None:
 
 MATRIX = {"include": [
     {"unit": "sandbox-libkrun-aarch64-apple-darwin", "kind": "rust-binary", "target": "aarch64-apple-darwin", "runner": "m"},
-    {"unit": "sandbox-libkrun-x86_64-unknown-linux-gnu", "kind": "rust-binary", "target": "x86_64-unknown-linux-gnu", "runner": "l"},
-    {"unit": "sandbox-libkrun-aarch64-unknown-linux-gnu", "kind": "rust-binary", "target": "aarch64-unknown-linux-gnu", "runner": "l"},
+    {"unit": "sandbox-libkrun-x86_64-unknown-linux-gnu", "kind": "rust-binary", "target": "x86_64-unknown-linux-gnu", "runner": "workers-release-linux-8core"},
+    {"unit": "sandbox-libkrun-aarch64-unknown-linux-gnu", "kind": "rust-binary", "target": "aarch64-unknown-linux-gnu", "runner": "workers-release-linux-8core"},
 ]}
 
 
@@ -184,6 +184,30 @@ def test_resolve_selects_the_linux_units_of_a_source_with_the_door(
     assert result["sign"] == ("true" if units else "false")
     assert [row["unit"] for row in json.loads(result["matrix"])["include"]] == units
     assert all(set(row) == {"unit", "target"} for row in json.loads(result["matrix"])["include"])
+
+
+@pytest.mark.parametrize(("worker", "has_door", "code"), [("sandbox-libkrun", True, 1), ("sandbox-libkrun", False, 0), ("state", True, 0)])
+def test_resolve_refuses_a_door_unit_off_the_github_hosted_pool(
+    tmp_path: Path, worker: str, has_door: bool, code: int
+) -> None:
+    # A source whose matrix moves a door unit to another pool (an older
+    # deployment_train.py) gets no sign job: the release key signs only
+    # GitHub-hosted builds.
+    if has_door:
+        (tmp_path / "sandbox-libkrun/crates/iii-door").mkdir(parents=True)
+        (tmp_path / "sandbox-libkrun/crates/iii-door/EPOCH").write_text("1\n")
+    out = tmp_path / "out"
+    out.touch()
+    moved = json.loads(json.dumps(MATRIX))
+    moved["include"][2]["runner"] = "hetzner-8cpu-once"
+    script = step(workflow("build.yml")["jobs"]["resolve"], "Select the units the door's sign job signs")["run"]
+
+    done = run_step(script, {"WORKER": worker, "MATRIX": json.dumps(moved), "GITHUB_OUTPUT": str(out)}, tmp_path)
+
+    assert done.returncode == code, done.stderr
+    if code:
+        assert "workers-release-linux-8core" in done.stdout + done.stderr
+        assert out.read_text() == ""
 
 
 # ── the build unit's raw payloads ────────────────────────────────────────────

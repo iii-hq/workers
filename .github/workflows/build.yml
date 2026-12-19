@@ -173,6 +173,12 @@ jobs:
           set -euo pipefail
           units='[]'
           if [[ "$WORKER" == sandbox-libkrun && -f sandbox-libkrun/crates/iii-door/EPOCH ]]; then
+            # The release key signs only bytes built on the GitHub-hosted pool,
+            # whatever the source's deployment_train.py put in the matrix.
+            if ! jq -e 'all(.include[] | select(.target | endswith("-unknown-linux-gnu")); .runner == "workers-release-linux-8core")' <<<"$MATRIX" >/dev/null; then
+              echo "::error::a door unit builds off workers-release-linux-8core; the release key signs only GitHub-hosted builds"
+              exit 1
+            fi
             units=$(jq -c '[.include[] | select(.target | endswith("-unknown-linux-gnu")) | {unit, target}]' <<<"$MATRIX")
           fi
           {
