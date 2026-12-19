@@ -68,7 +68,10 @@ fn profile(roots: &[(PathBuf, bool)]) -> io::Result<(String, Vec<(CString, CStri
         let access = if *read_only {
             "file-read*"
         } else {
-            "file-read* file-write*"
+            // `file-write*` leaves out `file-write-setugid`: without it a
+            // chmod drops a set-ID bit silently and a clear is EPERM. The
+            // proxy's own rule (`write.rs`, `set_id_refused`) stays the check.
+            "file-read* file-write* file-write-setugid"
         };
         text.push_str(&format!("(allow {access} (subpath (param \"{key}\")))\n"));
         let value = CString::new(path.as_os_str().as_bytes())
@@ -136,7 +139,7 @@ mod tests {
         assert!(text.contains("\n(deny process-info-codesignature)\n"));
         assert!(text.ends_with(&format!(
             "(allow file-read* (subpath (param \"ROOT_0\")))\n\
-             (allow file-read* file-write* (subpath (param \"ROOT_1\")))\n{NO_III}"
+             (allow file-read* file-write* file-write-setugid (subpath (param \"ROOT_1\")))\n{NO_III}"
         )));
         // The paths travel as parameters, never as profile text.
         assert!(!text.contains("/Users/a"));
@@ -189,6 +192,22 @@ mod tests {
             std::fs::symlink_metadata(base.join("rw/.iii")).map(drop),
         );
         report("read-iiii", std::fs::read(base.join("rw/.iiii")).map(drop));
+        // A chmod that reaches the host with the asked mode, set-ID bits too.
+        let chmod = |p: &str, mode: u32| -> std::io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            let path = base.join(p);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+            let got = std::fs::metadata(&path)?.permissions().mode() & 0o7777;
+            if got == mode {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(format!("mode {got:o}")))
+            }
+        };
+        report("setgid-rw", chmod("rw/sg", 0o2644));
+        report("clear-setuid-rw", chmod("rw/su", 0o755));
+        report("setgid-ro", chmod("ro/f", 0o2644));
+        report("setgid-iii", chmod("rw/.iii/f", 0o2644));
         report(
             "spawn",
             std::process::Command::new("/usr/bin/true")
@@ -244,6 +263,12 @@ mod tests {
         std::fs::create_dir(base.as_path().join("rw/.iii")).unwrap();
         std::fs::write(base.as_path().join("rw/.iii/f"), b"x").unwrap();
         std::fs::write(base.as_path().join("rw/.iiii"), b"x").unwrap();
+        for (name, mode) in [("rw/sg", 0o644), ("rw/su", 0o4755)] {
+            use std::os::unix::fs::PermissionsExt;
+            let path = base.as_path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -273,6 +298,8 @@ mod tests {
             "write-rw",
             "held-root",
             "stat-iii",
+            "setgid-rw",
+            "clear-setuid-rw",
             "read-iiii",
         ] {
             assert_eq!(got(name), "ok", "{name}: {text}");
@@ -286,6 +313,8 @@ mod tests {
             "read-iii",
             "read-III",
             "write-iii",
+            "setgid-ro",
+            "setgid-iii",
             "spawn",
             "connect",
             "proc-info",

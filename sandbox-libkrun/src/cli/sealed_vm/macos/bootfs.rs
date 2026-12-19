@@ -12,6 +12,8 @@
 use iii_filesystem::{Context, DirEntry, DynFileSystem, Entry, FsOptions, OpenOptions, stat64};
 use std::ffi::CStr;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 const ENOENT: i32 = 2;
@@ -19,6 +21,9 @@ const EIO: i32 = 5;
 const ENOTDIR: i32 = 20;
 const EISDIR: i32 = 21;
 const EROFS: i32 = 30;
+const ENOSYS: i32 = 38;
+/// `VIRTIO_IOC_EXIT_CODE_REQ`: `_IO('v', 2)` in the Linux guest.
+const EXIT_CODE_REQ: u32 = 0x7602;
 
 const ROOT: u64 = 1;
 const INIT: u64 = 6;
@@ -216,6 +221,29 @@ impl DynFileSystem for BootRoot {
         }
         Ok(())
     }
+
+    /// The guest init reports the VM's exit code with this ioctl on the root
+    /// it held (`iii-init` `sync_and_exit`), as Linux's `/boot` passthrough
+    /// takes it. Without it the VMM exits 0 whatever the workload returned.
+    /// Any other ioctl is ENOSYS.
+    fn ioctl(
+        &self,
+        _: Context,
+        _: u64,
+        _: u64,
+        _: u32,
+        cmd: u32,
+        arg: u64,
+        _: u32,
+        _: u32,
+        exit_code: &Arc<AtomicI32>,
+    ) -> io::Result<Vec<u8>> {
+        if cmd != EXIT_CODE_REQ {
+            return Err(error(ENOSYS));
+        }
+        exit_code.store(arg as i32, Ordering::SeqCst);
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(test)]
@@ -324,5 +352,18 @@ mod tests {
                 .is_err()
         );
         assert!(fs.unlink(ctx(), ROOT, c"init.sealed.krun").is_err());
+    }
+
+    /// The VMM's exit code is the workload's: the init's ioctl stores it.
+    #[test]
+    fn the_exit_code_ioctl_keeps_the_workload_code() {
+        let fs = BootRoot::new(b"init");
+        let code = Arc::new(AtomicI32::new(i32::MAX));
+        let reply = fs.ioctl(ctx(), ROOT, 0, 0, EXIT_CODE_REQ, 3, 0, 0, &code);
+        assert!(reply.unwrap().is_empty());
+        assert_eq!(code.load(Ordering::SeqCst), 3);
+        let other = fs.ioctl(ctx(), ROOT, 0, 0, 0x7603, 9, 0, 0, &code);
+        assert_eq!(other.unwrap_err().raw_os_error(), Some(ENOSYS));
+        assert_eq!(code.load(Ordering::SeqCst), 3);
     }
 }
