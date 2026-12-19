@@ -344,7 +344,7 @@ fn enter(cfg: Config) -> io::Result<()> {
     let build_status = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     // SAFETY: fresh exec: this process owns the validated connected fd.
     let net = unsafe { OwnedFd::from_raw_fd(cfg.net) };
-    let mut builder = msb_krun::VmBuilder::new()
+    let builder = msb_krun::VmBuilder::new()
         .machine(|m| {
             m.vcpus(cfg.cpus)
                 .memory_mib(cfg.mib as usize)
@@ -366,7 +366,7 @@ fn enter(cfg: Config) -> io::Result<()> {
         Some(snapshot) => builder.fs(|f| f.tag("workspace").custom(Box::new(snapshot))),
         None => builder,
     };
-    let builder = builder
+    let mut builder = builder
         .net(|n| n.mac(cfg.mac).unixstream(net))
         .console(|c| {
             c.disable_implicit()
