@@ -10,6 +10,27 @@ use std::process::{Child, Command, Stdio};
 use common::*;
 use serde_json::{Value, json};
 
+/// Kills, on every path (a failing assert included), the busy loops this test
+/// started: the ones whose command line carries its marker.
+struct Loops(String);
+
+impl Drop for Loops {
+    fn drop(&mut self) {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            if String::from_utf8_lossy(&command).contains(&self.0) {
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            }
+        }
+    }
+}
+
 struct Worker(Child);
 
 impl Drop for Worker {
@@ -71,10 +92,12 @@ async fn a_busy_job_shows_its_cpu_on_the_job_and_not_on_the_worker_that_started_
     })
     .await
     .expect("the ide is a provider");
+    let marker = format!("attribution-{}", std::process::id());
+    let _loops = Loops(marker.clone());
     let started = call(
         &caller,
         "shell::exec_bg",
-        json!({ "job_id": "spin", "command": "sh", "args": ["-c", "while :; do :; done"] }),
+        json!({ "job_id": "spin", "command": "sh", "args": ["-c", format!("while :; do :; done # {marker}")] }),
     )
     .await
     .unwrap_or_else(|e| panic!("exec_bg: {e}"));
@@ -164,7 +187,7 @@ async fn an_orphan_whose_ide_is_gone_is_stopped_through_the_system_worker() {
     call(
         &caller,
         "shell::exec_bg",
-        json!({ "job_id": "stray", "command": "sleep", "args": ["600"] }),
+        json!({ "job_id": "stray", "command": "sleep", "args": ["120"] }),
     )
     .await
     .unwrap_or_else(|e| panic!("exec_bg: {e}"));

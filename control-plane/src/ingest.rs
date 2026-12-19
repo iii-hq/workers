@@ -19,6 +19,7 @@ use iii_activity::{
     ActivityRecord, AttentionRecord, EventOp, ProviderEvent, SnapshotPage, SnapshotResponse,
 };
 use rusqlite::Connection;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::graph;
@@ -44,6 +45,8 @@ pub struct Applied {
     pub changed: usize,
     /// The activities written, for the checks that follow the commit.
     pub touched: Vec<String>,
+    /// Events ahead of a gap were applied: if the gap stays, ask for a snapshot.
+    pub gap: bool,
 }
 
 pub const CREATED: &str = "control-plane::on-activity-created";
@@ -319,11 +322,53 @@ pub fn rederive(
     Ok(changed)
 }
 
+/// Where an event stands in its provider's order: `(instance_started_at, seq)`.
+type Stand = (i64, i64);
+
+/// `Some` for what an event carries; a snapshot's items stand at its `as_of_seq`.
+struct Order {
+    stand: Stand,
+    /// A snapshot: it also yields to a closed item, which it never reopens.
+    snapshot: bool,
+}
+
+fn attention_stand(
+    conn: &Connection,
+    id: &str,
+) -> std::result::Result<Option<Stand>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT COALESCE(seq_instance,0), COALESCE(seq,0) FROM attention WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+fn tombstone(conn: &Connection, id: &str) -> std::result::Result<Option<Stand>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT seq_instance, seq FROM attention_tombstones WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
 fn attention_set(
     conn: &Connection,
     item: &AttentionRecord,
+    order: &Order,
     out: &mut Applied,
 ) -> std::result::Result<(), rusqlite::Error> {
+    // What is stored for this item (or its tombstone) already stands at or past
+    // this event: a late older set never reopens what a newer clear closed.
+    let stored = attention_stand(conn, &item.id)?;
+    let stone = tombstone(conn, &item.id)?;
+    let beats = |known: Option<Stand>| {
+        known.is_none_or(|k| order.stand > k || (order.snapshot && order.stand == k))
+    };
+    if !(beats(stored) && beats(stone)) {
+        return Ok(());
+    }
     // The provider owns the item's content; an item answered or cleared
     // never reopens from a late repeat of the same event.
     let closed: bool = conn
@@ -339,6 +384,10 @@ fn attention_set(
     }
     let rev = rows::next_rev(conn)?;
     rows::attention_put(conn, item, rev)?;
+    conn.execute(
+        "UPDATE attention SET seq_instance = ?2, seq = ?3 WHERE id = ?1",
+        params![item.id, order.stand.0, order.stand.1],
+    )?;
     out.emits.push(Emit {
         function: ATTENTION,
         payload: json!(AttentionEvent {
@@ -357,10 +406,30 @@ fn attention_clear(
     conn: &Connection,
     id: &str,
     now: i64,
+    stand: Stand,
     out: &mut Applied,
 ) -> std::result::Result<(), rusqlite::Error> {
+    match attention_stand(conn, id)? {
+        // Not here yet: its set may still come, older than this clear.
+        None => {
+            if tombstone(conn, id)?.is_none_or(|k| stand > k) {
+                conn.execute(
+                    "INSERT OR REPLACE INTO attention_tombstones (id, seq_instance, seq) VALUES (?1, ?2, ?3)",
+                    params![id, stand.0, stand.1],
+                )?;
+            }
+            return Ok(());
+        }
+        Some(known) if known >= stand => return Ok(()),
+        Some(_) => {}
+    }
     let rev = rows::next_rev(conn)?;
-    if rows::attention_close(conn, id, now, rev)? {
+    let closed = rows::attention_close(conn, id, now, rev)?;
+    conn.execute(
+        "UPDATE attention SET seq_instance = ?2, seq = ?3 WHERE id = ?1",
+        params![id, stand.0, stand.1],
+    )?;
+    if closed {
         let (kind, severity): (String, String) = conn.query_row(
             "SELECT COALESCE(kind,''), COALESCE(severity,'') FROM attention WHERE id = ?1",
             [id],
@@ -381,8 +450,70 @@ fn attention_clear(
     Ok(())
 }
 
+/// Closes the open attention items of `source` that a complete snapshot did
+/// not list (a clear the control plane never got). Items written after the
+/// snapshot began (`cp_rev` above `started_rev`) are newer than it and stay.
+pub fn close_unlisted_attention(
+    conn: &Connection,
+    source: &str,
+    listed: &std::collections::HashSet<String>,
+    started_rev: i64,
+    now: i64,
+) -> std::result::Result<Applied, rusqlite::Error> {
+    let mut out = Applied::default();
+    let mut statement = conn.prepare(
+        "SELECT id, COALESCE(kind,''), COALESCE(severity,'') FROM attention
+         WHERE source = ?1 AND state = 'open' AND COALESCE(cp_rev, 0) <= ?2",
+    )?;
+    let open: Vec<(String, String, String)> = statement
+        .query_map(params![source, started_rev], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    for (id, kind, severity) in open {
+        if listed.contains(&id) {
+            continue;
+        }
+        let rev = rows::next_rev(conn)?;
+        conn.execute(
+            "UPDATE attention SET state = 'resolved', resolved_at = ?2, resolved_by = ?3, cp_rev = ?4
+             WHERE id = ?1 AND state = 'open'",
+            params![
+                id,
+                now,
+                json!({ "type": "system", "reason": "provider_no_longer_lists_it" }).to_string(),
+                rev
+            ],
+        )?;
+        out.emits.push(Emit {
+            function: ATTENTION,
+            payload: json!(AttentionEvent {
+                item_id: id,
+                op: "clear".into(),
+                cp_rev: rev,
+                kind,
+                severity,
+            }),
+        });
+        out.changed += 1;
+    }
+    Ok(out)
+}
+
 /// Applies one event of `provider`. Unknown providers are ignored: discovery
 /// registers a provider before it observes it.
+/// Drops what the contiguous mark has reached and moves it up over `beyond`.
+fn advance(state: &mut ProviderRec) {
+    let mark = state.last_seq;
+    state.beyond.retain(|seq| *seq > mark);
+    state.beyond.sort_unstable();
+    state.beyond.dedup();
+    while state.beyond.first() == Some(&(state.last_seq + 1)) {
+        state.last_seq += 1;
+        state.beyond.remove(0);
+    }
+}
+
 pub fn apply_event(
     store: &Store,
     namespace: &str,
@@ -397,18 +528,22 @@ pub fn apply_event(
         };
         let seq = event.seq as i64;
         let same = state.instance_id == event.instance_id;
-        if same && seq <= state.last_seq {
-            return Ok(out);
-        }
-        if !same {
+        let mut gap = false;
+        if same {
+            // A repeat is an event already applied: at or below the contiguous
+            // mark, or recorded beyond it. Anything else applies, in whatever
+            // order it came: each record and item keeps its own order.
+            if seq <= state.last_seq || state.beyond.contains(&seq) {
+                return Ok(out);
+            }
+        } else {
             if event.instance_started_at < state.instance_started_at {
                 return Ok(out); // a straggler of an instance that is gone
             }
             // A provider never snapshotted has its first snapshot on the way.
             out.resync = !state.instance_id.is_empty();
-        } else if seq > state.last_seq + 1 {
-            out.resync = true;
         }
+        let stand: Stand = (event.instance_started_at, seq);
         match event.op {
             EventOp::Upsert => {
                 if let Some(record) = &event.activity {
@@ -417,7 +552,11 @@ pub fn apply_event(
             }
             EventOp::AttentionSet => {
                 if let Some(item) = &event.attention {
-                    attention_set(conn, item, &mut out)?;
+                    let order = Order {
+                        stand,
+                        snapshot: false,
+                    };
+                    attention_set(conn, item, &order, &mut out)?;
                 }
             }
             EventOp::AttentionClear => {
@@ -426,14 +565,22 @@ pub fn apply_event(
                     .as_deref()
                     .or(event.attention.as_ref().map(|a| a.id.as_str()))
                 {
-                    attention_clear(conn, id, now, &mut out)?;
+                    attention_clear(conn, id, now, stand, &mut out)?;
                 }
             }
             EventOp::Unknown => {}
         }
-        state.instance_id = event.instance_id.clone();
-        state.instance_started_at = event.instance_started_at;
-        state.last_seq = seq;
+        if same {
+            state.beyond.push(seq);
+            advance(&mut state);
+            gap = !state.beyond.is_empty();
+        } else {
+            state.instance_id = event.instance_id.clone();
+            state.instance_started_at = event.instance_started_at;
+            state.last_seq = seq;
+            state.beyond.clear();
+        }
+        out.gap = gap;
         state.last_event_at = Some(now);
         if state.status != "invalid" {
             state.status = "connected".into();
@@ -470,8 +617,12 @@ pub fn apply_page(
                 &mut out,
             )?;
         }
+        let order = Order {
+            stand: (page.instance_started_at, page.as_of_seq as i64),
+            snapshot: true,
+        };
         for item in &page.attention {
-            attention_set(conn, item, &mut out)?;
+            attention_set(conn, item, &order, &mut out)?;
         }
         if same {
             state.last_seq = state.last_seq.max(page.as_of_seq as i64);
@@ -479,7 +630,9 @@ pub fn apply_page(
             state.instance_id = page.instance_id.clone();
             state.instance_started_at = page.instance_started_at;
             state.last_seq = page.as_of_seq as i64;
+            state.beyond.clear();
         }
+        advance(&mut state);
         state.last_snapshot_at = Some(now);
         if state.status != "invalid" {
             state.status = "connected".into();
@@ -570,6 +723,7 @@ pub fn provider_rec(
         instance_id: String::new(),
         instance_started_at: 0,
         last_seq: 0,
+        beyond: Vec::new(),
         manifest: Some(manifest),
         status: "connected".into(),
         last_event_at: None,
@@ -577,6 +731,9 @@ pub fn provider_rec(
         error: None,
     }
 }
+
+#[cfg(test)]
+mod order_tests;
 
 #[cfg(test)]
 mod tests {
@@ -637,13 +794,31 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_applies_and_asks_for_a_snapshot() {
+    fn a_gap_applies_and_waits_for_what_is_in_between() {
         let store = store_with_provider();
         apply_event(&store, "default", "shell", &event("i1", 10, 1, job("a")), 1).unwrap();
-        let gap =
+        let ahead =
             apply_event(&store, "default", "shell", &event("i1", 10, 5, job("b")), 2).unwrap();
-        assert!(gap.resync);
-        assert_eq!(gap.changed, 1, "the event is applied all the same");
+        assert!(ahead.gap, "a gap is open");
+        assert!(!ahead.resync, "reordering may fill it: no snapshot yet");
+        assert_eq!(ahead.changed, 1, "the event is applied all the same");
+        for seq in [3, 2, 4] {
+            let late = apply_event(
+                &store,
+                "default",
+                "shell",
+                &event("i1", 10, seq, job(&format!("c{seq}"))),
+                3,
+            )
+            .unwrap();
+            assert_eq!(late.changed, 1, "a late event of seq {seq} is not a repeat");
+            assert_eq!(late.gap, seq != 4);
+        }
+        let provider = store
+            .with_conn(|c| rows::provider_get(c, "default", "shell"))
+            .unwrap()
+            .unwrap();
+        assert_eq!((provider.last_seq, provider.beyond.len()), (5, 0));
     }
 
     #[test]

@@ -30,6 +30,9 @@ pub struct Ctx {
     projects: Mutex<Option<Vec<serde_json::Value>>>,
 }
 
+/// How long events ahead of a gap may wait for the ones in between.
+const GAP_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+
 impl Ctx {
     /// The receiver is consumed by [`crate::recovery::run_resync`].
     pub fn new(
@@ -114,8 +117,29 @@ impl Ctx {
         if applied.resync {
             self.request_resync(namespace, provider);
         }
+        if applied.gap {
+            self.check_gap_later(namespace, provider);
+        }
         self.send(applied.emits).await;
         self.followed(&applied.touched).await;
+    }
+
+    /// Events came ahead of a gap. Reordering fills it in a moment; one that
+    /// stays means events were lost, and a snapshot repairs them.
+    fn check_gap_later(self: &Arc<Self>, namespace: &str, provider: &str) {
+        let (ctx, namespace, provider) = (self.clone(), namespace.to_owned(), provider.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(GAP_GRACE).await;
+            let stays = ctx
+                .store
+                .with_conn(|c| crate::store::rows::provider_get(c, &namespace, &provider))
+                .ok()
+                .flatten()
+                .is_some_and(|p| !p.beyond.is_empty());
+            if stays {
+                ctx.request_resync(&namespace, &provider);
+            }
+        });
     }
 
     /// What follows a commit that wrote `touched`: the items derived from the

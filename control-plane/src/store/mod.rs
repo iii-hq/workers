@@ -17,7 +17,11 @@ pub const DB_FILE: &str = "control-plane.db";
 pub const DEFAULT_DATA_DIR: &str = "./data/control-plane";
 
 /// Migrations in order; the user_version after migration `n` is `n`.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema_2.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("schema_2.sql"),
+    include_str!("schema_3.sql"),
+];
 
 /// The columns [`summary_row`] reads.
 pub const SUMMARY_COLUMNS: &str =
@@ -403,7 +407,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 2);
+        assert_eq!(first.schema_version().unwrap(), 3);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);

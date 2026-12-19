@@ -29,6 +29,8 @@ struct Outcome {
     reason: Option<String>,
     result: Option<Value>,
     activity_id: Option<String>,
+    /// The provider's own words, kept with the audit row.
+    detail: Option<String>,
 }
 
 fn refused(reason: &str) -> Outcome {
@@ -37,7 +39,27 @@ fn refused(reason: &str) -> Outcome {
         reason: Some(reason.into()),
         result: None,
         activity_id: None,
+        detail: None,
     }
+}
+
+/// A refusal that carries the provider's own words in `result.message`.
+fn refused_with(code: &str, message: &str) -> Outcome {
+    let text: String = message.trim().chars().take(200).collect();
+    Outcome {
+        status: "refused",
+        reason: Some(code.to_owned()),
+        result: Some(json!({ "message": text })),
+        activity_id: None,
+        detail: Some(text),
+    }
+}
+
+/// What a provider says when it refuses the input: `invalid_input: <why>`.
+fn input_refusal(message: &str) -> Option<&str> {
+    let message = message.trim();
+    let message = message.strip_prefix("handler error: ").unwrap_or(message);
+    message.strip_prefix("invalid_input: ")
 }
 
 fn failed(reason: &str) -> Outcome {
@@ -46,6 +68,7 @@ fn failed(reason: &str) -> Outcome {
         reason: Some(reason.into()),
         result: None,
         activity_id: None,
+        detail: None,
     }
 }
 
@@ -55,6 +78,7 @@ fn completed(result: Value) -> Outcome {
         reason: None,
         result: Some(result),
         activity_id: None,
+        detail: None,
     }
 }
 
@@ -159,11 +183,11 @@ fn record(ctx: &Ctx, command: &Command, target: &str, outcome: &Outcome) {
     let _ = ctx.store.with_conn(|conn| {
         conn.execute(
             "INSERT OR IGNORE INTO remote_commands
-               (id, kind, target, issued_by, issued_at, expires_at, status, reason, received_at, finished_at, activity_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10)",
+               (id, kind, target, issued_by, issued_at, expires_at, status, reason, received_at, finished_at, activity_id, detail)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11)",
             params![
                 command.id, command.kind, target, command.platform, command.issued_at,
-                command.expires_at, outcome.status, outcome.reason, now, outcome.activity_id
+                command.expires_at, outcome.status, outcome.reason, now, outcome.activity_id, outcome.detail
             ],
         )
         .map(|_| ())
@@ -516,10 +540,16 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
         }),
     )
     .await;
-    let response = started
-        .ok()
-        .and_then(|v| serde_json::from_value::<StartResponse>(v).ok());
-    let Some(response) = response else {
+    let started = match started {
+        Ok(answer) => answer,
+        // The provider looked at the input and said no (e.g. "no default
+        // model"): that is `invalid_input`, with its words as the reason.
+        Err(Error::Remote { message, .. }) if input_refusal(&message).is_some() => {
+            return refused_with("invalid_input", input_refusal(&message).unwrap_or_default());
+        }
+        Err(_) => return failed("start_failed"),
+    };
+    let Ok(response) = serde_json::from_value::<StartResponse>(started) else {
         return failed("start_failed");
     };
     let activity = activity_id(
@@ -542,5 +572,6 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
         reason: None,
         result: Some(json!({ "state": "started", "activity_id": activity })),
         activity_id: Some(activity),
+        detail: None,
     }
 }

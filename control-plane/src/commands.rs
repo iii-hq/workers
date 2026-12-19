@@ -1055,13 +1055,82 @@ fn adopt(ctx: &Ctx, plan: &Plan) -> Vec<Value> {
         .collect()
 }
 
-/// Everything the audit keeps of the commands, newest first.
+/// What a reason code of a command from iii cloud says to a person.
+pub fn remote_reason_text(code: &str) -> &'static str {
+    match code {
+        "sharing_off" => "Sharing with iii cloud is off on this machine.",
+        "grant_off" => "This machine does not allow that from iii cloud.",
+        "kind_not_allowed" => "This machine does not accept that kind of work from iii cloud.",
+        "project_not_shared" => "The project is not shared with iii cloud.",
+        "expired" => "The command arrived after it expired.",
+        "duplicate" => "iii cloud sent this command before.",
+        "action_not_allowed" => "iii cloud may not do that on this machine.",
+        "item_not_found" => "The item is not here any more.",
+        "item_closed" => "The item was already answered.",
+        "preview_unknown" => "The preview is not one iii cloud made.",
+        "provider_unavailable" => "Nothing connected here can start that kind of work.",
+        "cannot_open" => "This machine could not open the work that was sent.",
+        "invalid_input" => "The input was refused.",
+        "busy" => "This machine cannot start it now.",
+        "budget" => "A budget does not allow it.",
+        "start_failed" => "The work could not be started.",
+        "invalid_command" => "The command was malformed.",
+        "unknown_kind" => "This machine does not know that command.",
+        _ => "",
+    }
+}
+
+/// What iii cloud asked of this machine, newest first: the audit of
+/// `remote_commands` (commands and work offers), not only what ran.
+fn list_remote(
+    store: &Store,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> DbResult<(Vec<Value>, Option<String>)> {
+    let limit = limit.unwrap_or(100).clamp(1, 500) as usize;
+    let offset: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+    store.with_conn(|conn| {
+        let mut statement = conn.prepare(
+            "SELECT id, kind, target, issued_by, issued_at, status, reason, received_at, finished_at, activity_id, detail
+             FROM remote_commands ORDER BY received_at DESC, id LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = statement
+            .query_map(params![limit as i64 + 1, offset as i64], |r| {
+                let status: Option<String> = r.get(5)?;
+                let reason: Option<String> = r.get(6)?;
+                let result = match status.as_deref() {
+                    Some("completed") => "accepted".to_owned(),
+                    Some(other) => other.to_owned(),
+                    None => "unknown".to_owned(),
+                };
+                Ok(json!({
+                    "command_id": r.get::<_, String>(0)?, "origin": "cloud",
+                    "kind": r.get::<_, Option<String>>(1)?, "target": r.get::<_, Option<String>>(2)?,
+                    "issued_by": r.get::<_, Option<String>>(3)?, "issued_at": r.get::<_, Option<i64>>(4)?,
+                    "result": result, "status": status,
+                    "reason": reason, "text": reason.as_deref().map(remote_reason_text).unwrap_or(""),
+                    "received_at": r.get::<_, Option<i64>>(7)?, "finished_at": r.get::<_, Option<i64>>(8)?,
+                    "activity_id": r.get::<_, Option<String>>(9)?,
+                    "detail": r.get::<_, Option<String>>(10)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let more = rows.len() > limit;
+        Ok((rows.into_iter().take(limit).collect(), more.then(|| (offset + limit).to_string())))
+    })
+}
+
+/// Everything the audit keeps of the commands, newest first. `cloud` lists
+/// what iii cloud sent, refused ones included.
 pub fn list(
     store: &Store,
     origin: Option<&str>,
     cursor: Option<&str>,
     limit: Option<u32>,
 ) -> DbResult<(Vec<Value>, Option<String>)> {
+    if origin == Some("cloud") {
+        return list_remote(store, cursor, limit);
+    }
     let limit = limit.unwrap_or(100).clamp(1, 500) as usize;
     let offset: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
     store.with_conn(|conn| {
