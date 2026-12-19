@@ -837,6 +837,7 @@ fn the_readers_abort_never_blocks_on_a_full_stream() {
         n
     };
     let mut calls = Vec::new();
+    #[cfg_attr(target_os = "linux", allow(unused_labels))]
     'fill: while queued() < sndbuf {
         let before = queued();
         let v = view.clone();
