@@ -8,6 +8,7 @@
 use super::*;
 
 const CASE: &str = "reclaim::a_claim_left_by_a_killed_adapter_is_released_for_the_next_start";
+const GRACEFUL: &str = "reclaim::a_graceful_adapter_exit_lets_the_boot_owner_retire_its_leaf";
 /// In the re-exec that is the killed adapter: the fixture root and the gate.
 const ROOT: &str = "PRIVATE_KILLED_ADAPTER_ROOT";
 const GATE: &str = "PRIVATE_KILLED_ADAPTER_GATE";
@@ -84,6 +85,84 @@ async fn a_claim_left_by_a_killed_adapter_is_released_for_the_next_start() {
         assert_eq!(stages().len(), 1);
         stop(&vms, &run).await;
         assert!(stages().is_empty() && !claim.exists());
+    })
+    .await
+    .unwrap();
+}
+
+/// Soak S4: at a graceful exit the adapter's SDK drops its runtime, where the
+/// sealed start and the run's waiter run, while the run is live. The boot
+/// owner sees its lifeline end and retires its leaf (here 500 ms later, as a
+/// jail's ordered end can); the drop never kills it before that.
+#[tokio::test]
+async fn a_graceful_adapter_exit_lets_the_boot_owner_retire_its_leaf() {
+    if !isolated(GRACEFUL) {
+        return;
+    }
+    tokio::time::timeout(LIMIT * 2, async {
+        let f = Fixture::new();
+        std::fs::create_dir(f.root.join("notes")).unwrap();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let gate = listener.local_addr().unwrap();
+        let gate = gate.as_pathname().unwrap().to_owned();
+        let mut req = f.req("graceful", None, false);
+        req.seal.mounts = vec![SealMount {
+            host_path: f.root.join("notes").to_str().unwrap().into(),
+            guest_path: "/notes".into(),
+            kind: SealMountKind::Directory,
+            read_only: true,
+        }];
+        req.env.insert(SLOW_RETIRE.into(), "1".into());
+        // The SDK's runtime: on a thread of its own, as `iii-connection`.
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (exit, exiting) = std::sync::mpsc::channel::<()>();
+        let sdk = std::thread::spawn({
+            let vms = vms.clone();
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let start = vms.start_sealed_with(
+                    req,
+                    || Ok(SealBoundary::Jail),
+                    move |ends| inert_command(ends, &gate),
+                );
+                let run = runtime.block_on(start).map(|r| r.run);
+                let _ = started.send(run.map_err(|e| e.to_string()));
+                let _ = exiting.recv();
+                drop(runtime);
+            }
+        });
+        let mut peer = at_gate(&listener, &[]).await;
+        peer.write_u8(b'R').await.unwrap();
+        ready.await.unwrap().unwrap();
+        exit.send(()).unwrap();
+        tokio::task::spawn_blocking(move || sdk.join().unwrap())
+            .await
+            .unwrap();
+        let stages: Vec<_> = std::fs::read_dir(&vms.base)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b".sealed-stage-")
+            })
+            .map(|e| e.path())
+            .collect();
+        let [stage] = &stages[..] else {
+            panic!("one staging folder: {stages:?}");
+        };
+        let boot = std::fs::read(stage.join(".sealed-boot-v1")).unwrap();
+        whole_end(&serde_json::from_slice(&boot).unwrap()).await;
+        let leaf = std::fs::read(stage.join(".sealed-leaf-drain-v1")).unwrap();
+        assert_eq!(
+            leaf[0], 1,
+            "the boot owner was killed before it retired its leaf"
+        );
+        drop(peer);
     })
     .await
     .unwrap();

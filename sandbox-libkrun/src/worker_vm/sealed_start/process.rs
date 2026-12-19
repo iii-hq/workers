@@ -30,9 +30,9 @@ const BOOT_STOP_GRACE: Duration = DRAIN_GRACE;
 const REAP_WAIT: Duration = Duration::from_secs(30);
 
 /// A dropped waiter never kills the boot owner. The waiter holds the boot
-/// owner's lifeline with its `Child`, so every drop (the adapter's exit, where
-/// the SDK's runtime drops its tasks; a dropped start) ends the lifeline, and
-/// the boot owner stops the run and retires its leaf itself. A kill there can
+/// owner's lifeline with its `Child`, so its drop (at the adapter's exit, the
+/// SDK's runtime drops its tasks) ends the lifeline, and the boot owner stops
+/// the run and retires its leaf itself. A kill there can
 /// come before the retire and leave the leaf allocating: no later adapter can
 /// prove that run's end. The stop's escalation (`reap_boot`) still kills.
 pub(super) const BOOT_KILL_ON_DROP: bool = false;
@@ -1069,9 +1069,18 @@ mod tests {
             });
             waiters.block_on(tokio::task::yield_now());
             drop(waiters);
-            let mut text = String::new();
-            said.read_to_string(&mut text).unwrap();
-            assert_eq!(text, "D", "the boot owner was killed before its retire");
+            // Bounded: the fake's end closes the pipe.
+            let (text, read) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut all = Vec::new();
+                let _ = text.send(said.read_to_end(&mut all).map(|_| all));
+            });
+            let said = read.recv_timeout(HANG).expect("the fake hung").unwrap();
+            assert_eq!(
+                said.last(),
+                Some(&b'D'),
+                "killed before its retire: {said:?}"
+            );
         }
     }
 
