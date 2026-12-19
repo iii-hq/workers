@@ -159,7 +159,8 @@ VMs. The feature comes with two routes:
   the leaf (a kill of the whole unit at once, or of the adapter and the boot
   owner, or a stop timeout) proves nothing. The adapter never kills a boot
   owner when it lets go of it (its own exit included): the boot owner sees
-  its lifeline end, stops the run and retires the leaf. Else
+  its lifeline end, stops the run and retires the leaf, unless Compose's
+  SIGKILL after its stop timeout (10 s) comes first. Else
   the start of that key is S501 "state key already has a write generation",
   with why and what to do: restart the adapter that holds it, start again
   when a process of the run has ended, or, when the end cannot be proved (a

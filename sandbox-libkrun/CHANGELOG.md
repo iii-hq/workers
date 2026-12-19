@@ -410,17 +410,20 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   of the adapter and the boot owner at once) still keeps the claim, with
   the refusal's remedy. The `iii-jail` launcher is unchanged: no root step
   to run again.
-- **A graceful restart of the adapter no longer locks a sealed key.** A
-  `compose::restart` of the adapter (SIGTERM, no kill) while a sealed
-  worker ran locked its key about once in 150 restarts: the leaf witness
-  stayed allocating, and every later start was S501 "its cgroup leaf was
-  not confirmed retired". At its exit the adapter's SDK runtime dropped the
+- **A graceful stop of the adapter no longer locks a sealed key when the
+  run stops within Compose's stop timeout.** A `compose::restart` of the
+  adapter (SIGTERM, no kill) while a sealed worker ran locked its key about
+  once in 150 restarts, and a `kill -9` of Compose (its reaper sends
+  SIGTERM to each group) about 4 times in 100: the leaf witness stayed
+  allocating, and every later start was S501 "its cgroup leaf was not
+  confirmed retired". At its exit the adapter's SDK runtime dropped the
   run's waiter, and the waiter's drop killed the boot owner (`kill_on_drop`)
   while it was still stopping the run, before it retired the leaf. The
   adapter no longer kills a boot owner when it lets go of it: the boot
   owner's lifeline ends with the waiter, and the boot owner stops the run
-  and retires the leaf itself. The stop's escalation after its grace still
-  kills.
+  and retires the leaf itself (about 30 ms). The stop's escalation after its
+  grace still kills. Compose's SIGKILL after its stop timeout (10 s) still
+  reaches a boot owner that takes longer than that, as before.
 - **A VM worker with exact files that ends by itself no longer holds its
   key.** The boot owner wrote the exact files' end proof only for the VMM's
   exit 0. A workload that exited with another code (before or after it
