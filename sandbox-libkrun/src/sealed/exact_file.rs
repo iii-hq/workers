@@ -26,6 +26,12 @@ pub(crate) fn reserve_descriptors(files: usize) -> std::io::Result<()> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // macOS: the kernel holds no more than `kern.maxfilesperproc` whatever
+    // the hard limit says (often unlimited), and clamps a higher soft one.
+    #[cfg(target_os = "macos")]
+    {
+        limit.rlim_max = limit.rlim_max.min(max_files_per_process()?);
+    }
     let soft = raised(limit.rlim_cur, limit.rlim_max, files)?;
     if soft != limit.rlim_cur {
         limit.rlim_cur = soft;
@@ -35,6 +41,26 @@ pub(crate) fn reserve_descriptors(files: usize) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn max_files_per_process() -> std::io::Result<libc::rlim_t> {
+    let mut max: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>();
+    // SAFETY: a C name and an int-sized output with its length.
+    if unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut max).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    libc::rlim_t::try_from(max).map_err(|_| std::io::Error::other("kern.maxfilesperproc"))
 }
 
 /// The new soft limit (the hard one), or the refusal.
