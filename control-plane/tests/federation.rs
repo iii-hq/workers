@@ -176,10 +176,11 @@ async fn world() -> Option<World> {
 
 impl World {
     async fn put(&self, record: ActivityRecord) {
-        let mut list = self.held.lock().unwrap();
-        list.retain(|r| r.id != record.id);
-        list.push(record.clone());
-        drop(list);
+        {
+            let mut list = self.held.lock().unwrap();
+            list.retain(|r| r.id != record.id);
+            list.push(record.clone());
+        }
         self.runtime.emit_upsert(record).await;
     }
 

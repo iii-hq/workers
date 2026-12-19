@@ -25,7 +25,7 @@ pub const SUMMARY_COLUMNS: &str =
     owner_id, management, desired_state, observed_state, health, reason, capabilities, started_at,
     finished_at, cp_rev, listening_ports,
     (SELECT COUNT(*) FROM attention a WHERE a.activity_id = activities.id AND a.state = 'open'),
-    cpu_permille, rss_bytes";
+    cpu_permille, rss_bytes, CASE WHEN work_id IS NOT NULL THEN 1 END";
 
 pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary> {
     let owner_type: Option<String> = row.get(8)?;
@@ -61,6 +61,7 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
         rss_bytes: row.get::<_, Option<i64>>(22)?.map(|b| b as u64),
         ports: (!ports.is_empty()).then_some(ports),
         attention_count: row.get::<_, i64>(20)? as u32,
+        from_cloud: row.get::<_, Option<i64>>(23)?.map(|_| true),
         cp_rev: row.get::<_, Option<i64>>(18)?.unwrap_or(0),
     })
 }

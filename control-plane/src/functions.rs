@@ -175,21 +175,31 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
             .map_err(db)
         },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "activities::explain",
         "Why an activity exists and what stopping it would affect.",
-        |ctx, req: ActivityIdRequest| {
-            queries::explain(
+        |ctx, req: ActivityIdRequest| async move {
+            let mut out = queries::explain(
                 &ctx.store,
                 &req.activity_id,
-                read_scope(ctx).as_ref(),
+                read_scope(&ctx).as_ref(),
                 now_ms(),
             )
             .map_err(db)?
-            .ok_or_else(|| not_found("activity"))
-            .map(Json)
+            .ok_or_else(|| not_found("activity"))?;
+            // The project's name is the harness's: the cache holds it.
+            let id = out["activity"]["project"]["id"].as_str().map(str::to_owned);
+            if let Some(id) = id {
+                let name = crate::federation::known_projects(&ctx)
+                    .await
+                    .into_iter()
+                    .find(|(known, _)| *known == id)
+                    .map(|(_, name)| name);
+                out["activity"]["project"]["name"] = serde_json::json!(name);
+            }
+            Ok(Json(out))
         },
     );
     register(

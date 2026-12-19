@@ -75,7 +75,10 @@ impl Info {
         matches!(self.state.as_str(), "stopped" | "completed" | "failed")
     }
     fn item(&self) -> Value {
-        json!({ "activity_id": self.id, "name": self.name, "label": self.label })
+        json!({
+            "activity_id": self.id, "name": self.name, "label": self.label, "kind": self.kind,
+            "parent_id": self.parent_id, "project_id": self.project_id, "observed_state": self.state,
+        })
     }
 }
 

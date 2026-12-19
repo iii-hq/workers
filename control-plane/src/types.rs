@@ -90,6 +90,9 @@ pub struct ActivitySummary {
     pub rss_bytes: Option<u64>,
     pub ports: Option<Vec<u16>>,
     pub attention_count: u32,
+    /// `true` on an activity created from an order of iii cloud (§7.11); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_cloud: Option<bool>,
     pub cp_rev: i64,
 }
 
