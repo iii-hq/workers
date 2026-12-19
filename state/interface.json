@@ -793,10 +793,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "state::ui-content: the check found no registration of it in the code that the scan reads (the scan cannot read the id at src/functions.rs:1055, src/functions.rs:1084, src/functions.rs:1114)"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
