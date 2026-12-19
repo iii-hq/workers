@@ -131,6 +131,14 @@ pub const BACKGROUND_SUFFIXES: [&str; 4] = [
     "::background::on-changed",
 ];
 
+/// What an ACP harness registers for the agent options a chat picked: the person's composer reads and sets them; agents may not (they would loosen another agent's mode).
+pub const OPTIONS_SUFFIXES: [&str; 4] = [
+    "::harness::options::get",
+    "::harness::options::set",
+    "::harness::options::reset",
+    "::harness::options::on-changed",
+];
+
 /// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
 pub const RELEASE_SUFFIX: &str = "::harness::release";
 

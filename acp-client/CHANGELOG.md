@@ -57,6 +57,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A
   failed or slow delete does not change the probe's result.
+- **A mode and options per chat.** Each agent registers the internal
+  functions `acp-<key>::harness::options::get`, `::set`, `::reset` and
+  `::on-changed`, which keep the agent's mode and its other options for one
+  chat, in state scope `acp_client_options`. A turn sets the chat's values,
+  else the entry's `mode`. A mode picked in a chat wins over `auto_allow`
+  there: its permission requests show as cards, and between turns they are
+  answered `cancelled` with a notice line. `harness::release` empties the
+  chat's options and tells the windows, and a message sent into a running
+  Codex turn after a change of them waits for the next turn. See "Options in
+  a chat" in the README.
 
 ### Removed
 
@@ -75,6 +85,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **A mode the agent left by itself stays left.** When an agent changes its
+  mode on its own, the next message no longer sets the entry's `mode` again.
+  One chat's mode no longer becomes the mode every other chat of the agent
+  shows. A permission request between turns that is answered `cancelled`
+  gets a notice line in the chat. The notice of a declined request in a turn
+  no longer points to the acp-client settings for the mode.
 - **Effort from a `thinking` option.** An agent with no option of category
   `thought_level` gets its effort from a select of category `thinking`, as
   Mistral Vibe sends it, when that select offers an effort level other than

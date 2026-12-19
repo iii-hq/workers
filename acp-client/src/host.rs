@@ -161,3 +161,111 @@ pub async fn state_set(
         .await
         .map(drop)
 }
+
+pub async fn state_delete(host: &dyn Host, scope: &str, key: &str) -> Result<(), String> {
+    let payload = json!({"scope": scope, "key": key});
+    host.call("state::delete", payload, STATE_TIMEOUT_MS)
+        .await
+        .map(drop)
+}
+
+/// Reserves the chats' options for this worker: the record decides a chat's
+/// mode and whether it asks, so nobody with the public `state::*` functions
+/// may write it. Claiming again is a no-op. One at a time: the state worker
+/// answers a second claim before the accessors of the first exist.
+pub async fn claim_private_scope(host: &dyn Host) -> Result<(), String> {
+    static CLAIMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = CLAIMING.lock().await;
+    let payload = json!({"functions_prefix": "acp-client", "scopes": [crate::options::SCOPE]});
+    host.call("state::claim-namespace", payload, STATE_TIMEOUT_MS)
+        .await
+        .map(drop)
+        .map_err(|e| format!("state::claim-namespace: {e}"))
+}
+
+/// Calls the `accessor` the state worker registers for the claimed scope. It
+/// may have started after this worker, or lost the claim with a volatile
+/// store: then this claims and calls once more.
+async fn private(host: &dyn Host, accessor: &str, payload: Value) -> Result<Value, String> {
+    let id = format!("acp-client::state::{accessor}");
+    let answer = host.call(&id, payload.clone(), STATE_TIMEOUT_MS).await;
+    let unclaimed = |e: &String| {
+        ["not found", "function_not_found", "INVALID_SCOPE"]
+            .iter()
+            .any(|code| e.contains(code))
+    };
+    if !answer.as_ref().is_err_and(unclaimed) {
+        return answer;
+    }
+    claim_private_scope(host).await?;
+    host.call(&id, payload, STATE_TIMEOUT_MS).await
+}
+
+/// `state_get` in the claimed scope.
+pub async fn private_get(host: &dyn Host, scope: &str, key: &str) -> Result<Option<Value>, String> {
+    let value = private(host, "get", json!({"scope": scope, "key": key})).await?;
+    Ok(Some(value).filter(|v| !v.is_null()))
+}
+
+/// Starts the error of a write the state worker swapped without saying it is on disk.
+pub const NOT_DURABLE: &str = "NOT_DURABLE";
+
+/// `state_set` in the claimed scope, which only has a compare-and-set. This
+/// worker is the only writer, so what is stored is always replaced. On disk
+/// when this answers: a pick lost in a crash could stop a chat from asking.
+pub async fn private_set(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let mut payload = json!({"scope": scope, "key": key, "value": value, "durable": true});
+    for _ in 0..3 {
+        let answer = private(host, "compare-and-set", payload.clone()).await?;
+        if answer["swapped"] == true {
+            // A state worker from before durable writes stores it later, and says nothing.
+            return match answer["durable"] == true {
+                true => Ok(()),
+                false => Err(format!(
+                    "{NOT_DURABLE}: the state worker did not store {scope} {key} at once; update the state worker"
+                )),
+            };
+        }
+        payload["expected"] = answer["current"].clone();
+    }
+    Err(format!("{scope} {key} changed on every write"))
+}
+
+/// Puts `before` back where a refused `private_set` may have left `value`:
+/// the state worker swaps first, and may then fail to store it on disk. It
+/// only swaps while `value` is still there.
+pub async fn private_restore_once(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: &Value,
+    before: &Value,
+) -> Result<(), String> {
+    let payload =
+        json!({"scope": scope, "key": key, "expected": value, "value": before, "durable": true});
+    private(host, "compare-and-set", payload).await.map(drop)
+}
+
+/// `private_restore_once`, tried again when it does not arrive.
+pub async fn private_restore(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: &Value,
+    before: &Value,
+) -> Result<(), String> {
+    let mut answer = Ok(());
+    for wait_ms in [0, 100, 400] {
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        answer = private_restore_once(host, scope, key, value, before).await;
+        if answer.is_ok() {
+            break;
+        }
+    }
+    answer
+}
