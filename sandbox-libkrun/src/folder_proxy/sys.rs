@@ -92,7 +92,7 @@ pub(super) mod mode {
 }
 
 /// An OPENDIR directory. Linux: its fd (the `getdents64` offset is the
-/// READDIR cookie). macOS: its fd and the listing READDIR pages from.
+/// READDIR cookie). macOS: its fd and the stream READDIR pages from.
 #[cfg(target_os = "linux")]
 pub(super) type DirFd = OwnedFd;
 /// The `DirFd` of an OPENDIR directory.
@@ -103,7 +103,7 @@ pub(super) fn dir_fd(fd: OwnedFd) -> DirFd {
     return DirFd::from(fd);
 }
 #[cfg(target_os = "macos")]
-pub(super) use macos::{DirFd, list};
+pub(super) use macos::DirFd;
 
 /// The identity and attributes of an object, never following a link.
 #[derive(Clone, Copy)]

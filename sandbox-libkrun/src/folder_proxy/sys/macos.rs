@@ -190,19 +190,83 @@ pub(in crate::folder_proxy) fn stat(fd: BorrowedFd<'_>) -> Result<Stat, Errno> {
     })
 }
 
-/// An OPENDIR directory and the listing READDIR pages from. macOS has no
-/// `getdents64` offset to resume at: a READDIR at cookie 0 (open, rewind)
-/// takes a new listing; cookie `n` is the position after entry `n` of it.
-/// A listing stays valid while the worker removes what it already listed
-/// (`rm -r`).
+/// An OPENDIR directory and the stream READDIR pages from. macOS has no
+/// `getdents64` offset to resume at: cookie `n` is the position after the
+/// `n`th entry (`.` and `..` not counted). A READDIR at the stream's own
+/// position reads on (so `rm -r`, which removes what it listed, sees every
+/// entry); any other cookie rewinds and skips `n` entries. One entry at a
+/// time is held: the memory does not grow with the directory.
 pub(in crate::folder_proxy) struct DirFd {
     pub(in crate::folder_proxy) fd: OwnedFd,
-    pub(in crate::folder_proxy) listing: Option<Vec<(u64, Vec<u8>)>>,
+    stream: Option<Stream>,
+    /// Entries taken from the stream (`advance`).
+    pos: u64,
+    /// The next entry, read and not yet taken.
+    next: Option<(u64, Vec<u8>)>,
+}
+
+/// A `DIR` stream of a dup of the handle's fd.
+struct Stream(std::ptr::NonNull<libc::DIR>);
+// SAFETY: the stream is used under the handle's mutex, one thread at a time.
+unsafe impl Send for Stream {}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: a stream of fdopendir, closed once.
+        unsafe { libc::closedir(self.0.as_ptr()) };
+    }
 }
 
 impl From<OwnedFd> for DirFd {
     fn from(fd: OwnedFd) -> Self {
-        Self { fd, listing: None }
+        Self {
+            fd,
+            stream: None,
+            pos: 0,
+            next: None,
+        }
+    }
+}
+
+impl DirFd {
+    /// The stream at cookie `cookie` (see the type).
+    pub(in crate::folder_proxy) fn seek(&mut self, cookie: u64) -> Result<(), Errno> {
+        if self.stream.is_some() && cookie == self.pos {
+            return Ok(());
+        }
+        match &self.stream {
+            // SAFETY: a live stream.
+            Some(s) => unsafe { libc::rewinddir(s.0.as_ptr()) },
+            None => self.stream = Some(open_stream(&self.fd)?),
+        }
+        (self.pos, self.next) = (0, None);
+        while self.pos < cookie && self.peek()?.is_some() {
+            self.advance();
+        }
+        Ok(())
+    }
+
+    /// The next entry `(d_ino, name)`, not taken. `None`: the end.
+    pub(in crate::folder_proxy) fn peek(&mut self) -> Result<Option<&(u64, Vec<u8>)>, Errno> {
+        if self.next.is_none() {
+            let stream = match &self.stream {
+                Some(s) => s.0.as_ptr(),
+                None => return Err(libc::EBADF),
+            };
+            self.next = read_entry(stream)?;
+        }
+        Ok(self.next.as_ref())
+    }
+
+    /// Takes the entry of `peek`: the position moves past it.
+    pub(in crate::folder_proxy) fn advance(&mut self) {
+        if self.next.take().is_some() {
+            self.pos += 1;
+        }
+    }
+
+    /// The position: the cookie of the entry `peek` shows is `pos + 1`.
+    pub(in crate::folder_proxy) fn pos(&self) -> u64 {
+        self.pos
     }
 }
 
@@ -212,48 +276,44 @@ impl AsFd for DirFd {
     }
 }
 
-/// Every entry of `dir` but `.` and `..`: `(d_ino, name)`.
-pub(in crate::folder_proxy) fn list(dir: &OwnedFd) -> Result<Vec<(u64, Vec<u8>)>, Errno> {
-    // Rewind first: the stream reads through a dup, which shares the offset.
-    // SAFETY: lseek on a live directory descriptor.
-    if unsafe { libc::lseek(dir.as_raw_fd(), 0, libc::SEEK_SET) } < 0 {
-        return Err(errno());
-    }
+fn open_stream(dir: &OwnedFd) -> Result<Stream, Errno> {
     let copy = dir.try_clone().map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
-    // SAFETY: fdopendir takes the descriptor; on failure it is still ours.
-    let stream = unsafe { libc::fdopendir(std::os::fd::IntoRawFd::into_raw_fd(copy)) };
-    if stream.is_null() {
-        let e = errno();
-        return Err(e);
-    }
-    struct Stream(*mut libc::DIR);
-    impl Drop for Stream {
-        fn drop(&mut self) {
-            // SAFETY: a stream of fdopendir, closed once.
-            unsafe { libc::closedir(self.0) };
+    let raw = std::os::fd::IntoRawFd::into_raw_fd(copy);
+    // SAFETY: fdopendir takes the descriptor on success.
+    let stream = unsafe { libc::fdopendir(raw) };
+    match std::ptr::NonNull::new(stream) {
+        Some(s) => Ok(Stream(s)),
+        None => {
+            let e = errno();
+            // SAFETY: on failure the descriptor is still ours to close.
+            unsafe { libc::close(raw) };
+            Err(e)
         }
     }
-    let stream = Stream(stream);
-    let mut entries = Vec::new();
+}
+
+/// The next entry of `stream` but `.` and `..`; `None` at the end.
+fn read_entry(stream: *mut libc::DIR) -> Result<Option<(u64, Vec<u8>)>, Errno> {
     loop {
         // SAFETY: errno is this thread's; readdir sets it only on an error.
         unsafe { *libc::__error() = 0 };
-        // SAFETY: a live stream; the entry is read before the next call.
-        let ent = unsafe { libc::readdir(stream.0) };
+        // SAFETY: a live stream; the entry is copied before the next call.
+        let ent = unsafe { libc::readdir(stream) };
         if ent.is_null() {
             return match errno() {
-                0 => Ok(entries),
+                0 => Ok(None),
                 e => Err(e),
             };
         }
         // SAFETY: readdir returned a live entry of `d_namlen` name bytes.
         let (ino, name) = unsafe {
             let d = &*ent;
-            let name = std::slice::from_raw_parts(d.d_name.as_ptr().cast::<u8>(), d.d_namlen as usize);
+            let name =
+                std::slice::from_raw_parts(d.d_name.as_ptr().cast::<u8>(), d.d_namlen as usize);
             (d.d_ino, name.to_vec())
         };
         if name != b"." && name != b".." {
-            entries.push((ino, name));
+            return Ok(Some((ino, name)));
         }
     }
 }

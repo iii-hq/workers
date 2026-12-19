@@ -108,17 +108,38 @@ fn a_probe_needs_no_read_permission_and_keeps_the_identity() {
 }
 
 #[test]
-fn a_listing_has_every_name_but_dot_and_dotdot() {
+fn a_stream_pages_every_name_once_and_resumes_at_any_cookie() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..300 {
         fs::write(d.path().join(format!("f{i}")), b"").unwrap();
     }
-    let mut names: Vec<_> = list(&dir(d.path()))
-        .unwrap()
-        .into_iter()
-        .map(|(_, n)| String::from_utf8(n).unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 300);
-    assert!(!names.iter().any(|n| n == "." || n == ".."));
+    let mut h = DirFd::from(dir(d.path()));
+    let take = |h: &mut DirFd, cookie: u64, n: usize| {
+        h.seek(cookie).unwrap();
+        let mut got = Vec::new();
+        while got.len() < n {
+            let Some((_, name)) = h.peek().unwrap().cloned() else { break };
+            got.push(String::from_utf8(name).unwrap());
+            h.advance();
+        }
+        got
+    };
+    let all = take(&mut h, 0, usize::MAX);
+    assert_eq!(all.len(), 300);
+    assert!(!all.iter().any(|n| n == "." || n == ".."));
+    // Read on at the stream's position, after a rewind, and at an old cookie.
+    let first = take(&mut h, 0, 100);
+    let rest = take(&mut h, 100, usize::MAX);
+    assert_eq!([first, rest].concat(), all);
+    assert_eq!(take(&mut h, 250, usize::MAX), all[250..]);
+    // `rm -r`: what was listed goes; the stream still lists the rest once.
+    let first = take(&mut h, 0, 150);
+    for n in &first {
+        fs::remove_file(d.path().join(n)).unwrap();
+    }
+    let rest = take(&mut h, 150, usize::MAX);
+    let mut seen = [first, rest].concat();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 300);
 }

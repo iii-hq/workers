@@ -1,8 +1,8 @@
 //! C: LOOKUP, FORGET, GETATTR, OPEN, READ, RELEASE, OPENDIR, READDIR,
 //! RELEASEDIR, STATFS. Every op re-walks its node from the folder's root
 //! (`Tree::walk`); a listing shows only what LOOKUP admits. macOS (R8): a
-//! listing pages from one snapshot of names (`sys::DirFd`), and an entry
-//! the proxy may not open (permissions, Seatbelt) is not listed.
+//! listing pages from a directory stream (`sys::DirFd`), and an entry the
+//! proxy may not open (no permission) is not listed.
 use super::sys;
 use super::tree::{Errno, Folder, Tree};
 use iii_filesystem::tree_proto::{
@@ -251,9 +251,9 @@ pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Re
     }
 }
 
-/// macOS: a page of what LOOKUP admits from the handle's listing
-/// (`sys::DirFd`): cookie 0 takes a new one, cookie `n` resumes after its
-/// entry `n`. At most `max` bytes; an empty page is the end.
+/// macOS: a page of what LOOKUP admits from the handle's stream
+/// (`sys::DirFd`): cookie `n` resumes after its entry `n`. At most `max`
+/// bytes; an empty page is the end.
 #[cfg(target_os = "macos")]
 pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Reply, Errno> {
     let max = (max as usize).min(MAX_DIR_PAGE);
@@ -262,17 +262,13 @@ pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Re
     }
     let (_, dir) = t.dir(handle)?;
     let mut dir = dir.lock().unwrap_or_else(|e| e.into_inner());
-    if cookie == 0 || dir.listing.is_none() {
-        dir.listing = Some(sys::list(&dir.fd)?);
-    }
-    let dir = &*dir;
-    let listing = dir.listing.as_deref().unwrap_or_default();
-    let start = usize::try_from(cookie).unwrap_or(usize::MAX);
+    dir.seek(cookie)?;
     let mut page = Vec::new();
     let mut used = 0;
-    for (i, (ino, name)) in listing.iter().enumerate().skip(start) {
-        let next = i as u64 + 1;
-        let Some(entry) = listed(t, &dir.fd, (*ino, next, name.clone()))? else {
+    while let Some((ino, name)) = dir.peek()?.cloned() {
+        let next = dir.pos() + 1;
+        let Some(entry) = listed(t, &dir.fd, (ino, next, name))? else {
+            dir.advance();
             continue;
         };
         if used + encoded(&entry.name) > max {
@@ -280,6 +276,7 @@ pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Re
         }
         used += encoded(&entry.name);
         page.push(entry);
+        dir.advance();
     }
     Ok(Reply::Dir(page))
 }
@@ -287,7 +284,7 @@ pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Re
 /// One host entry `(d_ino, d_off, name)` as READDIR shows it. `None`: `.`,
 /// `..`, a name over `MAX_NAME` bytes (the codec cannot send it), hidden,
 /// or gone since the listing. macOS: also an entry the proxy may not open
-/// (no `O_PATH`: `EACCES`, or `EPERM` from Seatbelt); LOOKUP of it fails.
+/// (no `O_PATH`: `EACCES`); LOOKUP of it fails too.
 fn listed(
     t: &Tree,
     dir: &OwnedFd,
@@ -300,8 +297,13 @@ fn listed(
         Ok(Some(fd)) if sys::stat(fd.as_fd())?.is_dir() => libc::DT_DIR,
         Ok(Some(_)) => libc::DT_REG,
         Ok(None) | Err(errno::HIDDEN) => return Ok(None),
+        // No search or read permission for the probe: not listed.
         #[cfg(target_os = "macos")]
-        Err(libc::EACCES | libc::EPERM) => return Ok(None),
+        Err(libc::EACCES) => return Ok(None),
+        // Seatbelt: the root's path rule missed (a host rename of the
+        // root). Fail closed, as stale.
+        #[cfg(target_os = "macos")]
+        Err(libc::EPERM) => return Err(errno::STALE),
         Err(e) => return Err(e),
     };
     Ok(Some(DirEntry {

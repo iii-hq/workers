@@ -583,14 +583,17 @@ pub(super) fn rename(
         let made = super::tree::made_iii(&new_dir, source).and_then(|iii| {
             Ok(iii || exchange && target.map_or(Ok(false), |t| super::tree::made_iii(&old_dir, t))?)
         });
-        match made {
-            Ok(false) => Ok((source, target)),
-            Ok(true) => {
-                let back = if exchange { RENAME_EXCHANGE } else { RENAME_NOREPLACE };
-                let _ = rename_at((&new_dir, &b), (&old_dir, &a), back);
-                Err(errno::RESERVED)
-            }
-            Err(e) => Err(e),
+        // Not sure (the check failed): put it back too.
+        let why = match made {
+            Ok(false) => return Ok((source, target)),
+            Ok(true) => errno::RESERVED,
+            Err(e) => e,
+        };
+        let back = if exchange { RENAME_EXCHANGE } else { RENAME_NOREPLACE };
+        match rename_at((&new_dir, &b), (&old_dir, &a), back) {
+            Ok(()) => Err(why),
+            // The name may stay: never an orderly answer.
+            Err(_) => Err(libc::EIO),
         }
     })?;
     Ok(Reply::Empty)

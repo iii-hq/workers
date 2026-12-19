@@ -373,6 +373,8 @@ impl FolderProxy {
         let end = std::time::Instant::now() + ready_within;
         let (control, child_control) = crate::sealed::platform::stream_pair()?;
         let (tree, child_tree) = crate::sealed::platform::stream_pair()?;
+        // A send to a gone proxy is EPIPE, never SIGPIPE (no MSG_NOSIGNAL).
+        no_sigpipe(&control)?;
         let mut child = child::spawn(child_control, child_tree)?;
         // The parent's copies of the child ends are closed: EOF means the child.
         spawned(child.id());
@@ -536,7 +538,7 @@ impl FolderProxy {
     /// Sends the revoke byte: no new operation starts.
     pub(super) fn revoke(&mut self) -> io::Result<()> {
         // No SIGPIPE on a gone proxy: MSG_NOSIGNAL (Linux); macOS: the
-        // daemon ignores SIGPIPE (Rust's runtime does), and the error stays.
+        // control socket has SO_NOSIGPIPE.
         #[cfg(target_os = "linux")]
         let flags = libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT;
         #[cfg(target_os = "macos")]
@@ -606,10 +608,9 @@ impl FolderProxy {
     /// reap takes the exit status.
     fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
         self.settle();
+        // macOS: no peek once a reap may run (a reused pid).
         #[cfg(target_os = "macos")]
-        if self.child.is_some() && peek_exit(&self.pidfd).is_some() {
-            self.pidfd.reaping();
-        }
+        self.pidfd.reaping();
         let status = self
             .child
             .as_mut()
@@ -640,6 +641,26 @@ impl FolderProxy {
             }
         }
     }
+}
+
+/// macOS: `SO_NOSIGPIPE` on `socket`.
+#[cfg(target_os = "macos")]
+fn no_sigpipe(socket: &UnixStream) -> io::Result<()> {
+    let on: libc::c_int = 1;
+    // SAFETY: a live socket and an int option of its size.
+    if unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&raw const on).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Rev 3.5: exit 0 or 3 is drained; a signal or any other code is not.

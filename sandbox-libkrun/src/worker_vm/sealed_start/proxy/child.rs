@@ -81,10 +81,16 @@ impl Watch {
             }
             fire(&kq)?;
         }
-        Ok(Self {
+        let watch = Self {
             kq,
             pid: Arc::new(Mutex::new(Some(pid))),
-        })
+        };
+        // Armed, then checked: an exit before the watch (a zombie the
+        // kernel still took a watch on) fires it too.
+        if peek_exit(&watch).is_some() {
+            fire(&watch.kq)?;
+        }
+        Ok(watch)
     }
 
     pub(super) fn try_clone(&self) -> io::Result<Self> {

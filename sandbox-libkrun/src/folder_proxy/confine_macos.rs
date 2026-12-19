@@ -22,8 +22,15 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-/// The profile template; [`confine`] appends one rule per root.
+/// The profile template; [`confine`] appends one rule per root, then
+/// [`NO_III`].
 pub(super) const PROXY_PROFILE: &str = include_str!("proxy.sb");
+
+/// The second layer of P10: no data of a `.iii` (any ASCII case, trailing
+/// `.` or ` `) at any depth is read or written, whatever the proxy's own
+/// checks do. Its metadata stays (`platform::is_iii_object` stats it). The
+/// last matching rule wins: this follows the root rules.
+const NO_III: &str = "(deny file-read-data file-write* (regex #\"/\\.[iI][iI][iI][. ]*(/|$)\"))\n";
 
 unsafe extern "C" {
     /// libsandbox (libSystem): apply `profile` (SBPL text, `flags` 0) to
@@ -68,6 +75,7 @@ fn profile(roots: &[(PathBuf, bool)]) -> io::Result<(String, Vec<(CString, CStri
             .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
         parameters.push((CString::new(key).expect("no NUL"), value));
     }
+    text.push_str(NO_III);
     Ok((text, parameters))
 }
 
@@ -122,10 +130,10 @@ mod tests {
         assert!(text.contains("\n(deny default)\n"));
         assert!(text.contains("\n(deny process-info*)\n"));
         assert!(text.contains("\n(deny process-info-codesignature)\n"));
-        assert!(text.ends_with(
+        assert!(text.ends_with(&format!(
             "(allow file-read* (subpath (param \"ROOT_0\")))\n\
-             (allow file-read* file-write* (subpath (param \"ROOT_1\")))\n"
-        ));
+             (allow file-read* file-write* (subpath (param \"ROOT_1\")))\n{NO_III}"
+        )));
         // The paths travel as parameters, never as profile text.
         assert!(!text.contains("/Users/a"));
         assert_eq!(parameters[0].1.as_bytes(), b"/Users/a/ro \"x\"");
@@ -161,6 +169,14 @@ mod tests {
         report("write-outside", std::fs::write(base.join("outside2"), b"x"));
         report("read-etc", std::fs::read("/etc/passwd").map(drop));
         report("list-base", std::fs::read_dir(&base).map(drop));
+        report("read-iii", std::fs::read(base.join("rw/.iii/f")).map(drop));
+        report("read-III", std::fs::read(base.join("rw/.III/f")).map(drop));
+        report("write-iii", std::fs::write(base.join("rw/.iii/g"), b"x"));
+        report(
+            "stat-iii",
+            std::fs::symlink_metadata(base.join("rw/.iii")).map(drop),
+        );
+        report("read-iiii", std::fs::read(base.join("rw/.iiii")).map(drop));
         report(
             "spawn",
             std::process::Command::new("/usr/bin/true").status().map(drop),
@@ -203,6 +219,9 @@ mod tests {
             std::fs::write(d.path().join(sub).join("f"), b"x").unwrap();
         }
         std::fs::write(d.path().join("outside"), b"x").unwrap();
+        std::fs::create_dir(d.path().join("rw/.iii")).unwrap();
+        std::fs::write(d.path().join("rw/.iii/f"), b"x").unwrap();
+        std::fs::write(d.path().join("rw/.iiii"), b"x").unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -221,7 +240,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {name} in {text}\n{}", String::from_utf8_lossy(&out.stderr)))
                 .to_owned()
         };
-        for name in ["read-ro", "read-rw", "write-rw", "held-root"] {
+        for name in ["read-ro", "read-rw", "write-rw", "held-root", "stat-iii", "read-iiii"] {
             assert_eq!(got(name), "ok", "{name}: {text}");
         }
         for name in [
@@ -230,6 +249,9 @@ mod tests {
             "write-outside",
             "read-etc",
             "list-base",
+            "read-iii",
+            "read-III",
+            "write-iii",
             "spawn",
             "connect",
             "proc-info",

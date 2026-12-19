@@ -124,7 +124,8 @@ impl Channels {
             let mut out = [0i16; 2];
             for ev in &events[..n as usize] {
                 let i = ev.udata as usize;
-                if ev.flags & libc::EV_ERROR != 0 {
+                // EV_ERROR: the watch failed; fflags: the socket's error.
+                if ev.flags & libc::EV_ERROR != 0 || ev.fflags & !libc::NOTE_LOWAT != 0 {
                     out[i] |= libc::POLLERR;
                 } else if ev.flags & libc::EV_EOF != 0 {
                     out[i] |= libc::POLLHUP;
