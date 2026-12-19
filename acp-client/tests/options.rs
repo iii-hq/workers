@@ -1218,6 +1218,26 @@ async fn a_thinking_level_a_chat_picked_as_its_mode_before_is_skipped() {
 }
 
 #[tokio::test]
+async fn a_real_mode_option_beside_thinking_levels_as_modes_the_agent_did_not_take_fails_the_turn()
+{
+    let mut script = thinking_levels_as_modes();
+    let session = &mut script["answers"]["session/new"]["result"];
+    let options = session["configOptions"].as_array_mut().unwrap();
+    options.push(select("mode", "default", &["default", "plan"]));
+    let kept = json!({"configOptions": options.clone()});
+    script["answers"]["session/set_config_option"] = json!({"result": kept});
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("plan")).await.unwrap();
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the mode \"plan\": it reports \"default\". Pick a mode in the composer.",
+        "{failed}"
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+#[tokio::test]
 async fn an_agent_that_says_it_kept_its_mode_is_asked_twice_then_fails_the_turn() {
     let s = boot(
         legacy_modes("default", json!({"before": "session/set_mode"})),
