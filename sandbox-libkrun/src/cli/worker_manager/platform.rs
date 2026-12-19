@@ -139,12 +139,28 @@ fn signature(binary: &std::path::Path) -> Result<Option<(String, String)>> {
         .arg(binary)
         .output()
         .context("failed to run codesign")?;
-    Ok(output.status.success().then(|| {
-        (
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        )
-    }))
+    let info = String::from_utf8_lossy(&output.stderr).into_owned();
+    read_signature(output.status.success(), info, || {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    })
+}
+
+/// [`signature`] from the `codesign -d` result. Only "not signed at all"
+/// is no signature: any other failure (an unreadable file, a signature it
+/// cannot parse) is an error, so a signed binary is never signed again.
+#[cfg(any(target_os = "macos", test))]
+fn read_signature(
+    ok: bool,
+    info: String,
+    entitlements: impl FnOnce() -> String,
+) -> anyhow::Result<Option<(String, String)>> {
+    if ok {
+        return Ok(Some((info, entitlements())));
+    }
+    if info.contains("code object is not signed at all") {
+        return Ok(None);
+    }
+    anyhow::bail!("codesign cannot read the adapter's signature: {}", info.trim())
 }
 
 /// Ensure the binary is signed with the hardened runtime and only the
@@ -201,6 +217,21 @@ pub fn ensure_macos_entitlements(binary: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review G6 L3: only "not signed at all" is an unsigned adapter; any
+    /// other `codesign -d` failure is an error, never a reason to sign again.
+    #[test]
+    fn only_an_unsigned_binary_has_no_signature() {
+        let unsigned = "/x/sandbox-libkrun: code object is not signed at all\n";
+        assert!(read_signature(false, unsigned.into(), String::new).unwrap().is_none());
+        let broken = "/x/sandbox-libkrun: invalid signature (code or signature have been modified)";
+        let err = read_signature(false, broken.into(), String::new).unwrap_err();
+        assert!(err.to_string().contains("invalid signature"), "{err}");
+        let (info, ents) = read_signature(true, "CodeDirectory".into(), || HV.into())
+            .unwrap()
+            .unwrap();
+        assert_eq!((info.as_str(), ents.as_str()), ("CodeDirectory", HV));
+    }
 
     const HV: &str = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
         <key>com.apple.security.hypervisor</key><true/></dict></plist>";
