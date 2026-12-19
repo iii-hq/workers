@@ -654,6 +654,8 @@ impl WorkerVms {
         }
         // Smoke case 47: a claim whose run ended with its adapter is released.
         let kept = ended::reclaim(&self.base, &mut released)?;
+        // R7 soak S1: so is the record of a build whose adapter is gone.
+        let writers = ledger::reclaim_writers(&self.base)?;
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
             return Err(ledger::full("sealed generations with a write claim"));
@@ -709,12 +711,19 @@ impl WorkerVms {
             batch.hold(scope);
         }
         let mine = RootSet::of(roots);
-        for record in records.into_iter().chain(ledger::writers(&self.base)?) {
+        let writers = writers.into_iter().map(|(record, why)| (record, Some(why)));
+        for (record, held) in records.into_iter().map(|r| (r, None)).chain(writers) {
             if record.vm == vm {
-                return Err(refused(match kept.iter().find(|(_, id)| *id == vm) {
-                    Some((refusal, _)) => refusal,
-                    None => "state key already has a write generation",
-                }));
+                // A writer's refusal names its record; a seal's, its claim.
+                let seal = kept
+                    .iter()
+                    .find(|(_, id)| *id == vm)
+                    .map(|(r, _)| r.as_str());
+                return Err(refused(
+                    held.as_deref()
+                        .or(seal)
+                        .unwrap_or("state key already has a write generation"),
+                ));
             }
             if !writes && roots.is_empty() {
                 continue;

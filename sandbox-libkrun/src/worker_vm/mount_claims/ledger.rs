@@ -1,6 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
+use super::ended::{Identity, Life};
 use super::*;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use uuid::Uuid;
@@ -65,6 +66,11 @@ pub(super) struct Record {
     /// Rev 3.6: a live run's writable folder roots. Never on a writer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     roots: Vec<index::FolderRoot>,
+    /// R7 soak S1: a writer's adapter, so that a later adapter can release
+    /// the record once it is gone (`reclaim_writers`). Never on a seal: the
+    /// run's staging folder records its adapter (`ended`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<Identity>,
 }
 
 impl Record {
@@ -76,6 +82,7 @@ impl Record {
             start,
             scopes,
             roots: vec![],
+            owner: None,
         }
     }
     /// A sealed generation's writable folder roots (Rev 3.6).
@@ -178,6 +185,7 @@ fn read_record(base: &Path, path: &Path) -> Result<Record, SandboxError> {
         || r.vm.len() != 32
         || !r.vm.bytes().all(|c| c.is_ascii_hexdigit())
         || r.path(base) != path
+        || (r.is_seal() && r.owner.is_some())
     {
         return Err(damaged(
             "mount claim does not match its generation or location",
@@ -235,6 +243,159 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
     Ok(records)
 }
 
+/// Why the record of a build writer is kept (R7 soak S1).
+enum Kept {
+    /// The adapter that holds it runs.
+    Owner(u32),
+    /// The adapter cannot prove that its build ended.
+    Unproved(&'static str),
+}
+
+impl Kept {
+    /// The refusal of a sealed start of the key of the writer `record`: it
+    /// names the record.
+    fn refusal(&self, record: &Record) -> String {
+        const HELD: &str = "state key already has a write generation";
+        let name = format!("~/.iii/sandbox/workers/{WRITER}{}", record.generation);
+        match self {
+            Self::Owner(pid) => format!(
+                "{HELD}: the adapter process {pid} that holds it for a build (`{name}`) \
+                 still runs; start again when that build has ended, or restart that adapter"
+            ),
+            Self::Unproved(why) => format!(
+                "{HELD}: the adapter cannot prove that the build that holds it ended ({why}); \
+                 when no build of this worker runs, delete `{name}`, then start again"
+            ),
+        }
+    }
+}
+
+/// Under the base lock (R7 soak S1): removes the record of each build writer
+/// whose adapter is gone, or whose machine booted again since. Only the
+/// writer's `Marker` removes one, so a `kill -9` of its adapter left it. A
+/// writer's build VM or jail ends with its adapter (its lifeline), and its
+/// image writer is a thread of it. A record of an adapter that runs, or that
+/// cannot be checked, is kept. Returns each record kept, with the refusal of
+/// a sealed start of its key.
+pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, String)>, SandboxError> {
+    let mut kept = Vec::new();
+    let mut released = false;
+    for record in writers(base)? {
+        let why = match &record.owner {
+            None => Kept::Unproved("the record names no adapter: a record of an earlier release"),
+            Some(owner) => match owner.life() {
+                Life::Alive => Kept::Owner(owner.pid()),
+                Life::Unknown => Kept::Unproved("its adapter process cannot be checked"),
+                Life::Gone | Life::Rebooted => match std::fs::remove_file(record.path(base)) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        tracing::warn!(error = %e, vm_id = %record.vm, "cannot release the record of a build whose adapter is gone");
+                        Kept::Unproved("its record cannot be removed")
+                    }
+                    _ => {
+                        tracing::warn!(
+                            vm_id = %record.vm,
+                            generation = %record.generation,
+                            "released the record of a build whose adapter is gone"
+                        );
+                        released = true;
+                        continue;
+                    }
+                },
+            },
+        };
+        let refusal = why.refusal(&record);
+        kept.push((record, refusal));
+    }
+    // Released: a lost sync only risks the record coming back after a crash.
+    if released && let Err(e) = sync_dir(base) {
+        tracing::warn!(error = %e, "cannot sync the adapter state folder");
+    }
+    Ok(kept)
+}
+
+/// This adapter, for a writer's record (R7 soak S1). `None` where it cannot
+/// be read: no later adapter can release that record.
+fn owner() -> Option<Identity> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    Identity::of(std::process::id())
+        .inspect_err(|e| {
+            tracing::warn!(error = %e, "cannot record the adapter in a build writer's record; a later adapter cannot release it");
+        })
+        .ok()
+}
+
+/// Writes `data` to a new file at `path` (it must not exist) that appears
+/// whole (R7 soak S1): on Linux an unnamed file (`O_TMPFILE`) in its folder,
+/// written and synced, then linked at `path`. A kill before the link leaves
+/// no file. Where the folder cannot hold an unnamed file, the file is made at
+/// `path`, then written, as before.
+fn publish(path: &Path, data: &[u8]) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    if let Some(file) = publish_unnamed(path, data)? {
+        return Ok(file);
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(data).and_then(|()| file.sync_all())?;
+    Ok(file)
+}
+
+/// `None` when the file system or the kernel has no unnamed files, or no
+/// `/proc` can link one.
+#[cfg(target_os = "linux")]
+fn publish_unnamed(path: &Path, data: &[u8]) -> io::Result<Option<File>> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE)
+        .open(dir)
+    {
+        Ok(file) => file,
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    file.write_all(data).and_then(|()| file.sync_all())?;
+    let from = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    let to = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths that outlive the call. Linking the
+    // open file by its `/proc` name needs no capability (open(2), O_TMPFILE).
+    let linked = unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::AT_SYMLINK_FOLLOW,
+        )
+    };
+    if linked == 0 {
+        return Ok(Some(file));
+    }
+    let e = io::Error::last_os_error();
+    if e.kind() == io::ErrorKind::NotFound && !Path::new("/proc/self/fd").exists() {
+        return Ok(None);
+    }
+    Err(e)
+}
+
 #[derive(Debug)]
 pub(in crate::worker_vm) struct Marker {
     base: PathBuf,
@@ -253,7 +414,8 @@ pub(in crate::worker_vm) struct Marker {
 
 impl Marker {
     // Called with the base lock, before any actual writer can start. A failed publication
-    // may leave a partial record; no other generation is allowed to discard that evidence.
+    // may leave a partial record where no unnamed file can be made (`publish`); no other
+    // generation is allowed to discard that evidence.
     pub(super) fn create(
         base: &Path,
         lock: Option<&File>,
@@ -267,6 +429,10 @@ impl Marker {
             .transpose()
             .map_err(state_io)?;
         let sealed = record.start.is_some();
+        if !sealed {
+            // In the record before it appears (`publish`).
+            record.owner = owner();
+        }
         if sealed {
             match std::fs::DirBuilder::new()
                 .mode(0o700)
@@ -289,15 +455,7 @@ impl Marker {
             data = serde_json::to_vec(&record)
                 .map_err(|_| state_fault("invalid writer generation"))?;
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(state_io)?;
-        file.write_all(&data)
-            .and_then(|()| file.sync_all())
-            .map_err(state_io)?;
+        let file = publish(&path, &data).map_err(state_io)?;
         if sealed {
             File::open(base.join(SEALS))
                 .and_then(|d| d.sync_all())

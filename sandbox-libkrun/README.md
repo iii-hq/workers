@@ -124,6 +124,22 @@ the overlay rootfs mode`). The feature comes with two routes:
   claim of an earlier release, an adapter in another pid namespace, as after
   a container restart, or another machine that shares the folder), delete
   that claim file and the staging folder once no process of the run is left.
+- **A killed build.** A build records its writes in
+  `~/.iii/sandbox/workers/.active-build-writer-<generation>`, with its
+  adapter (machine, boot, pid namespace, pid and start time) in the record
+  before the file appears. The record normally ends with the build. When the
+  adapter dies during the build (`kill -9` of the adapter or of Compose, as
+  in a worker's first sealed build), the record stays, and a sealed start of
+  that key is refused until it is released. A sealed start on that state
+  folder releases every such record whose adapter is gone (its build VM or
+  jail ends with it, by its lifeline; its image writer is a thread of it), or
+  whose machine booted again since. A record of a live adapter is never
+  released. Else the start is S501 "state key already has a write
+  generation", with the file and what to do: start again when the build in
+  that adapter process has ended, or restart that adapter; or, when the end
+  cannot be proved (a record of an earlier release names no adapter; an
+  adapter in another pid namespace or on another machine), delete that file
+  once no build of the worker runs.
 
 The network layer restricts destinations and records refusals only for a
 sealed run; it does not change ordinary worker starts or ephemeral

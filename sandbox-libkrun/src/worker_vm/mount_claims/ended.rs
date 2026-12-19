@@ -110,6 +110,10 @@ impl Identity {
         })
     }
 
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
+    }
+
     pub(super) fn life(&self) -> Life {
         let Ok((machine, boot, pidns)) = host() else {
             return Life::Unknown;
