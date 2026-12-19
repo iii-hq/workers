@@ -222,8 +222,10 @@ fn failure_kinds(ctx: &Ctx) -> Vec<String> {
         .collect()
 }
 
-/// What follows a commit that wrote `touched` (§6.3): a run or a worker that
-/// failed raises one item per episode and clears it when it runs again (a
+/// What follows a commit that wrote `touched` (§6.3). An episode of failure
+/// is the transition into `failed` (when the control plane saw it), not the
+/// provider's `finished_at`, which a restarted run may keep. A run or a worker
+/// that failed raises one item per episode and clears it when it runs again (a
 /// shell job inside an agent's work never does: the agent handles it, D32);
 /// two independent agent sessions in the same workspace raise a conflict.
 pub async fn scan(ctx: &Ctx, touched: &[String]) {
@@ -235,7 +237,11 @@ pub async fn scan(ctx: &Ctx, touched: &[String]) {
             .with_conn(|conn| {
                 conn.query_row(
                     "SELECT COALESCE(kind,''), COALESCE(observed_state,''), COALESCE(name,''), COALESCE(reason,''),
-                            COALESCE(finished_at, updated_at, 0), COALESCE(capabilities,'[]')
+                            COALESCE((SELECT MAX(at) FROM history
+                                       WHERE activity_id = activities.id AND to_value = 'failed'
+                                         AND type IN ('state','created')),
+                                     finished_at, updated_at, 0),
+                            COALESCE(capabilities,'[]')
                      FROM activities WHERE id = ?1",
                     [id],
                     |r| {
@@ -264,7 +270,7 @@ pub async fn scan(ctx: &Ctx, touched: &[String]) {
             continue;
         }
         let capabilities: Vec<String> = serde_json::from_str(&capabilities).unwrap_or_default();
-        let mut actions = vec![];
+        let mut actions = vec![action("inspect", "Inspect", None)];
         if capabilities.iter().any(|c| c == "restart") {
             actions.push(action("restart", "Restart", Some("primary")));
         }
@@ -680,6 +686,13 @@ pub async fn respond_as(
                 },
             )?;
             Ok(json!({ "status": "preview", "preview": preview }))
+        }
+        ("failure", "inspect") => {
+            let id = activity_id.ok_or_else(|| remote("not_found", "the item has no activity"))?;
+            let explain = crate::queries::explain(&ctx.store, &id, None, now_ms())
+                .map_err(db)?
+                .ok_or_else(|| remote("not_found", "the activity is gone"))?;
+            Ok(json!({ "status": "inspect", "explain": explain }))
         }
         (_, "dismiss") => {
             close_and_tell(ctx, &request.item_id, &by, "dismissed").await;

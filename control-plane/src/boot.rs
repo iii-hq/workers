@@ -34,6 +34,11 @@ impl Drop for Booted {
     }
 }
 
+/// Whether `error` says the old instance still holds this worker's name.
+pub fn name_in_use(error: &anyhow::Error) -> bool {
+    format!("{error:?}").contains("WORKER_NAMESPACE_CONFLICT")
+}
+
 /// Resolves with the error that stopped `iii` for good (the engine refused the
 /// registration: another instance holds this worker name). The process should exit.
 pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
@@ -65,6 +70,19 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     match config::load(&iii).await {
         Ok(loaded) => *policy.write().unwrap_or_else(|e| e.into_inner()) = loaded,
         Err(error) => {
+            // A registration the engine refused (the old instance still holds
+            // the name) is not a missing configuration worker: stop, and let
+            // the caller try again with a new connection.
+            for _ in 0..8 {
+                if iii.fatal_error().is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            if let Some(refused) = iii.fatal_error() {
+                return Err(anyhow::Error::new(refused)
+                    .context("the engine refused this worker's registration"));
+            }
             tracing::error!(%error, "could not read the control-plane configuration; using the defaults")
         }
     }
@@ -103,6 +121,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     recovery::startup(&ctx, &discovery, &internal).await;
     ctx.record_reconcile(now_ms(), began.elapsed().as_millis() as u64);
     ctx.set_state(RunState::Ready);
+    ctx.resources.kick.notify_one();
 
     let mut tasks = Vec::new();
     tasks.push(tokio::spawn(recovery::run_resync(ctx.clone(), resync)));
@@ -114,6 +133,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
             tokio::time::sleep(providers::DEBOUNCE).await;
             refresh_discovery.run_once(&refresh_ctx, true).await;
             refresh_engine.refresh(&refresh_ctx).await;
+            refresh_ctx.resources.kick.notify_one();
         }
     }));
     tasks.push(tokio::spawn(recovery::maintenance_loop(ctx.clone())));

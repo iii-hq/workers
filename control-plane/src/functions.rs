@@ -523,6 +523,7 @@ fn state(iii: &IIIClient, ctx: &Arc<Ctx>) {
                 effective: config::current(&ctx.policy),
                 enforceable: ctx.resources.capabilities(),
                 warnings: crate::policies::warnings(ctx, &config::current(&ctx.policy)),
+                inactive: crate::policies::inactive(&config::current(&ctx.policy)),
             })
         },
     );

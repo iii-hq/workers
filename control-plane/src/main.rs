@@ -65,15 +65,28 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let iii = Arc::new(register_worker(
-        &cli.url,
-        InitOptions {
-            metadata: Some(worker_metadata()),
-            ..InitOptions::default()
-        },
-    ));
-    let _booted =
-        iii_control_plane::boot::start(iii.clone(), &data_dir(cli.config.as_deref())).await?;
+    // A restart a moment after the old instance stopped meets its name still
+    // held: wait for the engine to let go, with a new connection each time.
+    let mut attempt = 0;
+    let (iii, _booted) = loop {
+        let iii = Arc::new(register_worker(
+            &cli.url,
+            InitOptions {
+                metadata: Some(worker_metadata()),
+                ..InitOptions::default()
+            },
+        ));
+        match iii_control_plane::boot::start(iii.clone(), &data_dir(cli.config.as_deref())).await {
+            Ok(booted) => break (iii, booted),
+            Err(error) if attempt < 60 && iii_control_plane::boot::name_in_use(&error) => {
+                attempt += 1;
+                tracing::warn!("the previous control-plane still holds the worker name; waiting");
+                iii.shutdown_async().await;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    };
     tracing::info!("control-plane ready");
 
     tokio::select! {
