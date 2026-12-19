@@ -6,6 +6,8 @@
 //!
 //! walk(n): openat2(root_j, "a/b") -> parent; identity == record, else STALE
 //!          openat2(parent, name)  -> object; identity == record, else STALE
+//! macOS:   openat(root_j, "a"), openat(a, "b") -> parent: each identity
+//!          == its record, else STALE (`sys/macos.rs`), then the object
 //! ```
 //!
 //! A node's record stays while the worker holds a lookup of it or of a
@@ -39,11 +41,11 @@ pub(super) struct Folder {
 /// matched its record (else `errno::STALE`).
 pub(super) struct Walked {
     pub(super) folder: Folder,
-    /// The parent directory (`O_PATH | O_DIRECTORY`); `None` for a root.
+    /// The parent directory (`sys::O_PATH | O_DIRECTORY`); `None` for a root.
     pub(super) parent: Option<OwnedFd>,
     /// The node's name in `parent`.
     pub(super) name: Vec<u8>,
-    /// The node itself (`O_PATH | O_NOFOLLOW`).
+    /// The node itself (`sys::O_PATH | O_NOFOLLOW`).
     pub(super) object: OwnedFd,
 }
 
@@ -82,7 +84,7 @@ struct Handle {
 
 struct Dir {
     node: u64,
-    dir: Arc<Mutex<OwnedFd>>,
+    dir: Arc<Mutex<sys::DirFd>>,
     id: Id,
     folder: Folder,
     detached: bool,
@@ -206,6 +208,7 @@ impl Tree {
                 object: sys::dup(root.fd.as_fd())?,
             });
         }
+        #[cfg(target_os = "linux")]
         let (root, path, parent_id, name, id) = {
             let nodes = lock(&self.nodes);
             let record = nodes.map.get(&node).ok_or(errno::STALE)?;
@@ -230,18 +233,47 @@ impl Tree {
                 record.id,
             )
         };
+        #[cfg(target_os = "linux")]
         let parent = if path.is_empty() {
             sys::dup(root.fd.as_fd())?
         } else {
-            let fd = sys::open(root.fd.as_fd(), &path, libc::O_PATH | libc::O_DIRECTORY, 0)
+            let fd = sys::open(root.fd.as_fd(), &path, sys::O_PATH | libc::O_DIRECTORY, 0)
                 .map_err(stale)?;
             if sys::stat(fd.as_fd())?.id != parent_id {
                 return Err(errno::STALE);
             }
             fd
         };
+        #[cfg(target_os = "macos")]
+        let (root, parent, name, id) = {
+            let (root, chain, name, id) = {
+                let nodes = lock(&self.nodes);
+                let record = nodes.map.get(&node).ok_or(errno::STALE)?;
+                let mut chain = Vec::new();
+                let mut up = record.parent;
+                while self.root_of(up).is_none() {
+                    let n = nodes.map.get(&up).ok_or(errno::STALE)?;
+                    chain.push((n.name.clone(), n.id));
+                    up = n.parent;
+                }
+                chain.reverse();
+                let root = &self.roots[record.folder];
+                (root, chain, record.name.clone(), record.id)
+            };
+            // One name at a time, each step's identity against its record.
+            let mut parent = sys::dup(root.fd.as_fd())?;
+            for (name, want) in &chain {
+                let fd = sys::open(parent.as_fd(), name, sys::O_PATH | libc::O_DIRECTORY, 0)
+                    .map_err(stale)?;
+                if sys::stat(fd.as_fd())?.id != *want {
+                    return Err(errno::STALE);
+                }
+                parent = fd;
+            }
+            (root, parent, name, id)
+        };
         let object =
-            sys::open(parent.as_fd(), &name, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(stale)?;
+            sys::open(parent.as_fd(), &name, sys::O_PATH | libc::O_NOFOLLOW, 0).map_err(stale)?;
         if sys::stat(object.as_fd())?.id != id {
             return Err(errno::STALE);
         }
@@ -267,21 +299,26 @@ impl Tree {
 
     /// LOOKUP's admission of `name` in the directory `parent`, with no node
     /// recorded: `Some` = an admitted regular file or directory
-    /// (`O_PATH | O_NOFOLLOW`); `None` = no such name; `errno::HIDDEN` = the
-    /// name exists but is hidden (`.iii`, symlink, special file, inner
-    /// mount, reserved identity).
+    /// (`sys::O_PATH | O_NOFOLLOW`); `None` = no such name; `errno::HIDDEN` =
+    /// the name exists but is hidden (`.iii`, symlink, special file, inner
+    /// mount, reserved identity). macOS: also the object `.iii` names in
+    /// `parent`, under any spelling (`hidden_iii`).
     pub(super) fn admit(&self, parent: &OwnedFd, name: &[u8]) -> Result<Option<OwnedFd>, Errno> {
         if is_reserved_name(name) {
             return Err(errno::HIDDEN);
         }
-        let fd = match sys::open(parent.as_fd(), name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+        let fd = match sys::open(parent.as_fd(), name, sys::O_PATH | libc::O_NOFOLLOW, 0) {
             Ok(fd) => fd,
             Err(libc::ENOENT) => return Ok(None),
             // A mount (NO_XDEV) or a link in the way.
             Err(libc::EXDEV | libc::ELOOP) => return Err(errno::HIDDEN),
             Err(e) => return Err(e),
         };
-        self.admitted(&sys::stat(fd.as_fd())?)?;
+        let st = sys::stat(fd.as_fd())?;
+        self.admitted(&st)?;
+        if hidden_iii(parent, name, st.id)? {
+            return Err(errno::HIDDEN);
+        }
         Ok(Some(fd))
     }
 
@@ -596,7 +633,7 @@ impl Tree {
     }
 
     /// OPENDIR: `dir` is `node`'s directory, opened for reading. Its lock
-    /// keeps the offset of one READDIR page at a time.
+    /// keeps the offset (macOS: the listing) of one READDIR page at a time.
     pub(super) fn open_dir(&self, node: u64, dir: OwnedFd) -> Result<u64, Errno> {
         let id = sys::stat(dir.as_fd())?.id;
         let folder = self.folder_of(node)?;
@@ -605,7 +642,7 @@ impl Tree {
             h,
             Dir {
                 node,
-                dir: Arc::new(Mutex::new(dir)),
+                dir: Arc::new(Mutex::new(dir.into())),
                 id,
                 folder,
                 detached: false,
@@ -615,7 +652,7 @@ impl Tree {
     }
 
     /// The directory of `handle` after the same re-walk as `handle`.
-    pub(super) fn dir(&self, handle: u64) -> Result<(Folder, Arc<Mutex<OwnedFd>>), Errno> {
+    pub(super) fn dir(&self, handle: u64) -> Result<(Folder, Arc<Mutex<sys::DirFd>>), Errno> {
         let _walks = read(&self.moves);
         let (node, dir, id, folder, detached) = {
             let dirs = lock(&self.dirs);
@@ -665,6 +702,55 @@ pub(super) fn check_name(name: &[u8]) -> Result<(), Errno> {
     } else {
         Ok(())
     }
+}
+
+/// An error of the sealed platform rules as an errno (fail closed: `EIO`).
+#[cfg(target_os = "macos")]
+fn os(e: std::io::Error) -> Errno {
+    e.raw_os_error().unwrap_or(libc::EIO)
+}
+
+/// P10 on read (R8). macOS: the entry `name` of `dir` with identity `id`
+/// is the object that `.iii` names there, under any spelling (APFS folds
+/// case; `platform::hidden_iii`). Linux: the name rule is the whole rule.
+#[cfg(target_os = "macos")]
+fn hidden_iii(dir: &OwnedFd, name: &[u8], id: Id) -> Result<bool, Errno> {
+    crate::sealed::platform::hidden_iii(dir.as_fd(), name, id).map_err(os)
+}
+
+#[cfg(target_os = "linux")]
+fn hidden_iii(_: &OwnedFd, _: &[u8], _: Id) -> Result<bool, Errno> {
+    Ok(false)
+}
+
+/// P10 for a new name (CREATE, MKDIR, RENAME target), after `check_name`
+/// and the walk of its directory `dir` (R8). macOS: a name the volume
+/// folds to `.iii` (`platform::iii_alias`) is `errno::RESERVED`. Linux: the
+/// name rule is the whole rule.
+#[cfg(target_os = "macos")]
+pub(super) fn check_new_name(dir: &OwnedFd, name: &[u8]) -> Result<(), Errno> {
+    if crate::sealed::platform::iii_alias(dir.as_fd(), name).map_err(os)? {
+        return Err(errno::RESERVED);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn check_new_name(_: &OwnedFd, _: &[u8]) -> Result<(), Errno> {
+    Ok(())
+}
+
+/// P10 after a create, mkdir or rename into `dir` (R8). macOS: whether
+/// `.iii` there is now `made` (a fold the name rule did not foresee); the
+/// caller undoes its change and answers `errno::RESERVED`. Linux: never.
+#[cfg(target_os = "macos")]
+pub(super) fn made_iii(dir: &OwnedFd, made: Id) -> Result<bool, Errno> {
+    crate::sealed::platform::is_iii_object(dir.as_fd(), made).map_err(os)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn made_iii(_: &OwnedFd, _: Id) -> Result<bool, Errno> {
+    Ok(false)
 }
 
 #[cfg(test)]

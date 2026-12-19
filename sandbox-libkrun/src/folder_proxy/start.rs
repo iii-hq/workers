@@ -52,7 +52,12 @@ fn receive_fds(control: &UnixStream) -> io::Result<(u8, Vec<OwnedFd>)> {
         msg.msg_iovlen = 1;
         msg.msg_control = space.as_mut_ptr().cast();
         msg.msg_controllen = SPACE as _;
+        // macOS has no MSG_CMSG_CLOEXEC: each fd is marked below. The proxy
+        // spawns nothing, so no exec can inherit one in between.
+        #[cfg(target_os = "linux")]
         let n = libc::recvmsg(control.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
+        #[cfg(target_os = "macos")]
+        let n = libc::recvmsg(control.as_raw_fd(), &mut msg, 0);
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -70,6 +75,13 @@ fn receive_fds(control: &UnixStream) -> io::Result<(u8, Vec<OwnedFd>)> {
         }
         (n, msg.msg_flags)
     };
+    #[cfg(target_os = "macos")]
+    for fd in &fds {
+        // SAFETY: F_SETFD on a descriptor this process owns.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
     if flags & libc::MSG_CTRUNC != 0 {
         return Err(invalid("truncated descriptors"));
     }
@@ -120,7 +132,9 @@ pub(super) fn check_roots(
 }
 
 /// The soft descriptor limit raised to the hard one: the host is the
-/// limit; past it an op fails with EMFILE.
+/// limit; past it an op fails with EMFILE. macOS refuses a soft limit over
+/// `kern.maxfilesperproc` (EINVAL), so it is that when the hard one is
+/// higher (often `RLIM_INFINITY`).
 pub(super) fn raise_nofile() -> io::Result<()> {
     let mut lim = libc::rlimit {
         rlim_cur: 0,
@@ -131,10 +145,38 @@ pub(super) fn raise_nofile() -> io::Result<()> {
         if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) != 0 {
             return Err(io::Error::last_os_error());
         }
-        lim.rlim_cur = lim.rlim_max;
+        #[cfg(target_os = "linux")]
+        {
+            lim.rlim_cur = lim.rlim_max;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            lim.rlim_cur = lim.rlim_max.min(max_files_per_process()?);
+        }
         if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
             return Err(io::Error::last_os_error());
         }
     }
     Ok(())
+}
+
+/// macOS `kern.maxfilesperproc`: the highest soft `RLIMIT_NOFILE`.
+#[cfg(target_os = "macos")]
+fn max_files_per_process() -> io::Result<libc::rlim_t> {
+    let mut max: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>();
+    // SAFETY: a C name and an int-sized output with its length.
+    if unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut max).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    libc::rlim_t::try_from(max).map_err(|_| invalid("kern.maxfilesperproc"))
 }
