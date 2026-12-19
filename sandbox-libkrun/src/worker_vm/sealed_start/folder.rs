@@ -10,7 +10,7 @@
 #![cfg_attr(sealed_hvf, allow(dead_code))]
 
 use super::*;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 use crate::sealed::mounts::mediated::EligibleFiles;
 use crate::sealed::mounts::{HostFile, ObjectIdentity};
 use crate::wire::{SealMount, SealMountKind};
@@ -732,7 +732,7 @@ impl WorkerVms {
     /// file by the host folder rules, in order, all or none. Only a project
     /// token grants a writable one (R9b); its write reservation is
     /// `ReservationPins::Host`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn admit_host_files(
         &self,
         files: &[SealMount],
