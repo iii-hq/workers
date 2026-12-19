@@ -234,7 +234,13 @@ def test_rust_build_uses_deterministic_target_native_archive(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
     commands = []
-    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None: commands.append((command, cwd)))
+    environments = []
+
+    def fake_run(*command, cwd=None, env=None):
+        commands.append((command, cwd))
+        environments.append(env)
+
+    monkeypatch.setattr(deployment_train, "run", fake_run)
 
     outputs = []
     for output_name in ("first", "second"):
@@ -253,6 +259,8 @@ def test_rust_build_uses_deterministic_target_native_archive(
         (("cargo", "build", "--release", "--target", target, "--manifest-path", "smoke/Cargo.toml"), None),
         (("cargo", "build", "--release", "--target", target, "--manifest-path", "smoke/Cargo.toml"), None),
     ]
+    # A release build: the signed door's dev self-sign stays out of it.
+    assert [env["III_RELEASE_BUILD"] for env in environments] == ["1", "1"]
 
     if archive_name.endswith(".zip"):
         with zipfile.ZipFile(first_archive) as archive:
@@ -296,7 +304,7 @@ def test_rust_companions_ship_beside_the_binary_as_plain_files(
     descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
-    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None: None)
+    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None, env=None: None)
 
     build(argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=tmp_path / "out"))
 
@@ -349,6 +357,8 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     assert prebuild[0] == ("scripts/build-init.sh",)
     assert prebuild[1]["cwd"] == source_dir and prebuild[1]["env"]["BUILD_TARGET"] == target
     assert cargo[0][:2] == ("cargo", "build") and cargo[0][-2:] == ("--features", "embed-init,embed-libkrunfw")
+    # The prebuild (iii-init, iii-jail, iii-door) and cargo both see the release flag.
+    assert prebuild[1]["env"]["III_RELEASE_BUILD"] == "1" and cargo[1]["env"]["III_RELEASE_BUILD"] == "1"
     assert codesign[0] == (
         "codesign", "--sign", "-", "--entitlements", str(source_dir / "entitlements.plist"),
         "--force", str(source_dir / "target" / target / "release" / "smoke"),
