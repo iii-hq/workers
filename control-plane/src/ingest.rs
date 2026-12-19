@@ -64,8 +64,13 @@ fn is_terminal(state: &str) -> bool {
 }
 
 /// Whether `(instance_started_at, revision)` beats what is stored.
-fn newer(stored: &rows::Meta, instance_started_at: i64, revision: i64) -> bool {
-    (instance_started_at, revision) > (stored.instance_started_at, stored.revision)
+fn newer(stored: &rows::Meta, instance_started_at: i64, revision: i64, snapshot: bool) -> bool {
+    // A snapshot reflects every event up to its `as_of_seq`, whatever the
+    // records say of their own revision: it applies over a record of the same
+    // instance unless an event newer than the snapshot already did.
+    let same_instance = instance_started_at == stored.instance_started_at;
+    (snapshot && same_instance && revision >= stored.revision)
+        || (instance_started_at, revision) > (stored.instance_started_at, stored.revision)
         || (stored.observed_state == "unknown"
             && stored.reason.as_deref() == Some("provider_disconnected"))
 }
@@ -76,11 +81,29 @@ pub fn upsert(
     record: &ActivityRecord,
     instance_started_at: i64,
     now: i64,
+    as_of_seq: Option<u64>,
     out: &mut Applied,
 ) -> std::result::Result<bool, rusqlite::Error> {
     let stored = rows::meta(conn, &record.id)?;
+    // What a snapshot says is as new as the snapshot, not as the record's own number.
+    let stamped;
+    let record = match as_of_seq {
+        Some(seq) => {
+            stamped = ActivityRecord {
+                revision: record.revision.max(seq),
+                ..record.clone()
+            };
+            &stamped
+        }
+        None => record,
+    };
     if let Some(stored) = &stored
-        && !newer(stored, instance_started_at, record.revision as i64)
+        && !newer(
+            stored,
+            instance_started_at,
+            record.revision as i64,
+            as_of_seq.is_some(),
+        )
     {
         return Ok(false);
     }
@@ -389,7 +412,7 @@ pub fn apply_event(
         match event.op {
             EventOp::Upsert => {
                 if let Some(record) = &event.activity {
-                    upsert(conn, record, event.instance_started_at, now, &mut out)?;
+                    upsert(conn, record, event.instance_started_at, now, None, &mut out)?;
                 }
             }
             EventOp::AttentionSet => {
@@ -438,7 +461,14 @@ pub fn apply_page(
             return Ok(out);
         }
         for record in &page.activities {
-            upsert(conn, record, page.instance_started_at, now, &mut out)?;
+            upsert(
+                conn,
+                record,
+                page.instance_started_at,
+                now,
+                Some(page.as_of_seq),
+                &mut out,
+            )?;
         }
         for item in &page.attention {
             attention_set(conn, item, &mut out)?;
@@ -654,6 +684,55 @@ mod tests {
         reborn.observed_state = ObservedState::Completed;
         apply_event(&store, "default", "shell", &event("i2", 20, 1, reborn), 3).unwrap();
         assert_eq!(state_of(&store, "a"), "completed");
+    }
+
+    #[test]
+    fn a_snapshot_without_revisions_applies_unless_an_event_is_newer_than_it() {
+        let store = store_with_provider();
+        let mut running = job("a");
+        running.observed_state = ObservedState::Running;
+        apply_event(
+            &store,
+            "default",
+            "shell",
+            &event("i1", 10, 4, running.clone()),
+            1,
+        )
+        .unwrap();
+        let page = |as_of_seq: u64, state: ObservedState| {
+            let mut record = job("a");
+            record.observed_state = state;
+            record.revision = 0;
+            SnapshotResponse {
+                instance_id: "i1".into(),
+                instance_started_at: 10,
+                as_of_seq,
+                activities: vec![record],
+                attention: vec![],
+                cursor: None,
+            }
+        };
+        // The job was stopped while the control plane was down: no event, a snapshot.
+        apply_page(
+            &store,
+            "default",
+            "shell",
+            &page(6, ObservedState::Stopped),
+            2,
+        )
+        .unwrap();
+        assert_eq!(state_of(&store, "a"), "stopped");
+        // An event that arrived during a snapshot of 5 wins over it.
+        apply_event(&store, "default", "shell", &event("i1", 10, 9, running), 3).unwrap();
+        apply_page(
+            &store,
+            "default",
+            "shell",
+            &page(7, ObservedState::Stopped),
+            4,
+        )
+        .unwrap();
+        assert_eq!(state_of(&store, "a"), "running");
     }
 
     #[test]

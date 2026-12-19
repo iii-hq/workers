@@ -533,8 +533,18 @@ fn finish_command(ctx: &Ctx, command_id: &str, status: &str, reason: &str) {
 }
 
 pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result<Value, Error> {
-    let by = crate::authority::current();
-    if by.origin != Origin::Local {
+    respond_as(ctx, request, crate::authority::current(), false).await
+}
+
+/// `remote` is set only by the federation, after it checked the grant, the
+/// item (an approval) and the project: then iii cloud answers like a person.
+pub async fn respond_as(
+    ctx: &Arc<Ctx>,
+    request: AttentionRespondRequest,
+    by: Authority,
+    remote_grant: bool,
+) -> Result<Value, Error> {
+    if by.origin != Origin::Local && !remote_grant {
         return Err(remote(
             "forbidden",
             "Only a person answers an attention item.",

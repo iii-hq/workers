@@ -452,7 +452,7 @@ pub fn explain(store: &Store, id: &str, scope: Option<&Scope>, now: i64) -> Resu
         let owner_type = text("owner_type").unwrap_or_else(|| "user".into());
         let owner_id = text("owner_id");
         let parent_name = text("parent_id").map(|p| name_of(conn, &p).0);
-        let code = if row["attributes"]["started_from"] == "cloud" {
+        let code = if row["work_id"].is_string() {
             "started_from_cloud"
         } else if text("kind").as_deref() == Some("schedule.run") {
             "scheduled"
