@@ -32,9 +32,11 @@ where
     supervise_limited(control, expected, selected, std::future::pending(), install).await
 }
 
-/// [`supervise`], and `over` (P42, macOS: the memory watchdog) ends a
-/// released run: the backend drops (it kills and reaps the VMM), then the
-/// last page and the typed end record go out.
+/// [`supervise`], and `over` (P42, macOS: the memory watchdog), polled
+/// from the start, ends the run. Before the release: the installation
+/// drops (it kills the VMM) and no end record goes out. After it: the
+/// backend drops (it kills the VMM), then the last page and the typed end
+/// record go out.
 pub(super) async fn supervise_limited<S, F, Fut>(
     control: S,
     expected: SealRun,
@@ -48,8 +50,8 @@ where
     Fut: Future<Output = Result<Box<dyn InstalledBackend>, control::StartupFailure>>,
 {
     use control::Error::Installation;
-    let (released, mut owner) =
-        control::install_and_release(control, expected, |journal| async move {
+    let mut over = std::pin::pin!(over);
+    let installing = control::install_and_release(control, expected, |journal| async move {
             let installation = install(journal);
             let mut installed = match selected {
                 SealBoundary::Vm => super::super::sealed_vm::observe_install(installation).await,
@@ -77,8 +79,12 @@ where
                     .map_err(|_| control::StartupFailure::ReleaseUnconfirmed)?;
                 Ok(installed)
             }))
-        })
-        .await?;
+        });
+    let (released, mut owner) = tokio::select! {
+        biased;
+        installed = installing => installed?,
+        over = &mut over => return Err(control::Error::MemoryOver(over)),
+    };
 
     // No detached forwarding/wait task. A forwarding failure drops the wait, and the
     // backend's stop-and-independent-reap guard drops, including on outer cancellation.

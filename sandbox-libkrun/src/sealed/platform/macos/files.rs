@@ -244,12 +244,15 @@ enum Access {
 /// part, under `/dev` or on `devfs`) is never probed: an open of
 /// `/dev/fd/N` would act on this process's own descriptor.
 pub(in crate::sealed::platform) fn privacy_refusal(path: &Path) -> io::Result<Option<String>> {
-    if !probe_allowed(path) {
+    if !probe_allowed(path)? {
         return Ok(None);
     }
     let mut paths = vec![path.to_path_buf()];
     if let Some(home) = account_home() {
-        paths.extend(protected_below(path, &home));
+        match protected_below(path, &home) {
+            Ok(below) => paths.extend(below),
+            Err(folder) => return Ok(Some(app_data_text(&folder))),
+        }
     }
     for path in paths {
         let text = match probe(path.clone(), PRIVACY_PROBE, touch)? {
@@ -269,36 +272,42 @@ pub(in crate::sealed::platform) fn privacy_refusal(path: &Path) -> io::Result<Op
 
 /// The admission's own path rule (`plain_names`), before any probe: an
 /// absolute path of plain names, no `.iii` part, not under `/dev`, and its
-/// folder on no `devfs` or `fdesc` (a link to `/dev` on the way).
-fn probe_allowed(path: &Path) -> bool {
+/// folder on no `devfs` or `fdesc` (a link to `/dev` on the way). A folder
+/// that is not there needs no probe (admission refuses it); any other
+/// `statfs` error is the check's error, never a pass.
+fn probe_allowed(path: &Path) -> io::Result<bool> {
     let mut parts = path.components();
     if parts.next() != Some(Component::RootDir) {
-        return false;
+        return Ok(false);
     }
     let mut names = 0;
     for part in parts {
         match part {
             Component::Normal(name) if !iii_name(name.as_bytes()) => names += 1,
-            _ => return false,
+            _ => return Ok(false),
         }
         if names == 1 && part.as_os_str() == "dev" {
-            return false;
+            return Ok(false);
         }
     }
     let Some(folder) = path.parent().filter(|_| names > 0) else {
-        return false;
+        return Ok(false);
     };
     let Ok(folder) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
-        return false;
+        return Ok(false);
     };
     let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: a C string and a writable statfs buffer read only on success.
     if unsafe { libc::statfs(folder.as_ptr(), fs.as_mut_ptr()) } != 0 {
-        return false;
+        let err = io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTDIR) => Ok(false),
+            _ => Err(err),
+        };
     }
     // SAFETY: statfs succeeded; the kernel ends the name with a NUL.
     let kind = unsafe { CStr::from_ptr(fs.assume_init_ref().f_fstypename.as_ptr()) };
-    !matches!(kind.to_bytes(), b"devfs" | b"fdesc")
+    Ok(!matches!(kind.to_bytes(), b"devfs" | b"fdesc"))
 }
 
 /// Where a protected folder of the account is, under its home.
@@ -318,28 +327,26 @@ const PROTECTED: [&str; 12] = [
     "Pictures/Photos Library.photoslibrary",
 ];
 /// Folders whose own listing is open, but whose children (one per app or
-/// app group) macOS guards as other apps' data (macOS 14+, a prompt): the
-/// probe reads children.
+/// app group) macOS guards as other apps' data (macOS 14+), each with its
+/// own prompt: no probe can stand for all of them, so a grant that holds one
+/// is refused. A grant inside one is probed itself.
 const APP_DATA: [&str; 2] = ["Library/Containers", "Library/Group Containers"];
-/// How many children of an `APP_DATA` folder the probe reads: macOS asks
-/// once for the data of every other app, so a few stand for all.
-const APP_DATA_SAMPLE: usize = 3;
 
 /// The protected folders of the account at or under `path`, by identity:
 /// `/users/x` and `/System/Volumes/Data/Users/x` hold `~/Documents` as
 /// `/Users/x` does. A folder is held when `path` is it or a folder on its
-/// `..` chain. Only existing folders count; their own metadata, and their
-/// parent's (never a protected folder), need no privacy right. For an
-/// `APP_DATA` folder, its first children are probed in its place. A grant
-/// under a protected folder is the probe of the grant itself: macOS guards
-/// the object, whatever its spelling.
-fn protected_below(path: &Path, home: &Path) -> Vec<PathBuf> {
+/// `..` chain; a chain that cannot be read counts as held. Only existing
+/// folders count; their own metadata, and their parent's (never a protected
+/// folder), need no privacy right. `Err` names an `APP_DATA` folder the
+/// grant holds. A grant under a protected folder is the probe of the grant
+/// itself: macOS guards the object, whatever its spelling.
+fn protected_below(path: &Path, home: &Path) -> Result<Vec<PathBuf>, PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let Ok(grant) = std::fs::symlink_metadata(path) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if !grant.is_dir() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let grant = (grant.dev(), grant.ino());
     let mut found = Vec::new();
@@ -352,42 +359,28 @@ fn protected_below(path: &Path, home: &Path) -> Vec<PathBuf> {
         let held = id == grant
             || folder
                 .parent()
-                .is_some_and(|up| lineage(up).is_ok_and(|chain| chain.contains(&grant)));
+                .is_some_and(|up| lineage(up).map_or(true, |chain| chain.contains(&grant)));
         if !meta.is_dir() || !held {
             continue;
         }
         if APP_DATA.contains(&rel) {
-            found.extend(app_data_sample(&folder));
-        } else if id != grant {
+            return Err(folder);
+        }
+        if id != grant {
             // The grant itself: its own probe covers it.
             found.push(folder);
         }
     }
-    found
+    Ok(found)
 }
 
-/// The first `APP_DATA_SAMPLE` child folders of `folder` (with their
-/// `Data` folder, where the app keeps its files), in listing order.
-fn app_data_sample(folder: &Path) -> Vec<PathBuf> {
-    let Ok(listing) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut sample = Vec::new();
-    for child in listing.flatten() {
-        if sample.len() >= APP_DATA_SAMPLE * 2 {
-            break;
-        }
-        if !child.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let child = child.path();
-        let data = child.join("Data");
-        sample.push(child);
-        if std::fs::symlink_metadata(&data).is_ok_and(|m| m.is_dir()) {
-            sample.push(data);
-        }
-    }
-    sample
+/// The refusal of a grant that holds other apps' data.
+fn app_data_text(folder: &Path) -> String {
+    format!(
+        "the grant holds {}, where macOS protects (TCC) the data of each other app with its \
+         own privacy prompt: grant a folder that does not hold it",
+        folder.display()
+    )
 }
 
 /// `dir` and every folder on its `..` chain to `/`, by identity. Opened

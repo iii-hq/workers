@@ -208,18 +208,18 @@ fn a_grant_above_a_protected_folder_probes_it() {
     let home = home.path();
     std::fs::create_dir_all(home.join("Documents")).unwrap();
     std::fs::create_dir_all(home.join("Library/CloudStorage")).unwrap();
-    let mut found = protected_below(home, home);
+    let mut found = protected_below(home, home).unwrap();
     found.sort();
     assert_eq!(
         found,
         [home.join("Documents"), home.join("Library/CloudStorage")]
     );
     assert_eq!(
-        protected_below(&home.join("Library"), home),
+        protected_below(&home.join("Library"), home).unwrap(),
         [home.join("Library/CloudStorage")]
     );
-    assert!(protected_below(&home.join("Documents"), home).is_empty());
-    assert!(protected_below(&home.join("Documents/x"), home).is_empty());
+    assert!(protected_below(&home.join("Documents"), home).unwrap().is_empty());
+    assert!(protected_below(&home.join("Documents/x"), home).unwrap().is_empty());
 }
 
 /// Review G6 M1: the protected folders a grant holds are found by
@@ -239,7 +239,7 @@ fn a_grant_spelled_another_way_holds_the_same_protected_folders() {
     for grant in spellings {
         assert_eq!(id(&grant), id(&home), "{grant:?}");
         assert_eq!(
-            protected_below(&grant, &home),
+            protected_below(&grant, &home).unwrap(),
             [home.join("Documents")],
             "{grant:?}"
         );
@@ -247,9 +247,10 @@ fn a_grant_spelled_another_way_holds_the_same_protected_folders() {
 }
 
 /// Review G6 M2: a grant of the home also probes the Full Disk Access
-/// folders and a sample of other apps' data.
+/// folders; a grant that holds other apps' data is refused (each app's data
+/// has its own prompt, so no sample stands for all), by any spelling.
 #[test]
-fn a_grant_of_the_home_probes_other_apps_data_and_full_disk_access_folders() {
+fn a_grant_that_holds_other_apps_data_is_refused() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().canonicalize().unwrap();
     for dir in [
@@ -257,32 +258,28 @@ fn a_grant_of_the_home_probes_other_apps_data_and_full_disk_access_folders() {
         "Library/Safari",
         "Pictures/Photos Library.photoslibrary",
         "Library/Containers/com.a/Data",
-        "Library/Containers/com.b",
         "Library/Group Containers/group.c",
         "code",
     ] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
+    for grant in ["", "Library", "Library/Containers", "LIBRARY/group containers"] {
+        let refused = protected_below(&home.join(grant), &home).unwrap_err();
+        assert!(refused.to_str().unwrap().ends_with("Containers"), "{grant:?}: {refused:?}");
+        assert!(app_data_text(&refused).contains("each other app"));
+    }
+    // Inside one app's data: the grant's own probe covers it.
+    let inside = home.join("Library/Containers/com.a/Data");
+    assert!(protected_below(&inside, &home).unwrap().is_empty());
+    std::fs::remove_dir_all(home.join("Library/Containers")).unwrap();
+    std::fs::remove_dir_all(home.join("Library/Group Containers")).unwrap();
     let set = |v: Vec<PathBuf>| v.into_iter().collect::<std::collections::BTreeSet<_>>();
-    let containers = [
-        "Library/Containers/com.a",
-        "Library/Containers/com.a/Data",
-        "Library/Containers/com.b",
-    ];
-    let expect = |names: &[&str]| set(names.iter().map(|n| home.join(n)).collect());
-    let mut all = vec![
-        "Library/Mail",
-        "Library/Safari",
-        "Pictures/Photos Library.photoslibrary",
-        "Library/Group Containers/group.c",
-    ];
-    all.extend(containers);
-    assert_eq!(set(protected_below(&home, &home)), expect(&all));
+    let expect = ["Library/Mail", "Library/Safari", "Pictures/Photos Library.photoslibrary"];
     assert_eq!(
-        set(protected_below(&home.join("Library/Containers"), &home)),
-        expect(&containers)
+        set(protected_below(&home, &home).unwrap()),
+        set(expect.iter().map(|n| home.join(n)).collect())
     );
-    assert!(protected_below(&home.join("code"), &home).is_empty());
+    assert!(protected_below(&home.join("code"), &home).unwrap().is_empty());
 }
 
 /// Review G6 L1: `/dev/fd/N` is never opened by the probe (that would read
@@ -312,7 +309,9 @@ fn a_device_path_is_never_probed() {
 #[test]
 fn only_a_plain_absolute_path_is_probed() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(probe_allowed(dir.path()));
+    assert!(probe_allowed(dir.path()).unwrap());
+    // Not there: admission refuses it, no probe.
+    assert!(!probe_allowed(&dir.path().join("absent/p")).unwrap());
     for path in [
         "relative/p",
         "/",
@@ -322,7 +321,7 @@ fn only_a_plain_absolute_path_is_probed() {
         "/Users/x/.iii/p",
         "/Users/x/.III",
     ] {
-        assert!(!probe_allowed(Path::new(path)), "{path}");
+        assert!(!probe_allowed(Path::new(path)).unwrap(), "{path}");
     }
 }
 

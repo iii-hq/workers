@@ -134,11 +134,17 @@ pub(super) fn create(
     // The same rule as OPEN: O_TRUNC counts as a write for the checks.
     let checked = writes || flags & libc::O_TRUNC as u32 != 0;
     let mode = mode & 0o777;
+    // macOS: owner read and write until the mode is set, so an undo can
+    // still open the new file (its mode is exactly `mode` after).
+    #[cfg(target_os = "macos")]
+    let first = mode | 0o600;
+    #[cfg(not(target_os = "macos"))]
+    let first = mode;
     let made = sys::open(
         dir.as_fd(),
         name,
         access(flags) | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-        mode,
+        first,
     );
     let (file, new) = match made {
         Ok(fd) => {
@@ -146,19 +152,20 @@ pub(super) fn create(
             // macOS (R8): no `.iii` made under another spelling.
             #[cfg(target_os = "macos")]
             undo_if_iii(t, &dir, name, &stat(&file)?, 0)?;
-            // Exactly the asked mode: the proxy's umask plays no part.
-            if let Err(e) = file.set_permissions(Permissions::from_mode(mode)) {
-                if let Ok(st) = stat(&file) {
-                    undo_new(&dir, name, &st, 0);
-                }
-                return Err(io(e));
-            }
+            // macOS: the inherited ACL goes first, before the mode.
             #[cfg(target_os = "macos")]
             if let Err(e) = sys::no_inherited_acl(file.as_fd()) {
                 if let Ok(st) = stat(&file) {
                     undo_new(&dir, name, &st, 0);
                 }
                 return Err(e);
+            }
+            // Exactly the asked mode: the proxy's umask plays no part.
+            if let Err(e) = file.set_permissions(Permissions::from_mode(mode)) {
+                if let Ok(st) = stat(&file) {
+                    undo_new(&dir, name, &st, 0);
+                }
+                return Err(io(e));
             }
             (file, true)
         }
@@ -330,6 +337,9 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     };
     undo_if_iii(t, &dir, name, &st, libc::AT_REMOVEDIR)?;
     let undo = || undo_new(&dir, name, &st, libc::AT_REMOVEDIR);
+    // macOS: the inherited ACL goes first, before the mode.
+    #[cfg(target_os = "macos")]
+    sys::no_inherited_acl(fd.as_fd()).inspect_err(|_| undo())?;
     let inherited = st.mode & sys::mode::S_ISGID;
     // A chmod by a user outside the directory's group clears its
     // set-group-ID, so none when mkdir gave the mode (the proxy's umask is
@@ -337,8 +347,6 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     if st.mode & 0o7777 != mode | inherited {
         chmod(fd.as_fd(), mode | inherited).inspect_err(|_| undo())?;
     }
-    #[cfg(target_os = "macos")]
-    sys::no_inherited_acl(fd.as_fd()).inspect_err(|_| undo())?;
     let attr = t.remember(parent, name, &fd).inspect_err(|_| undo())?;
     Ok(Reply::Entry(attr))
 }

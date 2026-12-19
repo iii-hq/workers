@@ -42,44 +42,68 @@ pub(in crate::cli::sealed_vm) fn start_checks() -> Option<String> {
         .or_else(crate::worker_vm::home_state_refusal)
 }
 
-/// Check 5, once per process. A spawn that fails before any child ran is
-/// not cached: the next call tries again.
+/// What one profile check child gave.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    /// It applied the profile and reported.
+    Compiled,
+    /// It ran and Seatbelt refused the profile ([`REFUSED`]).
+    Refused(String),
+    /// Anything else (killed at the limit, a crash, no report): asked
+    /// again on the next call.
+    Unsure(String),
+}
+
+/// The child's exit code when the profile does not apply.
+const REFUSED: i32 = 2;
+
+/// Check 5. A compiled or refused profile is kept for the life of the
+/// process; any other result is not: the next call tries again.
 fn profiles() -> Result<(), String> {
     static DONE: OnceLock<Result<(), String>> = OnceLock::new();
-    if let Some(done) = DONE.get() {
-        return done.clone();
-    }
-    let mut result = Ok(());
-    for kind in [VMM, PROXY] {
+    checked(&DONE, |kind| {
         let args = [OsStr::new(kind)];
-        match probe(
+        probe(
             platform::spawn_clean,
             OsStr::new(PROFILE_CHECK_MODE),
             &args,
             LIMIT,
-        ) {
-            Ok(Ok(())) => (),
-            Ok(Err(why)) => {
+        )
+    })
+}
+
+/// [`profiles`] with its cache and its check of one profile.
+fn checked(
+    done: &OnceLock<Result<(), String>>,
+    mut check: impl FnMut(&'static str) -> io::Result<Verdict>,
+) -> Result<(), String> {
+    if let Some(done) = done.get() {
+        return done.clone();
+    }
+    let mut result = Ok(());
+    for kind in [VMM, PROXY] {
+        match check(kind) {
+            Ok(Verdict::Compiled) => (),
+            Ok(Verdict::Refused(why)) => {
                 result = Err(why);
                 break;
             }
+            Ok(Verdict::Unsure(why)) => return Err(why),
             Err(e) => return Err(format!("cannot check the {kind} Seatbelt profile ({e})")),
         }
     }
-    DONE.get_or_init(|| result).clone()
+    done.get_or_init(|| result).clone()
 }
 
 /// Spawns (`spawn`: [`platform::spawn_clean`]) this build in `mode` with
-/// `args` and its report pipe on fd 3;
-/// `Ok(Ok(()))` when it writes `S` and exits 0 within `limit`. `Ok(Err)`:
-/// the child ran and the profile did not compile (or did not report).
-/// `Err`: no child ran.
+/// `args` and its report pipe on fd 3, and waits at most `limit`. `Err`: no
+/// child ran.
 fn probe(
     spawn: impl FnOnce(Spawn<'_>) -> io::Result<CleanChild>,
     mode: &OsStr,
     args: &[&OsStr],
     limit: Duration,
-) -> io::Result<Result<(), String>> {
+) -> io::Result<Verdict> {
     let kind = args
         .first()
         .and_then(|a| a.to_str())
@@ -108,9 +132,12 @@ fn probe(
         }
     };
     Ok(match (reported, status) {
-        (true, Some(status)) if status.success() => Ok(()),
-        _ => Err(format!(
+        (true, Some(status)) if status.success() => Verdict::Compiled,
+        (false, Some(status)) if status.code() == Some(REFUSED) => Verdict::Refused(format!(
             "the {kind} Seatbelt profile does not compile or apply on this macOS"
+        )),
+        _ => Verdict::Unsure(format!(
+            "the {kind} Seatbelt profile check gave no answer (try again)"
         )),
     })
 }
@@ -139,7 +166,8 @@ fn read_report(read: OwnedFd, deadline: Instant) -> bool {
 }
 
 /// The child (`main`, before any thread): apply the `kind` profile, then
-/// write `S` on fd 3. Its exit code: 0 when it reported.
+/// write `S` on fd 3. Its exit code: 0 when it reported, [`REFUSED`] when
+/// the profile does not apply (or `kind` is no profile).
 pub(in crate::cli::sealed_vm) fn profile_child(kind: Option<&OsStr>) -> i32 {
     let applied = match kind.and_then(OsStr::to_str) {
         Some(VMM) => confine::apply_profile(VMM_PROFILE),
@@ -147,7 +175,7 @@ pub(in crate::cli::sealed_vm) fn profile_child(kind: Option<&OsStr>) -> i32 {
         _ => Err(unsupported("unknown Seatbelt profile")),
     };
     if applied.is_err() {
-        return 1;
+        return REFUSED;
     }
     report()
 }
@@ -208,7 +236,7 @@ mod tests {
     }
 
     /// [`probe`] of this test binary running the ignored test `child`.
-    fn probe_test(child: &str, limit: Duration) -> Result<(), String> {
+    fn probe_test(child: &str, limit: Duration) -> Verdict {
         let name = format!("{MODULE}{child}");
         let args = [
             OsStr::new("--exact"),
@@ -246,7 +274,7 @@ mod tests {
         if is_child() {
             let code = match confine::apply_profile("(version 1)(no-such-rule)") {
                 Ok(()) => report(),
-                Err(_) => 1,
+                Err(_) => REFUSED,
             };
             std::process::exit(code);
         }
@@ -272,24 +300,52 @@ mod tests {
     /// fresh child of this build.
     #[test]
     fn the_two_profiles_compile() {
-        assert_eq!(probe_test("child_vmm", LIMIT), Ok(()));
-        assert_eq!(probe_test("child_proxy", LIMIT), Ok(()));
+        assert_eq!(probe_test("child_vmm", LIMIT), Verdict::Compiled);
+        assert_eq!(probe_test("child_proxy", LIMIT), Verdict::Compiled);
     }
 
     /// A profile that Seatbelt refuses is a reason, not a seal.
     #[test]
     fn a_profile_that_does_not_compile_is_reported() {
-        let why = probe_test("child_bad_profile", LIMIT).unwrap_err();
+        let Verdict::Refused(why) = probe_test("child_bad_profile", LIMIT) else {
+            panic!("refused");
+        };
         assert!(why.contains("Seatbelt profile does not compile"), "{why}");
-        assert!(probe_test("child_unknown", LIMIT).is_err());
+        assert!(matches!(
+            probe_test("child_unknown", LIMIT),
+            Verdict::Refused(_)
+        ));
     }
 
-    /// A child that never reports is killed and reaped at the limit.
+    /// A child that never reports is killed and reaped at the limit, and
+    /// gives no verdict.
     #[test]
     fn a_silent_child_is_killed_at_the_limit() {
         let started = Instant::now();
-        assert!(probe_test("child_hangs", Duration::from_millis(500)).is_err());
+        assert!(matches!(
+            probe_test("child_hangs", Duration::from_millis(500)),
+            Verdict::Unsure(_)
+        ));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Only a compiled or refused profile is kept: a check that gave no
+    /// answer (a slow child under load) runs again on the next call.
+    #[test]
+    fn only_a_verdict_is_kept() {
+        let done = OnceLock::new();
+        let unsure = |_: &'static str| Ok(Verdict::Unsure("slow".into()));
+        assert_eq!(checked(&done, unsure), Err("slow".into()));
+        assert!(done.get().is_none());
+        assert_eq!(checked(&done, |_| Ok(Verdict::Compiled)), Ok(()));
+        assert_eq!(
+            checked(&done, |_| -> io::Result<Verdict> { panic!("kept") }),
+            Ok(())
+        );
+        let refused = OnceLock::new();
+        let no = |_: &'static str| Ok(Verdict::Refused("no".into()));
+        assert_eq!(checked(&refused, no), Err("no".into()));
+        assert_eq!(refused.get(), Some(&Err("no".into())));
     }
 
     /// Review G6 L1 (design 3.5 check 6): an adapter folder with an ACL
@@ -315,5 +371,26 @@ mod tests {
         let why = crate::worker_vm::home_state_refusal().expect("refused");
         assert!(why.contains("access control list"), "{why}");
         crate::worker_vm::TEST_STATE_HOME.with(|h| *h.borrow_mut() = None);
+    }
+
+    /// Design 3.5 check 6 also applies the group rule of `$HOME` and
+    /// `~/.iii` that sealed staging applies: a group-writable `~/.iii`
+    /// (group `staff`, not private) withholds the seal.
+    #[test]
+    fn a_group_writable_iii_folder_is_a_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let iii = home.path().join(".iii");
+        std::fs::create_dir_all(iii.join("sandbox/workers")).unwrap();
+        crate::worker_vm::TEST_STATE_HOME.with(|h| *h.borrow_mut() = Some(home.path().into()));
+        assert_eq!(crate::worker_vm::home_state_refusal(), None);
+        std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o770)).unwrap();
+        let why = crate::worker_vm::home_state_refusal();
+        crate::worker_vm::TEST_STATE_HOME.with(|h| *h.borrow_mut() = None);
+        let why = why.expect("refused");
+        assert!(why.contains("chmod g-w"), "{why}");
     }
 }

@@ -78,6 +78,7 @@ pub fn exit_code(error: &io::Error) -> Option<i32> {
     use crate::sealed::control::Error;
     match error.get_ref()?.downcast_ref::<Error>()? {
         Error::Ended(Some(code)) => Some(code.get().into()),
+        Error::MemoryOver(_) => Some(crate::sealed::control::MEMORY_OVER_EXIT.into()),
         _ => None,
     }
 }
@@ -124,11 +125,12 @@ async fn run(
         let run = (&plan.run)
             .try_into()
             .map_err(|_| io::Error::other(StartupFailure::Preparation))?;
-        // P42 (macOS, no cgroup): the memory watchdog on the VMM. Over the
-        // limit, the run ends with a typed end record (`supervise_limited`):
-        // the backend kills and reaps the VMM, and this process exits 1 with
-        // the `MemoryOver` text on stderr (the run's console log). A VMM
-        // that cannot be sampled ends the run here, with no end record.
+        // P42 (macOS, no cgroup): the memory watchdog on the VMM, from the
+        // start. Over the limit, the run ends (`supervise_limited`): before
+        // the release with no end record, after it with a typed end record.
+        // The VMM is killed, and this process exits 1 with the `MemoryOver`
+        // text on stderr (the run's console log). A VMM that cannot be
+        // sampled ends the run here, with no end record.
         #[cfg(sealed_hvf)]
         let (over, unsampled) = {
             let memory_mib = plan.workload.memory_mib;

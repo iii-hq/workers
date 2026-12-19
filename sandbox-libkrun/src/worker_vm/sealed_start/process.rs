@@ -703,9 +703,11 @@ fn end_order(
 #[cfg(sealed_hvf)]
 const HELPERS_GONE: Duration = Duration::from_secs(5);
 
-/// macOS (P48, P49): `None` when the folder proxy, boot owner and VMM
-/// recorded in `staging` are gone within `limit`, whatever the drain and
-/// the reap said; else the stop's code, and the claim stays (as on Linux).
+/// macOS (P48, P49): `None` when the issuer drained and the folder proxy,
+/// boot owner and VMM recorded in `staging` are gone within `limit`,
+/// whatever the reap said; else the stop's code, and the claim stays. As on
+/// Linux, an issuer that did not drain keeps the claim even when the
+/// helpers are gone.
 #[cfg(sealed_hvf)]
 async fn undrained(
     staging: &Path,
@@ -713,6 +715,9 @@ async fn undrained(
     escalated: bool,
     limit: Duration,
 ) -> Option<&'static str> {
+    if issuer_failed {
+        return Some("sealed-stop/issuer-drain");
+    }
     let deadline = Instant::now() + limit;
     loop {
         let stage = staging.to_owned();
@@ -725,10 +730,10 @@ async fn undrained(
             return None;
         }
         if Instant::now() >= deadline {
-            return Some(match (issuer_failed, escalated) {
-                (true, _) => "sealed-stop/issuer-drain",
-                (false, true) => "sealed-stop/vmm-witness-after-escalation",
-                (false, false) => "sealed-stop/vmm-witness",
+            return Some(if escalated {
+                "sealed-stop/vmm-witness-after-escalation"
+            } else {
+                "sealed-stop/vmm-witness"
             });
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -837,7 +842,7 @@ mod mac_tests {
         }
         vmm.kill().unwrap();
         vmm.wait().unwrap();
-        assert_eq!(undrained(&stage, true, true, SHORT).await, None);
+        assert_eq!(undrained(&stage, false, true, SHORT).await, None);
 
         let (_base, stage) = new_stage();
         let mut vmm = std::process::Command::new("sleep")
@@ -848,14 +853,15 @@ mod mac_tests {
             .unwrap()
             .spawned(vmm.id());
         assert_eq!(
-            undrained(&stage, true, false, Duration::from_secs(20)).await,
+            undrained(&stage, false, false, Duration::from_secs(20)).await,
             None
         );
         vmm.wait().unwrap();
     }
 
-    /// A proxy that did not drain and still runs keeps the claim; a helper
-    /// recorded before its spawn and never written proves nothing.
+    /// A live proxy keeps the claim; an issuer that did not drain keeps it
+    /// even when its proxy is gone (as on Linux); a helper recorded before
+    /// its spawn and never written proves nothing.
     #[tokio::test]
     async fn a_live_or_unrecorded_proxy_keeps_the_claim() {
         let (_base, stage) = new_stage();
@@ -867,12 +873,16 @@ mod mac_tests {
             .unwrap()
             .spawned(proxy.id());
         assert_eq!(
-            undrained(&stage, true, false, SHORT).await,
-            Some("sealed-stop/issuer-drain")
+            undrained(&stage, false, false, SHORT).await,
+            Some("sealed-stop/vmm-witness")
         );
         proxy.kill().unwrap();
         proxy.wait().unwrap();
-        assert_eq!(undrained(&stage, true, false, SHORT).await, None);
+        assert_eq!(
+            undrained(&stage, true, false, SHORT).await,
+            Some("sealed-stop/issuer-drain")
+        );
+        assert_eq!(undrained(&stage, false, false, SHORT).await, None);
         let _boot = ended::Helper::expect(&stage, ended::BOOT).unwrap();
         assert_eq!(
             undrained(&stage, false, false, SHORT).await,

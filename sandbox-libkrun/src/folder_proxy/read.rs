@@ -323,7 +323,9 @@ fn listed(
 fn refused_entry(dir: &OwnedFd) -> Result<Option<DirEntry>, Errno> {
     match sys::open(dir.as_fd(), b".", libc::O_RDONLY | libc::O_DIRECTORY, 0) {
         Ok(_) => Ok(None),
-        Err(_) => Err(errno::STALE),
+        // A Seatbelt miss on the folder itself; any other error is its own.
+        Err(libc::EPERM | libc::EACCES) => Err(errno::STALE),
+        Err(e) => Err(e),
     }
 }
 

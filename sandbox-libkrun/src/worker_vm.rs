@@ -3104,8 +3104,10 @@ fn with_notes(error: String, notes: &[String]) -> String {
 /// macOS, design 3.5 check 6: why the adapter state folders of this user
 /// (`~/.iii/sandbox/workers`, as [`WorkerVms::from_env`] places them) fail
 /// the owner, mode and ACL rules that each start applies
-/// (`state_dir::ensure`, the same walk, so the same refusal); `None` when
-/// they pass. A unit test reaches a real home only through
+/// (`state_dir::ensure`, the same walk, so the same refusal), then the
+/// group rule of `$HOME` and `~/.iii` that sealed staging applies
+/// ([`home_folders`]); `None` when they pass. Like a start, it makes the
+/// adapter's own folders when they are missing. A unit test reaches a real home only through
 /// [`TEST_STATE_HOME`] (else `None`).
 #[cfg(sealed_hvf)]
 pub(crate) fn home_state_refusal() -> Option<String> {
@@ -3114,9 +3116,11 @@ pub(crate) fn home_state_refusal() -> Option<String> {
     #[cfg(test)]
     let home = TEST_STATE_HOME.with(|home| home.borrow().clone())?;
     let root = home.join(".iii/sandbox");
-    state_dir::ensure(&root, &root.join("workers"))
-        .err()
-        .map(|e| e.to_string())
+    if let Err(e) = state_dir::ensure(&root, &root.join("workers")) {
+        return Some(e.to_string());
+    }
+    // `$HOME` and `~/.iii` also take the group rule of sealed staging.
+    home_folders(&home.join(".iii")).err().map(|e| e.to_string())
 }
 
 #[cfg(all(test, sealed_hvf))]

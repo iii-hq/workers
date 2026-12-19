@@ -188,7 +188,9 @@ pub(crate) fn try_vmm_early() -> Option<i32> {
     let mode = std::env::args_os().nth(1);
     // The short child of design 3.5 check 5 (`macos::start_checks`).
     if mode.as_deref() == Some(std::ffi::OsStr::new(macos::PROFILE_CHECK_MODE)) {
-        return Some(macos::profile_child(std::env::args_os().nth(2).as_deref()));
+        // One argument only: any more is no profile (refused).
+        let kind = std::env::args_os().nth(2).filter(|_| std::env::args_os().nth(3).is_none());
+        return Some(macos::profile_child(kind.as_deref()));
     }
     if mode.as_deref() != Some(std::ffi::OsStr::new(VMM_MODE)) {
         return None;
