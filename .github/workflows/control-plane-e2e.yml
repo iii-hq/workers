@@ -19,10 +19,12 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  # The engine release the workers are tested against.
+  III_RELEASE_TAG: 'iii/v0.27.0'
 
 jobs:
   e2e:
-    name: Six experiments (E1-E6) and overhead
+    name: Experiments E1-E6 and overhead
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

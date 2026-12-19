@@ -17,4 +17,5 @@ mod e1_context;
 mod e2_reconcile;
 mod e3_isolation;
 mod e4_shared;
+mod e5_privacy;
 mod e6_overhead;

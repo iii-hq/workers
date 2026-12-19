@@ -6,7 +6,7 @@
 //! | idle CPU < 1 % of a core | `utime + stime` of `/proc/<pid>/stat` over 60 s, nobody observing |
 //! | RSS < 100 MB with 100 activities | `VmRSS` after the ingest and 1,000 queries |
 //! | list p95 < 100 ms | 1,000 sequential `activities::list {state: active}` at the client |
-//! | update p95 < 500 ms | 1,000 state changes: the provider's `emitted_at_ms` to the end of `activities::get`, after the event (`on-activity-finished`, see the note in the test) |
+//! | update p95 < 500 ms | 1,000 `FakeProvider` attribute updates: the provider's `emitted_at_ms` to the end of `activities::get`, after `on-activity-changed` |
 //! | recovery < 5 s with 1,000 | SIGKILL, spawn, until `status = ready` |
 //!
 //! The numbers go to `overhead.json` (`E2E_OVERHEAD_JSON`, else
@@ -131,22 +131,16 @@ async fn measure(activities: usize) -> Option<Measured> {
         }),
     );
     let observer = observer_client.observe(
-        Source::function("control-plane::on-activity-finished").capture([Capture::Input]),
+        Source::function("control-plane::on-activity-changed").capture([Capture::Input]),
         "e2e::on-changed",
     );
     observer.ready().await.expect("the event can be observed");
 
-    // `FakeProvider::update` only touches an attribute and the time seen, which
-    // is not something a person sees, so it makes no `on-activity-changed`.
-    // What a person sees and the provider can repeat 1,000 times is a state
-    // change: an activity is added (not measured) and then finished, stamped
-    // with `emitted_at_ms`; the control plane says `on-activity-finished`.
     // The control plane learns that its event is observed a moment after the
-    // observer is ready: change until an event comes (not measured).
+    // observer is ready: change one activity until an event comes (not measured).
     let mut warm = false;
     for _ in 0..40 {
-        let id = fake.add(1).await.remove(0);
-        fake.finish(&id).await;
+        fake.update(0).await;
         if tokio::time::timeout(Duration::from_millis(500), events.recv())
             .await
             .is_ok()
@@ -155,19 +149,16 @@ async fn measure(activities: usize) -> Option<Measured> {
             break;
         }
     }
-    assert!(warm, "no on-activity-finished ever reached the observer");
+    assert!(warm, "no on-activity-changed ever reached the observer");
     let mut update_ms = Vec::with_capacity(UPDATES);
     for k in 0..UPDATES {
-        let external_id = fake.add(1).await.remove(0);
-        let id = activity_id("fake", "fake.item", &external_id);
-        wait_activity(&caller, &id, 10).await;
         while events.try_recv().is_ok() {}
-        let reply = fake.command(&format!("finish {external_id}")).await;
-        let emitted_at: i64 = reply[2].parse().unwrap();
+        let (external_id, emitted_at) = fake.update(k % activities).await;
+        let id = activity_id("fake", "fake.item", &external_id);
         let event_rev = loop {
             let (event_id, rev) = tokio::time::timeout(Duration::from_secs(10), events.recv())
                 .await
-                .unwrap_or_else(|_| panic!("no on-activity-finished for {id} (change {k})"))
+                .unwrap_or_else(|_| panic!("no on-activity-changed for {id} (update {k})"))
                 .expect("the observer is alive");
             if event_id == id {
                 break rev;
@@ -181,8 +172,7 @@ async fn measure(activities: usize) -> Option<Measured> {
         .await;
         let done = now_ms();
         assert!(
-            got["activity"]["cp_rev"].as_i64().unwrap_or(0) >= event_rev
-                && got["activity"]["observed_state"] == "completed",
+            got["activity"]["cp_rev"].as_i64().unwrap_or(0) >= event_rev,
             "get is older than the event for {id}: {got}"
         );
         update_ms.push((done - emitted_at) as f64);
