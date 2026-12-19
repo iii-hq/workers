@@ -794,3 +794,23 @@ fn the_status_has_the_documented_shape_and_the_record_survives_a_restart() {
         serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
     assert_eq!(again, record);
 }
+
+#[tokio::test]
+async fn a_signed_out_machine_reports_signed_out_even_with_sharing_off() {
+    let server = MockServer::start().await;
+    let fake = Arc::new(Fake::default());
+    let _cp = control_plane(&fake);
+    let h = harness(&server.uri(), fake);
+    // Never signed in; sharing is off.
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(state(&h), MachineState::SignedOut);
+    // The control plane missing does not hide it either.
+    h.fake
+        .fns
+        .lock()
+        .unwrap()
+        .remove("control-plane::federation::get");
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(state(&h), MachineState::SignedOut);
+    assert!(seen(&server).await.is_empty());
+}
