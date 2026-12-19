@@ -655,7 +655,7 @@ impl Mapper {
             let lines = present(update, "content").map(content_lines);
             let output = call.terminal.as_deref().filter(|_| data.is_some());
             let late = match (lines, output.map(shown)) {
-                (Some(lines), _) if !lines.is_empty() => Some(lines.join("\n")),
+                (Some(lines), _) if any_text(&lines) => Some(lines.join("\n")),
                 (_, output) => output.filter(|output| !output.is_empty()),
             };
             if let Some(late) = late {
@@ -677,7 +677,7 @@ impl Mapper {
             _ if !call.done => {
                 let lines = present(update, "content").map(content_lines);
                 let progress = match (lines, &call.terminal) {
-                    (Some(lines), _) if !lines.is_empty() => Some(lines.join("\n")),
+                    (Some(lines), _) if any_text(&lines) => Some(lines.join("\n")),
                     (_, Some(output)) if data.is_some() && !has_text(call.content.as_ref()) => {
                         Some(shown(output))
                     }
@@ -1059,10 +1059,12 @@ fn present<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 /// say it then.
 fn result_text(update: &Value, terminal: Option<String>, pictures: bool) -> Option<String> {
     let lines = update.get("content").map(content_lines).unwrap_or_default();
-    if !lines.is_empty() {
+    let terminal = terminal.filter(|t| !t.is_empty());
+    // Blank text gives way to a terminal's output, and stays the result without one.
+    if !lines.is_empty() && (terminal.is_none() || any_text(&lines)) {
         return Some(lines.join("\n"));
     }
-    if let Some(output) = terminal.filter(|t| !t.is_empty()) {
+    if let Some(output) = terminal {
         return Some(output);
     }
     match present(update, "rawOutput") {
@@ -1073,7 +1075,11 @@ fn result_text(update: &Value, terminal: Option<String>, pictures: bool) -> Opti
 }
 
 fn has_text(content: Option<&Value>) -> bool {
-    content.is_some_and(|c| !content_lines(c).is_empty())
+    content.is_some_and(|c| any_text(&content_lines(c)))
+}
+
+fn any_text(lines: &[String]) -> bool {
+    lines.iter().any(|line| !line.trim().is_empty())
 }
 
 /// A tool call's `content`: its text, and one line per diff.
@@ -2505,5 +2511,39 @@ mod tests {
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"});
         assert!(m.update(&status).is_empty());
         assert!(m.update(&completed("c1", "other")).is_empty());
+    }
+
+    #[test]
+    fn a_blank_late_text_leaves_a_fallback_result_for_the_text_after_it() {
+        let mut m = Mapper::new("t1");
+        let bare = json!({"sessionUpdate": "tool_call", "toolCallId": "r1", "status": "completed"});
+        let (content, _) = last_result(&m.update(&bare));
+        assert_eq!(content, vec![text("(no output)")]);
+        assert!(m.update(&completed("r1", "")).is_empty());
+        let writes = m.update(&completed("r1", "late"));
+        assert!(
+            matches!(&writes[..], [Write::UpdateResult { content, .. }] if *content == vec![text("late")]),
+            "{writes:?}"
+        );
+    }
+
+    #[test]
+    fn a_blank_text_item_does_not_hide_a_commands_output() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        let mut both = bash_output("in_progress", Some("a.txt\n"), None);
+        both["content"] = completed("b1", "")["content"].clone();
+        assert_eq!(progress_of(&m.update(&both)), "a.txt\n");
+        let writes = m.update(&bash_output("completed", None, Some(0)));
+        assert_eq!(last_result(&writes), (vec![text("a.txt\n")], false));
+    }
+
+    #[test]
+    fn a_blank_text_result_without_a_terminal_stays_blank() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        assert_eq!(progress_of(&m.update(&progress("c1", ""))), "");
+        let (content, _) = last_result(&m.update(&completed("c1", "")));
+        assert_eq!(content, vec![text("")]);
     }
 }
