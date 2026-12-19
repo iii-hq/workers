@@ -17,7 +17,7 @@ import {
 import { formatRelative } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, RefreshCw } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityDetailPage } from './detail'
 import { useMachine, useWork } from './live'
 import { useIsPhone } from './media'
@@ -27,6 +27,7 @@ import { PreviewHost } from './preview'
 import { MachineStrip } from './strip'
 import type { ActivitySummary, PreviewRequest } from './types'
 import { MapDrawing } from './ui'
+import { SharingView } from './sharing'
 import type { HistoryFilters } from './board-data'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
 import { WorkError, WorkSkeleton, WorkView, type WorkMode } from './work'
@@ -53,10 +54,6 @@ function openView(host: Host, view: ViewId) {
   host.panels?.open({ pageId: PAGE_ID, context: { view } })
 }
 
-function Placeholder({ view }: { view: string }) {
-  return <EmptyState icon={Activity} title={view} description="This view is being built." compact />
-}
-
 export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps) {
   const paneKey = pane.paneId || pane.tabId || 'main'
   const [view, setView] = usePaneState<ViewId>(`control-plane:view:${paneKey}`, 'work')
@@ -65,6 +62,11 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ project: 'all', kind: 'all', origin: 'any' })
   const [inline, setInline] = useState<string | null>(null)
   const [request, setRequest] = useState<PreviewRequest | null>(null)
+  const segRow = useRef<HTMLDivElement>(null)
+  // On a phone the tabs scroll: keep the chosen one in sight.
+  useEffect(() => {
+    segRow.current?.querySelector('[aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' })
+  }, [view])
   const work = useWork(host)
   const machine = useMachine(host)
 
@@ -103,6 +105,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     host,
     onInspect: onOpen,
     onResources: () => setView('resources'),
+    onPreview: setRequest,
     onChanged: work.refresh,
   }
   const actions = { onOpen, onPreview: setRequest }
@@ -170,7 +173,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else if (view === 'policies') {
       body = <PoliciesView host={host} projects={snapshot?.projects ?? []} />
     } else {
-      body = <Placeholder view="Sharing" />
+      body = <SharingView host={host} active={active} />
     }
   } else if (state === 'loading') body = <WorkSkeleton />
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />
@@ -234,7 +237,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       <PageBody side={pane.panelSide}>
         <PageMain>
           <div className="cp-ui-pane">
-            <div className="cp-ui-segrow">
+            <div className="cp-ui-segrow" ref={segRow}>
               <SegmentedControl<ViewId>
                 aria-label="View"
                 variant="tabs"
@@ -246,7 +249,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                   label:
                     v === 'attention' ? (
                       <>
-                        Attention {attentionCount > 0 && <Badge variant="warn">{attentionCount}</Badge>}
+                        Attention {attentionCount > 0 && <span className="cp-ui-tabn"><Badge variant="warn">{attentionCount}</Badge></span>}
                       </>
                     ) : (
                       v.charAt(0).toUpperCase() + v.slice(1)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  previewOf,
   buildTree,
   fromCloud,
   groupWork,
@@ -304,5 +305,17 @@ describe('the command preview', () => {
     expect(outcomeOf({ status: 'refused' })).toBe('failed')
     expect(outcomeOf({ status: 'awaiting_approval' })).toBe('awaiting_approval')
     expect(outcomeOf({ status: 'pending' })).toBe('working')
+  })
+})
+
+describe('attention actions that need a preview', () => {
+  const item = (kind: string, activity_id: string | null = 'a1') => ({ kind, activity_id }) as never
+  const act = (id: string) => ({ id, label: id }) as never
+  it('opens a preview for stop, restart and pause, and applies the rest at once', () => {
+    expect(previewOf(item('orphan'), act('stop'))).toEqual({ action: 'stop', target: { activity_id: 'a1' } })
+    expect(previewOf(item('failure'), act('restart'))).toEqual({ action: 'restart', target: { activity_id: 'a1' } })
+    expect(previewOf(item('resource_warning', null), act('pause_background'))).toEqual({ action: 'pause', target: { selector: 'background' } })
+    expect(previewOf(item('orphan'), act('keep'))).toBeNull()
+    expect(previewOf(item('failure'), act('dismiss'))).toBeNull()
   })
 })

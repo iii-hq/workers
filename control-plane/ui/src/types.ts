@@ -311,3 +311,86 @@ export interface PreviewRequest {
   /** What to call the target in the panel title: "Project A", "Shell job". */
   title: string
 }
+
+// --- sharing ---------------------------------------------------------------------
+
+export interface CloudLink {
+  /** worker_missing | signed_out | off | linking | linked | offline | removed | error | pending */
+  state: string
+  machine_id: string | null
+  last_push_at: string | null
+  error: string | null
+  /** machine_removal | history_deletion */
+  pending: string[]
+}
+
+export interface SharingProject {
+  id: string
+  name: string
+  shared: boolean
+}
+
+export interface Federation {
+  sharing: boolean
+  machine_id: string
+  machine_name: string
+  public_key: string | null
+  projects: SharingProject[]
+  /** off | respond | respond_and_control */
+  remote_commands: string
+  accept_work: { enabled: boolean; kinds: string[] }
+  fleet_budgets: boolean
+  history_sync: boolean
+  fleet_allowance: FleetAllowance | null
+  link: CloudLink
+}
+
+export interface FleetBudget {
+  /** "*" for all projects, else a project name. */
+  scope: string
+  /** daily_cost_usd | max_concurrent_agents */
+  kind: string
+  limit: number
+  used_elsewhere: number
+}
+
+export interface FleetAllowance {
+  /** When this machine received it, in ms. */
+  received_at?: number | null
+  at?: number | string | null
+  timezone?: string
+  budgets: FleetBudget[]
+}
+
+export interface FederationChange {
+  sharing?: boolean
+  machine_name?: string
+  projects?: Record<string, boolean>
+  remote_commands?: string
+  accept_work?: { enabled?: boolean; kinds?: string[] }
+  fleet_budgets?: boolean
+  history_sync?: boolean
+}
+
+export interface RemoteRequest {
+  command_id?: string
+  action?: string
+  status?: string
+  reason?: string | null
+  title?: string | null
+  created_at?: number | null
+  [key: string]: unknown
+}
+
+export interface DeviceCode {
+  user_code: string
+  verification_uri: string
+  expires_at: string
+}
+
+export interface CloudConnection {
+  /** signed_out | waiting | connected | … */
+  status: string
+  device?: DeviceCode | null
+  error?: { message?: string } | null
+}

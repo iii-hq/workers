@@ -161,7 +161,9 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
   const memFraction = m?.memory_used != null && m.memory_total ? m.memory_used / m.memory_total : null
   const lanes = queueLanes(leases, config?.budgets.machine.max_concurrent ?? {})
   const ports = summary.ports.map((p) => ({ port: p.port, owner: p.activity_id, id: p.activity_id }))
-  const maxRss = Math.max(1, ...summary.top.map((a) => a.rss_bytes ?? 0))
+  const used = (a: ActivitySummary) => (measure === 'cpu' ? (a.cpu_percent ?? 0) : (a.rss_bytes ?? 0))
+  const maxUsed = Math.max(1e-9, ...summary.top.map(used))
+  const rows = [...summary.top].sort((a, b) => used(b) - used(a)).slice(0, 5)
   return (
     <div className="cp-ui-col">
       {m == null ? (
@@ -227,20 +229,24 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
               input={tree}
               owners={owners}
               names={groupLabel}
-              series={(key) => <Trend values={(projectSeries[key] ?? []).map((p) => (measure === 'cpu' ? (p.cpu_percent ?? 0) : (p.rss_bytes ?? 0)))} label={`${groupLabel(key)} over the last half hour`} height={14} />}
+              series={(key) => {
+                const points = projectSeries[key] ?? []
+                if (points.length < 2) return null
+                return <Trend values={points.map((p) => (measure === 'cpu' ? (p.cpu_percent ?? 0) : (p.rss_bytes ?? 0)))} label={`${groupLabel(key)} over the last half hour`} height={14} />
+              }}
               measure={measure}
               onOpen={onOpen}
               describe={(a) => `${a.name}: ${a.cpu_percent != null ? `${Math.round(a.cpu_percent)}% CPU` : 'no CPU reading'}, ${a.rss_bytes != null ? formatBytes(a.rss_bytes) : 'no memory reading'}. Open.`}
             />
           )}
-          {summary.top.slice(0, 5).map((a) => (
+          {rows.map((a) => (
             <div key={a.id} className="cp-ui-use">
               <button type="button" className="cp-ui-trmain" onClick={() => onOpen(a.id)}>
                 <span className="cp-ui-lb">{a.label}</span>
                 <span className="cp-ui-nm">{a.name}</span>
               </button>
               <span className="cp-ui-bar-track" aria-hidden="true">
-                <i style={{ width: `${Math.max(2, Math.round(((a.rss_bytes ?? 0) / maxRss) * 100))}%` }} />
+                <i style={{ width: `${used(a) > 0 ? Math.max(2, Math.round((used(a) / maxUsed) * 100)) : 0}%` }} />
               </span>
               <span className="cp-ui-meta">
                 {a.cpu_percent != null ? `${Math.round(a.cpu_percent)}% · ` : ''}
