@@ -357,6 +357,23 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   keeps the claim, with the refusal's remedy. The adapter's own stop still
   needs the unmount receipt. The `iii-jail` launcher is unchanged: no root
   step to run again.
+- **A killed build no longer locks its key.** A `kill -9` of the adapter or
+  of Compose during a worker's first sealed build left the build's writer
+  record (`~/.iii/sandbox/workers/.active-build-writer-<generation>`): only
+  the build's own end removed it, so every later sealed start of the key got
+  S501 "state key already has a write generation", which named no file. The
+  record now names its adapter (machine, boot, pid namespace, pid and start
+  time). On Linux every write record (a sealed run's write claim too) is
+  written and synced as an unnamed file, then linked at its name, so a kill
+  never leaves one empty or half written. A later sealed start releases a
+  writer record when its adapter is gone, or this machine booted again: the
+  build VM or jail ends with its adapter (its lifeline), and the image
+  writer is a thread of it. A record of an adapter that still runs stays,
+  and the refusal names that process; a record whose end cannot be proved
+  (one of an earlier release names no adapter; an adapter in another pid
+  namespace or on another machine) stays, and the refusal names the file to
+  delete once no build of the worker runs. An adapter of an earlier release
+  on the same state folder cannot read the new record (S216).
 - **A VM worker with exact files that ends by itself no longer holds its
   key.** The boot owner wrote the exact files' end proof only for the VMM's
   exit 0. A workload that exited with another code (before or after it
