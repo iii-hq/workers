@@ -207,6 +207,10 @@ fn run_worker(cmd: &str, workdir: &str, export: Option<&Path>) -> Result<(), Ini
     spawn_and_reap(child, export, true)
 }
 
+/// How long a sealed VM's PID 1 waits, after its workload ends, before the VM
+/// ends (see `spawn_and_reap`).
+const SEALED_OUTPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// A prepared sealed command has its own environment and credentials. It has
 /// inherited limits already and never enters the ordinary dispatcher/export path.
 pub(crate) fn run_released(command: Command) -> Result<(), InitError> {
@@ -262,6 +266,12 @@ fn spawn_and_reap(
         }
     };
 
+    if !legacy {
+        // A sealed VM: the workload's last bytes on the output port are only
+        // queued for the host, and the VMM drops what it has not taken when it
+        // exits. Give its console worker a moment before the end.
+        std::thread::sleep(SEALED_OUTPUT_SETTLE);
+    }
     let status = match export {
         Some(dest) if status == 0 => export_root(dest),
         Some(_) => {

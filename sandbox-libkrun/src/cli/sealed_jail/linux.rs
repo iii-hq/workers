@@ -311,10 +311,15 @@ fn run(
                 .map(Into::into),
         );
     }
+    // The workload's stdout and stderr: the launcher's fd 1, which PID 1 and
+    // the workload inherit. Its bytes are never parsed (the trusted lines
+    // stay on fd 2, the piped stderr below).
+    let (output_read, output_write) = crate::sealed::output::pipe()?;
+    let output = crate::sealed::output::Relay::start(output_read)?;
     let mut cmd = launch.command(&args);
     cmd.env_clear()
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(output_write))
         .stderr(Stdio::piped());
     // The door's payload and signature, open in the child (none without it).
     let keep = launch.keep();
@@ -368,8 +373,9 @@ fn run(
         }
     };
     let mut running = Running { child, group };
+    // `cmd` holds our copy of the output's write end: only the jail keeps one.
     drop((
-        child_gate, child_ctl, child_data, launch, enroll, lower, scratch, workspace,
+        cmd, child_gate, child_ctl, child_data, launch, enroll, lower, scratch, workspace,
     ));
     let mut helped = false;
     let killed = stop.clone();
@@ -421,7 +427,8 @@ fn run(
         }
     };
     // Only trusted code writes this pipe: the launcher and PID 1. PID 1 is
-    // not dumpable and gives the workload /dev/null (managed/mod.rs).
+    // not dumpable and gives the workload the output pipe, never this one
+    // (managed/mod.rs).
     // No thread: keep the pipe open and copy what it holds after the reap.
     // Closed, a write gets EPIPE (SIGPIPE is ignored) and `eprintln!` panics.
     let said = running.child.stderr.take().map(|pipe| {
@@ -447,6 +454,8 @@ fn run(
         Some(Err(kept)) => drop(copy_held(&kept, &mut io::stderr())),
         None => (),
     }
+    // The launcher's PID namespace is gone: so is every writer of the output.
+    output.finish(crate::sealed::output::DRAIN_WAIT);
     let cleanup = (|| {
         match (helpers, drain) {
             (Some(helpers), Some(drain)) => {

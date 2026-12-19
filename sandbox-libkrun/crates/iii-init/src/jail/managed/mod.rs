@@ -11,7 +11,7 @@ use super::{net, sys};
 use iii_supervisor::sealed_gate::GuestGate;
 use std::collections::HashSet;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::{fs::MetadataExt, net::UnixStream};
 use std::process::Command;
 
@@ -329,6 +329,10 @@ fn init(
             "PID 1 must be non-dumpable and procfs must be PID-only",
         ));
     }
+    // fd 1 is the boot owner's output pipe (launcher A's stdout): the
+    // workload's stdout, and a copy for its stderr. fd 2 stays the trusted
+    // lines' pipe, which the workload never gets.
+    let output = io::stdout().as_fd().try_clone_to_owned()?;
     security::install()?;
     let status = std::fs::read_to_string("/proc/self/status")?;
     if !status.lines().any(|line| {
@@ -346,7 +350,7 @@ fn init(
         .args(&work.argv[1..])
         .env_clear()
         .envs(work.env)
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::from(output));
     // The ack acknowledges an exact release, never a worker-reported status.
     gate.installed_and_wait()?;
     let worker = command.spawn()?.id() as libc::pid_t;

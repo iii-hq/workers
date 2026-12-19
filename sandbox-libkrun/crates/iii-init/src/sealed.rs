@@ -4,7 +4,7 @@
 mod mounts;
 mod resources;
 
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -16,12 +16,12 @@ use crate::InitError;
 use iii_supervisor::{
     env_channel::{ENV_PORT_ENV, ENV_PORT_NAME},
     sealed_gate::{
-        ARGV_ENV, BOOT_ID_ENV, GuestGate, InstallRefusal, MountSpec, PORT_NAME, VM_WORKER_ID,
-        decode_argv,
+        ARGV_ENV, BOOT_ID_ENV, GuestGate, InstallRefusal, MountSpec, OUTPUT_PORT_NAME, PORT_NAME,
+        VM_WORKER_ID, decode_argv,
     },
 };
 
-pub(crate) use mounts::prepare_workspace;
+pub(crate) use mounts::{prepare_workspace, seal_root};
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn refused(reason: &'static str) -> InitError {
@@ -38,9 +38,13 @@ pub fn after_pivot(ordinary: impl FnOnce() -> Result<(), InitError>) -> Result<(
         std::env::var_os(BOOT_ID_ENV).as_deref(),
         |id| {
             crate::mount::mount_sealed_filesystems()?;
-            let port = crate::worker_env::wait_for_port(PORT_NAME, Instant::now() + TIMEOUT)
+            let until = Instant::now() + TIMEOUT;
+            let port = crate::worker_env::wait_for_port(PORT_NAME, until)
                 .ok_or_else(|| refused("missing sealed port"))?;
-            run(id, &port)
+            // The same console device: both ports appear together.
+            let output = crate::worker_env::wait_for_port(OUTPUT_PORT_NAME, until)
+                .ok_or_else(|| refused("missing sealed output port"))?;
+            run(id, &port, &output)
         },
         || {
             crate::mount::mount_filesystems()?;
@@ -146,7 +150,30 @@ fn framed_command(
     Ok(command)
 }
 
-fn run(id: &str, path: &Path) -> Result<(), InitError> {
+/// The output port, write only, for the workload's fd 1 and fd 2. Its node
+/// goes, as the gate's: no other process opens it again (virtio: EBUSY).
+fn open_output(path: &Path) -> io::Result<File> {
+    let port = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY)
+        .open(path)?;
+    if !port.metadata()?.file_type().is_char_device() {
+        return Err(io::Error::other(
+            "sealed output port is not a virtio device",
+        ));
+    }
+    port.set_permissions(Permissions::from_mode(0o000))?;
+    fs::remove_file(path)?;
+    Ok(port)
+}
+
+/// The workload's stdout and stderr: one stream, in the order written.
+fn with_output(mut command: Command, output: File) -> io::Result<Command> {
+    command.stdout(output.try_clone()?).stderr(output);
+    Ok(command)
+}
+
+fn run(id: &str, path: &Path, output: &Path) -> Result<(), InitError> {
     let mut port = OpenOptions::new()
         .read(true)
         .write(true)
@@ -179,13 +206,21 @@ fn run(id: &str, path: &Path) -> Result<(), InitError> {
         prepare_workspace(Path::new("/"), VM_WORKER_ID)
             .map_err(|e| (InstallRefusal::Workspace, InitError::Sealed(e)))?;
         resources::network().map_err(|e| (InstallRefusal::Network, e))?;
-        let prepared = command().map_err(|e| (InstallRefusal::Command, e))?;
+        // Its node goes before /dev is read-only.
+        let output =
+            open_output(output).map_err(|e| (InstallRefusal::Command, InitError::Sealed(e)))?;
+        // After the last trusted write to the root (network files above).
+        seal_root(Path::new("/")).map_err(|e| (InstallRefusal::Workspace, InitError::Sealed(e)))?;
+        let prepared = command()
+            .and_then(|c| with_output(c, output).map_err(InitError::Sealed))
+            .map_err(|e| (InstallRefusal::Command, e))?;
         resources::restrict().map_err(|e| (InstallRefusal::Resources, InitError::Sealed(e)))?;
         Ok(prepared)
     })?;
     // Keep the unlinked, CLOEXEC port exclusively occupied in PID 1: virtio
     // refuses even an alias open (EBUSY). The host drops its end after ACK.
-    // No control read or write occurs again; the worker inherits no endpoint.
+    // No control read or write occurs again; the worker inherits no control
+    // endpoint. Its fd 1 and fd 2 are the output port, which only writes.
     crate::supervisor::run_released(released)
 }
 

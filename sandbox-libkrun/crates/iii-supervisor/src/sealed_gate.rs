@@ -5,6 +5,9 @@
 use std::io::{self, Read, Write};
 
 pub const PORT_NAME: &str = "iii.seal";
+/// The output-only console port of a sealed VM: the workload's stdout and
+/// stderr, merged, to the boot owner. Never a control or evidence channel.
+pub const OUTPUT_PORT_NAME: &str = "iii.output";
 pub const BOOT_ID_ENV: &str = "III_SEALED_BOOT_ID";
 pub const ARGV_ENV: &str = "III_SEALED_ARGV";
 const MAX_ARGV_BYTES: usize = 64 * 1024;
