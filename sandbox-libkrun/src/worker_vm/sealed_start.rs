@@ -184,9 +184,23 @@ fn backend() -> Result<Backend, Missing> {
     )
 }
 
+/// macOS on Apple Silicon: the VM on Hypervisor.framework, the one sealed
+/// boundary there. `vm`: the first failed check of `sealed_vm::unavailable`.
+#[cfg(sealed_hvf)]
+fn backend() -> Result<Backend, Missing> {
+    vm_only(crate::cli::sealed_vm::unavailable())
+}
+
+/// [`backend`] on a host with no jail and no delegated cgroup: the VM when
+/// its first failed check is `None`, else that check and `jail: needs Linux`.
+#[cfg(any(sealed_hvf, all(test, target_os = "linux")))]
+fn vm_only(vm: Option<String>) -> Result<Backend, Missing> {
+    backend_from(vm, || Some("needs Linux".into()), || None)
+}
+
 /// [`backend`] from the VM's first failed check (`None`: it runs), and the
 /// jail's and the delegated cgroup's checks, each run only when needed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 fn backend_from(
     vm: Option<String>,
     jail: impl FnOnce() -> Option<String>,
@@ -210,11 +224,17 @@ fn backend_from(
         cgroup: cgroup(),
     })
 }
-/// Both sealed backends are Linux only.
-#[cfg(not(target_os = "linux"))]
+/// No sealed backend: the VM needs KVM on Linux or Hypervisor.framework on
+/// Apple Silicon (this adapter's macOS microVMs), the jail needs Linux.
+#[cfg(not(any(target_os = "linux", sealed_hvf)))]
 fn backend() -> Result<Backend, Missing> {
     Err(Missing {
-        vm: "needs Linux".into(),
+        vm: if cfg!(target_os = "macos") {
+            "needs Apple Silicon"
+        } else {
+            "needs Linux or a Mac with Apple Silicon"
+        }
+        .into(),
         jail: "needs Linux".into(),
         cgroup: None,
     })
@@ -1249,5 +1269,38 @@ impl Drop for WorkerVms {
                 process.stop();
             }
         }
+    }
+}
+
+/// The selection on a host whose one sealed boundary is the VM (macOS on
+/// Apple Silicon): the VM or the VM's reason, never the jail, no cgroup line.
+#[cfg(all(test, any(sealed_hvf, target_os = "linux")))]
+mod vm_only_tests {
+    use super::*;
+
+    #[test]
+    fn a_vm_only_host_selects_the_vm_or_names_its_check() {
+        assert_eq!(
+            vm_only(None),
+            Ok(Backend {
+                selected: SealBoundary::Vm,
+                vm: None,
+            })
+        );
+        assert_eq!(split(vm_only(None).map_err(|_| vec![])), (None, None));
+        let entitlement = "the adapter has no com.apple.security.hypervisor entitlement";
+        let missing = vm_only(Some(entitlement.into())).unwrap_err();
+        assert_eq!(
+            missing,
+            Missing {
+                vm: entitlement.into(),
+                jail: "needs Linux".into(),
+                cgroup: None,
+            }
+        );
+        assert_eq!(
+            reasons(false, false, Some(&missing)),
+            [format!("vm: {entitlement}"), "jail: needs Linux".into()]
+        );
     }
 }

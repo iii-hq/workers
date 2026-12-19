@@ -146,8 +146,36 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   host that runs VMs. An optional field of contract 1.8: an older Compose
   ignores it.
 
+- **Sealed workers on macOS (Apple Silicon).** A sealed start on a Mac runs
+  in a VM on Hypervisor.framework, the one sealed boundary there (no jail, no
+  cgroup, no root step). `adapter::info` offers `worker.seal` with
+  `boundaries: ["vm"]` and the same `seal_limits` as on Linux, writable
+  folders and writable exact files included; else `seal_unavailable` gives
+  `vm: ` and the first failed check, and `jail: needs Linux` (an Intel Mac:
+  `vm: needs Apple Silicon`). The guest, the grants and the network policy
+  are the Linux ones. The VMM is started with `posix_spawn`
+  (`POSIX_SPAWN_CLOEXEC_DEFAULT`) and checked by its code-signing hash, sets
+  `PT_DENY_ATTACH` first, watches its parent, and runs under a deny-default
+  Seatbelt profile. A memory watchdog ends a run whose VMM is over
+  `memory_mb` plus a margin; a fractional `cpus` is rounded up to whole
+  vCPUs, with a warning. Grants must be on a local APFS volume (S305 "a
+  sealed grant needs a local APFS volume" names any other type); `.iii` is
+  hidden by identity on case-insensitive volumes; a folder that macOS
+  protects (TCC) without access is S305 at once; an ACL that lets another
+  user write a grant or a state folder is refused. What holds less strongly
+  than on Linux (no syscall filter, Seatbelt rules, debugger attach by root,
+  the code check after the exec, non-atomic close-on-exec, no host quota on
+  the VMM's overhead or CPU, threads not capped) is in the README's Known
+  limits.
+
 ### Changed
 
+- **macOS: the guest kernel is linked into the adapter.** Every VM on macOS,
+  sealed or not, uses the kernel linked in at build time (msb_krun
+  `static-krunfw`). `III_LIBKRUNFW_PATH`, `~/.iii/lib/libkrunfw.dylib` and
+  the system and Homebrew folders are not read on macOS. The adapter is
+  signed with the hardened runtime and the hypervisor entitlement only; it
+  no longer needs `disable-library-validation`. Linux is unchanged.
 - **A sealed jail start accepts an image that the adapter owns.** The image's
   files can be owned by root or by the adapter's own uid and gid (a jail build
   makes them as the adapter's user). Any other owner is S305, as before.
