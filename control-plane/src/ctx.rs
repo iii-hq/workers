@@ -18,6 +18,8 @@ pub struct Ctx {
     pub iii: Arc<IIIClient>,
     /// What the last resource sample said.
     pub resources: Resources,
+    /// What the federation keeps between announcements.
+    pub federation: crate::federation::State,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -42,6 +44,7 @@ impl Ctx {
                 policy,
                 iii,
                 resources: Resources::default(),
+                federation: crate::federation::State::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,
@@ -127,6 +130,25 @@ impl Ctx {
     }
 
     pub async fn send(&self, emits: Vec<Emit>) {
+        // What the view shows may have changed (resource numbers alone do not count).
+        let moved = emits.iter().any(|e| {
+            !matches!(
+                e.function,
+                crate::resources::sample::SAMPLED
+                    | crate::resources::sample::PRESSURE
+                    | crate::federation::CHANGED
+            )
+        });
+        if moved
+            && self
+                .policy
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .federation
+                .sharing
+        {
+            self.federation.kick();
+        }
         for emit in emits {
             if !self.iii.is_observed(emit.function) {
                 continue;

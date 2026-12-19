@@ -48,6 +48,7 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Booted> {
     let began = Instant::now();
     let store = Store::open(data_dir)?;
+    crate::federation::seal::ensure_keys(&store)?;
     tracing::info!(path = %store.path().display(), machine_id = %store.machine_id()?, "control-plane database ready");
 
     // The functions answer from the first moment (`status` is the reference
@@ -116,6 +117,8 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
         }
     }));
     tasks.push(tokio::spawn(recovery::maintenance_loop(ctx.clone())));
+    tasks.push(tokio::spawn(crate::federation::run(ctx.clone())));
+    ctx.federation.kick();
     tasks.push(tokio::spawn(crate::resources::sample::run(ctx.clone())));
     tasks.push(tokio::spawn(recovery::safety_loop(
         ctx.clone(),

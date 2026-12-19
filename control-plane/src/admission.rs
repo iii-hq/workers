@@ -546,6 +546,19 @@ fn take_allowance(conn: &Connection, asking: &Asking, now: i64) -> rusqlite::Res
         .is_some_and(|t| t > now))
 }
 
+/// What admission would say to `asking` now, without writing a lease: the work
+/// iii cloud sends is checked before it starts, and the provider's own request
+/// that follows counts as the person's (§7.11).
+pub fn check(ctx: &Ctx, asking: &Asking) -> Result<Verdict, StoreError> {
+    let config = config::current(&ctx.policy);
+    let measured = measured(ctx, &config, asking.project_id.as_deref());
+    let now = now_ms();
+    ctx.store.with_conn(|conn| {
+        let fleet = fleet_limits(conn, &config, asking, now);
+        decide(conn, &config, asking, &measured, &fleet, true)
+    })
+}
+
 /// `resources::release`. Idempotent.
 pub async fn release(ctx: &Ctx, lease_id: &str) -> Result<ReleaseResponse, Error> {
     let now = now_ms();
