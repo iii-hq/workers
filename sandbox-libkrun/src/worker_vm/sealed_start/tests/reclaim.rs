@@ -5,6 +5,8 @@
 //! writable exact file runs. The boot owner ends on its lifeline's EOF; the
 //! claim and the staging folder stay. A new adapter on the same state folder
 //! releases both once the run's processes are gone, and the key starts again.
+//! Soak S4: a graceful adapter exit never kills the boot owner before it
+//! retires its leaf.
 use super::*;
 
 const CASE: &str = "reclaim::a_claim_left_by_a_killed_adapter_is_released_for_the_next_start";
@@ -117,7 +119,8 @@ async fn a_graceful_adapter_exit_lets_the_boot_owner_retire_its_leaf() {
         // The SDK's runtime: on a thread of its own, as `iii-connection`.
         let (started, ready) = tokio::sync::oneshot::channel();
         let (exit, exiting) = std::sync::mpsc::channel::<()>();
-        let sdk = std::thread::spawn({
+        // The SDK's connection thread has an 8 MiB stack.
+        let sdk = std::thread::Builder::new().stack_size(8 << 20).spawn({
             let vms = vms.clone();
             move || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -135,7 +138,12 @@ async fn a_graceful_adapter_exit_lets_the_boot_owner_retire_its_leaf() {
                 drop(runtime);
             }
         });
-        let mut peer = at_gate(&listener, &[]).await;
+        let sdk = sdk.unwrap();
+        let mut ready = ready;
+        let mut peer = tokio::select! {
+            run = &mut ready => panic!("the start ended before its gate: {run:?}"),
+            peer = at_gate(&listener, &[]) => peer,
+        };
         peer.write_u8(b'R').await.unwrap();
         ready.await.unwrap().unwrap();
         exit.send(()).unwrap();

@@ -32,9 +32,9 @@ const REAP_WAIT: Duration = Duration::from_secs(30);
 /// A dropped waiter never kills the boot owner. The waiter holds the boot
 /// owner's lifeline with its `Child`, so its drop (at the adapter's exit, the
 /// SDK's runtime drops its tasks) ends the lifeline, and the boot owner stops
-/// the run and retires its leaf itself. A kill there can
-/// come before the retire and leave the leaf allocating: no later adapter can
-/// prove that run's end. The stop's escalation (`reap_boot`) still kills.
+/// the run and retires its leaf itself. A kill there can come before the
+/// retire and leave the leaf allocating: no later adapter can prove that
+/// run's end. The stop's escalation (`reap_boot`) still kills.
 pub(super) const BOOT_KILL_ON_DROP: bool = false;
 
 enum Phase {
@@ -1076,11 +1076,7 @@ mod tests {
                 let _ = text.send(said.read_to_end(&mut all).map(|_| all));
             });
             let said = read.recv_timeout(HANG).expect("the fake hung").unwrap();
-            assert_eq!(
-                said.last(),
-                Some(&b'D'),
-                "killed before its retire: {said:?}"
-            );
+            assert_eq!(said, b"D", "killed before its retire: {said:?}");
         }
     }
 

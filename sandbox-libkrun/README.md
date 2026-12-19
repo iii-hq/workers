@@ -155,18 +155,19 @@ VMs. The feature comes with two routes:
   it, is the proof: every process of the jail ran in that leaf, the boot
   owner retires it only after it killed every stage helper, and, as an
   extra check, no mount point of the adapter's own mount namespace may be in
-  the staging folder. A boot owner killed before it retired
-  the leaf (a kill of the whole unit at once, or of the adapter and the boot
-  owner, or a stop timeout) proves nothing. The adapter never kills a boot
-  owner when it lets go of it (its own exit included): the boot owner sees
-  its lifeline end, stops the run and retires the leaf, unless Compose's
-  SIGKILL after its stop timeout (10 s) comes first. Else
-  the start of that key is S501 "state key already has a write generation",
-  with why and what to do: restart the adapter that holds it, start again
-  when a process of the run has ended, or, when the end cannot be proved (a
-  claim of an earlier release, an adapter in another pid namespace, as after
-  a container restart, or another machine that shares the folder), delete
-  that claim file and the staging folder once no process of the run is left.
+  the staging folder. A boot owner killed before it retired the leaf (a
+  kill of the whole unit at once, or of the adapter and the boot owner, or a
+  stop timeout) proves nothing. The adapter never kills a boot owner when it
+  lets go of it (its own exit included): the boot owner sees its lifeline
+  end, stops the run and retires the leaf. Compose's SIGKILL after its stop
+  timeout (`stop_timeout`, 10 s by default) can still come first. When the
+  end is not proved, the start of that key is S501 "state key already has a
+  write generation", with why and what to do: restart the adapter that
+  holds it, start again when a process of the run has ended, or, when the
+  end cannot be proved (a claim of an earlier release, an adapter in another
+  pid namespace, as after a container restart, or another machine that
+  shares the folder), delete that claim file and the staging folder once no
+  process of the run is left.
 - **A killed build.** A build records its writes in
   `~/.iii/sandbox/workers/.active-build-writer-<generation>`. On Linux its
   adapter (machine, boot, pid namespace, pid and start time) is recorded
