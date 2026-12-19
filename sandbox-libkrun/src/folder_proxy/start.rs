@@ -180,3 +180,70 @@ fn max_files_per_process() -> io::Result<libc::rlim_t> {
     }
     libc::rlim_t::try_from(max).map_err(|_| invalid("kern.maxfilesperproc"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+
+    /// One `ROOTS_BYTE` message with `fds`, as the manager sends it.
+    fn send(socket: &UnixStream, fds: &[RawFd]) {
+        let mut byte = [ROOTS_BYTE];
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr().cast(),
+            iov_len: 1,
+        };
+        let len = size_of_val(fds);
+        let mut space = vec![0usize; SPACE.div_ceil(size_of::<usize>())];
+        // SAFETY: a zeroed msghdr is valid; every pointer outlives sendmsg.
+        unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = space.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(len as _) as _;
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(len as _) as _;
+            std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(c).cast(), fds.len());
+            assert_eq!(libc::sendmsg(socket.as_raw_fd(), &msg, 0), 1);
+        }
+    }
+
+    #[test]
+    fn roots_arrive_in_full_batches_and_close_on_exec() {
+        let d = tempfile::tempdir().unwrap();
+        let roots: Vec<std::fs::File> = (0..(FDS_PER_MESSAGE + 3))
+            .map(|_| std::fs::File::open(d.path()).unwrap())
+            .collect();
+        let (ours, proxy) = UnixStream::pair().unwrap();
+        let sender = std::thread::spawn(move || {
+            for batch in roots.chunks(FDS_PER_MESSAGE) {
+                let fds: Vec<RawFd> = batch.iter().map(AsRawFd::as_raw_fd).collect();
+                send(&ours, &fds);
+            }
+            ours
+        });
+        let got = receive_roots(&proxy, FDS_PER_MESSAGE + 3).unwrap();
+        drop(sender.join().unwrap());
+        assert_eq!(got.len(), FDS_PER_MESSAGE + 3);
+        for fd in &got {
+            // SAFETY: F_GETFD on a descriptor we own.
+            let flags = unsafe { libc::fcntl(fd.as_fd().as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+        }
+    }
+
+    #[test]
+    fn the_soft_descriptor_limit_rises() {
+        raise_nofile().unwrap();
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes one rlimit we own.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) }, 0);
+        assert!(lim.rlim_cur >= 1024, "{}", lim.rlim_cur);
+    }
+}
