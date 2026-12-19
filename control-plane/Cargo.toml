@@ -37,6 +37,8 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
+# The e2e suite drives the fake provider process (tests/e2e/support/fake.rs).
+tokio = { version = "1", features = ["process", "io-util"] }
 iii-activity = { path = "../crates/activity", features = ["testing"] }
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
