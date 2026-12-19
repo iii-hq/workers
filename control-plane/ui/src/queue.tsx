@@ -1,0 +1,241 @@
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  Eyebrow,
+  Badge,
+  Input,
+  StatusPanel,
+} from '@iii-dev/console-ui'
+import { errorMessage } from '@iii-dev/console-ui/format'
+import {
+  CircleHelp,
+  CircleX,
+  Gauge,
+  GitCompareArrows,
+  Hand,
+  Shield,
+  Unplug,
+} from '@iii-workers/icons'
+import { useState } from 'react'
+import { respond } from './api'
+import { attentionKindWord, type QueueEntry } from './model'
+import { PinMark } from './ui'
+import type { AttentionAction, AttentionItem } from './types'
+import type { Host } from '@iii-dev/console-ui'
+
+const KIND_ICON = {
+  approval: Shield,
+  question: CircleHelp,
+  failure: CircleX,
+  resource_warning: Gauge,
+  conflict: GitCompareArrows,
+  orphan: Unplug,
+  action_required: Hand,
+} as const
+
+const LOCAL_ACTIONS = new Set(['inspect', 'open', 'open_session', 'review_resources'])
+
+/** Actions that only take the person somewhere else on this page. */
+export function isNavigation(action: AttentionAction): boolean {
+  return LOCAL_ACTIONS.has(action.id)
+}
+
+export interface QueueHandlers {
+  host: Host
+  onInspect: (activityId: string) => void
+  onResources: () => void
+  onChanged: () => void
+}
+
+type Feedback = { tone: 'alert' | 'warn'; text: string }
+
+/** The answer a card's action needs from the person, asked in a dialog. */
+function AnswerDialog({
+  item,
+  action,
+  host,
+  onClose,
+  onDone,
+}: {
+  item: AttentionItem
+  action: AttentionAction
+  host: Host
+  onClose: () => void
+  onDone: (feedback: Feedback | null) => void
+}) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const options = action.input?.options ?? []
+  const send = async (input: string) => {
+    setBusy(true)
+    setProblem(null)
+    try {
+      const answer = await respond(host.iii, item.id, action.id, input)
+      if (answer.result === 'applied') {
+        onDone(null)
+      } else {
+        setProblem(answer.message || 'The session did not take the answer.')
+      }
+    } catch (cause) {
+      setProblem(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogTitle>{item.title ?? 'Answer'}</DialogTitle>
+        <DialogDescription>{item.description ?? 'Your answer goes to the session that asked.'}</DialogDescription>
+        <div className="cp-ui-answer">
+          {action.input?.type === 'choice' && options.length > 0 ? (
+            <div className="cp-ui-choices" role="group" aria-label="Choices">
+              {options.map((option) => (
+                <Button key={option} variant="secondary" disabled={busy} onClick={() => void send(option)}>
+                  {option}
+                </Button>
+              ))}
+            </div>
+          ) : (
+            <form
+              className="cp-ui-answer-form"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (text.trim()) void send(text.trim())
+              }}
+            >
+              <Input aria-label="Your answer" value={text} onChange={setText} autoFocus />
+              <Button type="submit" variant="primary" disabled={busy || !text.trim()}>
+                Send answer
+              </Button>
+            </form>
+          )}
+          {problem && <StatusPanel variant="alert" headline="The answer did not go through" detail={problem} />}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: boolean; handlers: QueueHandlers }) {
+  const { item, activity } = entry
+  const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
+  const [busy, setBusy] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const [asking, setAsking] = useState<AttentionAction | null>(null)
+  const label = activity?.label ?? item.activity_kind ?? null
+  const name = item.title ?? activity?.name ?? 'Needs you'
+  const mono = item.subject?.type === 'function_id'
+  const run = async (action: AttentionAction) => {
+    if (isNavigation(action)) {
+      if (action.id === 'review_resources') handlers.onResources()
+      else if (item.activity_id) handlers.onInspect(item.activity_id)
+      return
+    }
+    if (action.input) {
+      setAsking(action)
+      return
+    }
+    setBusy(action.id)
+    setFeedback(null)
+    try {
+      const answer = await respond(handlers.host.iii, item.id, action.id)
+      if (answer.result !== 'applied') {
+        setFeedback({ tone: 'alert', text: answer.message || 'It was not applied.' })
+      } else handlers.onChanged()
+    } catch (cause) {
+      setFeedback({ tone: 'alert', text: errorMessage(cause) })
+    } finally {
+      setBusy(null)
+    }
+  }
+  const actions = item.actions.slice(0, 2)
+  return (
+    <div className={`cp-ui-qc ${big ? 'is-big' : ''} is-${entry.tone}`} role="listitem">
+      <div className="cp-ui-qc-h">
+        <span className={`cp-ui-qt is-${entry.tone}`}>
+          <Icon size={16} />
+        </span>
+        <div className="cp-ui-li-x">
+          <span className="cp-ui-qk">
+            {attentionKindWord(item.kind)}
+            {label ? ` · ${label}` : ''}
+          </span>
+          <span className={`cp-ui-qn ${mono ? 'is-mono' : ''}`}>{name}</span>
+        </div>
+        <PinMark n={entry.pin} tone={entry.tone} />
+      </div>
+      {feedback && <p className="cp-ui-qfeed is-alert">{feedback.text}</p>}
+      {actions.length > 0 && (
+        <div className="cp-ui-qc-a">
+          {actions.map((action, index) => (
+            <Button
+              key={action.id}
+              size="sm"
+              variant={big && index === 0 ? 'primary' : action.style === 'danger' ? 'ghost' : 'secondary'}
+              disabled={busy != null}
+              onClick={() => void run(action)}
+            >
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      )}
+      {asking && (
+        <AnswerDialog
+          item={item}
+          action={asking}
+          host={handlers.host}
+          onClose={() => setAsking(null)}
+          onDone={() => {
+            setAsking(null)
+            handlers.onChanged()
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** "Needs you": the most urgent items as cards, each tied by its pin to its node on the map. */
+export function NeedsYou({
+  shown,
+  more,
+  total,
+  handlers,
+  onOpenAttention,
+}: {
+  shown: QueueEntry[]
+  more: number
+  total: number
+  handlers: QueueHandlers
+  onOpenAttention: () => void
+}) {
+  if (shown.length === 0) return null
+  return (
+    <section className="cp-ui-needs" aria-label="Needs you">
+      <div className="cp-ui-hrow">
+        <Eyebrow>Needs you</Eyebrow>
+        <Badge variant="warn">{total}</Badge>
+        <Button className="cp-ui-sp" variant="ghost" size="sm" onClick={onOpenAttention}>
+          Open Attention
+        </Button>
+      </div>
+      <div className="cp-ui-q" role="list" aria-label="Needs you, most urgent first">
+        {shown.map((entry, index) => (
+          <QueueCard key={entry.item.id} entry={entry} big={index === 0 && entry.tone === 'fail'} handlers={handlers} />
+        ))}
+        {more > 0 && (
+          <button type="button" className="cp-ui-qmore" onClick={onOpenAttention}>
+            +{more} in Attention
+          </button>
+        )}
+      </div>
+    </section>
+  )
+}
+

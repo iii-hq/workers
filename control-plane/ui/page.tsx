@@ -1,15 +1,24 @@
 import type { Host } from '@iii-dev/console-ui'
-import { ActivityPage } from './src/page'
+import { ActivityPage, ActivityPane, DETAIL_PAGE_ID, PAGE_ID } from './src/page'
 
 export default async function setup(host: Host) {
   const { id: configurationId } = await host.iii.call<{ id: string }>(
     'control-plane::configuration-id',
     {},
   )
-  return host.pages.register({
-    id: 'control-plane',
+  const main = host.pages.register({
+    id: PAGE_ID,
     title: 'Activity',
     configurationId,
     render: (props) => <ActivityPage host={host} {...props} />,
   })
+  const detail = host.pages.register({
+    id: DETAIL_PAGE_ID,
+    title: 'Activity detail',
+    render: (props) => <ActivityPane host={host} {...props} />,
+  })
+  return () => {
+    main()
+    detail()
+  }
 }

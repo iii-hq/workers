@@ -1,0 +1,137 @@
+/** The calls the page makes to `control-plane::*`, each typed by ARCHITECTURE §4.2. */
+
+import type { ExtensionIii } from '@iii-dev/console-ui'
+import type {
+  ActivitySummary,
+  AttentionItem,
+  Command,
+  Explain,
+  GetResponse,
+  GraphResponse,
+  HistoryEntry,
+  ListResponse,
+  Preview,
+  PreviewTarget,
+  ProjectRow,
+  ResourcesSummary,
+  StatusResponse,
+  UsagePoint,
+} from './types'
+
+/** Every function and event the page watches, by id. */
+export const LIVE_EVENTS = [
+  'control-plane::on-activity-created',
+  'control-plane::on-activity-changed',
+  'control-plane::on-activity-finished',
+  'control-plane::on-attention-required',
+  'control-plane::on-federation-changed',
+] as const
+
+export const SAMPLE_EVENTS = ['control-plane::on-resources-sampled', 'control-plane::on-resource-pressure'] as const
+
+export interface WorkSnapshot {
+  active: ActivitySummary[]
+  completed: ActivitySummary[]
+  attention: AttentionItem[]
+  openAttention: number
+  projects: ProjectRow[]
+  status: StatusResponse
+  at: number
+}
+
+const LIMIT = 500
+
+/** The whole Work view in one pass; the optional parts fall back to empty rather than failing the page. */
+export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<WorkSnapshot> {
+  const [active, status] = await Promise.all([
+    iii.call<ListResponse>('control-plane::activities::list', { filter: { state: 'active' }, limit: LIMIT }),
+    iii.call<StatusResponse>('control-plane::status', {}),
+  ])
+  const [completed, attention, projects] = await Promise.all([
+    iii
+      .call<ListResponse>('control-plane::activities::list', {
+        filter: { state: 'terminal' },
+        order: 'recent',
+        limit: 20,
+      })
+      .catch(() => null),
+    iii
+      .call<{ items: AttentionItem[]; open_count: number }>('control-plane::attention::list', {
+        state: 'open',
+        limit: 100,
+      })
+      .catch(() => null),
+    iii.call<{ projects: ProjectRow[] }>('control-plane::projects::list', {}).catch(() => null),
+  ])
+  return {
+    active: active.activities,
+    // A worker that stopped cleanly is not news; one that failed still is.
+    completed: (completed?.activities ?? []).filter((a) => !(a.kind.startsWith('worker.') && a.observed_state !== 'failed')),
+    attention: attention?.items ?? [],
+    openAttention: attention?.open_count ?? 0,
+    projects: projects?.projects ?? [],
+    status: { ...status, state: active.status ?? status.state },
+    at: now,
+  }
+}
+
+export function fetchResources(iii: ExtensionIii): Promise<ResourcesSummary> {
+  return iii.call<ResourcesSummary>('control-plane::resources::summary', {})
+}
+
+export function fetchGraph(iii: ExtensionIii, activityId: string): Promise<GraphResponse> {
+  return iii.call<GraphResponse>('control-plane::activities::graph', { activity_id: activityId, depth: 2 })
+}
+
+export interface DetailSnapshot {
+  get: GetResponse
+  explain: Explain
+  history: HistoryEntry[]
+  usage: UsagePoint[]
+}
+
+export async function fetchDetail(iii: ExtensionIii, activityId: string): Promise<DetailSnapshot> {
+  const [get, explain, history, usage] = await Promise.all([
+    iii.call<GetResponse>('control-plane::activities::get', { activity_id: activityId }),
+    iii.call<Explain>('control-plane::activities::explain', { activity_id: activityId }),
+    iii
+      .call<{ entries: HistoryEntry[] }>('control-plane::activities::history', { activity_id: activityId, limit: 100 })
+      .catch(() => null),
+    iii
+      .call<{ series: UsagePoint[] }>('control-plane::resources::usage', { activity_id: activityId, window: '30m' })
+      .catch(() => null),
+  ])
+  return { get, explain, history: history?.entries ?? [], usage: usage?.series ?? [] }
+}
+
+export function requestPreview(
+  iii: ExtensionIii,
+  action: string,
+  target: PreviewTarget,
+  includeShared: boolean,
+): Promise<Preview> {
+  return iii.call<Preview>('control-plane::commands::preview', {
+    action,
+    target,
+    include_shared: includeShared,
+  })
+}
+
+export type ExecuteResponse = Command | { status: 'preview_stale'; preview: Preview }
+
+export function executePreview(iii: ExtensionIii, previewId: string, key: string): Promise<ExecuteResponse> {
+  return iii.call<ExecuteResponse>('control-plane::commands::execute', { preview_id: previewId, idempotency_key: key })
+}
+
+export function getCommand(iii: ExtensionIii, id: string): Promise<Command> {
+  return iii.call<Command>('control-plane::commands::get', { command_id: id })
+}
+
+export function respond(
+  iii: ExtensionIii,
+  itemId: string,
+  actionId: string,
+  input?: unknown,
+): Promise<{ result: 'applied' | 'refused' | 'failed'; message?: string }> {
+  return iii.call('control-plane::attention::respond', { item_id: itemId, action_id: actionId, input })
+}
