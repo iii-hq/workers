@@ -1421,6 +1421,7 @@ mod tests {
             loop_ends: Vec::new(),
             acceptance: None,
             profile_digests: BTreeMap::new(),
+            activity_context: None,
             created_at: 0,
             updated_at: 0,
         }

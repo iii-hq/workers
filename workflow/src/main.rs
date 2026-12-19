@@ -125,6 +125,8 @@ async fn main() -> Result<()> {
     };
 
     functions::register_all(&iii, &deps);
+    // The activity provider of the local control plane: runs and their steps.
+    workflow::activities::register(&iii, &deps);
     // Before the queue define, so the function list has it when the worker boots alone.
     let start_gate = functions::StartGate::default();
     functions::register_start(&iii, &deps, start_gate.clone());
