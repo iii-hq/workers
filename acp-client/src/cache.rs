@@ -398,7 +398,7 @@ impl AgentCache {
             self.legacy_models = Some(models.clone());
         }
         if let Some(modes) = result.get("modes").filter(|v| !v.is_null()) {
-            self.legacy_modes = Some(modes.clone());
+            self.legacy_modes = (!self.thinking_levels(modes)).then(|| modes.clone());
         }
     }
 
@@ -466,7 +466,7 @@ impl AgentCache {
 
     pub fn mode(&self) -> Option<SelectOption> {
         self.config_option("mode").or_else(|| {
-            let raw = self.modes()?;
+            let raw = self.legacy_modes.as_ref()?;
             Some(legacy(
                 raw,
                 "modes",
@@ -515,7 +515,7 @@ impl AgentCache {
             .filter(|(i, _)| !skip.contains(&Some(*i)))
             .filter_map(|(i, raw)| Some((Some(i) != mode, chat_option(raw)?)))
             .collect();
-        let legacy = self.modes().filter(|_| mode.is_none());
+        let legacy = self.legacy_modes.as_ref().filter(|_| mode.is_none());
         if let Some(raw) = legacy.filter(|_| self.protocol_version != Some(2)) {
             let values = legacy_choices(raw, ("availableModes", "available_modes"), ("id", "id"));
             if values.len() >= 2 {
@@ -559,19 +559,19 @@ impl AgentCache {
     pub fn mode_id(&self) -> Option<String> {
         match self.option_index("mode") {
             Some(i) => self.config_options[i]["id"].as_str().map(str::to_string),
-            None => self.modes().map(|_| "mode".to_string()),
+            None => self.legacy_modes.as_ref().map(|_| "mode".to_string()),
         }
     }
 
-    /// The legacy `modes`, unless each of their ids is a value of the effort
-    /// option: then they are thinking levels (pi-acp's), no mode.
-    fn modes(&self) -> Option<&Value> {
-        let raw = self.legacy_modes.as_ref()?;
+    /// True when each id of the legacy `modes` is a value of the effort
+    /// option: they are thinking levels (pi-acp's), no mode. Asked only of
+    /// the answer that brings both, as a later model change narrows the
+    /// effort option alone.
+    fn thinking_levels(&self, modes: &Value) -> bool {
         let efforts = self.effort().map(|e| e.values).unwrap_or_default();
-        let ids = legacy_choices(raw, ("availableModes", "available_modes"), ("id", "id"));
-        let levels = !efforts.is_empty()
-            && (ids.iter()).all(|c| efforts.iter().any(|(value, _)| *value == c.value));
-        (!levels).then_some(raw)
+        let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
+        !efforts.is_empty()
+            && (ids.iter()).all(|c| efforts.iter().any(|(value, _)| *value == c.value))
     }
 
     /// Runs `f`, then puts back each chat option's current value that is still offered.
@@ -1325,6 +1325,20 @@ mod tests {
         assert_eq!(cache.mode(), None);
         assert_eq!(cache.mode_id(), None);
         assert_eq!(cache.effort().map(|e| e.id), Some("thought_level".into()));
+    }
+
+    #[test]
+    fn thinking_levels_stay_no_mode_after_a_model_with_fewer_levels() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&pi_session());
+        let narrower = json!({"configOptions": [
+            select("model", "model", "openai/b", two("anthropic/a", "openai/b")),
+            select("thought_level", "thought_level", "off", json!([{"value": "off", "name": "off"}])),
+        ]});
+        assert!(cache.absorb_config_answer(&narrower));
+        assert!(cache.chat_options().is_empty());
+        assert_eq!(cache.mode_id(), None);
     }
 
     #[test]
