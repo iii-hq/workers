@@ -102,6 +102,21 @@ async fn flow(iii: &iii_sdk::IIIClient, router: &Router, tag: &str) {
             let job = job_activity(&format!("e2e-{tag}-j{n}"));
             let got = wait_activity(iii, &job, 60).await;
             let links = chain(iii, &job).await;
+            if n == 1
+                && tag == "A"
+                && let Ok(dir) = std::env::var("E2E_WORK_DIR")
+            {
+                let explain = ok(
+                    iii,
+                    "control-plane::activities::explain",
+                    json!({ "activity_id": job }),
+                )
+                .await;
+                let _ = std::fs::write(
+                    std::path::Path::new(&dir).join("explain-e1.json"),
+                    serde_json::to_string_pretty(&explain).unwrap_or_default(),
+                );
+            }
             let ids: Vec<&str> = links.iter().map(|(id, _)| id.as_str()).collect();
             let kinds: Vec<&str> = links.iter().map(|(_, kind)| kind.as_str()).collect();
             let node_activity = activity_id(
