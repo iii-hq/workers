@@ -137,12 +137,14 @@ pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<serve::
     server.run()
 }
 
-#[cfg(test)]
+// Linux: a FUSE mount, and the child's Landlock and seccomp.
+#[cfg(all(test, target_os = "linux"))]
 mod kernel_tests; // D
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 /// The in-process proxy of the tests: `(view stream, manager, server)`.
-#[cfg(test)]
+/// Its users (the jail) are Linux only.
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use serve::tests::test_proxy;
 #[cfg(test)]
 mod view_tests;

@@ -305,7 +305,10 @@ mod tests {
     fn setattr(fs: &dyn DynFileSystem, ino: u64, mode: u32, valid: SetattrValid) -> Option<i32> {
         // SAFETY: stat64 is a plain C aggregate.
         let mut attr: stat64 = unsafe { std::mem::zeroed() };
-        attr.st_mode = libc::S_IFREG | mode;
+        // `mode_t` is u16 on macOS; these modes fit.
+        #[allow(clippy::unnecessary_cast)]
+        let host = (libc::S_IFREG as u32 | mode) as libc::mode_t;
+        attr.st_mode = host;
         code(fs.setattr(ctx(), ino, attr, None, valid))
     }
 
@@ -514,7 +517,11 @@ mod tests {
             gid: 1000,
             pid: 1,
         };
+        // The guest's Linux flags (macOS hosts run aarch64 guests).
+        #[cfg(target_os = "linux")]
         let flags = (libc::O_RDWR | libc::O_LARGEFILE) as u32;
+        #[cfg(target_os = "macos")]
+        let flags = 2 | 0x20000;
         let h = fs.open(ctx, LEAF, false, flags)?.0.unwrap();
         std::fs::rename(&path, dir.path().join("held-b"))?;
         std::fs::write(&path, [5; 16])?;

@@ -1,7 +1,9 @@
 use super::*;
 use crate::folder_proxy::MAX_NODES;
 use std::collections::BTreeSet;
-use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 fn tree(folders: &[(&Path, bool)]) -> Tree {
@@ -61,7 +63,7 @@ fn top_has_one_entry_per_folder_and_no_listing() {
     assert_eq!(hello(&t, VERSION), Ok(Reply::Hello { folders: 2 }));
     assert_eq!(hello(&t, VERSION + 1), Err(libc::EPROTO));
     let top = entry_of(getattr(&t, TOP));
-    assert_eq!((top.node, top.mode), (TOP, libc::S_IFDIR | 0o555));
+    assert_eq!((top.node, top.mode), (TOP, crate::folder_proxy::sys::mode::S_IFDIR | 0o555));
     let r0 = entry_of(lookup(&t, TOP, b"0"));
     let r1 = entry_of(lookup(&t, TOP, b"1"));
     assert_eq!((r0.node, r1.node), (2, 3));
@@ -206,6 +208,7 @@ fn a_host_rename_out_stales_the_node_and_its_handles() {
 }
 
 /// Whether `act` closes a write open of `path` (IN_CLOSE_WRITE).
+#[cfg(target_os = "linux")]
 fn closed_after_write(path: &Path, act: impl FnOnce()) -> bool {
     // SAFETY: plain inotify calls on our own descriptor.
     unsafe {
@@ -221,6 +224,7 @@ fn closed_after_write(path: &Path, act: impl FnOnce()) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")] // inotify
 #[test]
 fn a_refused_write_open_never_opens_the_host_file_for_write() {
     let d = tempfile::tempdir().unwrap();

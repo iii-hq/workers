@@ -128,7 +128,7 @@ fn create_makes_a_regular_file_with_the_exact_mode_and_a_writable_handle() {
     let p = e.rw.join("new");
     // The proxy's umask (002 or 022) plays no part.
     assert_eq!(mode(&p), 0o666);
-    assert_eq!(a.mode, libc::S_IFREG | 0o666);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFREG | 0o666);
     assert_eq!((a.size, a.nlink), (0, 1));
     assert_eq!(e.t.recorded(), 1);
     assert_eq!(written(write(&e.t, h, 0, b"hello")), 5);
@@ -225,7 +225,7 @@ fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
     let e = env();
     let a = entry(mkdir(&e.t, RW, b"d", 0o777));
     assert_eq!(mode(&e.rw.join("d")), 0o777);
-    assert_eq!(a.mode, libc::S_IFDIR | 0o777);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFDIR | 0o777);
     // Sticky stays; the asked set-ID bits go.
     let sub = lookup(&e.t, RW, b"d").unwrap();
     entry(mkdir(&e.t, sub, b"s", 0o7777));
@@ -236,7 +236,7 @@ fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
     fs::set_permissions(e.rw.join("d"), fs::Permissions::from_mode(0o2777)).unwrap();
     let a = entry(mkdir(&e.t, sub, b"g", 0o755));
     assert_eq!(mode(&e.rw.join("d/g")), 0o2755);
-    assert_eq!(a.mode, libc::S_IFDIR | 0o2755);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFDIR | 0o2755);
     // A mode with no owner bits still works (the fd is O_PATH); g+s is
     // the parent's.
     entry(mkdir(&e.t, sub, b"none", 0));
@@ -362,7 +362,7 @@ fn setattr_sets_size_mode_and_times() {
         assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"0123");
     }
     let a = attr(chmod_node(&e.t, node, 0o777));
-    assert_eq!(a.mode, libc::S_IFREG | 0o777);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFREG | 0o777);
     assert_eq!(mode(&e.rw.join("f")), 0o777);
     attr(chmod_node(&e.t, node, 0o755));
     assert_eq!(mode(&e.rw.join("f")), 0o755);
@@ -478,7 +478,7 @@ fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
 #[test]
 fn a_write_or_truncation_of_a_set_id_file_passes_and_keeps_set_group_id() {
     let e = env();
-    const KILLPRIV: u32 = libc::S_IFREG | 0o2745;
+    const KILLPRIV: u32 = crate::folder_proxy::sys::mode::S_IFREG | 0o2745;
     let p = e.rw.join("f");
     fs::write(&p, b"data").unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
@@ -501,6 +501,7 @@ fn a_write_or_truncation_of_a_set_id_file_passes_and_keeps_set_group_id() {
     assert_eq!(mode(&p), 0o2745);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn chmod_through_proc_acts_on_the_walked_object() {
     let e = env();
