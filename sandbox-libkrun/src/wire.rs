@@ -159,6 +159,12 @@ pub struct AdapterInfo {
     /// read, not to parse. An older adapter sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal_unavailable: Option<Vec<String>>,
+    /// Why a sealed start here runs in the jail and not in a VM: the VM's
+    /// first failed check (e.g. `"missing KVM device"`, or the signed door's
+    /// reason for role `vmm`); sent with [`FEATURE_WORKER_SEAL`] exactly
+    /// then. For a person to read, not to parse. An older adapter sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal_vm_unavailable: Option<String>,
 }
 
 /// `AdapterInfo::seal_limits`. A file grant is read-only or writable.
@@ -789,5 +795,28 @@ mod tests {
         );
         let back: AdapterInfo = serde_json::from_value(value).unwrap();
         assert_eq!(back.seal_unavailable, info.seal_unavailable);
+    }
+
+    /// `seal_vm_unavailable` is omitted while unset, and an older adapter's
+    /// reply without it reads as unset.
+    #[test]
+    fn adapter_info_seal_vm_unavailable_is_optional_on_the_wire() {
+        let mut info: AdapterInfo = serde_json::from_value(serde_json::json!({
+            "adapter": "sandbox-libkrun",
+            "adapter_version": "0.1.0",
+            "contract": ContractVersion::CURRENT,
+        }))
+        .unwrap();
+        assert_eq!(info.seal_vm_unavailable, None);
+        let value = serde_json::to_value(&info).unwrap();
+        assert!(value.get("seal_vm_unavailable").is_none());
+        info.seal_vm_unavailable = Some("missing KVM device".into());
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            value["seal_vm_unavailable"],
+            serde_json::json!("missing KVM device")
+        );
+        let back: AdapterInfo = serde_json::from_value(value).unwrap();
+        assert_eq!(back.seal_vm_unavailable, info.seal_vm_unavailable);
     }
 }

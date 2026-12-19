@@ -153,36 +153,65 @@ fn closed() -> SandboxError {
 
 /// Why neither backend runs here: each one's first failed check, and the
 /// delegated cgroup's error when it is missing (both need it).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Missing {
     vm: String,
     jail: String,
     cgroup: Option<String>,
 }
 
+/// The backend a sealed start selects. With the jail, `vm` is the VM's
+/// first failed check: why the run is not in a VM
+/// (`adapter::info.seal_vm_unavailable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Backend {
+    selected: SealBoundary,
+    vm: Option<String>,
+}
+
 /// The VM, else the jail.
 #[cfg(target_os = "linux")]
-fn backend() -> Result<SealBoundary, Missing> {
-    let vm = crate::cli::sealed_vm::unavailable();
-    if vm.is_none() {
-        return Ok(SealBoundary::Vm);
-    }
-    let jail = crate::cli::sealed_jail::unavailable();
-    if jail.is_none() {
-        return Ok(SealBoundary::Jail);
-    }
-    let cgroup = crate::sealed::cgroup::delegated()
-        .err()
-        .map(|e| e.to_string());
+fn backend() -> Result<Backend, Missing> {
+    backend_from(
+        crate::cli::sealed_vm::unavailable(),
+        crate::cli::sealed_jail::unavailable,
+        || {
+            crate::sealed::cgroup::delegated()
+                .err()
+                .map(|e| e.to_string())
+        },
+    )
+}
+
+/// [`backend`] from the VM's first failed check (`None`: it runs), and the
+/// jail's and the delegated cgroup's checks, each run only when needed.
+#[cfg(target_os = "linux")]
+fn backend_from(
+    vm: Option<String>,
+    jail: impl FnOnce() -> Option<String>,
+    cgroup: impl FnOnce() -> Option<String>,
+) -> Result<Backend, Missing> {
+    let Some(vm) = vm else {
+        return Ok(Backend {
+            selected: SealBoundary::Vm,
+            vm: None,
+        });
+    };
+    let Some(jail) = jail() else {
+        return Ok(Backend {
+            selected: SealBoundary::Jail,
+            vm: Some(vm),
+        });
+    };
     Err(Missing {
-        vm: vm.unwrap_or_default(),
-        jail: jail.unwrap_or_default(),
-        cgroup,
+        vm,
+        jail,
+        cgroup: cgroup(),
     })
 }
 /// Both sealed backends are Linux only.
 #[cfg(not(target_os = "linux"))]
-fn backend() -> Result<SealBoundary, Missing> {
+fn backend() -> Result<Backend, Missing> {
     Err(Missing {
         vm: "needs Linux".into(),
         jail: "needs Linux".into(),
@@ -219,7 +248,7 @@ fn reasons(mode_off: bool, no_init: bool, backend: Option<&Missing>) -> Vec<Stri
 
 /// The one source for `adapter::info` and a sealed start: the backend, or
 /// every reason why not.
-fn readiness() -> Result<SealBoundary, Vec<String>> {
+fn readiness() -> Result<Backend, Vec<String>> {
     let backend = backend();
     let why = reasons(
         !crate::cli::overlay::overlay_enabled(),
@@ -233,7 +262,7 @@ fn readiness() -> Result<SealBoundary, Vec<String>> {
 }
 
 fn select() -> Result<SealBoundary, SandboxError> {
-    readiness().map_err(|why| {
+    readiness().map(|backend| backend.selected).map_err(|why| {
         SandboxError::BoundaryUnavailable(format!(
             "no supported sealed worker backend: {}",
             why.join("; ")
@@ -267,7 +296,7 @@ fn host_backend() -> Option<SealBoundary> {
     if let Some(host) = *TEST_HOST.lock().unwrap() {
         return Some(host);
     }
-    readiness().ok()
+    readiness().ok().map(|backend| backend.selected)
 }
 
 /// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
@@ -278,6 +307,20 @@ pub(super) fn supported() -> bool {
 /// Why `select` refuses here; `None` when it selects a backend.
 pub(super) fn unavailable() -> Option<Vec<String>> {
     readiness().err()
+}
+
+/// From one readiness: [`unavailable`], and when `select` takes the jail,
+/// why not the VM (the text of its `vm: ` line, which `unavailable` would
+/// give without the jail).
+pub(super) fn unavailable_and_vm() -> (Option<Vec<String>>, Option<String>) {
+    split(readiness())
+}
+
+fn split(readiness: Result<Backend, Vec<String>>) -> (Option<Vec<String>>, Option<String>) {
+    match readiness {
+        Ok(backend) => (None, backend.vm),
+        Err(why) => (Some(why), None),
+    }
 }
 
 fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {

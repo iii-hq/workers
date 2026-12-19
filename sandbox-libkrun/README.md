@@ -61,7 +61,13 @@ prerequisites and, on a host that restricts user namespaces, the signed door;
 else the jail's); the legacy mode never does. Without it,
 `adapter::info.seal_unavailable` lists why, one line per failed check,
 prefixed `vm:`, `jail:` or `cgroup:` (the legacy mode: `worker.seal needs
-the overlay rootfs mode`). The feature comes with two routes:
+the overlay rootfs mode`). With it, when a sealed start selects the jail
+because the sealed VM does not run here, `adapter::info.seal_vm_unavailable`
+gives the VM's first failed check, as its `vm:` line would give it without
+the prefix (e.g. `missing KVM device`, or the signed door's reason for role
+`vmm`); absent when a sealed start selects the VM. Compose shows it as
+`vm_unavailable` in `compose::status`, and warns with it when the host runs
+VMs. The feature comes with two routes:
 
 | Route | What it does |
 |-------|--------------|
@@ -505,8 +511,11 @@ debug build with its debug info is about 460 MiB, so the dev profile in
 `Cargo.toml` strips the adapter's debug info. An adapter over the limit gets
 S300 with its size, the limit and the remedy (in a dev build `strip
 --strip-debug` or `--release`; in a release, reinstall the adapter). When the door cannot run the VMM but a jail can
-start, a sealed start selects the jail, as on a host with no KVM, and
-`adapter::info` has no `vm:` line. Limits that stay: a process of the same
+start, a sealed start selects the jail, as on a host with no KVM:
+`adapter::info` offers `worker.seal`, has no `vm:` line in
+`seal_unavailable`, and gives the door's reason in `seal_vm_unavailable`
+(see [Contract 1.8 and sealed workers](#contract-18-and-sealed-workers)).
+Limits that stay: a process of the same
 user that starts the door itself can trace the VMM before that first statement
 and in that window, or control it with a seccomp user-notification supervisor
 that it installed before the exec. See `src/cli/sealed_vm/PLATFORM.md`.
