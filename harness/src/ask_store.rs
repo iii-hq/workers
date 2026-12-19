@@ -1062,7 +1062,7 @@ fn relay_watch_id(entry: &Entry) -> String {
 /// so the card stops spinning and the person is told. Any other state
 /// ends the watch. The caller holds the card's relay lock
 /// ([`relay_watch_id`]) from the write `entry` is through this call.
-// ponytail: in-process, re-armed from the store at boot (recover).
+// ponytail: in-process, armed again from the store at boot (recover).
 fn watch_relay(deps: &Deps, entry: &Entry) {
     let id = relay_watch_id(entry);
     let Some(since) = entry
@@ -2120,7 +2120,7 @@ fn retry(deps: &Deps, entry: &Entry, delay_secs: u64) {
                 Err(error) => tracing::warn!(%error, "ask delivery retry failed"),
             }
             // ponytail: retries live in-process, capped at 60s with no attempt limit;
-            // boot recovery re-arms them; use a durable scheduler for worker downtime.
+            // boot recovery arms them again; use a durable scheduler for worker downtime.
             retry(&worker, &entry, (delay_secs * 2).min(60));
         },
     );
@@ -2139,7 +2139,7 @@ fn arm(deps: &Deps, entry: &Entry) {
     {
         return;
     }
-    // ponytail: in-process deadlines, re-armed from state at boot; use a
+    // ponytail: in-process deadlines, armed again from state at boot; use a
     // durable scheduler if expiry must run while every harness is down.
     let worker = deps.clone();
     let entry = entry.clone();

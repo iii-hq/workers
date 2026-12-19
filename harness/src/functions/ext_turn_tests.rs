@@ -1483,7 +1483,7 @@ async fn status_answers_from_the_record() {
         (1200, 200000, 198800)
     );
     assert_eq!(verbose.pending_function_calls, Some(vec![]));
-    assert!(verbose.children.is_empty() && !verbose.expects_wake);
+    assert!(verbose.children.is_empty() && !verbose.observing);
     let lean = status(
         &stack.deps,
         &StatusRequest {
@@ -2356,10 +2356,10 @@ fn direct_observe_req(value: Value) -> crate::functions::observe::DirectObserveR
     serde_json::from_value(value).unwrap()
 }
 
-// Prevents: an agent another harness runs that can never leave a wake for its
+// Prevents: an agent another harness runs that can never leave an observer for its
 // own conversation (it reaches iii only through the CLI, outside any turn).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_wake_for_a_foreign_session_starts_a_turn_in_its_worker() {
+async fn a_direct_observer_for_a_foreign_session_starts_a_turn_in_its_worker() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let observed = crate::functions::observe::direct_observe(
@@ -2405,19 +2405,19 @@ async fn a_direct_wake_for_a_foreign_session_starts_a_turn_in_its_worker() {
         "{}",
         turns[0]["message"]
     );
-    let wake = stack
+    let notification = stack
         .appended("s1")
         .into_iter()
         .find(|e| e["entry_id"] == turns[0]["user_entry_id"])
-        .expect("the wake is in the transcript");
-    assert_eq!(wake["origin"]["notification"], true);
+        .expect("the notification is in the transcript");
+    assert_eq!(notification["origin"]["notification"], true);
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
-// Prevents: a wake that lands mid-turn and never runs, or runs as if a person
+// Prevents: a notification that lands mid-turn and never runs, or runs as if a person
 // typed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wake_during_a_foreign_turn_runs_after_it_as_a_notification() {
+async fn an_observer_notification_during_a_foreign_turn_runs_after_it() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "first").await;
@@ -2445,12 +2445,12 @@ async fn a_wake_during_a_foreign_turn_runs_after_it_as_a_notification() {
     let turns = stack.calls("acp-fake::harness::turn");
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["user_entry_id"], "e_fire_1");
-    let wake = stack
+    let notification = stack
         .appended("s1")
         .into_iter()
         .find(|e| e["entry_id"] == "e_fire_1")
         .unwrap();
-    assert_eq!(wake["origin"], origin);
+    assert_eq!(notification["origin"], origin);
 }
 
 // Prevents: a direct observe that names no session, or one that does not exist.
@@ -2476,10 +2476,10 @@ async fn a_direct_observe_names_an_existing_session() {
     assert!(err.contains("session `s-none` does not exist"), "{err}");
 }
 
-// Prevents: a wake on an iii session that never ran a turn, which could only
+// Prevents: an observer that notifies an iii session that never ran a turn, which could only
 // fail at delivery (no model to run it on).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_wake_for_an_iii_session_without_a_turn_is_refused() {
+async fn a_direct_observer_for_an_iii_session_without_a_turn_is_refused() {
     let stack = Stack::new().await;
     let err = crate::functions::observe::direct_observe(
         &stack.deps,
@@ -2643,7 +2643,7 @@ async fn a_repeat_of_a_notice_a_failed_drain_left_queued_runs_one_turn() {
     );
 }
 
-// Prevents: a wake lost while the owning worker restarts under a running
+// Prevents: a notification lost while the owning worker restarts under a running
 // turn; the queue needs no route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_queues_while_the_running_turns_worker_is_gone() {
@@ -2678,10 +2678,10 @@ async fn a_direct_post_turn_observe_on_a_foreign_session_is_refused() {
 }
 
 // Prevents: an agent another harness runs that spawns an iii sub-agent naming
-// its own session as the parent and is never woken when the child ends. The
-// report a direct spawn arms (no parent turn) reaches it through its worker.
+// its own session as the parent and is never notified when the child ends. The
+// report a direct spawn creates (no parent turn) reaches it through its worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
+async fn a_direct_spawns_child_report_notifies_a_foreign_parent_once() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let link = crate::types::turn::ParentLink {
@@ -2689,11 +2689,11 @@ async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    let armed = crate::child_report::arm(&stack.deps, &link, None, "c1", "Reader")
+    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
         .await
         .unwrap();
     assert_eq!(
-        armed.report(),
+        added.report(),
         crate::child_report::Report::On(crate::child_report::Mode::All)
     );
     let mut child = crate::types::turn::tests::record();
@@ -2721,19 +2721,19 @@ async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
     let turns = stack.calls("acp-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["session_id"], "s1");
-    let wake = stack
+    let notification = stack
         .appended("s1")
         .into_iter()
         .find(|e| e["entry_id"] == turns[0]["user_entry_id"])
         .expect("the report is in the transcript");
-    let text = wake["message"]["content"][0]["text"]
+    let text = notification["message"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default();
     assert!(
         text.starts_with("[notification] child Reader finished: session c1"),
         "{text}"
     );
-    assert_eq!(wake["origin"]["notification"], true);
+    assert_eq!(notification["origin"]["notification"], true);
 }
 
 fn handoff_path() -> Vec<Value> {
@@ -3572,7 +3572,7 @@ async fn a_redelivery_refused_again_keeps_the_new_message_queued() {
     assert_eq!(turns[1]["user_entry_id"], waiting[0].as_str());
 }
 
-// Prevents: an observer's wake after a held refusal that runs before the
+// Prevents: an observer's notification after a held refusal that runs before the
 // refused message and leaves it without a turn record to retry from.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_after_a_held_refusal_waits_behind_its_redelivery() {

@@ -226,7 +226,7 @@ export function deriveSubagentVisualStatus(
   if (conversation.status === 'working') return 'working'
 
   // New child sessions exist briefly before their first message is accepted.
-  // An idle child with transcript history is instead available for a wake.
+  // An idle child with transcript history is instead available for a notification.
   return conversation.messages.length === 0 ? 'queued' : 'waiting'
 }
 

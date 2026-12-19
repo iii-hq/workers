@@ -15,11 +15,11 @@ pub struct StopRequest {
     /// Omit to stop the current turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
-    /// For a stop that means no more turns: a session parked on a wake has no turn to
-    /// cancel, so also record the stop on it. That wake's deadline then retires it
-    /// without starting a turn, and the last one ends the session as cancelled; a
-    /// delivery still wakes it. Omit to leave a parked session to end on its next
-    /// wake, its deadline included.
+    /// For a stop that means no more turns: a session parked while observing has no
+    /// turn to cancel, so also record the stop on it. Its observer's deadline then
+    /// retires it without starting a turn, and the last one ends the session as
+    /// cancelled; a delivery still notifies it. Omit to leave a parked session to
+    /// end on its observer's next notification, its deadline included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet_deadlines: bool,
 }
@@ -195,7 +195,7 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
     // fast-out for a missing/mismatched/terminal turn. This drives the prompt,
     // lock-free part of cancellation (child cascade + router::abort) so
     // generation is interrupted immediately, even while the running step holds
-    // the per-session lock across in-flight tool execution. The authoritative
+    // the per-session lock across in-flight function execution. The authoritative
     // abort write happens under the lock below.
     //
     // Nothing to stop (no record, or a terminal one): the store may still say
@@ -274,7 +274,7 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
 
     // In-process cancel signal, fired lock-free BEFORE anything that awaits:
     // it cuts the in-flight `router.chat` await (backstop when router::abort
-    // is a no-op) and is observed between tool executions, where the durable
+    // is a no-op) and is observed between function executions, where the durable
     // flag write below is blocked on the session lock.
     deps.cancels.fire(&target_turn);
 
@@ -356,7 +356,7 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
         if has_unconfirmed_external_pending(&record) {
             outcome
                 .unconfirmed
-                .push("pending external tool has no confirmed cancellation".into());
+                .push("pending external function call has no confirmed cancellation".into());
         } else {
             crate::turn_loop::finalize_cancelled(
                 deps,
@@ -402,14 +402,14 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
 }
 
 /// Set `abort` on a parked session's ended turn, which no step will ever read, for
-/// the wake's expiry to find. The next turn starts a new record, so a person's next
+/// the observer's expiry to find. The next turn starts a new record, so a person's next
 /// send undoes it. The caller holds the session lock and read `record` under it.
 async fn flag_parked_turn(
     deps: &Deps,
     record: &mut crate::types::turn::TurnRecord,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if !record.abort && crate::bindings::session_expects_wake(deps, record).await {
+    if !record.abort && crate::bindings::session_observing(deps, record).await {
         record.abort = true;
         crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
     }
@@ -418,7 +418,7 @@ async fn flag_parked_turn(
 
 /// Take back the turn a finished one still promises: the stop reached the session
 /// before the reseed, so the drained message waits in the transcript for the next
-/// send. The exchange ends as cancelled, now or when its last wake goes. The caller
+/// send. The exchange ends as cancelled, now or when its last observer goes. The caller
 /// holds the session lock and read `record` under it.
 async fn cancel_continuation(
     deps: &Deps,

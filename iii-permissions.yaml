@@ -108,7 +108,7 @@ rules:
   # target of its worker's observer of `configuration::on-updated`.
   - '!shell::on-config-change'
   - '!cursor::on-config-change'
-  # Operator/automation health signal, not an agent tool: it can surface a
+  # Operator/automation health signal, not a function for agents: it can surface a
   # build-error string (e.g. a host_root path). Operators/console reach it via
   # the privileged dispatch path that bypasses this agent gate.
   - '!shell::config-status'
@@ -179,7 +179,7 @@ rules:
   - '!session::attachments::mention::search'
   - '!session::attachments::mention::get'
   - session::read-attachment
-  # Operator/automation health signal, not an agent tool: it can surface a
+  # Operator/automation health signal, not a function for agents: it can surface a
   # build-error string (e.g. a data_dir path). Operators/console reach it via
   # the privileged dispatch path that bypasses this agent gate.
   - '!session::config-status'
@@ -563,7 +563,7 @@ rules:
   - engine::observers::list
   - engine::observers::get
   # Observers: harness::observe is intercepted by the harness and produces an
-  # observer that either WAKES the observing session or CALLS a plain
+  # observer that either NOTIFIES the observing session or CALLS a plain
   # function — an observer never starts an agent (`harness::spawn` is refused
   # as a target). Call targets are checked when observing against the
   # session's own policy AND the approval gate's verdict, so an observer

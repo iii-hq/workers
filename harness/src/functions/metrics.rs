@@ -415,7 +415,7 @@ struct TraceGroup {
 }
 
 /// Sessions read at once. Each is several round trips (metadata, turn
-/// record, wake bindings, transcript pages); read one after another, a
+/// record, observer bindings, transcript pages); read one after another, a
 /// 176-session tree spent ~21 s on them, most of it between calls rather
 /// than inside them.
 const SESSION_READ_CONCURRENCY: usize = 16;
@@ -429,7 +429,7 @@ struct SessionRead {
     context: Option<ContextSnapshotV1>,
     /// The turn record carried no snapshot: read the durable row at the end.
     read_back: bool,
-    /// The latest turn is terminal and nothing will wake the session.
+    /// The latest turn is terminal and nothing will notify the session.
     settled: bool,
 }
 
@@ -568,7 +568,7 @@ fn read_session(
     timeout_ms: u64,
     session_id: String,
     omit_context: bool,
-    expects_wake: bool,
+    observing: bool,
 ) -> BoxFuture<'_, Result<Option<SessionRead>, HarnessError>> {
     Box::pin(async move {
         let session_id = session_id.as_str();
@@ -593,7 +593,7 @@ fn read_session(
                 session_context(turn.context_snapshot.clone(), omit_context);
             read.context = snapshot;
             read.read_back = read_back;
-            read.settled = terminal_snapshot(&turn, expects_wake);
+            read.settled = terminal_snapshot(&turn, observing);
             if read.settled {
                 settled_turn = Some(turn.turn_id);
             }
@@ -649,7 +649,7 @@ fn read_session(
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|turn| same_settled_turn(&turn_id, &turn, expects_wake)),
+                .is_some_and(|turn| same_settled_turn(&turn_id, &turn, observing)),
             None => false,
         };
         cache.remember(
@@ -703,8 +703,8 @@ pub async fn handle(
     let timeout_ms = cfg.session_timeout_ms;
     let omit_context = req.omit_context;
     // The binding store is listed once for the whole tree: asked per session
-    // (`bindings::session_expects_wake`), it was listed again for each one.
-    // Record exists, not `parks_turn`: a claimed wake counts until its record
+    // (`bindings::session_observing`), it was listed again for each one.
+    // Record exists, not `parks_turn`: a claimed observer counts until its record
     // goes, so this never settles earlier than `harness::status` would. It
     // fails closed the same way: an unreadable store counts every session as
     // parked, so the answer is never reported complete.
@@ -713,7 +713,7 @@ pub async fn handle(
         deps.bindings().await.list().await.ok().map(|bindings| {
             bindings
                 .iter()
-                .filter(|binding| crate::bindings::is_armed_wake(binding, now))
+                .filter(|binding| crate::bindings::is_active_observer(binding, now))
                 .map(|binding| binding.owner.session_id.clone())
                 .collect()
         });
@@ -721,7 +721,7 @@ pub async fn handle(
         .sessions
         .iter()
         .map(|node| {
-            let expects_wake = parked
+            let observing = parked
                 .as_ref()
                 .is_none_or(|parked| parked.contains(&node.session_id));
             read_session(
@@ -730,7 +730,7 @@ pub async fn handle(
                 timeout_ms,
                 node.session_id.clone(),
                 omit_context,
-                expects_wake,
+                observing,
             )
         })
         .collect();
@@ -912,17 +912,17 @@ where
     )))
 }
 
-/// Settled: terminal, nothing armed to wake it, and no queued message its
+/// Settled: terminal, no observer to notify it, and no queued message its
 /// finalize drained (`continues`: its reseeded turn replaces it next), the
-/// same two terms as `harness::status`'s `expects_wake`.
-fn terminal_snapshot(turn: &TurnRecord, expects_wake: bool) -> bool {
-    turn.status.is_terminal() && !turn.continues && !expects_wake
+/// same two terms as `harness::status`'s `observing`.
+fn terminal_snapshot(turn: &TurnRecord, observing: bool) -> bool {
+    turn.status.is_terminal() && !turn.continues && !observing
 }
 
 /// Whether the turn read after a transcript is the settled turn read before
 /// it: same turn, still settled.
-fn same_settled_turn(before: &str, after: &TurnRecord, expects_wake: bool) -> bool {
-    before == after.turn_id && terminal_snapshot(after, expects_wake)
+fn same_settled_turn(before: &str, after: &TurnRecord, observing: bool) -> bool {
+    before == after.turn_id && terminal_snapshot(after, observing)
 }
 
 async fn collect_trace_metrics(
@@ -1932,7 +1932,7 @@ mod tests {
             &turn("t2", TurnStatus::Completed),
             false
         ));
-        // Same turn, resumed by a function result or parked on a wake.
+        // Same turn, resumed by a function result or parked while observing.
         assert!(!same_settled_turn(
             "t1",
             &turn("t1", TurnStatus::AwaitingFunctions),

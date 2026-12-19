@@ -67,7 +67,7 @@ function tryRenderPreview(
   return null
 }
 
-export const StateToolView = {
+export const StateFunctionView = {
   isStateFunction,
   tryRender,
   tryRenderRunning: tryRender,

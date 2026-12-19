@@ -35,7 +35,7 @@
             "type": "string"
           },
           {
-            "description": "The turn ended on a wake the agent armed (an observer that notifies its chat, unfired and unexpired): it waits on an event, not on the person.",
+            "description": "The turn ended while the agent is observing (an active observer that notifies its chat, unfired and unexpired): it waits on an event, not on the person.",
             "enum": [
               "waiting"
             ],

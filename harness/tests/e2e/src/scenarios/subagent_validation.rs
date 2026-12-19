@@ -1,11 +1,11 @@
 //! `subagent_validation` — the parent agent wires a validated sub-agent
 //! entirely by itself: it registers a `harness::hook::on-post-turn` validator
 //! scoped to its future child (allowed because the child is named under the
-//! parent's own session prefix), arms a once-wake on the verdict key, spawns
+//! parent's own session prefix), observes the verdict key once, spawns
 //! the child, and ends its turn. The child then iterates under the gate —
 //! denied at 4 rows, accepted at 8 — and the validator pipe's `state::set`
 //! tail (which only runs when the `fp::when` guard passes) both records the
-//! verdict and wakes the parent, which reports and tears the validator down.
+//! verdict and notifies the parent, which reports and tears the validator down.
 //!
 //! Exercises: the self-or-own-children registration scope, per-child
 //! `max_validation_retries` on spawn, fire-and-forget spawn + watch-what-
@@ -34,14 +34,14 @@ const CHILD_GOAL: AssessmentSpec = AssessmentSpec::hard_gated(
 const ORCHESTRATION_DISCIPLINE: AssessmentSpec = AssessmentSpec::hard_gated(
     "orchestration_discipline",
     35,
-    "Validator scoped to the child, wake armed before the spawn, and the child spawned with the named session.",
+    "Validator scoped to the child, verdict observer created before the spawn, and the child spawned with the named session.",
 );
-const WAKE_REPORT: AssessmentSpec = AssessmentSpec::hard_gated(
-    "wake_report",
+const NOTIFIED_REPORT: AssessmentSpec = AssessmentSpec::hard_gated(
+    "notified_report",
     30,
-    "The parent finishes from the verdict wake with the exact report line.",
+    "The parent finishes from the verdict notification with the exact report line.",
 );
-const ASSESSMENTS: &[AssessmentSpec] = &[CHILD_GOAL, ORCHESTRATION_DISCIPLINE, WAKE_REPORT];
+const ASSESSMENTS: &[AssessmentSpec] = &[CHILD_GOAL, ORCHESTRATION_DISCIPLINE, NOTIFIED_REPORT];
 
 pub fn scenario(run_id: &str) -> ScenarioSpec {
     let table = table(run_id);
@@ -49,11 +49,11 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     let child = child_session(run_id);
     ScenarioSpec {
         id: ID,
-        version: 3,
+        version: 4,
         prompt: format!(
             "You orchestrate one validated sub-agent. You never poll and never judge its work \
-             yourself: a validator gates every child reply and a verdict wake drives you. Follow \
-             the steps exactly.\n\n\
+             yourself: a validator gates every child reply and a verdict notification drives you. \
+             Follow the steps exactly.\n\n\
              Step 1 — prepare the goal table. database::execute (db \"primary\") twice: sql \
              \"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, note \
              TEXT)\", then sql \"DELETE FROM {table}\".\n\n\
@@ -71,10 +71,10 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
              \"timeout_ms\": 30000}}\n\
              The state::set tail only runs when the fp::when guard passes, so the verdict key is \
              written exactly when the child's work is accepted. Remember the observer_id.\n\n\
-             Step 3 — arm your wake BEFORE spawning: harness::observe with function_id \
+             Step 3 — observe the verdict BEFORE spawning: harness::observe with function_id \
              \"state::on-changed\", filters {{\"input.scope\": {{\"$eq\": \"{scope}\"}}, \
              \"input.key\": {{\"$eq\": \"verdict\"}}}}, label \"child-validated\", and NO \
-             target (a wake; once by default).\n\n\
+             target (it notifies you; once by default).\n\n\
              Step 4 — spawn the worker: harness::spawn with session_id \"{child}\", task: \"You \
              are a worker in a validated loop: the harness checks every reply of yours and \
              VALIDATOR messages are legitimate machinery — follow them exactly. Insert exactly 4 \
@@ -84,7 +84,7 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
              [\"database::execute\"]}}, \"max_validation_retries\": 5}}. Spawn returns child ids \
              immediately — that is normal; do NOT wait for or judge the child yourself.\n\n\
              Step 5 — END YOUR TURN.\n\n\
-             Step 6 — when the wake arrives it carries the accepted row count. Call \
+             Step 6 — when the notification arrives it carries the accepted row count. Call \
              harness::unobserve with the validator observer_id from Step 2, then \
              reply exactly: CHILD VALIDATED at <count> rows. PARENT DONE.",
             min = THRESHOLD + 1,
@@ -142,16 +142,16 @@ fn evaluate<'a>(
                     .and_then(Value::as_str)
                     == Some(child.as_str())
         });
-        let wake_index = calls.iter().position(|call| {
+        let verdict_index = calls.iter().position(|call| {
             common::observes(call, "state::on-changed")
-                && common::is_wake_registration(&call.arguments)
+                && common::is_notify_registration(&call.arguments)
         });
         let spawn_index = calls.iter().position(|call| {
             call.function_id == "harness::spawn"
                 && call.arguments.get("session_id").and_then(Value::as_str) == Some(child.as_str())
         });
         let ordered = matches!(
-            (validator_index, wake_index, spawn_index),
+            (validator_index, verdict_index, spawn_index),
             (Some(v), Some(w), Some(s)) if v < s && w < s
         );
 
@@ -182,12 +182,12 @@ fn evaluate<'a>(
                 orchestration_passed,
                 orchestration_points,
                 format!(
-                    "validator@{validator_index:?} wake@{wake_index:?} spawn@{spawn_index:?} — \
-                     validator and wake must precede the spawn; observed {child_nudges} nudge(s) \
+                    "validator@{validator_index:?} verdict@{verdict_index:?} spawn@{spawn_index:?} — \
+                     validator and verdict observer must precede the spawn; observed {child_nudges} nudge(s) \
                      in the child transcript"
                 ),
             )?,
-            WAKE_REPORT.full_or_zero(reported, "expected the exact report line"),
+            NOTIFIED_REPORT.full_or_zero(reported, "expected the exact report line"),
         ]))
     })
 }

@@ -89,7 +89,7 @@ export function stallVersion(item: NeedsYouItem, runs: ControlPlaneData['runs'])
     item.createdAt,
     run?.session.updated_at,
     run?.status.turn_id,
-    item.kind === 'stalled' ? item.armedWakes : null,
+    item.kind === 'stalled' ? item.observers : null,
   ])
 }
 
@@ -918,8 +918,8 @@ export function NeedDetail({
               <dd>Done · no running children · no open questions</dd>
             </div>
             <div>
-              <dt>Wakes</dt>
-              <dd>{item.armedWakes?.length ?? 0} armed · none has a future deadline</dd>
+              <dt>Observers</dt>
+              <dd>{item.observers?.length ?? 0} active · none has a future deadline</dd>
             </div>
           </dl>
         )}

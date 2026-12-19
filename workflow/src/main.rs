@@ -145,7 +145,7 @@ async fn main() -> Result<()> {
         guidance: Default::default(),
     });
 
-    // Observe the two always-on HARNESS functions (on-turn-completed → wake,
+    // Observe the two always-on HARNESS functions (on-turn-completed → advance,
     // hook::on-pre-call → caller session and folder stamping). One shot: each observer stays
     // pending until the harness registers its function and becomes active
     // again across harness restarts. The pre-generate guidance hook follows

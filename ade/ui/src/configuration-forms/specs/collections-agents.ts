@@ -94,7 +94,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle(
             'protocol_v2',
             'Speak ACP version 2 with Codex',
-            'On: the built-in Codex speaks version 2 of ACP, so a text message sent while it works joins the running turn and command output shows in the tool card. Every other agent, and an agent you add, speaks version 1 either way. Off: Codex speaks version 1 too. A change reaches agents started after it.',
+            'On: the built-in Codex speaks version 2 of ACP, so a text message sent while it works joins the running turn and command output shows in the call card. Every other agent, and an agent you add, speaks version 1 either way. Off: Codex speaks version 1 too. A change reaches agents started after it.',
             { defaultValue: true },
           ),
         ],

@@ -15,9 +15,9 @@ pub(super) struct Evidence {
     pub(super) stored_totals: Option<Totals>,
     pub(super) reports: Vec<FinalReport>,
     pub(super) aggregate_deliveries: usize,
-    pub(super) completion_wake_delivered: bool,
-    pub(super) report_wake_before_finalizer: bool,
-    pub(super) report_wake_delivered: bool,
+    pub(super) completion_notification_delivered: bool,
+    pub(super) report_observer_before_finalizer: bool,
+    pub(super) report_notification_delivered: bool,
     pub(super) finalizer_spawn_count: usize,
     pub(super) finalizer_in_tree: bool,
     pub(super) finalizer_wrote_report: bool,
@@ -40,7 +40,7 @@ pub(super) struct WatchEvidence {
     pub(super) contract_read: Option<usize>,
     pub(super) row_change_probe: Option<usize>,
     pub(super) aggregate_reaction: Option<usize>,
-    pub(super) completion_wake: Option<usize>,
+    pub(super) completion_observer: Option<usize>,
 }
 
 #[derive(Debug, Default)]

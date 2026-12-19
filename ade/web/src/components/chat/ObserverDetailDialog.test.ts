@@ -23,7 +23,7 @@ function observer(
 }
 
 describe('deliveryLabel', () => {
-  it('labels a wake and a call from the delivery data alone', () => {
+  it('labels a notification and a call from the delivery data alone', () => {
     expect(deliveryLabel(observer({ delivery: { kind: 'notify' } }))).toBe(
       'notifies this chat',
     )

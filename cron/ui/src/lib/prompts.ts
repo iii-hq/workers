@@ -22,7 +22,7 @@ export function createSchedulePrompt(request: string): string {
     'Create a scheduled task for this conversation by calling harness::observe exactly once.',
     '',
     ...DIALECT,
-    'Omit target so each fire wakes this conversation, and keep the label short and faithful to the intent.',
+    'Omit target so each fire notifies this conversation, and keep the label short and faithful to the intent.',
     'Observe now and report the observer_id. Do not only describe the steps.',
     '',
     `Request: ${request}`,

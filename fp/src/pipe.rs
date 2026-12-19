@@ -389,7 +389,7 @@ fn forbidden_unprefixed_step(
         );
     }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
-    // NOT session tools: config-status is agent-policy hard-denied (it can
+    // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
     // (it reaps any session's jobs) and workspace::* is console picker
     // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
@@ -1297,7 +1297,7 @@ mod tests {
         .unwrap();
         assert!(validate(&ok).is_ok());
 
-        // Only the operator namespace is refused: the tools are ordinary steps,
+        // Only the operator namespace is refused: the mcp::* functions are ordinary steps,
         // approved together with the pipe call that carries them.
         let mcp = parse(json!({ "through": [
             { "function": "mcp::linear::list_issues", "payload": {} },

@@ -13,7 +13,7 @@ no partial investigation is started. A failed send leaves a durable failed row;
 retrying its request returns that same record, not another model invocation.
 
 The installed directory profile is resolved server-side; its prompt and model
-are frozen into the request. Profile tools, metadata, filesystem scope and
+are frozen into the request. Profile functions, metadata, filesystem scope and
 preloaded skills are deliberately not granted. Joint mode can read source only through sentinel::source::read, bound to an
 invocation session, authorized member and configured Sentinel project mapping.
 No generic coder root, shell, web/GitHub mutation or delegation is granted.

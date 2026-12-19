@@ -7,11 +7,11 @@
 //! sweeps below:
 //!
 //! * **Owner gone.** A deleted session leaves bindings that would keep firing
-//!   — waking a session that no longer exists.
+//!   — notifying a session that no longer exists.
 //! * **Stale spawn targets.** Records whose target is `harness::spawn` predate
 //!   the spawn-target removal: delivery never creates an agent, so they are
 //!   retired LOUDLY — the owner gets a notification naming the migration
-//!   (observe for a wake, spawn directly) — never adapted.
+//!   (observe without a target, spawn directly) — never adapted.
 //! * **Provider sources.** A provider carries every session's model calls,
 //!   relayed by the router without a session stamp, so a binding observing
 //!   one is retired LOUDLY too; `harness::observe` refuses new ones.
@@ -49,7 +49,7 @@ pub fn should_gc(state: OwnerState) -> bool {
 /// is provably gone, loudly retire records that still target
 /// `harness::spawn`, dispose observers whose record disappeared — then
 /// re-create every surviving binding's observer from the durable record and
-/// deliver one-shot state wakes whose key was written while no observer
+/// deliver one-shot state observers whose key was written while no observer
 /// existed for it.
 pub async fn run(deps: &Deps) {
     let migrated = super::migrate::run(deps).await;
@@ -90,14 +90,14 @@ pub async fn run(deps: &Deps) {
         survivors.push(binding);
     }
 
-    let (rearmed, caught_up) = replay_observers(deps, survivors).await;
+    let (reattached, caught_up) = replay_observers(deps, survivors).await;
     if migrated.rewritten > 0
         || migrated.retired > 0
         || dropped > 0
         || stale_spawn > 0
         || provider_source > 0
         || orphans > 0
-        || rearmed > 0
+        || reattached > 0
         || caught_up > 0
     {
         tracing::info!(
@@ -107,7 +107,7 @@ pub async fn run(deps: &Deps) {
             stale_spawn = stale_spawn,
             provider_source = provider_source,
             orphan_observers = orphans,
-            rearmed = rearmed,
+            reattached = reattached,
             caught_up = caught_up,
             "swept observer bindings at startup"
         );
@@ -117,32 +117,32 @@ pub async fn run(deps: &Deps) {
 /// Re-create the observer of every surviving binding.
 ///
 /// Observers are connection-scoped: an engine restart or a harness restart
-/// loses them while the durable record stays armed — before this replay the
+/// loses them while the durable record stays active — before this replay the
 /// owner then waited forever on a watch that no longer existed
 /// (console-04e02cb7 postmortem). The store is the authority; the observer is
 /// re-derived at every boot. Within one process the SDK's own replay covers a
 /// reconnect within the engine's grace period; [`observe_again`] covers a
 /// longer absence.
 async fn replay_observers(deps: &Deps, bindings: Vec<crate::bindings::Binding>) -> (usize, usize) {
-    let mut rearmed = 0usize;
+    let mut reattached = 0usize;
     let mut caught_up = 0usize;
     for binding in bindings {
         // This process already observes it (created after boot).
         if deps.observer_handles.contains(&binding.id) {
             continue;
         }
-        let (armed, caught) = rearm(deps, binding, true).await;
-        rearmed += usize::from(armed);
+        let (reattached_one, caught) = recreate_observer(deps, binding, true).await;
+        reattached += usize::from(reattached_one);
         caught_up += usize::from(caught);
     }
-    (rearmed, caught_up)
+    (reattached, caught_up)
 }
 
 /// The engine disposed `binding_id`'s observer while the harness was away
 /// past its grace period, and the SDK's replay does not bring it back:
 /// observe it again from its record, as the boot replay does, unless it was
 /// retired, disposed or observed again meanwhile. Events of the absence are
-/// lost, as across a restart; a one-shot state wake catches up. The dead
+/// lost, as across a restart; a one-shot state observer catches up. The dead
 /// handle stays in [`Deps::observer_handles`] until an observer replaces it,
 /// so every binding sweep ([`super::expiry::sweep`]) retries a pass that
 /// could not finish.
@@ -168,8 +168,8 @@ pub(crate) async fn observe_again(deps: &Deps, binding_id: &str) {
         let _ = store.delete(binding_id).await;
         return;
     }
-    let (armed, caught_up) = rearm(deps, binding, false).await;
-    // An unobserve or a retirement that raced the re-arm deleted the record
+    let (reattached, caught_up) = recreate_observer(deps, binding, false).await;
+    // An unobserve or a retirement that raced the new observer deleted the record
     // after the read above, and its dispose missed the new observer.
     // shortcut: one whose dispose ran before the new observer and whose delete
     // lands after this read still leaves it until the next sweep's orphan
@@ -182,11 +182,11 @@ pub(crate) async fn observe_again(deps: &Deps, binding_id: &str) {
         super::dispose_observer(deps, binding_id).await;
         return;
     }
-    tracing::info!(binding = %binding_id, armed, caught_up, "binding observed again after the harness was away");
+    tracing::info!(binding = %binding_id, reattached, caught_up, "binding observed again after the harness was away");
 }
 
 /// [`observe_again`] in a task of its own when `binding_id`'s observer is
-/// dead, so a binding sweep never waits on its RPCs to retire or arm the rest.
+/// dead, so a binding sweep never waits on its RPCs to retire or schedule the rest.
 /// While that task runs, a further request makes it pass once more instead
 /// ([`super::ObservingAgain`]).
 pub(crate) fn spawn_observe_again(deps: &Deps, binding_id: &str) {
@@ -209,13 +209,17 @@ fn is_dead(deps: &Deps, binding_id: &str) -> bool {
 }
 
 /// Re-create one surviving binding's observer from its record; whether its
-/// observer id was re-armed, and whether a missed state wake was delivered.
+/// observer id was reattached, and whether a missed state notification was delivered.
 /// At boot an id another observer holds is taken over; after an absence it
 /// is not, since that holder is a newer harness process.
-async fn rearm(deps: &Deps, mut binding: crate::bindings::Binding, at_boot: bool) -> (bool, bool) {
+async fn recreate_observer(
+    deps: &Deps,
+    mut binding: crate::bindings::Binding,
+    at_boot: bool,
+) -> (bool, bool) {
     let store = deps.bindings().await;
     // Deletion owns cleanup. Do not resurrect its observers during
-    // concurrent startup recovery, or deliver a stale catch-up wake.
+    // concurrent startup recovery, or deliver a stale catch-up notification.
     let _topology = deps.topology.lock().await;
     // Another pass observed it again while this one waited.
     if !at_boot && !is_dead(deps, &binding.id) {
@@ -226,7 +230,7 @@ async fn rearm(deps: &Deps, mut binding: crate::bindings::Binding, at_boot: bool
         Ok(None) => {}
         Ok(Some(_)) => return (false, false),
         Err(error) => {
-            tracing::warn!(%error, "binding rearm blocked by unreadable deletion guard");
+            tracing::warn!(%error, "binding observer re-creation blocked by unreadable deletion guard");
             return (false, false);
         }
     }
@@ -241,25 +245,25 @@ async fn rearm(deps: &Deps, mut binding: crate::bindings::Binding, at_boot: bool
     if at_boot {
         take_over_held_observer_id(deps, &binding, handle);
     }
-    let mut rearmed = false;
-    match store.rearm_observer_id(&binding, &binding.id).await {
+    let mut reattached = false;
+    match store.reattach_observer_id(&binding, &binding.id).await {
         Ok(crate::bindings::AttachOutcome::Attached(current)) => {
             binding = *current;
-            rearmed = true;
+            reattached = true;
         }
         Ok(crate::bindings::AttachOutcome::Gone) => {
             super::dispose_observer(deps, &binding.id).await;
             return (false, false);
         }
         Err(e) => {
-            tracing::warn!(binding = %binding.id, error = %e, "observer id re-arm failed");
+            tracing::warn!(binding = %binding.id, error = %e, "observer id reattach failed");
             // The observer itself is live and delivers by binding id;
             // only the recorded marker is stale. Keep going.
         }
     }
     super::compose::schedule(deps, &binding);
     drop(_topology);
-    (rearmed, catch_up_state_wake(deps, &binding).await)
+    (reattached, catch_up_state_observer(deps, &binding).await)
 }
 
 /// A binding's observer id held by an observer the engine does not replace
@@ -294,11 +298,11 @@ fn take_over_held_observer_id(
     });
 }
 
-/// A one-shot state wake that has never fired watches exactly one key; that
+/// A one-shot state observer that has never fired watches exactly one key; that
 /// key may have been written while no observer existed for it. When this
 /// binding qualifies for the replay catch-up read, name the watched
 /// `(scope, key)`.
-fn state_wake_catchup(binding: &crate::bindings::Binding) -> Option<(String, String)> {
+fn state_observer_catchup(binding: &crate::bindings::Binding) -> Option<(String, String)> {
     if binding.fires != 0 || !binding.lifecycle.once {
         return None;
     }
@@ -308,14 +312,14 @@ fn state_wake_catchup(binding: &crate::bindings::Binding) -> Option<(String, Str
     }
 }
 
-/// Deliver the wake a lost observer missed: the watched key already holds a
+/// Deliver the notification a lost observer missed: the watched key already holds a
 /// value, so the value read NOW stands in for the missed event (the
 /// `state::on-changed` event shape). Biased deliberately toward firing — a
-/// spurious wake costs one extra turn once, a lost one strands the owner
+/// spurious notification costs one extra turn once, a lost one strands the owner
 /// forever — and the delivery claim keeps it exactly-once against a racing
 /// live fire.
-async fn catch_up_state_wake(deps: &Deps, binding: &crate::bindings::Binding) -> bool {
-    let Some((scope, key)) = state_wake_catchup(binding) else {
+async fn catch_up_state_observer(deps: &Deps, binding: &crate::bindings::Binding) -> bool {
+    let Some((scope, key)) = state_observer_catchup(binding) else {
         return false;
     };
     let timeout_ms = deps.cfg().await.session_timeout_ms;
@@ -340,12 +344,12 @@ async fn catch_up_state_wake(deps: &Deps, binding: &crate::bindings::Binding) ->
                 scope = %scope,
                 key = %key,
                 result = ?result,
-                "replayed missed state wake"
+                "replayed missed state notification"
             );
             result.delivered
         }
         Err(e) => {
-            tracing::warn!(binding = %binding.id, error = %e, "state wake catch-up failed");
+            tracing::warn!(binding = %binding.id, error = %e, "state observer catch-up failed");
             false
         }
     }
@@ -375,8 +379,8 @@ impl Retirement {
         match self {
             Self::SpawnTarget => {
                 "`harness::spawn` is not a binding target — delivery never creates an agent. \
-                 Observe the same function as a wake (omit `target`) and spawn workers \
-                 directly from the woken turn."
+                 Observe the same function without a `target`, so it notifies this session, \
+                 and spawn workers directly from the turn that notification starts."
             }
             Self::ProviderSource => {
                 "a provider is not observable — the router relays every session's model call \
@@ -395,7 +399,7 @@ impl Retirement {
 }
 
 /// Tear down a stored binding that may no longer run. Loud on the owner side:
-/// a silent dispose would leave the owner believing in an armed reaction it no
+/// a silent dispose would leave the owner believing in an active reaction it no
 /// longer has. Called from the startup sweep (mass-retire) and from delivery
 /// resolve (the race backstop for a fire already in flight).
 pub async fn retire_binding(deps: &Deps, binding: &crate::bindings::Binding, why: Retirement) {
@@ -589,7 +593,7 @@ mod tests {
         assert!(delivery_targets(&json!({})).is_empty());
     }
 
-    fn wake_binding(filters: Option<Value>) -> crate::bindings::Binding {
+    fn notify_binding(filters: Option<Value>) -> crate::bindings::Binding {
         crate::bindings::Binding {
             id: "sub_r".into(),
             observer_id: Some("sub_r".into()),
@@ -629,14 +633,14 @@ mod tests {
     #[test]
     fn spawn_targets_and_provider_sources_are_retired_and_nothing_else() {
         use super::Retirement;
-        assert_eq!(Retirement::of(&wake_binding(None)), None);
+        assert_eq!(Retirement::of(&notify_binding(None)), None);
 
-        let mut spawn = wake_binding(None);
+        let mut spawn = notify_binding(None);
         spawn.target = crate::bindings::BindingTarget::new(crate::functions::SPAWN_ID);
         assert_eq!(Retirement::of(&spawn), Some(Retirement::SpawnTarget));
 
         for id in ["provider::openai::stream", "provider::anthropic::embed"] {
-            let mut provider = wake_binding(None);
+            let mut provider = notify_binding(None);
             provider.source.as_mut().unwrap().function_id = id.into();
             assert_eq!(
                 Retirement::of(&provider),
@@ -645,18 +649,18 @@ mod tests {
             );
         }
 
-        let mut router = wake_binding(None);
+        let mut router = notify_binding(None);
         router.source.as_mut().unwrap().function_id = "router::chat".into();
         assert_eq!(Retirement::of(&router), None);
     }
 
     /// The replay catch-up reads exactly the console-04e02cb7 shape: a
-    /// one-shot `state::on-changed` wake on a scope/key, never fired.
+    /// one-shot `state::on-changed` observer on a scope/key, never fired.
     #[test]
-    fn catchup_names_the_watched_key_for_unfired_one_shot_state_wakes() {
-        let b = wake_binding(scope_key("calc-delivery", Some("plan")));
+    fn catchup_names_the_watched_key_for_unfired_one_shot_state_observers() {
+        let b = notify_binding(scope_key("calc-delivery", Some("plan")));
         assert_eq!(
-            state_wake_catchup(&b),
+            state_observer_catchup(&b),
             Some(("calc-delivery".to_string(), "plan".to_string()))
         );
     }
@@ -665,9 +669,9 @@ mod tests {
     fn catchup_skips_fired_standing_keyless_and_non_state_bindings() {
         let fired = crate::bindings::Binding {
             fires: 1,
-            ..wake_binding(scope_key("s", Some("k")))
+            ..notify_binding(scope_key("s", Some("k")))
         };
-        assert_eq!(state_wake_catchup(&fired), None);
+        assert_eq!(state_observer_catchup(&fired), None);
 
         let standing = crate::bindings::Binding {
             lifecycle: crate::bindings::Lifecycle {
@@ -675,20 +679,20 @@ mod tests {
                 max_fires: None,
                 expires_at: None,
             },
-            ..wake_binding(scope_key("s", Some("k")))
+            ..notify_binding(scope_key("s", Some("k")))
         };
-        assert_eq!(state_wake_catchup(&standing), None);
+        assert_eq!(state_observer_catchup(&standing), None);
 
-        let keyless = wake_binding(scope_key("s", None));
-        assert_eq!(state_wake_catchup(&keyless), None);
+        let keyless = notify_binding(scope_key("s", None));
+        assert_eq!(state_observer_catchup(&keyless), None);
 
-        let mut cron = wake_binding(None);
+        let mut cron = notify_binding(None);
         cron.source = Some(crate::bindings::SourceSpec {
             function_id: "cron::on-tick".into(),
             namespace: None,
             args: Some(json!({ "expression": "0 * * * * *" })),
             filters: None,
         });
-        assert_eq!(state_wake_catchup(&cron), None);
+        assert_eq!(state_observer_catchup(&cron), None);
     }
 }

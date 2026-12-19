@@ -59,7 +59,7 @@ pub async fn start(iii: Arc<IIIClient>, config: StateConfig) -> anyhow::Result<B
         on_changed,
         private,
     });
-    // Re-arm namespaces claimed by earlier runs BEFORE the public state::*
+    // Restore namespaces claimed by earlier runs BEFORE the public state::*
     // functions exist: after a restart no call can reach a persisted private
     // scope while its reservation is still missing. An unreadable claims
     // ledger fails the boot instead of silently serving private scopes.

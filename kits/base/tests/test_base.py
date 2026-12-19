@@ -134,14 +134,14 @@ class ProfileTests(unittest.TestCase):
                        "removing an observer now does not bring it back", "the result is pending"):
             self.assertIn(needed, lifecycle)
 
-    def test_a_wake_of_its_own_gets_each_child_its_own_destination(self):
-        # harness child_report::spawn_mode: an own wake armed in the turn makes later children report failures only.
+    def test_an_observer_of_its_own_gets_each_child_its_own_destination(self):
+        # harness child_report::spawn_mode: an own observer created in the turn makes later children report failures only.
         lifecycle = section(self.body, "Lifecycle")
-        # observe.rs report_failures_only: arming one turns the turn's children already spawned too.
+        # observe.rs report_failures_only: creating one turns the turn's children already spawned too.
         for needed in ("spawned before or after it, report only its failures", "Give each of them its own result destination",
-                       "arm no such wake in a turn that spawns children"):
+                       "create no such observer in a turn that spawns children"):
             self.assertIn(needed, lifecycle)
-        self.assertNotIn("spawn the children before you arm", lifecycle)
+        self.assertNotIn("spawn the children before you observe", lifecycle)
         self.assertIn("or you read its result the way the spawn result said", section(self.body, "Done means"))
 
     def test_unchecked_deliverables_are_never_done(self):

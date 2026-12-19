@@ -1097,7 +1097,7 @@ export function ChatView({
   const serverWorking = conversation.status === 'working'
   // A stop is honoured on the spot: the moment the reader asks, the turn
   // reads as over here — composer back to Send, waiting indicator gone —
-  // while the harness winds the real turn down (a running tool can take it
+  // while the harness winds the real turn down (a running call can take it
   // a while). The override lifts once the server reports idle, or when the
   // stop RPC itself fails and the turn is genuinely still running.
   const [stopRequested, setStopRequested] = useState(false)

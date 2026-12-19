@@ -1,7 +1,7 @@
-//! INT-055 — a parent that spawns first and arms its own wake afterwards, in the
+//! INT-055 — a parent that spawns first and observes for itself afterwards, in the
 //! same turn, switches the child's report to failures-only: the child succeeds
-//! and writes the destination, and the parent is woken exactly once, by its own
-//! wake, never by `[notification] child … finished`.
+//! and writes the destination, and the parent is notified exactly once, by its own
+//! observer, never by `[notification] child … finished`.
 
 use serde_json::{Value, json};
 
@@ -22,8 +22,8 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     Scenario::new(
         ID,
-        "wake-after-spawn-silences-report",
-        "A wake armed after a spawn in the same turn makes the child's success silent: one \
+        "observer-after-spawn-silences-report",
+        "An observer created after a spawn in the same turn makes the child's success silent: one \
          notification, the parent's own.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -41,7 +41,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .terminal_turn_statuses(["completed", "completed"])
     .parked_completions(1)
     .expect_traces(1)
-    // The child writes only after its parent armed the wake and parked.
+    // The child writes only after its parent observed and parked.
     .release_gate_after_parked(1, "verifier-hold")
     .generation(
         Generation::new(1)
@@ -82,7 +82,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_subset([]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 json!({
                     "function_id": "state::on-changed",
@@ -109,14 +109,14 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "assistant" }),
                         json!({ "role": "function_result" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_subset([]),
             )
-            .respond(Response::text("spawned and armed", 10, 2)),
+            .respond(Response::text("spawned and observing", 10, 2)),
     )
     .generation(
         Generation::new(4)
@@ -156,7 +156,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("verdict written", 10, 2)),
     )
-    // Woken by its own wake on the verdict.
+    // Notified by its own observer on the verdict.
     .generation(
         Generation::new(6)
             .expect(
@@ -177,15 +177,15 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::text("verdict received", 10, 2)),
     )
     .verify(|run| {
-        run.expect_assistant_texts(["spawned and armed", "verdict received"])?;
+        run.expect_assistant_texts(["spawned and observing", "verdict received"])?;
         let notifications = run.notifications();
         anyhow::ensure!(
             notifications.len() == 1
                 && notifications[0].contains("verdict")
                 && !notifications[0].starts_with("[notification] child "),
-            "only the parent's own wake may wake it: {notifications:?}"
+            "only the parent's own observer may notify it: {notifications:?}"
         );
-        // At spawn time no wake was armed yet: the result promised a full report.
+        // At spawn time nothing was observing yet: the result promised a full report.
         let spawned =
             Value::Array(run.function_results(SPAWN).into_iter().cloned().collect()).to_string();
         anyhow::ensure!(
@@ -193,8 +193,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             "the spawn result must promise the full report: {spawned}"
         );
         anyhow::ensure!(
-            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-            "no wake may be left once the verdict arrived: {}",
+            run.status.get("observing").and_then(Value::as_bool) == Some(false),
+            "no observer may be left once the verdict arrived: {}",
             run.status
         );
         run.expect_no_duplicate_messages()
@@ -207,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixture_spawns_before_it_arms_its_wake() {
+    fn fixture_spawns_before_it_observes() {
         let fixture = scenario();
         fixture.validate().unwrap();
         assert_eq!(fixture.expected_terminal_turns, 1);

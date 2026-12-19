@@ -1838,8 +1838,8 @@ const PAST_HINT: &str = "If the user points at something said before and recall 
      must match.";
 
 /// Extraction reads only user and assistant messages, so a finding seen only
-/// in tool output is lost unless the agent notes it.
-const NOTE_HINT: &str = "One exception: extraction reads your messages, not tool output. If \
+/// in a function result is lost unless the agent notes it.
+const NOTE_HINT: &str = "One exception: extraction reads your messages, not function results. If \
      `memory::save` is available to you and you verified a finding that a later session would \
      need and that you do not state in your messages (the cause of a failing command, for \
      example), save it as one self-contained sentence with no secret in it. Most turns need no \

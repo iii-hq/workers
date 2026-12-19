@@ -936,7 +936,7 @@ async fn persist_claim(
         .map_err(|e| Error::Handler(format!("CLAIM_PERSIST_ERROR: {e}")))
 }
 
-/// Re-arm claims persisted by earlier runs. Called at boot, before the public
+/// Restore claims persisted by earlier runs. Called at boot, before the public
 /// `state::*` functions are registered: a state restart restores the accessors
 /// and reservations on its own, with no window where a persisted private
 /// scope answers public calls. An unreadable ledger fails the boot — starting
@@ -981,7 +981,7 @@ pub async fn restore_persisted_claims(
 
 /// Private persistence primitives for the workers that claimed a namespace
 /// in `StateConfig::private_namespaces`. They never emit `state::on-changed`
-/// by design: an observer claim must not recursively wake a catch-all state
+/// by design: an observer claim must not recursively fire a catch-all state
 /// observer.
 /// Each accessor is hard-scoped to ITS namespace's own scopes — one tenant
 /// can never reach another tenant's bookkeeping.

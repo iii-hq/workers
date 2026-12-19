@@ -2,7 +2,7 @@
 name: kanban
 description: >-
   File-backed kanban board: create, read, move and comment on tickets by key
-  or uuid, assign agent profiles, and wake on comments by observing
+  or uuid, assign agent profiles, and be notified of comments by observing
   kanban::on-comment instead of polling. Group tickets as subtasks and
   file them under projects and releases. Reach for it whenever work is
   planned, dispatched, reported or reviewed as tickets.
@@ -58,7 +58,7 @@ itself: a due date, an alarm, a source system.
 - Not a general task queue or a durable job store; use `queue` for work that
   must be executed, and the board for work that must be planned and reviewed.
 - No author arg on `kanban::on-change`; observe `kanban::on-comment` with
-  `exclude_author` for a feedback loop that must not wake on your own posts.
+  `exclude_author` for a feedback loop that must not be notified of your own posts.
 - Deleting and restoring tickets is the human's action; agents move tickets.
 - Creating, shipping or archiving projects and releases, and converting a
   label into one, are console actions; agents list them and file tickets under them.
@@ -74,7 +74,7 @@ Treat comments as a decision and handoff log, not an execution trace. Comment
 for a material scope/acceptance decision, a new actionable blocker, a review
 rejection with evidence, or a consolidated final handoff. Ask a person through
 `harness::ask`; its question and answer are mirrored here automatically.
-Do not post each tool call, dispatch, phase start/end, successful check or
+Do not post each function call, dispatch, phase start/end, successful check or
 internal retry. Keep technical progress in session traces, state results or
 the evidence artifact; status changes already appear in activity.
 
@@ -150,7 +150,7 @@ Reach for it when:
   comment.
 
 If you only need the comment you just wrote, use the return value of
-`kanban::comment::create`; observe only when a *different* author should wake
+`kanban::comment::create`; observe only when a *different* author should notify
 you. Mirrored and recorded questions use these same existing
 `kanban::on-comment` and `kanban::on-change` events. `kanban::on-change` is the board-wide sibling: the worker calls it on
 every event (`ticket.created`, `ticket.updated`, `ticket.moved`,
@@ -163,8 +163,8 @@ moves one out of it).
 
 ### How to observe
 
-From an agent session, `harness::observe` arms the wake; omit `target` to be
-woken in this session. A worker calls `iii.observe` with its own handler as
+From an agent session, `harness::observe` creates the observer; omit `target` to be
+notified in this session. A worker calls `iii.observe` with its own handler as
 the target.
 
 ```json
@@ -183,7 +183,7 @@ of its children, so one observer replaces one per child. `author`,
 `exclude_author` and `root_only` narrow further. `"ticket": "summary"` on
 either function delivers the board-card fields instead of the whole ticket
 with its thread — the right choice for an agent that re-reads the ticket on a
-wake. Writes call the functions; reads do not. Pair a standing wake with a
+notification. Writes call the functions; reads do not. Pair a standing observer with a
 `cron::on-tick` check-in over `kanban::comment::list`. For the args and the
 event shape, call `engine::functions::info` on the function (`args_format`,
 `response_format`).

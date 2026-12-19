@@ -435,7 +435,7 @@ fn settled(tmux: Result<Tmux, String>, account: TurnAccount, session_id: &str) -
 
 /// A sub-agent runs on its parent's account: the one the parent's CURRENT
 /// turn runs on, whatever the sub-agent inherited when it was spawned (the
-/// global may have moved since, and a woken sub-agent follows it). Only a
+/// global may have moved since, and a notified sub-agent follows it). Only a
 /// parent with no turn record leaves the inherited id; a parent turn with
 /// no account (another provider, no tmux) leaves the sub-agent to resolve
 /// as a conversation of its own.
@@ -701,7 +701,7 @@ pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have fail
      Code account's usage limit), from its transcript: no new user message, the failed turn's \
      options and a newly resolved Claude Code account (chat-projects D142). When the failed turn left \
      partial output, the turn resumes from it. For a sub-agent whose parent already heard it fail, \
-     the parent wakes again when the retried turn ends (`report_to_parent`, default true). A \
+     the parent is notified again when the retried turn ends (`report_to_parent`, default true). A \
      conversation in another harness is retried by its worker when that harness declares `retry` \
      (a turn with `retry: true` and no message), else refused with `unsupported_by_harness`. Refused \
      with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns \
@@ -710,7 +710,7 @@ pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have fail
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RetryRequest {
     pub session_id: String,
-    /// For a sub-agent whose parent already heard it end: wake the parent
+    /// For a sub-agent whose parent already heard it end: notify the parent
     /// again when the retried turn ends (chat-ux W3.6). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to_parent: Option<bool>,
@@ -780,9 +780,9 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
     // A sub-agent's parent heard the failure: it hears the retried end too.
-    let rearmed = match req.report_to_parent {
+    let readded = match req.report_to_parent {
         Some(false) => None,
-        _ => crate::child_report::rearm_for_retry(deps, &failed).await,
+        _ => crate::child_report::observe_again_for_retry(deps, &failed).await,
     };
     let started = match crate::functions::send::seed_new(
         deps,
@@ -797,8 +797,8 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     {
         Ok(started) => started,
         Err(error) => {
-            if let Some(report) = &rearmed {
-                crate::child_report::disarm(deps, report).await;
+            if let Some(report) = &readded {
+                crate::child_report::roll_back_report(deps, report).await;
             }
             return Err(error);
         }

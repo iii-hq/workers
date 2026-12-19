@@ -21,7 +21,7 @@ describe('chat screen activity', () => {
     },
   )
 
-  it('ignores old message flags, drafts and armed observers', () => {
+  it('ignores old message flags, drafts and active observers', () => {
     const session = {
       status: 'done',
       draftText: 'unsent',

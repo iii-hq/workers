@@ -130,7 +130,7 @@ interface MessageProps {
   /** Registration detail for an observer-fired or notification message
       (resolved in MessageList). */
   registration?: ObserverRegistration
-  /** The machine-authored wake entry paired with a durable observer record. */
+  /** The machine-authored notification entry paired with a durable observer record. */
   observerNotification?: UserMessageType
   /** Current child-session identity for a direct spawn seed message. */
   spawnContext?: SpawnTaskContext
@@ -799,7 +799,7 @@ function AssistantMessage({
   // writing out, so it never lands under a half-written reply.
   const [revealing, setRevealing] = useState(watched)
   const sideChat = useContext(AskInSideChatContext)
-  // A tool-only turn has no prose but still carries a copy payload (its
+  // A turn of only function calls has no prose but still carries a copy payload (its
   // function calls) via copyText; direct renders without a list-provided
   // payload fall back to the prose gate.
   const copySource = copyText ?? (message.content || undefined)

@@ -109,7 +109,7 @@ pub(super) async fn prepare_existing(
 
 fn apply_session_options(meta: &SessionMeta, first_turn: bool, request: &mut Value) {
     if meta.side_parent().is_some() {
-        // The engine owns the side chat's frozen model and tool policy.
+        // The engine owns the side chat's frozen model and function policy.
         let metadata = request["options"]["metadata"].take();
         request["options"] = json!({"metadata": metadata});
         if let Some(object) = request.as_object_mut() {

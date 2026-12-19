@@ -605,7 +605,7 @@ pub async fn send(
     Ok(response)
 }
 
-/// A notification (an observer's wake, a harness notice) for a session
+/// A notification (from an observer, or a harness notice) for a session
 /// another harness runs: queued behind its running turn, or behind a turn
 /// that holds the queue ([`wait_behind`]), else a new turn in its worker with
 /// the last turn's inputs. A fixed `entry_id` is one message: a repeat
@@ -737,7 +737,7 @@ pub(crate) async fn delegate(
                 "child_waits_on_person",
                 format!(
                     "{} in session {session_id} waits on the person's answer to {open} question(s); \
-                     only the person answers them. Its end wakes you: spawn into it again after that.",
+                     only the person answers them. Its end notifies you: spawn into it again after that.",
                     target.name
                 ),
                 json!({ "session_id": session_id, "harness": target.harness, "open_asks": open }),
@@ -1543,8 +1543,8 @@ async fn settle(
             None,
         )
         .await;
-    // A sub-agent's end for good wakes its parent (chat-harnesses H32); a
-    // failure held for its retry wakes it when the retry ends.
+    // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
+    // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
     Ok(Some((done, queued)))
 }
@@ -1802,7 +1802,7 @@ pub(crate) async fn stop_with_deadline(
     };
     let timer = stop_timer_id(session_id);
     if record.stopping {
-        // A deadline lost with a restarted process is armed again; a pending
+        // A deadline lost with a restarted process is scheduled again; a pending
         // one is never moved.
         if !deps.ext_turns.stop_timers.is_armed(&timer) {
             arm_stop_deadline(deps, &record, deadline_ms);
@@ -1881,7 +1881,7 @@ pub struct LivenessPass {
 }
 
 /// End each running foreign turn whose turn function has been out of the
-/// registry for `grace_ms`, arm again a Stop deadline a restart lost, and
+/// registry for `grace_ms`, schedule again a Stop deadline a restart lost, and
 /// settle each `working` foreign session that has no running record. With
 /// no running record it reads no registry.
 pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessPass {
@@ -2073,9 +2073,9 @@ pub async fn status(
             .flatten(),
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
-        expects_wake: false,
+        observing: false,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
-        armed_wakes: None,
+        observers: None,
         queued,
         result: None,
         // A Claude Code turn's own sign-in words reach no agent (`child_report`).

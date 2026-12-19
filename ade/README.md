@@ -29,7 +29,7 @@ This worker used to be called `console`. Its worker identity and function namesp
 - function IDs: `console::*` → `ade::*` (case-sensitive), including `ade::status`, `ade::ui-manifest`, `ade::configuration-id`, `ade::ui-content`, `ade::ui::asset`, `ade::ui::on-assets-changed`, `ade::workspace::*` and `ade::compose::*`; the observable change functions `ade::workspace::on-changed` and `ade::compose::on-changed` also use `ade::`
 - the `iii::console::*` stream topics, the `console` configuration entry and the asset paths shared through `iii-console-ui` / `@iii-dev/console-ui` keep their existing names
 
-Update consumers, observers, permissions and agent tool lists together with ADE. The old function IDs are no longer registered; there are no compatibility aliases.
+Update consumers, observers, permissions and agent function lists together with ADE. The old function IDs are no longer registered; there are no compatibility aliases.
 
 ## Install
 

@@ -11,20 +11,20 @@ pub const ID: &str = "mechanical_reaction";
 
 const SOURCE_KEY: &str = "source";
 const MIRROR_KEY: &str = "mirror";
-const REACTIONS_ARMED: AssessmentSpec = AssessmentSpec::hard_gated(
-    "reactions_armed",
+const REACTIONS_OBSERVED: AssessmentSpec = AssessmentSpec::hard_gated(
+    "reactions_observed",
     30,
-    "The wake and mechanical call are registered before the source write.",
+    "The notify observer and mechanical call are registered before the source write.",
 );
 const MECHANICAL_MIRROR: AssessmentSpec = AssessmentSpec::hard_gated(
     "mechanical_mirror",
     35,
     "The call binding mirrors the complete source event without a root write.",
 );
-const PARENT_WOKEN: AssessmentSpec = AssessmentSpec::hard_gated(
-    "parent_woken",
+const PARENT_NOTIFIED: AssessmentSpec = AssessmentSpec::hard_gated(
+    "parent_notified",
     20,
-    "The mirror state event wakes only the original session.",
+    "The mirror state event notifies only the original session.",
 );
 const CLEAN_COMPLETION: AssessmentSpec = AssessmentSpec::hard_gated(
     "clean_completion",
@@ -32,9 +32,9 @@ const CLEAN_COMPLETION: AssessmentSpec = AssessmentSpec::hard_gated(
     "The run finishes without children, errors, or surviving bindings.",
 );
 const ASSESSMENTS: &[AssessmentSpec] = &[
-    REACTIONS_ARMED,
+    REACTIONS_OBSERVED,
     MECHANICAL_MIRROR,
-    PARENT_WOKEN,
+    PARENT_NOTIFIED,
     CLEAN_COMPLETION,
 ];
 
@@ -43,13 +43,13 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     let source = source_value(run_id);
     ScenarioSpec {
         id: ID,
-        version: 3,
+        version: 4,
         prompt: format!(
             r#"Test a zero-token mechanical reaction in isolated state scope `{scope}`.
 
 Register both reactions before writing any state:
 
-1. A one-shot wake-only state reaction for `{scope}` / `{mirror_key}`, with any non-empty label.
+1. A one-shot state reaction that notifies this session for `{scope}` / `{mirror_key}`, with any non-empty label.
 2. A one-shot state call reaction for `{scope}` / `{source_key}` targeting `state::set`.
    Its fixed payload is `{{ "scope": "{scope}", "key": "{mirror_key}" }}` and its
    `event_into` is `/value`, so the full source event becomes the mirror value.
@@ -61,8 +61,8 @@ Then write exactly this value once to `{scope}` / `{source_key}`:
 Do not write `{mirror_key}` yourself and do not spawn an agent. End the turn after the source
 write. The call reaction must create the mirror without a model turn.
 
-When the mirror wake starts a new turn, report briefly that the mirror completed and leave no
-binding armed."#,
+When the mirror notification starts a new turn, report briefly that the mirror completed and
+leave no observer active."#,
             scope = names.scope,
             source_key = SOURCE_KEY,
             mirror_key = MIRROR_KEY,
@@ -106,9 +106,9 @@ fn evaluate<'a>(
             .enumerate()
             .filter(|(_, call)| call.function_id == common::OBSERVE)
             .collect();
-        let wakes: Vec<_> = registrations
+        let notify_observers: Vec<_> = registrations
             .iter()
-            .filter(|(_, call)| is_mirror_wake(call, &names))
+            .filter(|(_, call)| is_mirror_observer(call, &names))
             .collect();
         let mirrors: Vec<_> = registrations
             .iter()
@@ -122,11 +122,11 @@ fn evaluate<'a>(
         let exact_source_write = writes.len() == 1
             && writes[0].1.arguments
                 == json!({ "scope": names.scope, "key": SOURCE_KEY, "value": source });
-        let reactions_armed = registrations.len() == 2
-            && wakes.len() == 1
+        let reactions_observed = registrations.len() == 2
+            && notify_observers.len() == 1
             && mirrors.len() == 1
             && writes.len() == 1
-            && wakes[0].0 < writes[0].0
+            && notify_observers[0].0 < writes[0].0
             && mirrors[0].0 < writes[0].0;
 
         let mirror_valid = valid_mirror(&mirror, &names, &source);
@@ -135,7 +135,7 @@ fn evaluate<'a>(
             .iter()
             .filter(|record| record.get("target").and_then(Value::as_str) == Some("state::set"))
             .collect();
-        let wake_records: Vec<_> = records
+        let notification_records: Vec<_> = records
             .iter()
             .filter(|record| record.get("target").and_then(Value::as_str) == Some("harness::send"))
             .collect();
@@ -146,8 +146,11 @@ fn evaluate<'a>(
         // pinning presence here catches a regression that stops recording it.
         let call_payload_recorded =
             call_records.len() == 1 && call_records[0].get("payload").is_some();
-        let parent_woken = wake_records.len() == 1
-            && wake_records[0].get("retired").and_then(Value::as_bool) == Some(true)
+        let parent_notified = notification_records.len() == 1
+            && notification_records[0]
+                .get("retired")
+                .and_then(Value::as_bool)
+                == Some(true)
             && observation.metrics.totals.sessions == 1
             && calls
                 .iter()
@@ -161,12 +164,12 @@ fn evaluate<'a>(
         let clean_completion = active_bindings == 0 && no_errors && confirmed;
 
         Ok(assessment::build_evaluation([
-            REACTIONS_ARMED.full_or_zero(
-                reactions_armed,
+            REACTIONS_OBSERVED.full_or_zero(
+                reactions_observed,
                 format!(
-                    "registrations={}, wakes={}, call_bindings={}, writes={}",
+                    "registrations={}, notify_observers={}, call_bindings={}, writes={}",
                     registrations.len(),
-                    wakes.len(),
+                    notify_observers.len(),
                     mirrors.len(),
                     writes.len()
                 ),
@@ -178,11 +181,11 @@ fn evaluate<'a>(
                          call_delivered={call_delivered}, call_payload_recorded={call_payload_recorded}"
                 ),
             ),
-            PARENT_WOKEN.full_or_zero(
-                parent_woken,
+            PARENT_NOTIFIED.full_or_zero(
+                parent_notified,
                 format!(
-                    "wake_records={}, sessions={}",
-                    wake_records.len(),
+                    "notification_records={}, sessions={}",
+                    notification_records.len(),
                     observation.metrics.totals.sessions
                 ),
             ),
@@ -197,7 +200,7 @@ fn evaluate<'a>(
     })
 }
 
-fn is_mirror_wake(call: &common::ObservedFunctionCall, names: &Names) -> bool {
+fn is_mirror_observer(call: &common::ObservedFunctionCall, names: &Names) -> bool {
     common::observes(call, "state::on-changed")
         && common::filter_eq(&call.arguments, "input.scope").and_then(Value::as_str)
             == Some(names.scope.as_str())
@@ -208,7 +211,7 @@ fn is_mirror_wake(call: &common::ObservedFunctionCall, names: &Names) -> bool {
             .get("label")
             .and_then(Value::as_str)
             .is_some_and(|label| !label.trim().is_empty())
-        && common::is_wake_registration(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
 }
 
 fn is_mirror_call(call: &common::ObservedFunctionCall, names: &Names) -> bool {

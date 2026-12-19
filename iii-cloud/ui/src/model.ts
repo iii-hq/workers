@@ -889,7 +889,7 @@ export function chatDidntStart(s: Status): boolean {
   )
 }
 
-/** The agent is actually working: `starting` or `working`. Not `waiting` (a wake), `stalled` (no progress) or `waiting_for_you` (its question). */
+/** The agent is actually working: `starting` or `working`. Not `waiting` (observing), `stalled` (no progress) or `waiting_for_you` (its question). */
 export const agentWorking = (s: Status) =>
   !!s.agent && ['starting', 'working'].includes(s.agent.state) && !unsent(s.agent)
 
@@ -900,13 +900,13 @@ export const UNSENT = 'Your agent starts when you send it. Choose its model ther
 export const unsent = (a: { state: string; draft?: boolean; session_id?: string | null } | null | undefined) =>
   !!a && a.state === 'starting' && !!a.draft && !a.session_id
 
-const WORKER_WAKES = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
+const WORKER_OBSERVED_ENDS = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
 /** What the agent waits for, after "waits": " for the check to end" for the worker's own texts, else the agent's label quoted (cut at 80). */
 export const waitsFor = (a: { waiting_for?: string | null }) => {
   const w = a.waiting_for?.trim()
   if (!w) return ''
   const cut = w.length > 80 ? `${w.slice(0, 79)}…` : w
-  return WORKER_WAKES.has(w) ? ` for ${w}` : `: "${cut}"`
+  return WORKER_OBSERVED_ENDS.has(w) ? ` for ${w}` : `: "${cut}"`
 }
 
 /** The agent is mid-run on another kind of hand-off: a new request goes to it as a follow-up, not into a new chat. */

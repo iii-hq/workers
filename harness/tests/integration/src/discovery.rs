@@ -2,7 +2,7 @@
 //!
 //! The engine's `engine::on-functions-changed` event has no catch-up
 //! snapshot, so it cannot safely establish initial readiness. This barrier
-//! reads the authoritative registry only during Arm; completion and trace
+//! reads the authoritative registry only during Observe; completion and trace
 //! stabilization remain event-driven.
 
 use std::collections::BTreeSet;

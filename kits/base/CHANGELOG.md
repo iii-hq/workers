@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- **Default speaks of observers, not wakes.** `agents/default.md` (and the iii-directory prompt it starts with) now
+  says an observer with no `target` notifies the session, and that an observer you create on the work in a turn makes
+  that turn's children report only their failures, where it said you arm a wake. The rules and their conditions are
+  unchanged.
+
 ## 0.1.0
 
 - **`Default`** (`agents/default.md`), the agent profile every new conversation starts with, now shipped as a kit:

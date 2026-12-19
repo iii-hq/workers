@@ -21,7 +21,7 @@ builds, credentials and local tests live with each provider, for example
 
 The public functions are `judge::evaluate` and `judge::cancel`; `judge::models::list`
 is internal: agents have no use for the catalog, so `engine::functions::list`
-shows it only with `include_internal: true`, and tools such as iii-directory
+shows it only with `include_internal: true`, and workers such as iii-directory
 and the Console call it by id.
 Each forwards to `judge-<provider>::evaluate`, `judge-<provider>::models::list`
 and `judge-<provider>::cancel`; provider workers register exactly those ids

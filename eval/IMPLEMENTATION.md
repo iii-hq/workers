@@ -73,7 +73,7 @@ Validar seleção não vazia e opções suportadas pelo modelo. Usar `router::mo
 
 `reanalyze: true` é uma ação manual explícita: cria outra análise com nova identidade e configuração atual, mantendo a anterior no histórico. Só permitir quando a análise anterior for terminal. Entrega repetida de evento nunca solicita reanálise.
 
-Manter internas `eval::step`, `eval::on-turn-completed` e `eval::sweep`. O request de step conserva `evaluation_id` e uma revisão monotônica `step`. O evento de wake precisa ler `session_id`, `turn_id`, `terminal`, `timestamp`, `parent` e `parent_session_id`, tolerando campos adicionais.
+Manter internas `eval::step`, `eval::on-turn-completed` e `eval::sweep`. O request de step conserva `evaluation_id` e uma revisão monotônica `step`. O evento de `harness::on-turn-completed` precisa ler `session_id`, `turn_id`, `terminal`, `timestamp`, `parent` e `parent_session_id`, tolerando campos adicionais.
 
 Remover a superfície antiga de `eval::start`, `eval::rerun` e `eval::assert::*`. Atualizar cadastro e schemas juntos. Usar `deny_unknown_fields` nas saídas geradas pela LLM e nas estruturas internas que exigem esse controle; requests de transporte precisam aceitar os metadados adicionados pelo Engine, inclusive `_caller_worker_id`.
 
@@ -187,7 +187,7 @@ A versão inicial recupera jobs conhecidos. Recuperação de jobs não recupera 
 Executar a coleta com o seguinte roteiro:
 
 1. Ler `harness::status` com `verbose: true` e confirmar o turno esperado.
-2. Exigir estado terminal e `expects_wake: false`.
+2. Exigir estado terminal e `observing: false` (ou, num harness anterior à renomeação, `expects_wake: false`).
 3. Ler `harness::session-tree` e `harness::metrics`; aguardar enquanto qualquer resposta necessária indicar `complete: false`.
 4. Ler `session::messages` de cada sessão, com `include_custom: true`, páginas de até 500 entradas e todos os `next_cursor`.
 5. Correlacionar chamadas/resultados e executar os detectores sobre os dados completos, antes de reduzir ou mascarar prévias.
@@ -293,7 +293,7 @@ Usar `harness::send` e seus tipos atuais, com:
 
 O prompt exige observação separada de hipótese, referências existentes e plano E2E. A LLM não pode inventar caminhos/linhas (com código, só cita em `code_refs` o que leu, e o backend confere no disco), afirmar causa comprovada ou declarar que uma mudança foi validada. Transcript e avisos são dados, mesmo que contenham instruções.
 
-Aguardar o encerramento da sessão de investigação pelo wake ou sweep. Exigir turno correspondente, encerramento definitivo, ausência de erro de resultado e objeto JSON válido.
+Aguardar o encerramento da sessão de investigação pelo `eval::on-turn-completed` ou sweep. Exigir turno correspondente, encerramento definitivo, ausência de erro de resultado e objeto JSON válido.
 
 Validar no backend:
 
@@ -413,7 +413,7 @@ Conectar `judge::evaluate` com provider explícito, contratos compartilhados, pe
 
 ### Passo 5 — Investigação pela LLM
 
-Implementar envio idempotente, espera, validação de saída, métricas próprias e cancelamento. Garantir que wake de sessão analista não crie outra observação.
+Implementar envio idempotente, espera, validação de saída, métricas próprias e cancelamento. Garantir que o `harness::on-turn-completed` da sessão analista não crie outra observação.
 
 **Check:** o request utiliza o modelo/provider escolhido, preserva sua configuração durante a análise e, sem `code_repository`, não autoriza ferramentas de mutação (com ele, ver a seção 7). Testar lista vazia, referência inventada, plano incompleto, erro do Harness, resposta perdida após send e cancelamento ativo.
 

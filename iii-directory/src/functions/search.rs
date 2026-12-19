@@ -325,7 +325,7 @@ are listed. This result replaces engine::functions::list for these ids. The `wor
 are INSTALLED candidates. Choose the smallest candidate set the task needs from `workers`, then \
 BEFORE their first use fetch those contracts in ONE engine::functions::info call with \
 { \"function_ids\": [\"<selected id>\", \"<another selected id>\"] }. Call them with the \
-returned request schemas, directly when the function is a tool in your surface, otherwise via \
+returned request schemas, directly when you can call the function by its own name, otherwise via \
 agent_call. For capabilities absent from both `workers` and `installable`, call \
 directory::search_functions again once at the next decision point with all unmet external \
 capabilities in `capabilities`. \
@@ -395,15 +395,15 @@ report that they cannot be applied and stop the installation. Explain the worker
 follow the caller's installation approval requirements; if approval is still needed, \
 wait for explicit confirmation before compose::add. Choose a fresh operation_id that \
 starts with your session id (ids are global to Compose and never reusable). \
-Arm a one-shot operation \
-wake with harness::observe { \"function_id\": \"compose::on-operation-progress\", \
+Observe the operation's \
+completion once with harness::observe { \"function_id\": \"compose::on-operation-progress\", \
 \"filters\": { \"input.operation_id\": { \"$eq\": \"<operation-id>\" }, \"input.terminal\": { \"$eq\": true } }, \
 \"once\": true }. \
-This wake payload is complete; invoke it directly without discovery or contract \
-lookup. Save the returned observer_id. After the wake is armed, call compose::add \
+This observe payload is complete; invoke it directly without discovery or contract \
+lookup. Save the returned observer_id. Once the session is observing, call compose::add \
 using the selected payload plus the same operation_id. Read \
 compose::operation { operation_id: \"<operation-id>\" } once for race recovery; if terminal, \
-dispose any still-armed wake with harness::unobserve { \"id\": \"<observer_id>\" }, \
+remove the observer, if still active, with harness::unobserve { \"id\": \"<observer_id>\" }, \
 otherwise end the turn and wait for its notification. Do not poll. \
 Wait for terminal success, not just acceptance, then confirm registration with the pre-verified call \
 engine::workers::info { \"name\": \"<worker name>\" }. This confirmation payload is complete; \
@@ -416,12 +416,12 @@ engine::functions::info call. Search again only when a required function ID is s
 
 /// Stand-in for `SEARCH_INSTALL_WORKFLOW` once the session already received it.
 const SEARCH_INSTALL_WORKFLOW_REPEAT: &str = "Installation workflow: follow the workflow given \
-earlier in this session (registry::workers::info, operation wake, compose::add, \
+earlier in this session (registry::workers::info, operation observer, compose::add, \
 engine::workers::info).";
 
 const SEARCH_LANGUAGE_GUIDANCE: &str = "Keep user-facing text in the session's response language \
-(the language of the user's first message), including progress, tool descriptions, and the final \
-response, unless the user explicitly requests another language. English search capabilities and tool or notification text do not \
+(the language of the user's first message), including progress, call descriptions, and the final \
+response, unless the user explicitly requests another language. English search capabilities and function or notification text do not \
 change the response language.";
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -1873,7 +1873,7 @@ fn observer_docs(listed: &Value) -> Vec<(ToolSchema, ObserverCandidate)> {
 
 /// One `observers[]` row as a candidate; `None` for malformed rows, for
 /// ephemeral console observers, for sources agents may not observe, and for
-/// session-private wakes (harness or MCP session) that no other agent can reuse.
+/// session-private observers that notify a session (harness or MCP) that no other agent can reuse.
 fn observer_candidate(row: &Value) -> Option<ObserverCandidate> {
     let id = row.get("id")?.as_str()?.to_string();
     let function_id = row.get("function_id")?.as_str()?.to_string();
@@ -2771,24 +2771,24 @@ mod tests {
         assert!(observer_candidate(&json!({ "id": "o" })).is_none());
         let observer_on = |function_id: &str| {
             json!({
-                "id": "o", "function_id": function_id, "target": { "function_id": "workflow::wake" }
+                "id": "o", "function_id": function_id, "target": { "function_id": "workflow::advance" }
             })
         };
         assert!(observer_candidate(&observer_on("harness::on-turn-completed")).is_none());
         assert!(observer_candidate(&observer_on("harness::notify_agent")).is_none());
         assert!(observer_candidate(&observer_on("harness::on-timer")).is_some());
         assert!(observer_candidate(&observer_on("harness::hook::on-post-turn")).is_some());
-        let session_wake = json!({
+        let session_observer = json!({
             "id": "o", "function_id": "state::on-changed",
             "filters": { "input.scope": { "$eq": "story-s9e13a" } },
             "target": { "function_id": "harness::observer::deliver" }
         });
-        assert!(observer_candidate(&session_wake).is_none());
-        let mcp_session_wake = json!({
+        assert!(observer_candidate(&session_observer).is_none());
+        let mcp_session_observer = json!({
             "id": "o", "function_id": "state::on-changed",
             "target": { "function_id": "mcp-server::observed" }
         });
-        assert!(observer_candidate(&mcp_session_wake).is_none());
+        assert!(observer_candidate(&mcp_session_observer).is_none());
         let docs = observer_docs(&json!({ "observers": [
             cron,
             { "id": "o", "function_id": "ade::ui::asset",
@@ -4127,7 +4127,11 @@ mod tests {
                 .guidance
                 .contains("Keep user-facing text in the session's response language")
         );
-        assert!(!response.guidance.contains("Arm a one-shot operation wake"));
+        assert!(
+            !response
+                .guidance
+                .contains("Observe the operation's completion once")
+        );
     }
 
     #[tokio::test]
@@ -4195,7 +4199,7 @@ mod tests {
         assert_eq!(
             first
                 .guidance
-                .matches("Arm a one-shot operation wake")
+                .matches("Observe the operation's completion once")
                 .count(),
             1
         );
@@ -4318,16 +4322,16 @@ mod tests {
             .guidance
             .find("Before compose::add, fetch engine::functions::info")
             .expect("mixed guidance checks the install contract");
-        let wake = response
+        let observe = response
             .guidance
-            .find("Arm a one-shot operation wake")
-            .expect("mixed guidance registers the completion wake before installing");
+            .find("Observe the operation's completion once")
+            .expect("mixed guidance observes the completion before installing");
         let ready_wait = response
             .guidance
             .find("Wait for terminal success, not just acceptance")
             .expect("mixed guidance waits for successful completion");
-        assert!(install_schema < wake);
-        assert!(wake < ready_wait);
+        assert!(install_schema < observe);
+        assert!(observe < ready_wait);
         assert_eq!(response.installable[0].install.function, "compose::add");
         assert_eq!(
             response.installable[0].install.payload,
@@ -4365,7 +4369,12 @@ mod tests {
                     .contains("If that package or requested version is absent, report it and stop")
             );
             assert!(guidance.contains("Keep user-facing text in the session's response language"));
-            assert_eq!(guidance.matches("Arm a one-shot operation wake").count(), 1);
+            assert_eq!(
+                guidance
+                    .matches("Observe the operation's completion once")
+                    .count(),
+                1
+            );
             assert!(!guidance.contains("compose::schema"));
             let contracts_start = guidance
                 .find("engine::functions::info {")
@@ -4395,19 +4404,21 @@ mod tests {
             let approval = guidance
                 .find("if approval is still needed, wait for explicit confirmation before compose::add")
                 .expect("installation honors any outstanding approval requirement");
-            let registration = guidance.find("Arm a one-shot operation wake").unwrap();
+            let registration = guidance
+                .find("Observe the operation's completion once")
+                .unwrap();
             assert!(approval < registration);
             let payload_start = guidance
                 .find("harness::observe ")
-                .expect("installation supplies the exact wake call")
+                .expect("installation supplies the exact observe call")
                 + "harness::observe ".len();
-            let wake_payload = serde_json::Deserializer::from_str(&guidance[payload_start..])
+            let observe_payload = serde_json::Deserializer::from_str(&guidance[payload_start..])
                 .into_iter::<Value>()
                 .next()
                 .unwrap()
-                .expect("the documented wake payload is valid JSON");
+                .expect("the documented observe payload is valid JSON");
             assert_eq!(
-                wake_payload,
+                observe_payload,
                 json!({
                     "function_id": "compose::on-operation-progress",
                     "filters": {
