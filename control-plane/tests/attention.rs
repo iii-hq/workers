@@ -132,7 +132,7 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
         .iter()
         .map(|a| a["id"].as_str().unwrap())
         .collect();
-    assert_eq!(actions, vec!["restart", "dismiss"]);
+    assert_eq!(actions, vec!["inspect", "restart", "dismiss"]);
     let preview = call(
         &caller,
         "control-plane::attention::respond",
@@ -151,6 +151,64 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
     })
     .await
     .expect("the failure closes when the run runs again");
+
+    // Every failed run has its own item: a second one, and one after the first
+    // was dismissed (§6.3: one item per activity and episode).
+    let fail = |external: &str, at: i64| {
+        let mut record = ActivityRecord::new("default", "ag", "workflow.run", external, "Release");
+        record.observed_state = ObservedState::Failed;
+        record.finished_at = Some(at);
+        record
+    };
+    put(fail("r2", 10)).await;
+    put(fail("r3", 11)).await;
+    let both = until(5, || async {
+        let list = items(&caller, "failure").await;
+        (list.len() == 2).then_some(list)
+    })
+    .await
+    .expect("one failure item for each failed run");
+    call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": both[0]["id"], "action_id": "dismiss" }),
+    )
+    .await
+    .unwrap();
+    put(fail("r4", 12)).await;
+    until(5, || async {
+        (items(&caller, "failure").await.len() == 2).then_some(())
+    })
+    .await
+    .expect("a third failed run raises its own item after one was dismissed");
+    let failure = items(&caller, "failure").await.remove(0);
+    let inspected = call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": failure["id"], "action_id": "inspect" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inspected["status"], "inspect");
+    assert!(inspected["explain"]["activity"]["id"].is_string());
+
+    // The same run failing again with the same `finished_at` is a new episode.
+    let mut again = fail("r1", 1);
+    again.capabilities = vec!["restart".into()];
+    again.revision = 3;
+    put(again).await;
+    until(5, || async {
+        let list = items(&caller, "failure").await;
+        list.iter()
+            .any(|i| {
+                i["activity_id"]
+                    .as_str()
+                    .is_some_and(|a| a.ends_with(":r1"))
+            })
+            .then_some(())
+    })
+    .await
+    .expect("a run that fails a second time raises a second item");
 
     // A provider's own item is answered by the provider, with who answered.
     let id = "default:ag:attention:ask:a:q1";

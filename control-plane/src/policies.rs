@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::attention;
 use crate::config::{self, KindBudget, Policy, PolicyConfig};
 use crate::ctx::Ctx;
-use crate::types::PreviewRequest;
+use crate::types::{Inactive, PreviewRequest};
 
 const WHENS: [&str; 6] = [
     "budget_exceeded",
@@ -102,6 +102,37 @@ fn limit_of(when: &str, budget: &KindBudget) -> Option<f64> {
     }
 }
 
+/// The rules that watch a limit nobody set: inactive until `budgets.kinds`
+/// gives the kind one. Not a warning: the defaults are in this state.
+pub fn inactive(config: &PolicyConfig) -> Vec<Inactive> {
+    let mut out = Vec::new();
+    for rule in &config.policies {
+        if !matches!(
+            rule.when.as_str(),
+            "budget_exceeded" | "idle_timeout" | "max_duration"
+        ) {
+            continue;
+        }
+        for kind in &rule.kinds {
+            if config
+                .budgets
+                .kinds
+                .get(kind)
+                .and_then(|b| limit_of(&rule.when, b))
+                .is_none()
+            {
+                out.push(Inactive {
+                    when: rule.when.clone(),
+                    action: rule.action.clone(),
+                    kind: kind.clone(),
+                    reason: format!("`budgets.kinds.{kind}` has no limit for it."),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// What `policies::get` says is wrong or inert about the rules in force.
 pub fn warnings(ctx: &Ctx, config: &PolicyConfig) -> Vec<String> {
     let providers = ctx.store.providers().unwrap_or_default();
@@ -118,21 +149,6 @@ pub fn warnings(ctx: &Ctx, config: &PolicyConfig) -> Vec<String> {
     let mut out = Vec::new();
     for rule in &config.policies {
         for kind in &rule.kinds {
-            if matches!(
-                rule.when.as_str(),
-                "budget_exceeded" | "idle_timeout" | "max_duration"
-            ) && config
-                .budgets
-                .kinds
-                .get(kind)
-                .and_then(|b| limit_of(&rule.when, b))
-                .is_none()
-            {
-                out.push(format!(
-                    "{} does nothing: `budgets.kinds.{kind}` has no limit for it.",
-                    name(rule)
-                ));
-            }
             if matches!(rule.action.as_str(), "pause" | "stop")
                 && rule.when != "pressure"
                 && !can(kind, &rule.action)

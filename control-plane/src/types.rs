@@ -354,6 +354,16 @@ pub struct PoliciesResponse {
     pub effective: PolicyConfig,
     pub enforceable: ResourceCapabilities,
     pub warnings: Vec<String>,
+    /// Rules that wait for a limit to be set; not a problem.
+    pub inactive: Vec<Inactive>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Inactive {
+    pub when: String,
+    pub action: String,
+    pub kind: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
