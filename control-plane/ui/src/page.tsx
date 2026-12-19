@@ -27,6 +27,7 @@ import { PreviewHost } from './preview'
 import { MachineStrip } from './strip'
 import type { ActivitySummary, PreviewRequest } from './types'
 import { MapDrawing } from './ui'
+import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView, type TypeFilter } from './views'
 import { WorkError, WorkSkeleton, WorkView, type WorkMode } from './work'
 
 export const PAGE_ID = 'control-plane'
@@ -60,6 +61,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [view, setView] = usePaneState<ViewId>(`control-plane:view:${paneKey}`, 'work')
   const [mode, setMode] = usePaneState<WorkMode>(`control-plane:mode:${paneKey}`, 'map')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [historyFilter, setHistoryFilter] = useState<TypeFilter>('all')
   const [inline, setInline] = useState<string | null>(null)
   const [request, setRequest] = useState<PreviewRequest | null>(null)
   const work = useWork(host)
@@ -126,18 +128,48 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   if (view !== 'work') {
     if (view === 'attention') {
       const all = queueEntries(snapshot?.attention ?? [], active, 500).shown
-      body =
-        all.length === 0 ? (
-          <EmptyState icon={Activity} title="Nothing needs you." description="Approvals, questions and failures show up here when an agent or a workflow needs a person." compact />
-        ) : (
-          <div className="cp-ui-q is-all" role="list" aria-label="Needs you">
-            {all.map((entry, i) => (
-              <QueueCard key={entry.item.id} entry={entry} big={i === 0 && entry.tone === 'fail'} handlers={handlers} />
-            ))}
-          </div>
-        )
+      const critical = all.filter((e) => e.item.severity === 'critical').length
+      body = (
+        <div className="cp-ui-col">
+          {all.length === 0 ? (
+            <EmptyState
+              icon={Activity}
+              title="Nothing needs you."
+              description="Approvals, questions and failures show up here when an agent or a workflow needs a person."
+              action={{ label: 'Open Work', onClick: () => setView('work') }}
+              compact
+            />
+          ) : (
+            <>
+              <span className="cp-ui-meta">
+                {all.length} need you{critical > 0 ? ` · ${critical} critical` : ''}
+              </span>
+              <div className="cp-ui-q is-all" role="list" aria-label="Needs you">
+                {all.map((entry, i) => (
+                  <QueueCard key={entry.item.id} entry={entry} big={i === 0 && entry.tone === 'fail'} handlers={handlers} />
+                ))}
+              </div>
+            </>
+          )}
+          <RecentlyResolved host={host} />
+        </div>
+      )
+    } else if (view === 'resources') {
+      body = (
+        <ResourcesView
+          host={host}
+          active={active}
+          projects={snapshot?.projects ?? []}
+          onOpen={onOpen}
+          onStop={(a) => setRequest({ action: 'stop', target: { activity_id: a.id }, title: a.name })}
+        />
+      )
+    } else if (view === 'history') {
+      body = <HistoryView host={host} active={active} onOpen={onOpen} filter={historyFilter} onFilter={setHistoryFilter} />
+    } else if (view === 'policies') {
+      body = <PoliciesView host={host} projects={snapshot?.projects ?? []} />
     } else {
-      body = <Placeholder view={view.charAt(0).toUpperCase() + view.slice(1)} />
+      body = <Placeholder view="Sharing" />
     }
   } else if (state === 'loading') body = <WorkSkeleton />
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />

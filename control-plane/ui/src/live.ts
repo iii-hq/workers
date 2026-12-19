@@ -126,3 +126,12 @@ export function useRelations(host: Host, activityId: string | null): GraphRespon
   }, [host, activityId])
   return graph
 }
+
+/** One read refetched on the given events; the last good answer stays while a refresh fails. */
+export function useRead<T>(host: Host, handlerId: string, read: () => Promise<T>, sources: readonly string[]): Live<T> {
+  const fetch = useCallback(() => guarded(read), [read])
+  const live = useWorkerLive<T>({ iii: host.iii, sources, fetch, handlerId: `iii::control-plane-ui::${handlerId}` })
+  const last = useRef<T | null>(null)
+  if (live.data) last.current = live.data
+  return { data: live.data ?? last.current, loading: live.loading && last.current == null, error: live.error, live: live.live, refresh: live.refresh }
+}
