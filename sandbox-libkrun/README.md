@@ -154,21 +154,31 @@ the overlay rootfs mode`). The feature comes with two routes:
   a container restart, or another machine that shares the folder), delete
   that claim file and the staging folder once no process of the run is left.
 - **A killed build.** A build records its writes in
-  `~/.iii/sandbox/workers/.active-build-writer-<generation>`, with its
-  adapter (machine, boot, pid namespace, pid and start time) in the record
-  before the file appears. The record normally ends with the build. When the
-  adapter dies during the build (`kill -9` of the adapter or of Compose, as
-  in a worker's first sealed build), the record stays, and a sealed start of
-  that key is refused until it is released. A sealed start on that state
-  folder releases every such record whose adapter is gone (its build VM or
-  jail ends with it, by its lifeline; its image writer is a thread of it), or
-  whose machine booted again since. A record of a live adapter is never
+  `~/.iii/sandbox/workers/.active-build-writer-<generation>`. On Linux the
+  record names its adapter (machine, boot, pid namespace, pid and start
+  time), and it is written whole, then linked at its name, so it never
+  appears without the adapter (where the file system has no unnamed files,
+  or `/proc` is missing, it is made, then written). The process the build
+  spawns (its build VM or jail) is recorded beside it, in
+  `.active-build-child-<generation>`: an empty record before the spawn, its
+  identity after it, removed at its reap. The records normally end with the
+  build. When the adapter dies during the build (`kill -9` of the adapter or
+  of Compose, as in a worker's first sealed build), they stay, and a sealed
+  start of that key is refused until they are released. A sealed start on
+  that state folder releases them when the adapter and the build process are
+  gone (the image writer is a thread of the adapter), or the machine booted
+  again since. A record of a live adapter or build process is never
   released. Else the start is S501 "state key already has a write
-  generation", with the file and what to do: start again when the build in
-  that adapter process has ended, or restart that adapter; or, when the end
-  cannot be proved (a record of an earlier release names no adapter; an
-  adapter in another pid namespace or on another machine), delete that file
-  once no build of the worker runs.
+  generation", with the record and what to do: start again when the build
+  in that adapter process, or that build process, has ended, or restart that
+  adapter; or, when the end cannot be proved, delete the two files once no
+  build of the worker runs. The end cannot be proved for a record that names
+  no adapter (one of an earlier release, or one made on macOS), an adapter
+  in another pid namespace or on another machine, or a build process whose
+  identity was not recorded (its adapter was killed around the spawn). A
+  sealed start with writes next to such a record of another key, with no
+  proved footprint, is refused with "unproved writer footprint" and the
+  same remedy.
 
 The network layer restricts destinations and records refusals only for a
 sealed run; it does not change ordinary worker starts or ephemeral

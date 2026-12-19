@@ -9,6 +9,8 @@ use uuid::Uuid;
 pub(in crate::worker_vm) const SEALS: &str = ".sealed-write-claims-v1";
 pub(in crate::worker_vm) const OLD_SEAL: &str = ".sealed-write-reservation";
 const WRITER: &str = ".active-build-writer-";
+/// R7 soak S1: the record of the process a build writer spawned.
+const CHILD: &str = ".active-build-child-";
 const RECORD_LIMIT: usize = 128;
 /// Every field of a record but its scopes, with room to spare (the v1 limit).
 const FIXED: usize = 128 * 1024;
@@ -67,8 +69,9 @@ pub(super) struct Record {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     roots: Vec<index::FolderRoot>,
     /// R7 soak S1: a writer's adapter, so that a later adapter can release
-    /// the record once it is gone (`reclaim_writers`). Never on a seal: the
-    /// run's staging folder records its adapter (`ended`).
+    /// the record once it is gone (`reclaim_writers`). This release writes
+    /// none on a seal (the run's staging folder records its adapter, `ended`)
+    /// and ignores one there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<Identity>,
 }
@@ -185,7 +188,6 @@ fn read_record(base: &Path, path: &Path) -> Result<Record, SandboxError> {
         || r.vm.len() != 32
         || !r.vm.bytes().all(|c| c.is_ascii_hexdigit())
         || r.path(base) != path
-        || (r.is_seal() && r.owner.is_some())
     {
         return Err(damaged(
             "mount claim does not match its generation or location",
@@ -243,74 +245,210 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
     Ok(records)
 }
 
+/// The record of the process a build writer spawned (R7 soak S1).
+fn child_name(generation: Uuid) -> String {
+    format!("{CHILD}{generation}")
+}
+
 /// Why the record of a build writer is kept (R7 soak S1).
-enum Kept {
+enum Why {
     /// The adapter that holds it runs.
     Owner(u32),
+    /// The process its build spawned (its build VM or jail) runs.
+    Child(u32),
     /// The adapter cannot prove that its build ended.
     Unproved(&'static str),
 }
 
+/// A build writer's record that a sealed start keeps, and why.
+pub(super) struct Kept {
+    generation: Uuid,
+    why: Why,
+}
+
 impl Kept {
-    /// The refusal of a sealed start of the key of the writer `record`: it
-    /// names the record.
-    fn refusal(&self, record: &Record) -> String {
-        const HELD: &str = "state key already has a write generation";
-        let name = format!("~/.iii/sandbox/workers/{WRITER}{}", record.generation);
-        match self {
-            Self::Owner(pid) => format!(
-                "{HELD}: the adapter process {pid} that holds it for a build (`{name}`) \
-                 still runs; start again when that build has ended, or restart that adapter"
+    /// No fact shows the build live: only the operator can remove its record.
+    pub(super) fn unproved(&self) -> bool {
+        matches!(self.why, Why::Unproved(_))
+    }
+
+    /// `held`, then why the record is kept and what to do; it names the record.
+    pub(super) fn refusal(&self, held: &str) -> String {
+        let generation = self.generation;
+        let name = format!("~/.iii/sandbox/workers/{WRITER}{generation}");
+        match self.why {
+            Why::Owner(pid) => format!(
+                "{held}: the adapter process {pid} that holds `{name}` for a build still runs; \
+                 start again when that build has ended, or restart that adapter"
             ),
-            Self::Unproved(why) => format!(
-                "{HELD}: the adapter cannot prove that the build that holds it ended ({why}); \
-                 when no build of this worker runs, delete `{name}`, then start again"
+            Why::Child(pid) => format!(
+                "{held}: a process of the build that holds `{name}` (pid {pid}) still runs; \
+                 start again when it has ended"
+            ),
+            Why::Unproved(why) => format!(
+                "{held}: the adapter cannot prove that the build that holds `{name}` ended \
+                 ({why}); when no build of that worker runs, delete `{name}` and, if it is \
+                 there, `~/.iii/sandbox/workers/{}`, then start again",
+                child_name(generation)
             ),
         }
     }
 }
 
+/// Whether the process that the build of `generation` spawned is gone: it
+/// was not spawned (no record), or its record shows it gone.
+fn child_over(base: &Path, generation: Uuid) -> Result<(), Why> {
+    const UNREAD: &str = "its build process cannot be checked";
+    let dir = File::open(base).map_err(|_| Why::Unproved(UNREAD))?;
+    match ended::recorded(&dir, &child_name(generation)) {
+        Ok(None) => Ok(()),
+        Ok(Some(None)) => Err(Why::Unproved("its build process was not recorded")),
+        Ok(Some(Some(child))) => match child.life() {
+            Life::Gone | Life::Rebooted => Ok(()),
+            Life::Alive => Err(Why::Child(child.pid())),
+            Life::Unknown => Err(Why::Unproved(UNREAD)),
+        },
+        Err(_) => Err(Why::Unproved(UNREAD)),
+    }
+}
+
+/// Why the writer `record` is kept; `None` when its build is over: its
+/// machine booted again since, or its adapter is gone and so is the process
+/// its build spawned. The image writer is a thread of the adapter.
+fn kept(base: &Path, record: &Record) -> Option<Why> {
+    let Some(owner) = &record.owner else {
+        return Some(Why::Unproved(
+            "the record names no adapter: a record of an earlier release, \
+             or of an adapter that could not read its own identity",
+        ));
+    };
+    match owner.life() {
+        Life::Alive => Some(Why::Owner(owner.pid())),
+        Life::Unknown => Some(Why::Unproved("its adapter process cannot be checked")),
+        // A new boot ends every process of the last one.
+        Life::Rebooted => None,
+        Life::Gone => child_over(base, record.generation).err(),
+    }
+}
+
+/// `path` is removed, or was gone.
+fn remove(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Under the base lock (R7 soak S1): removes the record of each build writer
-/// whose adapter is gone, or whose machine booted again since. Only the
-/// writer's `Marker` removes one, so a `kill -9` of its adapter left it. A
-/// writer's build VM or jail ends with its adapter (its lifeline), and its
-/// image writer is a thread of it. A record of an adapter that runs, or that
-/// cannot be checked, is kept. Returns each record kept, with the refusal of
-/// a sealed start of its key.
-pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, String)>, SandboxError> {
-    let mut kept = Vec::new();
+/// whose build is over (`kept`), with the record of its process. Only the
+/// writer's `Marker` removed one, so a `kill -9` of its adapter left it. Also
+/// removes a process record whose writer's record is gone. A record of a
+/// build that runs, or that cannot be checked, is kept. Returns each record
+/// kept, and why. `RECORD_LIMIT` counts the records kept only.
+pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, Kept)>, SandboxError> {
+    let mut kept_records = Vec::new();
+    let mut live = HashSet::new();
+    let mut children = Vec::new();
     let mut released = false;
-    for record in writers(base)? {
-        let why = match &record.owner {
-            None => Kept::Unproved("the record names no adapter: a record of an earlier release"),
-            Some(owner) => match owner.life() {
-                Life::Alive => Kept::Owner(owner.pid()),
-                Life::Unknown => Kept::Unproved("its adapter process cannot be checked"),
-                Life::Gone | Life::Rebooted => match std::fs::remove_file(record.path(base)) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        tracing::warn!(error = %e, vm_id = %record.vm, "cannot release the record of a build whose adapter is gone");
-                        Kept::Unproved("its record cannot be removed")
-                    }
-                    _ => {
+    for (i, entry) in std::fs::read_dir(base).map_err(state_io)?.enumerate() {
+        if i >= STATE_ENTRY_LIMIT {
+            return Err(state_limit(
+                "entries in the adapter state directory",
+                "STATE_ENTRY_LIMIT",
+                STATE_ENTRY_LIMIT,
+            ));
+        }
+        let entry = entry.map_err(state_io)?;
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        if name.starts_with(CHILD.as_bytes()) {
+            children.push(entry.path());
+            continue;
+        }
+        if !name.starts_with(WRITER.as_bytes()) {
+            continue;
+        }
+        let record = read(base, &entry.path())?;
+        let why = match kept(base, &record) {
+            Some(why) => why,
+            // Its process record first: a writer record left alone is then
+            // released next time.
+            None => {
+                released = true;
+                match remove(&base.join(child_name(record.generation)))
+                    .and_then(|()| remove(&record.path(base)))
+                {
+                    Ok(()) => {
                         tracing::warn!(
                             vm_id = %record.vm,
                             generation = %record.generation,
                             "released the record of a build whose adapter is gone"
                         );
-                        released = true;
                         continue;
                     }
-                },
-            },
+                    Err(e) => {
+                        tracing::warn!(error = %e, vm_id = %record.vm, "cannot release the record of a build whose adapter is gone");
+                        Why::Unproved("its record cannot be removed")
+                    }
+                }
+            }
         };
-        let refusal = why.refusal(&record);
-        kept.push((record, refusal));
+        if kept_records.len() >= RECORD_LIMIT {
+            return Err(full("build writer generations"));
+        }
+        live.insert(child_name(record.generation));
+        let generation = record.generation;
+        kept_records.push((record, Kept { generation, why }));
     }
-    // Released: a lost sync only risks the record coming back after a crash.
+    // A process record whose writer's record is gone: a stop between the
+    // two removals. It holds nothing.
+    for child in children {
+        let name = child
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if !live.contains(name) && remove(&child).is_ok() {
+            released = true;
+        }
+    }
+    // Released: a lost sync only risks a record coming back after a crash.
     if released && let Err(e) = sync_dir(base) {
         tracing::warn!(error = %e, "cannot sync the adapter state folder");
     }
-    Ok(kept)
+    Ok(kept_records)
+}
+
+/// Spawns the process of the build that `marker` writes for (its build VM or
+/// jail), recorded beside the writer's record (R7 soak S1): an empty record
+/// before the spawn, its identity after it (`ended::Helper`). A later adapter
+/// releases the writer's record only once that process is gone too. The
+/// record goes when the process is reaped (`wait_build_child`).
+pub(in crate::worker_vm) fn spawn_build_child(
+    cmd: &mut Command,
+    marker: &Marker,
+) -> io::Result<Child> {
+    // No adapter in the writer's record (not Linux): no later adapter
+    // releases it, so its process is not recorded either.
+    if !marker.owned {
+        return cmd.spawn();
+    }
+    let name = child_name(marker.generation);
+    let record = ended::Helper::expect(&marker.base, &name)?;
+    match cmd.spawn() {
+        Ok(child) => {
+            if let Some(pid) = child.id()
+                && let Err(e) = record.record(pid)
+            {
+                tracing::warn!(error = %e, pid, "cannot record a build's process; a later adapter cannot release its build writer record");
+            }
+            Ok(child)
+        }
+        Err(e) => {
+            drop(record);
+            let _ = remove(&marker.base.join(&name));
+            Err(e)
+        }
+    }
 }
 
 /// This adapter, for a writer's record (R7 soak S1). `None` where it cannot
@@ -329,8 +467,9 @@ fn owner() -> Option<Identity> {
 /// Writes `data` to a new file at `path` (it must not exist) that appears
 /// whole (R7 soak S1): on Linux an unnamed file (`O_TMPFILE`) in its folder,
 /// written and synced, then linked at `path`. A kill before the link leaves
-/// no file. Where the folder cannot hold an unnamed file, the file is made at
-/// `path`, then written, as before.
+/// no file. Where no unnamed file can be made or linked (another OS, a file
+/// system without them, no `/proc`), the file is made at `path`, then
+/// written, as before: a kill between the two leaves an empty record.
 fn publish(path: &Path, data: &[u8]) -> io::Result<File> {
     #[cfg(target_os = "linux")]
     if let Some(file) = publish_unnamed(path, data)? {
@@ -345,8 +484,8 @@ fn publish(path: &Path, data: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
-/// `None` when the file system or the kernel has no unnamed files, or no
-/// `/proc` can link one.
+/// `None` when the file system or the kernel has no unnamed files, or one
+/// cannot be linked; an error when `path` exists.
 #[cfg(target_os = "linux")]
 fn publish_unnamed(path: &Path, data: &[u8]) -> io::Result<Option<File>> {
     use std::ffi::CString;
@@ -389,11 +528,13 @@ fn publish_unnamed(path: &Path, data: &[u8]) -> io::Result<Option<File>> {
     if linked == 0 {
         return Ok(Some(file));
     }
+    // EEXIST as `create_new`; any other (no `/proc`, a file system or a
+    // security module that refuses the link) takes the plain file.
     let e = io::Error::last_os_error();
-    if e.kind() == io::ErrorKind::NotFound && !Path::new("/proc/self/fd").exists() {
-        return Ok(None);
+    match e.kind() {
+        io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(None),
     }
-    Err(e)
 }
 
 #[derive(Debug)]
@@ -407,6 +548,8 @@ pub(in crate::worker_vm) struct Marker {
     file: File,
     data: Vec<u8>,
     generation: Uuid,
+    /// R7 soak S1: a writer's record that names its adapter.
+    owned: bool,
     unlink: AtomicBool,
     // Prevent inode reuse while preparing or waiting for the exact spawned child.
     _pins: Vec<std::os::fd::OwnedFd>,
@@ -470,6 +613,7 @@ impl Marker {
             file,
             data,
             generation: record.generation,
+            owned: record.owner.is_some(),
             unlink: AtomicBool::new(true),
             _pins: pins,
         })
@@ -505,7 +649,13 @@ impl Marker {
         self.matches()?;
         // Unlink is the commit. A lost unlink after storage failure leaves an exclusion;
         // it is never safe to retry removal by name after returning from this transaction.
-        std::fs::remove_file(&self.path).map_err(state_io)
+        std::fs::remove_file(&self.path).map_err(state_io)?;
+        // R7 soak S1: a writer's process record left after its reap (a
+        // later sealed start removes one left here).
+        if self.path.parent() == Some(self.base.as_path()) {
+            let _ = remove(&self.base.join(child_name(self.generation)));
+        }
+        Ok(())
     }
     pub(in crate::worker_vm) fn spawned(self) -> AwaitingReap {
         self.unlink.store(false, Ordering::Release);
@@ -535,6 +685,14 @@ impl Drop for ChildWrite {
     fn drop(&mut self) {
         if !self.reaped {
             self.marker.unlink.store(false, Ordering::Release);
+            return;
+        }
+        // R7 soak S1: reaped, so its record (`spawn_build_child`) goes; the
+        // writer's record stays for the rest of the build. One left here
+        // names a process that is gone.
+        let child = self.marker.base.join(child_name(self.marker.generation));
+        if let Err(e) = remove(&child) {
+            tracing::warn!(error = %e, "cannot remove the record of a reaped build process");
         }
     }
 }

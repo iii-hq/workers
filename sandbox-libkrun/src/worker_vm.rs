@@ -2433,8 +2433,13 @@ async fn run_build_vm(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let spawned = crate::daemon_exit::attach_lifeline(&mut cmd)
-        .and_then(|lifeline| Ok((lifeline, cmd.spawn()?)));
+    // Recorded beside the writer's record (R7 soak S1).
+    let spawned = crate::daemon_exit::attach_lifeline(&mut cmd).and_then(|lifeline| {
+        Ok((
+            lifeline,
+            mount_claims::spawn_build_child(&mut cmd, writer_claim)?,
+        ))
+    });
     let (_lifeline, mut child) = spawned
         .map_err(|e| SandboxError::BuildFailed(format!("cannot launch the build VM: {e}")))?;
     let stdin = child.stdin.take();
