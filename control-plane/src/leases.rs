@@ -8,6 +8,8 @@ use rusqlite::{Connection, params};
 
 pub const GRANTED: &str = "granted";
 pub const QUEUED: &str = "queued";
+/// Waiting for a person to allow it (the daily cost limit was reached).
+pub const APPROVAL: &str = "approval";
 pub const RELEASED: &str = "released";
 
 /// Releases the open leases of one activity; returns their ids so the next
@@ -18,7 +20,7 @@ pub fn release_activity(
     now: i64,
 ) -> rusqlite::Result<Vec<String>> {
     let mut statement = conn.prepare(
-        "SELECT id FROM leases WHERE activity_id = ?1 AND state IN ('granted','queued')",
+        "SELECT id FROM leases WHERE activity_id = ?1 AND state IN ('granted','queued','approval')",
     )?;
     let ids = statement
         .query_map([activity_id], |r| r.get::<_, String>(0))?
@@ -41,7 +43,7 @@ pub fn release_disconnected(
 ) -> rusqlite::Result<Vec<String>> {
     let mut statement = conn.prepare(
         "SELECT l.activity_id FROM leases l JOIN activities a ON a.id = l.activity_id
-         WHERE l.state IN ('granted','queued') AND a.reason = 'provider_disconnected' AND a.updated_at < ?1",
+         WHERE l.state IN ('granted','queued','approval') AND a.reason = 'provider_disconnected' AND a.updated_at < ?1",
     )?;
     let activities = statement
         .query_map([now - grace_ms], |r| r.get::<_, String>(0))?

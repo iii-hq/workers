@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 use crate::config::SharedPolicy;
 use crate::ingest::{Applied, Emit};
+use crate::resources::Resources;
 use crate::store::Store;
 use crate::types::RunState;
 
@@ -15,6 +16,8 @@ pub struct Ctx {
     pub store: Store,
     pub policy: SharedPolicy,
     pub iii: Arc<IIIClient>,
+    /// What the last resource sample said.
+    pub resources: Resources,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -38,6 +41,7 @@ impl Ctx {
                 store,
                 policy,
                 iii,
+                resources: Resources::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,
@@ -103,11 +107,23 @@ impl Ctx {
 
     /// Sends what an applied change implies, only to what somebody observes,
     /// after the commit; and asks for the snapshot a gap needs.
-    pub async fn publish(&self, namespace: &str, provider: &str, applied: Applied) {
+    pub async fn publish(self: &Arc<Self>, namespace: &str, provider: &str, applied: Applied) {
         if applied.resync {
             self.request_resync(namespace, provider);
         }
         self.send(applied.emits).await;
+        self.followed(&applied.touched).await;
+    }
+
+    /// What follows a commit that wrote `touched`: the items derived from the
+    /// activities, the queue of admission, and the limits the policies watch.
+    pub async fn followed(self: &Arc<Self>, touched: &[String]) {
+        if touched.is_empty() {
+            return;
+        }
+        crate::attention::scan(self, touched).await;
+        crate::admission::promote(self).await;
+        crate::policies::evaluate(self).await;
     }
 
     pub async fn send(&self, emits: Vec<Emit>) {

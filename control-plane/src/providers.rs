@@ -33,7 +33,7 @@ const OPTIONAL_SOURCES: [(&str, &str); 2] = [
     ("harness::projects::on-changed", PROJECTS_CHANGED_FN),
 ];
 /// Internal providers live inside this worker (no functions of their own).
-pub const INTERNAL_PROVIDERS: [&str; 1] = ["engine"];
+pub const INTERNAL_PROVIDERS: [&str; 2] = ["engine", "ports"];
 
 const SNAPSHOT_TIMEOUT_MS: u64 = 30_000;
 const PAGE_LIMIT: u32 = 500;
@@ -469,6 +469,7 @@ pub async fn snapshot(
             .map_err(|e| e.to_string())?;
         run.applied += applied.changed as u32;
         ctx.send(applied.emits).await;
+        ctx.followed(&applied.touched).await;
         cursor = page.cursor.clone();
         if cursor.is_none() {
             break;

@@ -75,6 +75,9 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     let engine = iii.clone();
     tokio::spawn(async move { crate::legacy::cleanup(&engine, &legacy.store).await });
 
+    // What a sample of an earlier run put on the rows is not true any more.
+    crate::resources::sample::clear_stale(&ctx);
+
     // 2. Observe what changes in the engine.
     let observers = vec![
         iii.observe(
@@ -113,6 +116,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
         }
     }));
     tasks.push(tokio::spawn(recovery::maintenance_loop(ctx.clone())));
+    tasks.push(tokio::spawn(crate::resources::sample::run(ctx.clone())));
     tasks.push(tokio::spawn(recovery::safety_loop(
         ctx.clone(),
         discovery.clone(),

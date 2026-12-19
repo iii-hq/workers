@@ -20,7 +20,7 @@ use crate::config;
 use crate::ctx::Ctx;
 use crate::store::StoreError;
 use crate::types::*;
-use crate::{commands, ingest, providers, queries, recovery};
+use crate::{commands, ingest, providers, queries, recovery, resources};
 
 /// `status` is the reference function of the "only the control plane may call
 /// this" checks (§5.3): providers and `system::processes::stop` look for the
@@ -102,14 +102,6 @@ where
     );
 }
 
-fn capabilities() -> ResourceCapabilities {
-    ResourceCapabilities {
-        hard_limits: false,
-        admission: false,
-        pressure: false,
-    }
-}
-
 pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     inventory(iii, ctx);
     control(iii, ctx);
@@ -149,6 +141,7 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
             queries::get(&ctx.store, &req.activity_id, read_scope(ctx).as_ref())
                 .map_err(db)?
                 .ok_or_else(|| not_found("activity"))
+                .map(Json)
         },
     );
     register(
@@ -205,6 +198,7 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
             )
             .map_err(db)?
             .ok_or_else(|| not_found("activity"))
+            .map(Json)
         },
     );
     register(
@@ -342,14 +336,14 @@ fn control(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "commands::preview",
         "Shows what an action would do before it runs.",
-        |ctx, req: PreviewRequest| commands::preview(ctx, &req),
+        |ctx, req: PreviewRequest| commands::preview(ctx, &req).map(Json),
     );
     register_async(
         iii,
         ctx,
         "commands::execute",
         "Runs a previewed action.",
-        |ctx, req: ExecuteRequest| async move { commands::execute(&ctx, req).await },
+        |ctx, req: ExecuteRequest| async move { commands::execute(&ctx, req).await.map(Json) },
     );
     register(
         iii,
@@ -361,6 +355,7 @@ fn control(iii: &IIIClient, ctx: &Arc<Ctx>) {
                 .with_conn(|conn| commands::command_json(conn, &req.command_id))
                 .map_err(db)?
                 .ok_or_else(|| not_found("command"))
+                .map(Json)
         },
     );
     register(
@@ -387,33 +382,33 @@ fn resources(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "resources::summary",
         "Machine pressure, usage per project and the top consumers.",
-        |_, _: Empty| {
-            Ok(ResourcesSummary {
-                machine: None,
-                by_project: vec![],
-                top: vec![],
-                ports: vec![],
-                cost_today: None,
-                capabilities: capabilities(),
-                system_worker: "missing".into(),
-            })
-        },
+        |ctx, _: Empty| resources::summary::summary(ctx, read_scope(ctx).as_ref()).map_err(db),
     );
     register(
         iii,
         ctx,
         "resources::usage",
         "CPU and memory over a window.",
-        |_, req: UsageRequest| {
-            let resolution = match req.window.as_str() {
-                "30m" => "raw",
-                "24h" => "minute",
-                _ => "hour",
-            };
-            Ok(UsageResponse {
-                series: vec![],
-                resolution: resolution.into(),
-            })
+        |ctx, req: UsageRequest| {
+            if let Some(scope) = read_scope(ctx) {
+                let allowed = match (&req.activity_id, &req.project_id) {
+                    (Some(id), _) => queries::get(&ctx.store, id, Some(&scope))
+                        .map_err(db)?
+                        .is_some(),
+                    (None, Some(project)) => scope.project_id.as_deref() == Some(project.as_str()),
+                    (None, None) => true,
+                };
+                if !allowed {
+                    return Err(not_found("activity"));
+                }
+            }
+            resources::summary::series(
+                ctx,
+                req.activity_id.as_deref(),
+                req.project_id.as_deref(),
+                &req.window,
+            )
+            .map_err(db)
         },
     );
     register(
@@ -421,25 +416,23 @@ fn resources(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "resources::reservations",
         "Leases granted and waiting.",
-        |_, _: Empty| Ok(ReservationsResponse { leases: vec![] }),
+        |ctx, _: Empty| crate::admission::reservations(ctx).map_err(db),
     );
     // An error makes the provider's admission client answer `unavailable`
     // (contract C9, decision D14): the provider goes on and records it.
-    register(
+    register_async(
         iii,
         ctx,
         "resources::request",
         "Asks to start work that may need to wait.",
-        |_, _: ResourceRequest| -> Result<ResourceDecision, Error> {
-            Err(not_ready("Admission control"))
-        },
+        |ctx, req: ResourceRequest| async move { crate::admission::request(&ctx, req).await },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "resources::release",
         "Gives a lease back.",
-        |_, _: ReleaseRequest| Ok(ReleaseResponse { released: false }),
+        |ctx, req: ReleaseRequest| async move { crate::admission::release(&ctx, &req.lease_id).await },
     );
 }
 
@@ -475,6 +468,7 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
             queries::attention_get(&ctx.store, &req.item_id, read_scope(ctx).as_ref())
                 .map_err(db)?
                 .ok_or_else(|| not_found("attention item"))
+                .map(Json)
         },
     );
     register_async(
@@ -482,7 +476,9 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "attention::respond",
         "Answers an attention item. People only.",
-        |ctx, req: AttentionRespondRequest| async move { crate::attention::respond(&ctx, req).await },
+        |ctx, req: AttentionRespondRequest| async move {
+            crate::attention::respond(&ctx, req).await.map(Json)
+        },
     );
 }
 
@@ -524,8 +520,8 @@ fn state(iii: &IIIClient, ctx: &Arc<Ctx>) {
         |ctx, _: Empty| {
             Ok(PoliciesResponse {
                 effective: config::current(&ctx.policy),
-                enforceable: capabilities(),
-                warnings: vec![],
+                enforceable: ctx.resources.capabilities(),
+                warnings: crate::policies::warnings(ctx, &config::current(&ctx.policy)),
             })
         },
     );
@@ -628,7 +624,7 @@ fn federation(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "remote::execute",
         "Runs a command that iii cloud sent. Only the iii-cloud worker.",
-        |_, _: RemoteExecuteRequest| -> Result<Value, Error> { Err(not_ready("Remote commands")) },
+        |_, _: RemoteExecuteRequest| -> Result<Json, Error> { Err(not_ready("Remote commands")) },
     );
 }
 
@@ -639,7 +635,8 @@ pub fn internal(iii: &IIIClient, ctx: &Arc<Ctx>, discovery: &Arc<providers::Disc
     let ingest_discovery = discovery.clone();
     iii.register_function(
         providers::INGEST_FN,
-        RegisterFunction::new_async(move |observed: Value| {
+        RegisterFunction::new_async(move |observed: Json| {
+            let observed = observed.0;
             let ctx = ingest_ctx.clone();
             let discovery = ingest_discovery.clone();
             async move {
@@ -655,17 +652,17 @@ pub fn internal(iii: &IIIClient, ctx: &Arc<Ctx>, discovery: &Arc<providers::Disc
                     ));
                 }
                 let Some((namespace, provider)) = providers::source_of(&observed) else {
-                    return Ok::<_, Error>(Value::Null);
+                    return Ok::<_, Error>(());
                 };
                 let Some(event) = providers::event_of(&observed) else {
                     tracing::warn!(%provider, "an event of a provider could not be read");
-                    return Ok(Value::Null);
+                    return Ok(());
                 };
                 match ingest::apply_event(&ctx.store, &namespace, &provider, &event, now_ms()) {
                     Ok(applied) => ctx.publish(&namespace, &provider, applied).await,
                     Err(error) => tracing::warn!(%provider, %error, "could not apply an event"),
                 }
-                Ok(Value::Null)
+                Ok(())
             }
         })
         .description("Applies one event of an activity provider.")
@@ -675,9 +672,9 @@ pub fn internal(iii: &IIIClient, ctx: &Arc<Ctx>, discovery: &Arc<providers::Disc
         let discovery = discovery.clone();
         iii.register_function(
             id,
-            RegisterFunction::new(move |_: Value| {
+            RegisterFunction::new(move |_: Json| {
                 discovery.kick.notify_one();
-                Ok::<_, Error>(Value::Null)
+                Ok::<_, Error>(())
             })
             .description("Something changed in the engine: look at the providers again.")
             .metadata(iii_activity::provider::internal_metadata()),
@@ -686,9 +683,9 @@ pub fn internal(iii: &IIIClient, ctx: &Arc<Ctx>, discovery: &Arc<providers::Disc
     let projects_ctx = ctx.clone();
     iii.register_function(
         providers::PROJECTS_CHANGED_FN,
-        RegisterFunction::new(move |_: Value| {
+        RegisterFunction::new(move |_: Json| {
             projects_ctx.clear_projects_cache();
-            Ok::<_, Error>(Value::Null)
+            Ok::<_, Error>(())
         })
         .description("The harness's projects changed: read them again.")
         .metadata(iii_activity::provider::internal_metadata()),

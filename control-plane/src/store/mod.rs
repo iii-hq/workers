@@ -17,14 +17,15 @@ pub const DB_FILE: &str = "control-plane.db";
 pub const DEFAULT_DATA_DIR: &str = "./data/control-plane";
 
 /// Migrations in order; the user_version after migration `n` is `n`.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema_2.sql")];
 
 /// The columns [`summary_row`] reads.
 pub const SUMMARY_COLUMNS: &str =
     "id, kind, label, name, provider, project_id, parent_id, root_id, owner_type,
     owner_id, management, desired_state, observed_state, health, reason, capabilities, started_at,
-    finished_at, cp_rev, local_port_targets,
-    (SELECT COUNT(*) FROM attention a WHERE a.activity_id = activities.id AND a.state = 'open')";
+    finished_at, cp_rev, listening_ports,
+    (SELECT COUNT(*) FROM attention a WHERE a.activity_id = activities.id AND a.state = 'open'),
+    cpu_permille, rss_bytes";
 
 pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary> {
     let owner_type: Option<String> = row.get(8)?;
@@ -56,8 +57,8 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
             .unwrap_or_default(),
         started_at: row.get(16)?,
         finished_at: row.get(17)?,
-        cpu_percent: None,
-        rss_bytes: None,
+        cpu_percent: row.get::<_, Option<i64>>(21)?.map(|p| p as f64 / 10.0),
+        rss_bytes: row.get::<_, Option<i64>>(22)?.map(|b| b as u64),
         ports: (!ports.is_empty()).then_some(ports),
         attention_count: row.get::<_, i64>(20)? as u32,
         cp_rev: row.get::<_, Option<i64>>(18)?.unwrap_or(0),
@@ -401,7 +402,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 1);
+        assert_eq!(first.schema_version().unwrap(), 2);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);

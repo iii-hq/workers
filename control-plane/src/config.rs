@@ -104,7 +104,12 @@ impl PolicyConfig {
     /// Parses a stored value. `Err` carries why it was not accepted.
     pub fn from_json(value: &Value) -> Result<Self, String> {
         match value.get("contract").and_then(Value::as_u64) {
-            Some(1) => serde_json::from_value(value.clone()).map_err(|e| e.to_string()),
+            Some(1) => {
+                let config: Self =
+                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                crate::policies::validate(&config)?;
+                Ok(config)
+            }
             _ => Err("it has no `contract: 1` (it is the old control plane's)".into()),
         }
     }
@@ -347,11 +352,36 @@ impl Default for AdmissionSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResourceSettings {
     /// List listening processes no activity claims (off by default).
     #[serde(default)]
     pub show_unmanaged_listeners: bool,
+    /// Seconds between samples while nobody watches but something runs (§6.1).
+    #[serde(default = "sample_interval")]
+    pub sample_interval_s: u32,
+    /// Seconds between samples while the Console watches.
+    #[serde(default = "sample_interval_observed")]
+    pub sample_interval_observed_s: u32,
+    /// Where the day of the cost budgets starts, in minutes east of UTC.
+    #[serde(default)]
+    pub day_offset_minutes: i32,
+}
+fn sample_interval() -> u32 {
+    30
+}
+fn sample_interval_observed() -> u32 {
+    5
+}
+impl Default for ResourceSettings {
+    fn default() -> Self {
+        Self {
+            show_unmanaged_listeners: false,
+            sample_interval_s: 30,
+            sample_interval_observed_s: 5,
+            day_offset_minutes: 0,
+        }
+    }
 }
 
 /// The grants the person gives the iii cloud (§7.10). All off by default.
@@ -368,6 +398,12 @@ pub struct FederationSettings {
     pub fleet_budgets: bool,
     #[serde(default)]
     pub history_sync: bool,
+    /// Seconds after which an allowance from iii cloud no longer limits anything.
+    #[serde(default = "stale_s")]
+    pub fleet_budgets_stale_s: u32,
+}
+fn stale_s() -> u32 {
+    900
 }
 fn off() -> String {
     "off".into()
@@ -381,6 +417,7 @@ impl Default for FederationSettings {
             accept_work: AcceptWorkSettings::default(),
             fleet_budgets: false,
             history_sync: false,
+            fleet_budgets_stale_s: stale_s(),
         }
     }
 }

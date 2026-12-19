@@ -66,6 +66,8 @@ pub struct Info {
     pub parent_id: Option<String>,
     pub project_id: Option<String>,
     pub process: Option<ProcessIdentity>,
+    /// Memory the last resource sample measured, when it did.
+    pub rss_bytes: Option<u64>,
 }
 
 impl Info {
@@ -81,7 +83,7 @@ pub fn info(conn: &Connection, id: &str) -> rusqlite::Result<Option<Info>> {
     conn.query_row(
         "SELECT id, COALESCE(name,''), COALESCE(label,''), COALESCE(kind,''), COALESCE(provider,''),
                 COALESCE(namespace,'default'), COALESCE(external_id,''), COALESCE(management,'managed'),
-                COALESCE(observed_state,''), reason, capabilities, parent_id, project_id, process
+                COALESCE(observed_state,''), reason, capabilities, parent_id, project_id, process, rss_bytes
          FROM activities WHERE id = ?1",
         [id],
         |row| {
@@ -102,6 +104,7 @@ pub fn info(conn: &Connection, id: &str) -> rusqlite::Result<Option<Info>> {
                 parent_id: row.get(11)?,
                 project_id: row.get(12)?,
                 process: process.and_then(|t| serde_json::from_str(&t).ok()),
+                rss_bytes: row.get::<_, Option<i64>>(14)?.map(|b| b as u64),
             })
         },
     )
@@ -352,6 +355,13 @@ pub fn plan(
 }
 
 impl Plan {
+    /// What the activities the command touches hold in memory, as measured; `null`
+    /// when none was (no `system` worker, or nothing sampled yet).
+    pub fn memory_in_use_bytes(&self) -> Option<u64> {
+        let measured: Vec<u64> = self.will_apply.iter().filter_map(|i| i.rss_bytes).collect();
+        (!measured.is_empty()).then(|| measured.iter().sum())
+    }
+
     pub fn to_json(&self, preview_id: &str, expires_at: i64, authority: &Authority) -> Value {
         json!({
             "preview_id": preview_id, "plan_hash": self.plan_hash, "expires_at": expires_at,
@@ -368,7 +378,7 @@ impl Plan {
             "skipped": self.skipped.iter().map(|(i, why)| {
                 json!({ "activity_id": i.id, "name": i.name, "why": why })
             }).collect::<Vec<_>>(),
-            "memory_in_use_bytes": null,
+            "memory_in_use_bytes": self.memory_in_use_bytes(),
             "requires_approval": self.requires_approval,
             "authority": authority,
         })
@@ -566,6 +576,57 @@ pub async fn execute(ctx: &Arc<Ctx>, request: ExecuteRequest) -> Result<Value, E
         .ok_or_else(|| remote("not_found", "no such command"))
 }
 
+/// A command nobody previewed: the policies run theirs through the same
+/// gateway, recorded with their own actor, once per `key`. Returns whether it
+/// ran (false: it ran before, or the plan is not safe to run unasked).
+pub async fn run_direct(
+    ctx: &Arc<Ctx>,
+    authority: &Authority,
+    key: &str,
+    request: &PreviewRequest,
+) -> bool {
+    let origin = origin_str(authority.origin);
+    let fresh = match plan(&ctx.store, authority, None, request) {
+        Ok(fresh) => fresh,
+        Err(_) => return false,
+    };
+    // Only what is alone, managed and able: no shared child, nothing that a
+    // stop would take from another activity.
+    if fresh.will_apply.is_empty() || !fresh.kept_shared.is_empty() || !fresh.impacted.is_empty() {
+        return false;
+    }
+    let command_id = format!("cmd_{}", uuid::Uuid::new_v4().simple());
+    let now = now_ms();
+    let stored = ctx.store.with_tx(|conn| {
+        let taken: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM commands WHERE origin = ?1 AND idempotency_key = ?2)",
+            params![origin, key],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT INTO commands (id, idempotency_key, origin, requester, action, target, preview, status,
+                                   results, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,'pending','[]',?8,?8)",
+            params![
+                command_id, key, origin, json!(authority).to_string(), fresh.action,
+                fresh.target.to_string(), json!({ "plan_hash": fresh.plan_hash }).to_string(), now
+            ],
+        )?;
+        for item in &fresh.will_apply {
+            rows::history(conn, &item.id, now, "command", None, Some(&fresh.action), Some(&command_id))?;
+        }
+        Ok(true)
+    });
+    if !stored.unwrap_or(false) {
+        return false;
+    }
+    run(ctx, &command_id, &fresh, authority).await;
+    true
+}
+
 // --- dispatch ----------------------------------------------------------------
 
 fn depth(infos: &HashMap<String, Info>, id: &str) -> usize {
@@ -630,7 +691,7 @@ async fn call(
         .await
 }
 
-fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Option<String> {
+pub(crate) fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Option<String> {
     ctx.store
         .with_conn(|c| rows::provider_get(c, namespace, provider))
         .ok()
@@ -643,9 +704,10 @@ fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Option<String
 /// The process of an activity whose provider cannot be asked (lost or gone).
 fn stop_through_system(item: &Info) -> Option<ProcessIdentity> {
     (item.reason.as_deref() == Some("provider_lost")
-        || item.reason.as_deref() == Some("provider_disconnected"))
-    .then(|| item.process.clone())
-    .flatten()
+        || item.reason.as_deref() == Some("provider_disconnected")
+        || item.provider == crate::resources::ports::PROVIDER)
+        .then(|| item.process.clone())
+        .flatten()
 }
 
 /// Checks the identity of every process involved, when the `system` worker

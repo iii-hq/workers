@@ -42,6 +42,8 @@ pub struct Applied {
     pub resync: bool,
     /// Activities written (or attention items changed).
     pub changed: usize,
+    /// The activities written, for the checks that follow the commit.
+    pub touched: Vec<String>,
 }
 
 pub const CREATED: &str = "control-plane::on-activity-created";
@@ -83,6 +85,7 @@ pub fn upsert(
         return Ok(false);
     }
     let derived = graph::derive(record, &|id| rows::parent_info(conn, id));
+    crate::resources::usage::record(conn, record, derived.project_id.as_deref(), now)?;
     let rev = rows::next_rev(conn)?;
     rows::put(
         conn,
@@ -187,6 +190,7 @@ pub fn upsert(
     // Children that arrived before this one learn their owner now.
     rederive_children(conn, &record.id, now, out)?;
     out.changed += 1;
+    out.touched.push(record.id.clone());
     Ok(true)
 }
 

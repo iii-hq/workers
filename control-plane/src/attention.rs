@@ -101,7 +101,7 @@ pub async fn raise(ctx: &Ctx, record: AttentionRecord) -> Result<(), StoreError>
 
 /// An agent asked for something outside its tree: a person decides.
 pub async fn request_approval(
-    ctx: &Arc<Ctx>,
+    ctx: &Ctx,
     command_id: &str,
     plan: &Plan,
 ) -> Result<String, StoreError> {
@@ -160,6 +160,255 @@ pub async fn orphan(ctx: &Arc<Ctx>, activity_id: &str, why: &str) -> Result<(), 
         ),
     )
     .await
+}
+
+/// Prefix of the ids of the pressure episodes' items.
+const PRESSURE_PREFIX: &str = "control-plane:resource_warning:pressure:";
+
+/// Closes every open item of ours whose id starts with `prefix`.
+pub async fn resolve_prefix(ctx: &Ctx, prefix: &str, by: &Authority) {
+    let open: Vec<String> = ctx
+        .store
+        .with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id FROM attention WHERE source = 'control-plane' AND state = 'open' AND substr(id, 1, ?2) = ?1",
+            )?;
+            statement
+                .query_map(params![prefix, prefix.len() as i64], |r| r.get::<_, String>(0))?
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in open {
+        close_and_tell(ctx, &id, by, "resolved").await;
+    }
+}
+
+/// The machine's pressure changed level (§6.3): the item of the episode that
+/// ended closes, and `warning` or `critical` opens a new one.
+pub async fn pressure_changed(ctx: &Ctx, level: &str, at: i64) {
+    resolve_prefix(ctx, PRESSURE_PREFIX, &Authority::local_user()).await;
+    let severity = match level {
+        "critical" => AttentionSeverity::Critical,
+        "warning" => AttentionSeverity::Warning,
+        _ => return,
+    };
+    let mut record = item(
+        format!("{PRESSURE_PREFIX}{at}"),
+        None,
+        "resource_warning",
+        severity,
+        format!("The machine is under {level} memory pressure"),
+        "The system reports it, and background work competes with what you are doing.".into(),
+        vec![
+            action("pause_background", "Pause background work", Some("primary")),
+            action("dismiss", "Dismiss", None),
+        ],
+    );
+    record.created_at = at;
+    let _ = raise(ctx, record).await;
+}
+
+const ADMISSION_PREFIX: &str = crate::admission::APPROVAL_PREFIX;
+const FAILURE_PREFIX: &str = "control-plane:failure:";
+const CONFLICT_PREFIX: &str = "control-plane:conflict:";
+
+/// The kinds the `failed` policy watches: it notifies, or asks, about them.
+fn failure_kinds(ctx: &Ctx) -> Vec<String> {
+    crate::config::current(&ctx.policy)
+        .policies
+        .into_iter()
+        .filter(|p| p.when == "failed" && matches!(p.action.as_str(), "notify" | "ask"))
+        .flat_map(|p| p.kinds)
+        .collect()
+}
+
+/// What follows a commit that wrote `touched` (§6.3): a run or a worker that
+/// failed raises one item per episode and clears it when it runs again (a
+/// shell job inside an agent's work never does: the agent handles it, D32);
+/// two independent agent sessions in the same workspace raise a conflict.
+pub async fn scan(ctx: &Ctx, touched: &[String]) {
+    let kinds = failure_kinds(ctx);
+    let mut sessions = false;
+    for id in touched {
+        let row = ctx
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(kind,''), COALESCE(observed_state,''), COALESCE(name,''), COALESCE(reason,''),
+                            COALESCE(finished_at, updated_at, 0), COALESCE(capabilities,'[]')
+                     FROM activities WHERE id = ?1",
+                    [id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, String>(5)?,
+                        ))
+                    },
+                )
+            })
+            .ok();
+        let Some((kind, state, name, reason, at, capabilities)) = row else {
+            continue;
+        };
+        sessions |= kind == "agent.session";
+        if !kinds.contains(&kind) {
+            continue;
+        }
+        let prefix = format!("{FAILURE_PREFIX}{id}:failed:");
+        if state != "failed" {
+            resolve_prefix(ctx, &prefix, &Authority::local_user()).await;
+            continue;
+        }
+        let capabilities: Vec<String> = serde_json::from_str(&capabilities).unwrap_or_default();
+        let mut actions = vec![];
+        if capabilities.iter().any(|c| c == "restart") {
+            actions.push(action("restart", "Restart", Some("primary")));
+        }
+        actions.push(action("dismiss", "Dismiss", None));
+        let description = if reason.is_empty() {
+            "It ended in the failed state.".to_owned()
+        } else {
+            format!("It ended in the failed state ({reason}).")
+        };
+        let record = item(
+            format!("{prefix}{at}"),
+            Some(id.clone()),
+            "failure",
+            AttentionSeverity::Warning,
+            format!("{name} failed"),
+            description,
+            actions,
+        );
+        let _ = raise(ctx, record).await;
+    }
+    if sessions {
+        conflicts(ctx).await;
+    }
+}
+
+/// The pairs of independent root sessions that work in the same place.
+pub fn conflicting(sessions: &[(String, String, String, String)]) -> Vec<(usize, usize)> {
+    // (id, name, workspace_key, workspace_ancestors)
+    let mut pairs = Vec::new();
+    for (a, first) in sessions.iter().enumerate() {
+        for (b, second) in sessions.iter().enumerate().skip(a + 1) {
+            let inside = |key: &str, ancestors: &str| {
+                !key.is_empty() && ancestors.split(',').any(|ancestor| ancestor == key)
+            };
+            let same = !first.2.is_empty() && first.2 == second.2;
+            if same || inside(&first.2, &second.3) || inside(&second.2, &first.3) {
+                pairs.push((a, b));
+            }
+        }
+    }
+    pairs
+}
+
+async fn conflicts(ctx: &Ctx) {
+    let sessions: Vec<(String, String, String, String)> = ctx
+        .store
+        .with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, COALESCE(name,''), COALESCE(json_extract(attributes, '$.workspace_key'), ''),
+                        COALESCE(json_extract(attributes, '$.workspace_ancestors'), '')
+                 FROM activities WHERE kind = 'agent.session' AND parent_id IS NULL
+                   AND observed_state NOT IN ('stopped','completed','failed') ORDER BY id",
+            )?;
+            statement
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut wanted = Vec::new();
+    for (a, b) in conflicting(&sessions) {
+        let (first, second) = (&sessions[a], &sessions[b]);
+        let id = format!("{CONFLICT_PREFIX}{}|{}", first.0, second.0);
+        wanted.push(id.clone());
+        let record = item(
+            id,
+            Some(first.0.clone()),
+            "conflict",
+            AttentionSeverity::Warning,
+            format!("{} and {} work in the same place", first.1, second.1),
+            format!(
+                "Two agent sessions that do not depend on each other are active in the same folder or one inside the other: {} ({}) and {} ({}).",
+                first.1, first.0, second.1, second.0
+            ),
+            vec![action("dismiss", "Dismiss", None)],
+        );
+        let _ = raise(ctx, record).await;
+    }
+    // A conflict that ended: one of the two is no longer active, or they moved.
+    let open: Vec<String> = ctx
+        .store
+        .with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id FROM attention WHERE kind = 'conflict' AND source = 'control-plane' AND state = 'open'",
+            )?;
+            statement.query_map([], |r| r.get::<_, String>(0))?.collect()
+        })
+        .unwrap_or_default();
+    for id in open {
+        if !wanted.contains(&id) {
+            close_and_tell(ctx, &id, &Authority::local_user(), "resolved").await;
+        }
+    }
+}
+
+/// An activity went over a limit a rule watches: one item per rule and
+/// activity. `ask` offers to pause or stop it (a preview, as always).
+pub async fn policy_item(ctx: &Ctx, when: &str, activity: &str, label: &str, why: &str, ask: bool) {
+    let mut actions = Vec::new();
+    if ask {
+        actions.push(action("pause", "Pause", None));
+        actions.push(action("stop", "Stop", Some("danger")));
+    }
+    actions.push(action("dismiss", "Dismiss", None));
+    let record = item(
+        format!("control-plane:policy:{when}:{activity}"),
+        Some(activity.to_owned()),
+        "resource_warning",
+        AttentionSeverity::Warning,
+        format!("{label} {why}"),
+        "A rule you wrote watches this limit.".into(),
+        actions,
+    );
+    let _ = raise(ctx, record).await;
+}
+
+/// A request that reached the day's cost limit waits for "allow this time".
+pub async fn admission_approval(
+    ctx: &Ctx,
+    lease_id: &str,
+    asking: &crate::admission::Asking,
+    why: &str,
+) {
+    let what = if asking.kind == "agent.session" {
+        "start a sub-agent".to_owned()
+    } else {
+        format!("start a {}", asking.kind)
+    };
+    let record = item(
+        format!("{ADMISSION_PREFIX}{lease_id}"),
+        None,
+        "approval",
+        AttentionSeverity::Warning,
+        format!("The project reached its daily cost limit ({why})"),
+        format!("An agent wants to {what}. Allow it this time, or deny it."),
+        vec![
+            action("approve", "Allow this time", Some("primary")),
+            action("deny", "Deny", Some("danger")),
+        ],
+    );
+    let record = AttentionRecord {
+        project_id: asking.project_id.clone(),
+        ..record
+    };
+    let _ = raise(ctx, record).await;
 }
 
 /// An activity that did not reach the state a command asked for.
@@ -228,7 +477,7 @@ fn close(
     })
 }
 
-async fn close_and_tell(ctx: &Ctx, id: &str, by: &Authority, state: &str) {
+pub(crate) async fn close_and_tell(ctx: &Ctx, id: &str, by: &Authority, state: &str) {
     if let Ok(Some(event)) = close(ctx, id, by, state) {
         ctx.send(vec![Emit {
             function: ATTENTION,
@@ -321,6 +570,19 @@ pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result
         return forward(ctx, &request, &source, activity_id, &by).await;
     }
     match (kind.as_str(), request.action_id.as_str()) {
+        ("approval", "approve" | "deny") if request.item_id.starts_with(ADMISSION_PREFIX) => {
+            let lease = request.item_id.trim_start_matches(ADMISSION_PREFIX);
+            let allow = request.action_id == "approve";
+            crate::admission::answer(ctx, lease, allow).await;
+            close_and_tell(
+                ctx,
+                &request.item_id,
+                &by,
+                if allow { "resolved" } else { "dismissed" },
+            )
+            .await;
+            Ok(json!({ "status": "completed" }))
+        }
         ("approval", "approve") => {
             let command_id = request
                 .item_id
@@ -364,6 +626,44 @@ pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result
                 ctx,
                 &PreviewRequest {
                     action: "stop".into(),
+                    target: json!({ "activity_id": id }),
+                    include_shared: None,
+                    args: None,
+                },
+            )?;
+            Ok(json!({ "status": "preview", "preview": preview }))
+        }
+        ("resource_warning", "pause" | "stop") => {
+            let id = activity_id.ok_or_else(|| remote("not_found", "the item has no activity"))?;
+            let preview = commands::preview(
+                ctx,
+                &PreviewRequest {
+                    action: request.action_id.clone(),
+                    target: json!({ "activity_id": id }),
+                    include_shared: None,
+                    args: None,
+                },
+            )?;
+            Ok(json!({ "status": "preview", "preview": preview }))
+        }
+        ("resource_warning", "pause_background") => {
+            let preview = commands::preview(
+                ctx,
+                &PreviewRequest {
+                    action: "pause".into(),
+                    target: json!({ "selector": "background" }),
+                    include_shared: None,
+                    args: None,
+                },
+            )?;
+            Ok(json!({ "status": "preview", "preview": preview }))
+        }
+        ("failure", "restart") => {
+            let id = activity_id.ok_or_else(|| remote("not_found", "the item has no activity"))?;
+            let preview = commands::preview(
+                ctx,
+                &PreviewRequest {
+                    action: "restart".into(),
                     target: json!({ "activity_id": id }),
                     include_shared: None,
                     args: None,
@@ -459,8 +759,39 @@ pub async fn expire_approvals(ctx: &Arc<Ctx>) {
         .unwrap_or_default();
     let system = Authority::local_user();
     for id in stale {
+        if let Some(lease) = id.strip_prefix(ADMISSION_PREFIX) {
+            crate::admission::answer(ctx, lease, false).await;
+            close_and_tell(ctx, &id, &system, "dismissed").await;
+            continue;
+        }
         let command_id = id.trim_start_matches("control-plane:approval:").to_owned();
         finish_command(ctx, &command_id, "refused", "approval_expired");
         close_and_tell(ctx, &id, &system, "dismissed").await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, key: &str, ancestors: &str) -> (String, String, String, String) {
+        (id.into(), id.into(), key.into(), ancestors.into())
+    }
+
+    #[test]
+    fn the_same_folder_or_one_inside_the_other_conflicts_and_nothing_else_does() {
+        let sessions = vec![
+            session("a", "k1", ""),
+            session("b", "k1", ""),
+            session("c", "k2", "k1,k0"),
+            session("d", "k9", "k8"),
+            session("e", "", ""),
+            session("f", "", ""),
+        ];
+        assert_eq!(
+            conflicting(&sessions),
+            vec![(0, 1), (0, 2), (1, 2)],
+            "a=b same folder; c is inside a and b; d and the unknown ones conflict with no one"
+        );
     }
 }

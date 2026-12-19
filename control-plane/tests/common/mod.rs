@@ -33,13 +33,25 @@ impl Engine {
     /// `None` (a skip) when there is no `iii` binary, unless `III_E2E_REQUIRE`
     /// is set. `III_BIN` names the binary.
     pub fn start() -> Option<Self> {
+        Self::start_with("")
+    }
+
+    /// With the builtin `configuration` worker (files in a temp directory), so
+    /// a test can set the control plane's policy.
+    pub fn start_configured() -> Option<Self> {
+        Self::start_with(
+            "  - name: configuration\n    config:\n      adapter:\n        name: fs\n        config:\n          directory: ./configuration\n",
+        )
+    }
+
+    fn start_with(extra: &str) -> Option<Self> {
         let binary = std::env::var("III_BIN").unwrap_or_else(|_| "iii".into());
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let config = dir.path().join("config.yaml");
         std::fs::write(
             &config,
-            format!("workers:\n  - name: iii-worker-manager\n    config:\n      port: {port}\n      host: 127.0.0.1\n"),
+            format!("workers:\n  - name: iii-worker-manager\n    config:\n      port: {port}\n      host: 127.0.0.1\n{extra}"),
         )
         .unwrap();
         let child = Command::new(&binary)
