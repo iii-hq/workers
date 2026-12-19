@@ -121,7 +121,7 @@ export function awaitFunction(
   }
 }
 
-/** A judge provider running on the engine, with what its settings say. */
+/** A decision model provider running on the engine, with what its settings say. */
 export interface JudgeProvider {
   /** `typesafe` for the `judge-typesafe` worker. */
   provider: string
@@ -175,7 +175,7 @@ async function statusProblem(iii: Engine, provider: string): Promise<string | nu
 }
 
 /**
- * Every registered judge provider with its configuration entry, model and
+ * Every registered decision model provider with its configuration entry, model and
  * status. Nothing here asks a provider for its models: a local one would
  * start loading gigabytes just because the picker opened.
  */
@@ -203,6 +203,60 @@ export async function readJudgeSettings(iii: Engine): Promise<JudgeSettings | nu
   )
   const provider = entry?.value?.provider
   return { configurationId, provider: typeof provider === 'string' && provider ? provider : BUILT_IN_PROVIDER }
+}
+
+/** The router provider whose ChatGPT sign-in the OpenAI judge can answer with. */
+const CODEX_PROVIDER = 'openai-codex'
+/** The judge that can borrow it (`judge-openai`, `auth: codex`). */
+export const CODEX_JUDGE = 'openai'
+
+/**
+ * Whether Codex is signed in here: its provider serves models through the
+ * router. Anything else (no router, no provider, signed out) is `false`.
+ */
+export async function codexConnected(iii: Engine): Promise<boolean> {
+  try {
+    const answer = await iii.call<{ models?: unknown }>(
+      'router::models::list',
+      { provider: CODEX_PROVIDER },
+      { timeoutMs: 5_000 },
+    )
+    return Array.isArray(answer?.models) && answer.models.length > 0
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Have the OpenAI judge answer with the Codex sign-in instead of a key of
+ * its own: one setting (`auth: codex`), written over the entry as it is
+ * stored, so a key already there stays for switching back.
+ */
+export async function answerThroughCodex(iii: Engine, configurationId: string): Promise<void> {
+  const entry = await iii.call<{ value?: Record<string, unknown> | null }>(
+    'configuration::get',
+    { id: configurationId, raw: true },
+    { timeoutMs: 5_000 },
+  )
+  await iii.call(
+    'configuration::set',
+    { id: configurationId, value: { ...(entry?.value ?? {}), auth: 'codex' } },
+    { timeoutMs: 10_000 },
+  )
+}
+
+/** Make `provider` the judge every chat follows unless it chose its own. */
+export async function setDefaultJudge(iii: Engine, settings: JudgeSettings, provider: string): Promise<void> {
+  const entry = await iii.call<{ value?: Record<string, unknown> | null }>(
+    'configuration::get',
+    { id: settings.configurationId, raw: true },
+    { timeoutMs: 5_000 },
+  )
+  await iii.call(
+    'configuration::set',
+    { id: settings.configurationId, value: { ...(entry?.value ?? {}), provider } },
+    { timeoutMs: 10_000 },
+  )
 }
 
 /** A compose operation's latest snapshot (`compose::operation`). */

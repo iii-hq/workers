@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
@@ -89,7 +89,7 @@ describe('ModelPickerPanel', () => {
       // The selected row keeps its wash under the pointer; every other row
       // takes the lighter hover wash. Neither draws a ring.
       expect(row).toContain(
-        selected ? 'hover:bg-surface-selected' : 'hover:bg-surface-hover',
+        selected ? 'hover:bg-surface-active' : 'hover:bg-surface-hover',
       )
       expect(row.includes('bg-surface-selected')).toBe(selected)
       expect(row).not.toContain('ring-rule-focus')
@@ -337,5 +337,24 @@ describe('Speed', () => {
     expect(trigger('anthropic::claude-sonnet-5-5', 'fast')).not.toContain(
       'data-speed-label',
     )
+  })
+})
+
+describe('inEffortOrder', () => {
+  it('puts a provider’s levels least to most, whatever order it listed them in', async () => {
+    const { inEffortOrder } = await import('./ModelPicker')
+    expect(
+      inEffortOrder([
+        { effort: 'max' },
+        { effort: 'high' },
+        { effort: 'low' },
+      ]).map((option) => option.effort),
+    ).toEqual(['low', 'high', 'max'])
+    // A level it does not know keeps its place after the known ones.
+    expect(
+      inEffortOrder([{ effort: 'turbo' }, { effort: 'medium' }]).map(
+        (option) => option.effort,
+      ),
+    ).toEqual(['medium', 'turbo'])
   })
 })

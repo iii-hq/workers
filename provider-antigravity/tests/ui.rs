@@ -177,7 +177,7 @@ fn the_setup_checklist_walks_through_installing_agy_then_signing_in_on_the_worke
     assert_eq!(commands(missing), [json!(INSTALL_COMMAND)]);
     assert!(text_matches(
         missing,
-        r"Run these on build-box, the machine where provider-antigravity runs\."
+        r"Run these on build-box, where this worker runs\."
     ));
     assert!(text_matches(missing, "not installed on build-box"));
     assert!(text_matches(missing, r"~/\.local/bin/agy"));

@@ -15,6 +15,14 @@
         "description": "A usable tmux binary was found.",
         "type": "boolean"
       },
+      "claude_path": {
+        "default": null,
+        "description": "Where Claude Code's `claude` is (on PATH or in ~/.local/bin); null when it is not installed, and a window that runs `claude` is refused.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "error": {
         "description": "Why tmux is unavailable, or the last listing error.",
         "type": [

@@ -3,19 +3,19 @@
 // Only the person deploys: every push to an environment's branch, merge and deploy here is one of their clicks.
 
 import type { Host } from '@iii-dev/console-ui'
-import {
-  Button,
-  ConfirmDialog,
-  EmptyState,
-  IconButton,
-  List,
-  ListItem,
-  PageMain,
-  Panel,
-  Skeleton,
-} from '@iii-dev/console-ui'
+import { Button, ConfirmDialog, EmptyState, IconButton, List, ListItem, PageMain, Skeleton } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  CircleCheck,
+  CircleDot,
+  Copy,
+  TriangleAlert,
+  X,
+} from '@iii-workers/icons'
 import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { inlineFailureBar } from './agentView'
@@ -29,13 +29,14 @@ import {
   GoesSub,
   heldElsewhere,
   retryPayload,
-  ScreenHead,
   TypedConfirm,
 } from './CheckStage'
+import * as cl from './cloud'
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
 import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
+import { HeldReview } from './HeldReview'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { OpenInIde } from './ide'
@@ -63,6 +64,7 @@ import {
   looksLikeTest,
   minutesLabel,
   needsAction,
+  plainMessage,
   planCodeWords,
   planHeld,
   plural,
@@ -79,8 +81,8 @@ import {
   usualOf,
   type WentLive,
 } from './model'
+import { openDeploy } from './openDeploy'
 import {
-  ActionBar,
   Fresh,
   InShell,
   LinkButton,
@@ -89,11 +91,9 @@ import {
   Notice,
   PageAction,
   PathBar,
-  PlaceTitle,
   SectionCard,
   Spinner,
   StaleNotice,
-  StatePill,
   secretsNote,
   uncommittedCount,
   useNow,
@@ -131,6 +131,12 @@ function stageSays(r: StageRow, d: Deploy, env: string, machine: boolean): React
 }
 
 /** A choice: its action, and one line under it saying what it does. */
+/** A deployment's state in a word on the cloud's pill: live ok, failed alert, needs you warn, going on info, the rest idle. */
+function DeployPill({ state }: { state: { label: string; tone: string } }) {
+  const tone = { ok: 'ok', warn: 'warn', alert: 'alert', live: 'info' }[state.tone] as cl.CloudTone | undefined
+  return <cl.StatePill tone={tone ?? 'idle'}>{state.label}</cl.StatePill>
+}
+
 function Choice({ line, children }: { line: string; children: ReactNode }) {
   return (
     <div className="iii-cloud-cs-choice">
@@ -141,6 +147,21 @@ function Choice({ line, children }: { line: string; children: ReactNode }) {
 }
 
 /** Deploying from this page: one header, then the body the state asks for. */
+/** The Check while its environment loads: the page head and two panels, in the shape they will have (C10). */
+function CheckSkeleton() {
+  return (
+    <div className="iii-cloud-cs" data-place="" role="status" aria-busy="true" aria-label="Reading the check">
+      <div className="cl-skel-head">
+        <Skeleton className="cl-skel-title" />
+        <Skeleton className="cl-skel-h" />
+        <Skeleton className="cl-skel-sub" />
+      </div>
+      <cl.PanelSkeleton rows={2} label="Reading the stages" />
+      <cl.PanelSkeleton rows={3} label="Reading the findings" />
+    </div>
+  )
+}
+
 export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteAt<'deploy'>>) {
   const inShell = useContext(InShell)
   const act = useActions(host)
@@ -187,7 +208,12 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else if (state === 'switching') {
-    body = <Skeleton className="iii-cloud-skeleton" />
+    checkPlace = true
+    body = <CheckSkeleton />
+  } else if (route.review && route.deploy) {
+    // A held deployment's plan, read and approved here; it may be one only iii cloud's list knows.
+    checkPlace = true
+    body = <HeldReview host={host} status={status} envId={env} deployId={route.deploy} go={go} narrow={narrow} />
   } else if (route.deploy && !asked) {
     body = (
       <EmptyState
@@ -197,6 +223,8 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else if (shown && asked && isFailedDeploy(asked)) {
+    // The record is a place of its own: the cloud's page head, no back link (the Deployments tab is the way back).
+    checkPlace = true
     body = (
       <>
         {/* An agent's card proposed canceling it: it failed, so there is nothing to cancel. */}
@@ -259,6 +287,8 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
     )
   }
 
+  // The check and the deployment being followed share the cloud's page head; a failed one keeps its own card.
+  const place = checkPlace || (inShell && !!shown && !failedAsked)
   return (
     <PageMain className="iii-cloud-main">
       {inShell && checkPlace ? null : (
@@ -274,7 +304,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
         />
       )}
       <div
-        className={`iii-cloud-body iii-cloud-scroll${checkPlace || (asked && planHeld(asked)) ? ' iii-cloud-place iii-cloud-checkplace' : ''}`}
+        className={`iii-cloud-body iii-cloud-scroll${place || (asked && planHeld(asked)) ? ' iii-cloud-place iii-cloud-checkplace' : ''}`}
       >
         <div className="iii-cloud-depcol">
           {/* One polite live region that stays mounted: the deployment's Live and Failed are announced here. */}
@@ -761,28 +791,45 @@ function Watching({
   return (
     <div className="iii-cloud-nx" data-narrow={narrow ? '' : undefined}>
       <div className="iii-cloud-nx-hero">
-        <div className="iii-cloud-nx-herol">
-          <div className="iii-cloud-nx-title">
-            <h2 className="iii-cloud-h">
+        <cl.PageHead
+          eyebrow={`${status.project?.cloud_project?.name ?? status.project?.repository ?? 'Project'} · ${env.name}`}
+          title={
+            <>
               {live ? `${env.name} is serving ` : 'Deploying '}
               <Mono>{sha}</Mono>
               {live ? '' : ` to ${env.name}`}
-            </h2>
-            <StatePill state={deployState(d, live ? d.id : null)} />
-          </div>
-          <span className="iii-cloud-nx-meta">{meta}</span>
-        </div>
-        {onCancel ? (
-          <Button variant="secondary" size="sm" onClick={onCancel}>
-            Cancel the deployment
-          </Button>
-        ) : null}
+            </>
+          }
+          pill={<DeployPill state={deployState(d, live ? d.id : null)} />}
+          sub={<span className="iii-cloud-nx-meta">{meta}</span>}
+          actions={
+            onCancel ? (
+              <Button variant="secondary" onClick={onCancel}>
+                Cancel the deployment
+              </Button>
+            ) : null
+          }
+        />
       </div>
 
       {ended}
-      <Panel className="iii-cloud-panel" role="region" aria-label="Where the deploy is">
+      <cl.Panel
+        flush
+        title="Where the deploy is"
+        end={
+          <cl.Pips
+            label="Stages"
+            items={rows.map((r) => ({
+              tone: r.state === 'done' ? 'ok' : r.state === 'run' ? 'info' : r.state === 'failed' ? 'alert' : 'idle',
+              title: r.short,
+            }))}
+          />
+        }
+        aria-label="Where the deploy is"
+        role="region"
+      >
         <div className="iii-cloud-nx-status">
-          <div className="iii-cloud-nx-say">
+          <div className="iii-cloud-nx-say" data-tone={live ? 'ok' : trouble.length ? 'warn' : undefined}>
             <span className="iii-cloud-nx-icon">{icon}</span>
             <div className="iii-cloud-nx-saytext">
               <p className="iii-cloud-nx-headline">{headline}</p>
@@ -837,14 +884,16 @@ function Watching({
           </ol>
         </div>
         {live ? null : (
-          <p className="iii-cloud-nx-cardfoot">You can leave this screen: the console tells you when it's done.</p>
+          <p className="iii-cloud-nx-cardfoot">You can leave this screen: this page tells you when it's done.</p>
         )}
-      </Panel>
+      </cl.Panel>
 
-      <SectionCard
+      <cl.Panel
         title="Workers"
-        note={total ? <span className="iii-cloud-nx-count">{`${up} of ${total} up`}</span> : null}
+        end={total ? <span className="iii-cloud-nx-count">{`${up} of ${total} up`}</span> : null}
         flush
+        aria-label="Workers"
+        role="region"
       >
         <div className="iii-cloud-nx-groups">
           {machines.data ? (
@@ -953,16 +1002,23 @@ function Watching({
               )
             })
           ) : machines.error ? (
-            <p className="iii-cloud-cs-sub">{machines.error.message}</p>
+            <p className="iii-cloud-cs-sub" role="status">
+              {`${plainMessage(machines.error)} `}
+              <button type="button" className="iii-cloud-linkbtn" onClick={machines.refetch}>
+                Try again
+              </button>
+            </p>
           ) : (
-            <Skeleton className="iii-cloud-cs-skel" />
+            <cl.SkelRows rows={2} />
           )}
         </div>
-      </SectionCard>
+      </cl.Panel>
 
-      <SectionCard
+      <cl.Panel
         title="Latest lines"
-        note={
+        aria-label="Latest lines"
+        role="region"
+        end={
           <span className="iii-cloud-row">
             {worker ? (
               <span className="iii-cloud-nx-pill">
@@ -1011,7 +1067,7 @@ function Watching({
             ) : read.error ? (
               <p className="iii-cloud-cs-sub">{read.error.message}</p>
             ) : (
-              <Skeleton className="iii-cloud-cs-skel" />
+              <cl.SkelRows rows={3} />
             )
           ) : (
             lines.map((l, i) => (
@@ -1023,7 +1079,7 @@ function Watching({
             ))
           )}
         </div>
-      </SectionCard>
+      </cl.Panel>
     </div>
   )
 }
@@ -1064,6 +1120,7 @@ function Follow({
   const launching = useLaunch()?.kind === 'launching'
   const next = useNext()
   const [confirming, setConfirming] = useState(false)
+  const [confirmFailed, setConfirmFailed] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(!!askCancel)
   // Closing the dialog an agent's card opened drops the proposal from the route.
   const setCanceling = (open: boolean) => {
@@ -1160,28 +1217,39 @@ function Follow({
     ...resources.map((r) => `a shared ${RESOURCE_KIND[r.kind] ?? r.kind} for ${r.binding ?? r.alias}`),
     overrides.length ? `${plural(overrides.length, 'setting')} from the compose file` : null,
   ].filter(Boolean)
-  const deployLock = deployLockReason(status, envId, { stale, sending: act.busy === 'deploy', exceptId: d.id })
+  const deployLock = deployLockReason(status, envId, {
+    stale,
+    sending: act.busy === 'deploy',
+    exceptId: d.id,
+    confirming: true,
+  })
   const confirmPayload = { check_id: c?.id, deployment_id: d.id }
   const confirm = async () => {
     const out = await act.call<Deploy>('deploy', 'iii-cloud::deploy', confirmPayload)
-    if (out) await hubOf(host).refresh(false)
+    if (!out) {
+      setConfirmFailed(true)
+      // The dialog stays open with the refusal and the typed name.
+      return false
+    }
+    await hubOf(host).refresh(false)
   }
   // The dialog stays open and busy until this settles, then closes itself; a refusal shows in it.
   const cancel = async () => {
     await cloudWrite(host, status, envId, 'POST', `/deployments/${d.id}/cancel`)
     void hubOf(host).refresh(true)
   }
+  const review = () => go({ at: 'deploy', env: envId, deploy: d.id, review: true })
   const heldLinks = (
     <span className="iii-cloud-row">
+      {blocked ? null : (
+        <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={review}>
+          Review plan
+        </button>
+      )}
       <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={() => setCanceling(true)}>
         {`Cancel deployment #${d.number}`}
       </button>
-      {d.console_url ? (
-        <a className="iii-cloud-link iii-cloud-small" href={d.console_url} target="_blank" rel="noreferrer">
-          {blocked || confirmable ? 'Open it in iii cloud' : 'Approve it in iii cloud'}
-          <NewTabHint />
-        </a>
-      ) : null}
+      {d.console_url ? <cl.CloudLink href={d.console_url}>Open it in iii cloud</cl.CloudLink> : null}
     </span>
   )
   // What stays live is iii cloud's list (a rollback in the console moves it), never the worker's memory.
@@ -1196,35 +1264,37 @@ function Follow({
         ? `${env.name} keeps serving a deployment iii cloud's list does not show.`
         : `Nothing is live on ${env.name}, so nothing changes for your users.`
       : `iii cloud's list of ${env.name} is not read yet.`
-  const action: ReactNode = live ? (
-    <PageAction onClick={() => go({ at: 'env', env: envId })}>{`Back to ${env.name}`}</PageAction>
-  ) : null
+  // A deployment that ended (canceled, replaced, gone) has nothing to follow: it says where to go on.
+  const ended = !running && !held && !live
+  const replacer = d.replaced_by ? status.deploys.find((x) => x.id === d.replaced_by) : null
+  const action: ReactNode =
+    live || ended ? (
+      <>
+        <PageAction onClick={() => go({ at: 'env', env: envId })}>{`Back to ${env.name}`}</PageAction>
+        {ended && replacer ? (
+          <Button variant="secondary" onClick={() => go(openDeploy(replacer))}>{`See #${replacer.number}`}</Button>
+        ) : null}
+      </>
+    ) : null
 
   return (
     <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
-      {watching ? null : blocked ? (
-        <PlaceTitle
-          className="iii-cloud-placetitle"
+      {watching ? null : (
+        <cl.PageHead
+          eyebrow={`${status.project?.cloud_project?.name ?? status.project?.repository ?? 'Project'} · ${env.name}`}
           title={title}
-          line={
-            <>
-              <span>{sub}</span>
-              <StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />
-            </>
-          }
-        />
-      ) : (
-        <ScreenHead
-          title={title}
-          chip={<StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />}
+          pill={<DeployPill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />}
           sub={
-            <>
-              <p className="iii-cloud-cs-sub">{sub}</p>
-              {ours && !live ? <GoesSub s={status} c={c} env={env.name} /> : null}
-            </>
+            blocked ? (
+              <span>{sub}</span>
+            ) : (
+              <>
+                <p className="iii-cloud-cs-sub">{sub}</p>
+                {ours && !live ? <GoesSub s={status} c={c} env={env.name} /> : null}
+              </>
+            )
           }
-          action={action}
-          narrow={narrow}
+          actions={blocked ? null : action}
         />
       )}
       {askCancel && !running && !held ? <NothingToCancel n={d.number} /> : null}
@@ -1259,7 +1329,7 @@ function Follow({
             action={
               <span className="iii-cloud-cs-acts">
                 {bar ? null : agentOn(status) ? (
-                  <OnItButton />
+                  <OnItButton status={status} />
                 ) : next ? (
                   <NextButton next={next} />
                 ) : (
@@ -1280,7 +1350,7 @@ function Follow({
                 <Button size="sm" variant="secondary" onClick={() => setCanceling(true)}>
                   {`Cancel deployment #${d.number}`}
                 </Button>
-                {d.console_url ? <LinkButton href={d.console_url}>Open it in iii cloud</LinkButton> : null}
+                {d.console_url ? <cl.CloudLink href={d.console_url}>Open it in iii cloud</cl.CloudLink> : null}
               </span>
             }
           />
@@ -1289,11 +1359,16 @@ function Follow({
         <Notice
           variant="info"
           headline={`Deployment #${d.number} was not started from this page`}
-          detail={`iii cloud holds it for confirmation, and nothing here can confirm it. Deploying from the check replaces it.`}
+          detail={`iii cloud holds it for your approval. Review its plan to approve it here, or deploy from the check to replace it.`}
           action={
-            <Button size="sm" variant="primary" onClick={() => go({ at: 'deploy', env: envId })}>
-              Go to the check
-            </Button>
+            <span className="iii-cloud-cs-acts">
+              <Button size="sm" variant="primary" onClick={review}>
+                Review plan
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => go({ at: 'deploy', env: envId })}>
+                Go to the check
+              </Button>
+            </span>
           }
         />
       ) : held && confirmable ? (
@@ -1309,7 +1384,12 @@ function Follow({
                   size="sm"
                   variant="primary"
                   disabled={!!deployLock}
-                  onClick={() => (env.production ? setConfirming(true) : void confirm())}
+                  onClick={() => {
+                    if (!env.production) return void confirm()
+                    // This dialog shows only its own refusal, never an earlier action's.
+                    setConfirmFailed(false)
+                    setConfirming(true)
+                  }}
                 >
                   Confirm deploy
                 </Button>
@@ -1325,8 +1405,8 @@ function Follow({
           headline={startedHere ? 'No passed check matches it' : 'iii cloud holds it for your approval'}
           detail={
             startedHere
-              ? `No passed check of ${sha} matches deployment #${d.number} any more. Check ${env.name} here: if that check passes on ${sha}, you confirm here; if it checks another commit, approve or cancel it in iii cloud.`
-              : `It was not started from this page, so nothing here has checked ${sha}. Check ${env.name} first: when a check of ${sha} passes, you confirm here.`
+              ? `No passed check of ${sha} matches deployment #${d.number} any more. Check ${env.name} here: if that check passes on ${sha}, you confirm here; if it checks another commit, review its plan to approve or cancel it here.`
+              : `It was not started from this page, so nothing here has checked ${sha}. Check ${env.name} first: when a check of ${sha} passes, you confirm here. Or review its plan to approve it without a check.`
           }
           action={
             <div className="iii-cloud-cs-decide">
@@ -1375,7 +1455,7 @@ function Follow({
           }
         />
       ) : blocked ? null : (
-        <Panel className="iii-cloud-panel" role="region" aria-label="Deployment stages">
+        <cl.Panel flush title="Deployment stages" role="region" aria-label="Deployment stages">
           <ol className="iii-cloud-cs-stages">
             {stageRows(d).map((r) => (
               <li key={r.key} className="iii-cloud-cs-stage" data-tone={r.tone}>
@@ -1392,11 +1472,11 @@ function Follow({
               </li>
             ))}
           </ol>
-        </Panel>
+        </cl.Panel>
       )}
 
       {live && address ? (
-        <Panel className="iii-cloud-panel" role="region" aria-label="After the deploy">
+        <cl.Panel title="After the deploy" role="region" aria-label="After the deploy">
           {
             <div className="iii-cloud-cs-url">
               <span className="iii-cloud-cs-addr">{address}</span>
@@ -1418,7 +1498,7 @@ function Follow({
               </span>
             </div>
           }
-        </Panel>
+        </cl.Panel>
       ) : null}
 
       {running || held ? (
@@ -1437,11 +1517,19 @@ function Follow({
           onConfirm={cancel}
         />
       ) : null}
-      <ActionBar narrow={narrow} action={action} />
       <TypedConfirm
         open={confirming}
-        onOpenChange={setConfirming}
+        onOpenChange={(o) => {
+          if (o) setConfirmFailed(false)
+          setConfirming(o)
+        }}
         name={env.name}
+        busyLabel="Confirming…"
+        error={
+          confirmFailed && act.error ? (
+            <ActionError host={host} status={status} error={act.error} checkAgain={checkAgain} go={go} />
+          ) : null
+        }
         title={`Confirm deployment #${d.number} to ${env.name}?`}
         description={`iii cloud holds deployment #${d.number} until you approve${approves.length ? `: ${approves.join(', ')}` : ' what it creates and changes'}. Confirming lets it go on, and ${env.name} serves it once it is live.`}
         confirmLabel="Confirm deploy"

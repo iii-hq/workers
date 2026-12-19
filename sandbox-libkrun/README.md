@@ -77,20 +77,30 @@ the overlay rootfs mode`). The feature comes with two routes:
   grace, it stops.
 - **Final page.** After a stop, the adapter keeps reading the run's control
   stream to EOF; it ends its own side after the confirmed reap. When the boot
-  owner obeyed the stop within its grace, or exited 0, and the stream ended
-  between pages, that history is the run's final page. It answers
-  `worker::seal-events` until the next start of the key, or 120 s. A read
-  after the run's end and before its reap waits for the reap, up to 30 s.
-  After a lost control stream, a cut or bad page or any other end, and after
-  the 120 s, the answer is S300; after the next start, S503. Refusals
-  not yet sent at the stop, in the guest or in the boot owner, are not in
-  the page.
+  owner obeyed the stop within its grace, and the stream ended between
+  pages, that history is the run's final page. A run whose VMM or jail
+  launcher ends by itself with a code (see **Exit code**: the workload's,
+  0 too, or the init's own) gets an end record from its boot owner: the
+  boot owner sends the refusals its journal holds that it did not send yet,
+  then the record (the code and the journal's end), then exits with that
+  code. With a record of the boot owner's own exit code, at the end of the
+  pages read, the history is the final page too. It answers `worker::seal-events` until the next start of
+  the key, or 120 s, and holds no key or write claim: those end with the
+  run, as before. A read after the run's end and before its reap waits for
+  the reap, up to 30 s. After a lost control stream, a cut or bad page, an
+  exit code without its record, a signal, a journal that lost a record or
+  any other end, and after the 120 s, the answer is S300; after the next
+  start, S503. The page holds the refusals the boundary journaled before
+  the end: a connection attempt that the network stack did not handle yet
+  when the VMM or the workload ended (at a stop or at the run's own end),
+  in the guest or in the boot owner, is not in it.
 - **Exit code.** For a run that ends by itself, `worker::status` and
   `worker::stop` give the exit code that its VMM or jail launcher passes to
   the boot owner: the workload's (128 + a signal that ended it), or the
   init's own (1 in the VM, 111 in the jail). Any other end (a stop, a kill
   by the boot owner, a cleanup failure) gives 1, or the boot owner's
-  signal. The workload's output is discarded.
+  signal. An exit 0 whose end record the boot owner cannot send (its
+  journal lost a record, or its manager is gone) gives 1. The workload's output is discarded.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
   is refused at setup.
 - **A killed adapter.** A run's write claim
@@ -239,6 +249,22 @@ custom_images:                  # extra images: name -> OCI ref
 
 A `custom_images` key may not reuse a preset name (`python`, `node`), and the
 old wrapped shape (`sandbox: {...}`) is rejected.
+
+An image pull gives each registry connection 15 s to connect (DNS, TCP and
+TLS) and each request 30 s of silence: from its send to the response head,
+then between two body chunks. A blob that keeps sending bytes has no time
+limit. The pull makes 3 attempts in all, 1 s and 3 s apart; a retry uses new
+connections. Each attempt first asks for its pull token, and a token server
+that does not answer then fails the attempt. When the client asks for a
+token again later in the attempt (it expired, or the registry gives none),
+it sends the `/v2/` probe and then the token request, each with its own 30 s
+read limit, and on a timeout the request goes on without a token. When the
+last attempt times out, the error says `registry <host> did not answer:
+connect timeout after 15s` (or `read timeout after 30s`). When a TCP connect
+is slow, the client also tries the host's other address family after 300 ms
+(Happy Eyeballs, RFC 6555). A connection
+that opens and then stalls stays on its family: the next attempt resolves
+the host again and can use the same one.
 
 VM tuning stays in four environment variables the adapter passes to each
 worker VM (sandboxes ignore them):

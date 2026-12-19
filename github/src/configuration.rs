@@ -50,7 +50,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&Config>) -> Result<(
     let mut payload = json!({
         "id": config_id(),
         "name": "GitHub",
-        "description": "GitHub worker: the gh binary path, the GH_TOKEN credential injected into child gh processes, and the timeout / output-capture limits applied to every gh invocation.",
+        "description": "GitHub CLI sign-in and limits.",
         "schema": Config::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

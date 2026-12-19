@@ -64,9 +64,11 @@ worker keeps no config of its own:
 "anthropic": {
   "api_key": "sk-ant-…",                               // or ANTHROPIC_API_KEY in the router's env
   "api_url": "https://api.anthropic.com/v1/messages",  // override for proxies / gateways
-  "max_tokens": 8192                                   // output ceiling when a request sets none
+  "max_tokens": 32000                                  // optional cap on every request's output; empty: the model's maximum
 }
 ```
+
+A gateway in front of several vendors may list all of their models on its `/models`. A row is Anthropic's when its `owned_by` starts with `anthropic`, in any case (so `anthropic-vertex` counts). When the list mixes vendors (some model row, one with an `id`, is Anthropic's), discovery drops the rows another vendor owns and keeps the rest: Anthropic's rows and rows with no owner (`owned_by` missing, empty or not a string). A list where no row is Anthropic's is kept whole.
 
 Worker-side environment variables:
 
@@ -118,7 +120,11 @@ The API does not publish pricing, so that is the one hand-maintained table:
 it only loses cost enrichment, and the harness refuses `max_cost_usd`
 budgets on it. Update the table against
 [platform.claude.com/docs/en/about-claude/pricing](https://platform.claude.com/docs/en/about-claude/pricing)
-when Anthropic ships or reprices a model.
+when Anthropic ships or reprices a model. A model billed on a second card
+past a prompt size publishes it as a pricing tier: Claude Haiku 5.5's
+`pricing.tiers` is `[{"above_prompt_tokens": 100000, "input": 0.5, "output": 2.5,
+"cache_read": 0.05, "cache_write": 0.625}]`, the card this provider bills a
+prompt past 100k on (it reports its own `cost_usd` for those requests).
 
 ## Fast mode
 
@@ -138,10 +144,32 @@ warning.
 - **Token counting:** `provider::anthropic::count_tokens` (behind
   `router::count_tokens`) posts the assembled prompt to the messages
   endpoint's `count_tokens` sibling for an exact provider-metered count;
-  it never runs the model and costs nothing.
-- **Structured output:** the Messages API has no native JSON mode; every
-  catalog record declares `supports_structured_output: false`, and a
-  forwarded `response_format` is reported in `warnings` and ignored.
+  it never runs the model and costs nothing. A `response_format` schema is
+  counted too, since structured outputs add a system prompt the turn bills.
+- **Structured output:** `response_format: {type: "json", schema}` is sent
+  as [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+  (`output_config.format: {type: "json_schema", schema}`, GA, no beta
+  header), so the reply's text is JSON that matches the schema. The API
+  requires `additionalProperties: false` on every object, so an object
+  schema without it, or with `true`, gets `false`; an object schema with no (or empty)
+  `properties` that does not itself say `additionalProperties: false` could only be
+  answered with `{}`, so it is refused as `provider/invalid_request` naming
+  its path. Limits the API does not support (`minimum`, `maximum`,
+  `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`,
+  `maxLength`, `maxItems`, `minItems` above 1) move into the field's
+  `description`, as Anthropic's SDKs do for such limits, and the caller
+  checks the reply against its full schema (the harness validates a JSON
+  result and re-prompts). Other
+  keywords the API does not support (`oneOf`, `not`, a schema as
+  `additionalProperties`, a recursive schema) come back as its 400, as does
+  a schema past the API's complexity limits (24 optional and 16
+  union-typed parameters per request). A catalog record's
+  `supports_structured_output` is the model's `capabilities.structured_outputs` from `GET /v1/models`; a gateway
+  that lists models without capabilities leaves it unset, and the router
+  then refuses `response_format` for them. The API has no schema-less JSON
+  mode, so a `response_format` without a schema is refused as
+  `provider/invalid_request` (stream and `count_tokens`); the harness asks
+  for a schema-less JSON result through its `submit_result` tool instead.
 - **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited`, 413/context →
   `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`.
   The worker never retries — the router owns retry policy.

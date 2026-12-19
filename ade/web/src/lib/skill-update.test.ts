@@ -70,3 +70,21 @@ describe('skillUpdateSummary', () => {
     )
   })
 })
+
+describe('the harness delta line', () => {
+  it('reads "Available skills changed" into added / removed', () => {
+    const update = parseSkillUpdate(
+      'Available skills changed: added ab-testing, ade/mentions, kanban; removed old-skill. Load one with `directory::skills::get` only if the task needs it.',
+    )
+    expect(update?.change).toEqual({
+      added: ['ab-testing', 'ade/mentions', 'kanban'],
+      removed: ['old-skill'],
+    })
+    expect(update?.entries).toHaveLength(4)
+    expect(skillUpdateSummary(update!)).toBe('changed · 3 added, 1 removed')
+  })
+
+  it('keeps a line with nothing named as an unknown notice', () => {
+    expect(parseSkillUpdate('Available skills changed: which ones?')).toBeNull()
+  })
+})

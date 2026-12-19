@@ -72,4 +72,44 @@ describe("a conversation's effective model and provider", () => {
     // A plain id the catalog doesn't know names no provider.
     expect(effectiveProvider({ model: 'claude-opus-5-5' })).toBeNull()
   })
+
+  it('ignores the replies of a harness the chat left', () => {
+    const switched = {
+      harness: 'claude-code',
+      model: null,
+      messages: [
+        user,
+        reply({ agent: 'codex', model: 'gpt-5.5', provider: 'codex' }),
+      ],
+    }
+    expect(effectiveModel(switched, CATALOG)).toBeNull()
+    expect(effectiveProvider(switched, { catalog: CATALOG })).toBeNull()
+    const answered = {
+      ...switched,
+      messages: [
+        ...switched.messages,
+        reply({
+          id: 'a2',
+          agent: 'claude-code',
+          model: 'claude-opus-4-5',
+          provider: 'claude-code',
+        }),
+      ],
+    }
+    expect(effectiveModel(answered, CATALOG)).toBe(
+      'claude-code::claude-opus-4-5',
+    )
+    // A chat with no harness of its own reads every reply, as before.
+    expect(
+      effectiveModel(
+        {
+          messages: [
+            user,
+            reply({ agent: 'codex', model: 'gpt-5.4', provider: 'openai' }),
+          ],
+        },
+        CATALOG,
+      ),
+    ).toBe('openai::gpt-5.4')
+  })
 })

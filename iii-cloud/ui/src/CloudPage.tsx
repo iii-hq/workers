@@ -1,23 +1,29 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
-import { Button, EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
+import { EmptyState, PageBody, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Cloud } from 'lucide-react'
+import { Cloud } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearRefusal } from './asked'
+import { ConnectView } from './ConnectView'
+import { CloudHeader, onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
-import { isConnected, needsConnect, needsProject, signInRequired, whoLine } from './model'
-import { ErrorPanel, Guard, Notice } from './parts'
+import { drafts, hasAgentContext, needsConnect, needsProject, whoLine } from './model'
+import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
-import { SetupArea } from './Setup'
+import { SetupArea, setupCancel, setupSignedOut } from './Setup'
 import { ProjectShell } from './Sidebar'
 import { StartArea } from './Start'
 import type { Status } from './types'
 
 const NARROW_BELOW = 640
+
+/** The connection dropped while the person has something typed and not saved, on a place of a project. */
+const keptSignedOut = (r: Route, s: Status) =>
+  drafts.size > 0 && needsConnect(s) && !needsProject(s) && r.at !== 'start' && r.at !== 'setup' && !!r.env
 
 /**
  * The route the page shows: the stored one (else the default) with its '' env filled in. Start and setup
@@ -26,6 +32,8 @@ const NARROW_BELOW = 640
 function shown(stored: Route | null, s: Status): Route {
   const r = stored ?? defaultRoute(s)
   if (r.at === 'start' || r.at === 'setup') return r
+  // Signed out while a dialog holds what the person typed: stay, and say so in place (N1).
+  if (keptSignedOut(r, s)) return r
   if (needsConnect(s) || needsProject(s)) return defaultRoute(s)
   if (!r.env) {
     const id = s.project?.environment?.id
@@ -78,6 +86,8 @@ export function CloudPage({
   }, [ctxId])
 
   const route = status ? shown(stored, status) : null
+  const agentHere =
+    !!status && !!route && route.at !== 'start' && route.at !== 'setup' && hasAgentContext(status, route.env)
   // A refused hand-off belongs to the screen it was pressed on: it does not follow the person to another one.
   const routeKey = JSON.stringify(route)
   useEffect(() => clearRefusal, [routeKey])
@@ -123,12 +133,8 @@ export function CloudPage({
             <Notice
               variant="alert"
               headline="The iii cloud worker is not answering"
-              detail="Check that the worker is running. This page keeps trying."
-              action={
-                <Button size="sm" variant="secondary" onClick={() => refresh(true)}>
-                  Retry
-                </Button>
-              }
+              detail="Open the console's Workers page to see if iii-cloud runs. This page keeps trying."
+              action={<RetryButton label="Try again" onRetry={() => refresh(true)} />}
             />
           ) : loaded ? (
             <EmptyState icon={Cloud} title="No status yet" description="The iii-cloud worker has not reported." />
@@ -139,10 +145,27 @@ export function CloudPage({
       </PageMain>
     )
   }
+  // Add a project is a sheet over Projects once there is a Projects to go back to; the first sign-in is its own panel.
+  const overStart = !!status && route?.at === 'setup' && !setupSignedOut(status) && !!setupCancel(route, status)
   const notes = (
     <>
-      {status ? <LaunchNote check={status.check?.id} /> : null}
-      {status ? <ChatDidntStart host={host} status={status} /> : null}
+      {agentHere ? <LaunchNote host={host} check={status.check?.id} /> : null}
+      {agentHere ? <ChatDidntStart host={host} status={status} /> : null}
+      {status?.reset && route?.at !== 'start' && !overStart ? (
+        <div className="iii-cloud-body">
+          <ResetNotice host={host} status={status} />
+        </div>
+      ) : null}
+      {status && route && keptSignedOut(route, status) ? (
+        <div className="iii-cloud-body">
+          <Notice
+            variant="warn"
+            headline="You were signed out of iii cloud"
+            detail="What you typed is still here. Sign in again, then save it."
+          />
+          <ConnectView host={host} connection={status.connection} />
+        </div>
+      ) : null}
       {actionError ? (
         <div className="iii-cloud-body">
           <ErrorPanel error={actionError} />
@@ -150,12 +173,57 @@ export function CloudPage({
       ) : null}
     </>
   )
-  if (status && route && route.at !== 'start' && route.at !== 'setup') {
+  if (status && route && route.at === 'start') {
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
-    // A project's places share its shell: the top bar, the sidebar, the environments' deployments.
+    // Home is the cloud's frame too (its header and its tabs); the mini chat belongs to a project's places.
     return (
-      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-        <WithMiniChat host={host} status={status} go={go}>
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
+        <ProjectShell
+          host={host}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          side={panelSide}
+          onClose={onRequestClose}
+          notes={notes}
+        >
+          <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
+            <StartArea {...props} route={route} />
+          </Guard>
+        </ProjectShell>
+      </PageShell>
+    )
+  }
+  if (status && route && route.at === 'setup' && overStart) {
+    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
+    const home: Route = { at: 'start' }
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
+        <ProjectShell
+          host={host}
+          status={status}
+          route={home}
+          go={go}
+          narrow={narrow}
+          side={panelSide}
+          onClose={onRequestClose}
+          notes={notes}
+        >
+          <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
+            <StartArea {...props} route={home} />
+            <SetupArea {...props} route={route} over />
+          </Guard>
+        </ProjectShell>
+      </PageShell>
+    )
+  }
+  if (status && route && route.at !== 'setup' && route.at !== 'start') {
+    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
+    // A project's places share its frame: the header, the scope tabs, the environments' deployments.
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
+        <WithMiniChat host={host} status={status} go={go} route={route} narrow={narrow}>
           <ProjectShell
             host={host}
             status={status}
@@ -166,7 +234,7 @@ export function CloudPage({
             onClose={onRequestClose}
             notes={notes}
           >
-            <Guard what="This part of the page">
+            <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
               {route.at === 'deploy' ? (
                 <DeployArea key={route.env} {...props} route={route} />
               ) : (
@@ -182,32 +250,28 @@ export function CloudPage({
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     body = (
       <PageBody side={panelSide} className="iii-cloud-pagebody">
-        {route.at === 'start' ? (
-          <StartArea {...props} route={route} />
-        ) : route.at === 'setup' ? (
-          <SetupArea {...props} route={route} />
-        ) : null}
+        {route.at === 'setup' ? <SetupArea {...props} route={route} /> : null}
       </PageBody>
     )
   }
 
-  // Add a project on a phone (canvas Ov19): its step bar is the top, the worker's own header gives way.
-  const stepBar = !!status && narrow && route?.at === 'setup' && !needsConnect(status) && !signInRequired(status)
   return (
-    <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-      {stepBar ? null : (
-        <PageHeader
-          icon={<Cloud />}
-          title="iii cloud"
-          // Home says who is signed in itself, with its own Sign out: not twice.
-          description={
-            status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined
-          }
-          onClose={onRequestClose}
-        />
-      )}
+    <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
+      {/* Signed out or on the first project: the cloud's header with the mark alone (no Home, no switchers, no tabs yet). */}
+      <CloudHeader
+        narrow={narrow}
+        switchers={null}
+        account={
+          status && status.connection.status === 'connected' ? (
+            <span className="cl-head-who">{whoLine(status)}</span>
+          ) : null
+        }
+        onClose={onRequestClose}
+      />
       {notes}
-      <Guard what="This part of the page">{body}</Guard>
+      <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
+        {body}
+      </Guard>
     </PageShell>
   )
 }

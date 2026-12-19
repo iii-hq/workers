@@ -23,16 +23,16 @@ function isEmpty(v: unknown): boolean {
  */
 export function SubmitResultView({ input, running }: SubmitResultViewProps) {
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 px-3 py-1.5 border-b border-border iii-ui-eyebrow">
+    <div className="border-t border-border">
+      <div className=" px-3 py-1.5 border-b border-border iii-ui-eyebrow">
         {running ? 'submitting result…' : 'submitted result'}
       </div>
       {isEmpty(input) ? (
-        <div className="px-3 py-2 font-mono text-[11.5px] text-ink-ghost">
+        <div className="px-3 py-2 font-mono text-xs text-ink-ghost">
           · no result
         </div>
       ) : typeof input === 'string' ? (
-        <pre className="bg-bg overflow-auto max-h-80 px-3 py-2 font-mono text-[12.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words">
+        <pre className="overflow-auto max-h-80 px-3 py-2 font-mono text-body leading-[1.55] text-ink whitespace-pre-wrap break-words">
           {input}
         </pre>
       ) : (

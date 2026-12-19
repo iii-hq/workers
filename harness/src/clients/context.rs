@@ -117,6 +117,10 @@ const OVERFLOW_FAILURE_MARKER: &str = "; compaction failed: ";
 pub struct AssembleBreakdown {
     #[serde(default)]
     pub system_prompt_tokens: u64,
+    /// The compaction summary's share of `system_prompt_tokens`
+    /// (context-manager 1.4.0); absent from an older context-manager.
+    #[serde(default)]
+    pub summary_tokens: Option<u64>,
     #[serde(default)]
     pub tools_tokens: u64,
     #[serde(default)]
@@ -214,6 +218,12 @@ pub struct CompactParams {
     pub lease_key: String,
     /// Forwarded to the summariser's `router::chat` (D161).
     pub provider_options: Option<Value>,
+    /// The verbatim tail's token budget; `None`: context-manager's adaptive
+    /// one. A forced compaction sends 0.
+    pub preserve_recent_tokens: Option<u64>,
+    /// The user turns kept verbatim; `None`: context-manager's default. A
+    /// forced compaction sends 1.
+    pub tail_turns: Option<u32>,
 }
 
 /// `context::compact`'s response, discriminated on `status`.
@@ -287,6 +297,12 @@ impl ContextClient {
         }
         if let Some(provider_options) = params.provider_options.as_ref().filter(|v| v.is_object()) {
             options["provider_options"] = provider_options.clone();
+        }
+        if let Some(tokens) = params.preserve_recent_tokens {
+            options["preserve_recent_tokens"] = json!(tokens);
+        }
+        if let Some(turns) = params.tail_turns {
+            options["tail_turns"] = json!(turns);
         }
         let resp = self
             .iii

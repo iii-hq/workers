@@ -1,5 +1,439 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
+  settings gain `claude_code: { skip_permissions }` (`false` by default, always in
+  `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
+  anything else with `bad_setting` and a `field`), stored in the `harness-chat` entry and left out
+  while off, so a rollback still boots. A project gains `skip_permissions: { mode: "inherit" |
+  "on" | "off" }` (`inherit` by default, also for projects stored before it), taken by
+  `harness::projects::create` and `update` (an update without it, or with `null`, keeps it;
+  another value is `bad_setting` with `field: "skip_permissions"`) and listed on every project
+  (a stored mode this harness cannot read is kept as written but lists, and counts, as `off`).
+  Each turn of the `claude-code` harness that reaches its worker resolves it when it starts (the
+  conversation's project when it says `on` or `off`, a sub-agent's or a side chat's being its
+  root conversation's, walking up the parents; else the global setting) and passes
+  `skip_permissions: { on, source: "project" | "global" | "unresolved" }` to
+  `claude-code::harness::turn`, always, `on: false` included; projects or metadata that cannot be
+  read make the turn ask (`on: false`, `unresolved`, a warning logged) and never fail it. The
+  turn record keeps it and the verbose `harness::status` shows it next to `account`. No other
+  harness gets it.
+- An agent's sub-agent in another harness (tech-specs/2026-12-chat-harnesses H32).
+  `harness::spawn` takes `harness`, an id of `harness::harnesses::list`: from an agent's turn,
+  `"harness": "claude-code"` starts the child as a Claude Code conversation, with an iii child's
+  linkage (taken from the turn, never from the arguments), depth and fan-out guards, answer and
+  report: its end wakes the parent with `[notification] child <name> finished: …` and the last
+  reply its agent wrote (`failures` mode and a silent cancel as for iii children). Its turns go
+  through `<ns>::harness::turn` with `parent_session_id` (kept on the turn record), the named
+  `model`/`provider` (checked against `harness::harnesses::models`), `thinking_level` only for a
+  harness that declares `effort`, and the caller's folder as `cwd` (or `options.filesystem_root`
+  inside it). Only a harness that declares both `permissions` and the new catalogue capability
+  `delegation` (its worker clamps a sub-agent's permissions; iii declares `false`) runs one, so an
+  older worker is never handed one whatever the deploy order; options that configure an iii
+  agent are refused by name, and a direct `harness::spawn` call that names `harness` is refused.
+  The agent re-tasks only its own sub-agent (a spawn with its `session_id`, queued behind a
+  running turn, never steered), and never while a card waits on the person. New
+  `harness/rejected` codes: `iii_only_options`, `outside_caller_root`, `unknown_model`,
+  `not_a_delegated_child`, `child_waits_on_person`, `delegation_outside_turn`,
+  `delegation_needs_approval`, `parent_stopping`, `invalid_session_id`, `task_command_prefix`,
+  `task_control_character`, and `unsupported_by_harness` with `what` `delegation` or
+  `thinking_level`. The parent's Stop and a
+  session-tree delete cancel a foreign child's turn. H18 stands: an agent's `harness::send` to a
+  foreign session is still `agent_send_unsupported`, and its message now points at
+  `harness::spawn` with `harness`. The default prompt says how to hand a task to Claude Code.
+  The child's agent runs with the person's own permissions there. With approval-gate, each
+  delegation needs the person's approval: one starts only on the release of the gate's hold
+  (which holds every spawn into another harness, whatever the policy;
+  `delegation_needs_approval` otherwise). Without approval-gate, delegation follows the engine's
+  trust like every other agent call. An agent can no longer call `harness::function::resolve`. Before anything is read for it: a
+  stopping parent starts none (`parent_stopping`), a named `session_id` is letters, digits, `_`
+  and `-` (`invalid_session_id`), and the task cannot start with `!`, `/`, `&` or `#`
+  (`task_command_prefix`: Claude Code's terminal reads them as commands, `!` running a shell
+  command unasked) nor hold a control character (`task_control_character`). The child's folder
+  is passed with its links resolved, and a re-task cannot name another one. The child's reply
+  reaches the parent quoted between `<sub_agent_reply>` lines, framed as the sub-agent's output;
+  a failure held for the person's retry is no ending (`terminal: false`), so the parent is woken
+  once, when the retry ends.
+- Permission cards v2, relay states and the Needs-you index (tech-specs/2026-12-chat-harnesses
+  H27–H30; the ide project permission-requests). `harness::ask::open`'s request may carry one
+  `permission`, `trust` or `terminal` object (at most 16 KiB as JSON), kept as given in the
+  entry, `harness::ask::list` and the ask events; a model's `harness::ask` has no such fields.
+  `<ns>::harness::answer` also gets `by` (`by.user`, the answering device), and `by.channel` takes
+  `notification` for an answer from a notification's action.
+  `harness::harnesses::list` passes on `capabilities.permissions` from a harness's
+  `<namespace>::harness::describe` (`false` when absent; iii declares `false`): the apps show the
+  Permission rules screen (`<id>::permissions::list|remove`, `retry-relay`) for a row that has it. The new internal
+  `harness::ask::relay` lets the worker an answer went to say how it reached its agent
+  (`applying`, `applied`, `failed` with `attach`, one line of at most 512 bytes): the entry
+  keeps `relay` and `harness::on-ask-relay` fires, never a second settle. Its caller must be the
+  connection that registered `<deliver_to>::harness::answer` (the engine-stamped
+  `caller.worker_id`, checked with `engine::workers::info`), in a call of its own; anything else
+  is `ask.relay_not_owner`. A relay left `applying` for 120 s becomes `failed` ("no update from
+  the provider"). `harness::ask::withdraw` takes `reason` (`answered_in_terminal`,
+  `turn_stopped`, `hook_gone`; an unknown one is kept as `other`) and `detail`, kept as
+  `withdraw`; a turn the harness ends withdraws that turn's cards with `hook_gone` when its
+  worker is gone, else `turn_stopped`. The internal `harness::needs-you::list` and the private,
+  closed `harness::on-needs-you {item_id, root_session_id, op, revision}` give what waits on a
+  person: open cards (`permission`, `question`, `trust`, `terminal`), failed relays
+  (`relay_failed`) and approval-gate's held calls (`approval`), rebuilt at start and reconciled
+  with `approval::list-pending` on every engine worker change and every minute (a gate that is
+  gone holds nothing). A permission item is high risk when its provider says so or a D19 high
+  mark is present; `quick` answers only a normal-risk card with one question (two
+  `harness::ask::answer` call templates: the client adds `by`). Item ids are
+  `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<call>`; the revision's high-water
+  mark is kept in state (`harness_needs_you`), so a restart counts on past it. Agents can call
+  none of the new functions.
+- `harness::on-ask`, `harness::on-ask-settled` and `harness::on-ask-relay` carry
+  `root_session_id`, the root of the asking session's tree, so an app can observe one
+  conversation with `input.root_session_id $eq …`; it is left out when the tree does not
+  resolve.
+
+### Fixed
+
+- A restart during delivery no longer loses a queued message. The harness keeps the row until
+  the transcript accepts it and retries a failed deletion once. If cleanup still fails or the
+  worker stops after appending, the console may show an already delivered row until the next
+  drain. The harness refuses edits and withdrawals for that row and reuses its entry id on
+  retry so the message appears only once. A message delivered as a turn ends still wakes a
+  turn if cleanup fails. Repeated failures on that same row cannot keep starting turns.
+- A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
+  are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
+  "Not logged in · Please run /login" in its child's failure and told the person to run
+  `claude` with `CLAUDE_CONFIG_DIR` and `/login`. The parent's `[notification] child ended`
+  (and the wake's `child_report`) for a child of the `claude-code` harness now says, in place
+  of an error with a line of Claude Code's own sign-in errors, that its sign-in was refused,
+  that the accounts are signed in from the apps, not in a Claude Code session, and that a
+  `harness::spawn` into the same `session_id` runs it again once that is done. A line is one
+  when Claude Code's error opens it, or follows a label that ends in ": ", as Claude Code
+  writes it ("Not logged in ·", "Invalid API key ·", "OAuth token revoked ·", "Login
+  expired ·", "Please run /login · API Error: 401 …", "Failed to authenticate. API Error:
+  401 …", a 401 "API Error" about the sign-in, "Agent terminated early … error type
+  authentication_failed"); "Step 2 · Please run /login first" or "gh: not logged in (HTTP
+  500)" is not, even in a failed child's error. Only a failed child's error says so: its
+  quoted reply, failed or not, is the child's, and keeps every line but those, each left out
+  with a line that says so and claims nothing failed; a line that only mentions "/login" or
+  `authentication_error` (a page, a handler it wrote about) stays. `harness::status` (so what
+  an agent reads after `harness::observe` wakes it) hands out a `claude-code` session's
+  `result_error` and `stop_reason`, and those of an iii turn on the `claude-code` provider,
+  the same way: a failed turn's sign-in error in those words, any other text with only
+  Claude Code's own error lines left out. provider-claude-code already words these failures
+  so and runs the turn again once by itself; this covers an older worker's records and a
+  reply that quotes them. Other harnesses' and providers' words are untouched.
+- A conversation of an external harness (`claude-code`, an ACP agent) that `harness::send`
+  created, or sent to, never joined the project of its working folder: the external path left
+  before membership on send, so its project's account pin and `skip_permissions` were ignored
+  and the turn followed the global settings. It is now stamped as an iii conversation is
+  (only without a `project_id`, `"none"` kept; the default folder only for a conversation the
+  send creates), before the turn starts.
+- An iii agent's `harness::ask` card stayed `open` (and a `question` item of the Needs-you index
+  for every app) after the person answered it the way its tool result says, with their next
+  message: the apps send the card's `Header: answer` lines through `harness::send`, and only
+  `harness::ask::answer`, dismiss, withdraw, expiry and purge closed the entry. A person's message
+  to the session through `harness::send` now settles the session's open cards of the iii model
+  asked before it was sent, just after the send has answered (its result and latency never wait
+  on the ask store): state `answered`, outcome `answered`, `by: {channel: "message"}` (a new
+  channel, set by the harness only: `ask::answer` and `ask::dismiss` refuse it), the message text
+  as `answer_text` (at most 4,096 bytes), and `harness::on-ask-settled` and the Needs-you item as
+  on every settle. Nothing is delivered or appended: the message is the answer. A send is a
+  person's only when it carries an `idempotency_key` (every app, ADE and terminal-client send
+  does), has no session stamp, is no observer's activation, and its engine-stamped caller is not
+  one of the workers that send on their own (`a2ui`, `acp-client`, `code-runner`, `control-plane`,
+  `eval`, `iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`); `/compact`, a message
+  without text, a deduplicated retry and the harness's in-process sends (a side chat's summary
+  prompt) never are. An unkeyed send (the iii CLI, a script) settles nothing. A worker's card
+  (`deliver_to`, or a `permission`, `trust` or `terminal` object) is still answered through
+  `harness::ask::answer` only. A settle that fails is tried again (1 s doubling to 60 s, 10 tries
+  in all, then left to the boot heal); closing one card gives up after 16 compare-and-set tries
+  against writers that keep changing it. A person's send stamps its idempotency record (written
+  on the send path already) with `person: true`; the transcript row itself stays origin-less,
+  because any origin marks a user row as no person's for memory, session search and handoff. The
+  legacy `harness::ask::settle` closes the card's entry too, delivering nothing (`answered` with
+  `by.channel` `chat`, or `dismissed`), tried again the same way when that fails. At boot, in the
+  background, an open card of the iii model closes when the console's `harness::ask::settle`
+  record names it, or when the transcript after the card's result holds a later user message (no
+  origin, not a card's delivered answer, sent after the card was asked) that is stamped a person's
+  in that session or, sent before this harness began stamping, is the card's own formatted answer:
+  one `Header: label` line per question in order, each answer an option label (a multi-select's
+  labels in option order, joined with `, `), never an Other text. The first boot records when
+  stamping began (`harness_ask` key `/person-stamps-since`, written once). Each session's
+  transcript is read once for all its open cards and the first answering message settles a card;
+  a session that cannot be read is logged and tried again on its own (up to 10 tries) while the
+  others settle. Cards stuck by an earlier harness that the person answered through the card leave
+  the Needs-you index without anyone writing again.
+- A worker's relay state set while its card's answer was in delivery left the card
+  `answering`: the close now keeps it.
+- The 120 s watch of an `applying` relay could be lost: an older `harness::ask::relay` call
+  finishing after a newer one cancelled the newer one's watch, and a watch whose state read
+  failed gave up. A card's relay write and its watch now go one at a time (boot recovery reads
+  the card again first), and the watch tries again, waiting 1 s doubling to 60 s, until the
+  state answers; a newer state still ends it. When boot recovery cannot read such a card, it
+  goes on (a saved answer is still delivered) and watches the card again in the background
+  (1 s doubling to 60 s), from its state then. A relay of a multi-select answer that names no
+  `choice` takes the answer's first pick.
+- `harness::ask::open` for a question id that already had a card answered as if the new card
+  were shown while the first one stayed. The same open again answers the stored card while it
+  is open; a different one is refused with `ask.question_id_taken`, and one for a card no
+  longer open with `ask.question_closed`. A turn the harness ends withdraws all of its open
+  cards, however many earlier turns' open cards the session holds (one page of 200 could hide
+  them).
+- A Needs-you permission item offered `quick` answers that could not work: a scalar `choice` on
+  a multi-select question (refused by `harness::ask::answer`), and answers while the card's
+  answer was already reserved (`answering`). `quick` is now only on an open card whose one
+  question is single-select, so a reserved answer sets the item again without it. A reply of
+  `approval::list-pending` without a `pending` array no longer clears the approval items
+  (`{"pending": []}` still does).
+- A Needs-you card could stay under the wrong conversation, or stay after it settled, when a
+  session lookup or the note's read of the entry failed and the card got no other write: such
+  a note is tried again (2 s doubling to 60 s), reading the entry as it is then, until it
+  finishes. A note arms or cancels that retry under the card's lock, so an older note no
+  longer cancels a newer one's. An item that moves to another tree fires
+  `harness::on-needs-you` `clear` for the root it left and `set` for its new one, at one
+  revision.
+- Needs-you revisions are kept before anyone can see them. The harness restores the
+  high-water mark before it registers `harness::needs-you::list`, and does not start when the
+  mark cannot be read or the new one written (20 tries, 250 ms apart; a missing mark is a
+  first run); likewise it is not ready until the cards are rebuilt from the ask store (a saved
+  card that cannot be read fails the try). A mark is never written below the one kept, and a
+  reconcile keeps a mark covering its whole batch, counted from where another run's mark moves
+  the counter, before applying it; when it cannot, the batch waits for the next round.
+
+- Background shells and monitors of another harness (tech-specs/2026-12-chat-harnesses H26).
+  A harness can declare `capabilities.background` in its `<namespace>::harness::describe`
+  (`false` when absent; iii declares `false`): its worker keeps each conversation's
+  background shells and monitors in `<id>::background::list|read|stop|on-changed`, with
+  acp-client's wire. The catalogue keeps the flag and `harness::harnesses::list` passes it
+  on, as `steer`; the apps show the Chat's background tray for a row that has it and whose
+  four functions are listed. Agents cannot call `*::background::list|read|stop|on-changed`
+  (H18's suffix list): they read and stop another agent's processes.
+- Claude Code accounts in another harness (tech-specs/2026-12-chat-harnesses H22, H23).
+  A harness can declare `capabilities.accounts` and `capabilities.retry` in its
+  `<namespace>::harness::describe` (both `false` when absent; iii declares both).
+  - `accounts`: every turn that starts in it (a send, a queued message, a notification, a
+    retry) is resolved to a tmux Claude Code account as an iii `claude-code` turn is
+    (D139: the conversation's `claude_account`, its project's pin, else the global), and
+    `<namespace>::harness::turn` gets `account {id, source}`; no tmux, no `account`. A pin
+    to a removed account fails the turn before the worker runs, with the iii loop's error
+    notice (`harness.unknown_account`, `details {account}`); accounts that cannot be read
+    (asked twice) fail it with `harness.accounts_unavailable`, retryable. The turn record
+    keeps the account; `harness::status` shows it (verbose) and
+    `harness::on-turn-started` carries it.
+  - `retry`: `harness::retry` on the conversation's failed last turn starts a new turn in
+    its worker with `retry: true` and no message, on the failed turn's inputs and a newly
+    resolved account; nothing is appended. A turn refused before its worker ran (an
+    account it could not use, or metadata that could not be read), or one its worker did
+    not take, or that its worker reports `undelivered`, is retried with the message it never
+    handed over instead; after such a refusal, or a worker's `undelivered` end with a
+    `failure`, the later queued messages stay queued until that retry's turn ends, and a
+    send or notification that arrives meanwhile is queued behind it while the harness starts
+    that retry itself (once per new message; refused again, the new message stays queued).
+    A send from the harness's own worker (work its agent already runs) starts at once.
+    `busy` while a turn runs, `nothing_to_retry`
+    when the last turn did not fail; a harness without `retry` still answers
+    `unsupported_by_harness`.
+  - `harness::turn::report` takes `failure {code, retryable, details?}` for a failed end
+    (a Claude Code usage limit is `llm.usage_limit` with its window, reset and account),
+    which `harness::status` answers as the turn's `failure`, and `undelivered: true` when
+    the worker failed before it handed the message to its agent (the retry hands it over).
+- A message sent while another harness works goes into its running turn
+  (tech-specs/2026-12-chat-harnesses H24). A harness can declare `capabilities.steer`
+  (iii declares it); the turn record keeps it from the turn's start. A `harness::send` for
+  a running turn of such a harness that is not being stopped, with nothing queued before
+  it and not sent by the harness's own worker, is offered to
+  `<namespace>::harness::steer { session_id, turn_id, harness, message, user_entry_id }`
+  (3 s) before it would be queued; when the worker takes it, the message is appended then
+  and the send answers `merged: true` with the running `turn_id`, as iii's steering does.
+  A refusal, an error or a timeout queues it as before; notifications still wait for the
+  turn. Agents cannot call `*::harness::steer` (the H18 guard, here and in code-runner).
+- Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
+  that ends a conversation's background session, the list of its terminals), whatever a
+  policy says, as for `acp-client::*`; fp and code-runner refuse them too.
+- A harness names its icon in `<namespace>::harness::describe`: `mark`, the id of a
+  provider mark the apps carry (`claude-code`), and `icon_svg`, its own monochrome `<svg>`
+  (at most 32 KiB, llm-router's rule for a provider's). `harness::harnesses::list` passes
+  both on, so a new harness shows its icon without an app release. A malformed one is
+  dropped and logged; the harness stays listed.
+
+### Changed
+
+- A turn's step reads the chat from its latest `compaction` record (or from the kept tail it
+  names, when that starts before it) with `session::messages { start_at }`, instead of every
+  page of the active path: on a 2,000-entry compacted chat, 33 entries instead of 2,022. The
+  step still sees what it did: the first `runtime_context` entry is fetched on its own, and it
+  reads the whole path when a record has no summary or a missing, non-string or off-path
+  boundary, when a `message_order` crosses the cut, when the previous step's watermark (or,
+  without one, a reply or notice this step wrote) lies before it, when Memory's pre_generate
+  hook is bound, and with a session-manager that predates `start_at`. A compacted window
+  without the todo call checks the log for a `harness::todo` result only when an open list
+  would be told back. That lookup and the `runtime_context` one read the branch the step read,
+  and a branch switch between the read's pages, a failed `runtime_context` lookup or one a
+  session-manager answered without `start_offset` reads the path whole. A `message_order` moves
+  only messages logged before it, so one before the cut never reaches into it. A chat never
+  compacted takes one call per page, as before. Compaction, titles, hand-off and the other
+  readers still read the whole path.
+
+- `/compact` sent to a foreign harness whose capabilities name `compact` goes to its worker
+  as the turn's message, and its agent compacts its own conversation. A harness that does
+  not name it still refuses it with `unsupported_by_harness`.
+- `harness::link-card` with another ticket on a root session that already links one
+  replaces the link instead of refusing (`already links ticket`), so a later goal's run
+  shows its own card in the Runs view. The same ticket again still writes nothing, and the
+  root's other metadata is kept. Questions accepted earlier keep the card they took.
+
+### Fixed
+
+- A Claude Code sub-agent no longer shows as failed while it runs. provider-claude-code
+  0.4.0 stores each sub-agent's child conversation with `harness: "claude-code"` and
+  `metadata.agent`, and no foreign turn record of its own; the status repair (any read of
+  a `working` session: `harness::status`, Stop, the boot sweep, the foreign-turn liveness
+  pass) took it for a foreign conversation whose turn was lost and wrote `error` ("This
+  conversation's turn was lost: the harness has no record of it.") over every live
+  sub-agent. A session whose status another agent worker owns (`metadata.agent`) is now
+  left alone whatever harness it names; a conversation the apps start in another harness
+  (no `metadata.agent`) still ends as lost, and an iii session still goes back to `idle`.
+  A sub-agent already left in `error` stays so until it finishes (`done`), unless the
+  provider-claude-code with the matching fix writes `working` back on its next transcript
+  line.
+- A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
+  resolves) no longer stores its replies with an empty `provider`. The final write records
+  the provider that served the reply, so `harness::metrics` `by_model` and the
+  `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
+  `session::update-message` `provider` field; an older session-manager ignores it and the
+  provider stays empty as before.
+- A reply cut at the model's output limit before it made a call or wrote any text (only
+  reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
+  with an `output-limit` `model_notice` that asks the model to continue with less
+  deliberation, at most 2 times in a row (`length_cuts` on the turn record); the third
+  such reply ends the turn as before. A provider error retried between them does not
+  reset the count; any other reply does. The cut reply stays in the transcript but is not
+  sent to the model again. Under a JSON output contract it keeps its validation retry. A
+  reply cut after it wrote text still ends the turn on that text. After a reply kept beside
+  `harness::set-description`, a next step cut this way also goes on instead of ending on
+  the kept reply, which is still the result if the turn then ends with no text.
+- A call an `agent_call` model made under its target's own name (`coder::read-file` with
+  `{description, payload}`, which provider-claude-code models send now and then) ran as the
+  wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the
+  function and showed `{description, payload}` under ARGUMENTS, and the model saw its own
+  direct calls in its history. The harness now records such a call as the `agent_call` it ran
+  as, `{function, description?, payload}` under the same call id, in the reply's final write,
+  before any hook or dispatch reads it and before the reply is ever sent back to the model.
+  Streamed revisions keep the call as the model emitted it (whether a call may be recorded
+  depends on what follows it), so its card turns into the wrapper's when the reply ends. A
+  stringified payload is recorded as the object that ran; a call with no `payload` records the
+  arguments its target got. Readers that unwrap the wrapper (the cards, the reconciliation
+  intent, the description `pre_call` hooks such as approval-gate get, the chat files,
+  `session::messages-tail` labels, eval) read it like any wrapper call. Left as written: native
+  exposure, the harness's own tools, `submit_result`, real wrappers, arguments the turn loop
+  refuses (`_partial`, `_raw`, `_invalid`, a payload that is not an object: the refusal quotes
+  that text), and a call with a thinking block after it in the same message, whose signature
+  covers the call. Stored transcripts are not rewritten.
+
+## 1.15.0
+
+### Added
+
+- Context snapshots report `categories.summary`, the compaction summary, outside
+  `system_prompt` (context-manager 1.4.0's `summary_tokens`; an older context-manager
+  reports 0).
+- `harness::compact {force}` and `harness::send` `options.force` compact a conversation
+  even when it still fits, keeping only the last exchange verbatim. `force` is ignored on
+  a send that is not a `/compact` message.
+- A side chat starts with its conversation's context snapshot, marked `inherited
+  {tokens, session_id, entry_id}`, and its own cost at 0. Each next snapshot of the side
+  chat keeps `inherited` until a compaction replaces the copied history.
+- Chat settings hold `default_model {model, thinking_level}`, the model new conversations
+  start with on this engine, for every device. `harness::chat-settings::get` and
+  `on-changed` always carry the key (`null` when unset); `set` replaces it whole, `null`
+  clears it, and a `model` that is not `"<provider>::<id>"` (up to 200 characters) or an
+  empty or over-32-character `thinking_level` is refused with `bad_setting`.
+- A configuration entry of its own, `harness-chat` (`default-harness-chat`), holds
+  `default_model` and `folder_preload`, so rolling back to an older harness keeps
+  booting: the `harness` entry of 1.14 and earlier refuses unknown keys. At boot the
+  harness moves either key a pre-release build left in the `harness` entry there.
+- `harness::metrics::usage {from_ms, to_ms}` answers tokens and cost per provider and
+  model, per conversation (subagents included), for side chats, and per project. It reads
+  a daily ledger the harness keeps from this version on, in the state scope
+  `harness_usage_daily` (`<yyyy-mm-dd>/<root session id>`); a window that starts before
+  its first day is not `complete`. A window over 366 days is refused
+  (`invalid_request`); rows older than 400 days are dropped; a row lists at most 50
+  sub-agent sessions and counts the rest; titles come from one `session::list` page
+  (null for the others).
+- `harness::context-items` lists `files`: what the conversation and its subagents read,
+  created, edited, deleted or moved, with line counts when known. Rows carry `path`,
+  `rel_path`, `actions`, `by`, `own`, `entry_id`, `last_at_ms`, `read_at_ms`, `count`,
+  `added`, `removed`, `from`, `stale` and `changed_by`; 200 at most, and
+  `truncated.files` counts the rest. The model's file paths are normalized (`.`, `..`,
+  double slashes) before they are keyed; a path outside the folder has no `rel_path`.
+- The harness notices when a file the agent read changed since: a `file-changed` notice
+  in the conversation, a line for the model, and `files[].stale`. It keeps a read ledger
+  per session, in a state scope of its own (`harness_read_ledger.<session_id>`, key
+  `ledger`: a session's 200 most recently read paths, deleted with the session; the 500
+  sessions that read most recently keep theirs), and the last writer of each path
+  (`harness_file_writers`, its 5,000 newest entries), and checks at each turn's first
+  step and before a `coder::update-file` to a file it read. Ledgers a pre-release build
+  kept in one scope (`harness_read_ledger`) move to their own at the start.
+- `harness::context-items` keeps its work per call to what changed: an unchanged
+  session's index is shared, not copied, and each session's files are summarized once
+  per change; the in-memory indexes are bounded by their size as well as their number
+  (256 sessions). Line counts are read only for the rows it sends, and a row with a
+  change the ide no longer has asks for no more. The subagent tree is listed a level at
+  a time, 8 lists at once. The shell's turn log and the read ledger a call read serve
+  the next calls until the conversation or a subagent changes, once they had all been
+  idle for 10 s (else for 3 s).
+- `harness::context-items` links include the pages the agent fetched
+  (`source: "fetched"`, `title`, `session_id`).
+- A conversation in a folder starts with the coder, shell and web::fetch contracts
+  preloaded (`folder_preload`), as many as fit in 10 % of its model's input window,
+  counted at three characters a token (the list's last ones are left out first); none
+  for a model with an input window under 32,000 tokens or one the router does not
+  list. An id several providers serve is sized by the smallest of their windows.
+- After a conversation's first turn the harness writes its title once
+  (`title_by: "harness"`), unless the person or the agent named it; a client's
+  provisional title (`title_by: "client"`) may be replaced. Chat settings say
+  `titles: "harness"`. An answer without a title is asked once more, and logged with
+  its stop reason and length only, never its text. A title call counts in the daily
+  usage only when it reports usage, and a failed one counts as failed. Conversations
+  with an `external_source` (imported, or from a channel) and automation sessions are
+  not titled.
+- Once, when a later turn of a root conversation ends with every sub-agent finished, the
+  harness writes the description it wrote after the first turn again, from the first
+  message and that turn's reply, unless the person or the agent changed it since
+  (`harness_description_at_ms` marks the harness's own).
+- An explicit request for sub-agents is treated as an instruction; `harness::send`
+  `options.parallel` asks the agent to split the request into sub-agents.
+- Retrying a sub-agent's failed turn wakes its parent again when it ends
+  (`harness::retry` `report_to_parent`, default true).
+- A child report's wake carries `origin.child_report`: `child_session_id`, `name`,
+  `status` (`done` or `failed`), `duration_ms`, and `error`, `reply_first_line` and
+  `stop_reason` when known.
+
+### Changed
+
+- `/compact` keeps the person's command as a `command` entry (with the time it was
+  sent), written only when a compaction starts; the start notice has its own id. One sent while another compaction
+  runs answers `busy` under the command's id, and a retry whose row is already there is
+  answered as a duplicate. Compaction notices carry `context_before` (and
+  `context_after`), and the start notice the `instructions`. A `/compact` that worked
+  reads "Compacted · 33k → 15k tokens".
+- `harness::metrics` no longer counts the history a side chat copied: a forked session
+  reports it apart as `forked`. The anonymous usage report stops taking that history as a
+  fork's baseline; a row an older version wrote drops it once.
+- `harness::harnesses::models` passes llm-router 1.7.0's pricing `tiers` through.
+- The default prompt asks for folder-relative `path:line` file references.
+- `harness::set-description` may replace a client's provisional title
+  (`title_by: "client"`).
+- A seeded `<preloaded_functions>` block (the folder preload, a child's contracts) is a
+  prompt-cache section of its own between the stable prefix and the session context, so
+  later conversations on the same profile and policy read it from the cache. Sessions
+  that started with the block in their session context keep it there.
+
+### Fixed
+
+- Per-session lock entries are dropped once unused, so they no longer pile up for the
+  life of the process.
+
 ## 1.14.0
 
 ### Added
@@ -25,6 +459,17 @@
 - Every session this worker creates (sends, sub-agents, side chats) records
   `harness: "iii"` through `session::create` / `session::ensure` (session-manager 1.4.0;
   an older one ignores it).
+
+### Fixed
+
+- A session `harness::send` starts for another client (a workflow node, a kit, the
+  CLI) now records the folder its first turn runs in and its model in the session's
+  metadata (`fs_scope.root`, and `model` as `provider::model`), as a console chat and a
+  spawned child do. The Chat read "Choose folder" and "Choose model" on such a chat,
+  since both lived on the turn record only; keys the session already names are kept,
+  and a side chat names no model of its own. A child `harness::spawn` creates records
+  its model the same way (its folder already was): the Chat read "Choose model" on a
+  child through its whole first turn, until a reply named one.
 
 ## 1.13.0
 

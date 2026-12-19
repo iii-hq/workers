@@ -35,7 +35,7 @@ import {
   Timer,
   X,
   XCircle,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useEffect, useReducer, useState } from 'react'
 import type { TraceFilterState } from '../hooks/useTraceFilters'
 import type { GroupByOption } from '../lib/groupTraces'

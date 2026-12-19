@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import { useCallback, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -71,7 +71,7 @@ export function WorkerConfigurationPanel({
                 type="button"
                 variant="outline"
                 onClick={() => void schemaQuery.refetch()}
-                className="wk-press shrink-0 font-inter"
+                className="wk-press shrink-0"
               >
                 <RefreshCw className="size-4" aria-hidden />
                 Retry

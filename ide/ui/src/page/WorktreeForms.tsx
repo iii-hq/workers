@@ -3,7 +3,7 @@
    confirmation that says what a forced removal would also delete. */
 
 import { Button, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
-import { GitMerge } from 'lucide-react'
+import { GitMerge } from '@iii-workers/icons'
 import { useState } from 'react'
 import { basename } from './paths'
 import type { BranchDeletion, CheckoutQuestion, ManyRemoval, MergeOptions, Removal } from './use-worktree-ops'

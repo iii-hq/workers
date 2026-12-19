@@ -558,6 +558,62 @@ snapshot). Pinned panes:
   is called off: `pending_global` goes, and the panes it waited for (and
   any in the way) say why in `move_error` ("The switch to Personal was
   called off: …").
+- Claude Code **outside tmux** on the new account's folder: its
+  **background sessions** (`claude --bg`, in no pane), the Chat's
+  conversations on that account (provider-claude-code runs a conversation
+  pinned to an account that is not global on that account's folder) or one
+  started by hand with that `CLAUDE_CONFIG_DIR`, and Claude Code in a
+  terminal outside tmux with that `CLAUDE_CONFIG_DIR`. The worker lists them
+  with Claude Code's own `claude agents --json --all`, run with the folder
+  as `CLAUDE_CONFIG_DIR`; the listing never starts Claude Code's background
+  service, and a folder is not listed at all where nothing can run (no
+  `jobs/`, no `daemon.lock`, no `sessions/<pid>.json`), where no sign-in
+  is (a switch to it is refused as `not_signed_in`), or without its
+  `.claude.json` (a listing there would write a first one). A terminal
+  session whose process is a tmux pane's Claude Code is left to the panes,
+  and a row whose process is gone holds nothing, nor does one whose pid
+  another program took since: a process that is not Claude Code (by its
+  name, its program, the script an interpreter runs or the native
+  install's executable), or one that started more than 5 seconds after the
+  row's `startedAt`. One that is working (a status other than `idle`: a
+  turn, its sub-agents included; or idle while its job reads `working` and
+  `jobs/<id>/state.json` lists a running sub-agent, `local_agent`, in
+  `inFlight`) or waiting on the person for a permission or a dialog
+  (`waitingFor`) makes the switch wait
+  as a pane in a turn does: the answer and `pending_global` name each one
+  in `waiting_for_sessions` (`id`, `pid-<pid>` for a terminal session;
+  `name`, `cwd`, `session_id`, `state`: `working` or `waiting`). A listing
+  that fails, or a row it can't read, holds the switch too, with
+  `sessions_error` saying why, rather than move a sign-in from under a
+  session at work. While the switch waits, the worker lists them again
+  every 10 seconds (before it takes the lock switches and moves share, so
+  they never wait on Claude Code) and finishes it once none is busy. After
+  5 minutes of listings that only failed (none showed a session at work),
+  it goes on anyway, logs a warning, and `last_switch.sessions_error` keeps
+  the failure it gave up on (also when the last listing then answers). A
+  pane that keeps the switch waiting meanwhile does not start that count
+  again. Stopping the panes takes seconds, so the folder is
+  listed once more, within 5 seconds, right before the sign-in moves: a
+  session at work by then (a message sent in the Chat meanwhile) puts the
+  stopped panes back, and the switch waits for it. Idle ones don't hold
+  it, nor does one whose reply ended with a question (Claude Code marks its
+  job `blocked`, with an `idle` status and no `waitingFor`: the person's
+  turn), nor an idle one whose job reads `working` with no sub-agent
+  running (a session woken by `claude attach` that waits for the person, a
+  job whose summing up failed; a file that can't be read counts as none):
+  a shell or a monitor left running in the background does not hold it (a
+  monitor may run for good), and should one wake the session after the
+  swap, the Chat says the sign-in moved and the next message moves it. The Chat runs a conversation pinned to the global account on
+  `~/.claude`, so each one moves there at its next message (one started by
+  hand stops working there: resume it without `CLAUDE_CONFIG_DIR`). A
+  conversation that keeps working, or starts again each time the last one
+  ends, keeps the switch waiting, as a busy pane does; switching to the
+  current global account calls it off. The rules never wait for one: they
+  pick another account, within 20 seconds of listings for all picks.
+  Known gaps: Claude Code in a terminal is listed only while the worker
+  finds a `claude` to ask, and a terminal session's row says nothing of a
+  permission it waits on (only `busy` or `idle`), so one waiting on the
+  person counts as working.
 - Pinned to the **old** account (they ran on `~/.claude`): idle ones restart
   on its folder (`restarted`); working ones finish their turn on `~/.claude`,
   now as the new account, and then restart on its folder (`after_turn`).
@@ -565,7 +621,11 @@ snapshot). Pinned panes:
   on its folder once it ends. One that can't be moved (inside another
   program, sharing a window before tmux 3.0, in copy mode) stays on
   `~/.claude`, so it runs as the new account: it follows the global account
-  from then on, counted in `following`, and its `move_error` says so.
+  from then on, counted in `following`, and its `move_error` says so. The
+  Chat's conversations on the old account ran on `~/.claude` while it was
+  global: one in a turn finishes it there, as the new account, and each
+  moves to the old account's folder at its next message. Nothing waits for
+  them: the swap fills that folder, it empties none they use.
 - Pinned to any other account: untouched.
 
 Errors come as one JSON object in the error's message, `{"code", "message",

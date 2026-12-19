@@ -1,7 +1,7 @@
 import { Badge, Button, Input, RawValueInput, SettingsField, SettingsList, SettingsSection, StatusPanel, Switch, type ConfigFormProps, type Host, type JsonValue } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { CredentialControl } from './credential'
 import { credentialSecretName } from './secrets'

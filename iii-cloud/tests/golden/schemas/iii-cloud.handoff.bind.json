@@ -1,0 +1,76 @@
+{
+  "description": "The page's own: the chat it opened for a hand-off, by the id the console gave it before its first send. The worker follows that chat and looks for no marker. ALREADY_BOUND when the hand-off has another chat. Agents never call it.",
+  "function_id": "iii-cloud::handoff::bind",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::handoff::bind` input: the chat the page opened for a hand-off, by the id the console gave it.",
+    "properties": {
+      "handoff_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "session_id"
+    ],
+    "title": "HandoffBindRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Intent": {
+        "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
+        "oneOf": [
+          {
+            "description": "Explain from what is known: read nothing new, change nothing.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Read the code, the logs and the evidence; change nothing, run nothing with side effects.",
+            "enum": [
+              "investigate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.",
+            "enum": [
+              "fix"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::agent::send` and `::answer` output.",
+    "properties": {
+      "intent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Intent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`send`: what the turn may do, as the worker decided it."
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "AgentSent",
+    "type": "object"
+  }
+}

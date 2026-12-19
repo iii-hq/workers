@@ -1,0 +1,76 @@
+{
+  "function_id": "harness::handoff::render",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "before_entry_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "before_entry_id",
+      "session_id"
+    ],
+    "title": "HandoffRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "anyOf": [
+      {
+        "$ref": "#/definitions/Handoff"
+      },
+      {
+        "type": "null"
+      }
+    ],
+    "definitions": {
+      "Handoff": {
+        "properties": {
+          "omitted": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Omitted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "Omitted": {
+        "properties": {
+          "count": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "from_entry_id": {
+            "type": "string"
+          },
+          "to_entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "from_entry_id",
+          "to_entry_id"
+        ],
+        "type": "object"
+      }
+    },
+    "title": "Nullable_Handoff"
+  }
+}

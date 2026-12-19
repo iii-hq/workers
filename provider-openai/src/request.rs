@@ -411,6 +411,32 @@ mod tests {
     }
 
     #[test]
+    fn large_responses_tool_sets_keep_optional_parameters_non_strict() {
+        let mut a = args();
+        a.model = "gpt-6.2-sol".into();
+        let schema = json!({
+            "type": "object",
+            "properties": { "optional": { "type": "string" } }
+        });
+        a.tools = (0..282)
+            .map(|i| AgentFunction {
+                name: format!("tool_{i}"),
+                description: "x".repeat(1100),
+                parameters: schema.clone(),
+                label: None,
+                execution_mode: None,
+            })
+            .collect();
+        let body = build_body(&a, ApiMode::Responses);
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), a.tools.len());
+        for tool in tools {
+            assert_eq!(tool["strict"], false);
+            assert_eq!(tool["parameters"], schema);
+        }
+    }
+
+    #[test]
     fn responses_body_uses_items_tools_and_reasoning_object() {
         let mut a = args();
         a.reasoning_effort = Some("high");

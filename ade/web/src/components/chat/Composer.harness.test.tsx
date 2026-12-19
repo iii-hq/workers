@@ -15,10 +15,7 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-async function mount(
-  harnessControls?: HarnessCapabilities,
-  extra: { harnessNote?: string; showSuggestions?: boolean } = {},
-) {
+async function mount(harnessControls?: HarnessCapabilities) {
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   roots.push(root)
@@ -38,7 +35,6 @@ async function mount(
         externalInput={false}
         harnessPicker={<button type="button" data-testid="harness-chip" />}
         harnessControls={harnessControls}
-        {...extra}
       />,
     ),
   )
@@ -81,17 +77,5 @@ describe('the composer’s controls follow the harness (chat harnesses D10)', ()
     expect(bar?.querySelector('[data-testid="harness-chip"]')).toBeTruthy()
     expect(bar?.querySelector('[aria-label^="model"]')).toBeNull()
     expect(bar?.querySelector('[aria-label="attach files"]')).toBeNull()
-  })
-
-  it('says who runs a new chat under the composer', async () => {
-    const container = await mount(undefined, {
-      harnessNote: 'iii runs this chat.',
-      showSuggestions: true,
-    })
-    expect(container.querySelector('[data-harness-note]')?.textContent).toBe(
-      'iii runs this chat.',
-    )
-    const later = await mount(undefined, { harnessNote: 'iii runs this chat.' })
-    expect(later.querySelector('[data-harness-note]')).toBeNull()
   })
 })

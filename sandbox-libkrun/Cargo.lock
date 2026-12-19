@@ -2889,6 +2889,7 @@ dependencies = [
  "notify",
  "oci-client",
  "oci-spec",
+ "reqwest 0.13.5",
  "schemars",
  "serde",
  "serde_json",

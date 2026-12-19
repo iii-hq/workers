@@ -7,8 +7,8 @@
    only sizes it. `children` is the strip's tail: the page hangs its
    overflow menu there. */
 
-import { Toggle, Tooltip } from '@iii-dev/console-ui'
-import { FileDiff, Files, GitBranch, History, Search } from 'lucide-react'
+import { Toggle, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
+import { FileDiff, Files, GitBranch, History, Search } from '@iii-workers/icons'
 import type { ComponentType, ReactNode } from 'react'
 
 export type SideView = 'files' | 'search' | 'scm' | 'timeline' | 'changes'
@@ -52,22 +52,27 @@ export function ActivityBar({
         const count = badges[id]
         const isActive = active === id
         return (
-          <Tooltip key={id} label={key === '' ? label : `${label} (${key})`}>
-            <Toggle
-              className="shui-activity-item"
-              aria-label={label}
-              pressed={isActive}
-              // Pressing the active view again is how the sidebar folds away
-              // (the page decides); the strip never holds an unpressed state.
-              onPressedChange={() => onSelect(id)}
-            >
-              <Icon aria-hidden className="shui-activity-icon" />
-              {count !== undefined && count > 0 ? (
-                <span className="shui-activity-badge" title={`${count} ${label.toLowerCase()} items`}>
-                  {count > 99 ? '99+' : count}
-                </span>
-              ) : null}
-            </Toggle>
+          <Tooltip key={id}>
+            <TooltipTrigger
+              render={
+                <Toggle
+                  className="shui-activity-item"
+                  aria-label={label}
+                  pressed={isActive}
+                  // Pressing the active view again is how the sidebar folds away
+                  // (the page decides); the strip never holds an unpressed state.
+                  onPressedChange={() => onSelect(id)}
+                >
+                  <Icon aria-hidden className="shui-activity-icon" />
+                  {count !== undefined && count > 0 ? (
+                    <span className="shui-activity-badge" title={`${count} ${label.toLowerCase()} items`}>
+                      {count > 99 ? '99+' : count}
+                    </span>
+                  ) : null}
+                </Toggle>
+              }
+            />
+            <TooltipContent side={orientation === 'vertical' ? 'right' : 'bottom'}>{key === '' ? label : `${label} (${key})`}</TooltipContent>
           </Tooltip>
         )
       })}

@@ -21,6 +21,11 @@ describe('resultSummary', () => {
     expect(resultSummary({ people: [{}, {}] })).toBe('2 people')
   })
 
+  it('keeps a noun that ends in ss whole', () => {
+    expect(resultSummary({ in_progress: ['A'] })).toBe('1 in progress')
+    expect(resultSummary({ classes: [{}] })).toBe('1 class')
+  })
+
   it('says the state of a status report instead of counting its side list', () => {
     // harness::status on a child session: its own `children` is empty,
     // which read as "0 childrens" beside a sub-agent that exists.
@@ -125,6 +130,18 @@ describe('normalizeRowSummary', () => {
   it('refuses a summary with no title', () => {
     for (const value of [null, 'x', [], {}, { title: '  ' }, { title: 3 }]) {
       expect(normalizeRowSummary(value)).toBeNull()
+    }
+  })
+
+  it('keeps failed only when it is true', () => {
+    expect(normalizeRowSummary({ title: 't', failed: true })).toEqual({
+      title: 't',
+      failed: true,
+    })
+    for (const failed of [false, 'true', 1, {}]) {
+      expect(normalizeRowSummary({ title: 't', failed })).toEqual({
+        title: 't',
+      })
     }
   })
 

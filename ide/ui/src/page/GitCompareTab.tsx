@@ -5,7 +5,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import { useCallback, useMemo, useState } from 'react'
 import { glyphColor, glyphOf } from './CommitGraph'
 import { type FilesView, GitCommitDetails } from './GitCommitDetails'

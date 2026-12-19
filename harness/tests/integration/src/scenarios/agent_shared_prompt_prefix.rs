@@ -104,8 +104,11 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .system_prompt_regex("^You are the integration lead\\.")
                     .messages_subset([
                         json!({ "role": "user" }),
+                        // The direct `harness::spawn` call is recorded as the
+                        // `agent_call` it ran as (the profile exposes the wrapper).
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-peer", "function_id": SPAWN }
+                            { "type": "function_call", "id": "call-peer",
+                              "function_id": "agent_call", "arguments": { "function": SPAWN } }
                         ] }),
                         json!({ "role": "function_result", "function_call_id": "call-peer",
                                 "is_error": false }),
@@ -122,8 +125,11 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .system_prompt_regex("^You are the integration lead\\.")
                     .messages_subset([
                         json!({ "role": "user" }),
+                        // The direct `harness::spawn` call is recorded as the
+                        // `agent_call` it ran as (the profile exposes the wrapper).
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-peer", "function_id": SPAWN }
+                            { "type": "function_call", "id": "call-peer",
+                              "function_id": "agent_call", "arguments": { "function": SPAWN } }
                         ] }),
                         json!({ "role": "function_result", "function_call_id": "call-peer" }),
                         json!({ "role": "assistant" }),

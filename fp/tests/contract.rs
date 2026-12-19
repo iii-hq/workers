@@ -85,11 +85,11 @@ fn transforms_cover_the_lodash_surface() {
     assert_eq!(util::join(json!(["a", "b"]), "-").unwrap(), json!("a-b"));
     assert_eq!(util::uniq(json!([1, 1, 2])).unwrap(), json!([1, 2]));
     assert_eq!(
-        util::uniq_by(json!([{"id": 1, "n": 1}, {"id": 1, "n": 2}]), "/id").unwrap(),
+        util::uniq_by(json!([{"id": 1, "n": 1}, {"id": 1, "n": 2}]), "/id", false).unwrap(),
         json!([{"id": 1, "n": 1}])
     );
     assert_eq!(
-        util::difference_by(json!([[{"id": 1}, {"id": 2}], [{"id": 1}]]), "/id").unwrap(),
+        util::difference_by(json!([[{"id": 1}, {"id": 2}], [{"id": 1}]]), "/id", false).unwrap(),
         json!([{"id": 2}])
     );
     assert_eq!(util::size(&json!("héllo")).unwrap(), json!(5));

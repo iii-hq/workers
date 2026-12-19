@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   expandSlashInvocations,
+  fetchHarnessCommands,
   fuzzyFilterSlash,
   loadedSkillIds,
   mergeSlashEntries,
@@ -13,6 +14,40 @@ import {
   slashChip,
   slashCommandLabel,
 } from './slash-commands'
+
+const call = vi.hoisted(() => vi.fn())
+vi.mock('./iii-client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getIiiClient: async () => ({ call }),
+}))
+
+describe('fetchHarnessCommands', () => {
+  it("reads the harness's commands as plain-text entries", async () => {
+    call.mockResolvedValueOnce({
+      harness: 'acp-codex',
+      commands: [
+        { name: 'review', description: 'Review the changes', input_hint: 'x' },
+        { name: 'init' },
+        { name: '' },
+        { description: 'no name' },
+        'not a row',
+        null,
+      ],
+    })
+    expect(await fetchHarnessCommands('acp-codex')).toEqual([
+      { command: '/review', description: 'Review the changes', text: true },
+      { command: '/init', description: '', text: true },
+    ])
+    expect(call).toHaveBeenCalledWith('harness::harnesses::commands', {
+      harness: 'acp-codex',
+    })
+  })
+
+  it('an answer without a list is no commands', async () => {
+    call.mockResolvedValueOnce({})
+    expect(await fetchHarnessCommands('acp-codex')).toEqual([])
+  })
+})
 
 describe('parseCompactCommand', () => {
   it('the bare command compacts with no guidance', () => {
@@ -110,6 +145,11 @@ describe('mergeSlashEntries', () => {
     expect(merged.slice(0, SLASH_COMMANDS.length)).toEqual(SLASH_COMMANDS)
     expect(merged.filter((c) => c.command === '/compact')).toHaveLength(1)
     expect(merged.some((c) => c.command === '/skill:review-pr')).toBe(true)
+  })
+
+  it('without built-ins a harness keeps its own /compact', () => {
+    const own = { command: '/compact', description: 'the agent compacts' }
+    expect(mergeSlashEntries([own], [])).toEqual([own])
   })
 })
 

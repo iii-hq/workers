@@ -152,33 +152,33 @@
 .nui-root .nui-t-body {
   font-size: 14px;
   line-height: 20px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 .nui-root .nui-t-strong {
   font-size: 14px;
   line-height: 20px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 .nui-root .nui-t-large {
   font-size: 16px;
   line-height: 24px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 .nui-root .nui-t-small {
   font-size: 12px;
   line-height: 16px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 .nui-root .nui-t-smallStrong {
   font-size: 12px;
   line-height: 16px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 .nui-root .nui-t-micro {
   font-family: var(--nui-font-ui-mono);
   font-size: 11px;
   line-height: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-feature-settings:
@@ -188,19 +188,19 @@
 .nui-root .nui-t-heading {
   font-size: 16px;
   line-height: 22px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
 }
 .nui-root .nui-t-title {
   font-size: 18px;
   line-height: 24px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
 }
 .nui-root .nui-t-display {
   font-size: 28px;
   line-height: 32px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.02em;
 }
 .nui-root .nui-t-code,

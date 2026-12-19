@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::chat::pricing::fill_cost_usd;
 use crate::types::events::Usage;
-use crate::types::model::{Model, Pricing};
+use crate::types::model::{Model, PriceTier, Pricing};
 
 /// The default route; never sent upstream.
 pub const STANDARD: &str = "standard";
@@ -136,6 +136,18 @@ pub fn scaled_card(card: &Pricing, factor: f64) -> Pricing {
         output: scale(card.output),
         cache_read: scale(card.cache_read),
         cache_write: scale(card.cache_write),
+        tiers: card.tiers.as_ref().map(|tiers| {
+            tiers
+                .iter()
+                .map(|tier| PriceTier {
+                    above_prompt_tokens: tier.above_prompt_tokens,
+                    input: scale(tier.input),
+                    output: scale(tier.output),
+                    cache_read: scale(tier.cache_read),
+                    cache_write: scale(tier.cache_write),
+                })
+                .collect()
+        }),
     }
 }
 
@@ -294,6 +306,7 @@ mod tests {
             output: Some(4.0),
             cache_read: None,
             cache_write: None,
+            tiers: None,
         };
         let mut fast = FastRequest::new(Some(card.clone()));
         assert_eq!(fast.note_tier("priority"), None);
@@ -321,12 +334,31 @@ mod tests {
                     input: Some(1.5),
                     output: None,
                     cache_read: Some(0.1),
-                    cache_write: None
+                    cache_write: None,
+                    tiers: None,
                 },
                 2.0
             )
             .input,
             Some(3.0)
+        );
+        // A long-prompt tier is scaled with the card.
+        let tiered = scaled_card(
+            &Pricing {
+                input: Some(1.0),
+                tiers: Some(vec![PriceTier {
+                    above_prompt_tokens: 100_000,
+                    input: Some(5.0),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+            2.0,
+        );
+        let tier = &tiered.tiers.unwrap()[0];
+        assert_eq!(
+            (tier.above_prompt_tokens, tier.input, tier.output),
+            (100_000, Some(10.0), None)
         );
     }
 

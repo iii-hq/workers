@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.7.0
+
+### Added
+
+- **Pricing tiers.** Model `pricing` may carry `tiers`, the prices past a
+  prompt size: `[{above_prompt_tokens, input?, output?, cache_read?,
+  cache_write?}]`, USD per million tokens like the base card, lowest threshold
+  first. `router::models::list` and `router::models::get` return them as the
+  provider published them; a speed tier's scaled card scales them too. The
+  field is written only when present, so a card without tiers reads and writes
+  as before. The router still fills a missing `cost_usd` from the base card.
+
+### Changed
+
+- **No `max_tokens` default in the provider schema.** The default provider
+  slice's `max_tokens` has no `default` (a settings form used to pre-fill the
+  provider's 8192, and a saved value caps every request): empty means the
+  model's maximum. Its description says so. A provider's declared value is
+  still the runtime fallback under `output_token_max` for a model whose
+  ceiling is unknown.
+
 ## 1.6.0
 
 An account's usage limit is told apart from a busy moment. Earlier versions were

@@ -281,7 +281,8 @@ fn caps_mark_the_lists_truncated() {
         Truncated {
             links: Some(true),
             attachments: Some(true),
-            images: Some(true)
+            images: Some(true),
+            files: None,
         }
     );
     let (.., truncated) = lists(&[say("e", "user", "https://a.example.com")], json!({}));
@@ -392,23 +393,62 @@ fn incremental_scanning_equals_a_full_scan() {
 }
 
 #[test]
-fn the_index_keeps_64_sessions() {
+fn the_index_keeps_256_sessions() {
     let cache = ContextIndex::default();
-    for i in 0..70 {
-        cache.put(&format!("s{i}"), SessionIndex::default());
+    for i in 0..260 {
+        cache.put(&format!("s{i}"), Arc::new(SessionIndex::default()));
     }
-    assert_eq!(cache.len(), 64);
-    // A put refreshes recency: s6 survives the next eviction.
-    cache.put(
-        "s6",
-        SessionIndex {
-            scanned: true,
-            ..SessionIndex::default()
-        },
-    );
-    cache.put("s70", SessionIndex::default());
-    assert!(cache.take("s6").scanned);
-    assert_eq!(cache.len(), 64);
+    assert_eq!(cache.len(), INDEX_SESSIONS);
+    // A read refreshes recency: s6 survives the next eviction.
+    assert!(cache.get("s6").is_some());
+    cache.put("s260", Arc::new(SessionIndex::default()));
+    assert!(cache.get("s6").is_some());
+    assert!(cache.get("s4").is_none(), "the least recently used went");
+    assert!(cache.get("s5").is_some());
+    assert_eq!(cache.len(), INDEX_SESSIONS);
+    cache.forget("s6");
+    assert!(cache.get("s6").is_none());
+}
+
+/// A session past the weight bound evicts the least recently used; one
+/// heavier than the bound stays, alone.
+#[test]
+fn the_index_is_bounded_by_weight() {
+    let heavy = |n: usize| {
+        let items: Vec<Value> = (0..n)
+            .map(|i| {
+                say(
+                    &format!("e{i}"),
+                    "user",
+                    &format!("https://example.com/{i}"),
+                )
+            })
+            .collect();
+        Arc::new(scan(&items))
+    };
+    let index = heavy(1_000);
+    assert_eq!(index.weight, 2_000, "each entry and its link");
+    let cache = ContextIndex::default();
+    let per = INDEX_WEIGHT / 2_000;
+    for i in 0..per {
+        cache.put(&format!("s{i}"), index.clone());
+    }
+    assert_eq!(cache.len(), per);
+    assert_eq!(cache.weight(), INDEX_WEIGHT);
+    cache.put("one-more", index.clone());
+    assert_eq!(cache.len(), per);
+    assert!(cache.get("s0").is_none());
+    assert!(cache.weight() <= INDEX_WEIGHT);
+
+    let giant = heavy(INDEX_WEIGHT / 2 + 1);
+    cache.put("giant", giant.clone());
+    assert_eq!(cache.len(), 1, "alone");
+    assert_eq!(cache.weight(), giant.weight);
+    // Rescanning the last entry takes its weight out before adding it again.
+    let mut grown = (*giant).clone();
+    let last = format!("e{}", INDEX_WEIGHT / 2);
+    grown.apply(&[say(&last, "user", "no link now")], true);
+    assert_eq!(grown.weight, giant.weight - 2, "the entry and its link");
 }
 
 #[test]
@@ -427,4 +467,354 @@ fn hosts_and_urls() {
         ["https://a.example.com/q?x=1"]
     );
     assert!(parse_pull_request_url("https://github.com/o/r/issues/1").is_none());
+}
+
+// ── fetched pages (chat-ux W3.4) ──
+
+fn fetch_call(id: &str, call: &str, url: &str, format: Option<&str>, at: i64) -> Value {
+    let mut payload = json!({ "url": url });
+    if let Some(format) = format {
+        payload["format"] = json!(format);
+    }
+    json!({ "entry_id": id, "message": {
+        "role": "assistant", "timestamp": at,
+        "content": [{ "type": "function_call", "id": call, "function_id": "agent_call",
+                      "arguments": { "function": "web::fetch", "payload": payload } }],
+    }})
+}
+
+fn fetched(id: &str, call: &str, details: Value, at: i64) -> Value {
+    let mut item = result(id, call, "web::fetch", json!([]), details);
+    item["message"]["timestamp"] = json!(at);
+    item
+}
+
+const NODE_PAGE: &str = "https://nodejs.org/en/about/previous-releases";
+
+fn node_page() -> Value {
+    json!({ "ok": true, "status": 200, "transformed": "markdown", "response_format": "text",
+            "body": "Skip to content\n\n# Node.js Releases\n\nNode.js 26 reaches end of life on…" })
+}
+
+#[test]
+fn fetched_links_listed() {
+    let items = [
+        say(
+            "e1",
+            "user",
+            "When does Node 26 reach end of life? See https://nodejs.org/en/about/previous-releases",
+        ),
+        fetch_call("a1", "f1", NODE_PAGE, Some("markdown"), 2),
+        fetched("r1", "f1", node_page(), 3),
+        fetch_call("a2", "f2", "https://api.example.com/v1/status", None, 4),
+        fetched(
+            "r2",
+            "f2",
+            json!({ "ok": true, "status": 200, "body": "{\"up\":true}" }),
+            5,
+        ),
+    ];
+    let (_, links, ..) = lists(&items, json!({}));
+    let rows: Vec<_> = links
+        .iter()
+        .map(|l| {
+            (
+                l.url.as_str(),
+                l.source.as_str(),
+                l.title.as_deref(),
+                l.entry_id.as_str(),
+                l.count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "https://api.example.com/v1/status",
+                "fetched",
+                None,
+                "r2",
+                1
+            ),
+            (NODE_PAGE, "fetched", Some("Node.js Releases"), "r1", 2),
+        ],
+        "named and fetched is one fetched row; the entry is the call's result"
+    );
+    assert!(links.iter().all(|l| l.session_id.is_none()));
+    let wire = serde_json::to_value(&links[1]).unwrap();
+    assert_eq!(wire["source"], "fetched");
+    assert!(wire.get("session_id").is_none());
+    // A row read back without `source` (an older harness) is a text row.
+    let old: LinkItem = serde_json::from_value(json!({
+        "url": "https://a.example.com", "host": "a.example.com", "entry_id": "e1", "count": 1 }))
+    .unwrap();
+    assert_eq!(old.source, "text");
+    let (_, text_only, ..) = lists(&items[..1], json!({}));
+    assert_eq!(text_only[0].source, "text");
+}
+
+#[test]
+fn fetched_link_from_subagent_has_session_id() {
+    let parent = scan(&[
+        say(
+            "e1",
+            "user",
+            "Use a subagent to find when Node 26 reaches end of life.",
+        ),
+        say(
+            "e3",
+            "assistant",
+            "Node 26 reaches end of life in April 2029.",
+        ),
+    ]);
+    assert!(parent.entries.is_empty(), "no link of its own");
+    let child = scan(&[
+        fetch_call("c_a1", "f1", NODE_PAGE, Some("markdown"), 5_000),
+        fetched("c_r1", "f1", node_page(), 6_000),
+        say(
+            "c_e2",
+            "assistant",
+            "End of life: April 2029, per https://nodejs.org/en/about/previous-releases",
+        ),
+    ]);
+    let children = fetched_links(&child, "s_child");
+    assert_eq!(children.len(), 1, "a subagent's text mentions stay its own");
+    let (links, truncated) = links_with(&parent, &children);
+    assert_eq!(truncated, None);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].url, NODE_PAGE);
+    assert_eq!(links[0].source, "fetched");
+    assert_eq!(links[0].session_id.as_deref(), Some("s_child"));
+    assert_eq!(
+        links[0].entry_id, "c_r1",
+        "the call's result, in the subagent"
+    );
+    assert_eq!(links[0].title.as_deref(), Some("Node.js Releases"));
+
+    // Named in this conversation too: one row, anchored here, still fetched.
+    let named = scan(&[say(
+        "e1",
+        "user",
+        "Check https://nodejs.org/en/about/previous-releases with a subagent",
+    )]);
+    let mut named = named;
+    named.entries[0].at_ms = 1_000;
+    let (links, _) = links_with(&named, &children);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].source, "fetched");
+    assert_eq!(links[0].session_id, None);
+    assert_eq!(links[0].entry_id, "e1");
+    assert_eq!(links[0].count, 2);
+}
+
+#[test]
+fn redirect_final_url() {
+    let items = [
+        fetch_call(
+            "a1",
+            "f1",
+            "https://nodejs.org/releases",
+            Some("markdown"),
+            2,
+        ),
+        fetched(
+            "r1",
+            "f1",
+            json!({ "ok": true, "status": 200, "transformed": "markdown",
+                    "body": "## Previous releases\n…",
+                    "redirect_chain": ["https://nodejs.org/releases"],
+                    "final_url": NODE_PAGE }),
+            3,
+        ),
+        // An older web worker: no `final_url`, so the request URL.
+        fetch_call("a2", "f2", "https://example.com/old", None, 4),
+        fetched(
+            "r2",
+            "f2",
+            json!({ "ok": true, "status": 200, "body": "moved",
+                    "redirect_chain": ["https://example.com/old"] }),
+            5,
+        ),
+    ];
+    let (_, links, ..) = lists(&items, json!({}));
+    assert_eq!(
+        links
+            .iter()
+            .map(|l| (l.url.as_str(), l.title.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("https://example.com/old", None),
+            (NODE_PAGE, Some("Previous releases")),
+        ]
+    );
+}
+
+#[test]
+fn failed_fetch_ignored() {
+    let mut errored = fetched(
+        "r1",
+        "f1",
+        json!({ "ok": true, "status": 200, "body": "x" }),
+        3,
+    );
+    errored["message"]["is_error"] = json!(true);
+    let items = [
+        fetch_call("a1", "f1", "https://a.example.com/x", None, 2),
+        errored,
+        fetch_call("a2", "f2", "https://b.example.com/x", None, 4),
+        fetched(
+            "r2",
+            "f2",
+            json!({ "ok": false, "error": "timeout", "message": "timed out" }),
+            5,
+        ),
+        fetch_call("a3", "f3", "https://c.example.com/missing", None, 6),
+        fetched(
+            "r3",
+            "f3",
+            json!({ "ok": true, "status": 404, "body": "Not Found" }),
+            7,
+        ),
+        fetch_call("a4", "f4", "http://127.0.0.1:3000/health", None, 8),
+        fetched(
+            "r4",
+            "f4",
+            json!({ "ok": true, "status": 200, "body": "ok" }),
+            9,
+        ),
+    ];
+    let (_, links, ..) = lists(&items, json!({}));
+    assert_eq!(
+        links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(),
+        ["http://127.0.0.1:3000/health"],
+        "only the fetch that came back 2xx/3xx"
+    );
+    assert_eq!(
+        first_heading("text\n#hashtag\n### Real one ##\n# Later"),
+        Some("Real one".into())
+    );
+    assert_eq!(first_heading("no heading"), None);
+}
+
+/// The PR cache is bounded: the expired readings go first, then the oldest.
+#[test]
+fn the_pr_cache_is_bounded() {
+    let mut cache: HashMap<String, PrCacheEntry> = HashMap::new();
+    let old = Instant::now() - PR_TTL - Duration::from_secs(1);
+    cache.insert("expired".into(), (old, None));
+    let now = Instant::now();
+    cache.insert("fresh-0".into(), (now, None));
+    cache.insert("fresh-1".into(), (now + Duration::from_millis(1), None));
+    remember_pr(
+        &mut cache,
+        "new-0".into(),
+        (now + Duration::from_millis(2), None),
+        3,
+    );
+    assert_eq!(cache.len(), 3);
+    assert!(!cache.contains_key("expired"));
+    remember_pr(
+        &mut cache,
+        "new-1".into(),
+        (now + Duration::from_millis(3), None),
+        3,
+    );
+    assert_eq!(cache.len(), 3);
+    assert!(!cache.contains_key("fresh-0"), "the oldest went");
+    // Reading one again replaces it in place.
+    remember_pr(
+        &mut cache,
+        "new-1".into(),
+        (now + Duration::from_millis(4), None),
+        3,
+    );
+    assert_eq!(cache.len(), 3);
+}
+
+fn descendant(id: &str, message_count: u64, updated_at: i64, status: &str) -> Descendant {
+    Descendant {
+        summary: SessionSummary {
+            session_id: id.into(),
+            status: Some(status.into()),
+            message_count,
+            updated_at,
+            ..SessionSummary::default()
+        },
+        by: files::FileBy {
+            session_id: id.into(),
+            name: None,
+        },
+        link_entry_id: None,
+    }
+}
+
+/// The tree's state changes with any of its sessions, and tells its newest
+/// change and whether one of them works.
+#[test]
+fn the_tree_state_follows_every_session() {
+    let root = descendant("s", 10, 100, "done").summary;
+    let children = vec![
+        descendant("s_a", 4, 300, "done"),
+        descendant("s_b", 2, 200, "done"),
+    ];
+    let (key, newest, working) = tree_state(&root, &children);
+    assert_eq!((newest, working), (300, false));
+    assert_eq!(tree_state(&root, &children).0, key);
+    for changed in [
+        vec![descendant("s_a", 5, 300, "done"), children[1].clone()],
+        vec![descendant("s_a", 4, 301, "done"), children[1].clone()],
+        vec![children[0].clone()],
+    ] {
+        assert_ne!(tree_state(&root, &changed).0, key);
+    }
+    let busy = vec![children[0].clone(), descendant("s_b", 2, 200, "working")];
+    let (busy_key, _, working) = tree_state(&root, &busy);
+    assert!(working);
+    assert_ne!(busy_key, key);
+}
+
+fn inputs(key: u64, settled: bool, read_at: Instant, turn_files: usize) -> FilesInputs {
+    let file = files::TurnFile {
+        path: "/w/a.ts".into(),
+        action: files::Action::Edited,
+        by: None,
+        at_ms: 1,
+        entry_id: "e_t_1_0_assistant".into(),
+    };
+    FilesInputs {
+        key,
+        read_at,
+        settled,
+        turn_files: Arc::new(vec![file; turn_files]),
+        stale: Arc::new(files::StalePaths::new()),
+    }
+}
+
+/// Settled inputs serve until the tree changes; others only for a moment.
+#[test]
+fn the_inputs_serve_until_the_tree_changes() {
+    let now = Instant::now();
+    let Some(past) = now.checked_sub(INPUTS_TTL + Duration::from_millis(10)) else {
+        return;
+    };
+    assert!(inputs(1, true, past, 0).serves(1));
+    assert!(!inputs(1, true, now, 0).serves(2));
+    assert!(inputs(1, false, now, 0).serves(1));
+    assert!(!inputs(1, false, past, 0).serves(1));
+}
+
+#[test]
+fn the_inputs_cache_is_bounded() {
+    let mut cache = InputsCache::default();
+    for i in 0..=INPUTS_SESSIONS {
+        cache.put(&format!("s{i}"), inputs(1, true, Instant::now(), 1));
+    }
+    assert_eq!(cache.map.len(), INPUTS_SESSIONS);
+    assert!(!cache.map.contains_key("s0"));
+    cache.put("big", inputs(1, true, Instant::now(), INPUTS_WEIGHT));
+    assert_eq!(cache.map.len(), 1);
+    assert_eq!(cache.weight, INPUTS_WEIGHT + 1);
+    cache.remove("big");
+    assert_eq!((cache.map.len(), cache.weight), (0, 0));
 }

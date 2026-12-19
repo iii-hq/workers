@@ -12,6 +12,16 @@
  * (harness::on-turn-completed).
  */
 
+import { errorCode } from '@iii-dev/console-ui/format'
+import type {
+  ChecklistItem,
+  ChecklistState,
+  FinishedChecklist,
+} from '@/components/chat/checklist/checklist'
+import {
+  type PlacedFileBlock,
+  placeFileBlocks,
+} from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
@@ -31,7 +41,6 @@ import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
 import {
   getTurnStatus,
-  type HarnessFileBlock,
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
   type HarnessSendRequest,
@@ -45,14 +54,17 @@ import {
 import {
   disposeSessionObserver,
   listSessionObservers,
+  listWaitingSessions,
   type SessionObserverInfo,
 } from './observers'
+import { parseProjectError } from './projects'
 import {
   isTerminalSource,
   type TurnSourceEvent,
   translateTurnSource,
 } from './translate'
 import {
+  startAnyObserversChangedSubscription,
   startAskEventsSubscription,
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
@@ -65,6 +77,7 @@ import type {
   ChatStreamOptions,
   CompactResult,
   ContextUsageReport,
+  HarnessSwitchResult,
   QueuedMessagePreview,
   StreamEvent,
 } from './types'
@@ -195,7 +208,7 @@ export function buildMessageInput(
   prompt: string,
   attachedBlocks: string[],
   attachedImages: HarnessImageBlock[] = [],
-  attachedFiles: HarnessFileBlock[] = [],
+  attachedFiles: PlacedFileBlock[] = [],
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -204,18 +217,21 @@ export function buildMessageInput(
   ) {
     return prompt
   }
+  // A reference whose chip sat inside the words goes between the text blocks
+  // at that point, so the transcript keeps where it was (placement.ts); the
+  // harness turns each into its `<attachment>` note in place.
+  const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
   return {
     role: 'user' as const,
     content: [
       // Images last: the text says what was asked, and a provider that trims
       // content to fit its own window should drop pixels before the question.
-      // File references sit between: they cost the model nothing (the harness
-      // strips them) and belong with the text that describes the same files.
-      ...[prompt, ...attachedBlocks].map((text) => ({
-        type: 'text' as const,
-        text,
-      })),
-      ...attachedFiles,
+      // The other file references sit between: they cost the model nothing
+      // (the harness strips them) and belong with the text that describes
+      // the same files.
+      ...lead,
+      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...rest,
       ...attachedImages,
     ],
     timestamp: Date.now(),
@@ -476,6 +492,7 @@ async function* realStream(
   signal?.addEventListener('abort', onAbort, { once: true })
 
   let kickoffError: Error | null = null
+  let kickoffCode: string | undefined
   try {
     // Reconnect recovery: rebuild any pending-approval cards a prior turn left
     // held (e.g. resending after a reload). Best-effort; skipped without the gate.
@@ -510,6 +527,7 @@ async function* realStream(
       .then((response) => push({ kind: 'send-resolved', response }))
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
+        kickoffCode = errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
@@ -524,6 +542,7 @@ async function* realStream(
           kind: 'stop-reason',
           reason: 'error',
           message: `harness::send failed — ${err.message}`,
+          ...(kickoffCode ? { code: kickoffCode } : {}),
         }
         yield { kind: 'assistant-end' }
         return
@@ -594,6 +613,56 @@ async function realContextUsage(
   return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
 }
 
+const CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'completed'])
+const nonEmpty = (v: unknown): v is string =>
+  typeof v === 'string' && v.length > 0
+
+/** The well-formed steps of a wire list; none when it is not an array. */
+function checklistItems(raws: unknown): ChecklistItem[] {
+  if (!Array.isArray(raws)) return []
+  const items: ChecklistItem[] = []
+  for (const raw of raws as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue
+    const { label, status, group, detail } = raw as Record<string, unknown>
+    if (!nonEmpty(label) || !CHECKLIST_STATUSES.has(status as string)) continue
+    items.push({
+      label,
+      status: status as ChecklistItem['status'],
+      ...(nonEmpty(group) ? { group } : {}),
+      ...(nonEmpty(detail) ? { detail } : {}),
+    })
+  }
+  return items
+}
+
+/**
+ * `harness::status` → `todo`: the agent's current list and the lists it
+ * finished. Read defensively, keeping only well-formed steps; a list left
+ * with no step is none. A harness that sends no `finished` has none. A
+ * failed read rejects, so the view keeps the lists it has.
+ */
+async function realChecklist(sessionId: string): Promise<ChecklistState> {
+  const client = await getIiiClient()
+  const status = await getTurnStatus(client, sessionId)
+  const todo = status?.todo
+  const items = checklistItems(todo?.items)
+  const finished: FinishedChecklist[] = []
+  const lists: unknown = todo?.finished
+  for (const raw of Array.isArray(lists) ? (lists as unknown[]) : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const at = (raw as { finished_at_ms?: unknown }).finished_at_ms
+    const done = checklistItems((raw as { items?: unknown }).items)
+    if (typeof at !== 'number' || !Number.isFinite(at) || done.length === 0)
+      continue
+    finished.push({ items: done, finishedAt: at })
+  }
+  return {
+    list: items.length > 0 ? { items } : null,
+    // The wire is oldest first; the pane lists the newest first.
+    finished: finished.reverse(),
+  }
+}
+
 /** `harness::unqueue` — pull a still-parked message back out of the queue.
  *  `false` when it was no longer parked (it already went to the agent). */
 async function realRemoveQueued(
@@ -608,6 +677,25 @@ async function realRemoveQueued(
   return res?.removed !== false
 }
 
+/** `harness::move_queued` — reorder a still-parked message (before another
+ *  row, or to the end). `false` when it was no longer parked. */
+async function realMoveQueued(
+  sessionId: string,
+  entryId: string,
+  beforeEntryId: string | null,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ moved?: boolean } | null>(
+    'harness::move_queued',
+    {
+      session_id: sessionId,
+      entry_id: entryId,
+      ...(beforeEntryId ? { before_entry_id: beforeEntryId } : {}),
+    },
+  )
+  return res?.moved === true
+}
+
 /**
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
@@ -620,7 +708,7 @@ async function realEditQueued(
   opts?: {
     attachedBlocks?: string[]
     attachedImages?: HarnessImageBlock[]
-    attachedFiles?: HarnessFileBlock[]
+    attachedFiles?: PlacedFileBlock[]
   },
 ): Promise<void> {
   const client = await getIiiClient()
@@ -690,6 +778,32 @@ function realOnObserversChanged(
     off?.()
     offConn?.()
   }
+}
+
+/** `harness::on-observers-changed` for every session, with the same
+ *  reconnect catch-up as `realOnObserversChanged`. */
+function realOnAnyObserversChanged(onEvent: () => void): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startAnyObserversChangedSubscription(client, onEvent)
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConn?.()
+  }
+}
+
+async function realListWaitingSessions() {
+  return listWaitingSessions(await getIiiClient())
 }
 
 /** States of a `harness::ask` entry that still wait on the person. */
@@ -1025,12 +1139,44 @@ async function realCompactSession(
   }
 }
 
+async function realSwitchHarness(
+  sessionId: string,
+  harness: string,
+): Promise<HarnessSwitchResult> {
+  try {
+    const client = await getIiiClient()
+    const outcome = await client.call<{ from?: string; to?: string } | null>(
+      'harness::switch',
+      { session_id: sessionId, harness },
+      // The switch waits for the session lock and gives release 15 s, past
+      // the SDK's default 30 s invocation timeout.
+      { timeoutMs: 60_000 },
+    )
+    return {
+      status: 'switched',
+      from: outcome?.from ?? '',
+      to: outcome?.to ?? harness,
+    }
+  } catch (err) {
+    const parsed = parseProjectError(err)
+    return {
+      status: 'refused',
+      code: parsed?.code ?? null,
+      message: parsed?.message ?? errText(err),
+    }
+  }
+}
+
 /**
  * `/compact` typed in the chat: sent through `harness::send` like any message,
  * which runs it as a server-side compaction instead of a turn. It resolves once
  * the harness accepted it; progress and outcome arrive as session events every
- * client sees — the start notice takes this message's `e_idem_` entry id, so
- * the optimistic `/compact` row turns into it.
+ * client sees. The harness keeps the command as a `command` row under this
+ * message's `e_idem_` entry id, which the optimistic `/compact` row becomes
+ * (the same row, live or re-read); the start notice and the outcome have ids
+ * of their own. A `/compact` sent while another compaction runs writes no row:
+ * its `busy` notice takes that id instead. A harness before 1.15 gave the id
+ * to the start notice.
  */
 async function realSendCompactCommand(
   sessionId: string,
@@ -1055,12 +1201,16 @@ export const realBackend: ChatBackend = {
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
   contextUsage: realContextUsage,
+  checklist: realChecklist,
   removeQueued: realRemoveQueued,
+  moveQueued: realMoveQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,
   listObservers: realListObservers,
   onObserversChanged: realOnObserversChanged,
+  listWaitingSessions: realListWaitingSessions,
+  onAnyObserversChanged: realOnAnyObserversChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,
@@ -1071,5 +1221,6 @@ export const realBackend: ChatBackend = {
   abortRun: realAbortRun,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }

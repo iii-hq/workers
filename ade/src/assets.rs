@@ -5,8 +5,10 @@
 //!
 //! - [`index_handler`] — serves the SPA shell at `/`.
 //! - [`manifest_handler`] and [`service_worker_handler`] — serve the
-//!   installable-PWA metadata without long-lived caching.
-//! - [`icon_handler`] — serves install icons with immutable caching.
+//!   installable-PWA metadata without long-lived caching. `/sw.js` carries
+//!   the shell's hash, so each release installs a new service worker.
+//! - [`icon_handler`] — serves install icons revalidated on every load:
+//!   their names stay fixed while their bytes change between releases.
 //! - [`asset_handler`] — serves `/assets/<file>` with an
 //!   `immutable` cache header (Vite emits content-hashed filenames).
 //!
@@ -45,7 +47,13 @@ pub async fn manifest_handler() -> Response {
 }
 
 pub async fn service_worker_handler() -> Response {
-    let mut response = serve_embedded("sw.js", false);
+    let (Some(worker), Some(shell)) = (WebDist::get("sw.js"), WebDist::get("index.html")) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    // Hashed per request: debug builds read `web/dist/` from disk.
+    let version = crate::ui_assets::content_hash(&String::from_utf8_lossy(&shell.data));
+    let body = String::from_utf8_lossy(&worker.data).replace("__SHELL_VERSION__", &version);
+    let mut response = serve_bytes("sw.js", body.into_bytes(), false);
     if response.status() == StatusCode::OK {
         response.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -63,7 +71,7 @@ pub async fn service_worker_handler() -> Response {
 
 pub async fn icon_handler(Path(path): Path<String>) -> Response {
     let key = format!("icons/{path}");
-    serve_embedded(&key, true)
+    serve_embedded(&key, false)
 }
 
 /// `/vendor/*` — the shared-dep shim modules for injected UI (static ESM
@@ -86,13 +94,16 @@ fn serve_embedded(key: &str, immutable: bool) -> Response {
     let Some(file) = WebDist::get(key) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
+    serve_bytes(key, file.data.into_owned(), immutable)
+}
 
+fn serve_bytes(key: &str, data: Vec<u8>, immutable: bool) -> Response {
     let mime = mime_guess::from_path(key).first_or_octet_stream();
     let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime.as_ref())
-        .header(header::CONTENT_LENGTH, file.data.len())
-        .body(Body::from(file.data.into_owned()))
+        .header(header::CONTENT_LENGTH, data.len())
+        .body(Body::from(data))
         .unwrap_or_else(|_| {
             (StatusCode::INTERNAL_SERVER_ERROR, "response build failed").into_response()
         });

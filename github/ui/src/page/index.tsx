@@ -33,7 +33,7 @@ import {
 } from '@iii-dev/console-ui'
 import { formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { Activity } from 'lucide-react'
+import { Activity } from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type MutableRefObject,

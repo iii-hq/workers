@@ -15,6 +15,8 @@
 //! The console's TypeScript grammar (`ade/web/src/lib/mentions/token.ts`)
 //! matches this one; both run `fixtures/tokens.json`.
 
+use std::ops::Range;
+
 use crate::RESERVED_NAMES;
 
 /// Longest token name, in bytes.
@@ -62,6 +64,11 @@ pub fn format_mention(name: &str, id: &str) -> String {
 
 /// Every mention in `text`, in order.
 pub fn parse_mentions(text: &str) -> Vec<MentionRef> {
+    mention_spans(text).into_iter().map(|(_, m)| m).collect()
+}
+
+/// Every mention in `text` with the byte range its token takes, in order.
+fn mention_spans(text: &str) -> Vec<(Range<usize>, MentionRef)> {
     let mut out = Vec::new();
     let mut from = 0;
     while let Some(offset) = text[from..].find('@') {
@@ -75,7 +82,7 @@ pub fn parse_mentions(text: &str) -> Vec<MentionRef> {
             continue;
         }
         if let Some((mention, end)) = parse_at(text, at) {
-            out.push(mention);
+            out.push((at..end, mention));
             from = end;
         }
     }
@@ -87,15 +94,30 @@ pub fn parse_mentions(text: &str) -> Vec<MentionRef> {
 /// fenced blocks alike). A chat surface never renders a token inside code
 /// as a mention, so it is not one.
 pub fn parse_prose_mentions(text: &str) -> Vec<MentionRef> {
+    parse_prose_mention_spans(text)
+        .into_iter()
+        .map(|(_, m)| m)
+        .collect()
+}
+
+/// Like [`parse_prose_mentions`], with the byte range each token takes in
+/// `text`: to replace the tokens a chat surface draws, and only those.
+pub fn parse_prose_mention_spans(text: &str) -> Vec<(Range<usize>, MentionRef)> {
     let mut out = Vec::new();
     for segment in prose_segments(text) {
-        out.extend(parse_mentions(segment));
+        let start = segment.start;
+        let spans = mention_spans(&text[segment]);
+        out.extend(
+            spans
+                .into_iter()
+                .map(|(range, m)| (range.start + start..range.end + start, m)),
+        );
     }
     out
 }
 
-/// The parts of `text` outside backtick-delimited code.
-fn prose_segments(text: &str) -> Vec<&str> {
+/// The byte ranges of `text` outside backtick-delimited code.
+fn prose_segments(text: &str) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
     let mut segments = Vec::new();
     let mut prose_start = 0;
@@ -111,12 +133,12 @@ fn prose_segments(text: &str) -> Vec<&str> {
         }
         // An unmatched run is literal text.
         if let Some(close_end) = find_backtick_run(bytes, i, i - run_start) {
-            segments.push(&text[prose_start..run_start]);
+            segments.push(prose_start..run_start);
             prose_start = close_end;
             i = close_end;
         }
     }
-    segments.push(&text[prose_start..]);
+    segments.push(prose_start..text.len());
     segments
 }
 

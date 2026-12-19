@@ -24,6 +24,11 @@ pub struct CompactRequest {
     /// this compaction only.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// Compact even when the conversation still fits: everything but the
+    /// last exchange is summarised. A conversation of one exchange still
+    /// ends `empty`.
+    #[serde(default)]
+    pub force: Option<bool>,
 }
 
 const NO_MODEL: &str =
@@ -43,6 +48,7 @@ pub async fn handle(deps: &Deps, req: CompactRequest) -> Result<Outcome, Harness
             .instructions
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty()),
+        force: req.force.unwrap_or(false),
         ..Request::command(req.session_id, model, provider)
     }
     .on_conversation_account(deps)

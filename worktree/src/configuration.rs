@@ -54,9 +54,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Worktree",
-        "description": "Git worktree lifecycle settings: the managed worktree root, \
-                        branch prefix, prune schedule and expiry, land queue name, \
-                        retry bound, and git/test timeouts.",
+        "description": "Where worktrees live and when they are cleaned up.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

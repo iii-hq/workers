@@ -1,7 +1,7 @@
-import { AppWindow, Check, CircleAlert, LoaderCircle } from 'lucide-react'
+import { AppWindow, Check, CircleAlert, LoaderCircle } from '@iii-workers/icons'
 import { useState } from 'react'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import {
   BROWSER_WORKER,
@@ -112,11 +112,15 @@ export function BrowserStep({
 
   const primary =
     found || workerAbsent ? (
-      <Button onClick={onNext} disabled={busy}>
+      <Button size="lg" onClick={onNext} disabled={busy}>
         Continue
       </Button>
     ) : canInstall ? (
-      <Button onClick={() => void download()} disabled={busy || loading}>
+      <Button
+        size="lg"
+        onClick={() => void download()}
+        disabled={busy || loading}
+      >
         {installing ? (
           <LoaderCircle className="iii-ui-spin" aria-hidden />
         ) : null}
@@ -128,6 +132,7 @@ export function BrowserStep({
       </Button>
     ) : (
       <Button
+        size="lg"
         onClick={() => void checkAgain()}
         disabled={busy || loading || checking}
       >
@@ -139,12 +144,22 @@ export function BrowserStep({
     <StepLayout
       footer={
         <>
-          <Button variant="secondary" onClick={onBack} disabled={busy}>
+          <Button
+            size="lg"
+            variant="secondary"
+            onClick={onBack}
+            disabled={busy}
+          >
             Back
           </Button>
           <span className="flex items-center gap-2">
             {found || workerAbsent ? null : (
-              <Button variant="ghost" onClick={onNext} disabled={busy}>
+              <Button
+                size="lg"
+                variant="quiet"
+                onClick={onNext}
+                disabled={busy}
+              >
                 Skip
               </Button>
             )}
@@ -400,7 +415,7 @@ function ManualInstall({
       </summary>
       <div className="mt-3 flex flex-col gap-2">
         <p className="font-sans text-body text-ink">On {manual.system}, run:</p>
-        <div className="flex items-center gap-2 rounded-sm bg-bg px-3 py-2">
+        <div className="flex items-center gap-2 rounded-sm bg-muted px-3 py-2">
           <code className="min-w-0 flex-1 break-all font-mono text-body text-ink">
             {manual.command}
           </code>
@@ -417,8 +432,7 @@ function ManualInstall({
         {showCheck ? (
           <span>
             <Button
-              variant="pill"
-              size="sm"
+              variant="secondary"
               onClick={onCheck}
               disabled={busy || checking}
             >

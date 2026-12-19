@@ -31,7 +31,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Bot, Network, Plus, RefreshCw, SquareTerminal } from 'lucide-react'
+import { Bot, Network, Plus, RefreshCw, SquareTerminal } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createApi } from '../lib/api'
 import { clip, clipMiddle, killSessionDescription } from '../lib/kill-session'
@@ -39,6 +39,7 @@ import { useTmuxOverview } from '../lib/live'
 import {
   activeWindow,
   buildSessionTree,
+  claudeMissing,
   compactRequest,
   findSession,
   pickInitialSession,
@@ -386,6 +387,7 @@ export function TmuxPage({
       {dialog?.kind === 'new-session' ? (
         <NewSessionDialog
           recentDirectories={recentDirectories}
+          claudeMissing={claudeMissing(tmux)}
           onClose={() => setDialog(null)}
           onSubmit={async (values) => {
             const created = await api.createSession(compactRequest({ ...values }))
@@ -400,6 +402,7 @@ export function TmuxPage({
         <NewWindowDialog
           sessionName={dialog.session.session.name}
           recentDirectories={recentDirectories}
+          claudeMissing={claudeMissing(tmux)}
           onClose={() => setDialog(null)}
           onSubmit={async (values) => {
             const sessionId = dialog.session.session.id

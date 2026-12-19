@@ -12,7 +12,7 @@
  * a worker that just arrived should be there without a reload.
  */
 
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
 
@@ -64,6 +64,8 @@ export const PREFIX_MODES: Record<string, readonly PaletteKind[]> = {
 
 export interface ParsedQuery {
   prefix: string | null
+  /** Typed with no prefix under the All filter: the search every source that opts in answers. */
+  bare: boolean
   kinds: ReadonlySet<PaletteKind> | null
   text: string
 }
@@ -75,11 +77,17 @@ export function parseQuery(
   const first = raw[0] ?? ''
   const mode = PREFIX_MODES[first]
   if (mode) {
-    return { prefix: first, kinds: new Set(mode), text: raw.slice(1).trim() }
+    return {
+      prefix: first,
+      bare: false,
+      kinds: new Set(mode),
+      text: raw.slice(1).trim(),
+    }
   }
   const text = raw.trim()
   return {
     prefix: null,
+    bare: filter === 'all' && text !== '',
     kinds:
       filter === 'all'
         ? new Set(text ? BARE_SEARCH_KINDS : DEFAULT_KINDS)
@@ -319,19 +327,19 @@ function scoreWord(
 ): number {
   if (!needle) return 1
   let best = 0
-  for (const hay of haystacks) {
+  for (const [index, hay] of haystacks.entries()) {
     if (!hay) continue
-    if (hay === needle) best = Math.max(best, 100)
-    else if (hay.startsWith(needle)) best = Math.max(best, 80)
+    let score = 0
+    if (hay === needle) score = 100
+    else if (hay.startsWith(needle)) score = 80
     else {
       const at = hay.indexOf(needle)
-      if (at === 0) best = Math.max(best, 80)
-      else if (at > 0)
-        best = Math.max(
-          best,
-          hay[at - 1] === ' ' || hay[at - 1] === ':' ? 60 : 40,
-        )
+      if (at > 0) score = hay[at - 1] === ' ' || hay[at - 1] === ':' ? 60 : 40
     }
+    // The name is what you are typing: a hit in the description or a
+    // keyword counts for less, so "work" leads with Workers, not with a
+    // command that merely lists "worker" among its keywords.
+    best = Math.max(best, index === 0 ? score : score * 0.75)
   }
   if (best > 0) return best
   if (!fuzzy) return 0

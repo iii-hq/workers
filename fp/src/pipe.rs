@@ -23,7 +23,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -337,6 +337,15 @@ fn forbidden_unprefixed_step(
              worker authority, which would bypass the agent-level deny on them",
         );
     }
+    // provider-claude-code's Chat harness: its harness contract, the
+    // observer that ends a conversation's background session, the list of
+    // its terminals.
+    if function_id.starts_with("claude-code::") {
+        return Some(
+            "operator-only Claude Code harness functions are not supported in a pipe — steps run \
+             with worker authority, which would bypass the agent-level deny on them",
+        );
+    }
     // What only the person does on iii cloud's page: deploy, write values and
     // secrets, make a project or an environment, stop a hand-off. The policy
     // denies them to the agent; the rest of iii-cloud::* stays open.
@@ -345,6 +354,7 @@ fn forbidden_unprefixed_step(
         "iii-cloud::deploy"
             | "iii-cloud::api::write"
             | "iii-cloud::secret::provide"
+            | "iii-cloud::handoff::bind"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
             | "iii-cloud::project::create_environment"
@@ -357,6 +367,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::logs::unfollow"
             | "iii-cloud::promote"
             | "iii-cloud::alerts::dismiss"
+            | "iii-cloud::state::reset::dismiss"
             | "iii-cloud::handoff"
             | "iii-cloud::agent::send"
             | "iii-cloud::agent::answer"
@@ -456,7 +467,8 @@ fn forbidden_unprefixed_step(
     {
         return Some(
             "harness/turn-control functions are not supported in a pipe — steps run with \
-             worker authority, which would bypass the agent-level deny on them",
+             worker authority, which would bypass the agent-level deny on them. Call \
+             harness::spawn and other harness functions directly, as their own function call.",
         );
     }
     // The harness hook stamps the caller's session and folder onto a direct
@@ -533,6 +545,8 @@ fn forbidden_unprefixed_step(
         || function_id.ends_with("::ui-content")
         // A worker's native-app bundle, for the iii app (`<ns>::native-ui`).
         || function_id.ends_with("::native-ui")
+        // The VMs that draw workers' native UIs for the iii app, run on the engine.
+        || function_id.starts_with("ui-runtime::")
         || matches!(
             function_id,
             "stories::ui-file"
@@ -543,6 +557,10 @@ fn forbidden_unprefixed_step(
                 | "browser::screencast::start"
                 | "browser::screencast::stop"
                 | "browser::frame"
+                | "browser::stream::start"
+                | "browser::stream::answer"
+                | "browser::stream::renew"
+                | "browser::stream::stop"
                 | "computer::screencast::start"
                 | "computer::screencast::stop"
                 | "computer::frame"
@@ -698,7 +716,9 @@ const MAX_LISTED_PROBLEMS: usize = 32;
 
 /// Longest text echoed for one listed problem. Problems carry caller-chosen
 /// function ids, so each item is cut to this length to keep a refusal bounded.
-const MAX_PROBLEM_CHARS: usize = 240;
+/// Room for the longest reason (the harness one, with its hint to call it
+/// directly) after a step's prefix.
+const MAX_PROBLEM_CHARS: usize = 320;
 
 /// The one refusal for a request: the count first, then the first problems, so
 /// the caller can fix them in a single resend. The count covers every problem;
@@ -1114,6 +1134,24 @@ mod tests {
         serde_json::from_value(v).map_err(|e| e.to_string())
     }
 
+    /// chat-ux W3.2: an agent that put `harness::spawn` in a pipe is told to
+    /// call it directly, not just that it was refused.
+    #[test]
+    fn harness_step_refusal_says_call_directly() {
+        for function in ["harness::spawn", "harness::send", "run::start"] {
+            let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
+            let error = validate(&req).unwrap_err();
+            assert!(error.contains("turn-control"), "{function}: {error}");
+            assert!(
+                error.contains(
+                    "Call harness::spawn and other harness functions directly, as their own \
+                     function call."
+                ),
+                "{function}: {error}"
+            );
+        }
+    }
+
     #[test]
     fn tolerates_the_engine_injected_caller_worker_id() {
         // The engine stamps `_caller_worker_id` into every dispatched payload
@@ -1242,7 +1280,11 @@ mod tests {
             ("mcp-client::login::start", "operator-only"),
             ("laptop::mcp-client::servers::approve", "operator-only"),
             ("acp-client::agents::probe", "operator-only"),
+            ("acp-client::sessions::preview", "operator-only"),
             ("laptop::acp-client::agents::probe", "operator-only"),
+            ("claude-code::sessions::list", "operator-only"),
+            ("claude-code::on-session-deleted", "operator-only"),
+            ("laptop::claude-code::sessions::list", "operator-only"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");
@@ -1641,6 +1683,8 @@ mod tests {
             ("shell::ui-state::set", "console UI"),
             ("kanban::ui-content", "console UI"),
             ("system::native-ui", "console UI"),
+            ("ui-runtime::post", "console UI"),
+            ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),

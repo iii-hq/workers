@@ -63,6 +63,9 @@ function controller(
       waitingFor: [],
       ...snapshot,
     },
+    latest() {
+      return this.snapshot
+    },
     scanning: false,
     refresh: async () => undefined,
     activity: [],

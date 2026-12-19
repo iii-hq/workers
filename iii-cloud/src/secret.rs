@@ -15,9 +15,27 @@ use crate::error::{CloudError, Res, WorkerError};
 use crate::tool;
 use crate::types::*;
 
+/// The longest name iii cloud stores.
+const MAX_NAME: usize = 128;
+
+/// Why a name the person typed on the page can't be a secret, in the person's words.
+pub fn name_refusal(name: &str) -> Option<String> {
+    if name.starts_with("III_") || name.starts_with("IIICLOUD_") {
+        Some("Names that start with III_ or IIICLOUD_ are iii cloud's own.".into())
+    } else if name.len() > MAX_NAME {
+        Some(format!("A name can have at most {MAX_NAME} characters."))
+    } else if !valid_name(name) {
+        Some("iii cloud takes names of capital letters, digits and underscores that don't start with a digit.".into())
+    } else {
+        None
+    }
+}
+
 pub fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
-    !name.starts_with("III_")
+    name.len() <= MAX_NAME
+        && !name.starts_with("III_")
+        && !name.starts_with("IIICLOUD_")
         && chars
             .next()
             .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
@@ -52,12 +70,12 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
         && let Ok(manifest) = crate::values::manifest_of(ctx, &sel, None)
         && let Some(m) = crate::local::Manifest::load(&sel.workspace, Some(&manifest))
     {
-        if !m.variable_uses().0.iter().any(|u| u.name == request.name) {
+        if !m.reads().iter().any(|u| u.name == request.name) {
             return Err(CloudError::new(
                 "NOT_READ_BY_FILE",
                 format!(
-                    "`{}` is not read by {manifest}. Add `${{{}}}` where it is used first, or ask the person with `harness::ask`.",
-                    request.name, request.name
+                    "`{}` is not read by {manifest}. Add `${{{}}}` where it is used first (or `secret://{}` where the project's `secrets` worker resolves it), or ask the person with `harness::ask`.",
+                    request.name, request.name, request.name
                 ),
             ));
         }
@@ -98,6 +116,7 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
         },
         cloud: None,
         local: None,
+        local_skipped: None,
         asked_at: now(),
         resolved_at: None,
         error: None,
@@ -134,11 +153,86 @@ pub fn emit(ctx: &Ctx, r: &SecretRequest) {
     );
 }
 
+/// The request for a name the person adds on the page: no compose-file check (the person
+/// may set any secret), refusals in the person's words. A database-shaped name that the
+/// compose file does not bind is the person's own database, so it is `external` unless the page says otherwise.
+async fn page_request(ctx: &Arc<Ctx>, request: &ProvideRequest) -> Res<SecretRequest> {
+    let name = request
+        .name
+        .as_deref()
+        .ok_or_else(|| CloudError::invalid("send request_id or name"))?;
+    if let Some(why) = name_refusal(name) {
+        return Err(CloudError::new("NAME_NOT_ALLOWED", why));
+    }
+    let sel = selected(ctx)?;
+    if request
+        .environment_id
+        .as_deref()
+        .is_some_and(|id| id != sel.env.id)
+    {
+        return Err(CloudError::new(
+            "ENVIRONMENT_CHANGED",
+            "Another environment is selected now: read the values again.",
+        ));
+    }
+    let bound = crate::values::manifest_of(ctx, &sel, None)
+        .ok()
+        .and_then(|manifest| crate::local::Manifest::load(&sel.workspace, Some(&manifest)))
+        .is_some_and(|m| m.binds(name));
+    if bound {
+        return Err(CloudError::new(
+            "BOUND_BY_CLOUD",
+            format!("iii cloud sets {name} itself at each deploy, so there is nothing to type."),
+        ));
+    }
+    let open = ctx.store.read(|s| {
+        s.secrets
+            .iter()
+            .find(|r| {
+                r.environment_id == sel.env.id
+                    && r.name == name
+                    && matches!(r.state, SecretState::Waiting | SecretState::Failed)
+            })
+            .cloned()
+    });
+    if let Some(open) = open {
+        return Ok(open);
+    }
+    let record = SecretRequest {
+        id: new_id(),
+        environment_id: sel.env.id.clone(),
+        name: name.to_string(),
+        description: request
+            .description
+            .clone()
+            .unwrap_or_else(|| "Added on the Secrets & variables page.".into()),
+        mode: SecretMode::Ask,
+        state: SecretState::Waiting,
+        cloud: None,
+        local: None,
+        local_skipped: None,
+        asked_at: now(),
+        resolved_at: None,
+        error: None,
+        external: request
+            .external
+            .unwrap_or_else(|| crate::local::database_shaped(name)),
+        target: Some(sel),
+    };
+    ctx.store.update(|s| s.secrets.insert(0, record.clone()));
+    emit(ctx, &record);
+    Ok(record)
+}
+
 /// The page's call: the value goes to the cloud and to `.env`.
-pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretRequest> {
+pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretRequest> {
+    // Before the by-name request: a call with no value leaves no stray waiting request.
     let leave_empty = request.leave_empty.unwrap_or(false);
     if leave_empty == request.value.is_some() {
         return Err(CloudError::invalid("send either value or leave_empty"));
+    }
+    if request.request_id.is_empty() {
+        request.request_id = page_request(ctx, &request).await?.id;
     }
     let current = ctx
         .store
@@ -189,17 +283,29 @@ pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretReque
         next.error = match &written.cloud_error {
             Some(e) if e.code == "NEEDS_BROWSER_SIGN_IN" || e.status == Some(403) => {
                 key_refused = true;
+                // A 403 of a browser session is the role, not the key.
+                let by_key = ctx.conn().await.method == Some(Method::ApiKey)
+                    || e.code == "NEEDS_BROWSER_SIGN_IN";
                 Some(WorkerError {
-                    code: "NEEDS_BROWSER_SIGN_IN".into(),
-                    message: "This API key cannot write variables. Sign in to iii cloud in the browser, or set the value in the console.".into(),
+                    code: if by_key {
+                        "NEEDS_BROWSER_SIGN_IN"
+                    } else {
+                        "ROLE_REQUIRED"
+                    }
+                    .into(),
+                    message: if by_key {
+                        "This API key cannot write variables. Sign in to iii cloud in the browser, or set the value on iii cloud's website.".into()
+                    } else {
+                        crate::values::refusal_text(ctx, e)
+                    },
                     status: e.status,
                     fix: None,
                 })
             }
-            // The cloud's own message is not copied: a fixed text and the code.
+            // The cloud's own sentence (it never quotes a value), or "didn't answer".
             Some(e) => Some(WorkerError {
                 code: e.code.clone(),
-                message: "the cloud refused the value".into(),
+                message: crate::values::refusal_text(ctx, e),
                 status: e.status,
                 fix: None,
             }),
@@ -211,6 +317,7 @@ pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretReque
             (Some(_), false) => CloudOutcome::Failed,
         });
         next.local = Some(written.local);
+        next.local_skipped = written.skipped;
         if let Some(e) = written.local_error {
             next.error.get_or_insert(e);
         }
@@ -227,6 +334,7 @@ pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretReque
         next.state = SecretState::LeftEmpty;
         next.cloud = Some(CloudOutcome::Skipped);
         next.local = Some(LocalOutcome::Skipped);
+        next.local_skipped = None;
     }
     next.resolved_at =
         (!matches!(next.state, SecretState::Failed | SecretState::Waiting)).then(now);
@@ -250,6 +358,8 @@ pub struct Written {
     /// The cloud's refusal: its code and status (its text is never shown).
     pub cloud_error: Option<CloudError>,
     pub local: LocalOutcome,
+    /// Why `local` is `Skipped`.
+    pub skipped: Option<LocalSkip>,
     /// The run's `.env` could not be written.
     pub local_error: Option<WorkerError>,
 }
@@ -259,6 +369,15 @@ pub struct Written {
 /// workspace when the compose file reads `${NAME}` (with `local_fallback`,
 /// also when the cloud did not take it). Never into a tracked `.env`, never a value of several lines. The value is not logged,
 /// kept or returned.
+/// Whether a write iii cloud did not acknowledge may still have reached it: the connection broke
+/// (`CLOUD_UNREACHABLE`), the cloud failed (5xx) or its 2xx could not be read. A definite refusal
+/// (4xx) did not land.
+pub fn write_may_have_landed(e: &CloudError) -> bool {
+    e.code == "CLOUD_UNREACHABLE"
+        || e.status
+            .is_some_and(|s| s >= 500 || (200..300).contains(&s))
+}
+
 pub async fn write_value(
     ctx: &Ctx,
     sel: &crate::check::Selected,
@@ -277,6 +396,10 @@ pub async fn write_value(
     );
     put.verb = Some(reqwest::Method::PUT);
     let cloud_error = ctx.call(&put).await.err();
+    // A write whose outcome is unknown may have landed: the checks before it are stale as well.
+    if cloud_error.as_ref().is_none_or(write_may_have_landed) {
+        mark_values_saved(ctx, &sel.env.id);
+    }
     let manifest_dir = manifest
         .and_then(crate::local::confined)
         .and_then(|m| Path::new(m).parent())
@@ -285,25 +408,31 @@ pub async fn write_value(
     // A `${NAME}` the run needs, and a `${NAME:-}` too once iii cloud has a value for it
     // (the run takes that one from the folder then): the value typed on the page reaches
     // the run's `.env` as well. (`wanted` below counts a cloud write that succeeded.)
-    let run_needs = crate::local::Manifest::load(&sel.workspace, manifest).is_some_and(|m| {
-        crate::local::required_variables(&m)
+    let loaded = crate::local::Manifest::load(&sel.workspace, manifest);
+    // A name read only through the `secrets` worker goes to its vault, never to a `.env`.
+    let vault_only = loaded.as_ref().is_some_and(|m| m.only_in_vault(name));
+    let run_needs = loaded.as_ref().is_some_and(|m| {
+        crate::local::required_variables(m)
             .iter()
             .chain(
                 // An empty value is what the run takes anyway.
-                crate::local::empty_default_variables(&m)
+                crate::local::empty_default_variables(m)
                     .iter()
                     .filter(|_| !value.is_empty()),
             )
             .any(|n| n == name)
     });
-    let wanted = match cloud_error {
-        None => run_needs,
-        Some(_) => local_fallback,
-    };
+    // A value of the vault never lands on disk: not even as the fallback of a write iii cloud refused.
+    let wanted = !vault_only
+        && match cloud_error {
+            None => run_needs,
+            Some(_) => local_fallback,
+        };
     // A value of several lines (a key file) is for iii cloud only: `.env` can't hold it.
     let skip_multiline = value.contains(['\n', '\r', '\0']);
-    // Exit 1 is "not tracked"; anything else (tracked, no repository, no git) keeps it out.
-    let untracked = || async {
+    // Exit 1 is "not tracked" and 0 "tracked"; anything else (no repository, no git) is unknown,
+    // which keeps it out too.
+    let tracked = || async {
         tool::run(
             "git",
             // Literal: the folder's name may hold `[` or `*`.
@@ -318,21 +447,54 @@ pub async fn write_value(
             "TOOL_MISSING",
         )
         .await
-        .is_ok_and(|o| o.code == Some(1))
+        .ok()
+        .and_then(|o| match o.code {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        })
     };
-    let (local, local_error) = if !wanted || skip_multiline || !untracked().await {
-        (LocalOutcome::Skipped, None)
+    let skip = if !wanted {
+        Some(if vault_only {
+            LocalSkip::Vault
+        } else if cloud_error.is_some() {
+            LocalSkip::CloudFailed
+        } else {
+            LocalSkip::NotRead
+        })
+    } else if skip_multiline {
+        Some(LocalSkip::MultiLine)
     } else {
-        match set_env_line(&env_file, name, value) {
-            Ok(()) => (LocalOutcome::Set, None),
-            Err(e) => (LocalOutcome::Skipped, Some(e.to_worker_error())),
+        match tracked().await {
+            Some(false) => None,
+            Some(true) => Some(LocalSkip::Tracked),
+            None => Some(LocalSkip::NoRepository),
         }
+    };
+    let (local, skipped, local_error) = match skip {
+        Some(why) => (LocalOutcome::Skipped, Some(why), None),
+        None => match set_env_line(&env_file, name, value) {
+            Ok(()) => (LocalOutcome::Set, None, None),
+            Err(e) => (
+                LocalOutcome::Skipped,
+                Some(LocalSkip::WriteFailed),
+                Some(e.to_worker_error()),
+            ),
+        },
     };
     Written {
         cloud_error,
         local,
+        skipped,
         local_error,
     }
+}
+
+/// A value reached iii cloud for `env_id` now: the checks before it are of another plan.
+pub(crate) fn mark_values_saved(ctx: &Ctx, env_id: &str) {
+    ctx.store.update(|s| {
+        s.values_saved_at.insert(env_id.to_string(), now());
+    });
 }
 
 /// One writer per `.env` at a time: two secrets provided together both land.

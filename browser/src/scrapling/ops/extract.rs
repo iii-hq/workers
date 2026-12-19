@@ -100,7 +100,7 @@ fn apply_selectors_with_adaptive(
 
 pub fn op(payload: &Value) -> Result<Value, String> {
     let html = require_str(payload, "html")?;
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let specs = payload
         .get("selectors")
         .and_then(Value::as_array)

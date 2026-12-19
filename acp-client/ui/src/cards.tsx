@@ -6,6 +6,7 @@
 
 import {
   Badge,
+  Button,
   EmptyState,
   Eyebrow,
   FileDiff,
@@ -17,7 +18,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { formatDuration } from '@iii-dev/console-ui/format'
-import { Circle, CircleCheck, CircleDot, CircleQuestionMark } from 'lucide-react'
+import { Circle, CircleCheck, CircleDot, CircleQuestionMark } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import {
   type CallArgs,
@@ -37,6 +38,7 @@ import {
   type PlanStatus,
   parseExecute,
   SHORT_FIELD_CHARS,
+  type Subagent,
 } from './parse'
 
 interface CardProps {
@@ -47,22 +49,35 @@ interface CardProps {
   footer?: ReactNode
 }
 
-/** Head, metadata strip, body, footer; `calling…` in place of the body while running. */
+/** Head, metadata strip, body, footer; `calling…` in place of a running call's empty body. */
 function Card({ head, running, items, children, footer }: CardProps) {
   return (
     <div className="acp-ui-card">
       {head ? <div className={running ? `acp-ui-card-head ${uiClasses.pulse}` : 'acp-ui-card-head'}>{head}</div> : null}
       {items?.length ? <MetaRow items={items} /> : null}
-      {running ? <div className="acp-ui-running">calling…</div> : <div className="acp-ui-card-body">{children}</div>}
+      {running && !children ? (
+        <div className="acp-ui-running">calling…</div>
+      ) : (
+        <div className="acp-ui-card-body">{children}</div>
+      )}
       {footer ? <div className="acp-ui-card-foot">{footer}</div> : null}
     </div>
   )
 }
 
 const IMAGE_NOTE = <p className="acp-ui-note">The result is an image; see the raw response.</p>
+// The worker writes a tool's picture as an `image` block of its result, which
+// the console draws, and the raw response no longer carries its base64.
+const PICTURE_NOTE = <p className="acp-ui-note">The result is a picture.</p>
 
 function TruncatedBadge() {
   return <Badge variant="warn">truncated</Badge>
+}
+
+/** What a running call has shown so far, or nothing. */
+function progressOf(args: CallArgs): ReactNode {
+  if (args.progress === undefined) return null
+  return <TerminalStream label="progress" text={cleanText(args.progress).text} ansi />
 }
 
 export function ExecuteCard({ args, result }: { args: CallArgs; result?: CallResult }) {
@@ -77,7 +92,13 @@ export function ExecuteCard({ args, result }: { args: CallArgs; result?: CallRes
   // Neutral like ide's `on host`: a permanent warn tone reads as a perpetual alarm.
   if (input.dangerouslyDisableSandbox === true) items.push({ label: 'sandbox', value: 'off' })
   const head = <TerminalCommandLine command={shown.text} copy={!shown.cut && !running} />
-  if (running) return <Card head={head} running items={items} />
+  if (running) {
+    return (
+      <Card head={head} running items={items}>
+        {progressOf(args)}
+      </Card>
+    )
+  }
 
   const description = descriptionOf(args)
   const parsed = parseExecute(result.text, result.failed)
@@ -101,9 +122,15 @@ export function ExecuteCard({ args, result }: { args: CallArgs; result?: CallRes
     ) : null
 
   let output: ReactNode
-  if (image) output = IMAGE_NOTE
+  if (image) output = result.pictures > 0 ? PICTURE_NOTE : IMAGE_NOTE
   else if (isEmptyOutput(parsed.output)) {
-    output = <EmptyState compact title="No output" description="The command printed nothing." />
+    // A result that is only a picture printed nothing else.
+    output =
+      result.pictures > 0 ? (
+        PICTURE_NOTE
+      ) : (
+        <EmptyState compact title="No output" description="The command printed nothing." />
+      )
   } else output = <TerminalStream label="output" text={parsed.output} tone={failedTone ? 'err' : 'out'} ansi />
 
   return (
@@ -212,15 +239,26 @@ export function ToolCard({ kind, args, result }: { kind: string; args: CallArgs;
   }
   const hidden = keys.length - MAX_FIELDS
 
-  if (result === undefined) return <Card head={head} running items={items} />
+  if (result === undefined) {
+    return (
+      <Card head={head} running items={items}>
+        {progressOf(args)}
+      </Card>
+    )
+  }
 
   const image = isImageResult(result.text)
   const clean = cleanText(result.text)
   truncated ||= !image && clean.truncated
   let body: ReactNode
-  if (image) body = IMAGE_NOTE
+  if (image) body = result.pictures > 0 ? PICTURE_NOTE : IMAGE_NOTE
   else if (isEmptyOutput(clean.text)) {
-    body = <EmptyState compact title="No result" description="The agent returned nothing." />
+    body =
+      result.pictures > 0 ? (
+        PICTURE_NOTE
+      ) : (
+        <EmptyState compact title="No result" description="The agent returned nothing." />
+      )
   } else body = <TerminalStream label="result" text={clean.text} tone={result.failed ? 'err' : 'out'} ansi />
 
   const footer =
@@ -246,6 +284,61 @@ export function ToolCard({ kind, args, result }: { kind: string; args: CallArgs;
   )
 }
 
+/** The agent's own sub-agent: its task, how it ended, its reply, and a link
+    to its session when the console can open one. */
+export function SubagentCard({
+  subagent,
+  result,
+  open,
+}: {
+  subagent: Subagent
+  result?: CallResult
+  open?: (sessionId: string) => void
+}) {
+  const { title, description, sessionId } = subagent
+  const head = (
+    <div className="acp-ui-title" dir="auto" title={title}>
+      {title}
+    </div>
+  )
+  let state: ReactNode
+  if (result === undefined) state = <Badge variant="accent">working</Badge>
+  else if (result.failed) state = <Badge variant="alert">failed</Badge>
+  else state = <Badge>finished</Badge>
+  const reply = result === undefined ? undefined : cleanText(result.text)
+  const footer = (
+    <>
+      {state}
+      {reply?.truncated ? <TruncatedBadge /> : null}
+      {open && sessionId ? (
+        <Button className="acp-ui-open" variant="secondary" size="sm" onClick={() => open(sessionId)}>
+          Open
+        </Button>
+      ) : null}
+    </>
+  )
+  const body =
+    description || reply ? (
+      <>
+        {description ? (
+          <p className="acp-ui-desc" dir="auto">
+            {description}
+          </p>
+        ) : null}
+        {reply ? (
+          <p className="acp-ui-reply" dir="auto">
+            {reply.text}
+          </p>
+        ) : null}
+      </>
+    ) : null
+  return (
+    <Card head={head} running={result === undefined} footer={footer}>
+      {body}
+    </Card>
+  )
+}
+
 /** The function id in the console's card header: faint namespace, ink
     tail. Renders outside the scope wrapper, hence inline token styles. */
 export function FunctionIdLabel({ functionId }: { functionId: string }) {
@@ -254,7 +347,7 @@ export function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>{functionId.slice(0, split + 2)}</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>{functionId.slice(split + 2)}</span>
+      <span style={{ color: 'var(--color-ink)' }}>{functionId.slice(split + 2)}</span>
     </>
   )
 }

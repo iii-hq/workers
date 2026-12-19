@@ -1818,7 +1818,10 @@ mod tests {
         let renewed = accounts.credential("personal").await.unwrap();
         assert_eq!(renewed.access_token.expose(), "at-personal-2");
         assert_eq!(server.asked().len(), 1);
-        nothing_left(&home.paths.account_dir("personal"));
+        // The renewal writes the file before it releases its locks.
+        let dir = home.paths.account_dir("personal");
+        eventually("the renewal releases its lock", || is_clean(&dir)).await;
+        nothing_left(&dir);
         // A switch holding the gate: the token that works, at the deadline.
         write(&file, &sign_in("personal", true, now_ms() + 60_000));
         let gate = accounts.gate().await;

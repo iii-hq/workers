@@ -31,6 +31,7 @@ pub mod run;
 pub mod screenshot;
 pub mod sessions;
 pub mod snapshot;
+pub mod stream;
 pub mod styles;
 pub mod upload;
 pub mod zoom;
@@ -65,7 +66,8 @@ pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
      unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
-     it does is saved, and inactivity closes it for good.";
+     it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
+     allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str =
     "List every browser tab, live or asleep, with its current URL, title, and activity.";
@@ -232,6 +234,20 @@ pub const FRAME_ID: &str = "browser::frame";
 pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No \
      capture round-trip: a viewer reads it once for its first paint, then frames arrive on \
      browser::on-frame-event. Not an agent function.";
+pub const STREAM_START_ID: &str = "browser::stream::start";
+pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_view: webrtc) and \
+     return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's \
+     input returns on the same connection. Answer with browser::stream::answer, keep it with \
+     browser::stream::renew. Console-UI plumbing, not an agent function.";
+pub const STREAM_ANSWER_ID: &str = "browser::stream::answer";
+pub const STREAM_ANSWER_DESC: &str =
+    "Internal: hand a viewer's SDP answer to its live-view stream. Not an agent function.";
+pub const STREAM_RENEW_ID: &str = "browser::stream::renew";
+pub const STREAM_RENEW_DESC: &str = "Internal: renew a live-view stream's lease (and its density). alive=false: the stream \
+     is gone, start a new one. Not an agent function.";
+pub const STREAM_STOP_ID: &str = "browser::stream::stop";
+pub const STREAM_STOP_DESC: &str =
+    "Internal: end a viewer's live-view stream. Idempotent. Not an agent function.";
 pub const RECORDING_START_ID: &str = "browser::recording::start";
 pub const RECORDING_START_DESC: &str = "Record a session's live viewport to a video file (webm or mp4). Turns the screencast on \
      if needed and pipes it through ffmpeg, which must be on PATH; browser::doctor reports \
@@ -387,6 +403,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
             SCREENCAST_STOP_DESC,
         ),
         spec::<frame::FrameInput, frame::FrameOutput>(FRAME_ID, FRAME_DESC),
+        spec::<stream::StreamStartInput, stream::StreamStartOutput>(
+            STREAM_START_ID,
+            STREAM_START_DESC,
+        ),
+        spec::<stream::StreamAnswerInput, pick::AckOutput>(STREAM_ANSWER_ID, STREAM_ANSWER_DESC),
+        spec::<stream::StreamRenewInput, stream::StreamRenewOutput>(
+            STREAM_RENEW_ID,
+            STREAM_RENEW_DESC,
+        ),
+        spec::<stream::StreamStopInput, pick::AckOutput>(STREAM_STOP_ID, STREAM_STOP_DESC),
         spec::<recording::RecordingStartInput, recording::RecordingStartOutput>(
             RECORDING_START_ID,
             RECORDING_START_DESC,
@@ -472,6 +498,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_screencast_start(iii, sessions);
     register_screencast_stop(iii, sessions);
     register_frame(iii, sessions);
+    register_stream(iii, sessions);
     register_recording_start(iii, sessions);
     register_recording_stop(iii, sessions);
     register_pick_hint(iii, sessions);
@@ -619,18 +646,29 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StartInput| {
             let sx = sx.clone();
             async move {
-                if let Some(url) = &req.url {
+                let incognito = req.incognito.unwrap_or(false);
+                let proxy = {
                     let config = sx.config.load();
-                    sessions::check_scheme(&config, url).map_err(handler_err)?;
-                    ensure_origin_permission(&config, url, OriginPermission::Access)?;
-                }
+                    if let Some(url) = &req.url {
+                        sessions::check_scheme(&config, url).map_err(handler_err)?;
+                        ensure_origin_permission(&config, url, OriginPermission::Access)?;
+                    }
+                    sessions::check_proxy(
+                        &config,
+                        incognito,
+                        req.proxy.as_deref(),
+                        req.proxy_bypass.as_deref(),
+                    )
+                    .map_err(handler_err)?
+                };
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
                         headful: req.headful,
                         read_only: req.read_only.unwrap_or(false),
-                        incognito: req.incognito.unwrap_or(false),
+                        incognito,
                         ttl_ms: req.ttl_ms,
+                        proxy,
                     })
                     .await
                     .map_err(handler_err)?;
@@ -864,7 +902,6 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let outcome = navigation.map_err(handler_err)?;
                 let (error, timed_out) = (outcome.error, outcome.timed_out);
 
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 // A url that was a file left the tab on its page: nothing to
                 // commit, and no title to read (the page is reloading, see
                 // `release_after_download`).
@@ -876,6 +913,9 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     session.page.get_title().await.ok().flatten()
                 };
+                // After the title: a page busy past its load answers it only
+                // once done, and may have left (pushState) by then.
+                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 if !downloaded {
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
@@ -2336,7 +2376,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let unsandboxed = chromium_source.is_some_and(|source| {
                     crate::chromium::runs_without_sandbox(
                         source,
-                        crate::chromium::userns_sandbox_blocked(),
+                        crate::chromium::sandbox_blocked(),
                     )
                 });
                 if unsandboxed {
@@ -2395,6 +2435,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     allow_history_access: cfg.allow_history_access,
                     allow_cookie_import: cfg.allow_cookie_import,
                     attach_enabled: cfg.allow_attach,
+                    allowed_proxy_count: cfg.allowed_proxies.len() as u64,
                     recording_available,
                     issues,
                 })
@@ -2932,8 +2973,13 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // push a screencast frame at the new size on its own; nudge
                 // one out through the counted screencast paths. The restart
                 // also sizes the frames to the new viewport, and a page that
-                // still sends none gets one captured for it.
-                sx.nudge_screencast(&session).await;
+                // still sends none gets one captured for it. A tab watched
+                // only over WebRTC has no screencast to nudge: its streams
+                // capture at the new size instead.
+                if session.screencast_on() || !session.streamed() {
+                    sx.nudge_screencast(&session).await;
+                }
+                sx.resize_streams(&session).await;
                 Ok::<_, Error>(resize::ResizeOutput {
                     ok: true,
                     width,
@@ -3417,9 +3463,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                     (false, _) => {}
                 }
+                // The url after the title, as in `browser::navigate`.
+                let title = if moved {
+                    session.page.get_title().await.ok().flatten()
+                } else {
+                    None
+                };
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 if moved {
-                    let title = session.page.get_title().await.ok().flatten();
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
                         sx.persist();
@@ -3832,6 +3883,87 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(SCREENCAST_STOP_DESC)
+        .metadata(json!({ "internal": true })),
+    );
+}
+
+fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        STREAM_START_ID,
+        RegisterFunction::new_async(move |req: stream::StreamStartInput| {
+            let sx = sx.clone();
+            async move {
+                let request = req.request().map_err(handler_err)?;
+                let session = get_session(&sx, &req.session_id).await?;
+                sx.stream_start(&session, &request)
+                    .await
+                    .map_err(handler_err)
+            }
+        })
+        .description(STREAM_START_DESC)
+        .metadata(json!({ "internal": true })),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        STREAM_ANSWER_ID,
+        RegisterFunction::new_async(move |req: stream::StreamAnswerInput| {
+            let sx = sx.clone();
+            async move {
+                let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
+                let Some(session) = live_session(&sx, &req.session_id)? else {
+                    return Err(handler_err("the tab went to sleep; start the stream again"));
+                };
+                sx.stream_answer(&session, &viewer_id, &req.sdp)
+                    .await
+                    .map_err(handler_err)?;
+                Ok::<_, Error>(pick::AckOutput { ok: true })
+            }
+        })
+        .description(STREAM_ANSWER_DESC)
+        .metadata(json!({ "internal": true })),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        STREAM_RENEW_ID,
+        RegisterFunction::new_async(move |req: stream::StreamRenewInput| {
+            let sx = sx.clone();
+            async move {
+                let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
+                // A renew never wakes a sleeping tab: its stream is gone.
+                let alive = match live_session(&sx, &req.session_id)? {
+                    Some(session) => {
+                        sx.stream_renew(
+                            &session,
+                            &viewer_id,
+                            req.scale.map(|scale| stream::scale(Some(scale))),
+                            stream::lease_ms(req.lease_ms),
+                        )
+                        .await
+                    }
+                    None => false,
+                };
+                Ok::<_, Error>(stream::StreamRenewOutput { alive })
+            }
+        })
+        .description(STREAM_RENEW_DESC)
+        .metadata(json!({ "internal": true })),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        STREAM_STOP_ID,
+        RegisterFunction::new_async(move |req: stream::StreamStopInput| {
+            let sx = sx.clone();
+            async move {
+                if let (Some(session), Ok(viewer_id)) =
+                    (sx.get(&req.session_id), stream::viewer_id(&req.viewer_id))
+                {
+                    sx.stream_stop(&session, &viewer_id).await;
+                }
+                Ok::<_, Error>(pick::AckOutput { ok: true })
+            }
+        })
+        .description(STREAM_STOP_DESC)
         .metadata(json!({ "internal": true })),
     );
 }

@@ -90,7 +90,7 @@
   height: 34px;
   padding: 0 6px 0 12px;
   border: 0;
-  border-radius: 6px 6px 0 0;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   background: transparent;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
@@ -250,7 +250,7 @@
   height: 26px;
   padding: 0 10px;
   flex-shrink: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-ink);
   font-family: var(--font-sans);
@@ -337,7 +337,7 @@
   color: var(--color-ink);
 }
 [data-iii-ui="browser"] .br-ui-chrome-btn.has-marks {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="browser"] .br-ui-chrome-badge {
   position: absolute;
@@ -522,6 +522,44 @@
   -webkit-user-drag: none;
   border: 0;
 }
+/* The WebRTC live view: the video sits over the last screencast frame and
+   only shows once its own frames arrive, so switching never flashes. No
+   transition: a fade would only hide real latency. */
+[data-iii-ui="browser"] .br-ui-vp-video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+}
+[data-iii-ui="browser"] .br-ui-vp-video.is-live {
+  opacity: 1;
+}
+/* The page at one CSS pixel per page pixel from the top left (the pane
+   drives the tab's viewport): its box is set to the frame's own size, so a
+   resize clips or reveals an edge, never zooms the page. */
+[data-iii-ui="browser"] .br-ui-vp-video.is-anchored {
+  inset: 0 auto auto 0;
+  /* A padded frame is larger than the pane and must stay so (clipped),
+     not be squeezed to it by the global media max-width. */
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+}
+/* The last screencast frame stays underneath only for a reconnect; while
+   the stream is live it would show around a smaller frame. */
+[data-iii-ui="browser"] .br-ui-vp.is-streaming .br-ui-vp-img {
+  visibility: hidden;
+}
+[data-iii-ui="browser"] .br-ui-vp-loading-over {
+  position: absolute;
+}
 [data-iii-ui="browser"] .br-ui-vp-empty {
   width: min(360px, 100% - 32px);
 }
@@ -561,7 +599,7 @@
   color: var(--color-ink);
   font-family: var(--font-sans);
   font-size: 22px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.02em;
 }
 /* The one thing on the page: an address field standing in for the bar
@@ -633,7 +671,7 @@
   white-space: nowrap;
   background: var(--color-ink);
   color: var(--color-bg);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 2px 6px;
   font-family: var(--font-mono);
   font-size: 11px;
@@ -648,7 +686,7 @@
   margin-top: 2px;
 }
 [data-iii-ui="browser"] .br-ui-vp-hint-tag {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="browser"] .br-ui-vp-hint-dims {
   opacity: 0.7;
@@ -760,7 +798,7 @@
   margin-top: 5px;
 }
 [data-iii-ui="browser"] .br-ui-devtools-level {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="browser"] .br-ui-devtools-row.is-warning .br-ui-devtools-level {
   color: var(--color-warn);
@@ -871,7 +909,7 @@
 [data-iii-ui="browser"] .br-ui-hero-title {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 [data-iii-ui="browser"] .br-ui-hero-body {
@@ -957,7 +995,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 1px;
   background: var(--color-surface);
 }
@@ -1118,7 +1156,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-warn-muted);
 }
 [data-iii-ui="browser"] .br-ui-doctor-issue-what {
@@ -1200,7 +1238,7 @@
   max-width: 100%;
   max-height: 300px;
   object-fit: contain;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-sidebar);
 }
 [data-iii-ui="browser"] .br-ui-sets-actions {
@@ -1364,7 +1402,7 @@
 [data-iii-ui="browser"] .br-cfg-policy-head h5 {
   color: var(--color-ink);
   font-size: 15px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
 }
 [data-iii-ui="browser"] .br-cfg-policy-head p {
@@ -1544,7 +1582,7 @@
   color: var(--color-ink-ghost);
 }
 [data-iii-ui="browser"] .br-ui-accent {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="browser"] .br-ui-warn {
   color: var(--color-warn);
@@ -1642,7 +1680,7 @@
 }
 [data-iii-ui="browser"] .br-ui-hl {
   background: var(--color-accent-muted);
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="browser"] .br-ui-open-in-browser {
   white-space: nowrap;
@@ -1715,7 +1753,7 @@
 }
 [data-iii-ui="browser"] .br-ui-md-heading {
   color: var(--color-ink);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 /* scraping views */
@@ -1760,7 +1798,7 @@
   display: block;
   max-width: 100%;
   max-height: 420px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-panel-raised);
   object-fit: contain;
 }
@@ -1791,7 +1829,7 @@
   gap: 8px;
   margin: 8px 12px;
   padding: 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-warn-muted);
 }
 [data-iii-ui="browser"] .br-ui-err-head {
@@ -1825,7 +1863,7 @@
 [data-iii-ui="browser"] .br-ui-err-docs {
   width: fit-content;
   font-size: 11px;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   text-decoration: none;
 }
 [data-iii-ui="browser"] .br-ui-err-docs:hover {
@@ -1890,7 +1928,7 @@
   position: absolute;
   top: 0;
   right: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--color-panel);
   box-shadow: 0 0 0 1px var(--color-edge), var(--shadow-floating);
@@ -1960,7 +1998,7 @@
   display: flex;
   gap: 2px;
   padding: 2px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-panel-raised) 90%, transparent);
   box-shadow: var(--shadow-floating);
   opacity: 0;

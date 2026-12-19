@@ -134,6 +134,14 @@ export interface Attachment {
    * `file` above never could after a reload.
    */
   attachmentId?: string
+  /**
+   * Where the chip sits in its message's text, as a UTF-16 index: the
+   * composer records it on send, and a transcript read takes it back from
+   * where the `file` block sits among the text blocks. Copy puts it on the
+   * clipboard so a paste lays the chip back in the same place. Absent when
+   * the place is not known.
+   */
+  offset?: number
 }
 
 interface BaseMessage {
@@ -173,11 +181,34 @@ export interface UserMessage extends BaseMessage {
    * the session working or seed its title.
    */
   command?: boolean
+  /**
+   * Client-only, never persisted: the send is still storing the message's
+   * files (`uploading`, `done` of `total`) or reading them for the model
+   * (`reading`). The bubble shows it so a slow upload never looks like a
+   * dropped message; cleared the moment the turn starts or the send fails.
+   */
+  upload?: UploadProgress
+}
+
+export interface UploadProgress {
+  phase: 'uploading' | 'reading'
+  done: number
+  total: number
+  /** The attachment ids not stored yet: their chips shimmer. */
+  pendingIds?: string[]
 }
 
 export interface AssistantMessage extends BaseMessage {
   role: 'assistant'
   content: string
+  /**
+   * The pictures that follow this segment's prose in the reply (an `image`
+   * block of the assistant message: an ACP agent's picture). Each is drawn
+   * under the prose, in order; one with an `attachmentId` and no `dataUrl`
+   * was read without its bytes and is fetched when it scrolls into view.
+   * A reply that opens with a picture has a segment with empty `content`.
+   */
+  pictures?: Attachment[]
   /**
    * The agent worker that produced the turn (`claude-code`, `pi`), when it
    * says so. A model id alone does not identify an agent: two agents can run
@@ -284,6 +315,11 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   unloaded?: boolean
   /**
+   * The call's result was an error: the one fact an elided result keeps
+   * (`is_error`), so an unloaded row still knows it.
+   */
+  failed?: boolean
+  /**
    * The transcript entry id of this call's `function_result`, when a read has
    * shown it. It is what lets an open or expand name the exact entries to
    * fetch instead of guessing at ids.
@@ -298,6 +334,14 @@ export interface FunctionCallMessage extends BaseMessage {
  * it is disposed. Records written before 0.26 (`trigger_fired`) are read
  * into this shape by the transcript mapper.
  */
+/** The live observers that will wake a session, as the chat list shows them. */
+export interface ObserverWaiting {
+  /** How many live observers will wake it. */
+  observers: number
+  /** Their event text or label, oldest first; unnamed ones are only counted. */
+  labels: string[]
+}
+
 export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
@@ -376,6 +420,7 @@ export interface SystemMessage extends BaseMessage {
     | 'working-dir'
     | 'skills'
     | 'model-note'
+    | 'harness-switch'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -404,6 +449,8 @@ export interface SystemMessage extends BaseMessage {
   compaction?: CompactionFacts
   /** Present on `kind: 'observer-fired'`. */
   observer?: ObserverFiredData
+  /** Present on kind: 'harness-switch'. */
+  harnessSwitch?: { from: string; to: string }
 }
 
 export interface SystemNoticeTechnicalDetails {
@@ -489,6 +536,9 @@ export interface SkillCatalogEntry {
 export interface SkillCatalogUpdate {
   available: boolean
   entries: SkillCatalogEntry[]
+  /** Set when the harness sent only what changed ("Available skills
+   *  changed: added …; removed …") instead of the whole index. */
+  change?: { added: string[]; removed: string[] }
 }
 
 export type Message =
@@ -506,6 +556,8 @@ export type Message =
 export interface MessagePatch {
   content?: string
   attachments?: Attachment[]
+  /** UserMessage variant; `undefined` clears it. */
+  upload?: UploadProgress
   model?: ModelId
   streaming?: boolean
   durationMs?: number
@@ -657,6 +709,12 @@ export interface Conversation {
    */
   workingDir?: string | null
   /**
+   * A new chat the person set to "No project": it starts unscoped, and the
+   * last-used folder is never pre-filled into it. Local to the draft;
+   * picking a folder clears it.
+   */
+  noProject?: boolean
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's
@@ -676,11 +734,16 @@ export interface Conversation {
   agentProfile?: AgentProfileSnapshot
   /**
    * The harness that runs this conversation (chat harnesses D5, D6): picked
-   * before the first message on a draft, then the session's `harness`, else
-   * its `metadata.agent`. Absent = the engine's default harness (`iii`); read
-   * it through `conversationHarnessId`.
+   * on a draft, changed after that only by `harness::switch`; the session's
+   * `harness`, else its `metadata.agent`. Absent = the engine's default
+   * harness (`iii`); read it through `conversationHarnessId`.
    */
   harness?: string
+  /**
+   * The session names no harness of its own; `harness` came from
+   * `metadata.agent`. Such a chat cannot be switched.
+   */
+  legacyHarness?: true
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**
@@ -737,6 +800,12 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /**
+   * Live observers that will wake this session (`harness::observers::waiting`):
+   * a finished chat that has them is waiting on an observation, not idle.
+   * Joined onto the list by the chat panel; absent when none.
+   */
+  waitingOn?: ObserverWaiting
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

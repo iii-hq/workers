@@ -14,7 +14,9 @@ import type {
   ClaudeAccount,
   ClaudeSnapshot,
   SplitSegment,
+  SwitchWait,
   UsageLimit,
+  WaitingSession,
 } from '@/lib/backend/claude-accounts'
 import type { ProjectAccount } from '@/lib/backend/projects'
 
@@ -558,15 +560,92 @@ export function globalToast(
   return [first, pinnedRestart(restarted, afterTurn)].filter(Boolean).join(' ')
 }
 
-/** The banner while a switch waits for the windows pinned to its account. */
-export function waitingBanner(toName: string, waitingFor: number): string {
-  if (waitingFor === 1) {
-    return `Switching to ${toName} when 1 window pinned to it finishes its turn.`
+/** The banner while a switch waits: its line, then one per conversation it doesn't name. */
+/**
+ * A line under a waiting switch's banner: a conversation it waits for, or
+ * that Claude Code couldn't tell whether they are busy, with Claude Code's
+ * own words beneath it (`detail`).
+ */
+export interface WaitingLine {
+  text: string
+  detail?: string
+}
+
+export interface WaitingBanner {
+  text: string
+  lines: WaitingLine[]
+}
+
+/** A waiting conversation in a sentence: its name and folder, its folder, or neither. */
+function sessionPhrase(session: WaitingSession): string {
+  if (session.name && session.cwd) return `"${session.name}" (${session.cwd})`
+  if (session.name) return `"${session.name}"`
+  if (session.cwd) return `the conversation in ${session.cwd}`
+  return 'a conversation'
+}
+
+/** `"Fix the login" · /home/dev/acme-web · working`. */
+export function waitingSessionText(session: WaitingSession): string {
+  const what = [session.name ? `"${session.name}"` : null, session.cwd].filter(
+    Boolean,
+  )
+  const state = session.state === 'waiting' ? 'waiting for you' : 'working'
+  return [...(what.length > 0 ? what : ['A conversation']), state].join(' · ')
+}
+
+/**
+ * The banner while a switch waits for the windows pinned to its account and
+ * the Claude Code background sessions on its folder (the Chat's
+ * conversations on it), or for them to be listed (`sessionsError`).
+ */
+export function waitingBanner(toName: string, wait: SwitchWait): WaitingBanner {
+  const windows = wait.waitingFor.length
+  const sessions = wait.waitingForSessions
+  const error = wait.sessionsError
+  // Claude Code's own words (a Rust or CLI error) only beneath the sentence.
+  const unlisted: WaitingLine[] = error
+    ? [
+        {
+          text: `Claude Code couldn't tell whether its conversations on ${toName} are busy.`,
+          detail: error,
+        },
+      ]
+    : []
+  // One conversation alone: the line names it.
+  if (windows === 0 && sessions.length === 1) {
+    const [session] = sessions
+    const until =
+      session.state === 'waiting'
+        ? 'gets your answer and finishes its turn'
+        : 'finishes its turn'
+    return {
+      text: `Switching to ${toName} when ${sessionPhrase(session)} ${until}.`,
+      lines: unlisted,
+    }
   }
-  if (waitingFor > 1) {
-    return `Switching to ${toName} when ${waitingFor} windows pinned to it finish their turn.`
+  if (windows === 0 && sessions.length === 0) {
+    return error
+      ? {
+          text: `Switching to ${toName} once its conversations can be checked.`,
+          lines: unlisted,
+        }
+      : { text: `Switching to ${toName} shortly.`, lines: [] }
   }
-  return `Switching to ${toName} when the windows pinned to it finish their turn.`
+  const what = [
+    windows > 0 ? `${plural(windows, 'window')} pinned to it` : null,
+    sessions.length > 0
+      ? `${plural(sessions.length, 'conversation')} on it`
+      : null,
+  ].filter(Boolean)
+  const finish =
+    windows + sessions.length === 1 ? 'finishes its turn' : 'finish their turn'
+  return {
+    text: `Switching to ${toName} when ${what.join(' and ')} ${finish}.`,
+    lines: [
+      ...sessions.map((session) => ({ text: waitingSessionText(session) })),
+      ...unlisted,
+    ],
+  }
 }
 
 /* ── the suggestion card ───────────────────────────────────────────── */
@@ -1088,7 +1167,8 @@ export function continueIn(name: string): string {
   return `Continue in ${name}`
 }
 
-export const OTHER = 'Other…'
+/** No trailing ellipsis: the chevron beside it already says it opens. */
+export const OTHER = 'Other accounts'
 
 /** "Make Work the global". */
 export function makeGlobal(name: string): string {

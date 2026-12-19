@@ -9,6 +9,8 @@ use acp_client::host::{FunctionDef, Handler, Host, Registration};
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
 
+pub mod replays;
+
 /// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
 /// `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)
@@ -39,6 +41,22 @@ struct State {
     answers: HashMap<String, Value>,
     answer_fns: HashMap<String, AnswerFn>,
     calls: Vec<(String, Value)>,
+    /// Each call's `timeout_ms`, beside `calls`.
+    timeouts: Vec<(String, u64)>,
+    /// `state::*` calls made to fail or wait, in order of matching.
+    faults: Vec<StateFault>,
+}
+
+/// A fault on `function` (`state::get`, …) in `scope`, for `key` or any.
+struct StateFault {
+    function: String,
+    scope: String,
+    key: Option<String>,
+    /// How many calls it still affects.
+    times: u32,
+    /// Waits this long first; then fails when `fail`.
+    delay: Duration,
+    fail: bool,
 }
 
 type AnswerFn = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
@@ -66,9 +84,12 @@ impl Registration for FakeRegistration {
 
 impl FakeHost {
     pub fn new() -> Arc<FakeHost> {
-        Arc::new(FakeHost {
+        let host = Arc::new(FakeHost {
             state: Arc::default(),
-        })
+        });
+        // The renderer answers null when nothing came before the message.
+        host.answer("harness::handoff::render", Value::Null);
+        host
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -105,7 +126,9 @@ impl FakeHost {
     }
 
     /// What `Host::call` of `function_id` answers from now on, computed from
-    /// the payload; it wins over `answer`.
+    /// the payload; it wins over `answer`. `Err(HANG)` waits out the call's
+    /// timeout first, as a hung engine does; `Err(SLOW)` answers `{}` after
+    /// 50 ms, as a slow one does.
     pub fn answer_with(
         &self,
         function_id: &str,
@@ -170,12 +193,46 @@ impl FakeHost {
         self.state().calls.clone()
     }
 
+    pub fn timeouts(&self) -> Vec<(String, u64)> {
+        self.state().timeouts.clone()
+    }
+
     pub fn state_value(&self, scope: &str, key: &str) -> Option<Value> {
         self.state().store.get(&(scope.into(), key.into())).cloned()
     }
 
     pub fn set_state_value(&self, scope: &str, key: &str, value: Value) {
         self.state().store.insert((scope.into(), key.into()), value);
+    }
+
+    /// The next `times` calls of `function` (`state::get`, `state::set`,
+    /// `state::list`) on `scope`, and `key` when given, fail.
+    pub fn fail_state(&self, function: &str, scope: &str, key: Option<&str>, times: u32) {
+        self.state().faults.push(StateFault {
+            function: function.into(),
+            scope: scope.into(),
+            key: key.map(str::to_string),
+            times,
+            delay: Duration::ZERO,
+            fail: true,
+        });
+    }
+
+    /// Every injected failure and delay ends.
+    pub fn clear_faults(&self) {
+        self.state().faults.clear();
+    }
+
+    /// The next `times` calls of `function` on `scope` wait `delay` first.
+    pub fn delay_state(&self, function: &str, scope: &str, delay: Duration, times: u32) {
+        self.state().faults.push(StateFault {
+            function: function.into(),
+            scope: scope.into(),
+            key: None,
+            times,
+            delay,
+            fail: false,
+        });
     }
 }
 
@@ -201,14 +258,49 @@ impl Host for FakeHost {
         &self,
         function_id: &str,
         payload: Value,
-        _timeout_ms: u64,
+        timeout_ms: u64,
     ) -> Result<Value, String> {
-        let mut s = self.state();
-        s.calls.push((function_id.into(), payload.clone()));
-        if let Some(f) = s.answer_fns.get(function_id).cloned() {
-            drop(s);
-            return f(&payload);
+        let f = {
+            let mut s = self.state();
+            s.calls.push((function_id.into(), payload.clone()));
+            s.timeouts.push((function_id.into(), timeout_ms));
+            s.answer_fns.get(function_id).cloned()
+        };
+        if let Some(f) = f {
+            let answer = f(&payload);
+            if answer.as_ref().is_err_and(|e| e == HANG) {
+                tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
+            }
+            if answer.as_ref().is_err_and(|e| e == SLOW) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return Ok(json!({}));
+            }
+            return answer;
         }
+        let fault = {
+            let mut s = self.state();
+            let scope = payload["scope"].as_str().unwrap_or_default();
+            let key = payload["key"].as_str().unwrap_or_default();
+            s.faults
+                .iter_mut()
+                .find(|f| {
+                    f.times > 0
+                        && f.function == function_id
+                        && f.scope == scope
+                        && f.key.as_deref().is_none_or(|k| k == key)
+                })
+                .map(|f| {
+                    f.times -= 1;
+                    (f.delay, f.fail)
+                })
+        };
+        if let Some((delay, fail)) = fault {
+            tokio::time::sleep(delay).await;
+            if fail {
+                return Err(format!("{function_id} failed (injected)"));
+            }
+        }
+        let mut s = self.state();
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
         let key = payload["key"].as_str().unwrap_or_default().to_string();
         let at = (scope.clone(), key);
@@ -267,6 +359,12 @@ pub fn raw_question(id: &str, session: Option<&str>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
 }
 
+/// The `answer_with` error of a call that hangs until its timeout.
+pub const HANG: &str = "hang";
+
+/// The `answer_with` error of a call that answers `{}` 50 ms late.
+pub const SLOW: &str = "slow";
+
 /// Turn timings short enough for a test.
 pub fn fast_run() -> RunTimings {
     RunTimings {
@@ -279,7 +377,47 @@ pub fn fast_run() -> RunTimings {
         report_backoff: vec![Duration::from_millis(50)],
         idle: Some(Duration::from_secs(30)),
         turn_idle: Some(Duration::from_secs(10)),
+        quiet: Duration::from_millis(300),
+        shutdown: Duration::from_secs(8),
+        render_timeout: Duration::from_millis(300),
     }
+}
+
+/// Answers `session::ensure` as session-manager does: the first call for
+/// an id creates it with the payload's metadata, a later one returns what
+/// is stored.
+pub fn sessions_echo(host: &FakeHost) {
+    let stored: Mutex<HashMap<String, Value>> = Mutex::default();
+    host.answer_with("session::ensure", move |payload| {
+        let id = payload["session_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut stored = stored.lock().unwrap();
+        let created = !stored.contains_key(&id);
+        let meta = stored
+            .entry(id.clone())
+            .or_insert_with(|| json!({"session_id": id, "metadata": payload["metadata"]}));
+        Ok(json!({"session_id": id, "meta": meta, "created": created}))
+    });
+}
+
+/// Answers `session::get-message` from the transcript the writes built so far.
+pub fn messages_echo(host: &Arc<FakeHost>) {
+    let host_ref = Arc::downgrade(host);
+    host.answer_with("session::get-message", move |payload| {
+        let host = host_ref.upgrade().ok_or("the host is gone")?;
+        let session = payload["session_id"].as_str().unwrap_or_default();
+        let mut entries = host.transcript(session).into_iter();
+        let entry = entries.find(|e| e["id"] == payload["entry_id"]);
+        Ok(entry.map_or(Value::Null, |e| json!({"entry": {"message": e["message"]}})))
+    });
+}
+
+/// The `entry_extra` that makes the `fake` entry want ACP v2, as the Codex
+/// built-in does; only a test build reads its `protocol` key.
+pub fn wants_v2() -> Value {
+    json!({"protocol": 2})
 }
 
 /// The fake agent configured as `fake` on a fake host, its first probe ended.
@@ -292,6 +430,9 @@ pub struct Started {
     pub folder: tempfile::TempDir,
     /// The configuration entry boot applied.
     pub config: Value,
+    /// The cache folder the files of a message are written under for the
+    /// agent, unless the options named one.
+    pub uploads: tempfile::TempDir,
     /// The agent's log length when the probe ended.
     mark: usize,
 }
@@ -330,6 +471,10 @@ pub fn options(run: RunTimings, engine_url: Option<&str>) -> acp_client::manager
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(300),
         auth_status: Duration::from_secs(1),
+        list: Duration::from_secs(2),
+        history: Duration::from_secs(2),
+        // As in production, so a write's own timeout shows; a test of the budget shortens it.
+        history_write: Duration::from_secs(60),
     };
     ManagerOptions {
         probe,
@@ -351,6 +496,12 @@ pub async fn boot_with_options(
     use acp_client::manager::Manager;
 
     let host = FakeHost::new();
+    let uploads = tempfile::tempdir().unwrap();
+    let mut options = options;
+    // A test never writes to the cache folder of the person running it.
+    options
+        .uploads_cache
+        .get_or_insert_with(|| uploads.path().to_path_buf());
     let manager = Manager::new(host.clone(), options);
     let agent = fake_agent::Scripted::new(script);
     let mut entry = agent.entry();
@@ -376,6 +527,7 @@ pub async fn boot_with_options(
         agent,
         folder: tempfile::tempdir().unwrap(),
         config,
+        uploads,
         mark,
     }
 }
@@ -416,16 +568,30 @@ impl Started {
     /// Calls `acp-fake::harness::turn` with the message "hi" in `folder`;
     /// each key of `extra` replaces the default one.
     pub async fn turn(&self, session: &str, turn: &str, extra: Value) -> Result<Value, String> {
+        self.turn_for("fake", session, turn, extra).await
+    }
+
+    /// Calls `acp-<agent>::harness::turn` with the message "hi" in `folder`;
+    /// each key of `extra` replaces the default one.
+    pub async fn turn_for(
+        &self,
+        agent: &str,
+        session: &str,
+        turn: &str,
+        extra: Value,
+    ) -> Result<Value, String> {
         let mut payload = json!({
             "session_id": session,
             "turn_id": turn,
-            "harness": "acp-fake",
+            "harness": format!("acp-{agent}"),
             "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
             "user_entry_id": format!("e_{turn}_user"),
             "cwd": self.folder.path(),
         });
         merge(&mut payload, extra);
-        self.host.invoke("acp-fake::harness::turn", payload).await
+        self.host
+            .invoke(&format!("acp-{agent}::harness::turn"), payload)
+            .await
     }
 
     /// Waits for the `completed` report of `turn`.
@@ -441,6 +607,19 @@ impl Started {
         })
         .await;
         find().unwrap()
+    }
+
+    /// Applies the boot entry again with `key`, an agent with the same script
+    /// and launch as `fake`, and waits for its first probe.
+    pub async fn add_agent(&self, key: &str) {
+        let mut config = self.config.clone();
+        config["agents"][key] = config["agents"]["fake"].clone();
+        let raw = acp_client::config::RawConfig::from_value(&config);
+        self.manager.apply_config(raw).await;
+        eventually(&format!("the first probe of {key} ended"), || async {
+            self.manager.cache(key).await.is_some()
+        })
+        .await;
     }
 }
 
@@ -504,12 +683,14 @@ pub mod fake_agent {
         pub fn wrapper(&self, dir: &std::path::Path, name: &str) -> PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let file = dir.join(name);
-            let export = |var: &str, path: PathBuf| format!("export {var}='{}'\n", path.display());
+            let export = |var: &str, path: PathBuf| {
+                format!("export {var}={}\n", super::sh_quoted(path.display()))
+            };
             let body = [
                 export("FAKE_ACP_SCRIPT", self.script_path()),
                 export("FAKE_ACP_LOG", self.log_path()),
                 export("FAKE_ACP_ENV", self.env_path()),
-                format!("exec '{BIN}' \"$@\"\n"),
+                format!("exec {} \"$@\"\n", super::sh_quoted(BIN)),
             ];
             std::fs::write(&file, format!("#!/bin/sh\n{}", body.concat())).unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -519,6 +700,16 @@ pub mod fake_agent {
         /// The environment of each process the agent started, in order.
         pub fn envs(&self) -> Vec<Value> {
             let text = std::fs::read_to_string(self.env_path()).unwrap_or_default();
+            let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+            done.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        /// The working folder of each process the agent started, in order.
+        pub fn cwds(&self) -> Vec<PathBuf> {
+            let text =
+                std::fs::read_to_string(self.dir.path().join("cwd.jsonl")).unwrap_or_default();
             let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
             done.lines()
                 .map(|line| serde_json::from_str(line).unwrap())
@@ -535,6 +726,37 @@ pub mod fake_agent {
                 .collect()
         }
     }
+}
+
+/// True while a live process carries this agent's script path in its
+/// environment; a reaped or zombie process has none.
+#[cfg(all(target_os = "linux", feature = "test-fixtures"))]
+pub fn agent_running(agent: &fake_agent::Scripted) -> bool {
+    let needle = agent.script_path().to_str().unwrap().as_bytes().to_vec();
+    std::fs::read_dir("/proc").unwrap().flatten().any(|dir| {
+        std::fs::read(dir.path().join("environ"))
+            .is_ok_and(|env| env.windows(needle.len()).any(|w| w == needle.as_slice()))
+    })
+}
+
+/// `path` as one `sh` word, whatever it holds: a temp folder may have a quote.
+pub fn sh_quoted(path: impl std::fmt::Display) -> String {
+    format!("'{}'", path.to_string().replace('\'', r"'\''"))
+}
+
+/// The fake agent behind a script that starts it only once `gate` exists.
+#[cfg(all(unix, feature = "test-fixtures"))]
+pub fn gated(dir: &std::path::Path, gate: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("gated");
+    let body = format!(
+        "#!/bin/sh\nwhile [ ! -e {} ]; do sleep 0.01; done\nexec {} \"$@\"\n",
+        sh_quoted(gate.display()),
+        sh_quoted(fake_agent::BIN)
+    );
+    std::fs::write(&file, body).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file
 }
 
 /// A folder to put on an agent's PATH, holding an executable `iii` when

@@ -196,7 +196,7 @@
 
 [data-iii-ui="kanban"] .kb-node:is([data-theme="dark"] *) {
   border-color: color-mix(in srgb, var(--color-ink) 12%, transparent);
-  background: color-mix(in srgb, var(--color-ink) 5%, black);
+  background: var(--color-surface-hover);
 }
 
 @media (hover: hover) {
@@ -246,7 +246,7 @@
   overflow: hidden;
   color: var(--color-ink);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -326,7 +326,7 @@
   margin-left: -3px;
   color: var(--color-ink-faint);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
   transition: color var(--motion-duration-fast) ease;
 }
@@ -407,7 +407,7 @@
 
 [data-iii-ui="kanban"] .kb-chart__item[data-fold="closed"] > .kb-chart__card:is([data-theme="dark"] *)::after {
   border-color: color-mix(in srgb, var(--color-ink) 12%, transparent);
-  background: color-mix(in srgb, var(--color-ink) 3%, black);
+  background: var(--color-surface);
 }
 
 /* The chart's root folds nothing and opens nothing on a click: no hand, no press. */
@@ -429,7 +429,7 @@
   color: var(--kb-badge);
   background: color-mix(in srgb, var(--kb-badge) 12%, transparent);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
   /* Running → Done blends instead of flipping in one frame. */
   transition:
@@ -615,7 +615,7 @@
   margin: 0;
   color: var(--kb-status-running);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 16px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -656,7 +656,7 @@
 
 [data-iii-ui="kanban"] .kb-tree-waiting {
   flex-shrink: 0;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--kb-status-review);
 }
 

@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 use zeroize::Zeroizing;
 
+use crate::api::KeyReason;
 use crate::crypto::MasterKey;
 use crate::error::{SecretsError, codes};
 use crate::fsutil;
@@ -117,6 +118,9 @@ pub struct KeyRequest<'a> {
     /// The Compose project directory (`III_COMPOSE_DIR`): the key file must
     /// not live inside it, where it could be committed next to the vault.
     pub project_dir: Option<&'a Path>,
+    /// Narrow an existing key file that group or others can read to `0600`.
+    /// False for `secrets::status`, which changes nothing.
+    pub tighten: bool,
 }
 
 pub struct LoadedKey {
@@ -128,7 +132,10 @@ pub struct LoadedKey {
 pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsError> {
     if let Some(text) = request.env.0.as_ref() {
         let key = MasterKey::from_base64(text).ok_or_else(|| {
-            SecretsError::key(format!("{KEY_ENV} must be base64 for exactly 32 bytes"))
+            SecretsError::key_unavailable(
+                KeyReason::Malformed,
+                format!("{KEY_ENV} must be base64 for exactly 32 bytes"),
+            )
         })?;
         verify(&key, request.key_check, KEY_ENV)?;
         return Ok(LoadedKey {
@@ -138,29 +145,40 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
         });
     }
     let file = request.file.ok_or_else(|| {
-        SecretsError::key(format!(
-            "no location for the key file: set HOME or XDG_CONFIG_HOME, the `key_file` setting, or {KEY_ENV}"
-        ))
+        SecretsError::key_unavailable(
+            KeyReason::NoLocation,
+            format!(
+                "no location for the key file: set HOME or XDG_CONFIG_HOME, the `key_file` setting, or {KEY_ENV}"
+            ),
+        )
     })?;
     if let Some(project) = request.project_dir
         && is_within(file, project)
     {
-        return Err(SecretsError::key(format!(
-            "key file {} is inside the project directory; point `key_file` outside it or set {KEY_ENV}",
-            file.display()
-        )));
+        return Err(SecretsError::key_unavailable(
+            KeyReason::InsideProject,
+            format!(
+                "key file {} is inside the project directory; point `key_file` outside it or set {KEY_ENV}",
+                file.display()
+            ),
+        ));
     }
     for _ in 0..2 {
         match std::fs::read_to_string(file) {
             Ok(text) => {
                 let text = Zeroizing::new(text);
                 let key = MasterKey::from_base64(&text).ok_or_else(|| {
-                    SecretsError::key(format!(
-                        "key file {} does not hold a base64 32-byte key",
-                        file.display()
-                    ))
+                    SecretsError::key_unavailable(
+                        KeyReason::Malformed,
+                        format!(
+                            "key file {} does not hold a base64 32-byte key",
+                            file.display()
+                        ),
+                    )
                 })?;
-                if let Err(error) = fsutil::tighten(file, fsutil::FILE_MODE) {
+                if request.tighten
+                    && let Err(error) = fsutil::tighten(file, fsutil::FILE_MODE)
+                {
                     tracing::warn!(path = %file.display(), error = %error, "could not narrow key file permissions");
                 }
                 verify(&key, request.key_check, &file.display().to_string())?;
@@ -172,16 +190,22 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if request.key_check.is_some() {
-                    return Err(SecretsError::key(format!(
-                        "key file {} is missing; restore it or set {KEY_ENV}. Values in this vault cannot be decrypted without it",
-                        file.display()
-                    )));
+                    return Err(SecretsError::key_unavailable(
+                        KeyReason::Missing,
+                        format!(
+                            "key file {} is missing; restore it or set {KEY_ENV}. Values in this vault cannot be decrypted without it",
+                            file.display()
+                        ),
+                    ));
                 }
                 if !request.create {
-                    return Err(SecretsError::key(format!(
-                        "no master key yet: key file {} is created when the first secret is stored",
-                        file.display()
-                    )));
+                    return Err(SecretsError::key_unavailable(
+                        KeyReason::NoMasterKey,
+                        format!(
+                            "no master key yet: key file {} is created when the first secret is stored",
+                            file.display()
+                        ),
+                    ));
                 }
                 let key = MasterKey::generate()?;
                 let mut contents = key.to_base64();
@@ -218,6 +242,46 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
         "key file {} changed while it was being created",
         file.display()
     )))
+}
+
+/// The one shell line, for the engine's host, that repairs `reason`, or
+/// `None` when no line does it safely. Only `inside_project` has one, and only
+/// when:
+///
+/// - the vault has never sealed a value (`sealed` false): a new key cannot
+///   open values sealed under another;
+/// - the vault's default key file (`default_file`, under
+///   `${XDG_CONFIG_HOME:-~/.config}/iii/secrets`) is an absolute path outside
+///   `project_dir`, so the cause is a `key_file` setting pointing inside it;
+/// - that path can be single-quoted as it is.
+///
+/// The line creates that file in a subshell, owner-only (`umask 077`, then
+/// `chmod 600`), without replacing one that exists (`set -C`), and its comment
+/// says the rest: point `key_file` at it and restart the engine. The key is
+/// kept in the file, never only in an environment variable. A missing home
+/// (`no_location`) has no line: the worker knows no path to name.
+pub fn fix_for(
+    reason: KeyReason,
+    sealed: bool,
+    default_file: Option<&Path>,
+    project_dir: Option<&Path>,
+) -> Option<String> {
+    if sealed || reason != KeyReason::InsideProject {
+        return None;
+    }
+    let file = default_file.filter(|file| file.is_absolute())?;
+    if project_dir.is_none_or(|project| is_within(file, project)) {
+        return None;
+    }
+    let dir = file.parent()?;
+    let quote = |path: &Path| {
+        let text = path.to_str()?;
+        (!text.contains('\'') && !text.chars().any(char::is_control)).then(|| format!("'{text}'"))
+    };
+    let (dir, path) = (quote(dir)?, quote(file)?);
+    Some(format!(
+        "(umask 077 && mkdir -p {dir} && set -C && openssl rand -base64 32 > {path} && chmod 600 {path}) # then set the secrets worker's key_file to {path} and restart the engine"
+    ))
 }
 
 fn verify(key: &MasterKey, key_check: Option<&str>, origin: &str) -> Result<(), SecretsError> {
@@ -278,6 +342,7 @@ mod tests {
             key_check: None,
             create: true,
             project_dir: None,
+            tighten: true,
         }
     }
 
@@ -449,6 +514,162 @@ mod tests {
             ),
             Some(PathBuf::from("/elsewhere/x.key"))
         );
+    }
+
+    #[test]
+    fn fix_only_for_one_command_causes() {
+        let project = Path::new("/home/demo/work/acme/api");
+        let default = Path::new("/home/demo/.config/iii/secrets/8fda.key");
+        assert_eq!(
+            fix_for(
+                KeyReason::InsideProject,
+                false,
+                Some(default),
+                Some(project)
+            )
+            .as_deref(),
+            Some(
+                "(umask 077 && mkdir -p '/home/demo/.config/iii/secrets' && set -C && openssl rand -base64 32 > '/home/demo/.config/iii/secrets/8fda.key' && chmod 600 '/home/demo/.config/iii/secrets/8fda.key') # then set the secrets worker's key_file to '/home/demo/.config/iii/secrets/8fda.key' and restart the engine"
+            )
+        );
+        // The default file inside the project too (a home inside it): no
+        // path outside it is known, so no line.
+        let home_inside = Path::new("/home/demo/work/acme/api/.home/.config/iii/secrets/8fda.key");
+        assert_eq!(
+            fix_for(
+                KeyReason::InsideProject,
+                false,
+                Some(home_inside),
+                Some(project)
+            ),
+            None
+        );
+        // No default file, a relative one, or one a single-quoted word cannot hold.
+        assert_eq!(
+            fix_for(KeyReason::InsideProject, false, None, Some(project)),
+            None
+        );
+        for odd in [
+            "relative/8fda.key",
+            "/home/o'neil/.config/iii/secrets/8fda.key",
+            "/tmp/a\nb/8fda.key",
+        ] {
+            assert_eq!(
+                fix_for(
+                    KeyReason::InsideProject,
+                    false,
+                    Some(Path::new(odd)),
+                    Some(project)
+                ),
+                None,
+                "{odd}"
+            );
+        }
+        // No home has no path to name; the other causes have no single line.
+        for reason in [
+            KeyReason::NoLocation,
+            KeyReason::Missing,
+            KeyReason::NoMasterKey,
+            KeyReason::Malformed,
+        ] {
+            assert_eq!(
+                fix_for(reason, false, Some(default), Some(project)),
+                None,
+                "{reason:?}"
+            );
+        }
+        // A new key cannot open a vault sealed under another one.
+        for reason in KeyReason::ALL {
+            assert_eq!(
+                fix_for(reason, true, Some(default), Some(project)),
+                None,
+                "{reason:?}"
+            );
+        }
+    }
+
+    /// Every cause clients can act on ends its message with the fixed
+    /// suffix the apps parse: `\(reason: ([a-z_]+)\)$`.
+    #[test]
+    fn key_error_message_ends_with_reason() {
+        fn suffix(message: &str) -> Option<&str> {
+            let inner = message.strip_suffix(')')?;
+            let (_, reason) = inner.rsplit_once(" (reason: ")?;
+            reason
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '_')
+                .then_some(reason)
+        }
+        let root = tempfile::tempdir().unwrap();
+        let env = EnvKey::default();
+
+        let project = root.path().join("project");
+        let inside = project.join(".iii/secrets.key");
+        let error = load_master_key(inside_project_request(&env, &inside, &project))
+            .err()
+            .unwrap();
+        assert!(
+            error.message.ends_with(&format!(
+                "is inside the project directory; point `key_file` outside it or set {KEY_ENV} (reason: inside_project)"
+            )),
+            "{}",
+            error.message
+        );
+
+        let missing = root.path().join("missing.key");
+        let mut used = request(&env, &missing);
+        used.key_check = Some("0123456789abcdef");
+        let mut unsealed = request(&env, &missing);
+        unsealed.create = false;
+        let malformed = root.path().join("malformed.key");
+        std::fs::write(&malformed, "not a key").unwrap();
+        let bad_env = EnvKey::from_value(Some("dG9vIHNob3J0".into()));
+        let mut nowhere = request(&env, &missing);
+        nowhere.file = None;
+
+        let cases = [
+            (load_master_key(used), KeyReason::Missing),
+            (load_master_key(unsealed), KeyReason::NoMasterKey),
+            (
+                load_master_key(request(&env, &malformed)),
+                KeyReason::Malformed,
+            ),
+            (
+                load_master_key(request(&bad_env, &missing)),
+                KeyReason::Malformed,
+            ),
+            (load_master_key(nowhere), KeyReason::NoLocation),
+            (
+                load_master_key(inside_project_request(&env, &inside, &project)),
+                KeyReason::InsideProject,
+            ),
+        ];
+        for (outcome, reason) in cases {
+            let error = outcome.err().unwrap();
+            assert_eq!(error.code, codes::KEY_UNAVAILABLE);
+            assert_eq!(
+                suffix(&error.message),
+                Some(reason.as_str()),
+                "{}",
+                error.message
+            );
+            assert_eq!(error.key_reason(), Some(reason));
+        }
+
+        // Other codes carry no reason, even with a matching tail.
+        let mismatch = SecretsError::new(codes::KEY_MISMATCH, "x (reason: missing)");
+        assert_eq!(mismatch.key_reason(), None);
+        assert_eq!(SecretsError::key("random source failed").key_reason(), None);
+    }
+
+    fn inside_project_request<'a>(
+        env: &'a EnvKey,
+        file: &'a Path,
+        project: &'a Path,
+    ) -> KeyRequest<'a> {
+        let mut inside = request(env, file);
+        inside.project_dir = Some(project);
+        inside
     }
 
     #[test]

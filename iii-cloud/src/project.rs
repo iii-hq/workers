@@ -33,24 +33,55 @@ fn worktree_failed(e: CloudError) -> CloudError {
     .with_fix(why.map(|l| crate::error::cut(l, 300)))
 }
 
-/// `owner/name` from the `https://github.com/`, `git@github.com:` and
-/// `ssh://git@github.com/` forms.
+/// `owner/name` of a GitHub origin: `https`, `http`, `ssh`, `git` or `git+ssh` URLs (with `user[:password]@` and
+/// `:port` when there are any) and the scp-like `[user@]host:owner/name`. The host is `github.com` or `www.github.com`
+/// in any case, or an SSH alias named the usual way (`github.com-work`, `github-work`).
 pub fn parse_remote(url: &str) -> Option<String> {
     let url = url.trim();
-    let rest = [
-        "https://github.com/",
-        "http://github.com/",
-        "git@github.com:",
-        "ssh://git@github.com/",
-        "ssh://github.com/",
-    ]
-    .iter()
-    .find_map(|prefix| url.strip_prefix(prefix))?;
-    let rest = rest.trim_end_matches('/');
+    // An SSH alias (`github.com-work` in ~/.ssh/config) exists only where SSH reads the host.
+    let (host, path, ssh) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let scheme = scheme.to_ascii_lowercase();
+            if !["https", "http", "ssh", "git", "git+ssh"].contains(&scheme.as_str()) {
+                return None;
+            }
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            let (host, port) = host.split_once(':').unwrap_or((host, ""));
+            if !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (host, path, scheme.ends_with("ssh"))
+        }
+        None => {
+            let (left, path) = url.split_once(':')?;
+            (left.rsplit_once('@').map_or(left, |(_, h)| h), path, true)
+        }
+    };
+    let host = host.to_ascii_lowercase();
+    let github = host == "github.com"
+        || host == "www.github.com"
+        || (ssh && (host.starts_with("github.com-") || host.starts_with("github-")));
+    if !github {
+        return None;
+    }
+    let rest = path.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     let (owner, name) = rest.split_once('/')?;
     let ok = |s: &str| !s.is_empty() && !s.contains('/') && !s.contains(char::is_whitespace);
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The origin URL with any `user:password@` removed, for a message.
+fn without_credentials(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            format!("{scheme}://{host}/{path}")
+        }
+        None => url.to_string(),
+    }
 }
 
 /// At most this many folders in one listing.
@@ -324,15 +355,22 @@ async fn read_project(ctx: &Arc<Ctx>, request: ResolveRequest) -> Res<Project> {
         "TOOL_MISSING",
     )
     .await?;
-    let repository = remote
-        .ok()
-        .then(|| parse_remote(&remote.stdout))
-        .flatten()
-        .ok_or_else(|| {
-            CloudError::new(
+    let origin = remote.ok().then(|| remote.stdout.trim().to_string());
+    let repository = origin
+        .as_deref()
+        .and_then(parse_remote)
+        .ok_or_else(|| match origin.as_deref().filter(|o| !o.is_empty()) {
+            Some(o) => CloudError::new(
                 "NO_GITHUB_REMOTE",
-                "This folder's origin remote is not on GitHub. Add one (git remote add origin <url>) and pick the folder again.",
-            )
+                format!(
+                    "This folder's origin remote is {}, which is not on GitHub. iii cloud builds from GitHub.",
+                    without_credentials(o)
+                ),
+            ),
+            None => CloudError::new(
+                "NO_GITHUB_REMOTE",
+                "This folder has no origin remote. Add one (git remote add origin <url>) and pick the folder again.",
+            ),
         })?;
     let checkout = checkout_facts(&top).await?;
     let mut project = Project {
@@ -564,10 +602,14 @@ pub async fn refresh_cloud_projects(ctx: &Ctx) {
     ctx.store.update(|s| {
         if let Some(p) = s.project.as_mut() {
             // The selected project is gone from the list: the cloud removed it.
-            let gone = p
-                .cloud_project
-                .as_ref()
-                .is_some_and(|c| !infos.iter().any(|i| i.id == c.id));
+            // Only when the account is in the project's team: after a switch to an account outside it,
+            // the list can't have the project, and that is "not in the team", not "removed".
+            let gone = p.cloud_project.as_ref().is_some_and(|c| {
+                p.team
+                    .as_ref()
+                    .is_some_and(|pt| teams.iter().any(|t| t.id == pt.id))
+                    && !infos.iter().any(|i| i.id == c.id)
+            });
             p.cloud_projects = infos;
             p.other_cloud_projects = others;
             s.project_deleted = gone;
@@ -844,6 +886,20 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         uuid::Uuid::parse_str(e)
             .map_err(|_| CloudError::invalid("environment_id must be a UUID"))?;
     }
+    // A recent project whose folder moved or was deleted: say so, not "not a git repository".
+    let folder = match std::env::var_os("HOME") {
+        Some(home) => under_home(Path::new(&home), request.path.trim()),
+        None => PathBuf::from(&request.path),
+    };
+    if !folder.exists() {
+        return Err(CloudError::new(
+            "FOLDER_MISSING",
+            format!(
+                "The folder is no longer at {}: put it back, or remove the project from this list.",
+                request.path
+            ),
+        ));
+    }
     // Nothing is stored before the end: a `use` that fails leaves the selection as it was.
     let mut project = read_project(
         ctx,
@@ -1026,6 +1082,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
                 environment_name: Some(env.name.clone()),
                 mode: request.mode,
                 used_at: now(),
+                missing: false,
             });
         }
         s.project = Some(project.clone());
@@ -1070,10 +1127,15 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
 /// took, `source`) is not what the copy took last, the copy takes it now (`use {from: checkout}`). Never for
 /// production (a pull request), the folder itself (`checkout` mode), or a copy an agent is in a turn in (one that
 /// waits gets the commits with the check that wakes it).
-pub async fn follow_checkout(ctx: &Arc<Ctx>) -> Res<()> {
-    let Some((path, env, ws, cp)) = ctx.store.read(|s| {
-        let p = s.project.as_ref()?;
-        let env = p.environment.clone().filter(|e| !e.production)?;
+pub async fn follow_checkout(ctx: &Arc<Ctx>, expected_environment_id: Option<&str>) -> Res<()> {
+    let (environment_id, follow) = ctx.store.read(|s| {
+        let Some(p) = s.project.as_ref() else {
+            return (None, None);
+        };
+        let environment_id = p.environment.as_ref().map(|e| e.id.clone());
+        let Some(env) = p.environment.clone().filter(|e| !e.production) else {
+            return (environment_id, None);
+        };
         let busy = s.handoffs.iter().any(|h| {
             h.environment_id == env.id
                 && h.agent.session_id.is_some()
@@ -1083,19 +1145,30 @@ pub async fn follow_checkout(ctx: &Arc<Ctx>) -> Res<()> {
                 )
         });
         if busy {
-            return None;
+            return (environment_id, None);
         }
-        let ws = p
+        let Some(ws) = p
             .workspace
             .clone()
-            .filter(|w| w.mode == WorkspaceMode::Worktree)?;
-        Some((
+            .filter(|w| w.mode == WorkspaceMode::Worktree)
+        else {
+            return (environment_id, None);
+        };
+        let follow = (
             p.path.clone(),
             env,
             ws,
             p.cloud_project.as_ref().map(|c| c.id.clone()),
-        ))
-    }) else {
+        );
+        (environment_id, Some(follow))
+    });
+    if expected_environment_id.is_some_and(|expected| environment_id.as_deref() != Some(expected)) {
+        return Err(CloudError::new(
+            "ENVIRONMENT_CHANGED",
+            "Another environment is selected now: read it again.",
+        ));
+    }
+    let Some((path, env, ws, cp)) = follow else {
         return Ok(());
     };
     // A local run uses the copy's files: never changed under one (the check then waits for it or says it's busy).

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::scrapling::page::PageData;
+use crate::scrapling::{documents, page::PageData};
 use crate::ssrf::{SsrfPolicy, check_target, parse_target};
 
 #[cfg(feature = "scrapling-compat")]
@@ -48,7 +48,7 @@ const TOTAL_BUDGET_MULTIPLIER: u32 = 3;
 const MAX_REDIRECTS: i64 = 100;
 /// Cap on a single response body. Without it one URL can OOM the worker and
 /// take every live browser session with it.
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 /// Headers that must not survive a redirect to a different origin. reqwest
 /// strips these itself when it follows redirects; we follow them by hand (to
@@ -80,6 +80,20 @@ fn redirected_request(status: u16, method: &str, send_body: bool) -> (String, bo
     }
 }
 
+/// Asked before a redirect target is requested; `false` stops the fetch there
+/// with `REDIRECT_REFUSED` + the target. `browser::crawl` uses it for robots.txt.
+#[derive(Clone)]
+pub struct RedirectCheck(pub std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for RedirectCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedirectCheck")
+    }
+}
+
+/// Error prefix of a fetch that stopped because `RedirectCheck` refused a target.
+pub(crate) const REDIRECT_REFUSED: &str = "redirect not followed: ";
+
 #[derive(Clone, Debug)]
 pub struct HttpOptions {
     pub mode: HttpMode,
@@ -109,6 +123,7 @@ pub struct HttpOptions {
     /// pinned client, so the jar is what carries cookies across requests (and
     /// across redirects) on a persistent HTTP session.
     pub jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
+    pub redirect_check: Option<RedirectCheck>,
     #[cfg(feature = "scrapling-compat")]
     pub(crate) compat_session: Option<CompatSession>,
 }
@@ -469,6 +484,7 @@ impl HttpOptions {
             params,
             body,
             jar: None,
+            redirect_check: None,
             #[cfg(feature = "scrapling-compat")]
             compat_session: None,
         })
@@ -571,6 +587,29 @@ fn charset_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
         .filter_map(|p| p.split_once('='))
         .find(|(k, _)| k.trim().eq_ignore_ascii_case("charset"))
         .map(|(_, v)| v.trim().trim_matches('"').to_ascii_lowercase())
+}
+
+const META_SNIFF_BYTES: usize = 4096;
+static META_CHARSET: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+    regex::bytes::Regex::new(r#"(?i-u)<meta\s[^>]*?charset\s*=\s*["']?\s*([a-z0-9_.:-]+)"#)
+        .expect("valid meta charset pattern")
+});
+
+// shortcut: a regex, not the WHATWG prescan; it also reads a <meta> inside a comment. Upgrade if mis-sniffs show up.
+fn meta_charset(body: &[u8]) -> Option<String> {
+    if encoding_rs::Encoding::for_bom(body).is_some() {
+        return None;
+    }
+    let label = META_CHARSET
+        .captures(&body[..body.len().min(META_SNIFF_BYTES)])?
+        .get(1)?
+        .as_bytes();
+    Some(
+        encoding_rs::Encoding::for_label(label)?
+            .output_encoding()
+            .name()
+            .to_ascii_lowercase(),
+    )
 }
 
 #[cfg(feature = "scrapling-compat")]
@@ -816,12 +855,34 @@ async fn attempt(
                 .join(loc)
                 .map_err(|e| format!("bad redirect target {loc}: {e}"))?
                 .to_string();
+            if let Some(check) = &opts.redirect_check
+                && !(check.0)(&current)
+            {
+                return Err(format!("{REDIRECT_REFUSED}{current}"));
+            }
             continue;
         }
 
-        let encoding = charset_of(&headers);
         let final_url = resp.url().to_string();
         let body = bounded_body(resp, &current).await?;
+        let media = headers.get(reqwest::header::CONTENT_TYPE).map(|v| {
+            let content_type = String::from_utf8_lossy(v.as_bytes());
+            content_type
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        });
+        // Spec rule 12: only an HTML or unlabelled body is sniffed for <meta>.
+        let encoding = charset_of(&headers).or_else(|| {
+            matches!(
+                media.as_deref(),
+                None | Some("text/html" | "application/xhtml+xml")
+            )
+            .then(|| meta_charset(&body))
+            .flatten()
+        });
         let html = decode_body(&body, encoding.as_deref());
         return Ok(PageData {
             status: Some(status.as_u16()),
@@ -830,6 +891,8 @@ async fn attempt(
             cookies,
             encoding,
             html,
+            raw: documents::binary_signature(&body).then_some(body),
+            document_markdown: None,
             captured_xhr: vec![],
         });
     }
@@ -895,6 +958,7 @@ pub async fn fetch_page(
                     || e.starts_with("scheme not allowed")
                     || e.starts_with("url is not a valid")
                     || e.starts_with("unsupported method")
+                    || e.starts_with(REDIRECT_REFUSED)
                 {
                     return Err(e);
                 }
@@ -967,6 +1031,23 @@ mod tests {
                 .unwrap();
         });
         (format!("http://{address}/safe"), receiver)
+    }
+
+    fn serve_once(content_type: &'static str, body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        format!("http://{address}/doc")
     }
 
     #[test]
@@ -1229,6 +1310,114 @@ mod tests {
     }
 
     #[test]
+    fn meta_charset_reads_only_a_meta_tag_in_the_first_4096_bytes() {
+        let tag = b"<meta charset=\"windows-1252\">";
+        assert_eq!(
+            meta_charset(b"<html><head><meta charset=\"windows-1252\">").as_deref(),
+            Some("windows-1252")
+        );
+        assert_eq!(
+            meta_charset(
+                b"<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=ISO-8859-1\">"
+            )
+            .as_deref(),
+            Some("windows-1252")
+        );
+        assert_eq!(
+            meta_charset(b"<meta charset = 'Shift_JIS' >").as_deref(),
+            Some("shift_jis")
+        );
+        assert_eq!(
+            meta_charset(b"<meta charset=\"utf-16\">").as_deref(),
+            Some("utf-8")
+        );
+        assert_eq!(
+            meta_charset(
+                b"<meta name=\"viewport\" content=\"width=device-width\"><meta charset=\"koi8-r\">"
+            )
+            .as_deref(),
+            Some("koi8-r")
+        );
+        assert_eq!(meta_charset(b"<meta charset=\"no-such-label\">"), None);
+        assert_eq!(meta_charset(b"<p>charset=windows-1252</p>"), None);
+        assert_eq!(
+            meta_charset(b"\xEF\xBB\xBF<meta charset=\"windows-1252\">"),
+            None
+        );
+        let mut edge = vec![b' '; 4096 - tag.len()];
+        edge.extend_from_slice(tag);
+        assert_eq!(meta_charset(&edge).as_deref(), Some("windows-1252"));
+        let mut late = vec![b' '; 4096];
+        late.extend_from_slice(tag);
+        assert_eq!(meta_charset(&late), None);
+    }
+
+    #[tokio::test]
+    async fn safe_tier_decodes_with_the_meta_charset_when_the_header_names_none() {
+        let body = b"<html><head><meta charset=\"windows-1252\"></head><body><p>\x93caf\xE9\x94</p></body></html>".to_vec();
+        let opts = HttpOptions::from_payload(&json!({"stealthy_headers": false})).unwrap();
+        let policy = SsrfPolicy {
+            allow_loopback: true,
+        };
+        let page = fetch_page(&serve_once("text/html", body.clone()), &opts, &policy)
+            .await
+            .unwrap();
+        assert_eq!(page.encoding.as_deref(), Some("windows-1252"));
+        assert!(
+            page.html.contains("\u{201c}caf\u{e9}\u{201d}"),
+            "{}",
+            page.html
+        );
+        let page = fetch_page(
+            &serve_once("text/html; charset=utf-8", body),
+            &opts,
+            &policy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.encoding.as_deref(), Some("utf-8"));
+        assert!(page.html.contains('\u{fffd}'), "{}", page.html);
+        let json = "{\"snippet\":\"<meta charset='windows-1252'>\",\"name\":\"caf\u{e9}\"}"
+            .as_bytes()
+            .to_vec();
+        let page = fetch_page(&serve_once("application/json", json), &opts, &policy)
+            .await
+            .unwrap();
+        assert_eq!(page.encoding, None);
+        assert!(page.html.contains("caf\u{e9}"), "{}", page.html);
+    }
+
+    #[tokio::test]
+    async fn safe_tier_keeps_raw_only_for_signed_bodies() {
+        let opts = HttpOptions::from_payload(&json!({"stealthy_headers": false})).unwrap();
+        let policy = SsrfPolicy {
+            allow_loopback: true,
+        };
+        let pdf = b"%PDF-1.5\n\x80\x81 q3 body\n".to_vec();
+        let page = fetch_page(&serve_once("application/pdf", pdf.clone()), &opts, &policy)
+            .await
+            .unwrap();
+        assert_eq!(page.raw.as_deref(), Some(&pdf[..]));
+        assert!(
+            page.html.contains("%PDF-1.5"),
+            "html is still decoded as before"
+        );
+        let gz = vec![0x1F, 0x8B, 0x08, 0x00];
+        let page = fetch_page(&serve_once("application/gzip", gz.clone()), &opts, &policy)
+            .await
+            .unwrap();
+        assert_eq!(page.raw, Some(gz));
+        let page = fetch_page(
+            &serve_once("text/html", b"<p>hi</p>".to_vec()),
+            &opts,
+            &policy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.raw, None);
+    }
+
+    #[test]
     fn streamed_body_limit_is_checked_even_without_content_length() {
         assert_eq!(
             checked_body_len(MAX_BODY_BYTES - 1, 1),
@@ -1423,6 +1612,48 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.contains("link-local"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_redirect_target_is_never_requested_nor_retried() {
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = origin.local_addr().unwrap();
+        let (seen, requests) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in origin.incoming() {
+                let mut stream = stream.unwrap();
+                let request = read_request(&mut stream);
+                let _ = seen.send(request.lines().next().unwrap_or_default().to_string());
+                stream
+                    .write_all(b"HTTP/1.1 302 Found\r\nLocation: /private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        let mut options =
+            HttpOptions::from_payload(&json!({"retries": 3, "retry_delay": 0})).unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        options.redirect_check = Some(RedirectCheck(std::sync::Arc::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            !url.ends_with("/private")
+        })));
+        let error = fetch_page(
+            &format!("http://{address}/r"),
+            &options,
+            &SsrfPolicy {
+                allow_loopback: true,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, format!("{REDIRECT_REFUSED}http://{address}/private"));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [format!("http://{address}/private")]
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        let lines: Vec<String> = requests.try_iter().collect();
+        assert_eq!(lines, ["GET /r HTTP/1.1"], "one request, no retry, no hop");
     }
 
     #[tokio::test]

@@ -13,7 +13,7 @@ import {
   ListItem,
   Skeleton,
 } from '@iii-dev/console-ui'
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import { useState } from 'react'
 import type { MemoryBank } from './memory-data'
 

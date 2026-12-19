@@ -279,6 +279,28 @@ pub struct SessionUsageV1 {
     /// snapshots landed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextSnapshotV1>,
+    /// For a session `session::fork` created (a side chat): the usage of
+    /// the history it copied, which its source already counted. The
+    /// counters above and the tree's `totals` leave it out. Present on
+    /// every fork, zeros included; absent otherwise and from an older
+    /// harness (which counted the copied history in the counters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked: Option<ForkedUsageV1>,
+}
+
+/// The usage of the history a fork copied (chat-ux W1.6). A counter no
+/// copied generation reported is 0.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForkedUsageV1 {
+    /// Model steps in the copied history.
+    pub turns: u64,
+    pub function_calls: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: f64,
 }
 
 /// What the steps one model generated used. A conversation can switch models
@@ -400,7 +422,10 @@ const SESSION_READ_CONCURRENCY: usize = 16;
 
 /// What one session contributes to the response.
 struct SessionRead {
+    /// The session's own usage: for a fork, without the history it copied.
     usage: UsageAccumulator,
+    /// A fork's copied history; `None` for a session that is not a fork.
+    forked: Option<UsageAccumulator>,
     context: Option<ContextSnapshotV1>,
     /// The turn record carried no snapshot: read the durable row at the end.
     read_back: bool,
@@ -417,6 +442,8 @@ struct SessionRead {
 struct CachedUsage {
     last_entry_id: String,
     usage: UsageAccumulator,
+    /// A fork's copied history, counted apart.
+    forked: Option<UsageAccumulator>,
 }
 
 // ponytail: in-process and unbounded, one small entry per settled session
@@ -445,6 +472,7 @@ impl UsageCache {
         settled: bool,
         last_entry_id: Option<String>,
         usage: &UsageAccumulator,
+        forked: Option<&UsageAccumulator>,
     ) {
         let Ok(mut sessions) = self.sessions.lock() else {
             return;
@@ -456,6 +484,7 @@ impl UsageCache {
                     CachedUsage {
                         last_entry_id,
                         usage: usage.clone(),
+                        forked: forked.cloned(),
                     },
                 );
             }
@@ -494,6 +523,32 @@ fn fold_entries(
     (usage, last_entry_id)
 }
 
+/// `entries` folded into a session's own usage and, for a fork created at
+/// `forked_at`, the copied history apart ([`is_copied`]). The last entry
+/// read is the watermark either way.
+fn fold_split(
+    usage: UsageAccumulator,
+    forked: Option<UsageAccumulator>,
+    last_entry_id: Option<String>,
+    entries: Vec<LoadedEntry>,
+    forked_at: Option<i64>,
+) -> (UsageAccumulator, Option<UsageAccumulator>, Option<String>) {
+    let Some(created_at) = forked_at else {
+        let (usage, last) = fold_entries(usage, last_entry_id, entries);
+        return (usage, None, last);
+    };
+    let last = entries
+        .last()
+        .map(|entry| entry.entry_id.clone())
+        .or(last_entry_id);
+    let (copied, own): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|entry| is_copied(entry, created_at));
+    let (usage, _) = fold_entries(usage, None, own);
+    let (forked, _) = fold_entries(forked.unwrap_or_default(), None, copied);
+    (usage, Some(forked), last)
+}
+
 /// One session's totals from its entries, as `harness::metrics` reads them.
 #[cfg(test)]
 pub(crate) fn fold_totals(entries: Vec<LoadedEntry>) -> SessionUsageTotalsV1 {
@@ -517,11 +572,14 @@ fn read_session(
 ) -> BoxFuture<'_, Result<Option<SessionRead>, HarnessError>> {
     Box::pin(async move {
         let session_id = session_id.as_str();
-        if !session.exists(session_id).await? {
+        // A fork (a side chat) counts the history it copied apart: its
+        // source already counted it.
+        let Some(forked_at) = session.existing_forked_at(session_id).await? else {
             return Ok(None);
-        }
+        };
         let mut read = SessionRead {
             usage: UsageAccumulator::default(),
+            forked: None,
             context: None,
             read_back: false,
             settled: false,
@@ -546,29 +604,39 @@ fn read_session(
         // The counters read only usage, function calls and `is_error`; the
         // `Usage` projection leaves the rest (most of the bytes) behind.
         let cache = usage_cache();
-        let (usage, last_entry_id) = match cache.settled(session_id, read.settled) {
+        let (usage, forked, last_entry_id) = match cache.settled(session_id, read.settled) {
             // Settled when last read: only what came after can be new.
             Some(hit) => match session
                 .messages_from(session_id, Some(&hit.last_entry_id), Projection::Usage)
                 .await
             {
-                Ok(entries) => fold_entries(hit.usage, Some(hit.last_entry_id), entries),
+                Ok(entries) => fold_split(
+                    hit.usage,
+                    hit.forked,
+                    Some(hit.last_entry_id),
+                    entries,
+                    forked_at,
+                ),
                 // A fork moved the path (`invalid_cursor`), or the read
                 // failed: read the whole transcript.
-                Err(_) => fold_entries(
+                Err(_) => fold_split(
                     UsageAccumulator::default(),
+                    None,
                     None,
                     session
                         .messages_from(session_id, None, Projection::Usage)
                         .await?,
+                    forked_at,
                 ),
             },
-            None => fold_entries(
+            None => fold_split(
                 UsageAccumulator::default(),
+                None,
                 None,
                 session
                     .messages_from(session_id, None, Projection::Usage)
                     .await?,
+                forked_at,
             ),
         };
         // The turn record was read before the transcript, seconds earlier on a
@@ -584,8 +652,15 @@ fn read_session(
                 .is_some_and(|turn| same_settled_turn(&turn_id, &turn, expects_wake)),
             None => false,
         };
-        cache.remember(session_id, still_settled, last_entry_id, &usage);
+        cache.remember(
+            session_id,
+            still_settled,
+            last_entry_id,
+            &usage,
+            forked.as_ref(),
+        );
         read.usage = usage;
+        read.forked = forked;
         Ok(Some(read))
     })
 }
@@ -679,7 +754,9 @@ pub async fn handle(
             complete = false;
         }
         total.merge(&read.usage);
-        by_session.push(read.usage.finish_session(node, read.context));
+        let mut row = read.usage.finish_session(node, read.context);
+        row.forked = read.forked.map(UsageAccumulator::finish_forked);
+        by_session.push(row);
     }
     // One state read per session whose record carried no snapshot — collected
     // for the final response only, so a large tree does not pay a round trip
@@ -753,16 +830,22 @@ pub async fn forked_usage(
 
 /// The usage of the entries a fork created at `created_at` copied.
 fn copied_usage(entries: Vec<LoadedEntry>, created_at: i64) -> UsageAccumulator {
-    let copied = entries.into_iter().filter(|entry| {
-        // A kept generation carries its reply's timestamp: custom entries have none.
-        let timestamp = match (&entry.message, &entry.custom) {
-            (Some(message), _) => Some(message.timestamp()),
-            (None, Some(custom)) => custom.data["timestamp"].as_i64(),
-            (None, None) => None,
-        };
-        timestamp.is_some_and(|t| t < created_at)
-    });
+    let copied = entries
+        .into_iter()
+        .filter(|entry| is_copied(entry, created_at));
     fold_entries(UsageAccumulator::default(), None, copied.collect()).0
+}
+
+/// Whether a fork created at `created_at` copied `entry`: a fork copies
+/// entries with their original timestamps, all before it was created.
+fn is_copied(entry: &LoadedEntry, created_at: i64) -> bool {
+    // A kept generation carries its reply's timestamp: custom entries have none.
+    let timestamp = match (&entry.message, &entry.custom) {
+        (Some(message), _) => Some(message.timestamp()),
+        (None, Some(custom)) => custom.data["timestamp"].as_i64(),
+        (None, None) => None,
+    };
+    timestamp.is_some_and(|t| t < created_at)
 }
 
 /// The context snapshot a session reports, and whether the durable
@@ -1090,6 +1173,22 @@ impl UsageAccumulator {
             unreported_generations: steps.unreported_generations,
             by_model: Self::finish_by_model(self.by_model),
             context,
+            forked: None,
+        }
+    }
+
+    /// A fork's copied history as `forked` reports it: a counter no copied
+    /// generation reported is 0.
+    fn finish_forked(self) -> ForkedUsageV1 {
+        let steps = self.steps;
+        ForkedUsageV1 {
+            turns: steps.turns,
+            function_calls: steps.function_calls,
+            input_tokens: steps.input.value,
+            output_tokens: steps.output.value,
+            cache_read_tokens: steps.cache_read.value,
+            cache_write_tokens: steps.cache_write.value,
+            cost_usd: steps.cost_usd.value,
         }
     }
 
@@ -1534,7 +1633,7 @@ mod tests {
             None,
             vec![entry("e1", Some(a[0].clone()))],
         );
-        cache.remember("s", true, last, &usage);
+        cache.remember("s", true, last, &usage, None);
         let hit = cache.settled("s", true).unwrap();
         let (usage, _) = fold_entries(
             hit.usage,
@@ -1557,6 +1656,7 @@ mod tests {
             entry_id: id.into(),
             message,
             custom: None,
+            origin: None,
         }
     }
 
@@ -1665,6 +1765,102 @@ mod tests {
         assert_eq!(totals.cost_usd, Some(0.75));
     }
 
+    /// Prevents: a side chat's metrics counting the conversation it copied
+    /// (its source already counts it), or losing that part instead of
+    /// reporting it apart; and the split surviving the settled cache.
+    #[test]
+    fn forked_reports_the_copied_part() {
+        let at = |timestamp: i64, usage: serde_json::Value| {
+            let mut value = serde_json::to_value(generation(usage)).unwrap();
+            value["timestamp"] = json!(timestamp);
+            value["content"] = json!([{"type": "function_call", "id": "fc",
+                "function_id": "f", "arguments": {}}]);
+            message(value)
+        };
+        let entries = vec![
+            entry(
+                "e1",
+                Some(at(
+                    5,
+                    json!({"input": 1_000, "output": 100,
+                "cache_read": 400, "cache_write": 50, "cost_usd": 0.02}),
+                )),
+            ),
+            entry(
+                "e2",
+                Some(at(
+                    6,
+                    json!({"input": 2_000, "output": 200, "cost_usd": 0.03}),
+                )),
+            ),
+            entry(
+                "e3",
+                Some(at(20, json!({"input": 70, "output": 7, "cost_usd": 0.001}))),
+            ),
+        ];
+        let (usage, forked, last) =
+            fold_split(UsageAccumulator::default(), None, None, entries, Some(10));
+        assert_eq!(last.as_deref(), Some("e3"));
+        let forked = forked.expect("a fork reports its copied part");
+        assert_eq!(
+            forked.clone().finish_forked(),
+            ForkedUsageV1 {
+                turns: 2,
+                function_calls: 2,
+                input_tokens: 3_000,
+                output_tokens: 300,
+                cache_read_tokens: 400,
+                cache_write_tokens: 50,
+                cost_usd: 0.05,
+            }
+        );
+        let own = usage.clone().finish_totals(1);
+        assert_eq!((own.turns, own.input_tokens), (1, Some(70)));
+        assert_eq!(own.cost_usd, Some(0.001));
+
+        // Settled and read again: the cache carries both parts, and what
+        // comes after the watermark is the fork's own.
+        let cache = UsageCache::default();
+        cache.remember("s_fork", true, last, &usage, Some(&forked));
+        let hit = cache.settled("s_fork", true).unwrap();
+        let (usage, forked, _) = fold_split(
+            hit.usage,
+            hit.forked,
+            Some(hit.last_entry_id),
+            vec![entry("e4", Some(at(30, json!({"input": 30, "output": 3}))))],
+            Some(10),
+        );
+        assert_eq!(usage.finish_totals(1).input_tokens, Some(100));
+        assert_eq!(forked.unwrap().finish_forked().input_tokens, 3_000);
+
+        // A fork that copied nothing reports zeros; any other session no
+        // `forked` at all.
+        let (_, forked, _) = fold_split(
+            UsageAccumulator::default(),
+            None,
+            None,
+            vec![entry("e1", Some(at(20, json!({"input": 1}))))],
+            Some(10),
+        );
+        assert_eq!(forked.unwrap().finish_forked(), ForkedUsageV1::default());
+        let (usage, forked, _) = fold_split(
+            UsageAccumulator::default(),
+            None,
+            None,
+            vec![entry("e1", Some(at(5, json!({"input": 1}))))],
+            None,
+        );
+        assert!(forked.is_none());
+        let node = SessionTreeNodeV1 {
+            session_id: "s".into(),
+            parent_session_id: None,
+            parent_turn_id: None,
+            depth: 0,
+        };
+        let row = serde_json::to_value(usage.finish_session(&node, None)).unwrap();
+        assert!(row.get("forked").is_none());
+    }
+
     #[test]
     fn a_settled_session_resumes_from_its_last_entry() {
         let cache = UsageCache::default();
@@ -1682,7 +1878,7 @@ mod tests {
             Some("e2"),
             "a custom entry still moves the watermark"
         );
-        cache.remember("s", true, last, &usage);
+        cache.remember("s", true, last, &usage, None);
 
         // Next read, still settled: start from e2 with what was counted.
         let hit = cache.settled("s", true).expect("settled sessions are kept");
@@ -1706,7 +1902,7 @@ mod tests {
         // Running again: its newest messages can still change, so it is
         // neither served from the cache nor kept in it.
         assert!(cache.settled("s", false).is_none());
-        cache.remember("s", false, last, &usage);
+        cache.remember("s", false, last, &usage, None);
         assert!(cache.settled("s", true).is_none(), "forgotten once it ran");
     }
 

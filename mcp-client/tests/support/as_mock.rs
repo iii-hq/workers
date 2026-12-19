@@ -32,6 +32,8 @@ struct Tokens {
     hold_metadata: Option<Duration>,
     metadata_gets: usize,
     registrations: usize,
+    /// The body of every client registration.
+    registered: Vec<Value>,
     /// Put before `MARK` in every code and token issued.
     tag: String,
     /// Every token request: when it arrived, its form body and its
@@ -114,8 +116,11 @@ impl AsMock {
         Mock::given(method("POST"))
             .and(path("/register"))
             .respond_with(move |request: &Request| {
-                t.lock().unwrap().registrations += 1;
                 let sent: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+                let mut state = t.lock().unwrap();
+                state.registrations += 1;
+                state.registered.push(sent.clone());
+                drop(state);
                 let reply =
                     json!({"client_id": "mock-client", "redirect_uris": sent["redirect_uris"]});
                 ResponseTemplate::new(201).set_body_json(reply)
@@ -230,6 +235,11 @@ impl AsMock {
 
     pub async fn registrations(&self) -> usize {
         self.tokens.lock().unwrap().registrations
+    }
+
+    /// The body of every client registration so far.
+    pub async fn registered(&self) -> Vec<Value> {
+        self.tokens.lock().unwrap().registered.clone()
     }
 }
 

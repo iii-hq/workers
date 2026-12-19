@@ -258,7 +258,7 @@ pub async fn handle_callback(
     let denied = query.get("error").is_some_and(|e| e == "access_denied");
     // A denial that also carries a code is refused before any exchange.
     let conflicting = denied && query.contains_key("code");
-    let redirect_uri = auth::redirect_uri(host.http_port().await);
+    let redirect_uri = manager.redirect_uri(host.http_port().await);
     let url = callback_url_from(query, &redirect_uri);
     let wait_until = arrived + manager.callback_wait();
     let outcome = match manager
@@ -273,12 +273,22 @@ pub async fn handle_callback(
     callback_page(outcome)
 }
 
-/// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path. The
-/// observer stays pending until the http worker takes it; one warning if it
-/// has not within 30 s.
-pub fn observe_callback_route(iii: &Arc<IIIClient>) -> ObserverHandle {
-    let route = Source::function("http::on-request")
-        .args(json!({"method": "GET", "path": auth::CALLBACK_PATH}));
+/// The callback route's `http::on-request` args. With `public`, it is also
+/// opted in to the http worker's restricted listener (`public_webhook`),
+/// which then serves this one route and nothing else of the worker's.
+pub fn callback_route_args(public: bool) -> Value {
+    let mut args = json!({"method": "GET", "path": auth::CALLBACK_PATH});
+    if public {
+        args["public_webhook"] = json!(true);
+    }
+    args
+}
+
+/// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path, and on
+/// its restricted listener too when `public`. The observer stays pending until
+/// the http worker takes it; one warning if it has not within 30 s.
+pub fn observe_callback_route(iii: &Arc<IIIClient>, public: bool) -> ObserverHandle {
+    let route = Source::function("http::on-request").args(callback_route_args(public));
     let handle = iii.observe(route, OAUTH_CALLBACK);
     let watch = handle.clone();
     tokio::spawn(async move {
@@ -835,6 +845,18 @@ mod tests {
                 .unwrap()
                 .query_params
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_callback_route_is_on_the_restricted_listener_only_when_opted_in() {
+        assert_eq!(
+            callback_route_args(false),
+            json!({"method": "GET", "path": "/mcp-client/oauth/callback"})
+        );
+        assert_eq!(
+            callback_route_args(true),
+            json!({"method": "GET", "path": "/mcp-client/oauth/callback", "public_webhook": true})
         );
     }
 

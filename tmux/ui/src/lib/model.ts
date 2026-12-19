@@ -14,6 +14,7 @@ import type {
   SessionsSnapshot,
   SubagentStatus,
   SubagentTranscript,
+  TmuxInfo,
   TranscriptItem,
   Window,
 } from './types'
@@ -316,6 +317,93 @@ export function validateCommand(command: string): string | null {
   if (trimmed.length === 0) return null
   if (trimmed.startsWith('-')) return 'A command cannot start with "-".'
   return null
+}
+
+/** What the dialogs say when Claude Code is not on the worker's computer. */
+export const CLAUDE_MISSING =
+  'Claude Code is not installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`), then try again.'
+
+/** The options of `env` (GNU and BSD) whose value is the next word. */
+const ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-P'])
+
+/** What may follow a redirection's `<` / `>` before its target: `>>`, `>&`, `<>`, `>|`. */
+const REDIRECTION_TAIL = new Set(['<', '>', '&', '|'])
+
+/**
+ * Whether a shell command starts Claude Code by its bare name, after any `env`
+ * (and its options), `NAME=value` words and redirections, and not a function
+ * named so (`claude() {`). Same rule as the worker's `runs_claude`.
+ */
+export function runsClaude(command: string): boolean {
+  const words = shellWords(command)
+  let afterEnv = false
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]
+    if (word === '<' || word === '>') {
+      // A redirection and its target: `>/dev/null`, `2>&1`, `>>log`.
+      while (i + 1 < words.length && REDIRECTION_TAIL.has(words[i + 1])) i++
+      i++
+    } else if (word === 'env' && !afterEnv) afterEnv = true
+    else if (afterEnv && ENV_OPTIONS_WITH_VALUE.has(word)) i++
+    else if (afterEnv && word.startsWith('-')) continue
+    else if (word.includes('=') && !word.startsWith('=')) continue
+    else return word === 'claude' && words[i + 1] !== '('
+  }
+  return false
+}
+
+/**
+ * A command's words as `sh` splits them, with their quotes and backslashes taken
+ * off: `NOTE="a claude b"` is one word, `'claude'` is `claude`, and an unquoted
+ * operator (`| & ; < > ( )`) is a word of its own, so `claude>/dev/null` starts
+ * with `claude`; a redirection's file descriptor (`2>`) is left out. Nothing is expanded.
+ */
+export function shellWords(command: string): string[] {
+  const words: string[] = []
+  let word: string | null = null
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    if (c === "'") {
+      const end = command.indexOf("'", i + 1)
+      const stop = end === -1 ? command.length : end
+      word = (word ?? '') + command.slice(i + 1, stop)
+      i = stop
+    } else if (c === '"') {
+      word = word ?? ''
+      for (i++; i < command.length && command[i] !== '"'; i++) {
+        if (command[i] === '\\' && i + 1 < command.length && '"\\$`'.includes(command[i + 1])) i++
+        word += command[i]
+      }
+    } else if (c === '\\') {
+      if (i + 1 < command.length) word = (word ?? '') + command[++i]
+    } else if (/\s/.test(c)) {
+      if (word !== null) words.push(word)
+      word = null
+    } else if ('|&;<>()'.includes(c)) {
+      // A number right before a redirection is its file descriptor (`2>`): left out.
+      const fd = (c === '<' || c === '>') && word !== null && /^\d+$/.test(word)
+      if (word !== null && !fd) words.push(word)
+      word = null
+      words.push(c)
+    } else {
+      word = (word ?? '') + c
+    }
+  }
+  if (word !== null) words.push(word)
+  return words
+}
+
+/**
+ * Whether the worker says Claude Code is missing: `claude_path` is null.
+ * An older worker leaves it out, and then nothing is known.
+ */
+export function claudeMissing(tmux: TmuxInfo | null): boolean {
+  return tmux !== null && tmux.claude_path === null
+}
+
+/** The command's error when it starts `claude` on a computer without it. */
+export function validateClaudeCommand(command: string, missing: boolean): string | null {
+  return missing && runsClaude(command) ? CLAUDE_MISSING : null
 }
 
 /** Request fields with empty optionals left out, so the worker applies its defaults. */

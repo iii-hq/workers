@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as decisionHost from '@/components/chat/decision/host'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PageHeader } from '@/components/ui/PageChrome'
-import { TooltipProvider } from '@/components/ui/Tooltip'
 import type {
   ConfigFormProps,
   ConsoleApi,

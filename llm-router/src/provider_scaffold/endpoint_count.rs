@@ -33,10 +33,23 @@ pub const COUNT_TOKENS_TIMEOUT_SECS: u64 = 20;
 /// is two, so a naive cut lands on `…/v1/chat/tokenizers/estimate`, which no
 /// upstream serves.
 pub fn base_route_url(api_url: &str, route: &str) -> String {
-    let base = api_url
-        .strip_suffix("/chat/completions")
-        .unwrap_or_else(|| api_url.trim_end_matches('/'));
-    format!("{base}/{route}")
+    sibling_url(api_url, &["/chat/completions"], route)
+        .unwrap_or_else(|| format!("{}/{route}", api_url.trim_end_matches('/')))
+}
+
+/// `route` beside the generation endpoint that `api_url` names, or `None` when
+/// its path ends in none of `endpoints`. The query is dropped and the host is
+/// never touched: the request carries the operator's key, so it must stay on
+/// the host they configured.
+pub fn sibling_url(api_url: &str, endpoints: &[&str], route: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(api_url).ok()?;
+    let path = url.path().trim_end_matches('/');
+    let base = endpoints.iter().find_map(|e| path.strip_suffix(e))?;
+    let path = format!("{base}/{route}");
+    url.set_path(&path);
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
 }
 
 /// POST a counting request and pull the number out of the reply.
@@ -117,6 +130,11 @@ mod tests {
         assert_eq!(
             base_route_url("https://gateway.internal/v1/", "tokenize-text"),
             "https://gateway.internal/v1/tokenize-text"
+        );
+        // Here `chat` is the host, not part of the route.
+        assert_eq!(
+            base_route_url("https://chat/completions", "tokenize-text"),
+            "https://chat/completions/tokenize-text"
         );
     }
 }

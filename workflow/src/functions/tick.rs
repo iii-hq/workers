@@ -496,20 +496,45 @@ fn node_input(
     results: &BTreeMap<String, Value>,
 ) -> Value {
     // A copy's element sits in its pass's group: `find#it2#3` → `fanout_src["find#it2"][3]`.
-    let (base_id, pass, copy) = ids::split_uid(node_uid);
-    let element = || {
+    let element = |uid: &str| {
+        let (id, pass, copy) = ids::split_uid(uid);
         record
             .fanout_src
-            .get(&ids::iter_uid(base_id, pass))
+            .get(&ids::iter_uid(id, pass))
             .and_then(|items| items.get(copy? as usize))
             .cloned()
             .unwrap_or(Value::Null)
     };
+    let (base_id, _, copy) = ids::split_uid(node_uid);
     let input = match node.fanout {
-        Some(_) if node.input.from.is_literal("fanout_item") => element(),
+        Some(_) if dag::follows(def, base_id).is_some() => {
+            let src = dag::followed_copy(def, record, node_uid).and_then(|u| results.get(&u));
+            debug_assert!(
+                src.is_some(),
+                "a follower copy fires only after its source copy is Done"
+            );
+            // The chain's first copy holds the item; later stages hold placeholders.
+            let mut first = node_uid.to_string();
+            for _ in 0..def.nodes.len() {
+                match dag::followed_copy(def, record, &first) {
+                    Some(up) => first = up,
+                    None => break,
+                }
+            }
+            let mut v = json!({
+                "fanout_item": src.cloned().unwrap_or(Value::Null),
+                "original_item": element(&first),
+                "index": copy,
+            });
+            if !node.input.from.is_literal("fanout_item") {
+                v["input"] = dag::gather_input(def, record, node_uid, results);
+            }
+            v
+        }
+        Some(_) if node.input.from.is_literal("fanout_item") => element(node_uid),
         Some(_) => json!({
             "input": dag::gather_input(def, record, node_uid, results),
-            "fanout_item": element(),
+            "fanout_item": element(node_uid),
         }),
         None => dag::gather_input(def, record, node_uid, results),
     };
@@ -756,6 +781,8 @@ async fn finalize(
     // Record the stop in the run: a sibling left Running on a terminal run would
     // otherwise show as "running" in workflow::status forever.
     cancel_running_checkpoints(&mut record.nodes);
+    // After the status and the node states are final, so the event carries them.
+    record_outcome(def, record, results);
 
     // Emit terminal callbacks CONCURRENTLY (independent best-effort calls — was
     // serial awaits holding the per-run lock for their sum). This stays BEFORE
@@ -772,6 +799,18 @@ async fn finalize(
     );
 
     Ok(())
+}
+
+/// Writes the ended run's `loop_ends` and `acceptance` from its definition, its
+/// final status and node states, and `results`. Pure: a second call, after a
+/// restart or for a duplicate completion, writes the same values.
+pub fn record_outcome(
+    def: &WorkflowDef,
+    record: &mut WorkflowRunRecord,
+    results: &BTreeMap<String, Value>,
+) {
+    record.loop_ends = dag::loop_ends(def, record, results, record.status);
+    record.acceptance = dag::acceptance(def, record, results, record.status, &record.loop_ends);
 }
 
 /// Stamp `finished_at = now` on every ended checkpoint (`NodeState::has_ended`) that has none.
@@ -1147,6 +1186,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1171,6 +1211,9 @@ mod tests {
             from_run: None,
             idem_key: None,
             usage: Default::default(),
+            loop_ends: Vec::new(),
+            acceptance: None,
+            profile_digests: BTreeMap::new(),
             created_at: 0,
             updated_at: 0,
         }
@@ -1484,6 +1527,7 @@ mod tests {
             },
             default_functions,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1970,7 +2014,7 @@ mod tests {
         WorkflowRunRecord {
             budget: Some(crate::budget::RunBudget {
                 max_total_tokens: Some(1000),
-                max_cost_usd: None,
+                ..Default::default()
             }),
             ..record
         }
@@ -2004,7 +2048,8 @@ mod tests {
                     "harness::send",
                     "router::chat",
                     "router::complete",
-                    "workflow::start"
+                    "workflow::start",
+                    "workflow::objective::raise"
                 ]),
                 "{uid}"
             );
@@ -2016,7 +2061,13 @@ mod tests {
             payload["options"]["functions"],
             json!({
                 "allow": ["workflow::start", "harness::send"],
-                "deny": ["router::chat", "router::complete", "workflow::start", "harness::send"]
+                "deny": [
+                    "router::chat",
+                    "router::complete",
+                    "workflow::start",
+                    "harness::send",
+                    "workflow::objective::raise"
+                ]
             })
         );
         // A run without a ceiling sends no ledger.
@@ -2566,6 +2617,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -2614,6 +2666,8 @@ mod tests {
                     result,
                     result_error,
                     failed_nodes: vec![],
+                    acceptance: None,
+                    loop_ends: Vec::new(),
                 }
             );
         }
@@ -2733,6 +2787,72 @@ mod tests {
         let event: RunCompletedEvent =
             serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
         assert_eq!(event.status, RunStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn finalize_stores_and_emits_the_outcome_and_accepts_only_a_completed_run() {
+        use crate::types::{AcceptanceState, LoopEnd, LoopEndReason};
+        let mut def = loop_def();
+        def.accept = Some(
+            serde_json::from_value(json!({"when": [{"field": "v.verdict", "equals": "pass"}],
+                                          "subject": "w", "reviewer": "v"}))
+            .expect("accept"),
+        );
+        let big = json!("x".repeat(crate::reconcile::MAX_RESULT_BYTES));
+        let cases = [
+            (RunStatus::Completed, done_cp(), json!("report"), None),
+            (
+                RunStatus::Failed,
+                failed_cp(Some("boom")),
+                Value::Null,
+                Some("run failed"),
+            ),
+            (
+                RunStatus::Cancelled,
+                done_cp(),
+                json!("report"),
+                Some("run cancelled"),
+            ),
+            // Refused as oversized: finalize turns it Failed before the outcome.
+            (RunStatus::Completed, done_cp(), big, Some("run failed")),
+        ];
+        for (status, out, out_result, unmet) in cases {
+            let (deps, events) = recording_deps(true);
+            let mut record = fresh_record();
+            record.nodes.insert("w".into(), done_cp());
+            record.nodes.insert("v".into(), done_cp());
+            record.nodes.insert("out".into(), out);
+            let results = BTreeMap::from([
+                ("w".to_string(), json!("work")),
+                ("v".to_string(), json!({"verdict": "pass"})),
+                ("out".to_string(), out_result),
+            ]);
+
+            finalize(&deps, &def, &mut record, status, &results)
+                .await
+                .expect("finalize");
+
+            let acceptance = record.acceptance.clone().expect("acceptance");
+            let state = match unmet {
+                None => AcceptanceState::Accepted,
+                Some(_) => AcceptanceState::NotAccepted,
+            };
+            assert_eq!(acceptance.state, state, "{status:?}: {acceptance:?}");
+            assert_eq!(acceptance.unmet, Vec::from_iter(unmet), "{status:?}");
+            assert_eq!(
+                record.loop_ends,
+                [LoopEnd {
+                    node: "v".into(),
+                    passes: 1,
+                    reason: LoopEndReason::Condition,
+                    last_done: Some("v".into()),
+                }]
+            );
+            let event: RunCompletedEvent =
+                serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
+            assert_eq!(event.acceptance, record.acceptance, "{status:?}");
+            assert_eq!(event.loop_ends, record.loop_ends, "{status:?}");
+        }
     }
 
     #[tokio::test]
@@ -2981,6 +3101,107 @@ mod tests {
             node_input(&def, &record, node, "w#it1#1", &results),
             json!({"input": "b1", "loop_previous": {"verdict": "reject"}, "own_previous": null}),
             "a copy has no previous copy of its own"
+        );
+    }
+
+    #[test]
+    fn a_body_follower_copy_reads_its_source_copy_of_that_pass() {
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "a": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "fanout": {"items": ["x", "y"]}},
+                "b": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["a"], "fanout": {"over": "node:a"}},
+                "v": {"agent": {"model": "m", "output": {"type": "json"}},
+                      "input": {"from": "node:b"}, "depends_on": ["b"],
+                      "loop": {"body": ["a", "b"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 2}}
+            },
+            "output": {"from": "node:v"}
+        }))
+        .expect("def");
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("a".into(), vec![json!("x0"), json!("y0")]);
+        record
+            .fanout_src
+            .insert("a#it1".into(), vec![json!("x1"), json!("y1")]);
+        for group in ["b", "b#it1"] {
+            record
+                .fanout_src
+                .insert(group.into(), vec![Value::Null, Value::Null]);
+        }
+        let results = BTreeMap::from([
+            ("a#0".to_string(), json!("pass 0")),
+            ("a#it1#0".to_string(), json!("pass 1")),
+            ("v".to_string(), json!({"verdict": "reject"})),
+        ]);
+        assert_eq!(
+            node_input(&def, &record, &def.nodes["b"], "b#it1#0", &results),
+            json!({"input": {"fanout_item": "pass 1", "original_item": "x1", "index": 0},
+                   "loop_previous": {"verdict": "reject"}, "own_previous": null})
+        );
+    }
+
+    #[test]
+    fn a_follower_copy_receives_result_item_and_index() {
+        let mut def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "plan": {"agent": {"model": "m"}, "input": {"from": "run_input"}},
+                "a": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "fanout": {"items": ["x", "y"]}},
+                "b": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["a"], "fanout": {"over": "node:a"}},
+                "c": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["b"], "fanout": {"over": "node:b"}}
+            },
+            "output": {"from": "node:c"}
+        }))
+        .expect("def");
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("a".into(), vec![json!("x"), json!("y")]);
+        for stage in ["b", "c"] {
+            record
+                .fanout_src
+                .insert(stage.into(), vec![Value::Null, Value::Null]);
+        }
+        let results = BTreeMap::from([
+            ("plan".to_string(), json!("the plan")),
+            ("a#1".to_string(), json!({"bugs": 2})),
+            ("b#1".to_string(), json!("verified")),
+        ]);
+        let input = |def: &WorkflowDef, uid: &str| {
+            node_input(def, &record, &def.nodes[&uid[..1]], uid, &results)
+        };
+        assert_eq!(
+            input(&def, "b#1"),
+            json!({"fanout_item": {"bugs": 2}, "original_item": "y", "index": 1})
+        );
+        assert_eq!(
+            input(&def, "c#1"),
+            json!({"fanout_item": "verified", "original_item": "y", "index": 1}),
+            "the first stage's item at every stage"
+        );
+
+        let b = def.nodes.get_mut("b").unwrap();
+        b.input.from = "node:plan".into();
+        b.depends_on.push("plan".into());
+        assert_eq!(
+            input(&def, "b#1"),
+            json!({"fanout_item": {"bugs": 2}, "original_item": "y", "index": 1,
+                   "input": "the plan"})
+        );
+
+        def.nodes.get_mut("b").unwrap().call = Some(
+            serde_json::from_value(json!({"function_id": "fp::size", "at": "/fanout_item"}))
+                .unwrap(),
+        );
+        assert_eq!(
+            call_request(&def, &record, "b#1", &results),
+            Some(("fp::size".to_string(), json!({"value": {"bugs": 2}})))
         );
     }
 

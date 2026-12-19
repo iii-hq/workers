@@ -151,8 +151,8 @@ export const LiveRegion = ({ announcement }: P) => (
     {(announcement as { text: string } | null)?.text}
   </div>
 )
-export const StatusPanel = ({ variant, headline, detail, action, className }: P) => (
-  <div role="status" data-variant={variant as string} className={className as string}>
+export const StatusPanel = ({ variant, headline, detail, action, className, role }: P) => (
+  <div role={role as string | undefined} data-variant={variant as string} className={className as string}>
     <b>{headline as ReactNode}</b>
     <span>{detail as ReactNode}</span>
     {action as ReactNode}
@@ -247,7 +247,12 @@ export const TabsList = passthrough('div')
 export const TabsTrigger = ({ value, children }: P) => {
   const c = useContext(TabsCtx)
   return (
-    <button type="button" role="tab" aria-selected={c.value === value} onClick={() => c.set?.(value as string)}>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={c.value === value}
+      onClick={() => (c.value === value ? undefined : c.set?.(value as string))}
+    >
       {children}
     </button>
   )
@@ -314,10 +319,11 @@ export const SettingsRow = ({ label, description }: P) => (
     {label as ReactNode} {description as ReactNode}
   </div>
 )
-export const SettingsField = ({ id, label, meta, renderControl }: P) => (
+export const SettingsField = ({ id, label, meta, description, renderControl }: P) => (
   <div>
     <label htmlFor={id as string}>{label as ReactNode}</label>
     <span>{meta as ReactNode}</span>
+    <span>{description as ReactNode}</span>
     {(renderControl as (p: { id: string }) => ReactNode)({ id: id as string })}
   </div>
 )
@@ -464,3 +470,5 @@ export const DirectoryPicker = ({ value, onChange, emptyLabel, triggerAppearance
 )
 export const Switch = ({ className: _c, ...p }: P) => <input type="checkbox" {...(strip(p).rest as object)} />
 export const TerminalCommandLine = ({ command }: P) => <code data-command>{command as string}</code>
+export const Wordmark = () => <svg data-wordmark aria-hidden />
+export const Kbd = passthrough('span')

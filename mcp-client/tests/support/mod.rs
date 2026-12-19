@@ -95,6 +95,7 @@ pub async fn connect_unapproved(host: &Arc<FakeHost>, config: Value) -> Arc<Mana
 
 fn manager(host: &Arc<FakeHost>, timings: Timings) -> Arc<Manager> {
     let options = ManagerOptions {
+        public_url: None,
         stdio_enabled: true,
         timings,
         worker_cwd: std::env::current_dir().unwrap(),
@@ -166,6 +167,7 @@ pub mod stdio_fixture {
 
     pub fn opts(timings: Timings) -> ManagerOptions {
         ManagerOptions {
+            public_url: None,
             stdio_enabled: true,
             timings,
             worker_cwd: std::env::temp_dir(),

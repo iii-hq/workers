@@ -59,6 +59,10 @@ async fn main() -> Result<()> {
         },
     ));
 
+    // A `secret://` or `env://` token is resolved through the secrets worker,
+    // as this worker, and re-read when the secrets worker reports a change.
+    github::token::install(&iii);
+
     // Seed from config.yaml when present; a missing file means defaults.
     let seed = match Config::load(&cli.config) {
         Ok(cfg) => Some(cfg),

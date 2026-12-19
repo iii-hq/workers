@@ -216,6 +216,9 @@ pub struct FetchResponse {
     pub json: Option<serde_json::Value>,
     pub parse_error: Option<String>,
     pub redirect_chain: Option<Vec<String>>,
+    /// The URL the response came from, after the redirects in
+    /// `redirect_chain` (present with it).
+    pub final_url: Option<String>,
     pub content: Option<serde_json::Value>,
     pub details: Option<serde_json::Value>,
     pub links: Option<serde_json::Value>,

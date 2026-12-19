@@ -13,6 +13,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::config::Config;
+use crate::token::{self, Token, Tokens};
 
 /// A completed `gh` invocation. This is also the `github::exec` response: a
 /// non-zero exit or a timeout is DATA here — only failure to run the process
@@ -37,7 +38,9 @@ pub struct GhOutcome {
 
 /// Machine-branchable failure to run gh at all. Lifted to
 /// `Error::Remote { code, message }` so a caller can branch on `error.code`
-/// (`gh_not_found`, `spawn_failed`, `timeout`) instead of parsing messages —
+/// (`gh_not_found`, `spawn_failed`, `timeout`, and for a `token` reference
+/// `token_not_found`, `token_forbidden`, `token_unavailable`, `token_failed`,
+/// `invalid_token_reference`) instead of parsing messages —
 /// any other `Error` variant collapses to `code: "invocation_failed"` on the
 /// wire (see shell's `ExecError` for the precedent).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,15 +76,29 @@ impl From<GhError> for iii_sdk::errors::Error {
 /// is clamped via [`Config::resolve_timeout`]. A timeout is returned as
 /// `timed_out: true` (with the whole process group killed), not as an error —
 /// `github::exec` exposes it as data; the typed wrappers lift it to
-/// `GhError::timeout`.
+/// `GhError::timeout`. A `token` reference is resolved through the `secrets`
+/// worker first (see [`crate::token`]); one that does not resolve fails the
+/// call before gh starts.
 pub async fn run(
     cfg: &Config,
     args: &[String],
     stdin: Option<String>,
     timeout_ms: Option<u64>,
 ) -> Result<GhOutcome, GhError> {
+    run_with(cfg, &token::installed(), args, stdin, timeout_ms).await
+}
+
+/// [`run`] with the tokens a `token` reference is resolved from given.
+pub async fn run_with(
+    cfg: &Config,
+    tokens: &Tokens,
+    args: &[String],
+    stdin: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<GhOutcome, GhError> {
+    let token = tokens.token(&cfg.token).await?;
     let started = std::time::Instant::now();
-    let mut cmd = build_command(cfg, args, stdin.is_some());
+    let mut cmd = build_command(cfg, &token, args, stdin.is_some());
     let mut child = cmd.spawn().map_err(|e| spawn_error(&cfg.gh_bin(), &e))?;
     pump_stdin(&mut child, &stdin);
 
@@ -149,16 +166,16 @@ fn spawn_error(bin: &str, e: &std::io::Error) -> GhError {
     }
 }
 
-fn build_command(cfg: &Config, args: &[String], stdin: bool) -> Command {
+fn build_command(cfg: &Config, token: &Token, args: &[String], stdin: bool) -> Command {
     let mut cmd = Command::new(cfg.gh_bin());
     cmd.args(args);
     // Never let gh block on an interactive prompt or chat about updates.
     cmd.env("GH_PROMPT_DISABLED", "1");
     cmd.env("GH_NO_UPDATE_NOTIFIER", "1");
-    // A non-empty configured token wins; empty inherits the worker's env
+    // A configured or resolved token wins; none inherits the worker's env
     // (ambient `gh auth login` state or an already-exported GH_TOKEN).
-    if !cfg.token.is_empty() {
-        cmd.env("GH_TOKEN", &cfg.token);
+    if let Token::Value(value) = token {
+        cmd.env("GH_TOKEN", value);
     }
     // stdin is piped when the caller supplied bytes (the spawn site writes them
     // then closes the pipe so the child sees EOF); otherwise /dev/null so a
@@ -328,6 +345,50 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out.stdout, "tkn-123");
+    }
+
+    #[tokio::test]
+    async fn a_token_reference_is_resolved_and_reread_after_it_changes() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // A secret that is rotated between two runs: the change event drops the
+        // cached value, and the next run reads it anew.
+        let rotations = Arc::new(AtomicUsize::new(0));
+        let asked = rotations.clone();
+        let resolve: token::Resolve = Arc::new(move |reference: String| {
+            let n = asked.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                assert_eq!(reference, "secret://GH_TOKEN");
+                Ok(format!("gho_rotated_{n}"))
+            })
+        });
+        let tokens = Tokens::new(resolve);
+        let mut cfg = cfg_for("sh");
+        cfg.token = "secret://GH_TOKEN".into();
+        let print = ["-c".into(), "printf %s \"$GH_TOKEN\"".into()];
+        let first = run_with(&cfg, &tokens, &print, None, None).await.unwrap();
+        let cached = run_with(&cfg, &tokens, &print, None, None).await.unwrap();
+        tokens.evict("secret://GH_TOKEN");
+        let second = run_with(&cfg, &tokens, &print, None, None).await.unwrap();
+        assert_eq!(first.stdout, "gho_rotated_0");
+        assert_eq!(cached.stdout, "gho_rotated_0");
+        assert_eq!(second.stdout, "gho_rotated_1");
+    }
+
+    #[tokio::test]
+    async fn an_unresolved_reference_never_starts_gh() {
+        use std::sync::Arc;
+
+        let resolve: token::Resolve = Arc::new(|_reference: String| {
+            Box::pin(async { Err(GhError::new("token_forbidden", "not a consumer")) })
+        });
+        let tokens = Tokens::new(resolve);
+        let mut cfg = cfg_for("/nonexistent/gh-not-here");
+        cfg.token = "secret://GH_TOKEN".into();
+        let err = run_with(&cfg, &tokens, &[], None, None).await.unwrap_err();
+        // Refused before spawning: not gh_not_found, and the reference is not the token.
+        assert_eq!(err.code, "token_forbidden");
     }
 
     #[tokio::test]

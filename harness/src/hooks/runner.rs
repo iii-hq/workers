@@ -1339,9 +1339,12 @@ fn append_prompt(base: Option<String>, injected: &str) -> Option<String> {
 /// glob-matched chain, cut down to everything AFTER `resume_after` when
 /// resuming a released hold — hooks up to and including the holder already
 /// ran and mutated the checkpointed arguments, so re-running them would
-/// double-apply mutations (and re-hold). If the holder no longer observes the
-/// point, nothing runs: the chain shape changed under the hold and the safe
-/// resume point is unknowable.
+/// double-apply mutations (and re-hold). The chain resumes after the holder's
+/// first matched binding and keeps every later binding, the holder's own
+/// included: each is a hook of its own. A later `approval::gate` lets the
+/// released call pass because its record is marked approved. If the
+/// holder no longer observes the point, nothing runs: the chain shape changed
+/// under the hold and the safe resume point is unknowable.
 fn chain_slice(
     bindings: Vec<HookBinding>,
     namespace: &str,
@@ -1661,6 +1664,42 @@ mod tests {
     }
 
     #[test]
+    fn chain_slice_keeps_later_bindings_of_the_holder() {
+        let chain = vec![
+            binding("mutate", 10),
+            binding("gate", 20),
+            binding("gate", 20),
+            binding("audit", 30),
+        ];
+        assert_eq!(
+            ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
+            vec!["gate", "audit"]
+        );
+    }
+
+    #[test]
+    fn chain_slice_resumes_after_the_first_holder_and_keeps_later_gates() {
+        let mut later_gate = binding("gate", 30);
+        later_gate.functions = Some(vec!["shell::run".into()]);
+        let chain = vec![binding("gate", 10), binding("mutate", 20), later_gate];
+        assert_eq!(
+            ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
+            vec!["mutate", "gate"]
+        );
+    }
+
+    #[test]
+    fn chain_slice_counts_only_holder_bindings_that_match_the_call() {
+        let mut fs_gate = binding("gate", 20);
+        fs_gate.functions = Some(vec!["fs::*".into()]);
+        let chain = vec![binding("gate", 10), fs_gate, binding("audit", 30)];
+        assert_eq!(
+            ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
+            vec!["audit"]
+        );
+    }
+
+    #[test]
     fn chain_slice_runs_nothing_when_the_holder_was_unbound() {
         let chain = vec![binding("mutate", 10), binding("audit", 30)];
         assert!(chain_slice(chain, "default", "shell::run", Some("gone")).is_empty());
@@ -1952,6 +1991,25 @@ mod tests {
             "depth": 0,
             "call": { "id": "c_1", "function_id": function_id, "arguments": arguments },
         })
+    }
+
+    #[tokio::test]
+    async fn delivery_chain_keeps_identical_observers() {
+        let invoker = Scripted::new(&[("audit", Ok(json!({ "decision": "continue" })))]);
+        let first = binding("audit", 0);
+        let second = HookBinding {
+            observer_id: "obs-audit-again".into(),
+            ..first.clone()
+        };
+        let outcome = run_chain(
+            HookPoint::PreCall,
+            &invoker,
+            ordered(vec![first, second]),
+            call_input("shell::exec", json!({})),
+        )
+        .await;
+        assert_eq!(outcome.decision, ChainDecision::Continue);
+        assert_eq!(ids_of(&invoker.calls()), vec!["audit", "audit"]);
     }
 
     #[tokio::test]

@@ -94,7 +94,7 @@ async fn start_browser(ctx: &Arc<Ctx>) -> Res<Connection> {
         .await
         .map_err(|e| {
             CloudError::new(
-                "CLOUD_ERROR",
+                "CLOUD_UNREACHABLE",
                 format!(
                     "iii cloud is unreachable: {}",
                     cut(&e.without_url().to_string(), 200)

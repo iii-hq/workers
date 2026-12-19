@@ -242,6 +242,62 @@ const liveMessage = (id: string, text: string): MessageAddedEvent => ({
   },
 })
 
+describe('live entries', () => {
+  let handlers: SessionTranscriptHandlers | undefined
+  const shown = () =>
+    api.conversations
+      .find((c) => c.id === meta.session_id)
+      ?.messages.map((m) => m.id)
+
+  beforeEach(async () => {
+    vi.mocked(subscribeSessionTranscript).mockImplementation(
+      (_, __, handler) => {
+        handlers = handler
+        return () => {}
+      },
+    )
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [],
+      hasMore: false,
+    })
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+  })
+
+  it('shows entries in stored order when their events arrive reversed', async () => {
+    const last = { ...liveMessage('second', 'Second'), parent_id: 'first' }
+    for (const event of [last, liveMessage('first', 'First')]) {
+      await act(async () => handlers?.onMessageAdded(event))
+    }
+    expect(shown()).toEqual(['first:0', 'second:0'])
+  })
+
+  it('places an entry by its parent when an update first makes it visible', async () => {
+    const first = { ...liveMessage('first', 'First'), parent_id: 'user' }
+    const empty = {
+      ...first,
+      message: { ...first.message, content: [] },
+    } as MessageAddedEvent
+    const last = { ...liveMessage('second', 'Second'), parent_id: 'first' }
+    for (const event of [empty, last]) {
+      await act(async () => handlers?.onMessageAdded(event))
+    }
+    expect(shown()).toEqual(['second:0'])
+    await act(async () =>
+      handlers?.onMessageUpdated({
+        session_id: first.session_id,
+        entry_id: first.entry_id,
+        message: first.message as NonNullable<MessageAddedEvent['message']>,
+        revision: 1,
+        timestamp: 11,
+      }),
+    )
+    expect(shown()).toEqual(['first:0', 'second:0'])
+  })
+})
+
 describe('transcript subscription recovery', () => {
   it.each(['timer', 'retry', 'reconnect'] as const)(
     'recovers through %s without losing other panels or live updates',

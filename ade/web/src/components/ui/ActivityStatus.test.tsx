@@ -1,15 +1,15 @@
-import { Activity } from 'lucide-react'
+import { Activity } from '@iii-workers/icons'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { ActivityStatus } from './ActivityStatus'
 
 describe('ActivityStatus', () => {
   it.each([
-    ['positive', 'ok', 'bg-ok-muted', 'stroke-ok'],
+    ['positive', 'ok', 'bg-ok-muted', 'text-ok'],
     ['neutral', 'default', 'bg-surface', 'stroke-call-running'],
-    ['accent', 'accent', 'bg-accent-muted', 'stroke-accent'],
-    ['warning', 'warn', 'bg-warn-muted', 'stroke-warn'],
-    ['danger', 'alert', 'bg-alert-muted', 'stroke-alert'],
+    ['accent', 'accent', 'bg-accent-muted', 'text-accent-ink'],
+    ['warning', 'warn', 'bg-warn-muted', 'text-warn'],
+    ['danger', 'alert', 'bg-alert-muted', 'text-alert'],
   ] as const)(
     'applies the %s tone to the badge and icon only',
     (tone, variant, badge, icon) => {

@@ -85,6 +85,7 @@ describe('project calls', () => {
           color: 'teal',
           folders: ['/a', 3],
           account: { mode: 'global' },
+          skip_permissions: { mode: 'on' },
         },
         { name: 'no id' },
       ],
@@ -100,6 +101,7 @@ describe('project calls', () => {
       color: 'teal',
       folders: ['/a'],
       account: { mode: 'global' },
+      skip_permissions: { mode: 'on' },
     })
   })
 
@@ -155,6 +157,38 @@ describe('project calls', () => {
       id: 'prj_2',
       autocompact: { mode: 'inherit' },
     })
+    // claude-code-skip-permissions §2: the project's override.
+    await updateProject({ id: 'prj_2', skip_permissions: { mode: 'off' } })
+    expect(call).toHaveBeenLastCalledWith('harness::projects::update', {
+      id: 'prj_2',
+      skip_permissions: { mode: 'off' },
+    })
+  })
+
+  it('creates with a skip_permissions value', async () => {
+    call.mockResolvedValue({
+      project: {
+        id: 'prj_4',
+        name: 'acme-web',
+        color: 'blue',
+        folders: ['/home/dev/acme-web'],
+        skip_permissions: { mode: 'on' },
+      },
+      moved: 0,
+    })
+    const res = await createProject({
+      name: 'acme-web',
+      color: 'blue',
+      folders: ['/home/dev/acme-web'],
+      skip_permissions: { mode: 'on' },
+    })
+    expect(call).toHaveBeenCalledWith('harness::projects::create', {
+      name: 'acme-web',
+      color: 'blue',
+      folders: ['/home/dev/acme-web'],
+      skip_permissions: { mode: 'on' },
+    })
+    expect(res.project.skip_permissions).toEqual({ mode: 'on' })
   })
 
   it('creates with an auto-compact value', async () => {
@@ -329,25 +363,111 @@ describe('project errors', () => {
   })
 
   // Phase 3's typed rejections (D167) go under the Auto-compact section,
-  // with the harness's words, or ours when it sent only the code.
+  // with the harness's words, or ours when it sent only the code and the
+  // field it names.
   it.each([
-    ['bad_tokens', 'Between 20k and 2M tokens'],
-    ['bad_instructions', 'Up to 1,000 characters'],
+    ['bad_tokens', 'autocompact.tokens', 'Between 20k and 2M tokens'],
+    ['bad_instructions', 'autocompact.instructions', 'Up to 1,000 characters'],
     [
       'bad_setting',
+      'autocompact',
       "Use the global setting, a size, or only the model's limit",
     ],
-  ])('puts %s under the auto-compact section', (code, words) => {
+  ])('puts %s under the auto-compact section', (code, field, words) => {
     const context = { name: 'n', folders: [] }
-    expect(describeProjectError({ code }, context)).toEqual({
+    expect(describeProjectError({ code, field }, context)).toEqual({
       field: 'autocompact',
       message: words,
     })
     expect(
       describeProjectError(
-        wire({ code, message: 'Said by the harness' }),
+        wire({ code, message: 'Said by the harness', field }),
         context,
       ),
     ).toEqual({ field: 'autocompact', message: 'Said by the harness' })
+  })
+})
+
+// claude-code-skip-permissions §2: a `bad_setting` goes where its `field`
+// says: `skip_permissions` under the Permission prompts section,
+// `autocompact` under Auto-compact, anything else (or none) under the form.
+describe('a skip_permissions rejection', () => {
+  const wire = (body: Record<string, unknown>) => ({
+    code: 'invocation_failed',
+    message: `handler error: ${JSON.stringify(body)}`,
+  })
+  const context = { name: 'n', folders: [] }
+
+  it('reads the field the harness names, top level or in details', () => {
+    expect(
+      parseProjectError(
+        wire({ code: 'bad_setting', message: 'm', field: 'skip_permissions' }),
+      ),
+    ).toMatchObject({ code: 'bad_setting', field: 'skip_permissions' })
+    expect(
+      parseProjectError(
+        wire({
+          code: 'bad_setting',
+          message: 'm',
+          details: { field: 'skip_permissions' },
+        }),
+      ),
+    ).toMatchObject({ code: 'bad_setting', field: 'skip_permissions' })
+  })
+
+  it('goes under the section, with the harness words or ours', () => {
+    expect(
+      describeProjectError(
+        wire({
+          code: 'bad_setting',
+          message: 'Choose inherit, on or off.',
+          field: 'skip_permissions',
+        }),
+        context,
+      ),
+    ).toEqual({
+      field: 'skipPermissions',
+      message: 'Choose inherit, on or off.',
+    })
+    expect(
+      describeProjectError(
+        wire({ code: 'bad_setting', details: { field: 'skip_permissions' } }),
+        context,
+      ),
+    ).toEqual({
+      field: 'skipPermissions',
+      message: 'Choose Default, Skip or Ask',
+    })
+    expect(
+      describeProjectError(
+        wire({ code: 'bad_setting', message: 'x', field: 'autocompact' }),
+        context,
+      ),
+    ).toEqual({ field: 'autocompact', message: 'x' })
+    // Only the code and the field survived.
+    expect(
+      describeProjectError(
+        { code: 'bad_setting', field: 'skip_permissions.mode' },
+        context,
+      ),
+    ).toEqual({
+      field: 'skipPermissions',
+      message: 'Choose Default, Skip or Ask',
+    })
+  })
+
+  it('puts one naming another setting, or none, under the form', () => {
+    expect(
+      describeProjectError(
+        wire({ code: 'bad_setting', message: 'y', field: 'color' }),
+        context,
+      ),
+    ).toEqual({ field: 'form', message: 'y' })
+    expect(
+      describeProjectError(
+        wire({ code: 'bad_setting', message: 'z' }),
+        context,
+      ),
+    ).toEqual({ field: 'form', message: 'z' })
   })
 })

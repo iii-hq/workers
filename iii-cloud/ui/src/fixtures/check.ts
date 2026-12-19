@@ -495,15 +495,12 @@ const rcMigrations: Problem = {
   ),
   severity: 'warn',
 }
-const rcHealth: Problem = {
-  ...here(
-    'rc-health',
-    'HEALTHCHECK_MISSING',
-    'No healthcheck',
-    'Without one, a deploy is Ready even when nothing answers.',
-  ),
-  severity: 'warn',
-}
+const rcHealth = here(
+  'rc-health',
+  'HEALTHCHECK_MISSING',
+  'No healthcheck',
+  'Without one, a deploy is Ready even when nothing answers.',
+)
 const rcProblems: Problem[] = [rcEngine, rcConfig, ...rcVariables, ...rcOutdated, rcBun, rcSdk, rcMigrations, rcHealth]
 const RUN_LOG = [
   '[engine]   1 of 1 workers registered',

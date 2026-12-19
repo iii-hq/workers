@@ -2,9 +2,9 @@
 // with Browse, a row of a list with the state of its folder, and the tabs of step 1.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
-import { ArrowLeft, ArrowUp, Check, Cloud, Folder, FolderGit2 } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { Button, Eyebrow, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
+import { ArrowUp, Check, Cloud, Folder, FolderGit2, X } from '@iii-workers/icons'
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useFolders } from './AddProject'
 import { plainMessage, tilde } from './model'
 import { BackLink, ListRow, Notice, Tile } from './parts'
@@ -12,14 +12,13 @@ import { BackLink, ListRow, Notice, Tile } from './parts'
 export type AddStep = 1 | 2 | 3
 const STEPS = ['Folder', 'Review', 'Check']
 
-/** `Step 2 of 3 · Review`: what a phone's bar says where a desktop draws the three steps. */
-export const stepLine = (step: AddStep) => `Step ${step} of 3 · ${STEPS[step - 1]}`
+const stepsOf = (last?: string) => [STEPS[0], STEPS[1], last ?? STEPS[2]]
 
 /** The three steps, the one in progress filled and the ones done checked (Ov14). */
-function Steps({ step }: { step: AddStep }) {
+function Steps({ step, last }: { step: AddStep; last?: string }) {
   return (
     <ol className="iii-cloud-add-steps" aria-label={`Add a project, step ${step} of 3`}>
-      {STEPS.map((label, i) => {
+      {stepsOf(last).map((label, i) => {
         const n = (i + 1) as AddStep
         return (
           <li key={label} className="iii-cloud-add-step" data-state={n < step ? 'done' : n === step ? 'now' : 'next'}>
@@ -35,56 +34,177 @@ function Steps({ step }: { step: AddStep }) {
 }
 
 /**
- * Every screen of the flow: the steps (a phone's bar says the step instead), the way back, the title with its
- * lead, the body, and `foot`, the bar that stays at the bottom with the one action.
+ * Every screen of the flow, as the cloud's sheet (a phone: the full screen) over the page it was opened from: the head
+ * (an eyebrow, the title, the steps and the way out), the body with the way back and the lead, and `foot`, the band
+ * that stays at the bottom with the one action.
  */
+/** What Tab can reach inside the sheet. */
+const TABBABLE = 'a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])'
+/** What had focus before the first sheet opened. */
+let opener: HTMLElement | null = null
+
 export function AddPage({
   step,
   narrow,
   back,
+  onClose,
   title,
   lead,
   center,
   children,
   foot,
+  last,
 }: {
   step: AddStep
   narrow: boolean
   /** Where Back goes (a name and an action); none on the first run's first screen. */
   back?: { label: string; onClick: () => void }
+  /** The sheet's close: back to the page under it; none when there is no page to go back to. */
+  onClose?: () => void
   title: ReactNode
   lead?: ReactNode
   /** The centred column of the GitHub screen. */
   center?: boolean
   children: ReactNode
   foot?: ReactNode
+  /** The third step's name, when it is not Check. */
+  last?: string
+}) {
+  // A modal sheet: focus goes to its heading when it opens, Tab stays inside it, and focus returns to what opened it.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const [from] = useState(() => document.activeElement)
+  useEffect(() => {
+    // A step is another AddPage: the opener is the one from before the first sheet, never a control inside a sheet.
+    if (from instanceof HTMLElement && !from.closest('.iii-cloud-sheet')) opener = from
+    heading.current?.focus()
+    return () =>
+      queueMicrotask(() => {
+        if (document.querySelector('.iii-cloud-sheet')) return
+        opener?.focus()
+        opener = null
+      })
+  }, [from])
+  const trap = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Tab') return
+    const all = [...e.currentTarget.querySelectorAll<HTMLElement>(TABBABLE)].filter((n) => !n.hasAttribute('disabled'))
+    const last = all.length - 1
+    const at = all.indexOf(document.activeElement as HTMLElement)
+    if (e.shiftKey ? at <= 0 : at === last || at < 0) {
+      e.preventDefault()
+      all[e.shiftKey ? last : 0]?.focus()
+    }
+  }
+  return (
+    <div className="iii-cloud-sheetroot" data-narrow={narrow ? '' : undefined}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the scrim is a pointer shortcut; Close and Escape are the keyboard's. */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Escape on the sheet closes it (below). */}
+      <div className="iii-cloud-sheetscrim" onClick={onClose} />
+      <section
+        className="iii-cloud-add iii-cloud-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Add a project"
+        data-narrow={narrow ? '' : undefined}
+        onKeyDown={(e) => {
+          trap(e)
+          if (e.key === 'Escape' && onClose && !e.defaultPrevented) {
+            e.preventDefault()
+            onClose()
+          }
+        }}
+      >
+        <header className="iii-cloud-sheethead">
+          <div className="iii-cloud-sheettop">
+            <Eyebrow>Add a project</Eyebrow>
+            {onClose ? (
+              <IconButton label="Close" variant="ghost" onClick={onClose}>
+                <X />
+              </IconButton>
+            ) : null}
+          </div>
+          <h1 className="iii-cloud-sheettitle" ref={heading} tabIndex={-1}>
+            {title}
+          </h1>
+          <Steps step={step} last={last} />
+        </header>
+        <div className="iii-cloud-sheetbody">
+          <div className="iii-cloud-add-col" data-center={center ? '' : undefined} data-step={step}>
+            {back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
+            {lead ? <p className="iii-cloud-add-lead">{lead}</p> : null}
+            {children}
+          </div>
+        </div>
+        {foot}
+      </section>
+    </div>
+  )
+}
+
+/** A review row's action: the canvas's ghost xs button, at the end of the value. */
+export function RowAction({
+  onClick,
+  disabled,
+  children,
+  ...rest
+}: {
+  onClick: () => void
+  disabled?: boolean
+  children: ReactNode
+  'aria-label'?: string
 }) {
   return (
-    <div className="iii-cloud-add iii-cloud-place" data-narrow={narrow ? '' : undefined}>
-      {narrow ? (
-        <div className="iii-cloud-add-bar">
-          {back ? (
-            <IconButton label={back.label} variant="ghost" onClick={back.onClick}>
-              <ArrowLeft />
-            </IconButton>
-          ) : null}
-          <span className="iii-cloud-add-bartext">
-            <span className="iii-cloud-add-bartitle">Add a project</span>
-            <span className="iii-cloud-desc">{stepLine(step)}</span>
-          </span>
-        </div>
-      ) : (
-        <Steps step={step} />
-      )}
-      <div className="iii-cloud-add-col" data-center={center ? '' : undefined} data-step={step}>
-        {!narrow && back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
-        <div className="iii-cloud-add-head">
-          <h1 className="iii-cloud-start-title">{title}</h1>
-          {lead ? <p className="iii-cloud-add-lead">{lead}</p> : null}
-        </div>
+    <Button variant="ghost" size="sm" className="cl-xs" disabled={disabled} onClick={onClick} {...rest}>
+      {children}
+    </Button>
+  )
+}
+
+/** One numbered row of the review: its label and one line of why at the left, the control (a tile) at the right. */
+export function NumRow({
+  n,
+  label,
+  why,
+  note,
+  action,
+  onChange,
+  changeLabel,
+  bare,
+  children,
+}: {
+  n: string
+  label: string
+  why: ReactNode
+  /** What the choice comes to, under the value in its tile. */
+  note?: ReactNode
+  action?: ReactNode
+  /** Shorthand for the "Change" action. */
+  onChange?: () => void
+  changeLabel?: string
+  /** The control is not a tile (option cards, a field). */
+  bare?: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className="iii-cloud-detail iii-cloud-numrow">
+      <span className="iii-cloud-numrow-n" aria-hidden>
+        {n}
+      </span>
+      <span className="iii-cloud-numrow-label">
+        <span className="iii-cloud-detail-label iii-cloud-numrow-name">{label}</span>
+        <span className="iii-cloud-numrow-why">{why}</span>
+      </span>
+      <span className="iii-cloud-detail-value" data-bare={bare ? '' : undefined}>
         {children}
-        {foot}
-      </div>
+        {note ? <span className="iii-cloud-detail-note">{note}</span> : null}
+      </span>
+      {action ??
+        (onChange ? (
+          <RowAction aria-label={changeLabel} onClick={onChange}>
+            Change
+          </RowAction>
+        ) : (
+          <span />
+        ))}
     </div>
   )
 }
@@ -108,7 +228,18 @@ export function AddTabs({ value, onChange }: { value: AddTab; onChange: (t: AddT
 }
 
 /** The folders under a path, to walk with Up and the names; "Choose this folder" takes the one on screen. */
-function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onChoose: (path: string) => void }) {
+function FolderBrowser({
+  host,
+  from,
+  onChoose,
+  onUse,
+}: {
+  host: Host
+  from: string
+  onChoose: (path: string) => void
+  /** A git repository is the project itself: its row picks it directly instead of listing inside it. */
+  onUse?: (path: string) => void
+}) {
   const [at, setAt] = useState(from.trim() || null)
   const { data, error, loading } = useFolders(host, at)
   return (
@@ -122,13 +253,23 @@ function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onC
         >
           <ArrowUp />
         </IconButton>
-        <span className="iii-cloud-mono iii-cloud-add-browserpath">{data ? tilde(data.path) : (at ?? '')}</span>
+        <span className="iii-cloud-mono iii-cloud-pathcut iii-cloud-add-browserpath">
+          {data ? tilde(data.path) : (at ?? '')}
+        </span>
         <Button size="sm" variant="secondary" disabled={!data} onClick={() => data && onChoose(data.path)}>
           Choose this folder
         </Button>
       </div>
       {error ? (
-        <Notice variant="warn" headline={plainMessage(error)} />
+        <Notice
+          variant="warn"
+          headline={plainMessage(error)}
+          action={
+            <Button size="sm" variant="secondary" onClick={() => setAt('')}>
+              Go to your home folder
+            </Button>
+          }
+        />
       ) : loading && !data ? (
         <Skeleton className="iii-cloud-add-skel" />
       ) : data?.folders.length ? (
@@ -140,7 +281,7 @@ function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onC
                 lead={f.git ? <FolderGit2 aria-hidden /> : <Folder aria-hidden />}
                 name={f.name}
                 chevron
-                onClick={() => setAt(f.path)}
+                onClick={() => (onUse && f.git && !f.worktree ? onUse(f.path) : setAt(f.path))}
               />
             </li>
           ))}
@@ -162,6 +303,7 @@ export function PathField({
   value,
   onChange,
   onEnter,
+  onUse,
   children,
 }: {
   host: Host
@@ -169,13 +311,29 @@ export function PathField({
   value: string
   onChange: (path: string) => void
   onEnter?: (path: string) => void
+  /** A git repository picked in Browse is used as it is (no listing inside it). */
+  onUse?: (path: string) => void
   children?: ReactNode
 }) {
   const [browsing, setBrowsing] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  // Unfocused, a long path shows its end: the folder's own name.
+  useEffect(() => {
+    const el = box.current
+    const input = el?.querySelector('input')
+    if (!el || !input) return
+    const end = () => {
+      input.scrollLeft = input.scrollWidth
+    }
+    if (document.activeElement !== input) end()
+    el.addEventListener('focusout', end)
+    return () => el.removeEventListener('focusout', end)
+  }, [value])
   return (
     <div className="iii-cloud-add-field">
       <div className="iii-cloud-add-pathrow">
-        <div className="iii-cloud-add-pathbox">
+        {/* An input shows the start of its text; unfocused, a long path shows its end (the folder's own name). */}
+        <div className="iii-cloud-add-pathbox" ref={box}>
           <Input
             className="iii-cloud-add-path"
             aria-label={label}
@@ -208,6 +366,15 @@ export function PathField({
             onEnter?.(p)
             setBrowsing(false)
           }}
+          onUse={
+            onUse
+              ? (p) => {
+                  onChange(tilde(p))
+                  onUse(p)
+                  setBrowsing(false)
+                }
+              : undefined
+          }
         />
       ) : null}
     </div>

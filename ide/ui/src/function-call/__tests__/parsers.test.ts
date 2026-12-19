@@ -183,7 +183,7 @@ describe('shell::exec request', () => {
 })
 
 describe('shell::exec / exec_bg responses', () => {
-  it('accepts the canonical 7-key ExecResponse', () => {
+  it('accepts the canonical 8-key ExecResponse', () => {
     const ok = shellExecResponseSchema.safeParse({
       exit_code: 0,
       stdout: 'hi\n',
@@ -192,6 +192,7 @@ describe('shell::exec / exec_bg responses', () => {
       timed_out: false,
       stdout_truncated: false,
       stderr_truncated: false,
+      output_open: false,
     })
     expect(ok.success).toBe(true)
   })

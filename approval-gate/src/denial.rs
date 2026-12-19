@@ -11,6 +11,10 @@ use crate::types::{
 
 pub const HUMAN_ONLY_RULE_ID: &str = "human_only_function";
 
+/// The rule id of a configuration write the floor refuses
+/// ([`crate::ladder::CONFIGURATION_WRITES`]).
+pub const FLOOR_GUARD_RULE_ID: &str = "floor_protects_itself";
+
 pub fn reason_for_permissions_deny(
     function_id: &str,
     rule_id: &str,
@@ -46,6 +50,56 @@ pub fn permissions_deny_envelope(
         matched_constraint,
         args_excerpt: Some(redact(args)),
     }
+}
+
+/// A `deny` from the configured policy function: the permissions envelope,
+/// with the policy's own reason in the text when it gave one.
+pub fn policy_deny_envelope(
+    function_id: &str,
+    rule_id: &str,
+    reason: Option<&str>,
+    matched_constraint: Option<MatchedConstraint>,
+    args: &Value,
+) -> DenialEnvelope {
+    let mut envelope = permissions_deny_envelope(function_id, rule_id, matched_constraint, args);
+    if let Some(reason) = reason {
+        envelope.reason = format!(
+            "Permission denied: {function_id} matched rule {rule_id}: {reason}. Try different arguments or use a different function."
+        );
+    }
+    envelope
+}
+
+/// The configured policy function failed or timed out: fail closed. The
+/// transport error stays in the gate's log; the model reads only that the
+/// policy did not answer.
+pub fn policy_unavailable_envelope(function_id: &str, policy: &str) -> DenialEnvelope {
+    gate_unavailable_envelope(
+        function_id,
+        &format!(
+            "The policy {policy} did not answer, so {function_id} is denied. Try again later."
+        ),
+    )
+}
+
+/// A call a `never` pattern covers: the permissions envelope, with the
+/// pattern as its rule and a reason that names the floor.
+pub fn never_deny_envelope(function_id: &str, pattern: &str, args: &Value) -> DenialEnvelope {
+    let mut envelope = permissions_deny_envelope(function_id, pattern, None, args);
+    envelope.reason = format!(
+        "Permission denied: {function_id} matched {pattern} in `never`: it is never callable by an agent on this deployment, in any mode. Use a different function."
+    );
+    envelope
+}
+
+/// A configuration write while the deployment keeps a floor: the
+/// permissions envelope, with a reason that says why.
+pub fn floor_guard_envelope(function_id: &str, args: &Value) -> DenialEnvelope {
+    let mut envelope = permissions_deny_envelope(function_id, FLOOR_GUARD_RULE_ID, None, args);
+    envelope.reason = format!(
+        "Permission denied: {function_id} matched rule {FLOOR_GUARD_RULE_ID}: this deployment keeps a never / always_ask floor, and no agent may write configuration while it does, in any mode. Ask a person to change the configuration."
+    );
+    envelope
 }
 
 /// Operator denial via `approval::resolve`. The excerpt comes from the
@@ -88,8 +142,9 @@ pub fn gate_unavailable_envelope(function_id: &str, reason: &str) -> DenialEnvel
     }
 }
 
-/// Self-escalation defense: `approval::*` / `configuration::*` targets are
-/// operator surfaces, denied even under `mode: "full"`.
+/// Self-escalation defense: `approval::*` targets are operator surfaces,
+/// denied even under `mode: "full"`. (`configuration::*` writes are denied
+/// only while a floor is set; see [`floor_guard_envelope`].)
 pub fn human_only_denial(function_id: &str, args: &Value) -> DenialEnvelope {
     permissions_deny_envelope(function_id, HUMAN_ONLY_RULE_ID, None, args)
 }
@@ -154,6 +209,68 @@ mod tests {
         let envelope = human_only_denial("approval::set-mode", &json!({}));
         assert_eq!(envelope.rule_id.as_deref(), Some(HUMAN_ONLY_RULE_ID));
         assert_eq!(envelope.denied_by, DeniedBy::Permissions);
+    }
+
+    #[test]
+    fn policy_envelope_names_the_rule_and_carries_the_policys_reason() {
+        let envelope = policy_deny_envelope(
+            "mail::send",
+            "no_send",
+            Some("not from this account"),
+            None,
+            &json!({ "account": "work", "password": "x" }),
+        );
+        assert_eq!(envelope.denied_by, DeniedBy::Permissions);
+        assert_eq!(envelope.rule_id.as_deref(), Some("no_send"));
+        assert_eq!(
+            envelope.args_excerpt.unwrap()["password"],
+            json!("<redacted>")
+        );
+        assert!(
+            envelope
+                .reason
+                .contains("matched rule no_send: not from this account."),
+            "{}",
+            envelope.reason
+        );
+        let bare = policy_deny_envelope("mail::send", "no_send", None, None, &json!({}));
+        assert!(bare.reason.contains("blocked by policy"), "{}", bare.reason);
+    }
+
+    #[test]
+    fn never_envelope_names_the_floor() {
+        let envelope = never_deny_envelope("secrets::get", "secrets::*", &json!({}));
+        assert_eq!(envelope.denied_by, DeniedBy::Permissions);
+        assert_eq!(envelope.rule_id.as_deref(), Some("secrets::*"));
+        assert!(
+            envelope
+                .reason
+                .contains("never callable by an agent on this deployment"),
+            "{}",
+            envelope.reason
+        );
+    }
+
+    #[test]
+    fn floor_guard_envelope_names_its_rule() {
+        let envelope =
+            floor_guard_envelope("configuration::set", &json!({ "id": "approval-gate" }));
+        assert_eq!(envelope.denied_by, DeniedBy::Permissions);
+        assert_eq!(envelope.rule_id.as_deref(), Some(FLOOR_GUARD_RULE_ID));
+        assert!(envelope.reason.contains("floor"), "{}", envelope.reason);
+    }
+
+    #[test]
+    fn policy_unavailable_is_gate_unavailable() {
+        let envelope = policy_unavailable_envelope("mail::send", "p::check");
+        assert_eq!(envelope.denied_by, DeniedBy::GateUnavailable);
+        assert!(
+            envelope
+                .reason
+                .contains("The policy p::check did not answer"),
+            "{}",
+            envelope.reason
+        );
     }
 
     #[test]

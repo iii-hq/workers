@@ -6,7 +6,7 @@
     "properties": {
       "as_user": {
         "default": false,
-        "description": "Use the configured user token (`xoxp-`) instead of the bot token.",
+        "description": "Use the configured user token (`xoxp-`) instead of the bot token. With no `bot_token` configured, the user token is used either way.",
         "type": "boolean"
       },
       "method": {
@@ -16,6 +16,13 @@
       "params": {
         "default": null,
         "description": "Method params object (defaults to `{}`)."
+      },
+      "workspace": {
+        "description": "The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

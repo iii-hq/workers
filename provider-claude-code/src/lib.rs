@@ -1,5 +1,6 @@
 //! provider-claude-code: Claude Code (Pro/Max subscription) Messages API
-//! provider behind llm-router. Uses the OAuth token of each turn's Claude Code
+//! provider behind llm-router, and (`cli`) the Chat harness `claude-code`,
+//! which runs the Claude Code CLI itself in background sessions. Uses the OAuth token of each turn's Claude Code
 //! account from the tmux worker when it holds the accounts (`accounts`), else
 //! the Claude Code CLI's own credentials (auth-credentials vault, or a local
 //! ~/.claude/.credentials.json dev fallback), and calls the Anthropic Messages
@@ -10,6 +11,8 @@
 
 pub mod accounts;
 pub mod auth;
+#[cfg(unix)]
+pub mod cli;
 pub mod config;
 pub mod count_tokens;
 pub mod curated;

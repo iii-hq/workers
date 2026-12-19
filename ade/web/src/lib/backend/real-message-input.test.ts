@@ -38,6 +38,27 @@ describe('buildMessageInput', () => {
     })
   })
 
+  it('lays a reference whose chip sat inside the words between them', () => {
+    const message = buildMessageInput(
+      'see  now',
+      ['<attached-file />'],
+      [image],
+      [{ ...file, offset: 4 }],
+    )
+    expect(message).toMatchObject({
+      content: [
+        { type: 'text', text: 'see ' },
+        file,
+        { type: 'text', text: ' now' },
+        { type: 'text', text: '<attached-file />' },
+        image,
+      ],
+    })
+    // The place is this side's alone: it never reaches the wire.
+    const sent = message as { content: Array<Record<string, unknown>> }
+    expect(sent.content[1]).not.toHaveProperty('offset')
+  })
+
   it('carries a file reference alone, without an expansion', () => {
     const message = buildMessageInput('hi', [], [], [file])
     expect(message).toMatchObject({

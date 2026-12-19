@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::fixtures::ScenarioFixture;
 
@@ -96,7 +96,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_exact([Message::user(MESSAGE)])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-arm",
@@ -120,7 +120,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-arm",
                                 "is_error": false }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::text("armed", 10, 2)),
     )
@@ -137,7 +137,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "assistant" }),
                         json!({ "role": "user" }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::text("woken", 10, 2)),
     )

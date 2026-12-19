@@ -3,6 +3,7 @@
 use super::{AppState, INLINE_BODY_CAP, err_to_str, validate_key};
 use crate::backend::{ByteRange, GetReq as BackendGetReq};
 use crate::error::backend_error_to_storage;
+use crate::uri::object_uri;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, Utc};
@@ -41,6 +42,11 @@ pub struct GetResp {
     pub offset: u64,
     /// How many bytes were returned.
     pub length: u64,
+    /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
+    /// URL. Absent for a key no reference can name (an empty, `.` or `..`
+    /// segment, or a control character).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 pub async fn handle(state: &AppState, req: GetReq) -> Result<GetResp, String> {
@@ -78,6 +84,7 @@ pub async fn handle(state: &AppState, req: GetReq) -> Result<GetResp, String> {
         size: resp.size,
         offset: resp.offset,
         length: resp.body.len() as u64,
+        uri: object_uri(&req.bucket, &req.key),
     })
 }
 

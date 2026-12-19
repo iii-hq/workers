@@ -263,6 +263,25 @@ impl Stack {
         );
         let w = world.clone();
         stubs.register_function(
+            "session::get-message",
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let world = w.lock().unwrap();
+                    let found = world
+                        .appended
+                        .iter()
+                        .find(|p| p["entry_id"] == payload["entry_id"])
+                        .map(|p| {
+                            json!({ "entry": { "kind": "custom", "id": p["entry_id"],
+                                               "custom": p["custom"] } })
+                        });
+                    Ok::<_, iii_sdk::Error>(found.unwrap_or(Value::Null))
+                }
+            }),
+        );
+        let w = world.clone();
+        stubs.register_function(
             "session::set-status",
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
@@ -431,6 +450,15 @@ impl Stack {
     }
 
     async fn send(&self, text: &str, key: &str) -> send::SendResponse {
+        self.send_with(text, key, None).await
+    }
+
+    async fn send_with(
+        &self,
+        text: &str,
+        key: &str,
+        options: Option<send::SendOptions>,
+    ) -> send::SendResponse {
         send::handle(
             &self.deps,
             SendRequest {
@@ -440,7 +468,7 @@ impl Stack {
                 provider: Some("anthropic".into()),
                 idempotency_key: Some(key.into()),
                 session: None,
-                options: None,
+                options,
                 harness: None,
             },
         )
@@ -528,8 +556,11 @@ async fn a_compact_send_compacts_on_the_server_and_every_client_hears_about_it()
 
         // The model never saw `/compact`: only custom rows were written.
         assert!(world.appended.iter().all(|p| p.get("message").is_none()));
-        // The sender's optimistic row reconciles into the start notice.
-        let notice = custom_of(&world, "e_idem_msg-1");
+        // The sender's optimistic row reconciles into the command row; the
+        // start notice has its own id.
+        assert_eq!(custom_of(&world, "e_idem_msg-1")["custom_type"], "command");
+        let started_entry = format!("e_{}_started", started.compaction_id);
+        let notice = custom_of(&world, &started_entry);
         assert_eq!(notice["custom_type"], "notice");
         assert_eq!(notice["data"]["message"], "compacting the conversation…");
 
@@ -565,8 +596,9 @@ async fn a_compact_send_compacts_on_the_server_and_every_client_hears_about_it()
         let phases: Vec<&Value> = world.events.iter().map(|e| &e["phase"]).collect();
         assert_eq!(phases, ["started", "completed"]);
         assert_eq!(done[0]["status"], "ok");
-        assert_eq!(done[0]["message"], "compacted 471,486 tokens");
-        assert_eq!(done[0]["entry_ids"], json!(["e_idem_msg-1", outcome_entry]));
+        let message = done[0]["message"].as_str().unwrap();
+        assert!(message.starts_with("Compacted · 481k → "), "{message}");
+        assert_eq!(done[0]["entry_ids"], json!([started_entry, outcome_entry]));
 
         // The context chip's snapshot now describes the compacted window.
         let written = world.state[&format!("harness_context/{SESSION}")].clone();
@@ -654,6 +686,7 @@ async fn failures_reach_every_client_as_a_notice_and_an_event() {
                 model: None,
                 provider: None,
                 instructions: None,
+                force: None,
             },
         )
         .await
@@ -673,6 +706,10 @@ async fn failures_reach_every_client_as_a_notice_and_an_event() {
         let notice = custom_of(&world, &ended);
         assert_eq!(notice["custom_type"], "notice");
         assert_eq!(notice["data"]["message"], message);
+        // chat-ux W1.3: every outcome notice says how large the context was.
+        assert_eq!(notice["data"]["context_before"], 480_900);
+        assert_eq!(notice["data"]["trigger"], "command");
+        assert!(notice["data"].get("context_after").is_none());
         assert_eq!(done[0]["status"], status);
         // The session's last turn model writes the summary.
         assert_eq!(world.compact_requests[0]["model"]["id"], "claude-x");
@@ -721,8 +758,11 @@ async fn a_live_turns_pending_call_stays_verbatim_and_keeps_its_status_line() {
     assert!(world.statuses.is_empty(), "{:?}", world.statuses);
 }
 
+/// A second `/compact` while one runs starts nothing, so it writes no
+/// command row: its `busy` answer goes under the command's id, where the
+/// sender's optimistic row becomes that notice. Nothing is overwritten.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_second_compact_while_one_runs_answers_on_its_own_row() {
+async fn busy_outcome_does_not_overwrite_the_row() {
     let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
         eprintln!("skipping: iii engine is unavailable");
         return;
@@ -736,22 +776,83 @@ async fn a_second_compact_while_one_runs_answers_on_its_own_row() {
         assert!(Instant::now() < deadline, "first compaction never started");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    stack.send("/compact", "msg-b").await;
+    let second = stack.send("/compact", "msg-b").await.compaction.unwrap();
+    assert_eq!(second.entry_id, "e_idem_msg-b");
     let first_done = stack.completions(1).await;
     assert_eq!(first_done[0]["status"], "busy");
     {
         let world = stack.world();
-        let answer = custom_of(&world, "e_idem_msg-b");
+        let rows: Vec<&Value> = world
+            .appended
+            .iter()
+            .filter(|p| p["entry_id"] == "e_idem_msg-b")
+            .collect();
         assert_eq!(
-            answer["data"]["message"],
+            rows.len(),
+            1,
+            "one row under the command's id: the busy answer"
+        );
+        assert_eq!(rows[0]["custom"]["custom_type"], "notice");
+        assert_eq!(rows[0]["custom"]["data"]["reason"], "compaction_busy");
+        assert_eq!(
+            rows[0]["custom"]["data"]["message"],
             "compaction skipped — this conversation is already being compacted; its result will appear here."
         );
+        assert_eq!(rows[0]["custom"]["data"]["context_before"], 480_900);
+        let commands = world
+            .appended
+            .iter()
+            .filter(|p| p["custom"]["custom_type"] == "command")
+            .count();
+        assert_eq!(
+            commands, 1,
+            "only the compaction that started has a command row"
+        );
+        assert_eq!(first_done[0]["entry_ids"], json!(["e_idem_msg-b"]));
     }
     *stack.gate.lock().unwrap() = None;
     gate.notify_one();
     let all = stack.completions(2).await;
     assert_eq!(all[1]["status"], "ok");
     assert_eq!(stack.world().compact_requests.len(), 1);
+}
+
+/// chat-ux review: a retry whose first send wrote its command row but not
+/// its idempotency record is the same command: answered as a duplicate, no
+/// second compaction, no second row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_compact_whose_record_was_lost_is_a_duplicate() {
+    let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let first = stack.send("/compact", "msg-lost").await;
+    assert!(first.compaction.is_some());
+    stack.completions(1).await;
+    // The idempotency record never landed.
+    let removed = stack
+        .world()
+        .state
+        .remove("harness_idem/msg-lost")
+        .is_some();
+    assert!(removed, "the first send wrote its record");
+    let again = stack.send("/compact", "msg-lost").await;
+    assert_eq!(again.deduplicated, Some(true));
+    assert!(again.compaction.is_none());
+    assert_eq!(again.turn_id, first.turn_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let world = stack.world();
+    assert_eq!(world.compact_requests.len(), 1, "no second compaction");
+    let rows = world
+        .appended
+        .iter()
+        .filter(|p| p["entry_id"] == "e_idem_msg-lost")
+        .count();
+    assert_eq!(rows, 1);
+    assert!(
+        world.state.contains_key("harness_idem/msg-lost"),
+        "the record is written again"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -771,5 +872,202 @@ async fn a_queued_message_cannot_be_edited_into_the_command() {
     .await
     .expect_err("a queued row would reach the model as a prompt");
     assert_eq!(error.code(), "harness/invalid_request");
+    assert!(stack.world().compact_requests.is_empty());
+}
+
+/// chat-ux W1.3: the person's `/compact` stays as a `command` row under the
+/// sender's id, with what they typed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_command_keeps_the_user_row() {
+    let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let sent = stack
+        .send("/compact keep the retry decisions", "msg-row")
+        .await;
+    let started = sent.compaction.expect("a compaction");
+    assert_eq!(started.entry_id, "e_idem_msg-row");
+    stack.completions(1).await;
+    let world = stack.world();
+    let row = &world.appended[0];
+    assert_eq!(
+        row["entry_id"], "e_idem_msg-row",
+        "the command row comes first"
+    );
+    assert_eq!(row["origin"]["compaction_id"], started.compaction_id);
+    let mut custom = row["custom"].clone();
+    let sent_at = custom["data"]
+        .as_object_mut()
+        .and_then(|data| data.remove("timestamp"))
+        .and_then(|timestamp| timestamp.as_i64())
+        .expect("the command row carries the time it was sent");
+    assert!(sent_at > 0);
+    assert_eq!(
+        custom,
+        json!({
+            "custom_type": "command",
+            "data": {
+                "text": "/compact keep the retry decisions", "name": "compact",
+                "instructions": "keep the retry decisions", "compaction_id": started.compaction_id
+            }
+        })
+    );
+    assert_eq!(
+        world
+            .appended
+            .iter()
+            .filter(|p| p["entry_id"] == "e_idem_msg-row")
+            .count(),
+        1,
+        "nothing overwrites it"
+    );
+}
+
+/// chat-ux W1.3: the start notice has its own id and carries the guidance
+/// and the context's size.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_notice_has_its_own_id() {
+    let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let started = stack
+        .send("/compact keep the retry decisions", "msg-start")
+        .await
+        .compaction
+        .unwrap();
+    stack.completions(1).await;
+    let world = stack.world();
+    let notice = custom_of(&world, &format!("e_{}_started", started.compaction_id));
+    assert_eq!(notice["custom_type"], "notice");
+    assert_eq!(
+        notice["data"],
+        json!({
+            "reason": "compacting", "message": "compacting the conversation…", "tone": "info",
+            "compaction_id": started.compaction_id, "instructions": "keep the retry decisions",
+            "trigger": "command", "source": "command", "context_before": 480_900
+        })
+    );
+}
+
+/// chat-ux W1.3: a compaction that worked records the sizes before and
+/// after, and says so in the marker's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ok_outcome_carries_context_after() {
+    let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let started = stack.send("/compact", "msg-ok").await.compaction.unwrap();
+    let done = stack.completions(1).await;
+    let world = stack.world();
+    let record = custom_of(&world, &format!("e_{}_outcome", started.compaction_id));
+    assert_eq!(record["custom_type"], "compaction");
+    assert_eq!(record["data"]["context_before"], 480_900);
+    let after = record["data"]["context_after"]
+        .as_u64()
+        .expect("context_after");
+    assert!(after < 480_900, "{after}");
+    assert_eq!(done[0]["context_after"], after);
+    let written = &world.state[&format!("harness_context/{SESSION}")];
+    assert_eq!(written["total"], after);
+    assert!(
+        done[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Compacted · 481k → "),
+        "{}",
+        done[0]["message"]
+    );
+}
+
+/// chat-ux W1.3: "nothing to compact yet" still says how large the context
+/// is, so the app can tell the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_outcome_carries_context_before() {
+    let Some(stack) = Stack::new(idle_world(json!({ "status": "empty" }))).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let started = stack
+        .send("/compact", "msg-empty")
+        .await
+        .compaction
+        .unwrap();
+    let done = stack.completions(1).await;
+    assert_eq!(done[0]["status"], "empty");
+    assert_eq!(done[0]["context_before"], 480_900);
+    let world = stack.world();
+    let notice = custom_of(&world, &format!("e_{}_outcome", started.compaction_id));
+    assert_eq!(notice["data"]["reason"], "compaction_empty");
+    assert_eq!(notice["data"]["context_before"], 480_900);
+    assert!(notice["data"].get("context_after").is_none());
+}
+
+fn forced() -> Option<send::SendOptions> {
+    serde_json::from_value(json!({ "force": true })).unwrap()
+}
+
+/// chat-ux W1.4: `options.force` asks context-manager for no verbatim
+/// budget and one turn, so even a conversation that fits is compacted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn force_compacts_a_small_conversation() {
+    let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    stack.send_with("/compact", "msg-force", forced()).await;
+    let done = stack.completions(1).await;
+    assert_eq!(done[0]["status"], "ok");
+    let options = stack.world().compact_requests[0]["options"].clone();
+    assert_eq!(options["preserve_recent_tokens"], 0);
+    assert_eq!(options["tail_turns"], 1);
+
+    // Without force, context-manager's own defaults.
+    let Some(plain) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
+        return;
+    };
+    plain.send("/compact", "msg-plain").await;
+    plain.completions(1).await;
+    let world = plain.world();
+    let options = &world.compact_requests[0]["options"];
+    assert!(options.get("preserve_recent_tokens").is_none(), "{options}");
+    assert!(options.get("tail_turns").is_none(), "{options}");
+}
+
+/// chat-ux W1.4: one exchange leaves nothing to summarise, forced or not;
+/// the harness answers `empty` without asking context-manager.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn force_on_a_single_turn_is_empty() {
+    let mut world = idle_world(ok_reply(Some(1)));
+    world.transcript.truncate(2);
+    let Some(stack) = Stack::new(world).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    stack.send_with("/compact", "msg-single", forced()).await;
+    let done = stack.completions(1).await;
+    assert_eq!(done[0]["status"], "empty");
+    assert_eq!(
+        done[0]["message"],
+        "nothing to compact yet — the conversation still fits word for word."
+    );
+    assert!(stack.world().compact_requests.is_empty());
+
+    // `harness::compact {force}` answers the same.
+    let outcome = compact::handle(
+        &stack.deps,
+        CompactRequest {
+            session_id: SESSION.into(),
+            model: None,
+            provider: None,
+            instructions: None,
+            force: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(serde_json::to_value(outcome.status).unwrap(), "empty");
     assert!(stack.world().compact_requests.is_empty());
 }

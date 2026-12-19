@@ -24,57 +24,43 @@ import {
   Loader2,
   RefreshCw,
   TriangleAlert,
-} from 'lucide-react'
-import { createContext, Fragment, type ReactNode, useContext, useEffect, useState } from 'react'
+} from '@iii-workers/icons'
+import {
+  createContext,
+  Fragment,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { clock } from './asked'
-import { hubOf, useActions, useLocked, useStale } from './hub'
-import { drafts, envName, needsAction, plainDetail, plainMessage, type RowTone, type Tone, whatWaits } from './model'
+import { hubOf, useActions, useLocked, useRefreshing, useStale } from './hub'
+import {
+  drafts,
+  envName,
+  needsAction,
+  plainDetail,
+  plainMessage,
+  type RowTone,
+  setSwitchedFrom,
+  type Tone,
+  tilde,
+  whoName,
+} from './model'
 import type { PathItem, Route } from './route'
 import type { Deploy, Project, Status, WorkerError } from './types'
 
-export function useNow(everyMs = 1000): number {
+/** The clock, ticking every `everyMs`; `null` does not tick (the value is the one at mount). */
+export function useNow(everyMs: number | null = 1000): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
+    if (everyMs === null) return
     const t = setInterval(() => setNow(Date.now()), everyMs)
     return () => clearInterval(t)
   }, [everyMs])
   return now
-}
-
-/**
- * A step's header, the same on every Setup and Deploy step: the title and its state chip; on the title's line,
- * right-aligned, the step's one forward action with Cancel or Back (a link) left of it; under the title the sub
- * line, then a faint note (why the action is off, or what it does). There is no copy of the action below. A
- * narrow pane puts the action full width right under the title.
- */
-export function StepHeader({
-  title,
-  chip,
-  sub,
-  back,
-  forward,
-  reason,
-}: {
-  title: ReactNode
-  chip?: ReactNode
-  sub?: ReactNode
-  /** A link left of the forward action: Cancel, Back, or a second way on. */
-  back?: ReactNode
-  forward?: ReactNode
-  reason?: ReactNode
-}) {
-  return (
-    <div className="iii-cloud-stephead">
-      <div className="iii-cloud-stephead-title">
-        <h2 className="iii-cloud-h">{title}</h2>
-        {chip}
-      </div>
-      {back ? <div className="iii-cloud-stephead-back">{back}</div> : null}
-      {forward ? <div className="iii-cloud-stephead-fwd">{forward}</div> : null}
-      {sub ? <div className="iii-cloud-stephead-sub">{sub}</div> : null}
-      {reason ? <p className="iii-cloud-stephead-reason">{reason}</p> : null}
-    </div>
-  )
 }
 
 /** The link left of a step's forward action (Cancel, Back, Check without saving). */
@@ -112,6 +98,13 @@ export function Dot({ tone }: { tone: RowTone | 'ghost' }) {
 export const Spinner = () => <Loader2 className="iii-ui-spin" aria-hidden />
 
 export const Mono = ({ children }: { children: ReactNode }) => <span className="iii-cloud-mono">{children}</span>
+
+/** A folder path. On a phone it is cut at its start, so the folder's own name stays visible (css `pathcut`). */
+export const PathMono = ({ path }: { path: string }) => (
+  <span className="iii-cloud-mono iii-cloud-pathcut" title={path}>
+    {path}
+  </span>
+)
 
 /**
  * A file that holds secrets and stays on this machine: an env file with values (`.env`, `.env.local`,
@@ -173,34 +166,53 @@ export function ListRow({
   lead,
   name,
   sub,
+  subTitle,
   end,
   chevron,
   size,
   onClick,
   disabled,
+  pending,
 }: {
   lead?: ReactNode
   name: ReactNode
   sub?: ReactNode
+  /** The whole sentence, on the element that clamps it. */
+  subTitle?: string
   end?: ReactNode
   chevron?: boolean
   size?: 'lg' | 'sm'
   onClick?: () => void
   disabled?: boolean
+  /** Busy with its own press (a project on its way): stays focusable, `aria-disabled`, and a press does nothing. */
+  pending?: boolean
 }) {
   const body = (
     <>
       {lead}
       <span className="iii-cloud-listrow-text">
         <span className="iii-cloud-listrow-name">{name}</span>
-        {sub ? <span className="iii-cloud-desc iii-cloud-listrow-sub">{sub}</span> : null}
+        {sub ? (
+          <span className="iii-cloud-desc iii-cloud-listrow-sub" title={subTitle}>
+            {sub}
+          </span>
+        ) : null}
       </span>
       {end}
       {chevron ? <ChevronRight className="iii-cloud-chev" aria-hidden /> : null}
     </>
   )
   return onClick ? (
-    <button type="button" className="iii-cloud-listrow" data-size={size} disabled={disabled} onClick={onClick}>
+    <button
+      type="button"
+      className="iii-cloud-listrow"
+      data-size={size}
+      disabled={disabled}
+      aria-disabled={pending || undefined}
+      onClick={() => {
+        if (!pending) onClick()
+      }}
+    >
       {body}
     </button>
   ) : (
@@ -300,49 +312,6 @@ export function SectionCard({
   )
 }
 
-/**
- * One row of a card of facts: a `label`, its value (`children`) with a faint `note` under it, and an `action`
- * at the end, usually "Change" (`onChange`). The confirm screen and the secrets page both read this way.
- */
-export function DetailRow({
-  label,
-  note,
-  action,
-  onChange,
-  changeLabel,
-  children,
-}: {
-  label: string
-  note?: ReactNode
-  action?: ReactNode
-  /** Shorthand for the "Change" action. */
-  onChange?: () => void
-  /** What a screen reader says for "Change" ("Change folder"). */
-  changeLabel?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="iii-cloud-detail">
-      <span className="iii-cloud-detail-label">{label}</span>
-      <span className="iii-cloud-detail-value">
-        {children}
-        {note ? <span className="iii-cloud-detail-note">{note}</span> : null}
-      </span>
-      {action ??
-        (onChange ? (
-          <button
-            type="button"
-            className="iii-cloud-linkbtn iii-cloud-small"
-            aria-label={changeLabel}
-            onClick={onChange}
-          >
-            Change
-          </button>
-        ) : null)}
-    </div>
-  )
-}
-
 /** The one primary action of a page header ("Deploy to dev", "Continue"): the title's line, full width on a phone. */
 export function PageAction({
   onClick,
@@ -391,36 +360,131 @@ export function ErrorPanel({
 
 const NOTICE_ICON = { info: <Info />, success: <CircleCheck />, warn: <TriangleAlert />, alert: <CircleAlert /> }
 
-/** The shared StatusPanel with its icon; the scoped class keeps the headline ink (only the tint and icon carry the status). */
+/**
+ * Moves focus to the place's heading (an `h1`/`h2` with `tabIndex={-1}`): call it when the element that held focus goes
+ * away. Returns whether a heading took it.
+ */
+export function focusPlaceHeading(): boolean {
+  // The place the focus is in (the page may hold more than one); else the first.
+  const place =
+    document.activeElement?.closest('.iii-cloud-main') ?? document.querySelector('.iii-cloud-main') ?? document
+  const h = place.querySelector<HTMLElement>('h1[tabindex="-1"], h2[tabindex="-1"]')
+  h?.focus()
+  return !!h && document.activeElement === h
+}
+
+/**
+ * The shared StatusPanel with its icon, announced (`role` alert for the alert variant, status otherwise; a `role` prop
+ * wins); the scoped class keeps the headline ink (only the tint and icon carry the status). When it goes away with
+ * focus inside, focus moves to the place's heading (`focusPlaceHeading`) instead of the page's start.
+ */
 export function Notice({ variant = 'info', className, headline, ...rest }: StatusPanelProps) {
+  // Layout cleanup runs before the node leaves the page, while focus is still inside it.
+  useLayoutEffect(
+    () => () => {
+      const a = document.activeElement
+      if (a?.closest('[role="alert"], [role="status"]')) focusPlaceHeading()
+    },
+    [],
+  )
   return (
     <StatusPanel
       variant={variant}
       icon={NOTICE_ICON[variant]}
       className={className}
+      role={variant === 'alert' ? 'alert' : 'status'}
       {...rest}
       headline={<span className="iii-cloud-ink">{headline}</span>}
     />
   )
 }
 
+/**
+ * A secondary small button for a retry: pressing it shows a spinner and `aria-busy` until `onRetry` settles, so the
+ * press is seen to do something. `aria-disabled` (not `disabled`) keeps focus on it.
+ */
+export function RetryButton({ label, onRetry }: { label: string; onRetry: () => Promise<unknown> | undefined }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
+      onClick={() => {
+        if (busy) return
+        setBusy(true)
+        void Promise.resolve(onRetry()).finally(() => setBusy(false))
+      }}
+    >
+      {busy ? <Spinner /> : null}
+      {label}
+    </Button>
+  )
+}
+
 /** One panel of the page: when it throws, it says so in plain words and the rest of the page keeps working. */
-export function Guard({ what, children }: { what: string; children: ReactNode }) {
+export function Guard({
+  what,
+  resetOn,
+  host,
+  children,
+}: {
+  what: string
+  resetOn?: string
+  /** With the host, "Try again" also reads the shared feeds again: a crash from a bad answer can recover. */
+  host?: Host
+  children: ReactNode
+}) {
+  // "Try again" mounts the panel anew: a new key resets the boundary.
+  const [attempt, setAttempt] = useState(0)
+  // A panel that broke is tried again when `resetOn` (the route) changes: moving places is a new start. A panel that
+  // works is left alone, so its state survives the move.
+  const broke = useRef(false)
+  const first = useRef(true)
+  useEffect(() => {
+    if (first.current) first.current = false
+    else if (broke.current) {
+      broke.current = false
+      setAttempt((n) => n + 1)
+    }
+  }, [resetOn])
   return (
     <ErrorBoundary
-      fallback={() => (
-        <Notice
-          variant="alert"
-          headline={`${what} can't be shown`}
-          detail="The rest of the page still works. Reload the page to try again."
-        />
-      )}
+      key={attempt}
+      fallback={() => {
+        broke.current = true
+        return (
+          <Notice
+            variant="alert"
+            headline={`${what} can't be shown`}
+            detail="The rest of the page still works."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  broke.current = false
+                  if (host) void hubOf(host).refresh(true)
+                  setAttempt(attempt + 1)
+                }}
+              >
+                Try again
+              </Button>
+            }
+          />
+        )
+      }}
     >
       {children}
     </ErrorBoundary>
   )
 }
 
+/** Where a cloud read stands: an answer is `ok` (an empty one too), no answer yet is `reading`, a refusal `failed`. */
+export type ReadState = 'ok' | 'reading' | 'failed'
+export const readOf = (c: { data: unknown; error: unknown }): ReadState =>
+  c.data ? 'ok' : c.error ? 'failed' : 'reading'
 /**
  * A deployment of any project on this machine waits for the person (iii cloud holds it for approval) and the
  * screen does not already show it. Shown means only: the deploy screen that follows that very deployment, and
@@ -435,49 +499,6 @@ export function waitingElsewhere(s: Status, r?: Route): boolean {
       // Its own record is where it is already said.
       !(r?.at === 'env' && r.deploy === m.deploy.id) &&
       !(!m.other && home && m.deploy.environment_id === home),
-  )
-}
-
-/** A phone's primary action, at the bottom of the pane. */
-export function ActionBar({ narrow, action, note }: { narrow: boolean; action?: ReactNode; note?: ReactNode }) {
-  if (!narrow || !action) return null
-  return (
-    <div className="iii-cloud-cs-bar">
-      {action}
-      {note ? <span className="iii-cloud-cs-barnote">{note}</span> : null}
-    </div>
-  )
-}
-
-/**
- * A place's title row (Overview, Deployments, Check, Logs; all but the overview add `iii-cloud-placetitle`, which names a
- * place the top bar does not): the title, the line under it (`line`, with the state
- * beside it), anything else under that (`below`), and its links and actions at the end (`children`).
- */
-export function PlaceTitle({
-  title,
-  line,
-  lineClass,
-  className,
-  below,
-  children,
-}: {
-  title: ReactNode
-  line: ReactNode
-  lineClass?: string
-  className?: string
-  below?: ReactNode
-  children?: ReactNode
-}) {
-  return (
-    <div className={className ? `iii-cloud-ovhead ${className}` : 'iii-cloud-ovhead'}>
-      <div className="iii-cloud-ovhead-text">
-        <h2 className="iii-cloud-ovtitle">{title}</h2>
-        <span className={lineClass ? `iii-cloud-ovhead-line ${lineClass}` : 'iii-cloud-ovhead-line'}>{line}</span>
-        {below}
-      </div>
-      {children}
-    </div>
   )
 }
 
@@ -653,19 +674,31 @@ export function moving(s: Status): Moving[] {
 /** "as of 14:40" and Refresh: reads the status again, and with it every cloud route on the page. */
 export function Fresh({ host, status, narrow }: { host: Host; status: Status; narrow?: boolean }) {
   // A refresh reads the folder, GitHub and iii cloud: a few seconds, so the button says it is on it.
-  const [reading, setReading] = useState(false)
+  // Pressed here or started by the page itself (it came back to the tab): both say so.
+  const reading = useRefreshing(host)
   const refresh = async () => {
-    setReading(true)
+    if (reading) return
     await hubOf(host).refresh(true)
-    setReading(false)
   }
   return (
     <>
-      {/* A phone keeps Refresh alone (canvas Ov3). */}
-      {status.refreshed_at && !narrow ? (
+      {/* A phone keeps Refresh alone (canvas Ov3): the stale notice says the rest. */}
+      {status.refresh_error && !narrow ? (
+        <span className="iii-cloud-desc" title={plainMessage(status.refresh_error)}>
+          {reading
+            ? 'refreshing'
+            : `couldn't reach iii cloud${status.refreshed_at ? ` · as of ${clock(status.refreshed_at)}` : ''}`}
+        </span>
+      ) : status.refreshed_at && !narrow ? (
         <span className="iii-cloud-desc">{reading ? 'refreshing' : `as of ${clock(status.refreshed_at)}`}</span>
       ) : null}
-      <IconButton label="Refresh" variant="ghost" disabled={reading} aria-busy={reading || undefined} onClick={refresh}>
+      <IconButton
+        label="Refresh"
+        variant="ghost"
+        aria-disabled={reading || undefined}
+        aria-busy={reading || undefined}
+        onClick={refresh}
+      >
         <RefreshCw className={reading ? 'iii-ui-spin' : undefined} />
       </IconButton>
     </>
@@ -674,7 +707,7 @@ export function Fresh({ host, status, narrow }: { host: Host; status: Status; na
 
 /**
  * Taking a project up again: `project::use`, then its home (or `then`, such as a deploy's follow page, once the
- * status has the project). Something waiting on the person asks first (`useLeave`). An environment that is gone
+ * status has the project). It asks first only while something typed is unsaved (`useLeave`). An environment that is gone
  * falls back to the project's default: the home says so. `switching` is the key of the place on its way; render
  * `dialog` once.
  */
@@ -725,19 +758,22 @@ export function useSwitch(host: Host, status: Status, go: (r: Route) => void) {
   }
 }
 
-/** The worker stopped answering: the page keeps its last status, and saves stay locked (`useLocked`). */
-export function StaleNotice({ host, status }: { host: Host; status: Status }) {
+/**
+ * The worker stopped answering: the page keeps its last status, and saves stay locked (`useLocked`). `home`: said on
+ * Home, whose rows are not "greyed out" project statuses.
+ */
+export function StaleNotice({ host, status, home }: { host: Host; status: Status; home?: boolean }) {
   if (!useStale(host)) return null
   return (
     <Notice
       variant="warn"
-      headline={`iii cloud isn't answering · showing what it said${status.refreshed_at ? ` at ${clock(status.refreshed_at)}` : ''}`}
-      detail="Statuses are greyed out until it answers. Deploying and saves stay locked."
-      action={
-        <Button variant="secondary" size="sm" onClick={() => void hubOf(host).refresh(true)}>
-          Try again
-        </Button>
+      headline={`The iii cloud worker on this machine isn't answering · showing what it said${status.refreshed_at ? ` at ${clock(status.refreshed_at)}` : ''}`}
+      detail={
+        home
+          ? 'Rows show what it said then. Opening another project waits until it answers. This page keeps trying.'
+          : 'Statuses are greyed out until it answers. Deploying and saves stay locked. This page keeps trying.'
       }
+      action={<RetryButton label="Try again" onRetry={() => hubOf(host).refresh(true)} />}
     />
   )
 }
@@ -757,32 +793,169 @@ export function useDraft(has: boolean) {
   }, [has])
 }
 
+/** What is going on in the worker: a check running, a deploy under way, an agent at work (working, not waiting on the person). */
+export function whatGoes(s: Status): string[] {
+  return [
+    s.check?.run?.status === 'running' ? 'a check is running' : null,
+    s.deploys.some((d) => d.outcome === 'running' && !needsAction(d)) ? 'a deploy is going' : null,
+    s.agent?.state === 'working' ? 'your agent is at work' : null,
+  ].filter((w): w is string => !!w)
+}
+
 /**
- * Leaving the selected environment while something waits on the person asks first (`whatWaits`): the
- * agent's question, a secret, a held deploy. `leave(to, run)` runs at once when nothing waits; render `dialog`.
- * A confirm while the page went out of date or wants a fresh sign-in (`useLocked`) only closes the dialog.
+ * Leaving asks only when something would be lost, and says what really happens. `leave(to, run)` opens another place:
+ * it asks only while a typed value is unsaved (`drafts`), and otherwise runs at once. `leave(to, run, true)` is Sign
+ * out, `leave(to, run, 'switch')` (or `to` "Switch account") is Switch account, `leave(to, run, 'browser')` is an API
+ * key session moving to a browser sign-in: each always asks, with a title from the action. The dialog's own first
+ * focus (Cancel, "Stay") stays. Render `dialog`. A confirm while the page is locked (`useLocked`) only closes an
+ * opening's dialog.
  */
 export function useLeave(host: Host, status: Status) {
   const locked = useLocked(host, status)
-  const [ask, setAsk] = useState<{ to: string; run: () => void } | null>(null)
+  type Kind = 'open' | 'signout' | 'switch' | 'browser'
+  const [ask, setAsk] = useState<{ to: string; run: () => void; kind: Kind } | null>(null)
+  // The last ask stays for the words while the dialog closes, so they do not flash another question.
+  const shown = useRef(ask)
+  if (ask) shown.current = ask
+  const last = ask ?? shown.current
   const here = envName(status) || status.project?.repository || 'this project'
-  const leave = (to: string, run: () => void) => (whatWaits(status).length ? setAsk({ to, run }) : run())
+  const leave = (to: string, run: () => void, ending: boolean | 'signout' | 'switch' | 'browser' = false) => {
+    const kind: Kind = !ending
+      ? 'open'
+      : ending === 'browser'
+        ? 'browser'
+        : ending === 'switch' || to === 'Switch account'
+          ? 'switch'
+          : 'signout'
+    if (kind === 'open' && drafts.size === 0) return run()
+    setAsk({ to, run, kind })
+  }
+  // The account is named as the header names it (`whoLine`).
+  const who = whoName(status.connection, '') || undefined
+  const lost = drafts.size ? ' What you typed is lost.' : ''
+  const going = whatGoes(status)
+  const goes = going.length ? `${sentence(going)}. ` : ''
+  const kind0 = last?.kind
+  const title =
+    kind0 === 'signout'
+      ? 'Sign out of iii cloud?'
+      : kind0 === 'switch'
+        ? 'Switch account?'
+        : kind0 === 'browser'
+          ? 'Sign in with your browser?'
+          : `Leave ${here} with something not saved?`
+  const stops =
+    'a running check and a deployment you follow stop reaching iii cloud. Deployments already in iii cloud go on.'
+  const description =
+    kind0 === 'signout'
+      ? `${goes}After you sign out, ${stops}${lost}`
+      : kind0 === 'switch'
+        ? `${who ? `You are signed in as ${who}. ` : ''}${goes}Switching signs you out first, so ${stops} Your agent acts as the new account after you switch. If you cancel the new sign-in, you stay signed out.${lost}`
+        : kind0 === 'browser'
+          ? `${goes}This API key session ends and a browser sign-in starts, so ${stops} If you cancel the new sign-in, you stay signed out.${lost}`
+          : `What you typed is not saved, and is lost if you open ${last?.to ?? 'another place'}.`
   const dialog = (
     <ConfirmDialog
       open={!!ask}
       onOpenChange={(open) => {
         if (!open) setAsk(null)
       }}
-      title={`Leave ${here} while it waits for you?`}
-      description={`${sentence(whatWaits(status))}. It keeps waiting; open it again to answer.${drafts.size ? ' What you typed is lost.' : ''}`}
-      confirmLabel={`Open ${ask?.to ?? ''}`}
+      title={title}
+      description={description}
+      confirmLabel={last?.kind === 'open' ? `Open ${last.to}` : (last?.to ?? '')}
       cancelLabel="Stay"
       onConfirm={() => {
         const run = ask?.run
+        const kind = ask?.kind
         setAsk(null)
-        if (!locked) run?.()
+        if (kind === 'switch') setSwitchedFrom(who ?? null)
+        if (!locked || kind !== 'open') run?.()
       }}
     />
   )
   return { leave, dialog }
+}
+
+/** The state sections the worker names (`reset.sections`: the fields of its state file), in a person's words. */
+const SECTION_WORDS: Record<string, string> = {
+  connection: 'your sign-in',
+  pending_device: 'your sign-in',
+  project: 'your projects',
+  candidate: 'your projects',
+  recent_projects: 'your projects',
+  project_deleted: 'your projects',
+  environment_deleted: 'your projects',
+  check: 'saved checks',
+  checks: 'saved checks',
+  check_sources: 'saved checks',
+  run_keys: 'saved checks',
+  run_wrote: 'saved checks',
+  run_unrecorded: 'saved checks',
+  skipped_values: 'your choices in checks',
+  skipped_problems: 'your choices in checks',
+  auto_filled: 'your choices in checks',
+  override_choices: 'your choices in checks',
+  env_switched: 'your choices in checks',
+  handoffs: 'agent hand-offs',
+  merges: 'pending merges',
+  deploys: 'deployments you started here',
+  worker_deploys: 'deployments you started here',
+  deploy_origins: 'deployments you started here',
+  secrets: 'secret requests',
+  variables: 'variables',
+  pr: 'pull requests',
+  pr_error: 'pull requests',
+  worktree_started: 'working copies',
+  worktree_base: 'working copies',
+  worktree_from_head: 'working copies',
+  worktree_source: 'working copies',
+  worktree_source_sha: 'working copies',
+  create_attempts: 'project creation attempts',
+  dismissed_alerts: 'dismissed alerts',
+  refreshed_at: 'what it last read from iii cloud',
+  refresh_error: 'what it last read from iii cloud',
+  iii_version: 'what it last read from iii cloud',
+  cloud_engine: 'what it last read from iii cloud',
+}
+
+/**
+ * Some local records were set aside when the worker started. Shown on every place (first sign-in, setup and
+ * the project's); Home's own list renders none, so it is left out there (`start`). It names what is gone
+ * (`reset.sections`), when (`reset.at`) and the next step; the path goes through `tilde()`.
+ */
+export function ResetNotice({ host, status }: { host: Host; status: Status }) {
+  const dismiss = useActions(host)
+  const r = status.reset
+  if (!r) return null
+  const everything = r.sections.length === 0 || r.sections.includes('everything')
+  const gone = everything
+    ? 'all of its local records'
+    : sentence([...new Set(r.sections.map((x) => SECTION_WORDS[x] ?? 'some saved records'))]).toLowerCase()
+  // A time of today needs no "on": "at 06:53"; another day is "on 8 Dec 06:53".
+  const when = r.at ? clock(r.at) : ''
+  const at = when ? (/^\d{1,2}:\d{2}$/.test(when) ? ` at ${when}` : ` on ${when}`) : ''
+  const signIn = everything || r.sections.includes('connection') ? ' Sign in again if it asks.' : ''
+  return (
+    <Notice
+      variant="warn"
+      headline={r.file ? 'Some local records were set aside' : "Some local records couldn't be read or set aside"}
+      detail={
+        r.file
+          ? `This worker couldn't read ${gone}${at}. The file was set aside in ${tilde(r.file)}. Nothing changed in iii cloud.${signIn} Open your projects to see what is still known.`
+          : `This worker couldn't read ${gone}${at}, and couldn't set them aside. They are left as they were, and what you do here isn't saved until that is fixed. Nothing changed in iii cloud.${signIn}`
+      }
+      action={
+        <Button
+          size="sm"
+          variant="secondary"
+          aria-disabled={dismiss.busy !== null || undefined}
+          onClick={() => {
+            if (dismiss.busy === null) void dismiss.call('reset', 'iii-cloud::state::reset::dismiss')
+          }}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  )
 }

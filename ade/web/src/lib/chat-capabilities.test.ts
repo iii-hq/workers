@@ -65,6 +65,11 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
+      sessionPreview: false,
+      agentSignIn: false,
+      adoptHarnesses: [],
+      sessionHarnesses: [],
+      backgroundHarnesses: [],
     })
   })
 
@@ -94,7 +99,87 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
+      sessionPreview: false,
+      agentSignIn: false,
+      adoptHarnesses: [],
+      sessionHarnesses: [],
+      backgroundHarnesses: [],
     })
+  })
+
+  it('turns the listed sessions preview on with acp-client::sessions::preview', () => {
+    expect(
+      capabilitiesFromCatalog({
+        functions: [{ function_id: 'acp-client::sessions::preview' }],
+      }).sessionPreview,
+    ).toBe(true)
+    expect(
+      capabilitiesFromCatalog({
+        functions: [{ function_id: 'acp-opencode::harness::sessions' }],
+      }).sessionPreview,
+    ).toBe(false)
+  })
+
+  it('turns the ACP sign-in buttons on with acp-client::sign_in::start', () => {
+    expect(CAPABILITY_FUNCTIONS.agentSignIn).toBe('acp-client::sign_in::start')
+    expect(
+      capabilitiesFromCatalog({
+        functions: [{ function_id: 'acp-client::sign_in::start' }],
+      }).agentSignIn,
+    ).toBe(true)
+    expect(
+      capabilitiesFromCatalog({
+        functions: [{ function_id: 'acp-client::agents::list' }],
+      }).agentSignIn,
+    ).toBe(false)
+  })
+
+  it('lists the harnesses that can continue a session', () => {
+    const caps = capabilitiesFromCatalog({
+      functions: [
+        { function_id: 'acp-x::harness::adopt' },
+        { function_id: 'acp-codex::harness::adopt' },
+        { function_id: 'acp-codex::harness::describe' },
+      ],
+    })
+    expect(caps.adoptHarnesses).toEqual(['acp-codex', 'acp-x'])
+    expect(capabilitiesFromCatalog(engineList()).adoptHarnesses).toEqual([])
+  })
+
+  it('lists the harnesses whose agents list their own sessions', () => {
+    const caps = capabilitiesFromCatalog({
+      functions: [
+        { function_id: 'acp-opencode::harness::sessions' },
+        { function_id: 'acp-codex::harness::sessions' },
+        { function_id: 'acp-codex::harness::adopt' },
+      ],
+    })
+    expect(caps.sessionHarnesses).toEqual(['acp-codex', 'acp-opencode'])
+    expect(caps.adoptHarnesses).toEqual(['acp-codex'])
+    expect(capabilitiesFromCatalog(engineList()).sessionHarnesses).toEqual([])
+  })
+
+  it('lists the harnesses with all four of their internal background functions (chat harnesses H26)', () => {
+    const four = (harness: string) =>
+      ['list', 'read', 'stop', 'on-changed'].map((name) => ({
+        function_id: `${harness}::background::${name}`,
+      }))
+    const caps = (functions: Array<{ function_id: string }>) =>
+      capabilitiesFromCatalog({ functions }).backgroundHarnesses
+    expect(caps([...four('codex'), ...four('claude-code')])).toEqual([
+      'claude-code',
+      'codex',
+    ])
+    // The tray calls list, read and stop and observes on-changed: any one
+    // missing (an older or partial worker) leaves the harness out.
+    const all = four('claude-code')
+    for (const missing of all) {
+      const rest = all.filter((row) => row !== missing)
+      expect(caps(rest), missing.function_id).toEqual([])
+    }
+    expect(capabilitiesFromCatalog(engineList()).backgroundHarnesses).toEqual(
+      [],
+    )
   })
 
   it('reads harness::projects::list alone as the old folder catalogue, not projects', () => {

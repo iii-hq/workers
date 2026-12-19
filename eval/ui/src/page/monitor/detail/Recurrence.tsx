@@ -4,7 +4,7 @@
 // pattern that is still there is a lead, never a failure.
 import { Button, CardHighlight, Chip, StatusPanel, uiClasses } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Clock, Plus, TriangleAlert } from 'lucide-react'
+import { Clock, Plus, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import { formatStamp } from '../../../model'

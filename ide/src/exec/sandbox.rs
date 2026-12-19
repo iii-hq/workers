@@ -110,6 +110,7 @@ impl ExecBackend for SandboxExecBackend {
                         timed_out: true,
                         stdout_truncated: false,
                         stderr_truncated: false,
+                        output_open: false,
                     });
                 }
                 return Err(exec_err);
@@ -127,6 +128,8 @@ impl ExecBackend for SandboxExecBackend {
             timed_out: parsed.timed_out,
             stdout_truncated: parsed.stdout_truncated,
             stderr_truncated: parsed.stderr_truncated,
+            // The sandbox exec protocol does not report it.
+            output_open: false,
         })
     }
 }

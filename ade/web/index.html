@@ -11,7 +11,7 @@
     />
 
     <title>iii ADE</title>
-    <meta name="theme-color" content="#f5f5f5" />
+    <meta name="theme-color" content="#fafafa" />
     <meta name="color-scheme" content="light dark" />
     <meta name="application-name" content="iii ADE" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -23,8 +23,11 @@
     <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
     <script>
       (() => {
-        const LIGHT = '#f5f5f5';
-        const DARK = '#000000';
+        const LIGHT = '#ffffff';
+        const DARK = '#0a0a0a';
+        // The status bar matches the menu bar at the top, not the canvas.
+        const CHROME_LIGHT = '#fafafa';
+        const CHROME_DARK = '#171717';
         const prefersDark = () =>
           window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
         let theme;
@@ -45,7 +48,7 @@
         document.documentElement.style.backgroundColor = color;
         document
           .querySelector('meta[name="theme-color"]')
-          ?.setAttribute('content', color);
+          ?.setAttribute('content', theme === 'dark' ? CHROME_DARK : CHROME_LIGHT);
       })();
     </script>
   </head>
@@ -55,7 +58,7 @@
          before any module loading starts (a map parsed later is rejected
          wholesale under classic import-map semantics). The console's own
          bundle has no bare imports at runtime, so this affects only
-         injected worker scripts, which bundle with these six specifiers
+         injected worker scripts, which bundle with these seven specifiers
          external. Relative URLs on purpose — the build uses base './' for
          arbitrary subpath mounting. -->
     <script type="importmap">
@@ -66,6 +69,7 @@
           "react-dom/client": "./vendor/react-dom-client.js",
           "react/jsx-runtime": "./vendor/jsx-runtime.js",
           "@iii-dev/console-ui": "./vendor/console-ui.js",
+          "@iii-workers/icons": "./vendor/icons.js",
           "lucide-react": "./vendor/lucide-react.js"
         }
       }

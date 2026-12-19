@@ -5,9 +5,11 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use acp_client::runtime::SESSION_SCOPE;
+use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
 
@@ -123,6 +125,66 @@ async fn cancel_before_the_prompt_never_prompts() {
         "{:?}",
         s.methods()
     );
+}
+
+#[tokio::test]
+async fn cancel_while_the_turn_closes_what_the_agent_said_between_turns_never_prompts() {
+    let script = json!({"prompts": [
+        {"updates": [msg("first")], "later_delay_ms": 200, "later": [msg("between")]},
+        {"updates": [msg("second")]},
+    ]});
+    // What the agent says between turns stays open until the next turn.
+    let run = RunTimings {
+        quiet: Duration::from_secs(30),
+        ..fast_run()
+    };
+    let s = boot(script, json!({}), run).await;
+    let blocked = Arc::new(AtomicBool::new(true));
+    let block = blocked.clone();
+    s.host.answer_with("session::update-message", move |p| {
+        let closing = p.get("stop_reason").is_some()
+            && p["entry_id"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("t1_after");
+        match closing && block.load(Ordering::SeqCst) {
+            true => Err("refused".into()),
+            false => Ok(json!({})),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the agent says something between turns", || async {
+        let calls = s.host.calls().into_iter();
+        calls.filter(|(f, _)| f == "session::append").any(|(_, p)| {
+            p["entry_id"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("t1_after")
+        })
+    })
+    .await;
+
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    eventually("the turn closes it before its prompt", || async {
+        let calls = s.host.calls().into_iter();
+        calls
+            .filter(|(f, _)| f == "session::update-message")
+            .any(|(_, p)| {
+                p.get("stop_reason").is_some()
+                    && p["entry_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("t1_after")
+            })
+    })
+    .await;
+    assert_eq!(cancel(&s, "s1", "t2").await, json!({"cancelling": true}));
+    blocked.store(false, Ordering::SeqCst);
+    assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+    // Never prompted, the process is kept for the next turn.
+    assert_eq!(live_sessions(&s).await, 1);
 }
 
 #[tokio::test]

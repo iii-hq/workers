@@ -1,0 +1,41 @@
+{
+  "description": "Internal: removes a permission rule that claude-code::permissions::list named. A local rule leaves settings.local.json at once (every other key kept; state removed). A conversation rule reads removing until Claude Code's session restarts without it at its next idle point (state removing), or is removed at once when Claude Code is not running. Errors: not_removable (team or global rules), rule_changed (the rule the id names is no longer in its place: read the list again), not_found; an error that names the gate's file leaves a conversation rule removing (removing it again retries).",
+  "function_id": "claude-code::permissions::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::permissions::remove`'s request.",
+    "properties": {
+      "id": {
+        "description": "The rule's id from `claude-code::permissions::list`.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "session_id"
+    ],
+    "title": "PermissionsRemoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "removed": {
+        "type": "boolean"
+      },
+      "state": {
+        "description": "removed | removing",
+        "type": "string"
+      }
+    },
+    "required": [
+      "removed",
+      "state"
+    ],
+    "title": "RemoveAnswer",
+    "type": "object"
+  }
+}

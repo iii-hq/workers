@@ -1,0 +1,158 @@
+/* Review plan (a held deployment): the head, the resources it creates, the Postgres layout, the overrides and the
+   plan's issues, on the cloud's parts. Every rule starts with [data-iii-ui='iii-cloud']. */
+[data-iii-ui='iii-cloud'] .iii-cloud-held {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-facts {
+  font-size: 13px;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-why {
+  margin: 0;
+  font-size: 13px;
+  color: var(--cl-warn-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-help {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] p.iii-cloud-held-help {
+  margin: 12px 0 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-none {
+  margin: 0;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-row {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-row + .iii-cloud-held-row {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-name,
+[data-iii-ui='iii-cloud'] .iii-cloud-held-where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-where {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-cols {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-cols > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-cols .cl-code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-issue {
+  grid-column: 2 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-presets {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-alias {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-alias > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-alias > li + li {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-cols,
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-issue {
+  grid-column: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-cols {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .cl-pagehead {
+  flex-direction: column;
+  align-items: stretch;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-row > .cl-stamp {
+  justify-self: start;
+}
+/* The head: the facts take what is left of the row, the actions sit at its end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-held .cl-pagehead-text {
+  flex: 1 1 320px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held .cl-pagehead-actions {
+  margin-left: auto;
+}
+/* A plan issue: its stamp, then its words right beside it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-held-row[data-issue] {
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-row[data-issue] > .iii-cloud-held-issue {
+  grid-column: 2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-row[data-issue] {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .iii-cloud-held-row[data-issue] > .iii-cloud-held-issue {
+  grid-column: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .cl-pagehead-actions {
+  margin-left: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held-rows + p.iii-cloud-held-help {
+  margin: 0;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-held[data-narrow] .cl-pagehead-text {
+  flex: none;
+}

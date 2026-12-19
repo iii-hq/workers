@@ -81,7 +81,7 @@ pub async fn register_config_as(
     let mut payload = json!({
         "id": id,
         "name": "State",
-        "description": "State store settings — storage adapter (kv/redis), the state::on-changed event gate, max value size, and file-store flush cadence.",
+        "description": "Where state is stored and how writes behave.",
         "schema": StateConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

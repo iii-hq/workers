@@ -81,6 +81,7 @@ pub fn priority_tier(endpoints: &Value) -> Option<SpeedTier> {
         output: price_per_mtok(&pricing_row, "completion"),
         cache_read: price_per_mtok(&pricing_row, "input_cache_read"),
         cache_write: price_per_mtok(&pricing_row, "input_cache_write"),
+        tiers: None,
     };
     let tag = endpoint
         .get("tag")
@@ -133,6 +134,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
         output: price_per_mtok(&pricing_row, "completion"),
         cache_read: price_per_mtok(&pricing_row, "input_cache_read"),
         cache_write: price_per_mtok(&pricing_row, "input_cache_write"),
+        tiers: None,
     };
     let has_pricing = pricing.input.is_some() || pricing.output.is_some();
     let supports_cache = pricing.cache_read.is_some();

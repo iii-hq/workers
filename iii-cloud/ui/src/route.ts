@@ -9,13 +9,20 @@ import type { Status } from './types'
 
 export type SetupStep = 'signin' | 'confirm'
 
+/** Home's scope tabs, in the order the header shows them. */
+export const HOME_TABS = ['projects', 'needs', 'deployments', 'account'] as const
+export type HomeTab = (typeof HOME_TABS)[number]
+
 /**
  * `env` names a cloud environment id. `''` means the selected one: old contexts carry no env, and
  * CloudPage fills it in before an area sees the route.
  */
 export type Route =
-  /** Home, the projects on this machine: where the page opens once one is known, and the way to open or add one. */
-  | { at: 'start' }
+  /**
+   * Home, the projects on this machine: where the page opens once one is known, and the way to open or add one.
+   * `tab`: Home's scope tab (none: Projects).
+   */
+  | { at: 'start'; tab?: HomeTab }
   /**
    * First time and Add a project: sign in, then the flow (pick the folder, review, create). `adding`: Start's
    * "Add a project": the flow reads `status.candidate`, and nothing is selected before its button. `newProject`: the
@@ -31,22 +38,48 @@ export type Route =
       path?: string
       cp?: string
     }
-  /** The check and the deploy of an environment, one screen driven by state; `deploy` follows that deployment. */
-  | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean }
+  /**
+   * The check and the deploy of an environment, one screen driven by state; `deploy` follows that deployment.
+   * `review`: the held deployment `deploy` opens as Review plan (its plan, what approving creates, Approve and deploy).
+   */
+  | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean; review?: boolean }
   /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. `newEnv`: the sidebar's New environment dialog is open (a string: the name already typed). */
-  | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string; propose?: Proposed }
+  | {
+      at: 'env'
+      env: string
+      deploy?: string
+      note?: string
+      newEnv?: boolean | string
+      propose?: Proposed
+      /** The Overview's second view (the first, Health, has none). */
+      view?: OverviewView
+    }
+  /** The environment's resources: what iii cloud made for it (Postgres by server, buckets, queues, caches) and how workers read them. */
+  | { at: 'resources'; env: string }
   /** The environment's secrets and variables. */
   | { at: 'secrets'; env: string }
   /** The environment's deployments, newest first; a row opens its record (`env` with `deploy`). */
   | { at: 'deployments'; env: string }
+  /** The environment's machines: groups, sizes, replicas and usage; restart, stop and start are the person's. */
+  | { at: 'machines'; env: string }
+  /** The environment's activity: this machine's check and iii cloud's log of the environment. */
+  | { at: 'activity'; env: string }
+  /** The environment's settings: its folder on this machine and the way to its settings in iii cloud. */
+  | { at: 'settings'; env: string }
   /** The environment's lines, as filtered (`LogsFilter`); `trace` is the lines of one trace id. */
-  | ({ at: 'logs'; env: string } & LogsFilter)
+  | ({ at: 'logs'; env: string /** Logs' second view (the first, Console, has none). */; view?: LogsView } & LogsFilter)
 
 /**
  * What an agent proposed (`iii-cloud::propose`) that the person reviews in a dialog on arrival: a rollback to a
  * deployment, or a retry of one. A cancel is the Deploy route's `cancel` (that deployment's screen has its dialog).
  */
 export type Proposed = { action: 'rollback' | 'retry'; deploy: string }
+
+/** A page that reads the same data two ways has `view` in its address; the first view has none. */
+export const OVERVIEW_VIEWS = ['timeline'] as const
+export type OverviewView = (typeof OVERVIEW_VIEWS)[number]
+export const LOGS_VIEWS = ['explore'] as const
+export type LogsView = (typeof LOGS_VIEWS)[number]
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
 export const LOG_SOURCES = ['build', 'provisioning', 'release', 'engine', 'worker'] as const
@@ -103,8 +136,10 @@ export function routeFromContext(ctx: unknown): Route | null {
   if (!ctx || typeof ctx !== 'object') return null
   const c = ctx as Record<string, unknown>
   switch (c.at) {
-    case 'start':
-      return { at: 'start' }
+    case 'start': {
+      const tab = oneOf(c.tab, HOME_TABS)
+      return tab && tab !== 'projects' ? { at: 'start', tab } : { at: 'start' }
+    }
     case 'setup': {
       // The old steps after Your code and Where it runs are the check and the deploy.
       if (['values', 'check', 'ship', 'live'].includes(c.step as string)) return { at: 'deploy', env: '' }
@@ -124,11 +159,20 @@ export function routeFromContext(ctx: unknown): Route | null {
         env: str(c.env) ?? '',
         deploy: str(c.deploy),
         ...(c.cancel === true ? { cancel: true } : {}),
+        ...(c.review === true && str(c.deploy) ? { review: true } : {}),
       }
     case 'secrets':
       return { at: 'secrets', env: str(c.env) ?? '' }
     case 'deployments':
       return { at: 'deployments', env: str(c.env) ?? '' }
+    case 'machines':
+      return { at: 'machines', env: str(c.env) ?? '' }
+    case 'resources':
+      return { at: 'resources', env: str(c.env) ?? '' }
+    case 'activity':
+      return { at: 'activity', env: str(c.env) ?? '' }
+    case 'settings':
+      return { at: 'settings', env: str(c.env) ?? '' }
     case 'logs':
       return {
         at: 'logs',
@@ -142,6 +186,7 @@ export function routeFromContext(ctx: unknown): Route | null {
         period: oneOf(c.period, LOG_PERIODS),
         since: str(c.since),
         until: str(c.until),
+        ...viewOf(c.view, LOGS_VIEWS),
       }
     case 'env':
       if (c.tab === 'settings') return { at: 'secrets', env: str(c.env) ?? '' }
@@ -151,6 +196,7 @@ export function routeFromContext(ctx: unknown): Route | null {
         deploy: str(c.deploy),
         ...(c.newEnv === true || str(c.newEnv) ? { newEnv: c.newEnv as boolean | string } : {}),
         ...proposed(c.propose),
+        ...viewOf(c.view, OVERVIEW_VIEWS),
       }
   }
   return legacyRoute(c)
@@ -174,6 +220,11 @@ export function legacyRoute(c: { tab?: unknown; deployId?: unknown; pr?: unknown
   return null
 }
 
+const viewOf = <T extends string>(v: unknown, of: readonly T[]): { view?: T } => {
+  const view = oneOf(v, of)
+  return view ? { view } : {}
+}
+
 const proposed = (v: unknown): { propose?: Proposed } => {
   const p = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
   return (p.action === 'rollback' || p.action === 'retry') && str(p.deploy)
@@ -189,14 +240,27 @@ export function defaultRoute(s: Status): Route {
   return known(s) ? { at: 'start' } : { at: 'setup' }
 }
 
+/** The names of an environment's places: the sidebar, the phone menu and the path bar all read this one table. */
+export const PLACE_LABEL = {
+  env: 'Overview',
+  deploy: 'Check',
+  deployments: 'Deployments',
+  logs: 'Logs',
+  machines: 'Machines',
+  resources: 'Resources',
+  secrets: 'Secrets & variables',
+  activity: 'Activity',
+  settings: 'Settings',
+} as const
+
 export type PathItem = { label: string; to?: Route }
 
 /**
  * The path bar of a route: its ancestors, each with where it goes, then the place itself (`Home`,
- * `Home / registry · dev`, `… / Deploy` (on a phone `Deploy to dev`), `… / Deployment #6`, `… / Secrets and variables`,
+ * `Home / registry · dev`, `… / Deploy` (on a phone too), `… / Deployment #6`, `… / Secrets & variables`,
  * `Home / Add a project`). Back goes to the last ancestor with a `to`: always the parent, never the history.
  */
-export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
+export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
   const p = s.project
   const projects: PathItem = { label: 'Home', to: { at: 'start' } }
   const label = (id: string) => {
@@ -211,29 +275,38 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
     case 'env': {
       if (!r.deploy) return [projects, { label: label(r.env) }]
       const n = s.deploys.find((d) => d.id === r.deploy)?.number
-      return [projects, env(r.env), { label: n ? `Deployment #${n}` : 'Deployment' }]
+      // Back from a deployment opened in the Timeline lands on the Timeline.
+      const parent = env(r.env)
+      if (r.view) parent.to = { at: 'env', env: r.env, view: r.view }
+      return [projects, parent, { label: n ? `Deployment #${n}` : 'Deployment' }]
     }
     case 'deployments': {
-      return [projects, env(r.env), { label: 'Deployments' }]
+      return [projects, env(r.env), { label: PLACE_LABEL.deployments }]
     }
     case 'deploy': {
+      if (r.review) return [projects, env(r.env), { label: 'Review plan' }]
       // A failed deployment's page is its record: "Deployment #68", on a phone too.
       const failed = s.deploys.find(
         (d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route' || planHeld(d)),
       )
       if (failed) return [projects, env(r.env), { label: `Deployment #${failed.number}` }]
-      // A phone's bar names only the place, so it carries the environment: "Deploy to dev".
-      const name = p?.environments.find((e) => e.id === r.env)?.name
-      return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Check' }]
+      // One label for the place, wide or narrow (the sidebar's table says Check too).
+      return [projects, env(r.env), { label: PLACE_LABEL.deploy }]
     }
     case 'secrets':
-      return [projects, env(r.env), { label: 'Secrets and variables' }]
+      return [projects, env(r.env), { label: PLACE_LABEL.secrets }]
     case 'logs':
-      return [projects, env(r.env), { label: 'Logs' }]
+      return [projects, env(r.env), { label: PLACE_LABEL.logs }]
+    case 'machines':
+      return [projects, env(r.env), { label: PLACE_LABEL.machines }]
+    case 'resources':
+      return [projects, env(r.env), { label: PLACE_LABEL.resources }]
+    case 'activity':
+      return [projects, env(r.env), { label: PLACE_LABEL.activity }]
+    case 'settings':
+      return [projects, env(r.env), { label: PLACE_LABEL.settings }]
     case 'setup':
-      return known(s) || r.adding
-        ? [projects, { label: 'Add a project' }]
-        : [{ label: 'Put this project on iii cloud' }]
+      return known(s) || r.adding ? [projects, { label: 'Add a project' }] : [{ label: 'Put a project on iii cloud' }]
   }
 }
 

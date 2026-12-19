@@ -16,6 +16,37 @@ const sampleAttachments: Attachment[] = [
   { id: 'a2', name: 'screenshot.png', size: 281_402, type: 'image/png' },
 ]
 
+const uploadAttachments: Attachment[] = [
+  {
+    id: 'up1',
+    name: 'quarterly-report.pdf',
+    size: 18_402_112,
+    type: 'application/pdf',
+  },
+  {
+    id: 'up2',
+    name: 'screen-recording.png',
+    size: 2_812_402,
+    type: 'image/png',
+  },
+  { id: 'up3', name: 'notes.md', size: 4_312, type: 'text/markdown' },
+]
+
+const userUploading: UserMessage = {
+  id: 'u-up',
+  role: 'user',
+  content: 'Summarise the report and check it against my notes.',
+  attachments: uploadAttachments,
+  upload: { phase: 'uploading', done: 1, total: 3, pendingIds: ['up2', 'up3'] },
+  createdAt: Date.now(),
+}
+
+const userReadingFiles: UserMessage = {
+  ...userUploading,
+  id: 'u-read',
+  upload: { phase: 'reading', done: 3, total: 3, pendingIds: [] },
+}
+
 const userPlain: UserMessage = {
   id: 'u1',
   role: 'user',
@@ -525,6 +556,17 @@ export const UserShort: Story = {
 export const UserWithAttachments: Story = {
   name: 'user, with attachments',
   args: { message: userWithAttachments },
+}
+
+/** A send still storing its files: chips not stored yet shimmer, the bar
+ *  under the bubble counts files. */
+export const UserUploadingFiles: Story = {
+  args: { message: userUploading },
+}
+
+/** Stored, now read for the model: the bar has no count, so it slides. */
+export const UserReadingFiles: Story = {
+  args: { message: userReadingFiles },
 }
 
 export const UserWithSkills: Story = {

@@ -70,6 +70,16 @@ async fn main() -> Result<()> {
     );
     let iii = Arc::new(iii);
 
+    // Only the process, never the configuration, may let a token go to a loopback
+    // API root (a local stand-in for Slack).
+    if std::env::var(slack::config::ALLOW_LOOPBACK_ENV).as_deref() == Ok("1") {
+        slack::config::allow_loopback_api_base(true);
+        tracing::warn!(
+            "{} is set: loopback API roots are accepted",
+            slack::config::ALLOW_LOOPBACK_ENV
+        );
+    }
+
     configuration::register_config(&iii, seed.as_ref())
         .await
         .map_err(anyhow::Error::msg)
@@ -80,27 +90,34 @@ async fn main() -> Result<()> {
         .context("loading slack configuration")?;
     cfg.validate()
         .map_err(anyhow::Error::msg)
-        .context("slack requires a non-empty bot_token in configuration")?;
+        .context("invalid slack configuration")?;
 
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
     let deps = Arc::new(Deps::new(iii.clone(), cell.clone()));
 
     functions::register_all(&iii, &deps);
 
+    // Re-read a `secret://` token as soon as the secrets worker changes it. The
+    // observer stays `pending` while the secrets worker is absent.
+    slack::secrets::observe_secret_changes(&iii, deps.secrets.clone());
+
     // Session, harness and approval observers, created at once. Each stays
     // `pending` until its worker registers the function, so an approval-gate
     // that connects later is observed with no extra step.
     bindings::observe_events(&iii);
 
-    configuration::observe_config_changes(&iii, cell, deps.clone());
+    configuration::observe_config_changes(&iii, cell.clone(), deps.clone());
 
-    // Best-effort identity discovery (does not block boot if Slack is unreachable).
-    match slack_client::auth_test(&deps).await {
+    // Best-effort identity check at boot, logged only (it does not block boot if
+    // Slack is unreachable): the bot token when there is one, else the user token.
+    // The bridge's cached identity is stored by `ingress::apply` below, under its
+    // lock, so a reload during this check cannot be overwritten by it.
+    let kind = slack_client::choose(cell.read().await.has_bot(), false);
+    match slack_client::auth_test_with(&deps, None, kind).await {
         Ok(id) => {
-            tracing::info!(team = ?id.team, bot = ?id.user_id, "slack identity resolved");
-            *deps.identity.write().await = Some(id);
+            tracing::info!(team = ?id.team, user = ?id.user_id, token = kind.field(), "slack identity resolved");
         }
-        Err(e) => tracing::warn!(error = %e, "auth.test failed at boot (check bot_token)"),
+        Err(e) => tracing::warn!(error = %e, token = kind.field(), "auth.test failed at boot"),
     }
 
     // Serve the bridge HTTP routes if the bridge is configured.

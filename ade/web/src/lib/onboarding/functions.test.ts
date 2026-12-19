@@ -164,7 +164,7 @@ describe('the words', () => {
       ownersOf(['compose::add', 'router::models::list', 'other::fn']),
     ).toBe('the Compose daemon, llm-router and the other worker')
     expect(waitingNote(['judge::models::list'])).toBe(
-      'Waiting for the judge hub to register judge::models::list',
+      'Waiting for the decision worker to register judge::models::list',
     )
     expect(notRegisteredMessage(['compose::add', 'compose::operation'])).toBe(
       'compose::add, compose::operation are not registered: the Compose daemon is not running. Start the project with `iii compose --up`, then try again.',

@@ -18,8 +18,9 @@ pub enum StorageError {
     UnknownBucket { bucket: String },
 
     /// The bucket is configured but its backend could not be built (an
-    /// unresolvable reference, a bad field, rejected credentials). `stage`
-    /// is `config` | `secrets` | `auth`.
+    /// unresolvable reference, a bad field, rejected credentials), or what
+    /// serves it cannot be reached (no worker serves a worker bucket).
+    /// `stage` is `config` | `secrets` | `auth` | `endpoint`.
     #[serde(rename = "BUCKET_UNAVAILABLE")]
     #[error("bucket {bucket} is unavailable ({stage}): {message}")]
     BucketUnavailable {
@@ -126,6 +127,11 @@ pub fn backend_error_to_storage(
             cap,
         },
         BackendError::InvalidRange { offset, size } => StorageError::InvalidRange { offset, size },
+        BackendError::Unavailable(message) => StorageError::BucketUnavailable {
+            bucket: bucket.to_string(),
+            stage: crate::material::Stage::Endpoint.as_str().to_string(),
+            message,
+        },
         BackendError::Provider {
             inner_code,
             message,
@@ -216,6 +222,20 @@ mod tests {
             "k",
         );
         assert!(matches!(s, StorageError::InvalidRange { .. }));
+    }
+
+    #[test]
+    fn an_unreachable_backend_is_an_unavailable_bucket() {
+        let s = backend_error_to_storage(
+            BackendError::Unavailable("no worker serves `drive::storage::getObject`".into()),
+            "worker",
+            "drive",
+            "k",
+        );
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["code"], "BUCKET_UNAVAILABLE");
+        assert_eq!(v["bucket"], "drive");
+        assert_eq!(v["stage"], "endpoint");
     }
 
     #[test]

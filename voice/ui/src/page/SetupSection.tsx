@@ -1,14 +1,20 @@
 import { type Host, ShadcnButton, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { Check, Download, Mic, Square } from 'lucide-react'
+import { Check, Download, Mic, Square } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { type CaptureHandle, startCapture } from '../lib/capture'
 import { detectSetupLanguage, modelsDownload } from '../lib/client'
-import { patchConfig } from '../lib/config'
+import { asObject, patchConfig } from '../lib/config'
 import { base64FromInt16 } from '../lib/format'
 import { LiveWaveform } from '../lib/live-waveform'
 import { percent, type ProgressById } from '../lib/progress'
-import { type VoiceSetupPlan, voiceSetupConfig, voiceSetupPlan, voiceSetupTranscriptionOptions } from '../lib/setup'
+import {
+  setupReplacesReadAloud,
+  type VoiceSetupPlan,
+  voiceSetupConfig,
+  voiceSetupPlan,
+  voiceSetupTranscriptionOptions,
+} from '../lib/setup'
 import type { ModelInfo } from '../lib/types'
 import { Fact, Facts, PanelBody, SectionCard } from './shared'
 
@@ -23,10 +29,14 @@ type Step =
   | { phase: 'done'; plan: VoiceSetupPlan }
   | { phase: 'error'; message: string; plan?: VoiceSetupPlan }
 
-export function SetupSection({ host, models, liveModel, progress, microphoneBusy, onChanged, onContinue }: {
+export function SetupSection({ host, models, liveModel, setUp, readAloud, progress, microphoneBusy, onChanged, onContinue }: {
   host: Host
   models: readonly ModelInfo[] | null
   liveModel: string
+  /** Voice already works (this setup, or models chosen by hand). */
+  setUp: boolean
+  /** The read-aloud backend configured now. */
+  readAloud: string
   progress: ProgressById
   microphoneBusy: boolean
   onChanged: () => void
@@ -63,12 +73,17 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
       }
       run.signal.throwIfAborted()
       setStep({ phase: 'installing', plan })
+      // The read-aloud engine may have changed since the recommendation: report what was applied.
+      let applied = plan
       await patchConfig(host.iii, (current) => {
         run.signal.throwIfAborted()
+        applied = plan.piper && !setupReplacesReadAloud(asObject(current.tts).backend)
+          ? { ...plan, piper: undefined, keepsReadAloud: true }
+          : plan
         return voiceSetupConfig(current, plan)
       })
       if (!run.signal.aborted) {
-        setStep({ phase: 'done', plan })
+        setStep({ phase: 'done', plan: applied })
         onChanged()
       }
     } catch (err) {
@@ -116,7 +131,7 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
           run.signal.throwIfAborted()
           const result = await detectSetupLanguage(host.iii, base64FromInt16(samples.subarray(0, count)))
           run.signal.throwIfAborted()
-          const plan = voiceSetupPlan(result, models, liveModel, navigator.languages)
+          const plan = voiceSetupPlan(result, models, liveModel, navigator.languages, readAloud)
           setStep({ phase: 'recommended', plan })
           active.current = null
         } catch (err) {
@@ -157,6 +172,8 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
     <SectionCard title="Set up Voice" description="Say a sentence to get model recommendations for your language.">
       {step.phase !== 'recommended' ? <PanelBody>
         <div aria-live="polite" aria-atomic="true">
+          {step.phase === 'idle' && setUp ? <StatusPanel variant="success" headline="Voice is already set up"
+            detail="Record a sample only to change the models for another language." /> : null}
           {step.phase === 'idle' ? <p className="voice-row-hint">
             Say a full sentence when the microphone opens. Voice processes the sample on the worker.
             {detectionModel && !detectionModel.installed ? ` The first scan downloads ${formatBytes(detectionModel.size_bytes)} for language detection.` : ''}
@@ -201,7 +218,7 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
           {!canChoose ? <Fact label="Transcription model" hint={modelHint(plan.transcription)}>{plan.transcription.name}</Fact> : null}
           <Fact label="Live dictation model" hint={modelHint(plan.live)}>{plan.live.name}</Fact>
           <Fact label="Read aloud" hint={plan.piper ? modelHint(plan.piper) : 'Your read-aloud settings stay as they are.'}>
-            {plan.piper?.name ?? (plan.piperAvailable ? 'No Piper voice for this language' : 'Piper is unavailable on the worker')}
+            {plan.piper?.name ?? (plan.keepsReadAloud ? 'Keeps your current voice' : plan.piperAvailable ? 'No Piper voice for this language' : 'Piper is unavailable on the worker')}
           </Fact>
         </Facts>
       </> : null}
@@ -213,8 +230,8 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
               <Download /> {needsDownload ? 'Download selected models' : 'Use selected models'}
             </ShadcnButton>
           ) : null}
-          <ShadcnButton variant={plan ? 'outline' : 'default'} disabled={!models || microphoneBusy} onClick={() => void record()}>
-            <Mic /> {step.phase === 'idle' ? 'Start microphone' : 'Record again'}
+          <ShadcnButton variant={plan || setUp ? 'outline' : 'default'} disabled={!models || microphoneBusy} onClick={() => void record()}>
+            <Mic /> {step.phase !== 'idle' ? 'Record again' : setUp ? 'Run setup again' : 'Start microphone'}
           </ShadcnButton>
           {microphoneBusy ? <span className="voice-row-hint">Stop dictation before recording a sample.</span> : null}
         </div>

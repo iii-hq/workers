@@ -22,7 +22,7 @@ const MAX_ENV_FILE: u64 = 1 << 20;
 /// A value larger than this is refused.
 const MAX_VALUE: usize = 64 << 10;
 /// Why a name `secret::valid_name` refuses can't be saved.
-const INVALID_NAME: &str = "iii cloud takes names of A-Z, 0-9 and _ that don't start with a digit: rename it in the compose file.";
+const INVALID_NAME: &str = "iii cloud takes names of A-Z, 0-9 and _ (at most 128) that don't start with a digit or with III_ or IIICLOUD_: rename it in the compose file.";
 
 /// What iii cloud stores for a name (`GET .../variables`).
 pub(crate) struct Stored {
@@ -140,21 +140,57 @@ pub fn fill_here(
     out
 }
 
+/// The names the env files `files` (from the repository root) hold in `root`. Names only: an unreadable or
+/// absent file has none.
+pub fn names_in(root: &Path, files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|f| read_env(root, f))
+        .flatten()
+        .map(|(k, _)| k)
+        .collect()
+}
+
 /// The names the run here needs that its own `.env` lacks: `${NAME}` with no
 /// default, never iii's own, a binding or a database URL (the run makes its
-/// databases, and a production one must never be used here).
+/// databases, and a production one must never be used here). Only what the compose file
+/// interpolates: a name only an `env_file`'s example lists reaches its container from that file,
+/// never from the compose process, so no value of the folder's `.env` files is taken for it.
 fn run_needs(m: &Manifest, have: &[String], cloud_set: &[String]) -> Vec<String> {
-    crate::local::required_variables(m)
+    let mut interpolated: Vec<String> = vec![];
+    for u in m.variable_uses().0 {
+        if u.default.is_none() && !interpolated.contains(&u.name) {
+            interpolated.push(u.name);
+        }
+    }
+    interpolated
         .into_iter()
         .chain(applying_empty_defaults(m, cloud_set))
         .filter(|n| {
             !n.starts_with("IIICLOUD_")
                 && !n.starts_with("III_")
                 && !m.binds(n)
-                && !crate::local::database_shaped(n)
+                && (!crate::local::database_shaped(n) || cloud_set.contains(n))
                 && !have.contains(n)
         })
         .collect()
+}
+
+/// What iii cloud has or will have for the environment: the plan's names with status `set`
+/// plus the databases the person chose to keep outside iii cloud. The one list the local
+/// rules, the run and the check read.
+pub fn cloud_has(ctx: &Ctx, env_id: &str, plan: Option<&Value>) -> Vec<String> {
+    let mut names = plan.map(cloud_set_in).unwrap_or_default();
+    ctx.store.read(|s| {
+        for r in s.secrets.iter().filter(|r| {
+            r.environment_id == env_id && r.external && r.state != crate::types::SecretState::Failed
+        }) {
+            if !names.contains(&r.name) {
+                names.push(r.name.clone());
+            }
+        }
+    });
+    names
 }
 
 /// The names iii cloud has a value for in the plan the check fetched (`variables` with status `set`):
@@ -271,7 +307,7 @@ fn project_of(ctx: &Ctx) -> Res<Project> {
 
 /// `iii-cloud::values`.
 pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
-    let sel = selected(ctx)?;
+    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
     let project = project_of(ctx)?;
     let manifest = manifest_of(ctx, &sel, request.manifest.as_deref())?;
     let from = request.from.unwrap_or_default();
@@ -288,9 +324,22 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     })?;
     let skip =
         |name: &str| name.starts_with("IIICLOUD_") || name.starts_with("III_") || m.binds(name);
+    // A database is iii cloud's only when the compose file binds the name to a managed one and
+    // the person did not choose their own: an unbound `*DATABASE_URL` is an ordinary secret.
+    let external: Vec<String> = ctx.store.read(|s| {
+        s.secrets
+            .iter()
+            .filter(|r| r.environment_id == sel.env.id && r.external)
+            .map(|r| r.name.clone())
+            .collect()
+    });
+    let managed_db = |name: &str| {
+        crate::local::database_shaped(name) && m.binds(name) && !external.iter().any(|n| n == name)
+    };
     // The names, in the file's order; a name read with no default anywhere is required.
     let mut items: Vec<ValueItem> = vec![];
-    for u in m.variable_uses().0 {
+    let reads = m.reads();
+    for u in reads.iter().cloned() {
         if skip(&u.name) {
             continue;
         }
@@ -302,6 +351,9 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         if let Some(item) = items.iter_mut().find(|i| i.name == u.name) {
             if !item.containers.contains(&u.container) {
                 item.containers.push(u.container);
+            }
+            if item.vault.is_none() {
+                item.vault = u.vault;
             }
             let rank = |n: Need| match n {
                 Need::Required => 0,
@@ -315,7 +367,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             continue;
         }
         items.push(ValueItem {
-            database: crate::local::database_shaped(&u.name),
+            database: managed_db(&u.name),
             name: u.name,
             need,
             default: u.default,
@@ -332,6 +384,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             here_file: None,
             skipped: false,
             filled_by_agent: None,
+            vault: u.vault,
         });
     }
     // An agent's open ask for a name the file does not read is a row too.
@@ -345,7 +398,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     for ask in &asks {
         if !items.iter().any(|i| i.name == ask.name) && !skip(&ask.name) {
             items.push(ValueItem {
-                database: crate::local::database_shaped(&ask.name),
+                database: managed_db(&ask.name),
                 name: ask.name.clone(),
                 need: Need::Required,
                 default: None,
@@ -362,6 +415,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
                 here_file: None,
                 skipped: false,
                 filled_by_agent: None,
+                vault: None,
             });
         }
     }
@@ -388,6 +442,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             })
             .collect();
     let url = sel.env.url.clone();
+    let vault_only = crate::local::vault_only(&reads);
     // What the agent filled, by environment: a placeholder or a generated value is never offered as a copy.
     let marks = ctx.store.read(|s| s.auto_filled.clone());
     for item in &mut items {
@@ -404,7 +459,10 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             (Some(_), Some(s)) if s.set => InCloud::Set,
             (Some(_), _) => InCloud::Unset,
         };
-        let address = url.is_some() && address_name(&item.name);
+        // A name read only through the `secrets` worker is a credential of its vault: a secret, as
+        // `secret::provide` saves it, whatever its shape, and never the environment's address. A
+        // kind iii cloud already keeps stays.
+        let address = url.is_some() && address_name(&item.name) && !vault_only.contains(&item.name);
         if stored.is_some_and(|s| s.kind == "variable") || address {
             item.kind = ValueKind::Variable;
         }
@@ -478,10 +536,23 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .into_iter()
         .map(|(name, _, file)| (name, file))
         .collect();
+    // What the run here needs: only what the compose file interpolates (`run_needs`'s set). A read
+    // through the `secrets` worker reaches the run from that worker's vault, and a name only an env
+    // file's example lists reaches its container from that file: neither is needed from the run's
+    // `.env` (the row's `need` still counts them), so its cloud value can be replaced from here.
+    let interpolated = m.variable_uses().0;
+    let run_reads: Vec<&crate::local::VarUse> = interpolated.iter().collect();
+    let required_here = |n: &str| run_reads.iter().any(|u| u.name == n && u.default.is_none());
+    let optional_here = |n: &str| {
+        !required_here(n)
+            && run_reads
+                .iter()
+                .any(|u| u.name == n && u.default.as_deref() == Some(""))
+    };
     for item in &mut items {
         let applies = !item.containers.is_empty()
-            && (item.need == Need::Required
-                || (item.need == Need::Optional && in_cloud.contains(&item.name)));
+            && (required_here(&item.name)
+                || (optional_here(&item.name) && in_cloud.contains(&item.name)));
         (item.here, item.here_file) = if !applies {
             (Here::NotNeeded, None)
         } else if have.contains(&item.name) {
@@ -678,13 +749,53 @@ fn stops(e: &CloudError) -> bool {
         )
 }
 
-/// The cloud's refusal of one item, in fixed words: its code, never its text.
-fn refused(e: &CloudError) -> WorkerError {
-    failed(
-        "NOT_SAVED",
-        format!("iii cloud refused it ({}).", e.code),
-        e.status,
-    )
+/// iii cloud's message without the ` (CODE)` the worker appends to it.
+fn cloud_sentence(message: &str) -> &str {
+    match message.rsplit_once(" (") {
+        Some((text, code))
+            if code.ends_with(')')
+                && code[..code.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') =>
+        {
+            text
+        }
+        _ => message,
+    }
+}
+
+/// The cloud's refusal in the person's words: its own sentence (it never quotes a value)
+/// with the status; "didn't answer" when it did not; the role sentence for a 403.
+pub fn refusal_text(ctx: &Ctx, e: &CloudError) -> String {
+    match e.status {
+        None if matches!(
+            e.code.as_str(),
+            "NOT_CONNECTED" | "KEY_REJECTED" | "SIGN_IN_REQUIRED"
+        ) =>
+        {
+            "You're not signed in to iii cloud. Sign in, then try again.".into()
+        }
+        None | Some(500..) => "iii cloud didn't answer. Try again.".into(),
+        Some(403) => {
+            "Your role in this team can't change this environment's values. Ask an Owner or Admin."
+                .into()
+        }
+        Some(_) => {
+            // Through the redaction: a value the person typed never comes back in it.
+            let known = ctx.known_secrets.lock().unwrap().clone();
+            let text = crate::redact::redact(cloud_sentence(&e.message).trim(), &known);
+            if text.is_empty() {
+                "iii cloud refused it.".into()
+            } else {
+                text
+            }
+        }
+    }
+}
+
+/// The cloud's refusal of one item: its own sentence, with its status.
+fn refused(ctx: &Ctx, e: &CloudError) -> WorkerError {
+    failed("NOT_SAVED", refusal_text(ctx, e), e.status)
 }
 
 /// Whether this connection may write `sel`'s values: not with an API key, and
@@ -712,7 +823,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     if conn.method == Some(Method::ApiKey) {
         return Err(CloudError::new(
             "NEEDS_BROWSER_SIGN_IN",
-            "An API key can't write values. Set them in iii cloud's console, or sign in with the browser.",
+            "An API key can't write values. Set them on iii cloud's website, or sign in with the browser.",
         ));
     }
     let sel = selected(ctx)?;
@@ -777,11 +888,13 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     }
     let mut stopped: Option<String> = None;
     let not_tried = |code: &str| {
-        failed(
-            "NOT_TRIED",
-            format!("Not tried: iii cloud refused an earlier value ({code})."),
-            None,
-        )
+        let why = match code {
+            "NEEDS_BROWSER_SIGN_IN" | "SIGN_IN_REQUIRED" | "KEY_REJECTED" | "NOT_CONNECTED" => {
+                "your sign-in to iii cloud was refused"
+            }
+            _ => "iii cloud refused an earlier value for your role, so the rest waited",
+        };
+        failed("NOT_TRIED", format!("Not sent: {why}."), None)
     };
     // Copies: one call per source environment, never overwriting.
     let mut sources: Vec<&str> = vec![];
@@ -810,6 +923,9 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             continue;
         }
         let wanted: Vec<&str> = picked.iter().map(|&i| request.items[i].name()).collect();
+        // Marked before the copy is asked for: a deploy meanwhile refuses a check made before it. A copy that
+        // fails costs one more check at most.
+        crate::secret::mark_values_saved(ctx, &sel.env.id);
         let answer = ctx
             .call(&Req::post(
                 format!(
@@ -841,23 +957,35 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
                     format!("iii cloud did not copy {name}."),
                     None,
                 )),
-                Err(e) => Err(refused(e)),
+                Err(e) => Err(refused(ctx, e)),
             };
             results[i] = Some(result(&request.items[i], outcome));
         }
-        if let Err(e) = &answer
-            && stops(e)
-        {
-            stopped = Some(e.code.clone());
+        if let Err(e) = &answer {
+            // A copy whose outcome is unknown (lost answer, a failing cloud) may have landed after a check that
+            // started past the mark above: marked again, as a PUT's is.
+            if crate::secret::write_may_have_landed(e) {
+                crate::secret::mark_values_saved(ctx, &sel.env.id);
+            }
+            if stops(e) {
+                stopped = Some(e.code.clone());
+            }
         }
     }
     // Every other item: one PUT each, WRITE_AT_A_TIME at once. A refusal of the
     // session stops the chunks after the one it came in.
-    let mut set_names: Vec<(String, LocalOutcome)> = vec![];
+    let mut set_names: Vec<(String, LocalOutcome, Option<LocalSkip>)> = vec![];
     for (i, item) in request.items.iter().enumerate() {
         if matches!(item, SaveItem::Copy { .. }) && results[i].as_ref().is_some_and(|r| r.ok) {
-            set_names.push((item.name().to_string(), LocalOutcome::Skipped));
+            set_names.push((
+                item.name().to_string(),
+                LocalOutcome::Skipped,
+                Some(LocalSkip::Copied),
+            ));
         }
+    }
+    if !set_names.is_empty() {
+        crate::secret::mark_values_saved(ctx, &sel.env.id);
     }
     let pending: Vec<usize> = (0..request.items.len())
         .filter(|&i| results[i].is_none() && !matches!(request.items[i], SaveItem::Copy { .. }))
@@ -967,14 +1095,14 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             };
             let outcome = match &written.cloud_error {
                 None => {
-                    set_names.push((item.name().to_string(), written.local));
+                    set_names.push((item.name().to_string(), written.local, written.skipped));
                     Ok(())
                 }
                 Some(e) => {
                     if stops(e) && stopped.is_none() {
                         stopped = Some(e.code.clone());
                     }
-                    Err(refused(e))
+                    Err(refused(ctx, e))
                 }
             };
             let mut r = result(item, outcome);
@@ -995,10 +1123,11 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             .iter_mut()
             .filter(|r| r.environment_id == sel.env.id && r.state == SecretState::Waiting)
         {
-            if let Some((_, local)) = set_names.iter().find(|(n, _)| *n == r.name) {
+            if let Some((_, local, skipped)) = set_names.iter().find(|(n, _, _)| *n == r.name) {
                 r.state = SecretState::Set;
                 r.cloud = Some(CloudOutcome::Set);
                 r.local = Some(*local);
+                r.local_skipped = *skipped;
                 r.error = None;
                 r.resolved_at = Some(now());
                 out.push(r.clone());
@@ -1012,7 +1141,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     // The person's own value replaces what the agent had filled.
     ctx.store.update(|s| {
         if let Some(marks) = s.auto_filled.get_mut(&sel.env.id) {
-            for (name, _) in &set_names {
+            for (name, _, _) in &set_names {
                 marks.remove(name);
             }
         }

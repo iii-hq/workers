@@ -103,6 +103,8 @@ async fn redirect_followed_and_chain_recorded() {
     .await;
     assert_eq!(out["body"], "arrived");
     assert!(out["redirect_chain"].as_array().unwrap().len() == 1);
+    assert_eq!(out["redirect_chain"][0], format!("{}/from", server.uri()));
+    assert_eq!(out["final_url"], format!("{}/to", server.uri()));
 }
 
 #[tokio::test]

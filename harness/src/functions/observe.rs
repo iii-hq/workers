@@ -261,15 +261,115 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
     .collect()
 }
 
-/// The registered `harness::observe` / `harness::unobserve` answer only calls
-/// that bypass the turn loop's intercept: there is no calling session to
-/// observe for.
-pub async fn direct_handle<T>(function_id: &str) -> Result<T, HarnessError> {
-    Err(HarnessError::InvalidRequest(format!(
-        "{function_id} observes for the calling harness session and runs only from a turn. \
-         Outside a turn, observe with iii.observe, and remove a session's observers with \
-         harness::observers::dispose."
-    )))
+/// The registered contracts, reached only by a call that bypasses the turn
+/// loop's intercept (the iii CLI, a worker, another harness's agent).
+pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness session named in `session_id` (required outside a \
+     turn: an existing session of this harness). Each time the function runs, omit `target` to \
+     wake that session with what it returned (a session another harness runs gets it as a new \
+     turn there), or name a non-harness `target.function_id` to call with it. Pass the \
+     function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. \
+     Set `lifecycle.expires_in_ms` on every wake except a timer; a one-shot wake without it \
+     expires after 10 minutes with a notice. The session's last turn policy, or \
+     `default_functions` when it ran none, decides what may be observed and called. Returns \
+     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
+pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
+     `id` is the observer_id harness::observe returned.";
+
+/// `harness::observe` called directly: the in-turn contract plus the session
+/// it observes for, which a turn supplies itself.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct DirectObserveRequest {
+    /// The session to observe for, an existing session of this harness.
+    /// Required: there is no calling turn to take it from.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub observe: ObserveRequest,
+}
+
+/// `harness::unobserve` called directly: the in-turn contract plus the
+/// owning session.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct DirectUnobserveRequest {
+    /// The session that created the observer. Required: there is no calling
+    /// turn to take it from.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub unobserve: UnobserveRequest,
+}
+
+/// The session a direct call names: present, and stored by this harness's
+/// session manager.
+async fn direct_session<'a>(
+    deps: &Deps,
+    function_id: &str,
+    session_id: Option<&'a str>,
+) -> Result<(&'a str, crate::clients::session::StoredSession), HarnessError> {
+    let Some(session_id) = session_id.filter(|id| !id.is_empty()) else {
+        return Err(HarnessError::InvalidRequest(format!(
+            "{function_id} outside a turn needs `session_id`: pass the session it acts for"
+        )));
+    };
+    match deps.session().await.stored(session_id).await? {
+        Some(stored) => Ok((session_id, stored)),
+        None => Err(HarnessError::InvalidRequest(format!(
+            "session `{session_id}` does not exist"
+        ))),
+    }
+}
+
+/// A direct `harness::observe`: the intercept's [`handle`] for the named
+/// session, under its last turn's policy. A session with no iii turn (never
+/// run, or run by another harness) takes `default_functions`, the policy of
+/// every other parentless direct entry point.
+pub async fn direct_observe(
+    deps: &Deps,
+    req: DirectObserveRequest,
+) -> Result<ObserveResponse, HarnessError> {
+    let (session_id, stored) = direct_session(deps, OBSERVE_ID, req.session_id.as_deref()).await?;
+    let cfg = deps.cfg().await;
+    let record = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let foreign = stored
+        .harness
+        .as_deref()
+        .is_some_and(|h| !h.is_empty() && h != super::harnesses::III);
+    // Only iii's turn loop runs post-turn validators.
+    if foreign && req.observe.function_id == crate::hooks::ON_POST_TURN_FN {
+        return Err(HarnessError::InvalidRequest(format!(
+            "session `{session_id}` runs on another harness, whose turns never run a post-turn \
+             validator: `{}` cannot gate them",
+            crate::hooks::ON_POST_TURN_FN
+        )));
+    }
+    // An iii wake runs on the last turn's model and options: with none it
+    // could only fail at delivery.
+    if record.is_none() && !foreign && req.observe.target.is_none() {
+        return Err(HarnessError::InvalidRequest(format!(
+            "session `{session_id}` has never run a turn, so a wake has no model to run on: \
+             send it a first message, or name a `target` to call instead"
+        )));
+    }
+    let caller = match &record {
+        Some(record) => CallerModel::from_options(&record.options),
+        None => CallerModel {
+            model: "",
+            provider: None,
+            functions: cfg.default_functions.as_ref(),
+        },
+    };
+    let policy = CompiledPolicy::from(caller.functions);
+    handle(deps, req.observe, session_id, Some(caller), &policy).await
+}
+
+/// A direct `harness::unobserve`: the intercept's owner-checked removal for
+/// the named session.
+pub async fn direct_unobserve(
+    deps: &Deps,
+    req: DirectUnobserveRequest,
+) -> Result<UnobserveResponse, HarnessError> {
+    let (session_id, _) = direct_session(deps, UNOBSERVE_ID, req.session_id.as_deref()).await?;
+    unobserve(deps, &req.unobserve.id, session_id).await
 }
 
 /// The observing turn's dispatch policy, threaded from the dispatch
@@ -445,6 +545,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::functions::ASK_ID
             | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
+            | crate::todo::TODO_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
     )
@@ -484,11 +585,15 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Console controls that name any session: removing another session's
         // queued message, or disposing a whole session tree's observers.
         || function_id == crate::functions::UNQUEUE_ID
+        || function_id == crate::functions::MOVE_QUEUED_ID
         || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
         || function_id == crate::functions::FUNCTION_CALL_ID
+        // Releases a held call: an agent would approve a call the person
+        // has to (a sub-agent in another harness, H32), whatever the mode.
+        || function_id == crate::functions::FUNCTION_RESOLVE_ID
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
@@ -498,6 +603,15 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
+        // Only the worker an answer went to reports its relay; and the
+        // Needs-you index is the person's, kept from the gate's events.
+        || function_id == crate::ask_store::RELAY_ID
+        || function_id == crate::needs_you::LIST_ID
+        || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
+        // Moving a chat to another harness is the person's call from the
+        // harness selector, and so is the write behind it.
+        || function_id == crate::functions::switch::SWITCH_ID
+        || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -506,24 +620,51 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // provider-claude-code's Chat harness: the observer that ends a
+            // conversation's background session, the list of its terminals.
+            "claude-code::",
+            // The hand-off text is for the worker that opens an agent session.
+            crate::handoff::HANDOFF_PREFIX,
+            // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
+            "ade::conversations::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
 }
 
-/// `<ns>::harness::turn|cancel|answer`: what this harness calls in the worker
-/// that runs a foreign conversation. This harness's own `harness::turn` has no
-/// namespace before it, so it never matches.
+/// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
+/// this harness or the import (`adopt`) calls in the worker that runs a
+/// foreign conversation (`steer` types a message into its running turn), and
+/// what the ADE's import dialog calls in another harness's worker
+/// (`sessions`, which lists that agent's own sessions). This harness's own
+/// `harness::turn` has no namespace before it, so it never matches. Also
+/// `<ns>::background::list|read|stop|on-changed` (H26): the person's tray
+/// reads and stops another harness's background shells and monitors; an
+/// agent must not.
 fn is_foreign_harness_control(function_id: &str) -> bool {
-    use crate::functions::harnesses::{ANSWER_SUFFIX, CANCEL_SUFFIX, TURN_SUFFIX};
-    [TURN_SUFFIX, CANCEL_SUFFIX, ANSWER_SUFFIX]
-        .iter()
-        .any(|suffix| function_id.ends_with(suffix))
+    use crate::functions::harnesses::{
+        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, RELEASE_SUFFIX,
+        SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
+    };
+    [
+        TURN_SUFFIX,
+        CANCEL_SUFFIX,
+        ANSWER_SUFFIX,
+        STEER_SUFFIX,
+        RELEASE_SUFFIX,
+        ADOPT_SUFFIX,
+        SESSIONS_SUFFIX,
+    ]
+    .iter()
+    .chain(BACKGROUND_SUFFIXES.iter())
+    .any(|suffix| function_id.ends_with(suffix))
 }
 
 /// An agent's send to a conversation another harness runs, refused: that
-/// harness's agent works with its own permissions. `requested` is the send's
-/// `harness`, `stored` the target session's stored one.
+/// harness's agent works with its own permissions (H18). The refusal points at
+/// the one way in, a sub-agent there (`harness::spawn { harness }`, H32).
+/// `requested` is the send's `harness`, `stored` the target session's stored
+/// one.
 pub(crate) fn agent_send_refusal_for(
     requested: Option<&str>,
     stored: Option<&str>,
@@ -533,7 +674,11 @@ pub(crate) fn agent_send_refusal_for(
         .filter(foreign)
         .or(stored.filter(foreign))
         .map(|h| {
-            format!("An agent cannot send to a conversation that runs in another harness ({h}).")
+            format!(
+                "An agent cannot send to a conversation that runs in another harness ({h}). \
+                 To give an agent there a task, call harness::spawn with \"harness\":\"{h}\" \
+                 (and the session_id of a child you started there to give it another)."
+            )
         })
 }
 
@@ -894,38 +1039,50 @@ async fn intercept_unobserve(deps: &Deps, args: &Value, session_id: &str) -> Res
             return error_result(format!("{UNOBSERVE_ID} requires a string `id`: {error}"));
         }
     };
-    let id = req.id.as_str();
+    match unobserve(deps, &req.id, session_id).await {
+        Ok(resp) => ok_result(&resp),
+        Err(e) => error_result(e.to_string()),
+    }
+}
 
+async fn unobserve(
+    deps: &Deps,
+    id: &str,
+    session_id: &str,
+) -> Result<UnobserveResponse, HarnessError> {
     // An agent-created post-turn validator? Owner-checked in the registry.
     if let Some(removed) = deps.hooks.dispose_owned(id, session_id).await {
-        return ok_result(&UnobserveResponse { removed });
+        return Ok(UnobserveResponse { removed });
     }
 
     let store = deps.bindings().await;
-    let binding = match store.get(id).await {
-        Ok(b) => b,
-        Err(e) => return error_result(format!("binding lookup failed: {e}")),
-    };
+    let binding = store
+        .get(id)
+        .await
+        .map_err(|e| HarnessError::State(format!("binding lookup failed: {e}")))?;
 
     if let Some(binding) = binding {
         // Owner-only: there is no reaction lineage — a session removes its
         // own observers, the console uses `harness::observers::dispose`, and
         // nothing else may.
         if binding.owner.session_id != session_id {
-            return error_result("observer belongs to a different session".to_string());
+            return Err(HarnessError::InvalidRequest(
+                "observer belongs to a different session".to_string(),
+            ));
         }
         if binding.observer_id.is_some() {
             crate::bindings::dispose_observer(deps, &binding.id).await;
         }
-        if let Err(e) = store.delete(id).await {
-            return error_result(format!("binding delete failed: {e}"));
-        }
-        return ok_result(&UnobserveResponse { removed: true });
+        store
+            .delete(id)
+            .await
+            .map_err(|e| HarnessError::State(format!("binding delete failed: {e}")))?;
+        return Ok(UnobserveResponse { removed: true });
     }
 
     // No record: already removed (a `once` that fired, or someone else's
     // teardown). `removed: false` is the honest answer, not an error.
-    ok_result(&UnobserveResponse { removed: false })
+    Ok(UnobserveResponse { removed: false })
 }
 
 /// Build the durable binding an observe describes, create ONE observer aimed
@@ -1250,7 +1407,16 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
              what a child writes, arm this BEFORE \
              `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
-             \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. An agent observes only \
+             \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. To be woken when \
+             another iii session's turn ends (success or error; not a child you spawn, whose \
+             report wakes you), observe `session::on-status-changed` with `\"filters\": {{ \
+             \"input.session_id\": {{ \"$eq\": \"<session>\" }}, \"input.previous_status\": \
+             {{ \"$eq\": \"working\" }}, \"input.status\": {{ \"$in\": [\"done\", \"error\"] }} }}`, \
+             then read its reply with `harness::status` and `verbose: true` (a failed turn's \
+             reason is in `result_error` and `failure`); it is final only when its `status` is \
+             terminal and `expects_wake` is false, else observe again; when the read right after \
+             arming is already final, `harness::unobserve` that observer. Of \
+             harness functions, an agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
              the children it names under the `<session_id>-` prefix.",
             crate::timer::ON_TIMER_FN,
@@ -2265,6 +2431,17 @@ pub(crate) mod tests {
                 "{id} must point at the medium instead: {err}"
             );
             assert!(
+                err.contains("`session::on-status-changed`")
+                    && err.contains("input.session_id")
+                    && err.contains("\"input.previous_status\": { \"$eq\": \"working\" }")
+                    && err.contains("\"input.status\": { \"$in\": [\"done\", \"error\"] }")
+                    && err.contains("`verbose: true`")
+                    && err.contains("`expects_wake` is false")
+                    && err.contains("`result_error` and `failure`")
+                    && err.contains("when the read right after arming is already final, `harness::unobserve` that observer"),
+                "{id} must name the status change that ends another session's turn: {err}"
+            );
+            assert!(
                 err.contains("BEFORE `harness::spawn`")
                     && err.contains("\"function_id\": \"state::on-changed\"")
                     && err.contains("\"input.key\": { \"$eq\""),
@@ -3053,6 +3230,7 @@ pub(crate) mod tests {
         // Re-entering the pipeline for the caller's own session would wait on
         // the session lock the running step holds across tool execution.
         crate::functions::FUNCTION_CALL_ID,
+        crate::functions::FUNCTION_RESOLVE_ID,
         "provider-openai-codex::state::future-operation",
         // Its payload names a binding: a direct call would deliver into it.
         crate::functions::observer_deliver::DELIVER_ID,
@@ -3065,13 +3243,37 @@ pub(crate) mod tests {
         crate::functions::TEARDOWN_ID,
         // Another harness's turn controls, and the calls its worker makes
         // back: an agent must not drive an agent that runs with its own
-        // permissions. The probe starts processes.
+        // permissions. The probe and the session preview start processes.
         "acp-x::harness::turn",
         "claude::harness::cancel",
         "a::harness::answer",
+        "acp-x::harness::steer",
+        // Another harness's background shells and monitors (H26).
+        "claude-code::background::stop",
+        "acp-x::background::read",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
+        // Only the worker an answer went to reports its relay; the Needs-you
+        // index and its approval target are the person's (permission-requests).
+        crate::ask_store::RELAY_ID,
+        crate::needs_you::LIST_ID,
+        crate::needs_you::approvals::ON_APPROVAL_ID,
         "acp-client::agents::probe",
+        "acp-client::sessions::preview",
+        "claude-code::sessions::list",
+        "claude-code::on-session-deleted",
+        // A foreign harness's release, adopt and session list, moving a chat,
+        // and its hand-off text (refused as a prefix) are the person's and the
+        // agent worker's.
+        "claude::harness::release",
+        "claude::harness::adopt",
+        "acp-x::harness::sessions",
+        "harness::switch",
+        "harness::handoff::render",
+        "harness::handoff::later",
+        // They reach a foreign harness's adopt one hop later.
+        "ade::conversations::import",
+        "ade::conversations::attach",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -3231,6 +3433,7 @@ pub(crate) mod tests {
             (crate::functions::SEND_ID, &other_send),
             (crate::functions::SPAWN_ID, &observe),
             (crate::functions::ASK_ID, &observe),
+            (crate::todo::TODO_ID, &observe),
         ] {
             // No engine is connected: a dispatched call would wait or fail in transport.
             let result = tokio::time::timeout(
@@ -3276,17 +3479,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn todo_is_a_harness_control() {
+        assert!(is_harness_control("harness::todo"));
+    }
+
+    #[test]
     fn agents_cannot_call_foreign_harness_controls() {
         for id in [
             "acp-x::harness::turn",
             "claude::harness::cancel",
             "a::harness::answer",
+            "acp-x::harness::steer",
+            "claude-code::harness::steer",
+            "claude-code::background::list",
+            "claude-code::background::read",
+            "claude-code::background::stop",
+            "claude-code::background::on-changed",
+            "acp-x::background::list",
+            "acp-x::background::stop",
             "harness::turn::report",
             "harness::ask::open",
             "acp-client::agents::probe",
+            "acp-client::sessions::preview",
+            "claude-code::sessions::list",
+            "claude-code::on-session-deleted",
+            "claude::harness::release",
+            "claude::harness::adopt",
+            "acp-x::harness::sessions",
+            "session::set-harness",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
+        assert!(is_foreign_harness_control("claude::harness::release"));
+        assert!(is_foreign_harness_control("claude::harness::adopt"));
+        assert!(is_foreign_harness_control("acp-x::harness::sessions"));
+        assert!(is_foreign_harness_control("acp-x::harness::steer"));
+        assert!(is_foreign_harness_control("acp-x::background::stop"));
+        assert!(is_foreign_harness_control("acp-x::background::on-changed"));
         // This harness's own turn step is not another harness's control.
         assert!(!is_foreign_harness_control("harness::turn"));
         assert!(!agent_call_forbidden("harness::turn"));
@@ -3975,16 +4204,73 @@ pub(crate) mod tests {
         );
     }
 
-    /// The registered functions only answer calls that bypassed the turn
-    /// loop, which have no session to observe for.
+    /// A direct call has no calling turn to take its session from: it must
+    /// name one, and is refused before any engine read when it does not.
     #[tokio::test]
-    async fn direct_calls_outside_a_turn_are_refused_with_the_way_out() {
-        let err = direct_handle::<ObserveResponse>(OBSERVE_ID)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("runs only from a turn"), "{err}");
-        assert!(err.contains("iii.observe"), "{err}");
-        assert!(err.contains("harness::observers::dispose"), "{err}");
+    async fn direct_calls_without_a_session_id_are_refused_with_the_way_out() {
+        let deps = disconnected_deps();
+        for session in [json!(null), json!("")] {
+            let observe = serde_json::from_value::<DirectObserveRequest>(json!({
+                "session_id": session, "function_id": STATE_ON_CHANGED_FN
+            }))
+            .unwrap();
+            let err = direct_observe(&deps, observe)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("harness::observe outside a turn needs `session_id`"),
+                "{err}"
+            );
+            let unobserve = serde_json::from_value::<DirectUnobserveRequest>(
+                json!({ "session_id": session, "id": "sub_1" }),
+            )
+            .unwrap();
+            let err = direct_unobserve(&deps, unobserve)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("harness::unobserve outside a turn needs `session_id`"),
+                "{err}"
+            );
+        }
+    }
+
+    /// The direct contract is the in-turn one plus `session_id`, read with
+    /// the same field rules, and tolerant of the keys the engine injects.
+    #[test]
+    fn the_direct_request_is_the_in_turn_one_plus_the_session() {
+        let req = serde_json::from_value::<DirectObserveRequest>(json!({
+            "session_id": "s1", "function_id": STATE_ON_CHANGED_FN, "_caller_worker_id": "w",
+            "lifecycle": { "max_fires": 2, "expires_in_ms": 1234 }
+        }))
+        .unwrap();
+        assert_eq!(req.session_id.as_deref(), Some("s1"));
+        let lifecycle = req.observe.lifecycle.unwrap();
+        assert_eq!(
+            (lifecycle.max_fires, lifecycle.expires_in_ms),
+            (Some(2), Some(1234))
+        );
+        let err = serde_json::from_value::<DirectObserveRequest>(json!({
+            "session_id": "s1", "function_id": STATE_ON_CHANGED_FN,
+            "lifecycle": { "expires_at": 1 }
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("expires_at"), "{err}");
+        let req = serde_json::from_value::<DirectUnobserveRequest>(
+            json!({ "session_id": "s1", "id": "sub_1", "_caller_worker_id": "w" }),
+        )
+        .unwrap();
+        assert_eq!(req.unobserve.id, "sub_1");
+
+        // The model-visible contract never offers a session to observe for.
+        for id in [OBSERVE_ID, UNOBSERVE_ID] {
+            let (_, schema) = control_contract(id).unwrap();
+            assert!(schema["properties"].get("session_id").is_none(), "{id}");
+        }
+        let direct = crate::surface::schema_value::<DirectObserveRequest>();
+        assert!(direct["properties"].get("session_id").is_some());
+        assert!(direct["properties"].get("function_id").is_some());
     }
 }

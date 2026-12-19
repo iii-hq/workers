@@ -21,6 +21,8 @@ import type { TranscriptEvent } from './types'
 const LOCAL_FN = 'iii::voice-ui::transcript'
 const MAX_INFLIGHT_PUSHES = 4
 const FLUSH_PUSHES_MS = 2000
+/** Chunks kept while the session is still opening: 30 s of audio. */
+const MAX_EARLY_CHUNKS = 300
 
 export type DictationStatus = 'idle' | 'starting' | 'listening' | 'stopping' | 'error'
 
@@ -118,6 +120,8 @@ export class DictationController {
   private opening: StartAttempt | null = null
   private stopPromise: Promise<string> | null = null
   private stopMode: { discard: boolean; opening: StartAttempt | null } | null = null
+  /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
+  private lastDiscard = false
   private generation = 0
   private seq = 0
   private inflight = 0
@@ -127,6 +131,9 @@ export class DictationController {
   constructor(private readonly host: Host) {}
 
   getState = (): DictationReduceState => this.state
+
+  /** Set before the state that ends a dictation is published, so a listener reads it with that state. */
+  lastEndDiscarded = (): boolean => this.lastDiscard
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -283,28 +290,51 @@ export class DictationController {
         this.set(this.stopping && event.kind !== 'error' ? { ...next, status: 'stopping' } : next)
       })
       this.offHandler = () => { active = false; off() }
-      const res = await dictationStart(this.host.iii, {
-        output_function_id: `${LOCAL_FN}::${this.host.iii.browserId}`,
-      })
-      if (obsolete()) {
-        // Stop can finish before the server responds. Retire only that late session.
-        await dictationStop(this.host.iii, attempt.discard
-          ? { session_id: res.session_id, discard: true } : { session_id: res.session_id }).catch(() => undefined)
-        return
-      }
-      this.sessionId = res.session_id
-      // Stop can be requested while the worker is loading its streaming model.
-      if (this.stopping) return
-      const capture = await startCapture({
+      // The microphone opens alongside the session, not after it: still
+      // inside the tap's gesture (iOS only starts audio there), and the words
+      // spoken while the worker answers wait in the queue (it drains once the
+      // session id is here) instead of being lost.
+      const opening = startCapture({
         onChunk: ({ pcm16 }) => {
-          if (obsolete() || this.sessionId !== res.session_id) return
+          if (obsolete()) return
           if (this.starting && this.stopping) return
+          if (!this.sessionId && this.queue.length >= MAX_EARLY_CHUNKS) return
           const seq = this.seq++
           this.queue.push({ seq, pcm16Base64: base64FromInt16(pcm16) })
           this.drainQueue()
           if (this.state.status === 'listening') this.setLevel(levelFromPcm16(pcm16))
         },
       })
+      opening.catch(() => undefined)
+      // Whatever happens to this attempt, a microphone that opens late is released.
+      const releaseLate = () => {
+        opening.then((capture) => capture.stop()).catch(() => undefined)
+      }
+      let res: Awaited<ReturnType<typeof dictationStart>>
+      try {
+        res = await dictationStart(this.host.iii, {
+          output_function_id: `${LOCAL_FN}::${this.host.iii.browserId}`,
+        })
+      } catch (err) {
+        releaseLate()
+        throw err
+      }
+      if (obsolete()) {
+        // Stop can finish before the server responds. Retire only that late session.
+        releaseLate()
+        await dictationStop(this.host.iii, attempt.discard
+          ? { session_id: res.session_id, discard: true } : { session_id: res.session_id }).catch(() => undefined)
+        return
+      }
+      this.sessionId = res.session_id
+      // The audio captured while the session opened goes now.
+      this.drainQueue()
+      // Stop can be requested while the worker is loading its streaming model.
+      if (this.stopping) {
+        releaseLate()
+        return
+      }
+      const capture = await opening
       if (obsolete() || this.sessionId !== res.session_id) {
         // Permission may resolve after cancellation, closure or a newer start.
         await capture.stop()
@@ -339,6 +369,7 @@ export class DictationController {
     // the screen lease again.
     if (!this.sessionId && !this.capture && !this.opening && !this.starting) {
       const text = discard ? '' : this.state.committed.join(' ')
+      this.lastDiscard = discard
       this.set(discard ? { ...initialDictationReduceState }
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '' })
       return Promise.resolve(text)
@@ -370,12 +401,14 @@ export class DictationController {
       const res = sessionId ? await dictationStop(this.host.iii,
         mode.discard ? { session_id: sessionId, discard: true } : { session_id: sessionId }) : null
       this.releaseSession()
+      this.lastDiscard = mode.discard
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '' })
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()
+      this.lastDiscard = mode.discard
       this.set((s) => ({ ...(mode.discard ? initialDictationReduceState : s), status: 'error', partial: '', error: errorMessage(err) }))
       return mode.discard ? '' : this.state.committed.join(' ')
     }

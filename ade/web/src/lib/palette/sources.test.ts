@@ -37,6 +37,11 @@ describe('parseQuery', () => {
     const parsed = parseQuery('split', 'all')
     expect(parsed.text).toBe('split')
     expect(parsedKinds('split', 'all')).toEqual(BARE_SEARCH_KINDS)
+    // Only a typed query under All is the search opted-in sources join.
+    expect(parseQuery('split', 'all').bare).toBe(true)
+    expect(parseQuery('', 'all').bare).toBe(false)
+    expect(parseQuery('split', 'page').bare).toBe(false)
+    expect(parseQuery('>split', 'all').bare).toBe(false)
     expect(parsed.kinds?.has('file')).toBe(false)
     expect(parsed.kinds?.has('function')).toBe(false)
   })

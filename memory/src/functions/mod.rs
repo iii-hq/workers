@@ -109,10 +109,12 @@ pub const CONVERSATIONS_DESC: &str = "Search a bank's past conversations for wha
      ran in that bank, never the calling session, a sub-agent, an automation or test session, \
      or tool output. Every query word must match (as a word's start or a typo away) \
      somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 \
-     characters cut around the query's longest word. Lines are quotes, not memories: verify \
-     them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
+     characters cut around the query's longest word, with the date it was written. When that line \
+     does not hold the answer, call again with its session_id and entry_id: the conversation \
+     around it comes back, the user's messages first, 500 characters each and 12,000 in all. \
+     Lines are quotes, not memories: verify them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
      never from an automation or test session. A bank created again under a deleted bank's \
-     name finds only messages written after its latest deletion. retrieval \
+     name finds only messages written after its latest deletion, and reads around none. retrieval \
      session-search-unavailable (no lines, NOT \"no match\") means session-manager did not \
      answer or cannot filter by bank.";
 

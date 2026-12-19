@@ -58,6 +58,7 @@ fn recent(n: usize) -> RecentProject {
         environment_name: Some("production".into()),
         mode: WorkspaceMode::Worktree,
         used_at: "2026-11-29T12:00:00Z".into(),
+        missing: false,
     }
 }
 

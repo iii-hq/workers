@@ -310,6 +310,10 @@ pub async fn require_engine() -> Option<Engine> {
 
 pub type CallLog = Arc<Mutex<Vec<Value>>>;
 
+/// A session the fake `session::get` answers only after 5 s, for tests of
+/// the hold's session-context budget.
+pub const SLOW_SESSION_ID: &str = "s_slow_session";
+
 /// How the booted stack's inline permission `rules` are set. The gate
 /// evaluates `WorkerConfig::rules` directly (no policy worker), so a test
 /// drives it by overriding that list in the config snapshot.
@@ -332,6 +336,11 @@ pub struct BootOpts {
     /// Test-only replacement written while the fake function resolver runs,
     /// modeling a post-call hook that parks the same call again.
     pub function_resolve_replacement: Option<Value>,
+    /// When true, the fake `harness::function::resolve` fails every call.
+    pub function_resolve_fails: bool,
+    /// When true, the fake `harness::function::resolve` answers
+    /// `resolved: false`, as the harness does for a call already settled.
+    pub function_resolve_settled: bool,
 }
 
 impl Default for BootOpts {
@@ -347,6 +356,8 @@ impl BootOpts {
             rules: RulesOverride::Empty,
             real_harness: false,
             function_resolve_replacement: None,
+            function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -356,6 +367,8 @@ impl BootOpts {
             rules: RulesOverride::Empty,
             real_harness: true,
             function_resolve_replacement: None,
+            function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -365,6 +378,8 @@ impl BootOpts {
             rules: RulesOverride::Custom(vec![json!("*")]),
             real_harness: false,
             function_resolve_replacement: None,
+            function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -374,6 +389,8 @@ impl BootOpts {
             rules: RulesOverride::Custom(vec![json!(function_id.into())]),
             real_harness: false,
             function_resolve_replacement: None,
+            function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -383,6 +400,8 @@ impl BootOpts {
             rules: RulesOverride::Custom(vec![json!(format!("!{}", function_id.into()))]),
             real_harness: false,
             function_resolve_replacement: None,
+            function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -392,6 +411,8 @@ impl BootOpts {
             rules: RulesOverride::Custom(rules),
             real_harness: false,
             function_resolve_replacement: None,
+            function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
@@ -401,11 +422,25 @@ impl BootOpts {
             rules: RulesOverride::Shipped,
             real_harness: false,
             function_resolve_replacement: None,
+            function_resolve_fails: false,
+            function_resolve_settled: false,
         }
     }
 
     pub fn replacing_pending_on_resolve(mut self, replacement: Value) -> Self {
         self.function_resolve_replacement = Some(replacement);
+        self
+    }
+
+    /// The fake `harness::function::resolve` fails every call.
+    pub fn failing_function_resolve(mut self) -> Self {
+        self.function_resolve_fails = true;
+        self
+    }
+
+    /// The fake `harness::function::resolve` answers `resolved: false`.
+    pub fn settled_function_resolve(mut self) -> Self {
+        self.function_resolve_settled = true;
         self
     }
 }
@@ -419,6 +454,9 @@ pub struct TestStack {
     pub config: ConfigCell,
     /// Requests received by the fake `harness::function::resolve`.
     pub harness_calls: CallLog,
+    /// The pending record of each call's key, as stored when the fake
+    /// `harness::function::resolve` received the call.
+    pub pending_at_resolve: CallLog,
     /// `approval::on-pending-created` events, delivered as output.
     pub created: CallLog,
     /// `approval::on-pending-resolved` events, delivered as output.
@@ -520,18 +558,35 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     functions::register_all(&iii, &deps);
 
     let harness_calls: CallLog = Arc::default();
+    let pending_at_resolve: CallLog = Arc::default();
     if !opts.real_harness {
         let log = harness_calls.clone();
+        let seen = pending_at_resolve.clone();
         let iii_for_resolve = iii.clone();
         let replacement = opts.function_resolve_replacement.clone();
+        let fails = opts.function_resolve_fails;
+        let settled = opts.function_resolve_settled;
         iii.register_function(
             "harness::function::resolve",
             RegisterFunction::new_async(move |req: Value| {
                 let log = log.clone();
+                let seen = seen.clone();
                 let iii = iii_for_resolve.clone();
                 let replacement = replacement.clone();
                 async move {
                     log_push(&log, req.clone());
+                    let key = format!(
+                        "{}/{}",
+                        req["session_id"].as_str().unwrap_or("s_1"),
+                        req["function_call_id"].as_str().unwrap_or("c_1")
+                    );
+                    log_push(
+                        &seen,
+                        state_get(&iii, crate::pending::PENDING_SCOPE, &key).await,
+                    );
+                    if fails {
+                        return Err(iii_sdk::errors::Error::Handler("boom".into()));
+                    }
                     let has_replacement = replacement.is_some();
                     if let Some(replacement) = replacement {
                         let session_id = req["session_id"].as_str().unwrap_or("s_1");
@@ -545,8 +600,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                         .await;
                     }
                     Ok::<_, iii_sdk::errors::Error>(json!({
-                        "resolved": true,
-                        "turn_resumed": !has_replacement,
+                        "resolved": !settled,
+                        "turn_resumed": !has_replacement && !settled,
                     }))
                 }
             }),
@@ -561,6 +616,9 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                     .get("session_id")
                     .and_then(Value::as_str)
                     .unwrap_or("s_1");
+                if session_id == SLOW_SESSION_ID {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
                 Ok::<_, iii_sdk::errors::Error>(json!({ "meta": {
                     "session_id": session_id,
                     "title": "Integration session",
@@ -670,6 +728,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         deps,
         config,
         harness_calls,
+        pending_at_resolve,
         created,
         resolved,
         _harness_workers: harness_workers,

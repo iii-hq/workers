@@ -8,7 +8,129 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TokenStatus": {
+        "description": "What `auth.test` says about one configured token.",
+        "properties": {
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enterprise_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "True when the token authenticates against Slack.",
+            "type": "boolean"
+          },
+          "team": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "team_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_id": {
+            "description": "The bot user (bot token) or the person (user token) the token acts as.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "WorkspaceStatus": {
+        "description": "One workspace in [`ConfigStatus`].",
+        "properties": {
+          "api_base_url": {
+            "description": "The Slack Web API root it calls.",
+            "type": "string"
+          },
+          "bot": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TokenStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`auth.test` of its bot token, when one is configured."
+          },
+          "configured_tokens": {
+            "description": "The token fields this workspace sets (`bot_token`, `user_token`); never their values.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {
+            "description": "True for the workspace calls without `workspace` use (and the bridge).",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The name a call passes as `workspace`; `default` for the top-level tokens.",
+            "type": "string"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TokenStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`auth.test` of its user token, when one is configured."
+          }
+        },
+        "required": [
+          "api_base_url",
+          "configured_tokens",
+          "default",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
+      "bot": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/TokenStatus"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`auth.test` of the default workspace's bot token, when one is configured."
+      },
       "bot_id": {
         "type": [
           "string",
@@ -21,9 +143,23 @@
           "null"
         ]
       },
+      "bridge_disabled_reason": {
+        "description": "Why a configured bridge transport stays off (no bot token).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "bridge_enabled": {
         "description": "Whether the inbound bridge is enabled (socket or http transport configured).",
         "type": "boolean"
+      },
+      "configured_tokens": {
+        "description": "The default workspace's token fields that are set (`bot_token`, `user_token`), and `app_token` / `signing_secret`; never their values.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "enterprise_id": {
         "type": [
@@ -32,16 +168,25 @@
         ]
       },
       "error": {
+        "description": "The first failure among the configured tokens.",
         "type": [
           "string",
           "null"
         ]
       },
       "ok": {
-        "description": "True when the configured bot_token authenticates against Slack.",
+        "description": "True when every configured Slack token (bot and user, in every workspace) authenticates.",
         "type": "boolean"
       },
+      "secret_errors": {
+        "description": "One actionable reason per configured `secret://` token field that does not resolve (names the field and the secret, never a value).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "team": {
+        "description": "Bot identity (from the bot token), kept for existing consumers.",
         "type": [
           "string",
           "null"
@@ -58,11 +203,31 @@
           "string",
           "null"
         ]
+      },
+      "user": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/TokenStatus"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`auth.test` of the default workspace's user token, when one is configured."
+      },
+      "workspaces": {
+        "description": "Every configured workspace, the default first, with its tokens and the identity of each.",
+        "items": {
+          "$ref": "#/definitions/WorkspaceStatus"
+        },
+        "type": "array"
       }
     },
     "required": [
       "bridge_enabled",
-      "ok"
+      "configured_tokens",
+      "ok",
+      "workspaces"
     ],
     "title": "ConfigStatus",
     "type": "object"

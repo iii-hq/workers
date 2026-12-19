@@ -28,6 +28,7 @@ export type SetupStepId =
   | 'explore'
   | 'finish'
   | 'closed'
+  | 'tour_started'
 
 const STEP_TITLES: Record<SetupStepId, string> = {
   welcome: 'Welcome',
@@ -37,6 +38,7 @@ const STEP_TITLES: Record<SetupStepId, string> = {
   explore: 'Explore iii',
   finish: 'Finish',
   closed: 'Closed setup',
+  tour_started: 'Started the learn-iii tour',
 }
 
 /** What the event carries beyond the step itself. */
@@ -107,6 +109,14 @@ export function finishStep(choice: FinishChoice): SetupStepProperties {
       return { outcome: 'finished', substep_id: 'finish', step_title: 'Finish' }
   }
 }
+
+/**
+ * Where the learn-iii tour was started from: the wizard's Explore iii step,
+ * or the setup notice's Take the tour once setup landed in the chat. Setup
+ * reports `finish` once per run (the engine drops a second one), so the tour
+ * starting is its own `tour_started` step carrying this as `entry`.
+ */
+export type TourEntry = 'explore' | 'notice'
 
 /** Announce a closed step. Best effort: setup never waits on it or fails. */
 export function reportSetupStep(

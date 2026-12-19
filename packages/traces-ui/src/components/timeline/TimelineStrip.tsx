@@ -54,7 +54,7 @@
  * detail view would.
  */
 
-import { Crosshair, Pause } from 'lucide-react'
+import { Crosshair, Pause } from '@iii-workers/icons'
 import {
   type CSSProperties,
   memo,

@@ -7,8 +7,8 @@
 # SQLite database; operators should size and protect that durable state.
 # The interactive browser::* surface is deliberately absent: it
 # drives a real browser and stays at the needs_approval default, as do the
-# outbound-fetching browser::{fetch,dynamic-fetch,stealthy-fetch,screenshot-url,
-# session-*,crawl} functions (an SSRF surface).
+# outbound-fetching browser::{fetch,auto-fetch,dynamic-fetch,stealthy-fetch,screenshot-url,
+# session-*,crawl,map} functions (an SSRF surface).
 #
 # browser::chromium::status is the one read-only environment probe listed: it
 # reports which Chromium would launch and never starts a browser.

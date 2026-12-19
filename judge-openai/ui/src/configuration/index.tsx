@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import {
   Button,
   Chip,
@@ -24,19 +24,19 @@ const limitFields = [
     field: 'max_request_bytes',
     label: 'Maximum request bytes',
     fallback: 8388608,
-    description: 'Maximum encoded JSON bytes per upstream evaluation. Clear to use 8388608 (8 MiB).',
+    description: 'Largest request in bytes. Empty means 8 MiB.',
   },
   {
     field: 'max_response_bytes',
     label: 'Maximum response bytes',
     fallback: 8388608,
-    description: 'Maximum response bytes per evaluation or model listing. Clear to use 8388608 (8 MiB).',
+    description: 'Largest response in bytes. Empty means 8 MiB.',
   },
   {
     field: 'max_timeout_ms',
     label: 'Maximum timeout (ms)',
     fallback: 300000,
-    description: 'Maximum caller timeout, including queue waits and response reading. Clear to use 300000 (5 minutes).',
+    description: 'Longest a call may wait. Empty means 5 minutes.',
   },
 ]
 const knownFields = ['auth', 'api_key', 'model', ...limitFields.map(({ field }) => field)]
@@ -50,11 +50,11 @@ type ModelsReply = { status: 'ok'; models: ModelCard[] } | { status: 'error'; co
 type Engine = Pick<ExtensionIii, 'call'> & Partial<Pick<ExtensionIii, 'on' | 'observe' | 'browserId'>>
 
 const authOptions: SelectOption[] = [
-  { value: 'api_key', label: 'API key', description: 'api_key, a secret:// reference or OPENAI_API_KEY' },
+  { value: 'api_key', label: 'API key', description: 'A saved key or OPENAI_API_KEY' },
   {
     value: 'codex',
     label: 'ChatGPT sign-in via provider-openai-codex (experimental)',
-    description: 'The Codex session; api_key and OPENAI_API_KEY are ignored',
+    description: 'Your ChatGPT sign-in instead of a key',
   },
 ]
 
@@ -185,8 +185,8 @@ export function OpenAiConfigForm({
     return (
       <StatusPanel
         variant="info"
-        headline="Judge OpenAI configuration is supplied as a single value"
-        detail="Edit this value in the configuration source. It is preserved until you replace it with an object."
+        headline="This setting is stored as a single value"
+        detail="Edit it in the configuration source."
       />
     )
   }
@@ -235,7 +235,7 @@ export function OpenAiConfigForm({
   const codexStatus = sourceChanged ? (
     <Chip tone="neutral">{SAVE_TO_CHECK}</Chip>
   ) : catalog === null ? (
-      <Chip tone="neutral">Checking the worker…</Chip>
+      <Chip tone="neutral">Checking the worker</Chip>
     ) : catalogError === 'missing_key' ? (
       <Chip tone="warning">No Codex session reaches the worker</Chip>
     ) : catalogError ? (
@@ -251,8 +251,8 @@ export function OpenAiConfigForm({
       label="Credential source"
       description={
         codex
-          ? 'judge-openai sends the access token of the ChatGPT sign-in held by provider-openai-codex, which must be running and signed in. There is no fallback to an API key. Experimental: whether OpenAI bills or permits this use outside Codex is unverified.'
-          : 'judge-openai sends an OpenAI API key.'
+          ? 'Needs provider-openai-codex running and signed in. Experimental: OpenAI may not allow this use.'
+          : 'Uses an OpenAI API key.'
       }
       error={props.errors?.get('/auth')}
       meta={codex ? codexStatus : undefined}
@@ -270,7 +270,7 @@ export function OpenAiConfigForm({
   const keyStatus = sourceChanged ? (
     <Chip tone="neutral">{SAVE_TO_CHECK}</Chip>
   ) : catalog === null ? (
-      <Chip tone="neutral">Checking the worker…</Chip>
+      <Chip tone="neutral">Checking the worker</Chip>
     ) : catalogError === 'missing_key' ? (
       <Chip tone="warning">No key reaches the worker</Chip>
     ) : catalogError ? (
@@ -285,13 +285,7 @@ export function OpenAiConfigForm({
     <div className="openai-ui-form" ref={rootRef}>
       <SettingsSection
         title="Credentials"
-        description={
-          codex
-            ? 'Where judge-openai gets the credential it sends to OpenAI. Save to apply it.'
-            : SecretField
-              ? 'The key judge-openai sends to OpenAI. Save to apply it.'
-              : 'The key judge-openai sends to OpenAI for decisions and model listing. Saved changes apply to new calls without restarting.'
-        }
+        description="Applies to new calls once saved."
       >
         <SettingsList>
           {authField}
@@ -300,7 +294,7 @@ export function OpenAiConfigForm({
               id="judge-openai-cfg-api_key"
               field="api_key"
               label="API key"
-              description="Overrides OPENAI_API_KEY in the worker's environment. The stored key is never shown; type a new one to replace it, or clear it to fall back to the variable (restart judge-openai after changing the environment)."
+              description="Overrides OPENAI_API_KEY. If you change that variable, restart judge-openai."
               error={props.errors?.get('/api_key')}
               meta={
                 <>
@@ -358,8 +352,8 @@ export function OpenAiConfigForm({
         title="Model"
         description={
           codex
-            ? 'The built-in catalog: the Codex token cannot list models, so a listing here does not prove OpenAI accepts the session.'
-            : 'Supported models as answered by judge-openai::models::list with the saved credentials.'
+            ? 'The built-in catalog. It does not confirm your sign-in works.'
+            : 'Models your saved key can use.'
         }
         action={
           <Button type="button" variant="ghost" size="sm" onClick={refresh} disabled={catalog === null}>
@@ -373,7 +367,7 @@ export function OpenAiConfigForm({
             id="judge-openai-cfg-model"
             field="model"
             label="Default model"
-            description={`Used when an evaluation omits its model. Clear to use ${BUILT_IN_MODEL}.`}
+            description="Used when a call names no model."
             error={props.errors?.get('/model')}
             renderControl={(controlProps) => (
               <Select
@@ -394,7 +388,7 @@ export function OpenAiConfigForm({
       </SettingsSection>
       <SettingsSection
         title="Execution limits"
-        description="Positive integers only. Byte limits are local transport safeguards; provider token limits still apply. Callers can supply a shorter timeout."
+        description="Safety caps for each call."
       >
         <SettingsList>
           {limitFields.map(({ field, label, fallback, description }) => (
@@ -425,19 +419,19 @@ export function OpenAiConfigForm({
         <StatusPanel
           variant="warn"
           headline="No Codex session reaches the worker"
-          detail="Start provider-openai-codex and sign in with ChatGPT in its settings, or switch the credential source to API key. Evaluations and model listing answer missing_key until then."
+          detail="Start provider-openai-codex and sign in with ChatGPT, or switch to an API key."
         />
       ) : catalogError === 'missing_key' ? (
         <StatusPanel
           variant="warn"
           headline="No API key reaches the worker"
-          detail="Save a key above, or export OPENAI_API_KEY in the judge-openai process and restart it. Evaluations and model listing answer missing_key until then."
+          detail="Save a key above, or set OPENAI_API_KEY and restart judge-openai."
         />
       ) : catalogError ? (
         <StatusPanel
           variant="warn"
           headline="Could not list models"
-          detail={`${catalogError}. The stored model stays selectable; retry once the provider answers.`}
+          detail={`${catalogError}. Your saved model is kept.`}
           action={
             <Button type="button" variant="ghost" size="sm" onClick={refresh}>
               Retry

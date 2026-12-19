@@ -400,6 +400,7 @@ mod tests {
             output: Some(12.0),
             cache_read: None,
             cache_write: None,
+            tiers: None,
         };
         let chunk = |tier: &str| {
             serde_json::json!({

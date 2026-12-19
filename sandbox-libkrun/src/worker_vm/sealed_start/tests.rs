@@ -172,9 +172,16 @@ async fn inert_boot(
     })
     .await;
     if let Ok((released, mut peer)) = result {
-        let mut forward = std::pin::pin!(released.forward());
+        let (end, ended) = tokio::sync::oneshot::channel();
+        let mut end = Some(end);
+        let mut forward = std::pin::pin!(released.forward_until(async move {
+            ended.await.unwrap_or(Err(control::Error::Disconnected))
+        }));
         loop {
-            let byte = tokio::select! { _ = &mut forward => None, b = peer.read_u8() => b.ok() };
+            let byte = tokio::select! {
+                _ = &mut forward => None,
+                b = peer.read_u8() => b.ok(),
+            };
             match byte {
                 // 'V': the view ends (the VMM, or the jail's view helper), while
                 // the boot owner still runs, as it does before it retires its leaf.
@@ -190,12 +197,26 @@ async fn inert_boot(
                 // itself: 1 after a memory-limit kill (a signal keeps no
                 // code); a workload's own code is passed on instead.
                 Some(b'N') => std::process::exit(1),
-                // 'E': the workload ends by itself; control closes as the boot owner exits.
-                Some(b'E') => {
-                    if let Some(proof) = proof.take() {
-                        proof().unwrap();
+                // 'E' or 'C': the workload ends by itself with code 0 or 3. The boot
+                // owner sends its last page and end record, then exits with that
+                // code; with no record, 1 for an exit 0.
+                Some(own @ (b'E' | b'C')) => {
+                    let ended = if own == b'E' {
+                        if let Some(proof) = proof.take() {
+                            proof().unwrap();
+                        }
+                        Ok(())
+                    } else {
+                        Err(control::Error::Ended(std::num::NonZeroU8::new(3)))
+                    };
+                    let _ = end.take().expect("one end").send(ended);
+                    match (&mut forward).await {
+                        Ok(()) => return,
+                        Err(control::Error::Ended(code)) => {
+                            std::process::exit(code.map_or(1, |code| code.get().into()))
+                        }
+                        Err(_) => break,
                     }
-                    return;
                 }
                 _ => break,
             }
@@ -900,7 +921,9 @@ async fn received(notices: &mut tokio::sync::broadcast::Receiver<WorkerSealBreac
 
 /// After the confirmed reap of a stop, the run's final page: every event read
 /// to EOF, under the same authorization as a live page. A run that ended by
-/// itself in order has one too; a lost control stream has none.
+/// itself in order has one too: its code, 0 too, after the boot owner's end
+/// record of it. A lost control stream, or a code without that record, has
+/// none.
 #[tokio::test]
 async fn seal_events_after_reap_answers_the_final_page() {
     if !isolated("seal_events_after_reap_answers_the_final_page") {
@@ -914,6 +937,8 @@ async fn seal_events_after_reap_answers_the_final_page() {
         for (key, end) in [
             ("stopped", None),
             ("exited", Some(b'E')),
+            ("crashed", Some(b'C')),
+            ("unrecorded", Some(b'N')),
             ("lost", Some(b'X')),
         ] {
             let req = f.req(key, None, false);
@@ -942,11 +967,15 @@ async fn seal_events_after_reap_answers_the_final_page() {
                 vm.ended.borrow().is_some(),
                 "{key}: answered before the reap"
             );
-            if key == "lost" {
-                assert!(page.is_err());
+            let code = vm.ended.borrow().and_then(|e| e.exit_code);
+            if matches!(key, "lost" | "unrecorded") {
+                assert!(page.is_err(), "{key}");
                 continue;
             }
-            let page = page.unwrap();
+            if key == "crashed" {
+                assert_eq!(code, Some(3), "{key}: the workload's own code");
+            }
+            let page = page.unwrap_or_else(|e| panic!("{key}: {e}"));
             assert_eq!(
                 (page.events.len(), page.next, page.dropped),
                 (1, 1, 0),

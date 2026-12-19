@@ -92,6 +92,7 @@ fn pricing(id: &str) -> Option<Pricing> {
         output: Some(output),
         cache_read: Some(cached),
         cache_write: None, // implicit caching has no write charge
+        tiers: None,
     })
 }
 

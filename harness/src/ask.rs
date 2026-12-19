@@ -19,7 +19,7 @@ use crate::types::content::ContentBlock;
 pub const MIN_QUESTIONS: usize = 1;
 /// Most questions one `harness::ask` call may carry.
 pub const MAX_QUESTIONS: usize = 4;
-/// Fewest options a question may offer (the UI adds a free-text "Other").
+/// Fewest options a question may offer (the UI adds a free-text "Something else").
 pub const MIN_OPTIONS: usize = 2;
 /// Most options a question may offer.
 pub const MAX_OPTIONS: usize = 4;
@@ -27,6 +27,94 @@ pub const MAX_OPTIONS: usize = 4;
 pub const MAX_LABEL_CHARS: usize = 80;
 /// Milliseconds in one `expires_in_min` minute.
 pub const MILLIS_PER_MINUTE: u64 = 60_000;
+/// Largest `permission`, `trust` or `terminal` object a worker's card may
+/// carry, as compact JSON (permission-requests D10).
+pub const MAX_CARD_OBJECT_BYTES: usize = 16 * 1024;
+
+/// The v2 objects of a harness worker's card (permission-requests D9, D10):
+/// what a permission request wants to do, a folder-trust request, or a
+/// dialog the agent waits on in its terminal. The harness carries them as
+/// given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`],
+/// into the entry `harness::ask::list` and the ask events return; it reads
+/// only what the Needs-you index shows (`plain`, `risk.level`, `choices`,
+/// `subagent`; `display`, `path`). Only `harness::ask::open` takes them: a
+/// model's `harness::ask` has no such fields, so it cannot pose as one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CardObjects {
+    /// Permission card v2: `{v: 2, kind, kind_label, tool, plain, details,
+    /// risk, choices, always, subagent, project, host, request_id,
+    /// tool_use_id, asked_ms}`. The question's option labels are its
+    /// choices' labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<serde_json::Map<String, Value>>,
+    /// Trust card v2: `{v: 2, path, display, first_time, fresh_clone?,
+    /// outside_projects, found, risk, choices}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<serde_json::Map<String, Value>>,
+    /// Terminal card: `{v: 1, reason, attach, dialog}`, for a dialog the
+    /// agent shows in its terminal with no card of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<serde_json::Map<String, Value>>,
+}
+
+impl CardObjects {
+    pub fn is_empty(&self) -> bool {
+        self.permission.is_none() && self.trust.is_none() && self.terminal.is_none()
+    }
+
+    /// The objects by name, in a fixed order.
+    fn named(&self) -> [(&'static str, Option<&serde_json::Map<String, Value>>); 3] {
+        [
+            ("permission", self.permission.as_ref()),
+            ("trust", self.trust.as_ref()),
+            ("terminal", self.terminal.as_ref()),
+        ]
+    }
+
+    /// At most one object, each at most [`MAX_CARD_OBJECT_BYTES`] as JSON.
+    pub fn validate(&self) -> Result<(), String> {
+        let present: Vec<&str> = self
+            .named()
+            .iter()
+            .filter(|(_, object)| object.is_some())
+            .map(|(name, _)| *name)
+            .collect();
+        if present.len() > 1 {
+            return Err(format!(
+                "a card carries at most one of permission, trust and terminal (got {})",
+                present.join(", ")
+            ));
+        }
+        for (name, object) in self.named() {
+            let Some(object) = object else { continue };
+            let bytes = serde_json::to_vec(object).map_or(usize::MAX, |json| json.len());
+            if bytes > MAX_CARD_OBJECT_BYTES {
+                return Err(format!(
+                    "{name} must be at most {MAX_CARD_OBJECT_BYTES} bytes as JSON (got {bytes})"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A harness worker's card for `harness::ask::open`: the generic question
+/// any client can answer, plus at most one v2 object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardRequest {
+    #[serde(flatten)]
+    pub ask: AskRequest,
+    #[serde(flatten)]
+    pub card: CardObjects,
+}
+
+impl CardRequest {
+    /// [`validate`] on the question, then [`CardObjects::validate`].
+    pub fn validate(&self) -> Result<(), String> {
+        validate(&self.ask)?;
+        self.card.validate()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AskRequest {
@@ -122,16 +210,18 @@ pub struct AskQuestion {
     /// a long one with an ellipsis and the whole text on hover.
     #[schemars(length(min = 1))]
     pub header: String,
-    /// The question, shown as a heading above the options. Lead with the
-    /// question itself in one short sentence; any context after it is shown
-    /// smaller and folds when long.
+    /// The question, shown as a heading above the options. Lead with one
+    /// complete question the user can answer without reading anything else:
+    /// name what is decided (`Build the release notes now?`, `Which runner
+    /// should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any
+    /// context after it is shown smaller and folds when long.
     #[schemars(length(min = 1))]
     pub question: String,
     /// Let the user pick several options (checkboxes) instead of one.
     #[serde(default)]
     pub multi_select: bool,
-    /// 2-4 discrete choices; do not add an "Other" option, the UI adds a
-    /// free-text one.
+    /// 2-4 discrete choices; do not add an "Other" or "Something else" option,
+    /// the UI adds a free-text one.
     #[schemars(length(min = 2, max = 4))]
     pub options: Vec<AskOption>,
 }
@@ -179,6 +269,10 @@ pub struct AskResponse {
     pub expires_in_min: Option<u64>,
     #[serde(default, skip_serializing_if = "AskExpiry::is_block")]
     pub on_expiry: AskExpiry,
+    /// A harness worker's v2 object (`harness::ask::open`); none on a
+    /// model's ask.
+    #[serde(flatten)]
+    pub card: CardObjects,
 }
 
 /// Check a request against the `harness::ask` limits. The error names the
@@ -350,6 +444,7 @@ pub fn awaiting_result(
             about: req.about.clone(),
             expires_in_min: req.expires_in_min,
             on_expiry: req.on_expiry.clone(),
+            card: CardObjects::default(),
         }),
     }
 }
@@ -358,8 +453,8 @@ pub fn awaiting_result(
 const AWAITING_TEXT: &str = "The questions are now shown to the user as a card of options. \
      Their answer arrives as their next message, one `Header: answer` line per question. \
      A question the user skipped reads `Header: (skipped)`: decide that one yourself. \
-     The user may also dismiss the whole card; a notice then arrives instead of answers, \
-     and you go on with your best judgement. \
+     The user may also dismiss the whole card; a notice naming its questions then arrives \
+     instead of answers, and you go on with your best judgement on those. \
      Do not repeat the questions in text. Keep working if you can; withdraw the question \
      if it no longer needs an answer.";
 
@@ -936,6 +1031,98 @@ mod tests {
         assert_eq!(
             req,
             serde_json::from_value::<AskRequest>(contract_example()).unwrap()
+        );
+    }
+
+    fn card_request(extra: serde_json::Value) -> CardRequest {
+        let mut value = json!({"questions":[{"header":"Permission","question":"Run npm test",
+            "options":[{"label":"Allow once"},{"label":"Deny"}]}],"about":{"class":"security"}});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    // Prevents: a worker's v2 card losing its object between harness::ask::open
+    // and the entry every client reads (permission-requests D9, P4).
+    #[test]
+    fn a_card_request_keeps_its_v2_object_as_given() {
+        let permission = json!({"v": 2, "kind": "shell", "plain": "Run npm test in acme-web",
+            "risk": {"level": "normal", "marks": []}, "future_field": {"kept": true}});
+        let req = card_request(json!({ "permission": permission }));
+        assert_eq!(req.ask.questions[0].header, "Permission");
+        assert_eq!(
+            req.card
+                .permission
+                .as_ref()
+                .map(|p| Value::Object(p.clone())),
+            Some(permission.clone())
+        );
+        assert_eq!(req.validate(), Ok(()));
+        // And it serializes back flat, next to the question.
+        let wire = serde_json::to_value(&req).unwrap();
+        assert_eq!(wire["permission"], permission);
+        assert!(wire.get("trust").is_none() && wire.get("terminal").is_none());
+    }
+
+    // Prevents: a model's harness::ask posing as a permission or trust card: its
+    // tool schema has no such fields, and the fields it sends are dropped.
+    #[test]
+    fn a_models_ask_cannot_carry_a_card_object() {
+        let schema = crate::surface::schema_value::<AskRequest>();
+        for field in ["permission", "trust", "terminal"] {
+            assert!(schema["properties"].get(field).is_none(), "{field}");
+        }
+        let req = decide(
+            0,
+            false,
+            false,
+            &json!({"questions": [{"header": "Permission", "question": "Run ls?",
+                "options": [{"label": "Allow once"}, {"label": "Deny"}]}],
+                "permission": {"v": 2, "plain": "Run ls"}}),
+        )
+        .unwrap();
+        let result = awaiting_result("s", "t", "q", &req);
+        assert!(
+            result.details.get("permission").is_none(),
+            "{}",
+            result.details
+        );
+    }
+
+    // Prevents: one card carrying two kinds at once, or an object large enough
+    // to bloat every ask event and list (permission-requests D10).
+    #[test]
+    fn a_card_takes_one_object_of_at_most_16_kib() {
+        let two = card_request(json!({"permission": {"v": 2}, "terminal": {"v": 1}}));
+        assert_eq!(
+            two.validate(),
+            Err(
+                "a card carries at most one of permission, trust and terminal (got permission, terminal)"
+                    .into()
+            )
+        );
+        // 16 KiB exactly passes; one byte more is refused.
+        let fill = |len: usize| "x".repeat(len - r#"{"v":2,"d":""}"#.len());
+        let at_cap = card_request(json!({"trust": {"v": 2, "d": fill(MAX_CARD_OBJECT_BYTES)}}));
+        assert_eq!(at_cap.validate(), Ok(()));
+        let over = card_request(json!({"trust": {"v": 2, "d": fill(MAX_CARD_OBJECT_BYTES + 1)}}));
+        assert_eq!(
+            over.validate(),
+            Err(format!(
+                "trust must be at most {MAX_CARD_OBJECT_BYTES} bytes as JSON (got {})",
+                MAX_CARD_OBJECT_BYTES + 1
+            ))
+        );
+        // A non-object is a type error, before any limit.
+        let err = serde_json::from_value::<CardRequest>(json!({"questions": [], "terminal": "x"}))
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid type"), "{err}");
+        // The question's own limits still apply.
+        assert_eq!(
+            card_request(json!({"questions": []})).validate(),
+            Err("questions must have 1-4 entries (got 0)".to_string())
         );
     }
 }

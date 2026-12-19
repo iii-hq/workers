@@ -20,13 +20,14 @@ import {
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { Library as LibraryIcon } from 'lucide-react'
+import { Library as LibraryIcon } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { kitsApi, useKitsChange } from '../kits/api'
 import { type KitsRoute, KitsView } from '../kits/KitsView'
 import { ago } from '../lib/format'
 import { AgentForm, AgentFormSkeleton, TokenIcon } from './agent-fields'
 import { type BrowserAdapter, CollectionBrowser } from './browser'
+import { PAGE_TITLE } from './title'
 
 interface SkillRow {
   id: string
@@ -213,6 +214,7 @@ export const agentsAdapter: BrowserAdapter = {
   emptyListTitle: 'No agents yet',
   emptyListBody: 'Create one to give a chat its own instructions, model and skills.',
   duplicate: true,
+  baseKey: 'extends',
   async list(host) {
     const out = await host.iii.call<{ agents: AgentRow[] }>('directory::agents::list')
     return (out.agents ?? []).map((a) => ({
@@ -277,9 +279,10 @@ const ADAPTERS: Record<FileCollection, BrowserAdapter> = {
 
 /** Kits route from a `host.panels.open` context: `{ collection: 'kits',
  * plan_id? , kit? }` (the chat cards' "Review install" button). */
-export function kitsRouteFromContext(context: { plan_id?: unknown; kit?: unknown }): KitsRoute {
+export function kitsRouteFromContext(context: { action?: unknown; plan_id?: unknown; kit?: unknown }): KitsRoute {
   if (typeof context.plan_id === 'string' && context.plan_id) return { view: 'plan', planId: context.plan_id }
   if (typeof context.kit === 'string' && context.kit) return { view: 'kit', kit: context.kit }
+  if (context.action === 'install') return { view: 'install' }
   return { view: 'home' }
 }
 
@@ -311,7 +314,7 @@ function SectionTabs({
   return (
     <div ref={wrapRef} className="dir-sections-wrap">
       <ShadcnTabs value={value} onValueChange={(next) => onChange(next as Collection)} className="dir-sections-root">
-        <ShadcnTabsList variant="line" activateOnFocus className="dir-sections" aria-label="Directory sections">
+        <ShadcnTabsList variant="line" activateOnFocus className="dir-sections" aria-label="Agents, skills and kits">
           {COLLECTIONS.map((c) => {
             const count = counts[c.value]
             return (
@@ -434,8 +437,8 @@ export function DirectoryPage({
     <PageShell className="dir-shell">
       <PageHeader
         icon={<LibraryIcon />}
-        title="Directory"
-        description="Agents, skills and kits"
+        title={PAGE_TITLE}
+        description="Agent profiles, the skills they read, and kits that install both"
         onClose={onRequestClose}
       />
       {FILE_COLLECTIONS.map((c) => (

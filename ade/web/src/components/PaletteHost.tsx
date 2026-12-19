@@ -25,7 +25,7 @@ import {
   SquarePen,
   Sun,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
@@ -460,7 +460,8 @@ export function PaletteHost({
         id: 'action:setup',
         kind: 'action',
         title: 'Set up models and keys',
-        detail: 'Connect a provider, store API keys and set up Judge',
+        detail:
+          'Connect a provider, store API keys and set up a decision model',
         keywords: [...SETUP_WIZARD_KEYWORDS],
         icon: Sparkles,
         run: () => requestOnboardingWizard(),

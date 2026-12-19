@@ -438,7 +438,7 @@
             "$ref": "#/definitions/SnapshotCategoriesV1"
           },
           "compacted": {
-            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `system_prompt`.",
+            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `categories.summary`, or in `system_prompt` without it.",
             "type": "boolean"
           },
           "effective_max_output_tokens": {
@@ -458,6 +458,17 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "inherited": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/InheritedV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history (chat-ux W1.5)."
           },
           "model": {
             "type": "string"
@@ -646,6 +657,26 @@
         ],
         "type": "string"
       },
+      "FinishedTodo": {
+        "description": "A list the session finished, kept after the agent writes the next one.",
+        "properties": {
+          "finished_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/definitions/TodoItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "finished_at_ms",
+          "items"
+        ],
+        "type": "object"
+      },
       "FunctionResultMessage": {
         "properties": {
           "content": {
@@ -688,6 +719,31 @@
           "function_result"
         ],
         "type": "string"
+      },
+      "InheritedV1": {
+        "description": "Where a side chat's context came from (chat-ux W1.5).",
+        "properties": {
+          "entry_id": {
+            "description": "The conversation's entry the side chat was forked at.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The conversation.",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "The conversation's context total when the side chat opened.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id",
+          "session_id",
+          "tokens"
+        ],
+        "type": "object"
       },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
@@ -857,6 +913,32 @@
           }
         ]
       },
+      "SkipPermissionsSource": {
+        "description": "Which level decided a turn's setting.",
+        "oneOf": [
+          {
+            "description": "The conversation's project says `on` or `off` (a mode this harness cannot read counts as `off`).",
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The global Chat setting (no project, or one that inherits).",
+            "enum": [
+              "global"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The conversation's project could not be told (its metadata, a parent's, or the projects could not be read): the turn asks (D10).",
+            "enum": [
+              "unresolved"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "SnapshotAutocompactV1": {
         "description": "`ContextSnapshotV1.autocompact`: the threshold the meters mark.",
         "properties": {
@@ -926,8 +1008,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "summary": {
+            "description": "The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "system_prompt": {
-            "description": "Final assembled system prompt excluding tokens attributed to `skills`: identity, per-step aids, and any compaction summary section.",
+            "description": "Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -1112,6 +1203,18 @@
           "session_id": {
             "type": "string"
           },
+          "skip_permissions": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnSkipPermissions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Whether the turn's Claude Code skips permission prompts, and which level decided (`claude-code` harness turns, claude-code-skip-permissions §3). Verbose only."
+          },
           "status": {
             "$ref": "#/definitions/TurnStatus"
           },
@@ -1127,6 +1230,18 @@
               "string",
               "null"
             ]
+          },
+          "todo": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TodoList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The agent's own execution list, when the session has one. Lean and verbose, so a parent watching a child sees it."
           },
           "transient_resumes": {
             "description": "Transient resumes the turn spent in all. Verbose only.",
@@ -1196,6 +1311,75 @@
             "type": "string"
           }
         ]
+      },
+      "TodoItem": {
+        "properties": {
+          "detail": {
+            "description": "What to do in the step and how to tell it is done, one line, up to 300 characters.",
+            "maxLength": 300,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "The phase the step belongs to, one line, up to 40 characters.",
+            "maxLength": 40,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "The step, one line, up to 120 characters.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/definitions/TodoStatus"
+          }
+        },
+        "required": [
+          "label",
+          "status"
+        ],
+        "type": "object"
+      },
+      "TodoList": {
+        "description": "The list as stored for one session.",
+        "properties": {
+          "finished": {
+            "description": "The lists this session finished, oldest first.",
+            "items": {
+              "$ref": "#/definitions/FinishedTodo"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/definitions/TodoItem"
+            },
+            "type": "array"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "TodoStatus": {
+        "description": "Where a step stands: pending, in_progress or completed.",
+        "enum": [
+          "pending",
+          "in_progress",
+          "completed"
+        ],
+        "type": "string"
       },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
@@ -1275,6 +1459,13 @@
               "null"
             ]
           },
+          "parent_session_id": {
+            "description": "The iii session an agent started this conversation from (`harness::spawn { harness }`, chat-harnesses H32): the turn's end reports to it, and the worker runs the turn as a delegated one, never with more permission than the person's own conversations. Set only by the harness; a send never carries it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "provider": {
             "type": [
               "string",
@@ -1292,6 +1483,23 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "TurnSkipPermissions": {
+        "description": "`skip_permissions {on, source}`: what a `claude-code` turn's payload carries, always (also when `on` is false), and what the verbose `harness::status` shows.",
+        "properties": {
+          "on": {
+            "description": "Run Claude Code with `--dangerously-skip-permissions`.",
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/definitions/SkipPermissionsSource"
+          }
+        },
+        "required": [
+          "on",
+          "source"
+        ],
         "type": "object"
       },
       "TurnStatus": {

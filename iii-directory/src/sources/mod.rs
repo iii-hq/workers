@@ -139,18 +139,66 @@ pub fn back_up(path: &Path, contents: &[u8]) -> Result<PathBuf, String> {
     Ok(backup)
 }
 
-/// Atomically write `contents` to `dest` by writing to `dest.tmp` first
-/// and then renaming. Creates the parent directory if missing.
+/// The longest part of a file's name [`staging_name`] keeps, in bytes.
+const STAGING_FILE_BYTES: usize = 64;
+
+/// The name a write of `file_name` stages under: `.<file>.<pid>.<uuid>.tmp`.
+/// Hidden, unique (two writers never share one) and never ending in `.md`,
+/// so no scanner (nor Claude Code) takes a leftover for content. `<file>`
+/// is cut to its first [`STAGING_FILE_BYTES`] bytes, so a file whose name is
+/// near the file system's 255-byte limit can still be staged.
+pub fn staging_name(file_name: &str) -> String {
+    let mut end = file_name.len().min(STAGING_FILE_BYTES);
+    while !file_name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        ".{}.{}.{}.tmp",
+        &file_name[..end],
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Is `name` one of [`staging_name`]'s, e.g. left behind by a crash?
+pub fn is_staging_name(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else {
+        return false;
+    };
+    let mut parts = stem.rsplitn(3, '.');
+    let (Some(uuid), Some(pid), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !file.is_empty()
+        && uuid.len() == 32
+        && uuid.bytes().all(|b| b.is_ascii_hexdigit())
+        && !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Atomically write `contents` to `dest` through a temporary file named by
+/// [`staging_name`] (created exclusively) and a rename. Creates the parent
+/// directory if missing.
 pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
-    let tmp = dest.with_extension(match dest.extension() {
-        Some(ext) => format!("{}.tmp", ext.to_string_lossy()),
-        None => "tmp".to_string(),
-    });
-    std::fs::write(&tmp, contents).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    let tmp = dest.with_file_name(staging_name(
+        &dest.file_name().unwrap_or_default().to_string_lossy(),
+    ));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(contents)
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write {}: {e}", tmp.display()));
+    }
     // Mark BEFORE the rename, not after: the kernel queues `IN_MOVED_TO`
     // inside `rename(2)`, so the watcher thread can observe the event
     // before this one resumes — marking afterwards races, and losing that
@@ -158,8 +206,10 @@ pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
     // that swallows the next genuine edit. A rename that then fails leaves
     // a stale mark for at most `SELF_WRITE_TTL`, and already returns Err.
     mark_self_write(dest);
-    std::fs::rename(&tmp, dest)
-        .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), dest.display()))?;
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename {} -> {}: {e}", tmp.display(), dest.display())
+    })?;
     Ok(())
 }
 
@@ -260,6 +310,57 @@ mod tests {
         write_file_atomic(&dest, b"new").unwrap();
         let read = std::fs::read_to_string(&dest).unwrap();
         assert_eq!(read, "new");
+    }
+
+    #[test]
+    fn write_file_atomic_stages_under_a_unique_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("SKILL.md");
+        // A stale staging file from the old fixed name is never reused.
+        std::fs::write(tmp.path().join("SKILL.md.tmp"), "stale").unwrap();
+        write_file_atomic(&dest, b"one").unwrap();
+        write_file_atomic(&dest, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "two");
+        let mut names: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["SKILL.md", "SKILL.md.tmp"]);
+    }
+
+    #[test]
+    fn staging_names_are_recognised_and_never_markdown() {
+        for file in ["SKILL.md", "upload.md", ".iii-kit.json", "kits.lock"] {
+            let name = staging_name(file);
+            assert!(name.starts_with('.') && name.ends_with(".tmp"), "{name}");
+            assert!(!name.ends_with(".md"), "{name}");
+            assert!(is_staging_name(&name), "{name}");
+        }
+        // A long name (bytes, multi-byte characters included) is cut, so the
+        // staging name stays within the 255-byte limit of file systems.
+        for file in [
+            format!("{}.md", "a".repeat(250)),
+            format!("{}.md", "é".repeat(125)),
+        ] {
+            assert!(file.len() <= 255);
+            let name = staging_name(&file);
+            assert!(name.len() <= 255, "{} bytes", name.len());
+            assert!(name.starts_with(&format!(".{}", &file[..64])), "{name}");
+            assert!(is_staging_name(&name), "{name}");
+        }
+        for other in [
+            "SKILL.md",
+            ".iii-kit.json",
+            ".iii-kit.json.lock",
+            "SKILL.md.tmp",
+            ".SKILL.md.tmp",
+            ".SKILL.md.12.notauuid.tmp",
+            ".SKILL.md.x1.0123456789abcdef0123456789abcdef.tmp",
+            "..1.0123456789abcdef0123456789abcdef.tmp",
+        ] {
+            assert!(!is_staging_name(other), "{other}");
+        }
     }
 
     #[test]

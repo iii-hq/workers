@@ -34,6 +34,8 @@ struct Settings {
     instructions: Option<String>,
     /// Per tool name: the `result` or `error` member of the JSON-RPC answer.
     calls: HashMap<String, Value>,
+    /// Per resource uri: the `result` of a `resources/read`.
+    reads: HashMap<String, Value>,
     /// Per tool name: the notification sent before the answer, on an SSE stream.
     notify: HashMap<String, String>,
     statuses: HashMap<String, (u16, Vec<(String, String)>)>,
@@ -87,6 +89,11 @@ impl Respond for Responder {
                     .get(tool)
                     .cloned()
                     .unwrap_or_else(|| rpc_error(-32602, "unknown tool")),
+                "resources/read" => body["params"]["uri"]
+                    .as_str()
+                    .and_then(|uri| s.reads.get(uri))
+                    .map(|result| json!({ "result": result }))
+                    .unwrap_or_else(|| rpc_error(-32002, "resource not found")),
                 _ => rpc_error(-32601, "method not found"),
             };
             reply["jsonrpc"] = json!("2.0");
@@ -154,6 +161,10 @@ impl McpMock {
 
     pub async fn tools(&self, tools: Value) {
         self.settings().tools = Some(tools);
+    }
+
+    pub async fn on_read(&self, uri: &str, result: Value) {
+        self.settings().reads.insert(uri.into(), result);
     }
 
     pub async fn instructions(&self, text: &str) {

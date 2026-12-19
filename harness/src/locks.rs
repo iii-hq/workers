@@ -13,9 +13,35 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::OwnedMutexGuard;
 
+type LockMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
+
 #[derive(Clone, Default)]
 pub struct SessionLocks {
-    map: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    map: LockMap,
+}
+
+/// A held [`SessionLocks`] lock. Dropping it releases the lock, and removes
+/// the key's entry when nobody else holds or waits for it, so the map holds
+/// only the keys in use.
+pub struct LockGuard {
+    guard: Option<OwnedMutexGuard<()>>,
+    key: String,
+    map: LockMap,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        // Every holder and waiter keeps a clone, made under the map's lock:
+        // one left is the map's own.
+        if map
+            .get(&self.key)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            map.remove(&self.key);
+        }
+    }
 }
 
 impl SessionLocks {
@@ -24,14 +50,24 @@ impl SessionLocks {
     }
 
     /// Acquire the lock for `session_id`, creating it on first use.
-    pub async fn guard(&self, session_id: &str) -> OwnedMutexGuard<()> {
+    pub async fn guard(&self, session_id: &str) -> LockGuard {
         let lock = {
             let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
             map.entry(session_id.to_string())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                 .clone()
         };
-        lock.lock_owned().await
+        LockGuard {
+            guard: Some(lock.lock_owned().await),
+            key: session_id.to_string(),
+            map: self.map.clone(),
+        }
+    }
+
+    /// Keys with an entry (held, waited for, or not yet cleaned).
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 }
 
@@ -169,6 +205,31 @@ mod tests {
 
     /// The property the chat-abort backstop relies on: level-triggering. A fire
     /// BEFORE anyone subscribes is still observed by a later watch/is_fired.
+    /// Prevents: one map entry per key ever locked (a usage row per day and
+    /// conversation) kept for the process's life. An entry goes with its
+    /// last holder, never while someone waits for it.
+    #[tokio::test]
+    async fn unused_lock_entries_are_removed() {
+        let locks = SessionLocks::new();
+        drop(locks.guard("usage_daily:2026-12-08/s_a").await);
+        assert_eq!(locks.len(), 0);
+        let held = locks.guard("s").await;
+        let waiter = {
+            let locks = locks.clone();
+            tokio::spawn(async move {
+                let _g = locks.guard("s").await;
+            })
+        };
+        // Let the waiter clone the lock and park on it.
+        while Arc::strong_count(locks.map.lock().unwrap().get("s").unwrap()) < 3 {
+            tokio::task::yield_now().await;
+        }
+        drop(held);
+        assert_eq!(locks.len(), 1, "kept while the waiter needs it");
+        waiter.await.unwrap();
+        assert_eq!(locks.len(), 0);
+    }
+
     #[tokio::test]
     async fn cancel_fired_before_subscribe_is_observed() {
         let cancels = TurnCancels::new();

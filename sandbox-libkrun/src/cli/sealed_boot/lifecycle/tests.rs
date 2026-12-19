@@ -123,7 +123,13 @@ async fn released_owner_forwards_its_journal_and_stops_on_either_terminal_event(
             drop(f.input);
             assert_eq!(f.boot.await.unwrap(), Ok(()));
             assert!(status(f.reaped).await.success());
-            assert!(parent.next_page().await.is_err());
+            // Its own exit 0: the end record at the journal's end, then EOF.
+            let (parent, end) = parent.next().await.unwrap();
+            assert_eq!(end, control::Next::Ended(0));
+            assert!(matches!(
+                parent.next().await,
+                Err(control::Error::Disconnected)
+            ));
         } else {
             drop(parent);
             assert_eq!(f.boot.await.unwrap(), Err(control::Error::Disconnected));
@@ -133,8 +139,8 @@ async fn released_owner_forwards_its_journal_and_stops_on_either_terminal_event(
 }
 
 /// A worker that fails after the release is the run's end, not an
-/// installation failure. Its exit code is the boot owner's exit code; a
-/// kill keeps none (exit 1).
+/// installation failure. Its exit code is the boot owner's exit code, after
+/// its end record of that code; a kill keeps none (exit 1) and sends no record.
 #[tokio::test]
 async fn a_worker_failure_after_the_release_is_the_runs_end() {
     for (script, code) in [
@@ -146,8 +152,22 @@ async fn a_worker_failure_after_the_release_is_the_runs_end() {
         worker.args(["-c", &format!("cat >/dev/null; {script}")]);
         let f = fixture_of(worker, true, SealBoundary::Jail);
         let pending = control::await_install(f.control, run()).await.unwrap();
-        let _parent = pending.release().await.unwrap();
+        let parent = pending.release().await.unwrap();
+        let (parent, page) = parent.next_page().await.unwrap();
+        assert_eq!(page.next, 1);
         drop(f.input);
+        let parent = match code {
+            Some(code) => {
+                let (parent, end) = parent.next().await.unwrap();
+                assert_eq!(end, control::Next::Ended(code), "{script}");
+                parent
+            }
+            None => parent,
+        };
+        assert!(
+            matches!(parent.next().await, Err(control::Error::Disconnected)),
+            "{script}"
+        );
         let ended = f.boot.await.unwrap().unwrap_err();
         let kept = std::num::NonZeroU8::new(code.unwrap_or(0));
         assert_eq!(ended, control::Error::Ended(kept), "{script}");

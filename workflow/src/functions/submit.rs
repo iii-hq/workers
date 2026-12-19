@@ -158,6 +158,9 @@ mod tests {
             from_run: None,
             idem_key: None,
             usage: Default::default(),
+            loop_ends: Vec::new(),
+            acceptance: None,
+            profile_digests: Default::default(),
             created_at: 0,
             updated_at: 0,
         };

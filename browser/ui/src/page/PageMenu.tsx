@@ -14,7 +14,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@iii-dev/console-ui'
-import { EllipsisVertical, Minus, Plus, RefreshCw } from 'lucide-react'
+import { EllipsisVertical, Minus, Plus, RefreshCw } from '@iii-workers/icons'
 import { cn } from '../lib/cn'
 
 export interface PageMenuActions {

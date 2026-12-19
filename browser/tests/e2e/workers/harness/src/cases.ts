@@ -587,6 +587,37 @@ export const CASES: TestCase[] = [
     },
   },
   {
+    name: 'crawl: robots.txt disallow is skipped and listed; ignore_robots crawls it',
+    async run({ call, origin }) {
+      // The origin's /robots.txt disallows /private for every agent; /robots-home links /private and /leaf.
+      const request = { url: `${origin}/robots-home`, fetcher: 'http', max_depth: 1, concurrency: 1 }
+      const obeyed = await call('browser::crawl', request)
+      expectEqual(obeyed.stats, { crawled: 2, items: 2, errors: 0, stopped: 'done' }, 'robots crawl stats')
+      expectEqual(obeyed.robots_skipped, [`${origin}/private`], 'robots_skipped')
+      expect(!('warnings' in obeyed), `unexpected warnings: ${JSON.stringify(obeyed.warnings)}`)
+
+      const ignored = await call('browser::crawl', { ...request, ignore_robots: true })
+      expectEqual(ignored.stats.crawled, 3, 'ignore_robots crawls the disallowed page')
+      expect(!('robots_skipped' in ignored), `unexpected robots_skipped: ${JSON.stringify(ignored.robots_skipped)}`)
+    },
+  },
+  {
+    name: 'crawl: a redirect to a robots.txt-disallowed URL is not followed, for every fetcher',
+    async run({ call, origin }) {
+      // /to-private answers 302 to /private, which the origin's /robots.txt disallows.
+      for (const fetcher of ['http', 'dynamic', 'stealthy'] as const) {
+        const request = { url: `${origin}/to-private`, fetcher, max_depth: 0 }
+        const obeyed = await call('browser::crawl', request)
+        expectEqual(obeyed.stats, { crawled: 0, items: 0, errors: 0, stopped: 'done' }, `${fetcher} redirect crawl stats`)
+        expectEqual(obeyed.robots_skipped, [`${origin}/private`], `${fetcher} robots_skipped`)
+
+        const ignored = await call('browser::crawl', { ...request, ignore_robots: true })
+        expectEqual(ignored.stats.crawled, 1, `${fetcher} ignore_robots follows the redirect`)
+        expect(!('robots_skipped' in ignored), `unexpected robots_skipped: ${JSON.stringify(ignored.robots_skipped)}`)
+      }
+    },
+  },
+  {
     name: 'session: dynamic and stealthy browser backends fetch and close',
     async run({ call, origin }) {
       for (const type of ['dynamic', 'stealthy'] as const) {

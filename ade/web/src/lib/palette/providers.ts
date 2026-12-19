@@ -75,6 +75,8 @@ export interface SourceSearchInput {
   /** The prefix the query was typed with, if any: `#`, `>`, `/`, `@`. */
   prefix: string | null
   kinds: ReadonlySet<PaletteKind> | null
+  /** A typed query in the unfiltered palette: sources that set `bare` answer it. */
+  bare?: boolean
   workingDir: string | null
   conversationId: string | null
   signal: AbortSignal
@@ -94,7 +96,10 @@ export async function searchPaletteSources(
     // carries: the bare palette only navigates, so a prefix (or a filter
     // chip) is how a tables- or files-source gets asked at all.
     if (input.prefix !== null && input.prefix === source.prefix) return true
-    if (input.kinds && !input.kinds.has(source.kind)) return false
+    // A source that opted in answers the unfiltered search as well: its
+    // rows (an agent, a skill) are what was typed for, not a mode to enter.
+    const outside = input.kinds !== null && !input.kinds.has(source.kind)
+    if (outside && !(input.bare === true && source.bare === true)) return false
     return input.text.length >= (source.minQuery ?? 1)
   })
   // A source that ignores its abort signal must not hold the whole answer

@@ -1,4 +1,4 @@
-import { AtSign, Brain, NotebookPen } from 'lucide-react'
+import { AtSign, Brain, NotebookPen } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -73,23 +73,23 @@ export function ModelNoteMarker({
               {mentions ? (
                 <AtSign
                   strokeWidth={2.5}
-                  className="size-4 stroke-muted-foreground"
+                  className="size-4 text-muted-foreground"
                 />
               ) : memory ? (
                 <Brain
                   strokeWidth={2.5}
-                  className="size-4 stroke-muted-foreground"
+                  className="size-4 text-muted-foreground"
                 />
               ) : (
                 <NotebookPen
                   strokeWidth={2.5}
-                  className="size-4 stroke-muted-foreground"
+                  className="size-4 text-muted-foreground"
                 />
               )}
             </span>
             <div
               data-message-summary
-              className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden font-sans text-[0.8125rem] text-muted-foreground"
+              className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden font-sans text-body text-muted-foreground"
             >
               {mentions ? (
                 <MentionsSummary mentions={mentions} />
@@ -113,7 +113,7 @@ export function ModelNoteMarker({
             {memory ? (
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-col gap-0.5">
-                  <p className="font-sans text-[12.5px] text-ink-faint">
+                  <p className="font-sans text-body text-ink-faint">
                     {memory.rulesUpdate !== null
                       ? 'The memory rules the agent follows from this point on.'
                       : 'What the agent read from memory at this point in the turn.'}
@@ -131,7 +131,7 @@ export function ModelNoteMarker({
                 </Button>
               </div>
             ) : (
-              <p className="font-sans text-[12.5px] text-ink-faint">
+              <p className="font-sans text-body text-ink-faint">
                 {mentions
                   ? 'What the agent was told about the items this message mentions. It reads the full item only when the summary is not enough.'
                   : 'Text the agent was shown at this point in the turn. Nothing to act on; it explains what the agent did next.'}
@@ -210,7 +210,7 @@ function MentionsDetail({ mentions }: { mentions: ModelNoteMention[] }) {
                 ) : null}
               </div>
               {mention.status === 'resolved' && mention.summary ? (
-                <p className="text-pretty wrap-break-word font-sans text-[12.5px] leading-5 text-ink-faint">
+                <p className="text-pretty wrap-break-word font-sans text-body leading-5 text-ink-faint">
                   {mention.summary}
                 </p>
               ) : null}
@@ -289,7 +289,7 @@ function MemoryDetail({ memory }: { memory: MemoryNote }) {
               Rules repeated with this reply
             </h4>
           ) : null}
-          <p className="whitespace-pre-wrap text-pretty wrap-break-word font-sans text-[12.5px] leading-5 text-ink-faint">
+          <p className="whitespace-pre-wrap text-pretty wrap-break-word font-sans text-body leading-5 text-ink-faint">
             {rules}
           </p>
         </section>

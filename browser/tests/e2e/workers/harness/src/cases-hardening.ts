@@ -523,11 +523,13 @@ export const HARDENING_CASES: TestCase[] = [
       // The /idn page links to the punycode host; the unicode allow-list only
       // admits it if both sides normalize to xn--mnchen-3ya.example. Admitted
       // means crawled (and failing DNS = an error item); filtered means the
-      // frontier never grows.
+      // frontier never grows. With robots.txt on, a failed DNS lookup would
+      // skip the link instead.
       const strict = await call('browser::crawl', {
         url: `${origin}/idn`,
         fetcher: 'http',
         allowed_domains: ['münchen.example'],
+        ignore_robots: true,
         max_pages: 5,
         max_depth: 1,
         concurrency: 1,
@@ -549,6 +551,25 @@ export const HARDENING_CASES: TestCase[] = [
       })
       expectEqual(control.stats.crawled, 1, 'non-matching allow-list filters the link')
       expectEqual(control.stats.errors, 0, 'filtered links produce no error')
+    },
+  },
+  {
+    name: 'include_metadata and include_links: fetch, dynamic-fetch and crawl',
+    async run({ call, origin }) {
+      const url = `${origin}/meta-links`,
+        flags = { include_metadata: true, include_links: true }
+      const want = [
+        { title: 'Meta page', description: 'About it', language: 'pt-BR', canonical_url: `${origin}/docs/meta`, og: { title: 'OG title' } },
+        [`${origin}/docs/intro`, `${origin}/docs/guide`, 'https://other.example/x'],
+      ]
+      const plain = await call('browser::fetch', { url, ...flags, format: 'text', main_content_only: true, retries: 1 })
+      expectEqual([plain.metadata, plain.links], want, 'fetch')
+      const rendered = await call('browser::dynamic-fetch', { url, ...flags, timeout: 10000, retries: 1 })
+      expectEqual([rendered.metadata, rendered.links], want, 'dynamic-fetch')
+      const crawled = await call('browser::crawl', { url, fetcher: 'http', ...flags, max_depth: 0, max_pages: 1, timeout: 5 })
+      expectEqual([crawled.items[0].metadata, crawled.items[0].links], want, 'crawl item')
+      const bare = await call('browser::fetch', { url, retries: 1 })
+      expect(!('metadata' in bare) && !('links' in bare), `flags off must add nothing: ${JSON.stringify(bare)}`)
     },
   },
 ]

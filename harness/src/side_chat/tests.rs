@@ -531,6 +531,64 @@ async fn open_forks_at_the_last_reply_and_locks_the_conversations_turn() {
     assert!(fake.calls_to("session::append").is_empty());
 }
 
+/// chat-ux W1.5: the side chat's meter starts at its conversation's
+/// numbers, marked `inherited`, at a cost of its own of 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn side_chat_opens_with_the_parent_snapshot() {
+    let fake = Fake::with_conversation().await;
+    let parent: crate::context_snapshot::ContextSnapshotV1 = serde_json::from_value(json!({
+        "session_id": MAIN, "turn_id": "t_main", "step": 4, "model": "claude-opus-5-5",
+        "provider": "anthropic", "usable": 852_000, "effective_max_output_tokens": 64_000,
+        "total": 41_000, "free": 811_000,
+        "categories": {
+            "system_prompt": 8_000, "summary": 0, "skills": 5_400, "tools": 1_100,
+            "messages": { "user": 9_000, "assistant": 9_000, "function_result": 8_000, "custom": 200 },
+            "overhead": 1_000, "hook_guidance": 300
+        },
+        "compacted": false,
+        "usage": { "input": 40_100, "output": 900, "cost_usd": 0.004 },
+        "session_cost_usd": 0.022,
+        "autocompact": { "rule": { "scope": "global" }, "setting_tokens": 40_000 },
+        "timestamp": 5_000
+    }))
+    .unwrap();
+    crate::context_snapshot::put(&fake.deps.iii, &parent, TIMEOUT)
+        .await
+        .unwrap();
+    let sid = fake.open().await.session_id;
+
+    let stored = fake.state("harness_context", &sid);
+    assert_eq!(
+        stored["inherited"],
+        json!({ "tokens": 41_000, "session_id": MAIN, "entry_id": "e_a2" })
+    );
+    assert_eq!(stored["session_id"], sid.as_str());
+    assert_eq!(stored["total"], 41_000);
+    assert_eq!(
+        stored["categories"],
+        serde_json::to_value(&parent.categories).unwrap()
+    );
+    assert_eq!(stored["session_cost_usd"], 0.0);
+    assert!(stored.get("usage").is_none());
+    assert_eq!(stored["autocompact"]["setting_tokens"], 40_000);
+    let seeded = fake.turn(&sid).await.unwrap();
+    let snapshot = seeded.context_snapshot.expect("the record carries it too");
+    assert_eq!(snapshot.turn_id, seeded.turn_id);
+    assert_eq!(serde_json::to_value(&snapshot).unwrap(), stored);
+    // The conversation's own snapshot is untouched.
+    assert!(
+        fake.state("harness_context", MAIN)
+            .get("inherited")
+            .is_none()
+    );
+
+    // Without a conversation snapshot, none (as before).
+    let bare = Fake::with_conversation().await;
+    let sid = bare.open().await.session_id;
+    assert_eq!(bare.state("harness_context", &sid), Value::Null);
+    assert!(bare.turn(&sid).await.unwrap().context_snapshot.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_at_an_entry_with_a_quote() {
     let fake = Fake::with_conversation().await;
@@ -1353,4 +1411,260 @@ fn the_display_lock_names_the_account_when_the_provider_options_do() {
     assert_eq!(lock.summary()["account"], "work");
     lock.provider_options = None;
     assert!(lock.summary().get("account").is_none());
+}
+
+fn metrics_of(root: &str, subtree: bool) -> crate::functions::metrics::SessionMetricsRequestV1 {
+    crate::functions::metrics::SessionMetricsRequestV1 {
+        root_session_id: root.into(),
+        omit_context: true,
+        omit_traces: true,
+        subtree,
+    }
+}
+
+/// Prevents: a side chat's usage counting the conversation it copied, which
+/// the conversation already counts (chat-ux W1.6): its own counters and the
+/// totals leave it out, and `forked` reports it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn side_chat_metrics_exclude_copied_history() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        for entry in data.entries.get_mut(MAIN).unwrap() {
+            if entry["message"]["role"] == "assistant" {
+                entry["message"]["usage"] =
+                    json!({ "input": 1_000, "output": 100, "cost_usd": 0.01 });
+            }
+        }
+    }
+    let sid = fake.open().await.session_id;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let at = data.tick();
+        let mut reply = assistant("Five, then a dead letter.");
+        reply["timestamp"] = json!(at);
+        reply["usage"] = json!({ "input": 50, "output": 5, "cost_usd": 0.002 });
+        data.entries
+            .get_mut(&sid)
+            .unwrap()
+            .push(json!({ "entry_id": "e_side_a1", "message": reply }));
+    }
+
+    let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(&sid, false))
+        .await
+        .unwrap();
+    assert_eq!(metrics.root_session_id, sid);
+    assert_eq!(metrics.by_session.len(), 1);
+    let row = &metrics.by_session[0];
+    assert_eq!(row.turns, 1);
+    assert_eq!(row.input_tokens, Some(50));
+    assert_eq!(row.cost_usd, Some(0.002));
+    let forked = row.forked.as_ref().expect("a side chat is a fork");
+    assert_eq!((forked.turns, forked.input_tokens), (2, 2_000));
+    assert_eq!(forked.output_tokens, 200);
+    assert!((forked.cost_usd - 0.02).abs() < 1e-9);
+    assert_eq!(metrics.totals.turns, 1);
+    assert_eq!(metrics.totals.input_tokens, Some(50));
+    assert_eq!(metrics.totals.cost_usd, Some(0.002));
+    let value = serde_json::to_value(row).unwrap();
+    assert_eq!(value["forked"]["turns"], 2);
+}
+
+/// Prevents: a conversation's tree (its metrics, its subtree) taking in the
+/// side chats opened on it or on one of its sub-agents: a fork copies the
+/// spawn links and the side chat drops them (`SPAWN_LINK_KEYS`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn root_subtree_excludes_side_chats() {
+    let fake = Fake::with_conversation().await;
+    {
+        // The conversation is a sub-agent of s_root.
+        let mut data = fake.data.lock().unwrap();
+        data.sessions.insert(
+            "s_root".into(),
+            meta("s_root", "Root", json!({ "project_id": "prj_1" }), 0),
+        );
+        let metadata = data.sessions.get_mut(MAIN).unwrap()["metadata"]
+            .as_object_mut()
+            .unwrap();
+        metadata.insert("parent_session_id".into(), json!("s_root"));
+        metadata.insert("parent_turn_id".into(), json!("t_root"));
+        metadata.insert("depth".into(), json!(1));
+    }
+    let sid = fake.open().await.session_id;
+    assert!(
+        fake.session(&sid)["metadata"]
+            .get("parent_session_id")
+            .is_none()
+    );
+
+    let ids = |metrics: &crate::functions::metrics::SessionMetricsResponseV1| {
+        metrics
+            .by_session
+            .iter()
+            .map(|row| row.session_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let tree = crate::functions::metrics::handle(&fake.deps, metrics_of("s_root", false))
+        .await
+        .unwrap();
+    assert_eq!(ids(&tree), vec!["s_root".to_string(), MAIN.to_string()]);
+    assert_eq!(tree.totals.sessions, 2);
+    let subtree = crate::functions::metrics::handle(&fake.deps, metrics_of(MAIN, true))
+        .await
+        .unwrap();
+    assert_eq!(ids(&subtree), vec![MAIN.to_string()]);
+}
+
+/// The daily usage ledger end to end (chat-ux W1.9): a conversation's
+/// generation and turn, its sub-agent's generation (to the conversation's
+/// row) and a side chat's (a row of its own, apart), read back by
+/// `harness::metrics::usage`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_usage_child".into(),
+        meta(
+            "s_usage_child",
+            "Lint",
+            json!({ "parent_session_id": MAIN, "spawned_by": "harness::spawn", "depth": 1 }),
+            0,
+        ),
+    );
+    let side = fake.open().await.session_id;
+    let reply = |cost: f64| {
+        let mut message: crate::types::message::AssistantMessage =
+            serde_json::from_value(assistant("ok")).unwrap();
+        message.usage = Some(crate::types::event::Usage {
+            input: Some(1_000),
+            output: Some(10),
+            cost_usd: Some(cost),
+            ..Default::default()
+        });
+        message
+    };
+    let mut root = main_record();
+    root.parent = None;
+    let mut child = main_record();
+    child.session_id = "s_usage_child".into();
+    child.turn_id = "t_child".into();
+    child.depth = 1;
+    let mut side_record = main_record();
+    side_record.session_id = side.clone();
+    side_record.parent = None;
+
+    crate::usage_daily::record_generation(&fake.deps, &root, &reply(0.01), true).await;
+    crate::usage_daily::record_generation(&fake.deps, &child, &reply(0.002), true).await;
+    crate::usage_daily::record_generation(&fake.deps, &side_record, &reply(0.004), true).await;
+    crate::usage_daily::record_turn(&fake.deps, &root).await;
+    crate::usage_daily::record_turn(&fake.deps, &child).await; // not a root: nothing
+    // A failed generation that never reached a provider: nothing.
+    let mut refused = reply(0.0);
+    refused.usage = None;
+    crate::usage_daily::record_generation(&fake.deps, &root, &refused, false).await;
+
+    let today = crate::usage_daily::row_key(AgentMessage::now_ms().div_euclid(86_400_000), MAIN);
+    let row = fake.state(crate::usage_daily::DAILY_SCOPE, &today);
+    assert_eq!(row["project_id"], "prj_1");
+    assert_eq!(row["side_chat"], false);
+    let opus = &row["models"]["anthropic::claude-opus-5-5"];
+    assert_eq!(opus["turns"], 1);
+    assert_eq!(opus["input_tokens"], 2_000);
+    assert_eq!(row["subagents"]["sessions"], json!(["s_usage_child"]));
+
+    let answer =
+        crate::usage_daily::usage(&fake.deps, crate::usage_daily::UsageRequestV1::default())
+            .await
+            .unwrap();
+    assert!(!answer.complete, "the ledger starts today");
+    assert_eq!(answer.totals.turns, 1);
+    assert_eq!(answer.totals.input_tokens, 3_000);
+    assert!((answer.totals.cost_usd - 0.016).abs() < 1e-9);
+    assert_eq!(answer.conversations.len(), 1);
+    let conversation = &answer.conversations[0];
+    assert_eq!(conversation.session_id, MAIN);
+    assert_eq!(conversation.title.as_deref(), Some("Webhook retries"));
+    assert_eq!(conversation.project_id.as_deref(), Some("prj_1"));
+    assert!((conversation.counters.cost_usd - 0.012).abs() < 1e-9);
+    assert_eq!(conversation.subagents.count, 1);
+    assert_eq!(answer.side_chats.count, 1);
+    assert!((answer.side_chats.cost_usd - 0.004).abs() < 1e-9);
+    assert_eq!(answer.projects.len(), 1);
+    assert_eq!(answer.projects[0].project_id.as_deref(), Some("prj_1"));
+    assert_eq!(answer.projects[0].conversations, 1);
+
+    // A window that starts on the ledger's first day is complete.
+    let day_start = AgentMessage::now_ms().div_euclid(86_400_000) * 86_400_000;
+    let answer = crate::usage_daily::usage(
+        &fake.deps,
+        crate::usage_daily::UsageRequestV1 {
+            from_ms: Some(day_start),
+            to_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(answer.complete);
+    // Before it, nothing in the window.
+    let answer = crate::usage_daily::usage(
+        &fake.deps,
+        crate::usage_daily::UsageRequestV1 {
+            from_ms: Some(day_start - 10 * 86_400_000),
+            to_ms: Some(day_start - 5 * 86_400_000),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer.totals,
+        crate::usage_daily::UsageCountersV1::default()
+    );
+    assert!(!answer.complete);
+}
+
+/// While a conversation and its subagents are idle and unchanged, a second
+/// context-items call reads neither the shell's turn log nor the read ledger
+/// again; a change to the conversation reads them anew, and while it works
+/// they serve only for a moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes() {
+    let fake = Fake::with_conversation().await;
+    let call = || {
+        crate::context_items::handle(
+            &fake.deps,
+            crate::context_items::ContextItemsRequest {
+                session_id: MAIN.into(),
+            },
+        )
+    };
+    let ledger = crate::file_ledger::ledger_scope(MAIN);
+    let reads = || {
+        let data = fake.data.lock().unwrap();
+        let turn_logs = data
+            .calls
+            .iter()
+            .filter(|(f, _)| f == "shell::turns::list")
+            .count();
+        let ledgers = data
+            .calls
+            .iter()
+            .filter(|(f, p)| f == "state::get" && p["scope"] == ledger.as_str())
+            .count();
+        (turn_logs, ledgers)
+    };
+    call().await.unwrap();
+    assert_eq!(reads(), (1, 1));
+    call().await.unwrap();
+    assert_eq!(reads(), (1, 1), "settled: nothing read again");
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["updated_at"] = json!(600);
+    call().await.unwrap();
+    assert_eq!(reads(), (2, 2), "the conversation changed");
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["status"] = json!("working");
+    call().await.unwrap();
+    call().await.unwrap();
+    assert_eq!(
+        reads(),
+        (3, 3),
+        "working: read once, then served for a moment"
+    );
 }

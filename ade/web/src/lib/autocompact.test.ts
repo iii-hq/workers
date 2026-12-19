@@ -562,10 +562,10 @@ describe('the marker (contract C, §3.3.5)', () => {
 describe('the settings dialog words (§3.3.1)', () => {
   it('says what the row does', () => {
     expect(settingsRowText(GLOBAL_400K)).toBe(
-      "At 400k, or at the model's limit when it comes first.",
+      "At 400k, or the model's limit if sooner.",
     )
     expect(settingsRowText(GLOBAL_OFF)).toBe(
-      "Off: conversations compact at the model's limit, as today.",
+      "Off. Chats compact at the model's limit.",
     )
   })
 

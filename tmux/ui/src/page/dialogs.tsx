@@ -17,7 +17,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { type FormEvent, type ReactNode, useId, useMemo, useState } from 'react'
-import { validateCommand, validateDirectory, validateName } from '../lib/model'
+import { validateClaudeCommand, validateCommand, validateDirectory, validateName } from '../lib/model'
 
 function Field({
   id,
@@ -101,13 +101,24 @@ function DirectoryField({
   )
 }
 
-function DialogActions({ busy, submitLabel, onCancel }: { busy: boolean; submitLabel: string; onCancel(): void }) {
+function DialogActions({
+  busy,
+  invalid = false,
+  submitLabel,
+  onCancel,
+}: {
+  busy: boolean
+  /** A field has an error: the submit button waits for it to be fixed. */
+  invalid?: boolean
+  submitLabel: string
+  onCancel(): void
+}) {
   return (
     <div className="tmux-dialog-actions">
       <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
         Cancel
       </Button>
-      <Button type="submit" variant="primary" size="sm" disabled={busy}>
+      <Button type="submit" variant="primary" size="sm" disabled={busy || invalid}>
         {busy ? 'Working…' : submitLabel}
       </Button>
     </div>
@@ -123,10 +134,13 @@ export interface NewSessionValues {
 
 export function NewSessionDialog({
   recentDirectories,
+  claudeMissing = false,
   onSubmit,
   onClose,
 }: {
   recentDirectories: readonly string[]
+  /** The worker says Claude Code is not installed: a `claude` command is refused here. */
+  claudeMissing?: boolean
   onSubmit(values: NewSessionValues): Promise<void>
   onClose(): void
 }) {
@@ -137,7 +151,7 @@ export function NewSessionDialog({
   const nameError = validateName(values.name)
   const windowError = validateName(values.window_name)
   const cwdError = validateDirectory(values.cwd)
-  const commandError = validateCommand(values.command)
+  const commandError = validateCommand(values.command) ?? validateClaudeCommand(values.command, claudeMissing)
   const invalid = Boolean(nameError || windowError || cwdError || commandError)
   const set = (key: keyof NewSessionValues) => (next: string) => setValues((current) => ({ ...current, [key]: next }))
 
@@ -182,7 +196,11 @@ export function NewSessionDialog({
           <Field
             id={`${ids}-command`}
             label="Command"
-            hint="Runs instead of your shell, e.g. claude. The window closes when it exits."
+            hint={
+              claudeMissing
+                ? 'Runs instead of your shell. The window closes when it exits. Claude Code is not installed on this computer.'
+                : 'Runs instead of your shell, e.g. claude. The window closes when it exits.'
+            }
             error={commandError}
           >
             <Input
@@ -212,7 +230,7 @@ export function NewSessionDialog({
               {failure}
             </p>
           ) : null}
-          <DialogActions busy={busy} submitLabel="Create session" onCancel={onClose} />
+          <DialogActions busy={busy} invalid={invalid} submitLabel="Create session" onCancel={onClose} />
         </form>
       </DialogContent>
     </Dialog>
@@ -229,11 +247,14 @@ export interface NewWindowValues {
 export function NewWindowDialog({
   sessionName,
   recentDirectories,
+  claudeMissing = false,
   onSubmit,
   onClose,
 }: {
   sessionName: string
   recentDirectories: readonly string[]
+  /** The worker says Claude Code is not installed: a `claude` command is refused here. */
+  claudeMissing?: boolean
   onSubmit(values: NewWindowValues): Promise<void>
   onClose(): void
 }) {
@@ -243,7 +264,7 @@ export function NewWindowDialog({
   const [failure, setFailure] = useState<string | null>(null)
   const nameError = validateName(values.name)
   const cwdError = validateDirectory(values.cwd)
-  const commandError = validateCommand(values.command)
+  const commandError = validateCommand(values.command) ?? validateClaudeCommand(values.command, claudeMissing)
   const invalid = Boolean(nameError || cwdError || commandError)
   const set = (key: 'name' | 'cwd' | 'command') => (next: string) =>
     setValues((current) => ({ ...current, [key]: next }))
@@ -315,7 +336,7 @@ export function NewWindowDialog({
               {failure}
             </p>
           ) : null}
-          <DialogActions busy={busy} submitLabel="Create window" onCancel={onClose} />
+          <DialogActions busy={busy} invalid={invalid} submitLabel="Create window" onCancel={onClose} />
         </form>
       </DialogContent>
     </Dialog>

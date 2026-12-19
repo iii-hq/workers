@@ -4,8 +4,10 @@
 //! When both buckets are reachable with one set of credentials (S3 or R2
 //! buckets on the same endpoint and access key, or two `local` buckets) the
 //! provider copies the object itself and the bytes never pass through the
-//! worker, whatever their size. Any other pair is copied through the worker,
-//! buffered, up to [`COPY_THROUGH_WORKER_CAP`].
+//! worker, whatever their size; two buckets served by the same worker copy
+//! inside it when it can. Any other pair is copied through the worker,
+//! buffered, up to [`COPY_THROUGH_WORKER_CAP`], or less when the destination
+//! takes less in one write (10 MiB for a worker bucket).
 
 use super::{AppState, err_to_str, validate_key};
 use crate::backend::{
@@ -59,11 +61,13 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         .await
         .map_err(err_to_str)?;
     let target = state.backend(&req.bucket).await.map_err(err_to_str)?;
-    // A missing object is the source; any other failure is reported against
-    // the destination, where the write happens.
-    let fail = |error: BackendError, provider: &str| {
+    // A missing object is the source; an unreachable backend is the bucket
+    // that raised it; any other failure is reported against the destination,
+    // where the write happens.
+    let fail = |error: BackendError, provider: &str, from_source: bool| {
         let (bucket, key) = match error {
             BackendError::NotFound => (&req.source_bucket, &req.source_key),
+            BackendError::Unavailable(_) if from_source => (&req.source_bucket, &req.source_key),
             _ => (&req.bucket, &req.key),
         };
         err_to_str(backend_error_to_storage(error, provider, bucket, key))
@@ -78,7 +82,7 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
     if let Some(done) = target
         .copy_from(source.as_ref(), &copy)
         .await
-        .map_err(|error| fail(error, target.provider()))?
+        .map_err(|error| fail(error, target.provider(), false))?
     {
         return Ok(CopyResp {
             etag: done.etag,
@@ -88,14 +92,21 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         });
     }
 
+    // A destination that takes less in one write caps the read, before the
+    // bytes are held.
+    let cap = target
+        .max_put_bytes()
+        .map_or(COPY_THROUGH_WORKER_CAP, |max| {
+            max.min(COPY_THROUGH_WORKER_CAP)
+        });
     let read = source
         .get(GetReq {
             key: req.source_key.clone(),
-            max_inline_bytes: Some(COPY_THROUGH_WORKER_CAP),
+            max_inline_bytes: Some(cap),
             ..Default::default()
         })
         .await
-        .map_err(|error| fail(error, source.provider()))?;
+        .map_err(|error| fail(error, source.provider(), true))?;
     let metadata = match copy.metadata {
         Some(metadata) => metadata,
         None => source
@@ -104,7 +115,7 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
                 ..Default::default()
             })
             .await
-            .map_err(|error| fail(error, source.provider()))?
+            .map_err(|error| fail(error, source.provider(), true))?
             .metadata
             .unwrap_or_default(),
     };
@@ -117,7 +128,7 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
             metadata,
         })
         .await
-        .map_err(|error| fail(error, target.provider()))?;
+        .map_err(|error| fail(error, target.provider(), false))?;
     Ok(CopyResp {
         etag: written.etag,
         size: written.size,
@@ -212,6 +223,59 @@ mod tests {
             MockCall::Get(get) => assert_eq!(get.max_inline_bytes, Some(COPY_THROUGH_WORKER_CAP)),
             other => panic!("expected a capped get, got {other:?}"),
         }
+    }
+
+    /// A stub engine for a worker bucket: answers nothing, records calls.
+    #[derive(Default)]
+    struct Silent(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl crate::backend::worker::FunctionCaller for Silent {
+        async fn call(
+            &self,
+            function_id: &str,
+            _payload: serde_json::Value,
+            _timeout_ms: u64,
+        ) -> Result<serde_json::Value, iii_sdk::Error> {
+            self.0.lock().unwrap().push(function_id.to_string());
+            Ok(json!({}))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_into_a_worker_bucket_reads_no_more_than_one_call_carries() {
+        let source = Arc::new(MockBackend::default());
+        let engine = Arc::new(Silent::default());
+        let target = crate::backend::worker::WorkerBackend::new(
+            engine.clone(),
+            "drive".into(),
+            "files".into(),
+            None,
+        );
+        let st = AppState::new(HashMap::from([
+            ("staging".to_string(), source.clone() as Arc<dyn Backend>),
+            ("drive".to_string(), Arc::new(target) as Arc<dyn Backend>),
+        ]));
+        // An object one byte past what a call to the worker carries.
+        let mut big = object(b"x");
+        big.size = crate::handlers::INLINE_BODY_CAP + 1;
+        source.responses.lock().unwrap().get = Some(Ok(big));
+        let err = handle(
+            &st,
+            req(json!({ "source_bucket": "staging", "source_key": "a",
+                        "bucket": "drive", "key": "a" })),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("OBJECT_TOO_LARGE"), "{err}");
+        match &source.calls.lock().unwrap()[0] {
+            MockCall::Get(get) => {
+                assert_eq!(get.max_inline_bytes, Some(crate::handlers::INLINE_BODY_CAP))
+            }
+            other => panic!("expected a capped get, got {other:?}"),
+        }
+        // Refused before anything reached the worker.
+        assert!(engine.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

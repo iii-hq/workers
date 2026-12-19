@@ -33,6 +33,8 @@ rules:
   - '!iii-cloud::handoff::stop'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
+  # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
+  - '!iii-cloud::handoff::bind'
   # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'
@@ -72,6 +74,7 @@ rules:
   - '!iii-cloud::stream::unfollow'
   # The person's dismissing of the alerts the page draws (iii-cloud::alerts itself only reads).
   - '!iii-cloud::alerts::dismiss'
+  - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
   # iii-cloud::propose is open to the agent: it only reads, and prepares the card where the person

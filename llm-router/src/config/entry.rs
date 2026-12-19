@@ -40,7 +40,7 @@ pub async fn register_entry(
             payload: json!({
                 "id": config_id(),
                 "name": "LLM Router",
-                "description": "Provider credentials, routing heuristics, and stream budgets for llm-router.",
+                "description": "Model providers, keys and routing.",
                 "schema": compose_entry_schema(provider_schemas),
                 "metadata": { "ui_form": ENTRY_ID },
             }),

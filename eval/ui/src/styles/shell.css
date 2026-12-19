@@ -92,7 +92,7 @@
 [data-iii-ui="eval"] .eval-ui-status-label {
   min-width: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="eval"] .eval-ui-status-actions {
@@ -216,7 +216,7 @@
 [data-iii-ui="eval"] .eval-ui-label {
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="eval"] .eval-ui-analyze-row {
@@ -302,7 +302,7 @@
   line-height: 16px;
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -312,7 +312,7 @@
 }
 
 [data-iii-ui="eval"] .eval-ui-row-status[data-tone="accent"] {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 [data-iii-ui="eval"] .eval-ui-row-status[data-tone="warn"] {
@@ -337,7 +337,7 @@
   overflow: hidden;
   font-size: 13px;
   line-height: 20px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -404,7 +404,7 @@
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -737,7 +737,7 @@
   gap: 2px 10px;
   margin: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.5;
 }
 

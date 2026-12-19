@@ -11,7 +11,7 @@
  * (A→B→A) drops the involved nodes to roots rather than looping.
  */
 
-import { isAwaitingAnswer } from '@/lib/chat-activity'
+import { isAwaitingAnswer, isWaitingOnObserver } from '@/lib/chat-activity'
 import type { Conversation } from '@/types/chat'
 
 export interface ConvNode {
@@ -48,11 +48,16 @@ export function isInactiveToggle(row: TreeRow): row is InactiveToggleRow {
 
 /**
  * A sub-agent that still wants a look: one working, one waiting on the
- * person's answer, or one that failed. Everything else is inactive: done
- * for now, but an observation or the main agent can start it again.
+ * person's answer or on an observer, or one that failed. Everything else is
+ * inactive: done for now, but the main agent can start it again.
  */
 export function isLiveConversation(c: Conversation): boolean {
-  return c.status === 'working' || c.status === 'error' || isAwaitingAnswer(c)
+  return (
+    c.status === 'working' ||
+    c.status === 'error' ||
+    isAwaitingAnswer(c) ||
+    isWaitingOnObserver(c)
+  )
 }
 
 /** Live sub-agents first, each half newest first. */

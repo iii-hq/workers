@@ -357,7 +357,7 @@ pub(crate) async fn import(deps: &Deps, input: &PreGenerateInput) -> Result<(), 
         if let Some(c) = &cursor {
             payload["cursor"] = json!(c);
         }
-        let reply = deps
+        let mut reply = deps
             .iii
             .call(
                 iii_sdk::CallRequest::new("session::messages", payload)
@@ -366,20 +366,24 @@ pub(crate) async fn import(deps: &Deps, input: &PreGenerateInput) -> Result<(), 
             )
             .await
             .map_err(|_| "history path unavailable")?;
-        let entries = reply["messages"]
-            .as_array()
-            .filter(|e| e.len() <= 100)
-            .ok_or("history path schema")?;
         source_page(&reply)?;
+        let entries = reply["messages"]
+            .as_array_mut()
+            .ok_or("history path schema")?;
         for item in entries {
+            if item["message"]["role"] == "assistant" {
+                // Validate the full entry on intake. Recovery uses the position
+                // of an assistant reply, but only user text can attest a turn.
+                source_bytes(item)?;
+                item["message"]["content"] = Value::Null;
+            }
             charge(&mut path_bytes, source_bytes(item)?, PATH_BYTES)?;
-            join_text(item.pointer("/message/content"))?;
             let id = item["entry_id"]
                 .as_str()
                 .filter(|s| bounded(s))
                 .ok_or("history path id")?;
             order.push(id.to_owned());
-            if path.insert(id.to_owned(), item.clone()).is_some() {
+            if path.insert(id.to_owned(), item.take()).is_some() {
                 return Err("history path duplicate".into());
             }
         }

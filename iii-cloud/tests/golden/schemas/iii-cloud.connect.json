@@ -1,5 +1,5 @@
 {
-  "description": "Sign in with the browser (the person types a code) or with an API key saved in the vault. A key connects with the secret's name alone.",
+  "description": "Sign in. Call it with {method: \"browser\"} and give the person device.user_code to type at the cloud's device page; then wait for iii-cloud::on-change kind connection. Or {method: \"api_key\", secret} with an API key already saved in the vault: the secret's name alone is enough.",
   "function_id": "iii-cloud::connect",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

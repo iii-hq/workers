@@ -249,6 +249,9 @@ pub async fn get_node_result(
     if v.is_null() { Ok(None) } else { Ok(Some(v)) }
 }
 
+/// Stored results read at once: a tick of a long search reads over a thousand.
+const RESULT_READS: usize = 32;
+
 /// For each `NodeState::Done` checkpoint that has a `result_ref`, fetch the
 /// stored result and collect into a `node_uid → result` map.
 pub async fn load_done_results(
@@ -257,13 +260,30 @@ pub async fn load_done_results(
 ) -> Result<BTreeMap<String, Value>, WorkflowError> {
     let mut out = BTreeMap::new();
     let mut corrupt: Vec<String> = Vec::new();
-    for (node_uid, checkpoint) in &record.nodes {
-        if checkpoint.state == NodeState::Done && checkpoint.result_ref.is_some() {
-            match get_node_result(iii, &record.run_id, node_uid).await? {
+    let done: Vec<&String> = record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.state == NodeState::Done && cp.result_ref.is_some())
+        .map(|(node_uid, _)| node_uid)
+        .collect();
+    for chunk in done.chunks(RESULT_READS) {
+        let mut reads = tokio::task::JoinSet::new();
+        for &node_uid in chunk {
+            let (iii, run_id, node_uid) = (iii.clone(), record.run_id.clone(), node_uid.clone());
+            reads.spawn(async move {
+                let result = get_node_result(&iii, &run_id, &node_uid).await;
+                (node_uid, result)
+            });
+        }
+        while let Some(joined) = reads.join_next().await {
+            // A read that panicked fails the tick, which the queue retries: a
+            // result left out would feed Null downstream.
+            let (node_uid, result) = joined.map_err(|e| WorkflowError::State(e.to_string()))?;
+            match result? {
                 Some(result) => {
-                    out.insert(node_uid.clone(), result);
+                    out.insert(node_uid, result);
                 }
-                None => corrupt.push(node_uid.clone()),
+                None => corrupt.push(node_uid),
             }
         }
     }

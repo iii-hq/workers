@@ -2,7 +2,7 @@
 // environment that is not production). It asks one thing first: how far to go. Production stays the person's.
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
-import { Bot } from 'lucide-react'
+import { Bot } from '@iii-workers/icons'
 import { useState } from 'react'
 import { isLaunching, setLaunch, useLaunch } from './asked'
 import { retryPayload } from './CheckStage'
@@ -47,7 +47,7 @@ export async function withCheck(
 /** `onCheck`: on the Check its own head is the next action, so a done agent leaves no button here. */
 export function AutoButton({ host, status, onCheck }: { host: Host; status: Status; onCheck?: boolean }) {
   const next = useNext()
-  if (agentOn(status)) return <OnItButton />
+  if (agentOn(status)) return <OnItButton status={status} />
   if (next) return onCheck ? null : <NextButton next={next} />
   return <AskAuto host={host} status={status} />
 }

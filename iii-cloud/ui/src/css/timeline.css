@@ -1,0 +1,416 @@
+/* The Overview's Timeline view and Logs' Explore view (CLOUD-DESIGN §6: a page's views). Every rule starts with
+   [data-iii-ui='iii-cloud']. */
+
+/* ---- Overview: Timeline ---- */
+[data-iii-ui='iii-cloud'] .tl {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+[data-iii-ui='iii-cloud'] .tl-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .tl-track {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .tl-label {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .tl-lane {
+  position: relative;
+  height: 24px;
+  border-radius: var(--radius-field);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .tl-mark {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  margin: -5px 0 0 -5px;
+  border-radius: 9999px;
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .tl-mark[data-tone='ok'] {
+  background: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .tl-mark[data-tone='warn'] {
+  background: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .tl-mark[data-tone='alert'] {
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .tl-mark[data-tone='info'] {
+  background: var(--cl-info);
+}
+[data-iii-ui='iii-cloud'] .tl-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .tl-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .tl-changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .tl-change {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: 8px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+/* A stamp hugs its text like Activity's, not the column. */
+[data-iii-ui='iii-cloud'] .tl-change > .cl-stamp {
+  justify-self: start;
+}
+/* A deployment's title reads as text; only hover underlines it. */
+[data-iii-ui='iii-cloud'] .tl-what .tl-open {
+  color: var(--color-ink);
+  text-align: left;
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .tl-what .tl-open:hover {
+  text-decoration: underline;
+}
+[data-iii-ui='iii-cloud'] .tl-skel-label {
+  width: 96px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .tl-skel-lane {
+  height: 24px;
+}
+[data-iii-ui='iii-cloud'] .tl-change:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .tl-what {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .tl-faint,
+[data-iii-ui='iii-cloud'] .lx-faint {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .tl-did {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .tl-did[data-tone='err'] {
+  color: var(--cl-alert-ink);
+}
+[data-iii-ui='iii-cloud'] .tl-did[data-tone='ok'] {
+  color: var(--color-ok);
+}
+
+/* ---- Logs: Explore ---- */
+[data-iii-ui='iii-cloud'] .lx-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .lx-say {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-note {
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .lx-patterns,
+[data-iii-ui='iii-cloud'] .lx-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Column heads: the paper band, mono caps, 36 px, on the rows' own columns. */
+[data-iii-ui='iii-cloud'] .lx-head {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-head-patterns {
+  grid-template-columns: 52px minmax(0, 1fr) 56px 104px 148px;
+}
+[data-iii-ui='iii-cloud'] .lx-head-lines {
+  grid-template-columns: 76px 48px minmax(0, 160px) minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .lx-head-end {
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .lx-skel {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .lx-skel-level {
+  width: 36px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .lx-skel-line {
+  width: 70%;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .lx-skel-sub {
+  width: 30%;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .lx-pattern + .lx-pattern,
+[data-iii-ui='iii-cloud'] .lx-line + .lx-line {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .lx-pattern-btn {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 56px 104px 148px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .lx-pattern-btn:hover {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .lx-level {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-level[data-level='info'] {
+  color: var(--cl-info);
+}
+[data-iii-ui='iii-cloud'] .lx-level[data-level='error'] {
+  color: var(--cl-alert-ink);
+}
+[data-iii-ui='iii-cloud'] .lx-level[data-level='warn'] {
+  color: var(--cl-warn-ink);
+}
+[data-iii-ui='iii-cloud'] .lx-what {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+[data-iii-ui='iii-cloud'] .lx-template {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .lx-mask {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-count {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .lx-spark {
+  display: flex;
+  height: 24px;
+  align-items: flex-end;
+  gap: 1px;
+}
+[data-iii-ui='iii-cloud'] .lx-spark > span {
+  flex: 1;
+  min-width: 1px;
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .lx-spark > span[data-on] {
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-pattern[data-level='error'] .lx-spark > span[data-on] {
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .lx-since {
+  display: flex;
+  justify-content: flex-end;
+}
+[data-iii-ui='iii-cloud'] .lx-picked {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .lx-x {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .lx-x svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .lx-line-btn {
+  display: grid;
+  grid-template-columns: 76px 48px minmax(0, 160px) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 16px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: 12px/1.5 var(--font-mono);
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .lx-line-btn:hover,
+[data-iii-ui='iii-cloud'] .lx-line[data-open] {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .lx-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .lx-open {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 16px 12px;
+}
+
+/* ---- phone ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .tl-track {
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .tl-change {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'stamp did'
+    'what what';
+  gap: 6px 10px;
+  padding-inline: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .tl-change > :first-child {
+  grid-area: stamp;
+  justify-self: start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .tl-what {
+  grid-area: what;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .tl-did {
+  grid-area: did;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-head {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-bar {
+  padding-inline: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-pattern-btn {
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'level what count'
+    'since since since';
+  gap: 6px 10px;
+  padding-inline: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-level {
+  grid-area: level;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-what {
+  grid-area: what;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-count {
+  grid-area: count;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-since {
+  grid-area: since;
+  justify-content: flex-start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-line-btn {
+  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-areas:
+    'time lvl who'
+    'msg msg msg';
+  gap: 2px 10px;
+  padding-inline: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-line-btn .lg-time {
+  grid-area: time;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-line-btn .lg-lvl {
+  grid-area: lvl;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-line-btn .cl-chip {
+  grid-area: who;
+  justify-self: start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .lx-msg {
+  grid-area: msg;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui='iii-cloud'] .tl-what .iii-cloud-linkbtn {
+  align-self: flex-start;
+  text-align: left;
+}
+
+/* Explore's lines: info is the page's one blue, as in the Console view. */
+[data-iii-ui='iii-cloud'] .lx-line .lg-lvl[data-level='info'] {
+  color: var(--cl-info);
+}

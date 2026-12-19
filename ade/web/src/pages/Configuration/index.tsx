@@ -34,7 +34,7 @@ import {
   SquareTerminal,
   Webhook,
   Workflow,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -44,6 +44,7 @@ import {
   replaceHash,
   useWorkersConfigurationRoute,
 } from '@/hooks/use-hash-route'
+import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
@@ -324,11 +325,15 @@ export function Configuration({
     : true
   // Chat › Projects and Session descriptions render on engines that have them.
   const chatCaps = useChatCapabilities(getDefaultBackend().id === 'real')
+  const skipPermissions = useSkipPermissions(
+    getDefaultBackend().id === 'real',
+  ).visible
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
+      skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
     }),
@@ -337,6 +342,7 @@ export function Configuration({
       chatCaps.chatSettings,
       chatCaps.setDescription,
       chatCaps.harnessRetry,
+      skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
     ],
@@ -448,7 +454,7 @@ export function Configuration({
                 <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
                   <SettingsPageHeader
                     title="General"
-                    description="ADE appearance, permissions, providers, and filesystem access."
+                    description="Appearance, chat, permissions and providers."
                     onBack={narrow ? showMobileNavigation : undefined}
                   />
                   <ConsoleSettingsTab
@@ -510,7 +516,7 @@ function ConfigurationLoading({ onBack }: { onBack?: () => void }) {
         description="Loading the registered configuration."
         onBack={onBack}
       />
-      <div className="flex w-full max-w-[760px] flex-col gap-4 px-5 pt-6 @3xl:px-14">
+      <div className="flex w-full max-w-190 flex-col gap-4 px-5 pt-6 @3xl:px-14">
         <Skeleton className="h-5 w-40" />
         <Skeleton className="h-9 w-full" />
         <Skeleton className="h-9 w-full" />

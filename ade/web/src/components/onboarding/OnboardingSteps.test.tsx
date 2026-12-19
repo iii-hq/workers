@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ToolScan } from '@/lib/onboarding/plan'
 import type { ExamplePrompt } from '@/lib/onboarding/prompts'
 import { ExampleList, ExploreStep } from './ExploreStep'
-import { ModelsStep } from './ModelsStep'
+// The full provider list; DetectedProviders.test covers a machine that has some.
+import { ProviderChooser as ModelsStep } from './ModelsStep'
 import {
   type ActivityEntry,
   type MachineSnapshot,
@@ -59,6 +60,9 @@ function controller(
       browserError: null,
       waitingFor: [],
       ...snapshot,
+    },
+    latest() {
+      return this.snapshot
     },
     scanning: false,
     refresh: async () => undefined,
@@ -171,7 +175,7 @@ describe('ModelsStep', () => {
         onNext={noop}
       />,
     )
-    expect(html).toContain('Connect a model')
+    expect(html).toContain('Connect a provider')
     expect(html).toContain('Uses your Claude Pro or Max plan.')
     expect(html).toContain('Engine log')
     expect(html).toContain('2 queued')
@@ -429,12 +433,12 @@ describe('withWorkerPresence', () => {
 })
 
 describe('JudgeStep', () => {
-  it('says what Judge does and what to do, with nothing ticked until a key is here', async () => {
+  it('says what Decision model does and what to do, with nothing ticked until a key is here', async () => {
     const { JudgeStep } = await import('./JudgeStep')
     const html = renderToStaticMarkup(
       <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,
     )
-    expect(html).toContain('What Judge does')
+    expect(html).toContain('What a decision model does')
     expect(html).toContain('Function search')
     expect(html).toContain('Chooses what to click on a page')
     expect(html).toContain('Choose who answers')
@@ -447,10 +451,10 @@ describe('JudgeStep', () => {
       /aria-label="Answer with Jev by TypeSafe"[^>]*checked=""/,
     )
     expect(html).toMatch(/<button[^>]*>[^<]*Skip/)
-    expect(html).not.toContain('Set up Judge')
+    expect(html).not.toContain('Set up a decision model')
   })
 
-  it('ticks the recommended judge when its key is already on this machine', async () => {
+  it('ticks the recommended decision model when its key is already on this machine', async () => {
     const { JudgeStep } = await import('./JudgeStep')
     const html = renderToStaticMarkup(
       <JudgeStep
@@ -477,7 +481,7 @@ describe('JudgeStep', () => {
     expect(html).toMatch(
       /aria-label="Answer with Jev by TypeSafe"[^>]*checked=""/,
     )
-    expect(html).toContain('Set up Judge')
+    expect(html).toContain('Set up a decision model')
   })
 
   it('shows running strategies as running and offers to apply changes', async () => {
@@ -521,7 +525,7 @@ describe('JudgeStep', () => {
     expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Skip/)
   })
 
-  it('makes a judge that answers the default over a keyless one', async () => {
+  it('makes a decision model that answers the default over a keyless one', async () => {
     const { JudgeStep } = await import('./JudgeStep')
     // The hub still points at Jev (no key); Laya runs too. Laya answers by
     // default, and the plan says so — otherwise the check asks Jev and fails
@@ -537,12 +541,12 @@ describe('JudgeStep', () => {
         onNext={noop}
       />,
     )
-    expect(html).toContain('Have Judge answer with Laya')
+    expect(html).toContain('Have the decision worker answer with Laya')
     expect(html).toContain('Check that Laya answers')
     expect(html).not.toContain('Check that Jev by TypeSafe answers')
   })
 
-  it('tags the step Optional once and marks each judge row for the hint to scroll to', async () => {
+  it('tags the step Optional once and marks each decision model row for the hint to scroll to', async () => {
     const { JudgeStep } = await import('./JudgeStep')
     const html = renderToStaticMarkup(
       <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,

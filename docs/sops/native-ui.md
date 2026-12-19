@@ -293,6 +293,22 @@ app's `defineApp` declares it, 1 by default), answer
 `UNKNOWN_NATIVE_UI_ASSET: <path>` for any other path. Build the bundle with
 the same `@iii-dev/native-ui/build`.
 
+### Depend on `ui-runtime`
+
+An iPhone or iPad runs no worker script itself: the iii app runs the app's
+bundle there through the engine's `ui-runtime` worker, one VM per open
+screen (iii-hq/app `projects/worker-ui-on-engine`). The Mac and Android run
+it on the device. So a worker with a native app lists `ui-runtime` in its
+`iii.worker.yaml`, and `compose::add` brings it along:
+
+```yaml
+dependencies:
+  ui-runtime: "latest"
+```
+
+Without it, on an engine that doesn't run `ui-runtime`, an iPhone or iPad
+can't open the app.
+
 ## 5. Hot reload in development
 
 ```bash
@@ -412,6 +428,7 @@ and send at most one update a second.
   its packages.
 - `src/native_ui.rs` embeds `native-ui/dist/native.js`; boot calls
   `native_ui::register` after the functions; its tests pass.
+- `iii.worker.yaml` lists `ui-runtime` among its `dependencies`.
 - With `III_<NS>_NATIVE_UI_WATCH=1`, a rebuild reaches an open page of the
   app within a few seconds.
 - With widgets: `build.rs` lists `dist/native.widgets.json`, the builder

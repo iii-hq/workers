@@ -1,4 +1,4 @@
-import { ChevronDown, Files } from 'lucide-react'
+import { ChevronDown, Files } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import type { FileChangeRow, FileChangesSummary } from './file-changes'
 

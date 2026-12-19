@@ -174,7 +174,9 @@ function otherTurnRow(m: Message, turn: string): boolean {
  * the failure sits between the message and this reply) runs from the start
  * this tab noted when it asked for it, or has no duration: never one
  * measured from the failed turn's message. Null too when no user message
- * precedes it (a seeded or imported transcript) or the clock ran backwards.
+ * precedes it (a seeded or imported transcript) or no time passed (a copied
+ * history stamps a reply with its message's own time) or the clock ran
+ * backwards.
  */
 export function turnDurationMs(
   messages: readonly Message[],
@@ -186,13 +188,15 @@ export function turnDurationMs(
   const reply = messages[index]
   const since = (start: number) => {
     const delta = reply.createdAt - start
-    return delta >= 0 ? delta : null
+    return delta > 0 ? delta : null
   }
   const turn = harnessTurnOf(reply.id)
   const noted = turn ? startedAt(turn) : undefined
   if (noted !== undefined) return since(noted)
   for (let i = index - 1; i >= 0; i--) {
     const m = messages[i]
+    // A `/compact` sent while the turn ran starts nothing: not its start.
+    if (m.role === 'user' && m.command) continue
     if (m.role === 'user') return since(m.createdAt)
     if (turn && otherTurnRow(m, turn)) return null
   }
@@ -237,23 +241,21 @@ export function formatReplyClock(ts: number, now = Date.now()): string {
 }
 
 /**
- * The assistant replies that open with the agent / model header: the first
- * reply after each user message, and any later reply in the same turn whose
- * agent or model differs from the one before it. A turn that streams prose,
- * calls tools, then writes more names its author once instead of above
- * every segment.
+ * The assistant replies that open with the agent / model header: the chat's
+ * first reply, and any later reply whose agent or model differs from the
+ * reply before it. A model switched mid-chat names itself on its first
+ * reply; otherwise the header is not repeated on every turn.
  */
 export function assistantHeaderIds(
   messages: readonly Message[],
   agentName?: string,
 ): Set<string> {
   const ids = new Set<string>()
+  // The header (mark, agent, model) names who answers once: on the chat's
+  // first reply, and again only when the agent or the model changes. A turn
+  // the person starts no longer repeats it on every reply.
   let author: string | null = null
   for (const message of messages) {
-    if (message.role === 'user') {
-      author = null
-      continue
-    }
     if (message.role !== 'assistant') continue
     const next = `${message.agent || agentName || ''}\u0000${message.model ?? ''}`
     if (next !== author) ids.add(message.id)

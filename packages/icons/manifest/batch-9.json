@@ -1,0 +1,152 @@
+{
+ "ArrowBigUp": {
+  "file": "arrow-big-up",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ArrowDownRight": {
+  "file": "arrow-down-right",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowDownWideNarrow": {
+  "file": "arrow-down-wide-narrow",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowUpDown": {
+  "alias": "ArrowDownUp"
+ },
+ "ArrowUpNarrowWide": {
+  "file": "arrow-up-narrow-wide",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "BellRing": {
+  "file": "bell-ring",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "New notification"
+ },
+ "CalendarClock": {
+  "file": "calendar-clock",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Calendar time"
+ },
+ "ChartArea": {
+  "file": "chart-area",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChartLine": {
+  "file": "chart-line",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Graph"
+ },
+ "ChartPie": {
+  "file": "chart-pie",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Chart circle"
+ },
+ "CircleMinus": {
+  "file": "circle-minus",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CirclePlay": {
+  "file": "circle-play",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ClockArrowUp": {
+  "alias": "Clock"
+ },
+ "Command": {
+  "file": "command",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Command"
+ },
+ "Contrast": {
+  "file": "contrast",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Mask"
+ },
+ "DatabaseZap": {
+  "alias": "Database"
+ },
+ "EthernetPort": {
+  "alias": "Network"
+ },
+ "Fan": {
+  "file": "fan",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Feather": {
+  "file": "feather",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Feather"
+ },
+ "FileArchive": {
+  "file": "file-archive",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileAudio": {
+  "file": "file-audio",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileKey": {
+  "alias": "FileKey2"
+ },
+ "FileVideo": {
+  "file": "file-video",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Fullscreen": {
+  "alias": "Expand"
+ },
+ "GalleryHorizontalEnd": {
+  "alias": "Image"
+ },
+ "GitCompare": {
+  "alias": "GitCompareArrows"
+ },
+ "Gpu": {
+  "alias": "Cpu"
+ },
+ "Hand": {
+  "file": "hand",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ImagePlus": {
+  "file": "image-plus",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Kanban": {
+  "alias": "SquareKanban"
+ },
+ "Key": {
+  "alias": "KeyRound"
+ },
+ "KeyboardOff": {
+  "file": "keyboard-off",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ListPlus": {
+  "file": "list-plus",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ }
+}

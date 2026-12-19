@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { ChatBackend } from '@/lib/backend'
 import { errText } from '@/lib/errors'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import type { Message, ModelId, ModelOption } from '@/types/chat'
 import { formatModelLabel } from './model-picker-presentation'
 
 interface Options {
   backend: ChatBackend
   sessionId: string
+  /** The conversation's harness; omitted means iii. */
+  harness?: string
   currentModel: ModelId | null
   models: ModelOption[]
   draft: boolean
@@ -83,16 +86,20 @@ export function useModelSwitch(options: Options) {
     setError(null)
     setPhase('checking')
     try {
+      // Another harness's agent owns its context: iii's check does not apply.
+      const checked =
+        !start.draft &&
+        (start.harness ?? DEFAULT_HARNESS_ID) === DEFAULT_HARNESS_ID
       // A real persisted session must not bypass a failed/missing preview.
       if (
-        !start.draft &&
+        checked &&
         start.backend.id === 'real' &&
         !start.backend.previewModelSwitch
       ) {
         throw new Error('Context checks are unavailable.')
       }
       const preview =
-        !start.draft && start.backend.previewModelSwitch
+        checked && start.backend.previewModelSwitch
           ? await start.backend.previewModelSwitch(
               start.sessionId,
               model,

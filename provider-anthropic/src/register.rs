@@ -1,6 +1,6 @@
 //! Boot wiring: function surface, the router::on-ready observer, and the
 //! declare-with-backoff loop (spec § Registration lifecycle).
-use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
+use crate::config::DEFAULT_API_URL;
 use crate::discovery::{make_refresh_models, refresh_models};
 use crate::errors::invalid_request_from_serde;
 use crate::stream_fn::make_stream;
@@ -30,7 +30,12 @@ pub fn declaration() -> ProviderDeclaration {
         credential_env_var: Some(CREDENTIAL_ENV_VAR.into()),
         defaults: Some(ProviderDefaults {
             api_url: Some(DEFAULT_API_URL.into()),
-            max_tokens: Some(DEFAULT_MAX_TOKENS),
+            // No declared output default: the router forwards the model's
+            // ceiling (or its `output_token_max`), and a declared value
+            // would only show as a misleading settings default. A request
+            // that still arrives without one gets DEFAULT_MAX_TOKENS
+            // (config.rs).
+            max_tokens: None,
             extra: BTreeMap::new(),
         }),
         config_schema: None, // the router's default {api_key, api_url, max_tokens}
@@ -142,22 +147,28 @@ fn read_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(120))
 }
 
+pub(crate) fn http_client() -> reqwest::Client {
+    // Streaming uses no total timeout (the router owns stream budgets), but
+    // reads are silence-bounded: a stalled upstream otherwise pings the router
+    // past its idle guard until the engine kills the call at stream_timeout
+    // ("stream ended without a terminal frame"). Healthy streams emit SSE
+    // pings, so prolonged socket silence means a dead connection.
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(read_timeout())
+        // x-api-key is not stripped on cross-host redirects, so never follow one.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("reqwest client")
+}
+
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Shared per-process cache for the registration token and the resolve
     // response (see llm_router::provider_scaffold::cache). Invalidated on
     // router::on-ready — a restarted router may carry new config and reissues
     // declare/refresh anyway — and on upstream auth errors (stream_fn).
     let cache = ScaffoldCache::new();
-    // Streaming uses no total timeout (the router owns stream budgets), but
-    // reads are silence-bounded: a stalled upstream otherwise pings the router
-    // past its idle guard until the engine kills the call at stream_timeout
-    // ("stream ended without a terminal frame"). Healthy streams emit SSE
-    // pings, so prolonged socket silence means a dead connection.
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(read_timeout())
-        .build()
-        .expect("reqwest client");
+    let http = http_client();
 
     // request_id → live upstream cancel, shared by stream (registers) and
     // abort (signals) — see llm_router::provider_scaffold::aborts.
@@ -240,5 +251,18 @@ mod tests {
             declaration().credential_env_var.as_deref(),
             Some(super::CREDENTIAL_ENV_VAR)
         );
+    }
+
+    /// chat-ux W1.8: no declared output default, so the router's settings
+    /// schema shows none and an empty slice gets the model's maximum.
+    #[test]
+    fn declaration_has_no_max_tokens_default() {
+        let defaults = declaration().defaults.unwrap();
+        assert_eq!(defaults.max_tokens, None);
+        assert!(defaults.api_url.is_some());
+        let schema = llm_router::config::schema::default_provider_schema(
+            &serde_json::to_value(&defaults).unwrap(),
+        );
+        assert!(schema["properties"]["max_tokens"].get("default").is_none());
     }
 }

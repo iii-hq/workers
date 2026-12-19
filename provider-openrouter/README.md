@@ -77,6 +77,11 @@ rows mapped to full catalog records → `router::models::reconcile`).
   `context_overflow`. The numeric `error.code` envelope wins over the
   transport status; OpenAI-style string codes from compatibility proxies are
   honored too. No transport retries here — the router owns retry policy.
+- **Empty completions:** a stream that ends with no text, no thinking and no
+  call that names its function (a `finish_reason` with nothing before it, or
+  a lone `[DONE]`) is a `transient` error tagged `reason=empty`, not a `done`
+  with empty content. The error keeps the usage the upstream reported. A
+  `content_filter` or `length` finish with no content stays a `done`.
 - **Attribution:** requests carry OpenRouter's optional app-attribution
   headers (`HTTP-Referer: https://iii.dev`, `X-OpenRouter-Title: iii`),
   identifying the harness stack, never the end user.

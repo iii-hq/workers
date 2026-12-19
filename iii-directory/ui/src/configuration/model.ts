@@ -6,17 +6,17 @@ export const FUNCTION_SEARCH_MODE_OPTIONS = [
   {
     value: 'lexical',
     label: 'Lexical',
-    description: 'Use BM25 ranking only.',
+    description: 'Keyword ranking only.',
   },
   {
     value: 'hybrid',
     label: 'Hybrid',
-    description: 'Fuse BM25 with the configured local semantic model.',
+    description: 'Keywords plus the local semantic model.',
   },
   {
     value: 'judge',
-    label: 'Judge',
-    description: 'Rank with the judge worker; falls back to Hybrid while it is not running.',
+    label: 'Decision model',
+    description: 'Asks the decision model. Uses Hybrid when it’s not running.',
   },
 ] as const
 
@@ -32,17 +32,17 @@ export const JUDGE_QUESTION_OPTIONS = [
   {
     value: 'noul',
     label: 'One yes/no per function',
-    description: 'Ask about every shortlisted function on its own (up to 16 per capability); admitted by the minimum relevance.',
+    description: 'Asks about each shortlisted function on its own.',
   },
   {
     value: 'choice',
     label: 'One choice per capability',
-    description: 'Let the shortlisted functions compete in a single question; needed by local judges. A judge with a small context window (laya) plays a tournament instead.',
+    description: 'Shortlisted functions compete in one question. Local models need this.',
   },
   {
     value: 'tournament',
     label: 'Tournament over the whole catalog',
-    description: 'Skip the Hybrid shortlist: all functions compete in groups of 16, winners go on to a final choice. Automatic under Choice for small-window judges (laya); several questions per capability.',
+    description: 'Every function competes in rounds, with no shortlist.',
   },
 ] as const
 

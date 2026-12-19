@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { onHarnessConfigSaved } from '@/lib/harness-config-events'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { getIiiClient } from '@/lib/iii-client'
 import {
   catalogKeysInRouterOrder,
   catalogRowsToModelOptions,
@@ -12,6 +13,7 @@ import {
   subscribeModelChanges,
   subscribeProviderChanges,
 } from '@/lib/models-catalog'
+import { subscribeObserved } from '@/lib/observe-events'
 import type { ModelOption } from '@/types/chat'
 
 /**
@@ -63,6 +65,11 @@ export function useModelPickerSource(
   const [catalogLoading, setCatalogLoading] = useState(
     backendId === 'real' && harnessAvailable,
   )
+  // Whether a first read has finished (either way). Between the harness
+  // turning available and the read's effect starting there is one render
+  // where `catalogLoading` is still false: the chat would take "no models"
+  // for that frame and dock its welcome composer, then centre it again.
+  const [catalogSettled, setCatalogSettled] = useState(false)
 
   const refresh = useCallback(async () => {
     const version = ++providerEventVersion.current
@@ -85,15 +92,21 @@ export function useModelPickerSource(
     // person configuring it.
     if (!hasCatalog.current) setCatalogLoading(true)
     try {
+      // Asked beside the lists, never after them: it only narrows them.
+      // Only iii's groups are provider workers: another harness names its own.
+      const runningRead =
+        harness === DEFAULT_HARNESS_ID ? runningProviders() : null
       const [rows, providers] = viaHarness
         ? await fetchHarnessModels(harness).then(
             (list) => [list.rows, list.providers] as const,
           )
         : await Promise.all([fetchModelsCatalog(), fetchProviderList()])
+      const running = await runningRead
       if (version !== providerEventVersion.current) return
       setPresentProviders(providers)
-      setModelOptions(catalogRowsToModelOptions(rows))
-      setCatalogKeys(catalogKeysInRouterOrder(rows))
+      const usable = withoutUnavailableProviders(rows, providers, running)
+      setModelOptions(catalogRowsToModelOptions(usable))
+      setCatalogKeys(catalogKeysInRouterOrder(usable))
       setListHarness(harness)
       hasCatalog.current = true
     } catch {
@@ -103,7 +116,10 @@ export function useModelPickerSource(
         setCatalogKeys([])
       }
     } finally {
-      if (version === providerEventVersion.current) setCatalogLoading(false)
+      if (version === providerEventVersion.current) {
+        setCatalogLoading(false)
+        setCatalogSettled(true)
+      }
     }
   }, [backendId, harnessAvailable, viaHarness, harness])
 
@@ -147,6 +163,17 @@ export function useModelPickerSource(
         for (const d of disposers) d()
       }
     }
+
+    // A provider's worker leaving (removed from setup, stopped) is no router
+    // event: the router learns it on the next failed call. The engine says.
+    void subscribeObserved('engine::on-workers-changed', {}, onModelsChanged, {
+      handler: 'iii::console::model-picker::workers',
+    })
+      .then((dispose) => {
+        if (disposed) dispose()
+        else disposers.push(dispose)
+      })
+      .catch(() => undefined)
 
     void subscribeModelChanges(onModelsChanged).then((dispose) => {
       if (disposed) dispose()
@@ -198,9 +225,71 @@ export function useModelPickerSource(
   return {
     modelOptions,
     catalogKeys,
-    catalogLoading,
+    catalogLoading:
+      catalogLoading ||
+      (backendId === 'real' && harnessAvailable && !catalogSettled),
     presentProviders,
     listHarness,
     refresh,
+  }
+}
+
+/**
+ * The router keeps a provider's catalog after its worker is gone (removed, or
+ * never started again), and still lists those models, reporting the provider
+ * available until a call to it fails. None of them can answer: picking one
+ * only fails the turn. A model is offered while its provider is not reported
+ * unavailable and, when the engine's registry was read, while that provider
+ * still registers its own `provider::<id>::` functions.
+ */
+export function withoutUnavailableProviders<Row extends { provider: string }>(
+  rows: readonly Row[],
+  providers: readonly { id: string; available?: boolean }[],
+  running: ReadonlySet<string> | null = null,
+): Row[] {
+  const gone = new Set(
+    providers
+      .filter(
+        (provider) =>
+          provider.available === false ||
+          (running !== null && !running.has(provider.id)),
+      )
+      .map((provider) => provider.id),
+  )
+  return gone.size === 0
+    ? [...rows]
+    : rows.filter((row) => !gone.has(row.provider))
+}
+
+const PROVIDER_FUNCTION = /^provider::([^:]+)::/
+
+/**
+ * The providers whose worker is connected: those registering
+ * `provider::<id>::` functions. `null` when the engine cannot say (an older
+ * engine, a failed read): then nothing is hidden on its account.
+ */
+async function runningProviders(): Promise<ReadonlySet<string> | null> {
+  try {
+    const client = await getIiiClient()
+    const answer = await client.call<{
+      functions?: { function_id?: unknown }[]
+    }>(
+      'engine::functions::list',
+      { prefix: 'provider::', include_internal: true },
+      { timeoutMs: 10_000 },
+    )
+    if (!Array.isArray(answer?.functions)) return null
+    const ids = new Set<string>()
+    for (const row of answer.functions) {
+      const match =
+        typeof row?.function_id === 'string'
+          ? PROVIDER_FUNCTION.exec(row.function_id)
+          : null
+      if (match) ids.add(match[1])
+    }
+    // An engine that lists nothing at all says nothing about providers.
+    return ids.size > 0 ? ids : null
+  } catch {
+    return null
   }
 }

@@ -26,7 +26,9 @@ approval-gate decides, for one function call at a time, whether a human must
 be involved — and routes the human's answer back to the parked turn. It is a
 `pre_call` hook (`approval::gate`, observing `harness::hook::on-pre-call`)
 that answers `continue` / `deny` / `hold` from a per-session permission model
-(mode + two allow-lists) with an inline config-`rules` fallback; a decision
+(mode + two allow-lists) with an inline config-`rules` fallback and an
+optional policy function for calls no rule matched, under a deployment
+floor no mode lifts (`never`, `always_ask`); a decision
 plane (`approval::resolve` + settings RPCs, human/console-only); and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
 functions) that exists only while calls are held. It never executes the held

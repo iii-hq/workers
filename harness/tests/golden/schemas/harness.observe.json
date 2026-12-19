@@ -73,7 +73,7 @@
         "type": "object"
       }
     },
-    "description": "Agent-facing observe contract.",
+    "description": "`harness::observe` called directly: the in-turn contract plus the session it observes for, which a turn supplies itself.",
     "properties": {
       "action": {
         "description": "User-facing text saying what happened, shown with each delivery.",
@@ -143,6 +143,14 @@
           "null"
         ]
       },
+      "session_id": {
+        "default": null,
+        "description": "The session to observe for, an existing session of this harness. Required: there is no calling turn to take it from.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "target": {
         "anyOf": [
           {
@@ -158,7 +166,7 @@
     "required": [
       "function_id"
     ],
-    "title": "ObserveArgs",
+    "title": "DirectObserveRequest",
     "type": "object"
   },
   "response_schema": {

@@ -61,7 +61,7 @@
             "$ref": "#/definitions/SnapshotCategoriesV1"
           },
           "compacted": {
-            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `system_prompt`.",
+            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `categories.summary`, or in `system_prompt` without it.",
             "type": "boolean"
           },
           "effective_max_output_tokens": {
@@ -81,6 +81,17 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "inherited": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/InheritedV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history (chat-ux W1.5)."
           },
           "model": {
             "type": "string"
@@ -180,6 +191,82 @@
           "total",
           "turn_id",
           "usable"
+        ],
+        "type": "object"
+      },
+      "ForkedUsageV1": {
+        "additionalProperties": false,
+        "description": "The usage of the history a fork copied (chat-ux W1.6). A counter no copied generation reported is 0.",
+        "properties": {
+          "cache_read_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "function_calls": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "turns": {
+            "description": "Model steps in the copied history.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "cost_usd",
+          "function_calls",
+          "input_tokens",
+          "output_tokens",
+          "turns"
+        ],
+        "type": "object"
+      },
+      "InheritedV1": {
+        "description": "Where a side chat's context came from (chat-ux W1.5).",
+        "properties": {
+          "entry_id": {
+            "description": "The conversation's entry the side chat was forked at.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The conversation.",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "The conversation's context total when the side chat opened.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id",
+          "session_id",
+          "tokens"
         ],
         "type": "object"
       },
@@ -639,6 +726,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "forked": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ForkedUsageV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a session `session::fork` created (a side chat): the usage of the history it copied, which its source already counted. The counters above and the tree's `totals` leave it out. Present on every fork, zeros included; absent otherwise and from an older harness (which counted the copied history in the counters)."
+          },
           "function_call_errors": {
             "format": "uint64",
             "minimum": 0.0,
@@ -781,8 +879,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "summary": {
+            "description": "The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "system_prompt": {
-            "description": "Final assembled system prompt excluding tokens attributed to `skills`: identity, per-step aids, and any compaction summary section.",
+            "description": "Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"

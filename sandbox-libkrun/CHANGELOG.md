@@ -435,6 +435,39 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   project root (or a host root), and names the refused ones. The code, the
   type and the message are the same. The `iii-jail` launcher is unchanged:
   no root step to run again.
+- **A registry that stops answering no longer holds a pull.** The image
+  pull's registry client had no connect or read timeout, so a connection that
+  was open but sent nothing (an IPv6 TLS connection to Docker Hub in the
+  smoke runs) held a `debian:bookworm-slim` pull for 2 to 8 minutes. A
+  registry connection now has 15 s to connect (DNS, TCP and TLS) and a
+  request 30 s of silence (from its send to the response head, then between
+  two body chunks); a blob that keeps sending bytes has no time limit. The
+  pull makes 3 attempts in all, a timed-out manifest pre-fetch counting as
+  the first; a retry uses new connections. Each attempt fetches its pull
+  token first, so a token server that does not answer then fails the
+  attempt (oci-client dropped that error and went on without a token). When
+  the last attempt times out, the pull fails with
+  `registry <host> did not answer: <connect|read> timeout after <limit>`
+  (`RegistryTimeout` in the error). Digest checks and the rootfs cache rules
+  are unchanged.
+- **A sealed workload that ends by itself keeps its final page.** A
+  workload that exited after it registered with a code other than 0 (a
+  crash, `exit 3`, SIGKILL, SIGABRT) had no final page: the adapter served
+  one only after a stop or a boot owner exit 0, so `worker::seal-events`
+  answered S300 and Compose marked the worker `FX_SEAL_LOST` (smoke case
+  46). When its VMM or jail launcher ends by itself with a code, the boot
+  owner now sends the refusals its journal holds that it did not send yet,
+  then an end record on its private control stream (the exit code and the
+  journal's end), then exits with that code. The manager keeps the final
+  page of a boot owner's own exit, 0 too, only with a record of that same
+  code, at the end of the pages read, and a clean EOF. A signal, an
+  escalation, a provider loss, a journal that lost a record, a record of
+  another code or cursor, or any frame after the record still has no final
+  page (S300). The page keeps the 120 s window and holds no key or write
+  claim. An exit 0 whose record the boot owner cannot send (its journal
+  lost a record, or its manager is gone) becomes exit 1, with no final
+  page. The control stream is private to the adapter's own binary: no
+  contract or root step change.
 
 ## 0.5.3
 

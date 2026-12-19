@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy } from '@iii-workers/icons'
 import { type ReactNode, useMemo } from 'react'
 import { rawRedactor, useFunctionCallRenderers } from '../host'
 import {

@@ -36,7 +36,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "ios-simulator",
-        "description": "Data folder, tenancy, capacity caps and live-view quality for the ios-simulator worker.",
+        "description": "Simulator storage, limits and live view.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

@@ -2379,6 +2379,18 @@ workers:
         outputs:
         - dist
     publish: true
+  ui-runtime:
+    source:
+      path: ui-runtime
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: ui-runtime
+      targets: *id001
+    publish: true
   system:
     source:
       path: system

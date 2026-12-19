@@ -1,4 +1,4 @@
-import { ShadcnButton, ShadcnTooltip, ShadcnTooltipContent, ShadcnTooltipTrigger } from '@iii-dev/console-ui'
+import { ShadcnButton, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
 import type { MouseEvent, ReactNode } from 'react'
 
 type IconActionProps = {
@@ -29,8 +29,8 @@ export function IconAction({
   expanded,
 }: IconActionProps) {
   return (
-    <ShadcnTooltip>
-      <ShadcnTooltipTrigger
+    <Tooltip>
+      <TooltipTrigger
         render={
           <ShadcnButton
             aria-expanded={expanded}
@@ -45,8 +45,8 @@ export function IconAction({
         }
       >
         {children}
-      </ShadcnTooltipTrigger>
-      <ShadcnTooltipContent side={side}>{label}</ShadcnTooltipContent>
-    </ShadcnTooltip>
+      </TooltipTrigger>
+      <TooltipContent side={side}>{label}</TooltipContent>
+    </Tooltip>
   )
 }
