@@ -410,6 +410,12 @@ struct LaunchGrants {
     /// The proxy's TreeFs stream, until `send` hands it to the boot child.
     #[cfg(any(target_os = "linux", sealed_hvf))]
     tree: Option<std::os::unix::net::UnixStream>,
+    /// macOS: this side's copies of the sent streams (the TreeFs stream,
+    /// the exact lanes), until the boot owner has them. XNU's unix-socket
+    /// collector flushes a socket that only a queued message holds (its
+    /// reader then sees EOF), so none may be in flight alone.
+    #[cfg(sealed_hvf)]
+    sent: Vec<std::os::unix::net::UnixStream>,
 }
 #[cfg(any(target_os = "linux", sealed_hvf))]
 impl Drop for LaunchGrants {
@@ -550,6 +556,8 @@ impl LaunchGrants {
             // Only the boot child keeps the stream: its end is the proxy's EOF.
             if let Some(stream) = self.tree.take() {
                 handoff::filtered::send_tree(&socket, run, folders, &stream)?;
+                #[cfg(sealed_hvf)]
+                self.sent.push(stream);
             }
             if let Some((slots, channels)) = exact {
                 handoff::exact::send(&socket, run, slots, channels)?;
@@ -843,6 +851,8 @@ impl WorkerVms {
             folders: None,
             #[cfg(any(target_os = "linux", sealed_hvf))]
             tree: None,
+            #[cfg(sealed_hvf)]
+            sent: Vec::new(),
         };
         // An abandoned task is not evidence that staging stopped writing.
         let mut scratch = PathBuf::new();
@@ -972,6 +982,10 @@ impl WorkerVms {
             grants
                 .send(parent.mounts, &run, &plan.folders, exact)
                 .map_err(boot_error)?;
+            #[cfg(sealed_hvf)]
+            grants
+                .sent
+                .extend(exact_channels.into_iter().flat_map(|(c, d)| [c, d]));
             parent.control.set_nonblocking(true).map_err(boot_error)?;
             let io = tokio::net::UnixStream::from_std(parent.control).map_err(boot_error)?;
             process.check_start()?;
@@ -1009,6 +1023,11 @@ impl WorkerVms {
             }
         };
         drop(finished);
+        // macOS: closed once the handshake ends; the boot owner received the
+        // stream before it installs, and from then the VMM's end is the
+        // proxy's EOF, as on Linux.
+        #[cfg(sealed_hvf)]
+        let sent = std::mem::take(&mut grants.sent);
         let marker = reservation.into_marker();
         let vm = spawned.vm.clone();
         let (stdin, teardown) =
@@ -1056,6 +1075,8 @@ impl WorkerVms {
                 boot_error("sealed readiness timed out")
             }).and_then(|r| r),
         };
+        #[cfg(sealed_hvf)]
+        drop(sent);
         match result {
             Err(e) => Err(process.fail_start(e).await),
             Ok(receipt) => {
