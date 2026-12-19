@@ -515,13 +515,13 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   connect failed with `ECONNREFUSED` on an allowed address, with no refusal
   in the seal journal (soak smoke case 92; a focused test on a jail saw 7
   of 3 668 connects fail, at 7 connects per second). A SYN now first
-  removes the socket of its own address pair when that socket is closed, or
-  in TIME-WAIT with its proxy ended (a half-closed upload still reaches the
-  server). TIME-WAIT sockets also counted against
-  the limit of 256 connections, so a worker that opened more than 256 short
-  connections in 10 s got `ECONNREFUSED` for each new one; at the limit, such
-  a finished connection now makes room. The seal policy and the routes are
-  unchanged.
+  removes the socket of its own address pair when that socket is closed or
+  in TIME-WAIT and its proxy has ended (so an upload still on its way to the
+  server, or a pending dial, keeps it). TIME-WAIT sockets also counted
+  against the limit of 256 connections, so a worker that opened more than
+  256 short connections in 10 s got `ECONNREFUSED` for each new one; at the
+  limit, such a finished connection now makes room. The seal policy and the
+  routes are unchanged.
 
 ## 0.5.3
 

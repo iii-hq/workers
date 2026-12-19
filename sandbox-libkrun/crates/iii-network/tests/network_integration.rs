@@ -1294,14 +1294,14 @@ fn same_port_again(config: &PollLoopConfig, old: &TestGuest) -> TestGuest {
 }
 
 /// Soak case 92: a guest reuses a source port as soon as its own side of
-/// the old connection is closed. Here the guest reset the old connection, so
-/// its socket is Closed but still tracked until the next cleanup (at most
-/// 1 s later). The SYN of the new connection on that tuple must get a
-/// SYN-ACK, not a RST: the guest's connect failed with ECONNREFUSED on an
-/// allowed destination.
+/// the old connection is closed. Here the guest reset the old connection and
+/// its proxy ended, so its socket is Closed but still tracked until the next
+/// cleanup (at most 1 s later). The SYN of the new connection on that pair
+/// must get a SYN-ACK, not a RST: the guest's connect failed with
+/// ECONNREFUSED on an allowed destination.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_port_syn_while_old_socket_closed_is_not_reset() {
-    let (port, _) = reply_server(b"");
+    let (port, uploads) = reply_server(b"hi");
     let shared = Arc::new(SharedState::new(2048));
     let config = test_config();
     let handle = tokio::runtime::Handle::current();
@@ -1320,16 +1320,29 @@ async fn same_port_syn_while_old_socket_closed_is_not_reset() {
         &config,
         &handle,
         &mut guest_a,
-        |g, _| g.established,
-        "attempt A handshake",
+        |g, _| g.received == b"hi",
+        "attempt A reply (its proxy runs)",
     )
     .await;
 
     // No cleanup from here on: the closed socket stays tracked.
-    state.last_cleanup = std::time::Instant::now();
     let rst = guest_a.tcp_frame(TcpControl::Rst, &[]);
     shared.tx_ring.push(rst).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while uploads.try_recv().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server never saw attempt A end"
+        );
+        state.last_cleanup = std::time::Instant::now();
+        poll_iteration(&mut state, &shared, &config, &handle);
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    // The proxy task ends once the server closed.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    state.last_cleanup = std::time::Instant::now();
     poll_iteration(&mut state, &shared, &config, &handle);
+    while shared.rx_ring.pop().is_some() {}
     assert_eq!(tcp_states(&state), vec![tcp::State::Closed]);
     assert!(state.conn_tracker.has_socket_for(&src, &dst));
 

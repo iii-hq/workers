@@ -489,14 +489,11 @@ impl ConnectionTracker {
     }
 }
 
-/// Closed, or TIME-WAIT with the proxy task ended: until then a half-closed
-/// upload can still be on its way to the server.
+/// Closed or TIME-WAIT, with no proxy task left: until it ends an upload can
+/// still be on its way to the server, or a dial still pending.
 fn is_finished(socket: &tcp::Socket<'_>, conn: &Connection) -> bool {
-    match socket.state() {
-        tcp::State::Closed => true,
-        tcp::State::TimeWait => conn.from_proxy.is_closed(),
-        _ => false,
-    }
+    matches!(socket.state(), tcp::State::Closed | tcp::State::TimeWait)
+        && (!conn.proxy_spawned || conn.from_proxy.is_closed())
 }
 
 fn endpoint(addr: SocketAddr) -> Option<IpEndpoint> {
@@ -664,6 +661,32 @@ mod tests {
         assert_eq!(sockets.iter().count(), 1);
     }
 
+    fn abort(tracker: &mut ConnectionTracker, sockets: &mut SocketSet<'_>, src: SocketAddr) {
+        for (&handle, conn) in &tracker.connections {
+            if conn.src == src {
+                sockets.get_mut::<tcp::Socket>(handle).abort();
+            }
+        }
+    }
+
+    /// As if the proxy task of `src` were running: it holds the channels.
+    fn start_proxy(tracker: &mut ConnectionTracker, src: SocketAddr) {
+        for conn in tracker.connections.values_mut() {
+            if conn.src == src {
+                conn.proxy_spawned = true;
+            }
+        }
+    }
+
+    /// As if the proxy task of `src` had ended.
+    fn end_proxy(tracker: &mut ConnectionTracker, src: SocketAddr) {
+        for conn in tracker.connections.values_mut() {
+            if conn.src == src {
+                conn.proxy_channels = None;
+            }
+        }
+    }
+
     #[test]
     fn a_new_syn_retires_only_a_finished_socket_of_its_tuple() {
         let mut tracker = ConnectionTracker::new(None);
@@ -675,11 +698,13 @@ mod tests {
         tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
         assert!(tracker.has_socket_for(&addr(1000), &dst_addr(80)));
 
-        for (&handle, conn) in &tracker.connections {
-            if conn.src == addr(1000) {
-                sockets.get_mut::<tcp::Socket>(handle).abort();
-            }
-        }
+        start_proxy(&mut tracker, addr(1000));
+        abort(&mut tracker, &mut sockets, addr(1000));
+        // Closed, but its proxy may still relay: kept.
+        tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
+        assert!(tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+
+        end_proxy(&mut tracker, addr(1000));
         tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
         assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
         assert!(tracker.has_socket_for(&addr(1001), &dst_addr(80)));
@@ -693,12 +718,12 @@ mod tests {
         let mut sockets = SocketSet::new(vec![]);
         assert!(tracker.create_tcp_socket(addr(1000), dst_addr(80), &mut sockets));
         assert!(tracker.create_tcp_socket(addr(1001), dst_addr(80), &mut sockets));
-        for (&handle, conn) in &tracker.connections {
-            if conn.src == addr(1000) {
-                sockets.get_mut::<tcp::Socket>(handle).abort();
-            }
-        }
+        start_proxy(&mut tracker, addr(1000));
+        abort(&mut tracker, &mut sockets, addr(1000));
+        // Closed, but its proxy may still relay or dial: no room.
+        assert!(!tracker.create_tcp_socket(addr(1002), dst_addr(80), &mut sockets));
 
+        end_proxy(&mut tracker, addr(1000));
         assert!(tracker.create_tcp_socket(addr(1002), dst_addr(80), &mut sockets));
         assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
         assert!(tracker.has_socket_for(&addr(1001), &dst_addr(80)));
@@ -706,6 +731,10 @@ mod tests {
         assert_eq!(sockets.iter().count(), 2);
         // No finished socket left: the limit refuses.
         assert!(!tracker.create_tcp_socket(addr(1003), dst_addr(80), &mut sockets));
+        // Closed with no proxy ever (reset before dispatch): finished.
+        abort(&mut tracker, &mut sockets, addr(1001));
+        assert!(tracker.create_tcp_socket(addr(1003), dst_addr(80), &mut sockets));
+        assert!(!tracker.has_socket_for(&addr(1001), &dst_addr(80)));
     }
 
     #[test]
