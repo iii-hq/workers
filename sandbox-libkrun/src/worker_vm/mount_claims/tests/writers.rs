@@ -12,42 +12,55 @@ use std::os::unix::process::ExitStatusExt;
 
 /// The other adapter's part, in a child process of the same test.
 const CHILD: &str = "III_TEST_BUILD_WRITER_CHILD";
+const WRITER: &str = ".active-build-writer-";
+const PROCESS: &str = ".active-build-child-";
+
+/// What the other adapter does after its claim.
+#[derive(Clone, Copy)]
+enum Then {
+    /// Dies as a `kill -9` of an adapter: no `Drop` runs.
+    Dies,
+    /// Waits until it is killed.
+    Waits,
+    /// Spawns its build process (a `sleep`), then dies.
+    SpawnsThenDies,
+}
 
 /// Another adapter on the state folder of `root`, in a child process: it
-/// claims a build of `key` into `out`, then dies as a `kill -9` of an adapter
-/// does (no `Drop` runs), or waits until it is killed.
+/// claims a build of `key` into `out`, then does `then`.
 struct Adapter(std::process::Child);
 
 impl Adapter {
-    fn start(test: &str, root: &Path, key: &str, out: &Path, dies: bool) -> Self {
+    /// Started; returns once its claim is made, with what it wrote in its
+    /// signal file (the pid of its build process).
+    fn start(test: &str, root: &Path, key: &str, out: &Path, then: Then) -> (Self, String) {
         let ready = root.join(format!("claimed-{key}"));
-        let spec = [
-            root.to_str().unwrap(),
-            key,
-            out.to_str().unwrap(),
-            if dies { "dies" } else { "waits" },
-        ]
-        .join("\n");
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(CHILD, spec)
-            .args([
-                "--exact",
-                &format!("{}::{test}", module_path!().split_once("::").unwrap().1),
-                "--nocapture",
-            ])
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mode = match then {
+            Then::Dies => "dies",
+            Then::Waits => "waits",
+            Then::SpawnsThenDies => "spawns",
+        };
+        let spec = [root.to_str().unwrap(), key, out.to_str().unwrap(), mode].join("\n");
+        let adapter = Self(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CHILD, spec)
+                .args([
+                    "--exact",
+                    &format!("{}::{test}", module_path!().split_once("::").unwrap().1),
+                    "--nocapture",
+                ])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
         let deadline = std::time::Instant::now() + HANG;
+        // The signal file is written whole (a rename) after the claim.
         while !ready.exists() {
-            if let Some(status) = child.try_wait().unwrap() {
-                // The claim is made before the signal file: a death after it.
-                assert!(dies && ready.exists(), "the adapter ended first: {status}");
-            }
             assert!(std::time::Instant::now() < deadline, "no claim");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        Self(child)
+        let said = std::fs::read_to_string(&ready).unwrap();
+        (adapter, said)
     }
 
     fn pid(&self) -> u32 {
@@ -69,6 +82,27 @@ impl Drop for Adapter {
     }
 }
 
+/// A process this test did not spawn itself (a build process left by a
+/// killed adapter): killed when dropped.
+struct Stray(i32);
+
+impl Drop for Stray {
+    /// Returns once it is dead: gone, or a zombie its new parent did not
+    /// reap yet.
+    fn drop(&mut self) {
+        // SAFETY: a signal to a process of this test.
+        unsafe { libc::kill(self.0, libc::SIGKILL) };
+        let deadline = std::time::Instant::now() + HANG;
+        while let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", self.0)) {
+            let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
+            if state.starts_with('Z') || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
 /// True in an `Adapter`'s process, after its part.
 fn in_child() -> bool {
     let Ok(spec) = std::env::var(CHILD) else {
@@ -80,8 +114,23 @@ fn in_child() -> bool {
     let root = Path::new(root);
     let vms = manager(root);
     let marker = build(&vms, "project", key, Path::new(out)).unwrap();
-    std::fs::write(root.join(format!("claimed-{key}")), b"").unwrap();
-    if mode == "dies" {
+    let mut said = String::new();
+    if mode == "spawns" {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _in = rt.enter();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60");
+        let process = spawn_build_child(&mut cmd, &marker).unwrap();
+        said = process.id().unwrap().to_string();
+        std::mem::forget(process);
+    }
+    let signal = root.join(format!("claimed-{key}.part"));
+    std::fs::write(&signal, said).unwrap();
+    std::fs::rename(&signal, root.join(format!("claimed-{key}"))).unwrap();
+    if mode != "waits" {
         // SAFETY: a signal to this process.
         unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
     }
@@ -90,19 +139,31 @@ fn in_child() -> bool {
     true
 }
 
-/// The build writer records in the state folder `base`.
-fn writer_records(base: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(base)
+/// The entries of the state folder `base` whose names start with `prefix`.
+fn named(base: &Path, prefix: &str) -> Vec<PathBuf> {
+    let mut found: Vec<_> = std::fs::read_dir(base)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with(".active-build-writer-")
-        })
-        .collect()
+        .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with(prefix))
+        .collect();
+    found.sort();
+    found
+}
+
+fn writer_records(base: &Path) -> Vec<PathBuf> {
+    named(base, WRITER)
+}
+
+/// A process that ran: its identity, taken while it ran.
+fn ended() -> serde_json::Value {
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let who = Identity::of(child.id()).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    serde_json::to_value(who).unwrap()
 }
 
 /// A record of a writer of `key`, as an earlier release wrote it (`owner`
@@ -119,16 +180,28 @@ fn planted(base: &Path, key: &str, owner: Option<serde_json::Value>) -> PathBuf 
     if let Some(owner) = owner {
         record["owner"] = owner;
     }
-    let path = base.join(format!(".active-build-writer-{generation}"));
+    let path = base.join(format!("{WRITER}{generation}"));
+    private_record(&path, &serde_json::to_vec(&record).unwrap());
+    path
+}
+
+/// The build process record beside the writer record `writer`: `data` in it.
+fn process_record(writer: &Path, data: &[u8]) -> PathBuf {
+    let name = writer.file_name().unwrap().to_str().unwrap();
+    let path = writer.with_file_name(name.replace(WRITER, PROCESS));
+    private_record(&path, data);
+    path
+}
+
+fn private_record(path: &Path, data: &[u8]) {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
+        .open(path)
         .unwrap()
-        .write_all(&serde_json::to_vec(&record).unwrap())
+        .write_all(data)
         .unwrap();
-    path
 }
 
 /// The soak case: an adapter killed during the first build of a sealed
@@ -144,8 +217,12 @@ fn a_build_writer_killed_with_its_adapter_is_released() {
         fixture::directory(root.join(dir));
     }
     let test = "a_build_writer_killed_with_its_adapter_is_released";
-    Adapter::start(test, &root, "k", &root.join("out"), true).killed();
-    Adapter::start(test, &root, "o", &root.join("other"), true).killed();
+    Adapter::start(test, &root, "k", &root.join("out"), Then::Dies)
+        .0
+        .killed();
+    Adapter::start(test, &root, "o", &root.join("other"), Then::Dies)
+        .0
+        .killed();
     let vms = manager(&root);
     assert_eq!(
         writer_records(&vms.base).len(),
@@ -169,7 +246,7 @@ fn a_build_writer_is_kept_while_its_adapter_runs() {
         fixture::directory(root.join(dir));
     }
     let test = "a_build_writer_is_kept_while_its_adapter_runs";
-    let adapter = Adapter::start(test, &root, "k", &root.join("out"), false);
+    let (adapter, _) = Adapter::start(test, &root, "k", &root.join("out"), Then::Waits);
     let vms = manager(&root);
     let records = writer_records(&vms.base);
     assert_eq!(records.len(), 1);
@@ -178,37 +255,79 @@ fn a_build_writer_is_kept_while_its_adapter_runs() {
         .err()
         .unwrap()
         .to_string();
-    for part in [
-        "state key already has a write generation".to_owned(),
-        format!("the adapter process {} that holds it", adapter.pid()),
-        format!("`~/.iii/sandbox/workers/{name}`"),
-    ] {
-        assert!(error.contains(&part), "{part}: {error}");
-    }
+    let part = format!(
+        "state key already has a write generation: the adapter process {} that holds \
+         `~/.iii/sandbox/workers/{name}` for a build still runs",
+        adapter.pid()
+    );
+    assert!(error.contains(&part), "{error}");
     assert_eq!(writer_records(&vms.base), records);
     adapter.killed();
     drop(reserve(&vms, &root, "k", &root.join("free")).unwrap());
     assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
 }
 
+/// Review: the build process (its build VM or jail) can outlive a killed
+/// adapter a moment. The writer record is kept while it runs, and released
+/// with its process record once it is gone.
+#[test]
+fn a_build_writer_is_kept_while_its_build_process_runs() {
+    if in_child() {
+        return;
+    }
+    let (_t, root) = root();
+    for dir in ["out", "free"] {
+        fixture::directory(root.join(dir));
+    }
+    let test = "a_build_writer_is_kept_while_its_build_process_runs";
+    let (adapter, said) = Adapter::start(test, &root, "k", &root.join("out"), Then::SpawnsThenDies);
+    adapter.killed();
+    let process: i32 = said.parse().unwrap();
+    let stray = Stray(process);
+    let vms = manager(&root);
+    let error = reserve(&vms, &root, "k", &root.join("free"))
+        .err()
+        .unwrap()
+        .to_string();
+    let part = format!("a process of the build that holds `~/.iii/sandbox/workers/{WRITER}");
+    assert!(
+        error.contains(&part) && error.contains(&format!("(pid {process}) still runs")),
+        "{error}"
+    );
+    assert_eq!(writer_records(&vms.base).len(), 1);
+    assert_eq!(named(&vms.base, PROCESS).len(), 1);
+    drop(stray);
+    // Reparented: the init reaps it; a zombie counts as gone.
+    drop(reserve(&vms, &root, "k", &root.join("free")).unwrap());
+    assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
+    assert_eq!(named(&vms.base, PROCESS), Vec::<PathBuf>::new());
+}
+
 /// A record whose end cannot be proved stays, and the refusal names the file
 /// to delete: one of an earlier release (no adapter in it), one of an
-/// adapter on another machine. One of an earlier boot of this machine is
-/// released.
+/// adapter on another machine, one whose build process was not recorded (a
+/// kill between its record and its spawn). One of an earlier boot of this
+/// machine is released.
 #[test]
 fn a_build_writer_not_proved_over_names_its_record() {
     let me = serde_json::to_value(Identity::of(std::process::id()).unwrap()).unwrap();
     let mut elsewhere = me.clone();
     elsewhere["machine"] = "another machine".into();
     elsewhere["boot"] = "another boot".into();
-    for (owner, why) in [
-        (None, "the record names no adapter"),
-        (Some(elsewhere), "its adapter process cannot be checked"),
+    for (owner, empty_process, why) in [
+        (None, false, "the record names no adapter"),
+        (
+            Some(elsewhere),
+            false,
+            "its adapter process cannot be checked",
+        ),
+        (Some(ended()), true, "its build process was not recorded"),
     ] {
         let (_t, root) = root();
         fixture::directory(root.join("free"));
         let vms = manager(&root);
         let record = planted(&vms.base, "k", owner);
+        let process = empty_process.then(|| process_record(&record, b""));
         let error = reserve(&vms, &root, "k", &root.join("free"))
             .err()
             .unwrap()
@@ -220,10 +339,12 @@ fn a_build_writer_not_proved_over_names_its_record() {
         assert!(
             error.contains("state key already has a write generation: ")
                 && error.contains(why)
-                && error.contains(&delete),
+                && error.contains(&delete)
+                && error.contains(PROCESS),
             "{error}"
         );
         assert!(record.exists());
+        assert!(process.is_none_or(|p| p.exists()));
     }
     if me["machine"].is_null() {
         return;
@@ -238,10 +359,59 @@ fn a_build_writer_not_proved_over_names_its_record() {
     assert!(!record.exists());
 }
 
+/// A writer of another key that cannot be proved over, with an unproved
+/// footprint, refuses a sealed start with writes: the refusal names its
+/// record, not only "unproved writer footprint".
+#[test]
+fn an_unproved_writer_of_another_key_names_its_record() {
+    let (_t, root) = root();
+    fixture::directory(root.join("free"));
+    let vms = manager(&root);
+    let record = planted(&vms.base, "other", None);
+    let error = reserve(&vms, &root, "k", &root.join("free"))
+        .err()
+        .unwrap()
+        .to_string();
+    let delete = format!(
+        "delete `~/.iii/sandbox/workers/{}`",
+        record.file_name().unwrap().to_str().unwrap()
+    );
+    assert!(
+        error.contains("unproved writer footprint: ") && error.contains(&delete),
+        "{error}"
+    );
+    assert!(record.exists());
+}
+
+/// A dead build process with a dead adapter: both records go. A process
+/// record whose writer record is gone goes too. A live writer of another key
+/// in this process stays.
+#[test]
+fn a_sealed_start_releases_only_what_is_over() {
+    let (_t, root) = root();
+    for dir in ["out", "free"] {
+        fixture::directory(root.join(dir));
+    }
+    let vms = manager(&root);
+    let live = build(&vms, "project", "other", &root.join("out")).unwrap();
+    let mine = writer_records(&vms.base);
+    let record = planted(&vms.base, "k", Some(ended()));
+    let process = process_record(&record, &serde_json::to_vec(&ended()).unwrap());
+    let orphan = process_record(&vms.base.join(format!("{WRITER}gone")), b"");
+    drop(reserve(&vms, &root, "k", &root.join("free")).unwrap());
+    assert!(!record.exists() && !process.exists() && !orphan.exists());
+    assert_eq!(writer_records(&vms.base), mine);
+    drop(live);
+    assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
+}
+
 /// The record names its adapter from the moment it appears: the record of
 /// this process's build has this process in it, and no other entry is left.
-#[test]
-fn a_build_writer_record_names_its_adapter() {
+/// Its build process is recorded while it runs, and the record goes at its
+/// reap (or at once, when the spawn fails); the writer record stays until
+/// the build ends.
+#[tokio::test]
+async fn a_build_writer_record_names_its_adapter_and_its_process() {
     let (_t, root) = root();
     fixture::directory(root.join("out"));
     let vms = manager(&root);
@@ -268,6 +438,20 @@ fn a_build_writer_record_names_its_adapter() {
         added.contains(&name) && added.iter().all(|e| *e == name || *e == vm_id("k")),
         "{added:?}"
     );
+    let mut cmd = Command::new("sleep");
+    cmd.arg("0.2");
+    let process = spawn_build_child(&mut cmd, &marker).unwrap();
+    let pid = process.id().unwrap();
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&named(&vms.base, PROCESS)[0]).unwrap()).unwrap();
+    assert_eq!(recorded["pid"], pid);
+    let (_cancel, waiter) = wait_build_child(process, &marker);
+    assert!(waiter.await.unwrap().unwrap().success());
+    assert_eq!(named(&vms.base, PROCESS), Vec::<PathBuf>::new());
+    assert_eq!(writer_records(&vms.base), records);
+    // A spawn that fails leaves no record of its process.
+    assert!(spawn_build_child(&mut Command::new("/nonexistent/build-process"), &marker).is_err());
+    assert_eq!(named(&vms.base, PROCESS), Vec::<PathBuf>::new());
     drop(marker);
     assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
 }

@@ -26,7 +26,7 @@ pub(super) use index::FOREIGN_FS;
 pub(super) use index::FolderRoot;
 use index::{RootSet, Witness};
 use ledger::Record;
-pub(super) use ledger::{Marker, launch_key, wait_build_child};
+pub(super) use ledger::{Marker, launch_key, spawn_build_child, wait_build_child};
 
 pub(super) enum ReservationPins<'a> {
     Direct(&'a PinnedMountSet),
@@ -712,18 +712,17 @@ impl WorkerVms {
         }
         let mine = RootSet::of(roots);
         let writers = writers.into_iter().map(|(record, why)| (record, Some(why)));
-        for (record, held) in records.into_iter().map(|r| (r, None)).chain(writers) {
+        for (record, writer) in records.into_iter().map(|r| (r, None)).chain(writers) {
             if record.vm == vm {
                 // A writer's refusal names its record; a seal's, its claim.
-                let seal = kept
-                    .iter()
-                    .find(|(_, id)| *id == vm)
-                    .map(|(r, _)| r.as_str());
-                return Err(refused(
-                    held.as_deref()
-                        .or(seal)
-                        .unwrap_or("state key already has a write generation"),
-                ));
+                const HELD: &str = "state key already has a write generation";
+                return Err(refused(&match &writer {
+                    Some(writer) => writer.refusal(HELD),
+                    None => match kept.iter().find(|(_, id)| *id == vm) {
+                        Some((refusal, _)) => refusal.clone(),
+                        None => HELD.into(),
+                    },
+                }));
             }
             if !writes && roots.is_empty() {
                 continue;
@@ -754,7 +753,15 @@ impl WorkerVms {
             if !writes {
                 continue;
             }
-            for w in record.scopes()? {
+            // R7 soak S1: a kept writer that cannot be proved over names
+            // its record.
+            let scopes = record.scopes().map_err(|e| match &writer {
+                Some(writer) if writer.unproved() => {
+                    refused(&writer.refusal("unproved writer footprint"))
+                }
+                _ => e,
+            })?;
+            for w in scopes {
                 batch.compare(&w, false)?;
                 batch.audit(self, &w)?;
             }
