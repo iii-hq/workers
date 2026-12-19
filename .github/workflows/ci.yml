@@ -723,6 +723,10 @@ jobs:
       - name: Build the adapter
         run: |
           cargo build --locked --features embed-init,embed-libkrunfw
+          # With its debug info the debug adapter (~460 MiB) is larger than the
+          # door's payload limit (256 MiB, iii-door payload.rs): the door would
+          # refuse it with payload-size (exit 4). Sign the stripped file.
+          strip --strip-debug target/debug/sandbox-libkrun
           bash ../.github/scripts/door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun
 
       # The installed door runs this adapter's __sealed-vmm from a sealed memfd

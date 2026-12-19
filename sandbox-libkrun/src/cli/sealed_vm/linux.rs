@@ -986,12 +986,14 @@ mod tests {
         let read = child.stdout.take().unwrap().read_exact(&mut progress);
         let _ = child.kill();
         let status = child.wait().unwrap();
+        // The door's own line, if it refused (the VMM moves its stderr away).
+        let mut said = String::new();
+        let _ = child.stderr.take().unwrap().read_to_string(&mut said);
         assert!(
             read.is_ok(),
-            "no namespace step through the door ({status}): {:?}",
-            progress
+            "no namespace step through the door ({status}): {progress:?} {said}"
         );
-        assert_eq!(&progress, b"VNUM", "{status}");
+        assert_eq!(&progress, b"VNUM", "{status}: {said}");
     }
 
     fn argv(cmd: &Command) -> Vec<String> {

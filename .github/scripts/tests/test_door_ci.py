@@ -235,7 +235,10 @@ def test_the_vm_lane_runs_the_installed_door_with_the_signed_adapter() -> None:
     build = names.index("Build the adapter")
     assert names.index("Door root step (ephemeral key)") < build < door
     built = job["steps"][build]["run"]
-    assert "door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun" in built
+    sign = "door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun"
+    assert sign in built
+    # The door refuses a payload over 256 MiB: strip the debug adapter before it is signed.
+    assert built.index("strip --strip-debug target/debug/sandbox-libkrun") < built.index(sign)
     run = job["steps"][door]["run"]
     assert "SEALED_TEST_ADAPTER=$PWD/target/debug/sandbox-libkrun" in run
     assert "--features embed-init,embed-libkrunfw,integration-vm --lib" in run
