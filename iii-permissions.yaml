@@ -12,6 +12,21 @@ version: 1
 rules:
   # Gate, state, auth, routing — agents must not call these directly.
   - '!approval::resolve'
+  # The local control plane: it answers items, routes commands to the
+  # providers and keeps resources; an agent never does any of it for itself or
+  # for another. Providers refuse every caller but the control plane, and
+  # these close the agent-callable surface too.
+  - '!control-plane::attention::respond'
+  - '!control-plane::federation::set'
+  - '!control-plane::remote::execute'
+  - '!control-plane::resources::request'
+  - '!control-plane::resources::release'
+  - '!*::activities::command'
+  - '!*::activities::respond'
+  - '!*::activities::inspect'
+  - '!*::activities::snapshot'
+  - '!*::activities::start'
+  - '!system::processes::stop'
   # Read-only verdict probe. The harness calls it worker-to-worker before
   # an observer calls an ordinary function; an agent probing its own
   # approval posture is reconnaissance, not a tool.

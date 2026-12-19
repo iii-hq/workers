@@ -193,6 +193,10 @@ async fn main() -> Result<()> {
         configuration::observe_session_deleted(&iii),
     ));
 
+    // The local control plane's provider follows session-manager's status and
+    // metadata events for the life of the worker.
+    let _activity_observers = harness::activity::observe_sessions(&iii);
+
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
 

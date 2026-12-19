@@ -388,15 +388,13 @@ pub(crate) async fn send_and_settle(
 /// dropped), `harness-tui` (a person's terminal client) and
 /// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
 /// own sessions, which hold no card of the iii model).
-pub(crate) const AUTOMATED_SENDERS: [&str; 10] = [
+pub(crate) const AUTOMATED_SENDERS: [&str; 9] = [
     // A surface action, as a custom row (never text).
     "a2ui",
     // Another agent's task (`<ns>::task`).
     "acp-client",
     // Guest code: an agent could answer its own card.
     "code-runner",
-    // The writer's summaries and the controller's status prompts.
-    "control-plane",
     // Evaluation runs.
     "eval",
     // A hand-off into a chat.
@@ -1072,6 +1070,13 @@ async fn start_with_delivery_lock(
         prev.as_ref().map(|record| &record.options),
         cfg.resolved_default_filesystem_root().as_deref(),
         is_side_chat,
+    );
+    // What the session is created under (a workflow node, a parent session),
+    // for the local control plane: applied only when this send creates the
+    // session, so a person's chat an agent writes to later is not its child.
+    let metadata = crate::activity::context::with_creation_context(
+        metadata,
+        &iii_activity::ExecutionContext::current(),
     );
     let metadata = session_metadata_with_mirror(metadata, &mirror);
     let topology = deps.topology.lock().await;
