@@ -1,5 +1,7 @@
 //! The view against a scripted peer. The real proxy runs in the
 //! sandbox-libkrun tests (`folder_proxy::view_tests`).
+// `mode_t` is u16 on macOS.
+#![allow(clippy::unnecessary_cast)]
 use super::*;
 use crate::tree_proto::{DirEntry as Dirent, Statfs, Time, op};
 use std::{sync::mpsc, thread};
@@ -18,7 +20,7 @@ fn attr(node: u64) -> Attr {
         atime: Time { sec: 1, nsec: 2 },
         mtime: Time { sec: 3, nsec: 4 },
         ctime: Time { sec: 5, nsec: 6 },
-        mode: libc::S_IFREG | 0o644,
+        mode: libc::S_IFREG as u32 | 0o644,
         nlink: 1,
         blksize: 4096,
     }
@@ -190,8 +192,8 @@ fn attributes_and_entries_have_no_ttl_and_no_owner() {
     assert_eq!((e.entry_timeout, e.attr_timeout), (ZERO, ZERO));
     let a = e.attr;
     assert_eq!(
-        (a.st_ino, a.st_mode, a.st_size, a.st_blocks),
-        (7, libc::S_IFREG | 0o644, 5, 8)
+        (a.st_ino, a.st_mode as u32, a.st_size, a.st_blocks),
+        (7, libc::S_IFREG as u32 | 0o644, 5, 8)
     );
     assert_eq!((a.st_uid, a.st_gid), (0, 0));
     assert_eq!(a.st_nlink, 1);
@@ -282,7 +284,7 @@ fn links_special_files_and_xattrs_never_reach_the_proxy() {
         errno(view.link(CTX, 5, 2, c"l").err().unwrap()),
         libc::EPERM
     );
-    let mknod = view.mknod(CTX, 2, c"f", libc::S_IFIFO | 0o600, 0, 0, ext());
+    let mknod = view.mknod(CTX, 2, c"f", libc::S_IFIFO as u32 | 0o600, 0, 0, ext());
     assert_eq!(errno(mknod.err().unwrap()), libc::EPERM);
     assert_eq!(
         errno(view.setxattr(CTX, 5, c"user.a", b"x", 0).unwrap_err()),
