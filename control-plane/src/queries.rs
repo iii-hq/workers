@@ -1,0 +1,762 @@
+//! Reads over the stored inventory: one activity, its graph, its history and
+//! its explanation (§4.3). `explain` is built only from the stored rows, the
+//! `parent_id` chain and the stored relations: nothing else is consulted, and
+//! the test at the bottom proves an id mentioned anywhere else adds nothing.
+
+use std::collections::{BTreeSet, HashSet};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+use crate::authority::Scope;
+use crate::store::rows;
+use crate::store::{SUMMARY_COLUMNS, Store, StoreError, summary_row};
+use crate::types::{ActivitySummary, GraphResponse, HistoryResponse, Relation};
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+const TERMINAL: &str = "('stopped','completed','failed')";
+
+fn allowed(scope: Option<&Scope>, row: &Value) -> bool {
+    scope.is_none_or(|scope| {
+        scope.allows(
+            row["project_id"].as_str(),
+            row["kind"].as_str().unwrap_or_default(),
+        )
+    })
+}
+
+fn relation_rows(conn: &Connection, sql: &str, id: &str) -> rusqlite::Result<Vec<Relation>> {
+    let mut statement = conn.prepare(sql)?;
+    statement
+        .query_map([id], |row| {
+            Ok(Relation {
+                source_id: row.get(0)?,
+                target_id: row.get(1)?,
+                relation: row.get(2)?,
+                origin: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                created_at: row.get::<_, Option<i64>>(4)?.unwrap_or_default(),
+            })
+        })?
+        .collect()
+}
+
+/// One activity: its row, its relations (both directions) and its open attention.
+pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Value>> {
+    store.with_conn(|conn| {
+        let Some(row) = rows::activity_json(conn, id)? else {
+            return Ok(None);
+        };
+        if !allowed(scope, &row) {
+            return Ok(None);
+        }
+        let outgoing = relation_rows(
+            conn,
+            "SELECT source_id, target_id, relation, origin, created_at FROM relations WHERE source_id = ?1",
+            id,
+        )?;
+        let incoming = relation_rows(
+            conn,
+            "SELECT source_id, target_id, relation, origin, created_at FROM relations WHERE target_id = ?1",
+            id,
+        )?;
+        let mut statement = conn.prepare(
+            "SELECT id, kind, severity, title, state FROM attention WHERE activity_id = ?1 AND state = 'open'
+             ORDER BY created_at",
+        )?;
+        let attention = statement
+            .query_map([id], |r| {
+                Ok(json!({ "id": r.get::<_, String>(0)?, "kind": r.get::<_, Option<String>>(1)?,
+                           "severity": r.get::<_, Option<String>>(2)?, "title": r.get::<_, Option<String>>(3)?,
+                           "state": r.get::<_, Option<String>>(4)? }))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Some(json!({
+            "activity": row,
+            "relations": { "outgoing": outgoing, "incoming": incoming },
+            "attention": attention,
+        })))
+    })
+}
+
+fn summaries(
+    conn: &Connection,
+    ids: &BTreeSet<String>,
+    scope: Option<&Scope>,
+) -> rusqlite::Result<Vec<ActivitySummary>> {
+    let mut out = Vec::new();
+    let mut statement = conn.prepare(&format!(
+        "SELECT {SUMMARY_COLUMNS} FROM activities WHERE id = ?1"
+    ))?;
+    for id in ids {
+        if let Some(found) = statement.query_row([id], summary_row).optional()?
+            && scope.is_none_or(|s| s.allows(found.project_id.as_deref(), &found.kind))
+        {
+            out.push(found);
+        }
+    }
+    Ok(out)
+}
+
+pub struct GraphQuery<'a> {
+    pub activity_id: Option<&'a str>,
+    pub root_id: Option<&'a str>,
+    pub project_id: Option<&'a str>,
+    pub depth: u8,
+    pub relations: Option<&'a [String]>,
+}
+
+const GRAPH_CAP: usize = 2000;
+
+/// The activities around one (breadth first over relations in both
+/// directions), or a whole tree (`root_id`), or a project's active ones, with
+/// the relations among them.
+pub fn graph(
+    store: &Store,
+    query: &GraphQuery<'_>,
+    scope: Option<&Scope>,
+) -> Result<GraphResponse> {
+    store.with_conn(|conn| {
+        let mut nodes: BTreeSet<String> = BTreeSet::new();
+        let wanted = |relation: &str| query.relations.is_none_or(|r| r.iter().any(|x| x == relation));
+        if let Some(root) = query.root_id {
+            nodes.insert(root.to_owned());
+            let mut statement = conn.prepare("SELECT id FROM activities WHERE root_id = ?1 LIMIT ?2")?;
+            for id in statement.query_map(params![root, GRAPH_CAP as i64], |r| r.get::<_, String>(0))? {
+                nodes.insert(id?);
+            }
+        }
+        if let Some(project) = query.project_id {
+            let mut statement = conn.prepare(&format!(
+                "SELECT id FROM activities WHERE project_id = ?1 AND observed_state NOT IN {TERMINAL} LIMIT ?2"
+            ))?;
+            for id in statement.query_map(params![project, GRAPH_CAP as i64], |r| r.get::<_, String>(0))? {
+                nodes.insert(id?);
+            }
+        }
+        if let Some(start) = query.activity_id {
+            nodes.insert(start.to_owned());
+            let mut frontier = vec![start.to_owned()];
+            for _ in 0..query.depth.clamp(1, 16) {
+                let mut next = Vec::new();
+                for id in &frontier {
+                    let mut statement = conn.prepare(
+                        "SELECT target_id, relation FROM relations WHERE source_id = ?1
+                         UNION SELECT source_id, relation FROM relations WHERE target_id = ?1",
+                    )?;
+                    let neighbours = statement
+                        .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    for (neighbour, relation) in neighbours {
+                        if wanted(&relation) && nodes.len() < GRAPH_CAP && nodes.insert(neighbour.clone()) {
+                            next.push(neighbour);
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+        }
+        let nodes_found = summaries(conn, &nodes, scope)?;
+        let visible: HashSet<&str> = nodes_found.iter().map(|n| n.id.as_str()).collect();
+        let mut edges = Vec::new();
+        let mut statement = conn.prepare(
+            "SELECT source_id, target_id, relation, origin, created_at FROM relations WHERE source_id = ?1",
+        )?;
+        for node in &nodes_found {
+            let rows = statement.query_map([&node.id], |row| {
+                Ok(Relation {
+                    source_id: row.get(0)?,
+                    target_id: row.get(1)?,
+                    relation: row.get(2)?,
+                    origin: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    created_at: row.get::<_, Option<i64>>(4)?.unwrap_or_default(),
+                })
+            })?;
+            for edge in rows {
+                let edge = edge?;
+                if visible.contains(edge.target_id.as_str()) && wanted(&edge.relation) {
+                    edges.push(edge);
+                }
+            }
+        }
+        Ok(GraphResponse { nodes: nodes_found, edges })
+    })
+}
+
+pub fn history(
+    store: &Store,
+    activity_id: Option<&str>,
+    project_id: Option<&str>,
+    types: Option<&[String]>,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+    scope: Option<&Scope>,
+) -> Result<HistoryResponse> {
+    let limit = limit.unwrap_or(100).clamp(1, 500) as i64;
+    let before: i64 = cursor.and_then(|c| c.parse().ok()).unwrap_or(i64::MAX);
+    store.with_conn(|conn| {
+        let mut statement = conn.prepare(
+            "SELECT h.seq, h.activity_id, h.at, h.type, h.from_value, h.to_value, h.detail, a.project_id, a.kind
+             FROM history h LEFT JOIN activities a ON a.id = h.activity_id
+             WHERE h.seq < ?1 AND (?2 IS NULL OR h.activity_id = ?2) AND (?3 IS NULL OR a.project_id = ?3)
+             ORDER BY h.seq DESC LIMIT ?4",
+        )?;
+        let mut entries = Vec::new();
+        let mut last = None;
+        let rows = statement.query_map(params![before, activity_id, project_id, limit * 4], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                json!({ "seq": r.get::<_, i64>(0)?, "activity_id": r.get::<_, Option<String>>(1)?,
+                        "at": r.get::<_, Option<i64>>(2)?, "type": r.get::<_, Option<String>>(3)?,
+                        "from": r.get::<_, Option<String>>(4)?, "to": r.get::<_, Option<String>>(5)?,
+                        "detail": r.get::<_, Option<String>>(6)? }),
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+        let mut more = false;
+        for row in rows {
+            let (seq, entry, project, kind) = row?;
+            if entries.len() as i64 >= limit {
+                more = true;
+                break;
+            }
+            last = Some(seq);
+            let type_ok = types.is_none_or(|t| entry["type"].as_str().is_some_and(|x| t.iter().any(|y| y == x)));
+            let scope_ok = scope.is_none_or(|s| s.allows(project.as_deref(), kind.as_deref().unwrap_or_default()));
+            if type_ok && scope_ok {
+                entries.push(entry);
+            }
+        }
+        Ok(HistoryResponse {
+            entries,
+            cursor: more.then(|| last.map(|l| l.to_string())).flatten(),
+        })
+    })
+}
+
+// --- attention -----------------------------------------------------------------
+
+fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let parse = |text: Option<String>| text.and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    Ok(json!({
+        "id": r.get::<_, String>(0)?, "activity_id": r.get::<_, Option<String>>(1)?,
+        "source": r.get::<_, Option<String>>(2)?, "kind": r.get::<_, Option<String>>(3)?,
+        "severity": r.get::<_, Option<String>>(4)?, "title": r.get::<_, Option<String>>(5)?,
+        "description": r.get::<_, Option<String>>(6)?, "subject": parse(r.get(7)?),
+        "actions": parse(r.get(8)?).unwrap_or(json!([])), "state": r.get::<_, Option<String>>(9)?,
+        "created_at": r.get::<_, Option<i64>>(10)?, "resolved_at": r.get::<_, Option<i64>>(11)?,
+        "resolved_by": parse(r.get(12)?), "cp_rev": r.get::<_, Option<i64>>(13)?,
+        "project_id": r.get::<_, Option<String>>(14)?, "activity_kind": r.get::<_, Option<String>>(15)?,
+    }))
+}
+
+const ATTENTION_SELECT: &str = "SELECT t.id, t.activity_id, t.source, t.kind, t.severity, t.title, t.description,
+    t.subject, t.actions, t.state, t.created_at, t.resolved_at, t.resolved_by, t.cp_rev, a.project_id, a.kind
+    FROM attention t LEFT JOIN activities a ON a.id = t.activity_id";
+
+pub fn attention_list(
+    store: &Store,
+    state: &str,
+    project_id: Option<&str>,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+    scope: Option<&Scope>,
+) -> Result<(Vec<Value>, u32, Option<String>)> {
+    let limit = limit.unwrap_or(100).clamp(1, 500) as usize;
+    let offset: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
+    store.with_conn(|conn| {
+        let mut statement = conn.prepare(&format!(
+            "{ATTENTION_SELECT} WHERE (?1 = 'all' OR t.state = ?1) AND (?2 IS NULL OR a.project_id = ?2)
+             ORDER BY t.created_at DESC, t.id"
+        ))?;
+        let all = statement
+            .query_map(params![state, project_id], attention_json)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let visible: Vec<Value> = all
+            .into_iter()
+            .filter(|item| {
+                scope.is_none_or(|s| {
+                    s.allows(item["project_id"].as_str(), item["activity_kind"].as_str().unwrap_or_default())
+                })
+            })
+            .collect();
+        let open = visible.iter().filter(|i| i["state"] == "open").count() as u32;
+        let next = (visible.len() > offset + limit).then(|| (offset + limit).to_string());
+        Ok((visible.into_iter().skip(offset).take(limit).collect(), open, next))
+    })
+}
+
+pub fn attention_get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Value>> {
+    store.with_conn(|conn| {
+        let item = conn
+            .query_row(
+                &format!("{ATTENTION_SELECT} WHERE t.id = ?1"),
+                [id],
+                attention_json,
+            )
+            .optional()?;
+        Ok(item.filter(|item| {
+            scope.is_none_or(|s| {
+                s.allows(
+                    item["project_id"].as_str(),
+                    item["activity_kind"].as_str().unwrap_or_default(),
+                )
+            })
+        }))
+    })
+}
+
+// --- relations ---------------------------------------------------------------
+
+pub fn add_relation(
+    store: &Store,
+    source: &str,
+    target: &str,
+    relation: &str,
+    now: i64,
+) -> Result<Option<Relation>> {
+    store.with_tx(|conn| {
+        if !rows::exists(conn, source)? || !rows::exists(conn, target)? {
+            return Ok(None);
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO relations (source_id, target_id, relation, origin, created_at)
+             VALUES (?1, ?2, ?3, 'declared', ?4)",
+            params![source, target, relation, now],
+        )?;
+        let rev = rows::next_rev(conn)?;
+        conn.execute(
+            "UPDATE activities SET cp_rev = ?2 WHERE id = ?1",
+            params![source, rev],
+        )?;
+        rows::history(
+            conn,
+            source,
+            now,
+            "relation_added",
+            None,
+            Some(relation),
+            Some(target),
+        )?;
+        Ok(Some(Relation {
+            source_id: source.into(),
+            target_id: target.into(),
+            relation: relation.into(),
+            origin: "declared".into(),
+            created_at: now,
+        }))
+    })
+}
+
+pub fn remove_relation(
+    store: &Store,
+    source: &str,
+    target: &str,
+    relation: &str,
+    now: i64,
+) -> Result<bool> {
+    store.with_tx(|conn| {
+        let removed = conn.execute(
+            "DELETE FROM relations WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3 AND origin = 'declared'",
+            params![source, target, relation],
+        )? > 0;
+        if removed {
+            let rev = rows::next_rev(conn)?;
+            conn.execute("UPDATE activities SET cp_rev = ?2 WHERE id = ?1", params![source, rev])?;
+            rows::history(conn, source, now, "relation_removed", Some(relation), None, Some(target))?;
+        }
+        Ok(removed)
+    })
+}
+
+// --- explain -----------------------------------------------------------------
+
+fn name_of(conn: &Connection, id: &str) -> (String, String, String) {
+    conn.query_row(
+        "SELECT COALESCE(name,''), COALESCE(kind,''), COALESCE(observed_state,'') FROM activities WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap_or_default()
+}
+
+/// The active activities that `use` or `depend_on` `target`.
+fn active_users(conn: &Connection, target: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT r.source_id FROM relations r JOIN activities a ON a.id = r.source_id
+         WHERE r.target_id = ?1 AND r.relation IN ('depends_on','uses') AND a.observed_state NOT IN {TERMINAL}"
+    ))?;
+    statement
+        .query_map([target], |r| r.get::<_, String>(0))?
+        .collect()
+}
+
+/// The activities under `id` by `parent_id`, `id` included.
+pub fn descendants(conn: &Connection, id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut all = vec![id.to_owned()];
+    let mut index = 0;
+    while index < all.len() && all.len() < 1000 {
+        let mut statement = conn.prepare("SELECT id FROM activities WHERE parent_id = ?1")?;
+        let children = statement
+            .query_map([&all[index]], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for child in children {
+            if !all.contains(&child) {
+                all.push(child);
+            }
+        }
+        index += 1;
+    }
+    Ok(all)
+}
+
+/// The fixed sentence of a `reason.code` (§4.3).
+pub fn reason_text(code: &str, by: Option<&str>) -> String {
+    match (code, by) {
+        ("spawned_by", Some(name)) => format!("Started by “{name}”."),
+        ("spawned_by", None) => "Started by another activity.".into(),
+        ("started_by_user", _) => "Started by you.".into(),
+        ("started_by_worker", Some(name)) => format!("Started by the worker “{name}”."),
+        ("started_by_worker", None) => "Started by a worker.".into(),
+        ("scheduled", _) => "Started by a schedule.".into(),
+        ("started_from_cloud", _) => "Started from iii cloud by you.".into(),
+        _ => "Started on this machine.".into(),
+    }
+}
+
+pub fn explain(store: &Store, id: &str, scope: Option<&Scope>, now: i64) -> Result<Option<Value>> {
+    store.with_conn(|conn| {
+        let Some(row) = rows::activity_json(conn, id)? else {
+            return Ok(None);
+        };
+        if !allowed(scope, &row) {
+            return Ok(None);
+        }
+        let text = |key: &str| row[key].as_str().map(str::to_owned);
+        // The chain up the stored parent_id, nearest first.
+        let mut chain = Vec::new();
+        let mut seen: HashSet<String> = HashSet::from([id.to_owned()]);
+        let mut next = text("parent_id");
+        while let Some(parent) = next {
+            if !seen.insert(parent.clone()) || chain.len() >= 32 {
+                break;
+            }
+            let (name, kind, _) = name_of(conn, &parent);
+            chain.push(json!({ "activity_id": parent, "name": name, "kind": kind }));
+            next = rows::parent_info(conn, &parent).and_then(|p| p.parent_id);
+        }
+        let owner_type = text("owner_type").unwrap_or_else(|| "user".into());
+        let owner_id = text("owner_id");
+        let parent_name = text("parent_id").map(|p| name_of(conn, &p).0);
+        let code = if row["work_id"].is_string() {
+            "started_from_cloud"
+        } else if text("kind").as_deref() == Some("schedule.run") {
+            "scheduled"
+        } else if text("parent_id").is_some() {
+            "spawned_by"
+        } else if owner_type == "worker" {
+            "started_by_worker"
+        } else {
+            "started_by_user"
+        };
+        let by = if code == "started_by_worker" { owner_id.as_deref().map(str::to_owned) } else { parent_name.clone() };
+        let initiated_by = match (owner_type.as_str(), owner_id.as_deref()) {
+            ("agent", Some(owner)) => {
+                json!({ "activity_id": owner, "name": name_of(conn, owner).0, "owner_type": "agent" })
+            }
+            (kind, owner) => json!({ "activity_id": null, "name": owner, "owner_type": kind }),
+        };
+        let neighbours = |sql: &str| -> rusqlite::Result<Vec<(String, String)>> {
+            let mut statement = conn.prepare(sql)?;
+            statement
+                .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect()
+        };
+        let depends_on = neighbours(
+            "SELECT target_id, relation FROM relations WHERE source_id = ?1 AND relation IN ('depends_on','uses')",
+        )?;
+        let dependents = neighbours(&format!(
+            "SELECT r.source_id, r.relation FROM relations r JOIN activities a ON a.id = r.source_id
+             WHERE r.target_id = ?1 AND r.relation IN ('depends_on','uses') AND a.observed_state NOT IN {TERMINAL}"
+        ))?;
+        let tree: HashSet<String> = descendants(conn, id)?.into_iter().collect();
+        let outside: Vec<&(String, String)> = dependents.iter().filter(|(s, _)| !tree.contains(s)).collect();
+        let capabilities: Vec<String> = row["capabilities"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let management = text("management").unwrap_or_default();
+        let can_stop = capabilities.iter().any(|c| c == "stop" || c == "close")
+            && matches!(management.as_str(), "managed" | "adopted");
+        let safe_to_stop = can_stop && outside.is_empty();
+        let mut stop_impact = Vec::new();
+        for child in tree.iter().filter(|c| c.as_str() != id) {
+            let (name, _, state) = name_of(conn, child);
+            if matches!(state.as_str(), "stopped" | "completed" | "failed") {
+                continue;
+            }
+            // Shared by an active activity outside this tree: kept; else it stops with it.
+            let outside_user = active_users(conn, child)?.iter().any(|user| !tree.contains(user));
+            stop_impact.push(json!({
+                "activity_id": child, "name": name,
+                "effect": if outside_user { "kept_shared" } else { "stops_too" }
+            }));
+        }
+        for (source, _) in &outside {
+            let (name, _, _) = name_of(conn, source);
+            stop_impact.push(json!({ "activity_id": source, "name": name, "effect": "loses_target" }));
+        }
+        let describe = |list: &[(String, String)]| -> Vec<Value> {
+            list.iter()
+                .map(|(other, relation)| {
+                    json!({ "activity_id": other, "name": name_of(conn, other).0, "relation": relation })
+                })
+                .collect()
+        };
+        let started = row["started_at"].as_i64();
+        let finished = row["finished_at"].as_i64();
+        Ok(Some(json!({
+            "activity": {
+                "id": id, "name": row["name"], "label": row["label"], "kind": row["kind"],
+                "project": { "id": row["project_id"] },
+                "observed_state": row["observed_state"], "health": row["health"], "started_at": started,
+                "running_for_ms": started.map(|s| (finished.unwrap_or(now) - s).max(0)),
+            },
+            "initiated_by": initiated_by,
+            "reason": {
+                "code": code, "activity_id": row["parent_id"],
+                "text": reason_text(code, by.as_deref()),
+            },
+            "chain": chain,
+            "resources": {
+                "cpu_percent": row["cpu_permille"].as_f64().map(|p| p / 10.0), "rss_bytes": row["rss_bytes"],
+                "ports": row["listening_ports"],
+            },
+            "depends_on": describe(&depends_on),
+            "dependents": describe(&dependents),
+            "safe_to_stop": safe_to_stop,
+            "stop_impact": stop_impact,
+            "capabilities": capabilities,
+        })))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(
+        store: &Store,
+        id: &str,
+        name: &str,
+        parent: Option<&str>,
+        state: &str,
+        caps: &str,
+        attributes: &str,
+    ) {
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO activities (id, kind, name, parent_id, observed_state, capabilities, attributes,
+                                             management, owner_type, owner_id, started_at, project_id)
+                     VALUES (?1, 'shell.job', ?2, ?3, ?4, ?5, ?6, 'managed', 'user', 'local', 1000, 'prj_1')",
+                    params![id, name, parent, state, caps, attributes],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+    }
+
+    fn relate(store: &Store, source: &str, target: &str, relation: &str) {
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO relations VALUES (?1, ?2, ?3, 'declared', 1)",
+                    params![source, target, relation],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn explain_walks_only_the_parent_chain_and_the_stored_relations() {
+        let store = Store::open_in_memory().unwrap();
+        put(&store, "root", "Release", None, "running", "[]", "{}");
+        put(
+            &store,
+            "build",
+            "Build",
+            Some("root"),
+            "running",
+            r#"["stop"]"#,
+            "{}",
+        );
+        // `other` is named in an attribute and in no relation or parent chain.
+        put(&store, "stray", "Stray", None, "running", "[]", "{}");
+        put(
+            &store,
+            "a",
+            "A",
+            Some("build"),
+            "running",
+            r#"["stop"]"#,
+            r#"{"target":"stray","depends":"stray"}"#,
+        );
+        relate(&store, "viewer", "build", "uses");
+        put(&store, "viewer", "Viewer", None, "running", "[]", "{}");
+
+        let out = explain(&store, "a", None, 5000).unwrap().unwrap();
+        let chain: Vec<&str> = out["chain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["activity_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(chain, vec!["build", "root"]);
+        let text = out.to_string();
+        assert!(
+            !text.contains("stray"),
+            "an id only mentioned in attributes is not followed: {text}"
+        );
+        assert!(out["depends_on"].as_array().unwrap().is_empty());
+        assert_eq!(out["reason"]["code"], "spawned_by");
+        assert_eq!(out["reason"]["text"], "Started by “Build”.");
+        assert_eq!(out["activity"]["running_for_ms"], 4000);
+
+        let build = explain(&store, "build", None, 5000).unwrap().unwrap();
+        assert_eq!(build["dependents"][0]["activity_id"], "viewer");
+        assert_eq!(
+            build["safe_to_stop"], false,
+            "someone outside the tree uses it"
+        );
+        let effects: Vec<(String, String)> = build["stop_impact"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["activity_id"].as_str().unwrap().into(),
+                    e["effect"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        assert!(effects.contains(&("a".into(), "stops_too".into())));
+        assert!(effects.contains(&("viewer".into(), "loses_target".into())));
+    }
+
+    #[test]
+    fn a_shared_child_is_kept_and_a_lone_activity_is_safe_to_stop() {
+        let store = Store::open_in_memory().unwrap();
+        put(&store, "p", "P", None, "running", r#"["stop"]"#, "{}");
+        put(&store, "c", "C", Some("p"), "running", r#"["stop"]"#, "{}");
+        put(&store, "other", "Other", None, "running", "[]", "{}");
+        relate(&store, "other", "c", "uses");
+        let out = explain(&store, "p", None, 1).unwrap().unwrap();
+        assert_eq!(out["stop_impact"][0]["effect"], "kept_shared");
+        assert_eq!(out["safe_to_stop"], true);
+        let alone = explain(&store, "other", None, 1).unwrap().unwrap();
+        assert_eq!(alone["safe_to_stop"], false, "no stop capability");
+    }
+
+    #[test]
+    fn scope_hides_what_belongs_to_another_project() {
+        let store = Store::open_in_memory().unwrap();
+        put(&store, "mine", "Mine", None, "running", "[]", "{}");
+        let own = Scope {
+            project_id: Some("prj_1".into()),
+        };
+        let other = Scope {
+            project_id: Some("prj_2".into()),
+        };
+        assert!(explain(&store, "mine", Some(&own), 1).unwrap().is_some());
+        assert!(explain(&store, "mine", Some(&other), 1).unwrap().is_none());
+        assert!(get(&store, "mine", Some(&other)).unwrap().is_none());
+        let g = graph(
+            &store,
+            &GraphQuery {
+                activity_id: Some("mine"),
+                root_id: None,
+                project_id: None,
+                depth: 2,
+                relations: None,
+            },
+            Some(&other),
+        )
+        .unwrap();
+        assert!(g.nodes.is_empty());
+    }
+
+    #[test]
+    fn graph_follows_relations_to_the_depth_and_history_pages() {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["a", "b", "c"] {
+            put(&store, id, id, None, "running", "[]", "{}");
+        }
+        relate(&store, "a", "b", "uses");
+        relate(&store, "b", "c", "depends_on");
+        let q = |depth| GraphQuery {
+            activity_id: Some("a"),
+            root_id: None,
+            project_id: None,
+            depth,
+            relations: None,
+        };
+        assert_eq!(graph(&store, &q(1), None).unwrap().nodes.len(), 2);
+        let full = graph(&store, &q(2), None).unwrap();
+        assert_eq!((full.nodes.len(), full.edges.len()), (3, 2));
+        let only = [String::from("uses")];
+        let filtered = graph(
+            &store,
+            &GraphQuery {
+                relations: Some(&only),
+                ..q(3)
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(filtered.nodes.len(), 2);
+
+        store
+            .with_tx(|c| {
+                for n in 0..5 {
+                    rows::history(c, "a", n, "state", None, Some("x"), None)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let first = history(&store, Some("a"), None, None, None, Some(2), None).unwrap();
+        assert_eq!(first.entries.len(), 2);
+        let second = history(
+            &store,
+            Some("a"),
+            None,
+            None,
+            first.cursor.as_deref(),
+            Some(10),
+            None,
+        )
+        .unwrap();
+        assert_eq!(second.entries.len(), 3);
+        assert!(second.cursor.is_none());
+    }
+
+    #[test]
+    fn declared_relations_add_and_remove_and_only_declared_ones() {
+        let store = Store::open_in_memory().unwrap();
+        put(&store, "a", "A", None, "running", "[]", "{}");
+        put(&store, "b", "B", None, "running", "[]", "{}");
+        assert!(
+            add_relation(&store, "a", "missing", "uses", 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(add_relation(&store, "a", "b", "uses", 1).unwrap().is_some());
+        assert!(!remove_relation(&store, "a", "b", "depends_on", 2).unwrap());
+        assert!(remove_relation(&store, "a", "b", "uses", 2).unwrap());
+    }
+}

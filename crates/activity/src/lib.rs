@@ -1,0 +1,34 @@
+//! The shared crate of the activity provider contract (ARCHITECTURE §3.6).
+//! See the README: the JSON is the contract, this crate is the Rust way to
+//! speak it.
+
+pub mod admission;
+pub mod caller;
+pub mod context;
+pub mod ids;
+pub mod process;
+pub mod provider;
+pub mod start_input;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod types;
+
+pub use admission::{
+    AdmissionActivity, AdmissionDecision, AdmissionRequest, Decision, command_parts,
+};
+pub use caller::{CONTROL_PLANE_REFERENCE, CallerCheck, IIICLOUD_REFERENCE};
+pub use context::{ExecutionContext, spawn, with_context};
+pub use ids::activity_id;
+pub use iii_sdk::Error;
+pub use process::same_process;
+pub use provider::{Handlers, ProviderRuntime};
+pub use start_input::validate_start_input;
+pub use types::*;
+
+/// Milliseconds since the epoch.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}

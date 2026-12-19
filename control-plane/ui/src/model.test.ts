@@ -1,0 +1,321 @@
+import { describe, expect, it } from 'vitest'
+import {
+  previewOf,
+  buildTree,
+  fromCloud,
+  groupWork,
+  isActive,
+  outcomeOf,
+  previewDelta,
+  previewReducer,
+  type PreviewState,
+  previewView,
+  pushSample,
+  queueEntries,
+  refusalText,
+  rowActions,
+  sortQueue,
+  stripView,
+  summaryLine,
+  toneOf,
+  workViewState,
+} from './model'
+import type { ActivitySummary, AttentionItem, Preview, ProjectRow } from './types'
+
+function activity(id: string, over: Partial<ActivitySummary> = {}): ActivitySummary {
+  return {
+    id,
+    kind: 'shell.job',
+    label: 'Shell job',
+    name: id,
+    provider: 'shell',
+    project_id: 'p1',
+    parent_id: null,
+    root_id: null,
+    owner: null,
+    management: 'managed',
+    desired_state: 'running',
+    observed_state: 'running',
+    health: 'healthy',
+    reason: null,
+    capabilities: ['stop'],
+    started_at: 1,
+    finished_at: null,
+    cpu_percent: null,
+    rss_bytes: null,
+    ports: null,
+    attention_count: 0,
+    cp_rev: 1,
+    ...over,
+  }
+}
+
+function item(id: string, over: Partial<AttentionItem> = {}): AttentionItem {
+  return {
+    id,
+    activity_id: null,
+    project_id: null,
+    source: 'harness',
+    kind: 'approval',
+    severity: 'warning',
+    title: null,
+    description: null,
+    actions: [],
+    state: 'open',
+    created_at: 1,
+    ...over,
+  }
+}
+
+function preview(over: Partial<Preview> = {}): Preview {
+  return {
+    preview_id: 'pv',
+    plan_hash: 'h',
+    expires_at: 0,
+    action: 'stop',
+    target: {},
+    counts: { will_apply: 0, kept_shared: 0, impacted: 0, skipped: 0 },
+    will_apply: [],
+    kept_shared: [],
+    impacted: [],
+    skipped: [],
+    memory_in_use_bytes: null,
+    requires_approval: false,
+    ...over,
+  }
+}
+
+const projects: ProjectRow[] = [{ id: 'p1', name: 'Project A', active_count: 2, attention_count: 1 }]
+
+describe('the state of an activity', () => {
+  it('maps every observed state to one tone', () => {
+    const tones = Object.fromEntries(
+      ['running', 'waiting', 'failed', 'pending', 'starting', 'paused', 'stopping', 'completed', 'stopped', 'unknown', 'weird'].map(
+        (s) => [s, toneOf({ observed_state: s })],
+      ),
+    )
+    expect(tones).toEqual({
+      running: 'run',
+      waiting: 'wait',
+      failed: 'fail',
+      pending: 'queued',
+      starting: 'queued',
+      paused: 'paused',
+      stopping: 'paused',
+      completed: 'done',
+      stopped: 'done',
+      unknown: 'unknown',
+      weird: 'unknown',
+    })
+  })
+
+  it('counts a disconnected activity as active and a finished one as not', () => {
+    expect(isActive({ observed_state: 'unknown' })).toBe(true)
+    expect(isActive({ observed_state: 'completed' })).toBe(false)
+  })
+
+  it('offers buttons only for managed activities and only the capabilities they have', () => {
+    expect(rowActions(activity('a', { capabilities: ['inspect', 'stop', 'pause'] }))).toEqual(['pause', 'stop'])
+    expect(rowActions(activity('a', { management: 'observed', capabilities: ['stop'] }))).toEqual([])
+  })
+
+  it('reads the chip "From iii cloud" from from_cloud', () => {
+    expect(fromCloud({ from_cloud: true })).toBe(true)
+    expect(fromCloud({ from_cloud: false })).toBe(false)
+    expect(fromCloud({})).toBe(false)
+  })
+})
+
+describe('grouping the work', () => {
+  it('puts projects first, then other work, infrastructure, scheduled and recently completed', () => {
+    const groups = groupWork(
+      [
+        activity('w', { kind: 'worker.instance', project_id: null }),
+        activity('s', { kind: 'schedule.run', project_id: null }),
+        activity('o', { project_id: null }),
+        activity('a', { project_id: 'p1' }),
+      ],
+      [activity('done', { observed_state: 'completed' })],
+      projects,
+    )
+    expect(groups.map((g) => g.title)).toEqual(['Project A', 'Other work', 'Infrastructure', 'Scheduled', 'Recently completed'])
+    expect(groups[0].attention).toBe(1)
+  })
+
+  it('builds the tree by parent and treats a parent outside the group as a root', () => {
+    const roots = buildTree([
+      activity('child', { parent_id: 'root', started_at: 3 }),
+      activity('root', { started_at: 1 }),
+      activity('orphan', { parent_id: 'elsewhere', started_at: 2 }),
+    ])
+    expect(roots.map((r) => r.activity.id)).toEqual(['root', 'orphan'])
+    expect(roots[0].children.map((c) => c.activity.id)).toEqual(['child'])
+  })
+
+  it('totals what is measured and says nothing about what is not', () => {
+    const [group] = groupWork([activity('a', { cpu_percent: 10, rss_bytes: 100 }), activity('b')], [], projects)
+    expect(group.totals).toMatchObject({ count: 2, cpu: 10, rss: 100, hasCpu: true, hasRss: true })
+  })
+
+  it('writes the status line', () => {
+    expect(summaryLine([activity('a'), activity('w', { kind: 'worker.instance', project_id: null })])).toBe(
+      '2 active in 1 project · 1 worker',
+    )
+  })
+})
+
+describe('what needs you', () => {
+  it('orders by severity, then newest', () => {
+    const sorted = sortQueue([
+      item('old-warning', { created_at: 1 }),
+      item('new-warning', { created_at: 5 }),
+      item('critical', { severity: 'critical', created_at: 0 }),
+      item('info', { severity: 'info', created_at: 9 }),
+    ])
+    expect(sorted.map((i) => i.id)).toEqual(['critical', 'new-warning', 'old-warning', 'info'])
+  })
+
+  it('numbers the cards, ties each to its activity and counts the rest', () => {
+    const { shown, more } = queueEntries(
+      [item('a', { activity_id: 'x', severity: 'critical', kind: 'failure' }), item('b'), item('c')],
+      [activity('x')],
+      2,
+    )
+    expect(shown.map((e) => [e.pin, e.tone, e.activity?.id ?? null])).toEqual([
+      [1, 'fail', 'x'],
+      [2, 'warn', null],
+    ])
+    expect(more).toBe(1)
+  })
+})
+
+describe('which state the Work view shows', () => {
+  const base = { loaded: false, error: null, activeCount: 0, completedCount: 0, status: null } as const
+  it('loads until the first answer', () => expect(workViewState(base)).toBe('loading'))
+  it('shows the error only when there is nothing to show', () => {
+    expect(workViewState({ ...base, error: 'x' })).toBe('error')
+    expect(workViewState({ ...base, loaded: true, error: 'x', activeCount: 2, status: 'ready' })).toBe('ready')
+  })
+  it('keeps loading while the control plane is starting with nothing yet', () => {
+    expect(workViewState({ ...base, loaded: true, status: 'starting' })).toBe('loading')
+  })
+  it('is empty only when nothing runs and nothing finished', () => {
+    expect(workViewState({ ...base, loaded: true, status: 'ready' })).toBe('empty')
+    expect(workViewState({ ...base, loaded: true, status: 'ready', completedCount: 1 })).toBe('ready')
+  })
+  it('keeps the page while reconciling', () => {
+    expect(workViewState({ ...base, loaded: true, status: 'reconciling', activeCount: 1 })).toBe('ready')
+  })
+})
+
+describe('the machine strip', () => {
+  const machine = { cpu_percent: 40, memory_used: 50, memory_total: 100, pressure: 'normal', sampled_at: 1 }
+  it('says Healthy, Under pressure or Unknown', () => {
+    const summary = (pressure: string | null, present = true) => ({
+      machine: present ? { ...machine, pressure } : null,
+      cost_today: null,
+      system_worker: 'present',
+    })
+    expect(stripView(summary('normal'), []).label).toBe('Healthy')
+    expect(stripView(summary('critical'), []).label).toBe('Under pressure')
+    expect(stripView(summary(null, false), []).label).toBe('Unknown')
+    expect(stripView(summary('normal'), [], true).label).toBe('Unknown')
+  })
+  it('asks for the system worker only when it says it is missing', () => {
+    expect(stripView({ machine: null, cost_today: null, system_worker: 'missing' }, []).needsSystemWorker).toBe(true)
+    expect(stripView(null, []).needsSystemWorker).toBe(false)
+  })
+  it('counts the root agent sessions as agents and shows the cost when known', () => {
+    const view = stripView(
+      { machine, cost_today: { usd: 1.5 }, system_worker: 'present' },
+      [activity('s', { kind: 'agent.session' }), activity('sub', { kind: 'agent.session', parent_id: 's' })],
+    )
+    expect(view.agents).toBe(1)
+    expect(view.cost).toBe('$1.50')
+    expect(view.memoryFraction).toBe(0.5)
+  })
+  it('keeps the last 30 CPU readings and ignores a missing one', () => {
+    let series: number[] = []
+    for (let i = 0; i < 40; i++) series = pushSample(series, i)
+    expect(series).toHaveLength(30)
+    expect(pushSample(series, null)).toBe(series)
+  })
+})
+
+describe('the command preview', () => {
+  const full = preview({
+    will_apply: [{ activity_id: 'a', name: 'A' }, { activity_id: 'b', name: 'B' }],
+    kept_shared: [{ activity_id: 'k', name: 'K', used_by: ['z'] }],
+    impacted: [{ activity_id: 'i', name: 'I', effect: 'loses_target' }],
+    skipped: [{ activity_id: 's', name: 'S', why: 'terminal' }],
+    memory_in_use_bytes: 1024,
+  })
+
+  it('classifies every activity once: red stops, ink is kept, amber is affected, grey is skipped', () => {
+    const view = previewView(full)
+    expect(view.counts).toEqual({ stop: 2, keep: 1, aff: 1, skip: 1 })
+    expect([...view.classes]).toEqual(
+      expect.arrayContaining([['a', 'stop'], ['b', 'stop'], ['k', 'keep'], ['i', 'aff'], ['s', 'skip']]),
+    )
+    expect(view.hasShared).toBe(true)
+    expect(view.nothingToDo).toBe(false)
+  })
+
+  it('lets the work that will stop win when an activity is listed twice', () => {
+    const view = previewView(preview({ will_apply: [{ activity_id: 'a', name: 'A' }], impacted: [{ activity_id: 'a', name: 'A' }] }))
+    expect(view.classes.get('a')).toBe('stop')
+  })
+
+  it('has nothing to do when nothing will stop', () => {
+    expect(previewView(preview()).nothingToDo).toBe(true)
+  })
+
+  it('walks loading → ready → running → done', () => {
+    let state: PreviewState = { phase: 'loading' }
+    state = previewReducer(state, { type: 'previewed', preview: full })
+    expect(state).toMatchObject({ phase: 'ready', changed: null })
+    state = previewReducer(state, { type: 'confirm' })
+    expect(state.phase).toBe('running')
+    state = previewReducer(state, { type: 'executed', command: { command_id: 'c', status: 'partial', results: [] } })
+    expect(state).toMatchObject({ phase: 'done', outcome: 'partial' })
+  })
+
+  it('replaces a stale preview and says how the counts moved', () => {
+    let state: PreviewState = previewReducer({ phase: 'loading' }, { type: 'previewed', preview: full })
+    const bigger = preview({ ...full, will_apply: [...full.will_apply, { activity_id: 'c', name: 'C' }] })
+    state = previewReducer(state, { type: 'confirm' })
+    state = previewReducer(state, { type: 'stale', preview: bigger })
+    expect(state).toMatchObject({ phase: 'ready', changed: { stop: 1, keep: 0, aff: 0, skip: 0 } })
+    expect(previewDelta(full, bigger).stop).toBe(1)
+  })
+
+  it('does not confirm twice', () => {
+    const running = previewReducer(previewReducer({ phase: 'loading' }, { type: 'previewed', preview: full }), { type: 'confirm' })
+    expect(previewReducer(running, { type: 'confirm' })).toBe(running)
+  })
+
+  it('names what a refusal means and what to do next', () => {
+    expect(refusalText('forbidden', 'A policy keeps it running.').next).toBe('policies')
+    expect(refusalText('preview_expired', '').next).toBe('again')
+    expect(refusalText('not_found', '').next).toBe('close')
+  })
+
+  it('reads the outcome of a command', () => {
+    expect(outcomeOf({ status: 'completed' })).toBe('completed')
+    expect(outcomeOf({ status: 'refused' })).toBe('failed')
+    expect(outcomeOf({ status: 'awaiting_approval' })).toBe('awaiting_approval')
+    expect(outcomeOf({ status: 'pending' })).toBe('working')
+  })
+})
+
+describe('attention actions that need a preview', () => {
+  const item = (kind: string, activity_id: string | null = 'a1') => ({ kind, activity_id }) as never
+  const act = (id: string) => ({ id, label: id }) as never
+  it('opens a preview for stop, restart and pause, and applies the rest at once', () => {
+    expect(previewOf(item('orphan'), act('stop'))).toEqual({ action: 'stop', target: { activity_id: 'a1' } })
+    expect(previewOf(item('failure'), act('restart'))).toEqual({ action: 'restart', target: { activity_id: 'a1' } })
+    expect(previewOf(item('resource_warning', null), act('pause_background'))).toEqual({ action: 'pause', target: { selector: 'background' } })
+    expect(previewOf(item('orphan'), act('keep'))).toBeNull()
+    expect(previewOf(item('failure'), act('dismiss'))).toBeNull()
+  })
+})

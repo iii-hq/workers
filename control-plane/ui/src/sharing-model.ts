@@ -1,0 +1,185 @@
+import type { CloudConnection, Federation, FederationChange, RemoteRequest } from './types'
+
+/** Which drawing the Sharing view shows (A8a to A8f). */
+export type Stage = 'not_installed' | 'signed_out' | 'linking' | 'off' | 'on' | 'removed' | 'error'
+
+export function stageOf(f: Federation): Stage {
+  switch (f.link.state) {
+    case 'worker_missing':
+      return 'not_installed'
+    case 'signed_out':
+      return 'signed_out'
+    case 'linking':
+    case 'pending':
+      return 'linking'
+    case 'removed':
+      return 'removed'
+    case 'error':
+      return 'error'
+    default:
+      return f.sharing ? 'on' : 'off'
+  }
+}
+
+/** The machine is shared but the line is down: the removal or the sync waits at the line. */
+export function isOffline(f: Federation): boolean {
+  return f.link.state === 'offline'
+}
+
+/** Signed out while sharing was on: A8f ("Sign in again") rather than A8b. */
+export function wasSharing(f: Federation): boolean {
+  return f.sharing || f.projects.some((p) => p.shared)
+}
+
+export function canTurnOn(chosen: ReadonlySet<string>): { ok: boolean; why: string | null } {
+  return chosen.size > 0 ? { ok: true, why: null } : { ok: false, why: 'Choose at least one project.' }
+}
+
+export const REMOTE_MODES = [
+  { value: 'off', label: 'Off', effect: 'iii cloud can see this machine but cannot ask it for anything.' },
+  { value: 'respond', label: 'Approvals', effect: 'iii cloud can approve or deny what is waiting for you here.' },
+  { value: 'respond_and_control', label: 'Approvals and control', effect: 'iii cloud can also stop, pause or resume work, after the same preview you get.' },
+] as const
+
+export const WORK_KINDS = [
+  { kind: 'agent.session', label: 'Agent sessions', danger: false },
+  { kind: 'workflow.run', label: 'Workflow runs', danger: false },
+  { kind: 'shell.job', label: 'Shell commands', danger: true },
+] as const
+
+export const GRANT_EFFECT = {
+  accept_work: 'iii cloud can send work of the kinds you tick, for shared projects only, through this machine\u2019s limits and approvals.',
+  fleet_budgets: 'Limits you set in iii cloud for all your machines apply here too, and this machine\u2019s usage counts toward them. They only tighten.',
+  history_sync: 'History crosses with types, states and who did what; names are masked. It starts from the moment you turn it on.',
+} as const
+
+export function toggleKind(kinds: readonly string[], kind: string): string[] {
+  return kinds.includes(kind) ? kinds.filter((k) => k !== kind) : [...kinds, kind]
+}
+
+/** Ticking Shell commands asks first (A8g). */
+export function needsDanger(kind: string, kinds: readonly string[]): boolean {
+  return kind === 'shell.job' && !kinds.includes(kind)
+}
+
+const REFUSALS: Record<string, string> = {
+  grant_off: 'Grant off',
+  kind_not_allowed: 'Kind not allowed',
+  project_not_shared: 'Project not shared',
+  expired: 'Expired',
+  cannot_open: "Couldn't open it",
+  invalid_input: 'Invalid input',
+  over_budget: 'Over a budget',
+  busy: 'Busy',
+}
+
+/** One short reason for a refused request or offer. */
+export function refusalWord(reason: string | null | undefined): string {
+  if (!reason) return 'Refused'
+  return REFUSALS[reason] ?? reason.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
+}
+
+/** "Sharing 2 projects · remote commands off". */
+export function grantsLine(f: Federation): string {
+  const n = f.projects.filter((p) => p.shared).length
+  const mode = f.remote_commands === 'off' ? 'off' : f.remote_commands === 'respond' ? 'approvals only' : 'on'
+  return `Sharing ${n} ${n === 1 ? 'project' : 'projects'} \u00b7 remote commands ${mode}`
+}
+
+export const BUDGET_KIND: Record<string, string> = {
+  daily_cost_usd: 'Daily agent cost',
+  max_concurrent_agents: 'Agents at once',
+}
+
+/** One budget as a sentence: "$5.00 a day" or "3 agents at once". */
+export function budgetLimit(kind: string, limit: number): string {
+  return kind === 'daily_cost_usd' ? `$${limit.toFixed(2)} a day` : `${limit} ${limit === 1 ? 'agent' : 'agents'} at once`
+}
+
+/** How a name looks in iii cloud: its first letter, then dots. */
+export function mask(text: string): string {
+  return text.length <= 1 ? '\u00b7' : `${text[0]}${'\u00b7'.repeat(Math.min(8, text.length - 1))}`
+}
+
+export function pendingWords(pending: readonly string[]): string[] {
+  return pending.map((p) => (p === 'machine_removal' ? 'Removing what was sent' : p === 'history_deletion' ? 'Deleting synced history' : p))
+}
+
+/** How old the limits from iii cloud are; null when none arrived. */
+export function allowanceAgeMs(allowance: Federation['fleet_allowance'], now: number): number | null {
+  const at = allowance?.received_at ?? allowance?.at
+  // Seconds or milliseconds since the epoch, or a timestamp.
+  const ms = typeof at === 'number' ? (at < 1e11 ? at * 1000 : at) : typeof at === 'string' ? Date.parse(at) : Number.NaN
+  return Number.isNaN(ms) ? null : Math.max(0, now - ms)
+}
+
+/** Limits older than this are out of date: the machine falls back to its own. */
+export const STALE_ALLOWANCE_MS = 15 * 60 * 1000
+
+export function allowanceState(f: Federation, now: number): 'off' | 'none' | 'fresh' | 'stale' {
+  if (!f.fleet_budgets) return 'off'
+  if (!f.fleet_allowance) return 'none'
+  const age = allowanceAgeMs(f.fleet_allowance, now)
+  if (age == null) return 'fresh'
+  return age > STALE_ALLOWANCE_MS ? 'stale' : 'fresh'
+}
+
+/** The sign-in drawing: waiting for the code, expired, failed. */
+export function signInState(connection: CloudConnection | null, now: number, failed: string | null): 'idle' | 'waiting' | 'expired' | 'failed' {
+  if (failed) return 'failed'
+  if (connection?.status === 'waiting' && connection.device) {
+    return Date.parse(connection.device.expires_at) <= now ? 'expired' : 'waiting'
+  }
+  if (connection?.error) return 'failed'
+  return 'idle'
+}
+
+/** What "Turn on sharing" sends: the chosen projects, the name, nothing else. */
+export function turnOnChange(chosen: ReadonlySet<string>, all: readonly { id: string }[], name: string): FederationChange {
+  return {
+    sharing: true,
+    machine_name: name.trim() || undefined,
+    projects: Object.fromEntries(all.map((p) => [p.id, chosen.has(p.id)])),
+  }
+}
+
+const KIND_WORD: Record<string, string> = {
+  'attention.respond': 'Answered an approval',
+  'commands.preview': 'Previewed a command',
+  'commands.execute': 'Ran a command',
+  'work.offer': 'Offered work',
+}
+
+export interface RequestRow {
+  id: string
+  tone: 'ok' | 'warn' | 'alert'
+  token: string
+  kind: string
+  text: string | null
+  detail: string | null
+  activityId: string | null
+  at: number | null
+  by: string | null
+}
+
+/** One audit row from iii cloud as the log draws it. */
+export function requestRow(r: RemoteRequest): RequestRow {
+  const refused = r.result === 'refused'
+  const failed = r.result === 'failed'
+  return {
+    id: r.command_id,
+    tone: refused ? 'warn' : failed ? 'alert' : 'ok',
+    token: refused ? 'Refused' : failed ? 'Failed' : 'Accepted',
+    kind: KIND_WORD[r.kind] ?? r.kind.replace(/[._]/g, ' '),
+    text: r.text?.trim() || (refused || failed ? refusalWord(r.reason) : null),
+    detail: r.detail?.trim() || null,
+    activityId: r.activity_id,
+    at: r.finished_at ?? r.received_at ?? r.issued_at,
+    by: r.issued_by,
+  }
+}
+
+/** The offers log keeps only work offers. */
+export function onlyOffers(rows: readonly RemoteRequest[]): RemoteRequest[] {
+  return rows.filter((r) => r.kind === 'work.offer')
+}

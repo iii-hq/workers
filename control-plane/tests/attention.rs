@@ -1,0 +1,309 @@
+//! Phase 5 against a live engine: what the control plane derives (a failed
+//! run, two sessions in one place), what a provider raises, and who answers.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use iii_activity::{
+    ActivityRecord, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Handlers,
+    KindManifest, ObservedState, ProviderManifest, ProviderRuntime, RespondRequest,
+    RespondResponse, SnapshotPage,
+};
+use iii_sdk::Error;
+use serde_json::{Value, json};
+
+fn session(external: &str, key: &str, ancestors: &str) -> ActivityRecord {
+    let mut r = ActivityRecord::new("default", "ag", "agent.session", external, external);
+    r.label = "Agent session".into();
+    r.capabilities = vec!["stop".into()];
+    r.attributes.insert("workspace_key".into(), key.into());
+    r.attributes
+        .insert("workspace_ancestors".into(), ancestors.into());
+    r
+}
+
+async fn items(caller: &iii_sdk::IIIClient, kind: &str) -> Vec<Value> {
+    call(caller, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == kind)
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_provider() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "ag-worker").await;
+    let manifest = ProviderManifest::new("ag", "1.0.0")
+        .kind(KindManifest::new("agent.session", "Agent session").capabilities(["stop"]))
+        .kind(KindManifest::new("workflow.run", "Workflow run").capabilities(["restart"]));
+    let answers: Arc<Mutex<Vec<RespondRequest>>> = Arc::default();
+    let seen = answers.clone();
+    // What the provider holds: the snapshot always says what the events did.
+    let held: Arc<Mutex<Vec<ActivityRecord>>> = Arc::default();
+    let snapshot = held.clone();
+    let handlers = Handlers::new(move |_req| {
+        let activities = snapshot.lock().unwrap().clone();
+        async move {
+            Ok::<_, Error>(SnapshotPage {
+                activities,
+                attention: vec![],
+                cursor: None,
+            })
+        }
+    })
+    .respond(move |req: RespondRequest| {
+        seen.lock().unwrap().push(req);
+        async { Ok::<_, Error>(RespondResponse::completed()) }
+    });
+    let runtime = ProviderRuntime::register(&client, manifest, handlers);
+    let put = |record: ActivityRecord| {
+        let mut list = held.lock().unwrap();
+        list.retain(|r| r.id != record.id);
+        list.push(record.clone());
+        runtime.emit_upsert(record)
+    };
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+
+    // Two independent root sessions, one folder inside the other.
+    put(session("a", "k1", "")).await;
+    put(session("b", "k2", "k1,k0")).await;
+    let found = until(5, || async {
+        items(&caller, "conflict").await.first().cloned()
+    })
+    .await;
+    if found.is_none() {
+        let got = call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": iii_activity::activity_id("default", "ag", "agent.session", "a") }),
+        )
+        .await;
+        let att = call(
+            &caller,
+            "control-plane::attention::list",
+            json!({"state":"all"}),
+        )
+        .await;
+        panic!("no conflict item; att = {att:?}; get = {got:?}");
+    }
+    let conflict = found.unwrap();
+    assert_eq!(conflict["source"], "control-plane");
+    // One of them ends: the item closes by itself.
+    let mut ended = session("b", "k2", "k1,k0");
+    ended.observed_state = ObservedState::Stopped;
+    ended.revision = 2;
+    put(ended).await;
+    until(5, || async {
+        items(&caller, "conflict").await.is_empty().then_some(())
+    })
+    .await
+    .expect("the conflict closes");
+    // Sessions in different places never conflict.
+    put(session("c", "k9", "k8")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(items(&caller, "conflict").await.is_empty());
+
+    // A failed run raises a failure item with Restart; running again closes it.
+    let mut run = ActivityRecord::new("default", "ag", "workflow.run", "r1", "Release");
+    run.capabilities = vec!["restart".into()];
+    run.observed_state = ObservedState::Failed;
+    run.finished_at = Some(1);
+    put(run.clone()).await;
+    let failure = until(5, || async {
+        items(&caller, "failure").await.first().cloned()
+    })
+    .await
+    .expect("a failure item");
+    let actions: Vec<&str> = failure["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, vec!["inspect", "restart", "dismiss"]);
+    let preview = call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": failure["id"], "action_id": "restart" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["status"], "preview");
+    assert_eq!(preview["preview"]["action"], "restart");
+    run.observed_state = ObservedState::Running;
+    run.finished_at = None;
+    run.revision = 2;
+    put(run).await;
+    until(5, || async {
+        items(&caller, "failure").await.is_empty().then_some(())
+    })
+    .await
+    .expect("the failure closes when the run runs again");
+
+    // Every failed run has its own item: a second one, and one after the first
+    // was dismissed (§6.3: one item per activity and episode).
+    let fail = |external: &str, at: i64| {
+        let mut record = ActivityRecord::new("default", "ag", "workflow.run", external, "Release");
+        record.observed_state = ObservedState::Failed;
+        record.finished_at = Some(at);
+        record
+    };
+    put(fail("r2", 10)).await;
+    put(fail("r3", 11)).await;
+    let both = until(5, || async {
+        let list = items(&caller, "failure").await;
+        (list.len() == 2).then_some(list)
+    })
+    .await
+    .expect("one failure item for each failed run");
+    call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": both[0]["id"], "action_id": "dismiss" }),
+    )
+    .await
+    .unwrap();
+    put(fail("r4", 12)).await;
+    until(5, || async {
+        (items(&caller, "failure").await.len() == 2).then_some(())
+    })
+    .await
+    .expect("a third failed run raises its own item after one was dismissed");
+    let failure = items(&caller, "failure").await.remove(0);
+    let inspected = call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": failure["id"], "action_id": "inspect" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inspected["status"], "inspect");
+    assert!(inspected["explain"]["activity"]["id"].is_string());
+
+    // The same run failing again with the same `finished_at` is a new episode.
+    let mut again = fail("r1", 1);
+    again.capabilities = vec!["restart".into()];
+    again.revision = 3;
+    put(again).await;
+    until(5, || async {
+        let list = items(&caller, "failure").await;
+        list.iter()
+            .any(|i| {
+                i["activity_id"]
+                    .as_str()
+                    .is_some_and(|a| a.ends_with(":r1"))
+            })
+            .then_some(())
+    })
+    .await
+    .expect("a run that fails a second time raises a second item");
+
+    // An item the provider cleared while the control plane was not told: the next
+    // complete snapshot no longer lists it, and it closes.
+    let lost = AttentionRecord {
+        id: "default:ag:attention:ask:a:lost".into(),
+        activity_id: None,
+        project_id: None,
+        source: "ag".into(),
+        kind: "question".into(),
+        severity: AttentionSeverity::Info,
+        title: "Lost clear".into(),
+        description: String::new(),
+        subject: None,
+        actions: vec![],
+        state: iii_activity::AttentionState::Open,
+        created_at: 1,
+        resolved_at: None,
+        resolved_by: None,
+    };
+    runtime.emit_attention_set(lost).await;
+    until(5, || async {
+        items(&caller, "question")
+            .await
+            .iter()
+            .any(|i| i["id"] == "default:ag:attention:ask:a:lost")
+            .then_some(())
+    })
+    .await
+    .expect("the item arrives");
+    // The provider's snapshot does not list it (its clear was lost).
+    let resynced = call(
+        &caller,
+        "control-plane::providers::snapshot",
+        json!({ "provider": "ag" }),
+    )
+    .await;
+    assert!(resynced.is_ok(), "{resynced:?}");
+    until(10, || async {
+        (!items(&caller, "question")
+            .await
+            .iter()
+            .any(|i| i["id"] == "default:ag:attention:ask:a:lost"))
+        .then_some(())
+    })
+    .await
+    .expect("a complete snapshot closes the item the provider no longer lists");
+
+    // A provider's own item is answered by the provider, with who answered.
+    let id = "default:ag:attention:ask:a:q1";
+    runtime
+        .emit_attention_set(AttentionRecord {
+            id: id.into(),
+            activity_id: Some(iii_activity::activity_id(
+                "default",
+                "ag",
+                "agent.session",
+                "a",
+            )),
+            project_id: None,
+            source: "ag".into(),
+            kind: "question".into(),
+            severity: AttentionSeverity::Info,
+            title: "Which branch?".into(),
+            description: String::new(),
+            subject: None,
+            actions: vec![AttentionAction {
+                id: "answer".into(),
+                label: "Answer".into(),
+                style: None,
+                input: None,
+            }],
+            state: AttentionState::Open,
+            created_at: 1,
+            resolved_at: None,
+            resolved_by: None,
+        })
+        .await;
+    until(5, || async {
+        items(&caller, "question").await.first().cloned()
+    })
+    .await
+    .expect("the question is stored");
+    let done = call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": id, "action_id": "answer", "input": { "text": "main" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done["status"], "completed", "{done}");
+    let got = answers.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].attention_id, id);
+    assert_eq!(got[0].external_id.as_deref(), Some("a"));
+    assert_eq!(got[0].action_id, "answer");
+    assert_eq!(got[0].input, Some(json!({ "text": "main" })));
+    assert_eq!(got[0].by.origin, iii_activity::Origin::Local);
+}

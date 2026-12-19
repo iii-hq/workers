@@ -4,6 +4,22 @@
 
 ### Added
 
+- The local control plane's provider (`harness::activities::*`, provider `harness`, kind
+  `agent.session`). Every session is an activity (`running`, `waiting`, `completed`, `failed`,
+  `stopped`) with its cumulative usage and, on root sessions, the `workspace_key` and
+  `workspace_ancestors` hashes of its working folder; `stop` runs `harness::stop`. Open questions
+  and the needs-you items are attention items, answered through `harness::activities::respond`.
+  Each turn step carries `iii.activity.id`, `iii.activity.root` and `iii.project.id` in its
+  baggage, and a session stores what it was created under in `metadata.activity_context`.
+  `harness::stop` takes `keep_job_ids`, passed to `shell::kill-session-jobs` as `except_job_ids`.
+  `harness::spawn` asks the control plane for admission first and refuses a held spawn with its
+  reason. A needs-you item's `ref` gains `function_id` for a held call.
+- `harness::activities::start`: iii cloud's orders start a new root `agent.session` in a project's
+  folder on the machine's default model (`start_input`: `message`, optional `title`), idempotent by
+  order id.
+- `control-plane` is no longer an automated sender (`AUTOMATED_SENDERS` has nine entries), and a
+  card answered from the Activity page reads "Answered from Activity."
+
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses

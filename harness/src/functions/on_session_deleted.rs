@@ -52,6 +52,7 @@ pub async fn handle(
             "session deleted: observer bindings dropped"
         );
     }
+    deps.activity.session_deleted(deps, &event.session_id).await;
     let (d, id) = (deps.clone(), event.session_id.clone());
     tokio::spawn(async move { crate::child_report::child_gone(&d, &id).await });
 

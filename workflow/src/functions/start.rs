@@ -3177,6 +3177,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         loop_ends: Vec::new(),
         acceptance: None,
         profile_digests,
+        activity_context: crate::activities::stored_context(),
         created_at: now,
         updated_at: now,
     };

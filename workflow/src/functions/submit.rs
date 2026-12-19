@@ -161,6 +161,7 @@ mod tests {
             loop_ends: Vec::new(),
             acceptance: None,
             profile_digests: Default::default(),
+            activity_context: None,
             created_at: 0,
             updated_at: 0,
         };

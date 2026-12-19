@@ -12,6 +12,24 @@ version: 1
 rules:
   # Gate, state, auth, routing — agents must not call these directly.
   - '!approval::resolve'
+  # The local control plane: it answers items, routes commands to the
+  # providers and keeps resources; an agent never does any of it for itself or
+  # for another. Providers refuse every caller but the control plane, and
+  # these close the agent-callable surface too.
+  - '!control-plane::attention::respond'
+  - '!control-plane::federation::set'
+  - '!control-plane::remote::execute'
+  - '!control-plane::resources::request'
+  - '!control-plane::resources::release'
+  - '!*::activities::command'
+  - '!*::activities::respond'
+  - '!*::activities::inspect'
+  # A provider's snapshot lists every project's activities (titles included);
+  # agents read activities through control-plane::activities::*, which keeps
+  # them to their own project. start runs work sent from iii cloud.
+  - '!*::activities::snapshot'
+  - '!*::activities::start'
+  - '!system::processes::stop'
   # Read-only verdict probe. The harness calls it worker-to-worker before
   # an observer calls an ordinary function; an agent probing its own
   # approval posture is reconnaissance, not a tool.
@@ -900,6 +918,9 @@ rules:
   # Private and internal: the worker calls on-change, observers read it.
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
+  # The observer target of control-plane::on-federation-changed: it links,
+  # unlinks and sends this machine to iii cloud.
+  - '!iii-cloud::on-federation'
   - '!iii-cloud::ui-content'
   # values::save writes the values the person chose (secrets too): the page's.
   - '!iii-cloud::values::save'

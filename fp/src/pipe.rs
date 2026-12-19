@@ -283,6 +283,15 @@ pub(crate) fn remote_scoped_step(function_id: &str) -> bool {
 /// pipe must stay needs_approval. Residual, accepted: an rbac boundary that
 /// exposes fp::pipe while denying shell::* could launder a scope through a
 /// non-harness call; shell-side caller verification is tracked follow-up.
+/// The provider contract's functions only the control plane calls.
+const ACTIVITY_PROVIDER_LEAVES: [&str; 5] = [
+    "::activities::command",
+    "::activities::respond",
+    "::activities::inspect",
+    "::activities::snapshot",
+    "::activities::start",
+];
+
 pub(crate) fn forbidden_step(
     function_id: &str,
     approval_gate_running: bool,
@@ -378,6 +387,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::stream::unfollow"
             | "iii-cloud::on-change"
             | "iii-cloud::on-config-change"
+            | "iii-cloud::on-federation"
             | "iii-cloud::ui-content"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
@@ -386,6 +396,27 @@ fn forbidden_unprefixed_step(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \
              are not supported in a pipe — steps run with worker authority, which would bypass \
              the agent-level deny on them",
+        );
+    }
+    // The local control plane's person-only functions and the provider
+    // contract's control-plane-only leaves (iii-permissions.yaml): a provider's
+    // snapshot lists every project's activities, and command / respond /
+    // inspect / start act for the person.
+    if matches!(
+        function_id,
+        "control-plane::attention::respond"
+            | "control-plane::federation::set"
+            | "control-plane::remote::execute"
+            | "control-plane::resources::request"
+            | "control-plane::resources::release"
+            | "system::processes::stop"
+    ) || ACTIVITY_PROVIDER_LEAVES
+        .iter()
+        .any(|leaf| function_id.ends_with(leaf))
+    {
+        return Some(
+            "control-plane functions are not supported in a pipe — steps run with worker \
+             authority, which would bypass the agent-level deny on them",
         );
     }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
@@ -1249,6 +1280,11 @@ mod tests {
         // (iii-permissions.yaml), the ALLOWED_ON_PURPOSE ids excepted on purpose
         for (function, needle) in [
             ("shell::config-status", "control-plane"),
+            ("control-plane::attention::respond", "control-plane"),
+            ("control-plane::remote::execute", "control-plane"),
+            ("harness::activities::command", "control-plane"),
+            ("shell::activities::snapshot", "control-plane"),
+            ("system::processes::stop", "control-plane"),
             ("shell::kill-session-jobs", "control-plane"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),

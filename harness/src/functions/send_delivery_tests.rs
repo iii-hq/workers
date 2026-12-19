@@ -3871,6 +3871,7 @@ mod child_reports {
                 session_id: "p".into(),
                 turn_id: None,
                 quiet_deadlines: false,
+                keep_job_ids: Vec::new(),
             },
         )
         .await
@@ -3900,6 +3901,7 @@ mod child_reports {
                 session_id: "p".into(),
                 turn_id: None,
                 quiet_deadlines: true,
+                keep_job_ids: Vec::new(),
             },
         )
         .await
@@ -3928,6 +3930,7 @@ mod child_reports {
                 session_id: "p".into(),
                 turn_id: None,
                 quiet_deadlines: false,
+                keep_job_ids: Vec::new(),
             },
         )
         .await;

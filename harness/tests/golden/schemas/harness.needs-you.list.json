@@ -135,6 +135,13 @@
               "null"
             ]
           },
+          "function_id": {
+            "description": "The function a held call is for (an `approval` item): the one thing of a held call the local control plane may show off the machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "question_id": {
             "type": [
               "string",

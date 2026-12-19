@@ -1,0 +1,239 @@
+//! What agents spent (§6.1, contract C4). A provider reports the cumulative
+//! usage of a session; the control plane keeps the increases, as events, so
+//! the cost of a day or a project is a sum. Cost counts only when the harness
+//! reported it; otherwise only tokens do.
+
+use std::collections::HashMap;
+
+use iii_activity::{ActivityRecord, Usage};
+use rusqlite::{Connection, OptionalExtension, params};
+
+const DAY_MS: i64 = 86_400_000;
+/// An activity first seen this long after it was created counts from what it
+/// has spent so far, not from zero: the control plane did not watch it spend.
+pub const FRESH_MS: i64 = 600_000;
+
+/// `(input tokens, output tokens, micro-dollars)` spent between two readings
+/// of a cumulative counter; a counter that went back counts nothing.
+pub fn delta(previous: &Usage, current: &Usage) -> (i64, i64, i64) {
+    let tokens = |now: u64, before: u64| now.saturating_sub(before) as i64;
+    let cost = match (current.cost_usd, previous.cost_usd) {
+        (Some(now), before) => {
+            ((now - before.unwrap_or(0.0)).max(0.0) * 1_000_000.0).round() as i64
+        }
+        (None, _) => 0,
+    };
+    (
+        tokens(current.input_tokens, previous.input_tokens),
+        tokens(current.output_tokens, previous.output_tokens),
+        cost,
+    )
+}
+
+/// Writes the increase `record` brings over the row stored for it. Call it
+/// before the row is replaced.
+pub fn record(
+    conn: &Connection,
+    record: &ActivityRecord,
+    project: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let Some(current) = &record.usage else {
+        return Ok(());
+    };
+    let stored: Option<Option<String>> = conn
+        .query_row(
+            "SELECT usage FROM activities WHERE id = ?1",
+            [&record.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let previous = match stored {
+        Some(text) => text
+            .and_then(|t| serde_json::from_str::<Option<Usage>>(&t).ok().flatten())
+            .unwrap_or_default(),
+        None if now - record.created_at <= FRESH_MS => Usage::default(),
+        None => current.clone(),
+    };
+    let (input, output, cost) = delta(&previous, current);
+    if input == 0 && output == 0 && cost == 0 {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO usage_events (activity_id, project_id, at, input_tokens, output_tokens, cost_microusd)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![record.id, project, now, input, output, cost],
+    )?;
+    Ok(())
+}
+
+/// When the budget day that contains `now` began; `offset_minutes` is how far
+/// east of UTC the day starts.
+pub fn day_start(now: i64, offset_minutes: i32) -> i64 {
+    let offset = i64::from(offset_minutes) * 60_000;
+    (now + offset).div_euclid(DAY_MS) * DAY_MS - offset
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Totals {
+    pub usd: f64,
+    pub tokens: u64,
+}
+
+/// What was spent since `since`, for one project or for all of them.
+pub fn totals(conn: &Connection, project: Option<&str>, since: i64) -> rusqlite::Result<Totals> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(cost_microusd), 0), COALESCE(SUM(input_tokens + output_tokens), 0)
+         FROM usage_events WHERE at >= ?1 AND (?2 IS NULL OR project_id = ?2)",
+        params![since, project],
+        |r| {
+            Ok(Totals {
+                usd: r.get::<_, i64>(0)? as f64 / 1_000_000.0,
+                tokens: r.get::<_, i64>(1)? as u64,
+            })
+        },
+    )
+}
+
+pub fn by_project(conn: &Connection, since: i64) -> rusqlite::Result<HashMap<String, Totals>> {
+    let mut statement = conn.prepare(
+        "SELECT project_id, SUM(cost_microusd), SUM(input_tokens + output_tokens)
+         FROM usage_events WHERE at >= ?1 AND project_id IS NOT NULL GROUP BY project_id",
+    )?;
+    statement
+        .query_map([since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Totals {
+                    usd: r.get::<_, i64>(1)? as f64 / 1_000_000.0,
+                    tokens: r.get::<_, i64>(2)? as u64,
+                },
+            ))
+        })?
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn usage(input: u64, output: u64, cost: Option<f64>) -> Usage {
+        Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cost_usd: cost,
+        }
+    }
+
+    fn session(created_at: i64, usage: Usage) -> ActivityRecord {
+        let mut record =
+            ActivityRecord::new("default", "harness", "agent.session", "s1", "Session");
+        record.created_at = created_at;
+        record.usage = Some(usage);
+        record
+    }
+
+    fn store_row(store: &Store, record: &ActivityRecord) {
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT OR REPLACE INTO activities (id, usage) VALUES (?1, ?2)",
+                    params![record.id, serde_json::to_string(&record.usage).unwrap()],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_cumulative_counter_becomes_increases_and_never_negative_ones() {
+        assert_eq!(
+            delta(&usage(10, 5, Some(0.5)), &usage(25, 9, Some(0.75))),
+            (15, 4, 250_000)
+        );
+        assert_eq!(
+            delta(&usage(10, 5, Some(1.0)), &usage(3, 1, Some(0.2))),
+            (0, 0, 0),
+            "a counter that went back counts nothing"
+        );
+        assert_eq!(delta(&usage(0, 0, None), &usage(7, 0, None)), (7, 0, 0));
+    }
+
+    #[test]
+    fn only_the_increase_since_the_stored_row_is_recorded() {
+        let store = Store::open_in_memory().unwrap();
+        let first = session(1_000, usage(100, 50, Some(1.0)));
+        store
+            .with_conn(|c| record(c, &first, Some("prj"), 1_500))
+            .unwrap();
+        store_row(&store, &first);
+        let second = session(1_000, usage(180, 90, Some(1.5)));
+        store
+            .with_conn(|c| record(c, &second, Some("prj"), 2_000))
+            .unwrap();
+        store_row(&store, &second);
+        // The same reading again adds nothing.
+        store
+            .with_conn(|c| record(c, &second, Some("prj"), 3_000))
+            .unwrap();
+        let total = store.with_conn(|c| totals(c, Some("prj"), 0)).unwrap();
+        assert_eq!(total.tokens, 150 + 120);
+        assert!((total.usd - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn what_was_spent_before_the_first_sight_is_not_counted_today() {
+        let store = Store::open_in_memory().unwrap();
+        let old = session(0, usage(1_000_000, 0, Some(40.0)));
+        store
+            .with_conn(|c| record(c, &old, Some("prj"), 10 * FRESH_MS))
+            .unwrap();
+        assert_eq!(
+            store.with_conn(|c| totals(c, None, 0)).unwrap(),
+            Totals::default()
+        );
+        let fresh = session(10 * FRESH_MS - 1_000, usage(10, 0, Some(0.1)));
+        store
+            .with_conn(|c| record(c, &fresh, Some("prj"), 10 * FRESH_MS))
+            .unwrap();
+        assert!((store.with_conn(|c| totals(c, None, 0)).unwrap().usd - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_budget_day_starts_where_the_person_says() {
+        let noon = 10 * DAY_MS + 12 * 3_600_000;
+        assert_eq!(day_start(noon, 0), 10 * DAY_MS);
+        // Three hours west of UTC: the day began at 03:00 UTC.
+        assert_eq!(day_start(noon, -180), 10 * DAY_MS + 3 * 3_600_000);
+        assert_eq!(
+            day_start(10 * DAY_MS + 2 * 3_600_000, -180),
+            9 * DAY_MS + 3 * 3_600_000,
+            "before 03:00 UTC it is still yesterday there"
+        );
+    }
+
+    #[test]
+    fn totals_split_by_project_and_by_day() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|c| {
+                for (project, at, cost) in [
+                    ("a", 100, 1_000_000),
+                    ("a", 5_000, 2_000_000),
+                    ("b", 5_000, 4_000_000),
+                ] {
+                    c.execute(
+                        "INSERT INTO usage_events VALUES ('x', ?1, ?2, 1, 1, ?3)",
+                        params![project, at, cost],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let today = store.with_conn(|c| by_project(c, 1_000)).unwrap();
+        assert!((today["a"].usd - 2.0).abs() < 1e-9);
+        assert!((today["b"].usd - 4.0).abs() < 1e-9);
+        assert!((store.with_conn(|c| totals(c, None, 0)).unwrap().usd - 7.0).abs() < 1e-9);
+    }
+}

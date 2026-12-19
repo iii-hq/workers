@@ -1,111 +1,226 @@
-# control-plane 0.0.1
+# control-plane
 
-The `control-plane` worker owns the Control plane page, read model and summary
-schedule. Open it from the console navigation, via `#/workspace/control-plane`,
-or on its own at `#/worker/control-plane`. It aggregates harness roots and asks,
-kanban projects, cards, releases and questions, and pull requests from repositories
-declared on projects.
+What is running on this machine, who started it, what it uses and what needs you.
 
-The worker requires configuration, harness, session-manager, kanban, state and
-iii-directory. ADE hosts the page but is not required to start the backend.
-The optional GitHub worker supplies pull requests for repositories set on a
-Kanban project's Overview.
+The worker keeps one inventory of **activities** (agent sessions, workflow runs, shell jobs, browser
+sessions, workers), their owners and relations, the resources they use and the items that need a person,
+and one gateway to act on them (preview, then execute). It coordinates and never runs anything: each action
+goes to the worker that owns the activity. It is never a required path: no worker depends on it, and
+the only call a provider makes to it, admission, falls back to "go on" when it is missing.
+
+Providers publish activities through the contract of [`crates/activity`](../crates/activity/README.md).
+The worker finds them by the metadata of `<p>::activities::snapshot`, observes their events, then reads
+their snapshots.
+
+## Status of this version
+
+This is the skeleton: the database, the configuration entry, the console page and every function of the
+API are in place and answer from the (still empty) database. Provider ingestion, the command gateway,
+resources, attention, admission and federation land in the following phases; until then their functions
+answer an empty shape, and the command, remote and admission paths refuse with the code `not_ready`.
+
+## Functions
+
+All `control-plane::…`, with schemas generated from the Rust types (`src/types.rs`).
+
+| Group | Functions |
+| --- | --- |
+| Inventory | `activities::list`, `::get`, `::graph`, `::history`, `::explain`, `relations::add`, `::remove`, `projects::list` |
+| Control | `commands::preview`, `::execute`, `::get`, `::list` |
+| Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
+| Attention | `attention::list`, `::get`, `::respond` |
+| State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
+| Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `remote::execute` |
+| Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed` |
+
+`control-plane::status` is also the reference function of the "only the control plane may call this"
+check that providers and `system::processes::stop` apply.
 
 ## Configuration
 
-The worker connects to `III_URL`, or `III_ENGINE_URL` if `III_URL` is unset.
-If neither is set, it uses the SDK default. For WebSocket URLs with the exact
-IPv4 wildcard host `0.0.0.0`, the worker connects to `127.0.0.1` instead,
-without changing the port, path or query. This does not change where the
-engine listens.
+* `data_dir` (worker `config:` block, default `./data/control-plane`): where `control-plane.db` (SQLite,
+  WAL) lives. The machine id (a UUID v4) is made on the first start.
+* The `control-plane` entry of the `configuration` worker (`contract: 1`): priorities, admission classes,
+  budgets (empty by default: no limit), policies (notify only by default), retention and the grants given to
+  iii cloud (all off). An entry without `contract: 1` is the old control plane's and is replaced by the
+  defaults at the first start, with a log line.
 
-The worker registers the id provided by Compose in `III_CONFIG_NAME`, with
-`control-plane` as the default. Open the gear in the Control plane page to set the
-summary model and stall timeout.
+The first start also deletes the old worker's `summary:*` and `controller:*` keys from the `state`
+worker's scope `control-plane` (best effort, once).
 
-| Key | Default |
-| --- | --- |
-| `stall_after_min` | `30` |
-| `summary.model` | unset |
-| `summary.interval_min` | `10` |
-| `summary.reasoning` | unset (the model's default effort) |
-| `summary.language` | `English` |
-| `summary.guidance` | unset (free text: what the summary should focus on, its tone and length) |
-| `prs.watched_interval_min` | `5` |
-| `prs.idle_interval_min` | `30` |
-| `escalate` | `{}` |
-| `needs_you.card_labels` | `human-only`, `só humano`, `decisão` (open cards with one of these labels, or the "needs you" pill, show up in Needs you) |
+## Privacy
 
-An unset project escalation list means `security`, `publish`, `external_cost`
-and `data`. To enable the summary, apply the `control-plane` kit so iii-directory
-can resolve its `control-plane-writer` profile, then set `summary.model` to an
-available `provider::model`.
-
-## Functions and event
-
-- `control-plane::overview {scope}` returns the Overview facts (tiles, Needs you, releases, runs, PRs, board), the latest valid summary and
-  `prs_interval_min` (the watched PR interval used by the page freshness label).
-- `control-plane::needs-you::list {scope}` returns questions and stalled roots.
-- `control-plane::runs::list {scope}` returns scoped roots and context sizes.
-- `control-plane::prs::list {scope}` returns cached open pull requests.
-- `control-plane::decided::list {scope, cursor?}` pages settled questions.
-- `control-plane::assumptions::list {scope, since?}` filters recorded assumptions by comment time.
-- `control-plane::watch {scope}` watches the scope for two minutes.
-- `control-plane::summary::refresh {scope}` requests a rate-limited writer turn.
-- `control-plane::configuration-id {}` returns `{id}` for the worker's settings entry.
-- `control-plane::on-changed {scope, as_of, parts}` announces changed read-model parts.
-
-`scope` is `all` or a project id. `availability.github` indicates whether the
-GitHub pull request functions are available.
-
-## Source boundaries
-
-Root metadata comes from `session::list`; context size comes from verbose
-`harness::status`, with a cached messages-tail estimate when unavailable.
-The read model does not call `session::get` or `harness::metrics`: revision 5's
-explicit source allowance omits both, so run usage metrics remain absent.
-
-The current GitHub wrappers expose `headRefName` and `updatedAt`, not a head
-SHA. The source hash uses those fields plus check state.
-
-Writer state uses scope `control-plane`, key `summary:<scope>`. Alongside `result`,
-`valid_hash` and `checked_at`, it persists `pending_turn`, `send_order`,
-`failures`, `last_attempt_at` and `last_send_at`. Scheduled sends and Refresh
-reserve the same send budget. On startup, the worker reconciles a pending turn
-with the writer session's current Harness status.
+Nothing that can hold a secret is stored: no command lines beyond the executable name, environment, stdin,
+output, prompts, URLs, paths, file contents or credentials.
 
 ## Development
 
-Run from this directory:
-
-```sh
-pnpm install
-pnpm typecheck
-pnpm lint
-pnpm test
-pnpm build:bundle
+```
+cd control-plane/ui && pnpm install && pnpm build      # the console page (build.rs does it when needed)
+cargo test --locked --all-features                      # III_ENGINE_WS_URL=ws://… runs tests/engine.rs
 ```
 
-The worker uses the lockfile in this directory. The UI uses the root pnpm
-workspace and its `@iii-dev/console-ui` package. `build:bundle` installs those UI
-dependencies from the frozen root lockfile, runs the strict design lint and
-build, and copies `page.js` and `styles.css` into `dist/bundle/` beside the worker.
-The release lists all bundled files explicitly. Build from the monorepo
-source or start the published artifact.
+## Visibility (phase 1)
 
-Run UI checks from `ui/` with the same environment:
+* **Discovery.** The worker lists `engine::functions::list {include_internal: true}`, takes every
+  function whose metadata carries an `iii.activity_provider` manifest (contract 1; another version is
+  ignored), checks it (the snapshot function is the manifest's, the events function is private and of
+  the same worker, every declared function exists) and shows an invalid one in `providers::list` with
+  the reason. It observes `engine::on-functions-changed` and `engine::on-workers-changed`, and the
+  optional `compose::on-operation-progress` and `harness::projects::on-changed` while they exist.
+* **Observe before snapshot.** A provider's events are observed (and the observer is `ready`) before
+  its snapshot is asked, so nothing between the two is lost. `control-plane::ingest` accepts only the
+  engine's delivery through an observer this worker made.
+* **Merge.** Per provider `(instance_id, instance_started_at, last_seq)`: the next `seq` applies, a
+  repeat is dropped, a gap or a new instance applies and asks for a snapshot. Per activity a record
+  applies only if `(instance_started_at, revision)` is newer. History keeps transitions only.
+* **Owner and relations** are derived from the stored parent chain (`graph.rs`): the nearest
+  `agent.session` above owns it; `spawned_by` and `owned_by` are derived, `uses`/`depends_on` are
+  declared with `relations::add`.
+* **Internal provider `engine`**: one `worker.instance` per worker, from `engine::workers::list/info`
+  and `compose::status`.
+* **Read authority.** A call born in an agent's chain (baggage `iii.session.id` or the harness's
+  `__harness_session` stamp) reads its own project and infrastructure only.
 
-```sh
-pnpm --dir ../.. --filter @iii-workers/control-plane-ui run typecheck
-pnpm --dir ../.. --filter @iii-workers/control-plane-ui run build
-pnpm --dir ../.. --filter @iii-workers/control-plane-ui run test
-```
+## Control (phase 2)
 
-Actions are console calls to the target workers.
-Decision side chats use the optional host capabilities, and are hidden when the
-host lacks them. Browsers sharing an engine can create duplicate copies if they
-open the same decision concurrently, since the creation lock is browser-local.
-The Overview follows the design canvas; the summary model is chosen with the chat's model picker.
-Run usage metrics were removed because the read model does not supply them.
-The worker UI has no Storybook setup; fixture tests and captures replace the
-old ADE-only stories.
+Every action goes through `commands::preview` and `commands::execute`; the provider that owns the
+activity carries it out.
+
+| Caller | How it is recognised | May |
+| --- | --- | --- |
+| agent | baggage `iii.session.id` or call metadata `__harness_session` | read its project and infrastructure; preview; execute inside its own tree; outside it the command waits for a person (`awaiting_approval` and an `approval` attention item). Never `attention::respond`, `adopt`, federation or policies |
+| local | none of the above (the Console, the CLI, the person's code) | everything on `managed`/`adopted` activities; `adopt` on `observed` ones |
+
+* **Preview** selects the activity and its tree (`activity_id`, `root_id`, `project_id`, or the
+  selectors `unused` and `background`) and classifies it into `will_apply`, `kept_shared` (used by an
+  active activity outside the set; left alone with its tree unless `include_shared`), `impacted` and
+  `skipped`. `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until
+  usage is measured.
+* **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
+  runs nothing. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
+  checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
+  dispatch goes leaves first with `keep_external_ids` and the caller's authority. A process whose
+  provider is gone is stopped by `system::processes::stop {pid, start_time}`.
+* **Settle.** After dispatch the control plane waits up to `commands.settle_timeout_s` for the state
+  asked for. An activity that did not reach it becomes `degraded` and raises a `failure` item; nothing
+  is retried. `accepted` results are completed or failed by that wait.
+* **Audit**: `commands` (authority, preview, result per activity) and a `command` entry in each affected
+  activity's history. `on-command-completed` is sent when a command settles.
+* `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
+  keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered.
+
+## Recovery (phase 3)
+
+Start order: open the database (`starting`, reads already answer); observe the engine's changes;
+discover providers and observe each one's events **before** asking its snapshot (`reconciling`);
+snapshots in parallel (`since_ms` = the stored last event); merge by `(instance_started_at, revision)`;
+the activities a provider no longer lists are judged (below); owners and relations are recomputed;
+`ready`, with `last_reconcile_ms`.
+
+| Not in the snapshot | Decision |
+| --- | --- |
+| kind with `process: true` and a known identity, `system` says the process is alive and the same | `running`, `management = observed`, `reason = provider_lost`, an `orphan` item |
+| same, and it is gone or another process | `stopped`, `reason = ended_while_unobserved` |
+| kind with `snapshot_complete` (or no answer from `system`) | `stopped`, `reason = removed_while_unobserved` |
+| anything else | `unknown` (`not_in_snapshot`) until there is evidence; out of the active list after `retention.unknown_days` |
+
+Activities newer than the snapshot (same instance, revision after `as_of_seq`) are never judged by it.
+An orphan (active, managed, its parent or agent owner ended, nobody outside its tree uses it) raises
+one `orphan` item with **Stop** (opens the preview) and **Keep** (the person owns it); it is never
+stopped on its own.
+
+Afterwards: a provider that leaves is `disconnected` and its live activities `unknown`
+(`provider_disconnected`); it comes back as a new instance and a snapshot replaces them. A gap or new
+instance asks for a snapshot. Every `reconcile.safety_interval_s` each connected provider is asked for a
+snapshot (the only periodic read of state). A minute tick expires approvals, scans orphans and releases
+the leases of providers gone past `leases.disconnected_grace_s`; once an hour the retention pass runs.
+A lease is also released when its activity reaches a final state.
+
+Measured on the dev machine with 100 activities: idle CPU 0.2 %, RSS 29 MB, `activities::list` p95
+18 ms, event to `activities::get` p95 56 ms; 1000 activities recover in 0.2 s
+(`cargo test --test recovery -- --ignored --nocapture`).
+
+## Resources (phase 4)
+
+The `system` worker reads the machine; the control plane asks it once per tick
+(`system::processes::usage`) for every active activity with a process, and keeps the answer on the
+activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the series and in memory.
+
+| Situation | Tick |
+| --- | --- |
+| something observes `control-plane::on-resources-sampled` (the Console is open) | `resources.sample_interval_observed_s` (5) |
+| nobody observes, an active activity has a process, a memory budget is set, or `show_unmanaged_listeners` is on | `resources.sample_interval_s` (30) |
+| none of those | no sampling at all |
+
+* **Series**: `raw` (30 min), `minute` (24 h), `hour` (7 d) per activity and `_machine`, averaged as
+  samples arrive; `resources::usage {activity_id | project_id, window}` reads them.
+* **Ports**: a listening port belongs to the activity whose process tree holds the listener's pid (the
+  smallest tree wins). An activity that targets a local port *uses* the one that listens on it, which
+  *serves* it. With `resources.show_unmanaged_listeners` the listeners nobody owns appear as observed
+  `process.listener` activities (provider `ports`) that a person can adopt and stop.
+* **Pressure**: the level is the system's. macOS reports `normal|warning|critical`; Linux reports
+  `unknown` (plus `machine.memory_stall_percent`) and this worker never invents a threshold. A change of
+  level emits `on-resource-pressure` and, for `warning`/`critical`, opens a `resource_warning` item with
+  **Pause background work** (a preview).
+* **Usage**: the harness reports cumulative tokens and cost; the control plane stores the increases in
+  `usage_events` (an activity first seen long after it started counts from there). The budget day starts
+  at `resources.day_offset_minutes` east of UTC.
+* **Without `system`**: `resources::summary.system_worker` is `missing`, `memory_in_use_bytes` stays
+  null and ticks back off to 30 s. Everything else works.
+* `resources::summary.capabilities` is `system::capabilities` with `admission_control: true`.
+
+## Attention (phase 5)
+
+`attention::list` is the one queue. Items come from two places:
+
+* **Providers** publish theirs (snapshot pages and `attention_set`/`attention_clear` events): the
+  harness's approvals, questions, permissions and trust items. They close when the provider clears them.
+  `attention::respond` forwards the answer to `<provider>::activities::respond` with the authority of
+  whoever answered; the provider validates it and executes it.
+* **The control plane** derives its own, and closes them itself:
+
+| Kind | Raised when | Closes when | Actions |
+| --- | --- | --- | --- |
+| `approval` | an agent's command outside its own tree waits for a person | answered, or after `commands.approval_ttl_s` (refused) | Approve, Deny |
+| `failure` | a `workflow.run` or `worker.instance` (the kinds of the `failed` policies that notify or ask) reaches `failed`; or a command did not settle | the activity runs again; dismissed | Restart (when it can), Dismiss |
+| `resource_warning` | the system reports `warning` or `critical` memory pressure | the level changes | Pause background work (a preview), Dismiss |
+| `conflict` | two independent root agent sessions are active in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path) | one of them ends or moves | Dismiss |
+| `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
+
+A shell job that fails inside an agent's work raises nothing: the agent handles it. Only a person
+answers (`local` origin); an agent is refused. `on-attention-required` carries every set and clear.
+
+## Autonomy (phase 6)
+
+**Admission** (`resources::request`, `::release`, `::reservations`): work an agent starts asks first. The
+decision runs in a fixed order over limits the person wrote (none by default):
+
+1. a person at the keyboard (no agent session, `interactive` or `user_initiated`): granted, only counted;
+2. the project's `daily_cost_usd` reached: `requires_approval` (`reason: daily_cost`), with an `approval` item
+   "Allow this time" (also refused on its own after `commands.approval_ttl_s`);
+3. the class's `max_concurrent` (`class_limit`);
+4. the project's `max_concurrent_agents` (`project_limit`);
+5. the machine's `reserve_memory_bytes` against the memory the `system` worker measured (`memory_reserve`);
+6. the project's `max_memory_bytes` (`project_memory`).
+
+A queued lease keeps a position (priority, then arrival). When a lease is released (the activity ended, or
+`resources::release`), the memory sample moved, or a minute passed, the queue is walked and what fits is
+granted: the provider gets `<p>::activities::command {action: "admit", lease_id}` and starts the work (the ide's
+pending job). A provider that cannot be told gets the lease back. Limits are per project id or lowercase
+project name. Without a measurement (the `system` worker is missing) the memory rules do not hold anything
+back. When this worker does not answer, the provider goes on (D14).
+
+"Allow this time" on a lease the provider already gave back (the harness refuses a held spawn and releases)
+lets the project's next request pass the cost check once.
+
+Limits across machines (`federation.fleet_budgets`) arrive in the allowance iii cloud sends and only ever
+tighten: `local use + used elsewhere >= limit` holds a request, and a stale allowance limits nothing.
+
+**Policies** (`policies::get` shows `effective`, `enforceable` and `warnings`): rules `when` an event
+happens, `do` something. `notify` and `ask` raise an item (`ask` offers Pause and Stop as previews); `pause`
+and `stop` run through the command gateway with the actor `{type: "policy", id}`, once per rule and activity,
+and only for an activity that is managed, able, alone, not an orphan and not observed. A configuration with a
+rule that could never work (for example `stop` on `failed`, `stop` for `pressure`, no kinds for a limit) is
+refused with a message naming the rule and why, and the previous configuration stays in force. No model is
+involved.

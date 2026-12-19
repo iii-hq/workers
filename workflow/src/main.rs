@@ -125,9 +125,13 @@ async fn main() -> Result<()> {
     };
 
     functions::register_all(&iii, &deps);
+    // The activity provider of the local control plane: runs and their steps.
     // Before the queue define, so the function list has it when the worker boots alone.
     let start_gate = functions::StartGate::default();
     functions::register_start(&iii, &deps, start_gate.clone());
+    // The activity provider of the local control plane: runs and their steps,
+    // and work sent from iii cloud (`workflow::activities::start`).
+    workflow::activities::register(&iii, &deps, start_gate.clone());
     workflow::ui::register(&iii);
 
     // Ticks and default notify ride on these queues; without them nothing runs.

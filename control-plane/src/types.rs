@@ -1,0 +1,564 @@
+//! Requests and responses of the `control-plane::*` functions (ARCHITECTURE
+//! §4.2). The schemas the engine shows come from these types. Shapes that a
+//! later phase fills in (previews, commands, explain, the shared view) are
+//! carried as JSON values until their phase defines them.
+
+use schemars::JsonSchema;
+use schemars::r#gen::SchemaGenerator;
+use schemars::schema::{InstanceType, Schema, SchemaObject};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::config::PolicyConfig;
+
+/// Whether the worker finished its start (§4.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Starting,
+    Reconciling,
+    Ready,
+}
+
+// --- inventory -------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityStateFilter {
+    Active,
+    Terminal,
+    All,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct ActivityFilter {
+    pub project_id: Option<String>,
+    pub kinds: Option<Vec<String>>,
+    pub provider: Option<String>,
+    pub owner_type: Option<String>,
+    pub root_id: Option<String>,
+    pub management: Option<String>,
+    /// Default `active`.
+    pub state: Option<ActivityStateFilter>,
+    pub text: Option<String>,
+    /// What the caller may read; set by the control plane, never by the caller.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub scope: Option<crate::authority::Scope>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ListOrder {
+    #[default]
+    Recent,
+    Started,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListActivitiesRequest {
+    #[serde(default)]
+    pub filter: ActivityFilter,
+    #[serde(default)]
+    pub order: ListOrder,
+    pub cursor: Option<String>,
+    /// Up to 500.
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ActivitySummary {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub name: String,
+    pub provider: String,
+    pub project_id: Option<String>,
+    pub parent_id: Option<String>,
+    pub root_id: Option<String>,
+    /// `{type, id}`.
+    pub owner: Option<Value>,
+    pub management: String,
+    pub desired_state: String,
+    pub observed_state: String,
+    pub health: String,
+    pub reason: Option<String>,
+    pub capabilities: Vec<String>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub cpu_percent: Option<f64>,
+    pub rss_bytes: Option<u64>,
+    pub ports: Option<Vec<u16>>,
+    pub attention_count: u32,
+    /// `true` on an activity created from an order of iii cloud (§7.11); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_cloud: Option<bool>,
+    pub cp_rev: i64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ListActivitiesResponse {
+    pub activities: Vec<ActivitySummary>,
+    pub cursor: Option<String>,
+    pub cp_rev: i64,
+    pub status: RunState,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ActivityIdRequest {
+    pub activity_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GraphRequest {
+    pub activity_id: Option<String>,
+    pub root_id: Option<String>,
+    pub project_id: Option<String>,
+    /// 1 to 16.
+    pub depth: Option<u8>,
+    pub relations: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GraphResponse {
+    pub nodes: Vec<ActivitySummary>,
+    pub edges: Vec<Relation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Relation {
+    pub source_id: String,
+    pub target_id: String,
+    /// `spawned_by`, `owned_by`, `depends_on`, `uses`, `blocks`, `serves`, `replaces`.
+    pub relation: String,
+    /// `provider`, `derived` or `declared`.
+    pub origin: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct HistoryRequest {
+    pub activity_id: Option<String>,
+    pub project_id: Option<String>,
+    pub types: Option<Vec<String>>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HistoryResponse {
+    pub entries: Vec<Value>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RelationRequest {
+    pub source_id: String,
+    pub target_id: String,
+    /// `uses` or `depends_on`.
+    pub relation: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RelationResponse {
+    pub relation: Relation,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RemovedResponse {
+    pub removed: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Empty {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProjectsResponse {
+    pub projects: Vec<Value>,
+}
+
+// --- control ---------------------------------------------------------------
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PreviewRequest {
+    pub action: String,
+    /// `{activity_id}`, `{project_id}`, `{root_id}` or `{selector}`.
+    pub target: Value,
+    pub include_shared: Option<bool>,
+    pub args: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExecuteRequest {
+    pub preview_id: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CommandIdRequest {
+    pub command_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CommandsListRequest {
+    /// `local`, `agent` or `cloud`.
+    pub origin: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CommandsListResponse {
+    pub commands: Vec<Value>,
+    pub cursor: Option<String>,
+}
+
+// --- resources -------------------------------------------------------------
+
+pub use crate::resources::ResourceCapabilities;
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ResourcesSummary {
+    pub machine: Option<Value>,
+    pub by_project: Vec<Value>,
+    pub top: Vec<ActivitySummary>,
+    pub ports: Vec<Value>,
+    pub cost_today: Option<Value>,
+    pub capabilities: ResourceCapabilities,
+    /// `present` or `missing`.
+    pub system_worker: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UsageRequest {
+    pub activity_id: Option<String>,
+    pub project_id: Option<String>,
+    /// `30m`, `24h` or `7d`.
+    pub window: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UsageResponse {
+    pub series: Vec<Value>,
+    pub resolution: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReservationsResponse {
+    pub leases: Vec<Value>,
+}
+
+/// The admission wire format (contract C9).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AdmissionActivityInput {
+    pub provider: String,
+    pub kind: String,
+    pub external_id: String,
+    pub command_name: Option<String>,
+    pub subcommand: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ResourceRequest {
+    pub activity: AdmissionActivityInput,
+    pub context: Option<Value>,
+    pub priority: Option<String>,
+    pub amount: Option<Value>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ResourceDecision {
+    /// `granted`, `queued`, `denied` or `requires_approval`.
+    pub decision: String,
+    pub lease_id: Option<String>,
+    pub position: Option<u32>,
+    pub reason: Option<String>,
+    pub attention_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReleaseRequest {
+    pub lease_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReleaseResponse {
+    pub released: bool,
+}
+
+// --- attention -------------------------------------------------------------
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AttentionListRequest {
+    /// `open` (default), `resolved` or `all`.
+    pub state: Option<String>,
+    pub project_id: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AttentionListResponse {
+    pub items: Vec<Value>,
+    pub open_count: u32,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AttentionGetRequest {
+    pub item_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AttentionRespondRequest {
+    pub item_id: String,
+    pub action_id: String,
+    pub input: Option<Value>,
+}
+
+// --- providers, policies, status --------------------------------------------
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ProviderRow {
+    pub provider: String,
+    pub namespace: String,
+    pub version: String,
+    pub worker_id: Option<String>,
+    pub instance_id: Option<String>,
+    /// `connected`, `disconnected` or `invalid`.
+    pub status: String,
+    pub kinds: Vec<Value>,
+    pub last_event_at: Option<i64>,
+    pub last_snapshot_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProvidersResponse {
+    pub providers: Vec<ProviderRow>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProviderSnapshotRequest {
+    pub provider: String,
+    pub namespace: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AppliedResponse {
+    pub applied: u32,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PoliciesResponse {
+    pub effective: PolicyConfig,
+    pub enforceable: ResourceCapabilities,
+    pub warnings: Vec<String>,
+    /// Rules that wait for a limit to be set; not a problem.
+    pub inactive: Vec<Inactive>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Inactive {
+    pub when: String,
+    pub action: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StatusResponse {
+    pub state: RunState,
+    pub machine_id: String,
+    pub providers: u32,
+    pub activities_active: u32,
+    pub last_reconcile_at: Option<i64>,
+    pub last_reconcile_ms: Option<u64>,
+    pub schema_version: u32,
+}
+
+// --- federation ------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CloudLink {
+    /// What the `iii-cloud` worker says (`signed_out`, `off`, `linking`, `linked`,
+    /// `offline`, `removed`, `error`), or `worker_missing` when it is not installed.
+    pub state: String,
+    pub machine_id: Option<String>,
+    pub last_push_at: Option<String>,
+    pub error: Option<String>,
+    /// What waits for the connection: `machine_removal`, `history_deletion`.
+    pub pending: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AcceptWork {
+    pub enabled: bool,
+    pub kinds: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FederationResponse {
+    pub sharing: bool,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub public_key: Option<String>,
+    pub projects: Vec<SharingProject>,
+    /// `off`, `respond` or `respond_and_control`.
+    pub remote_commands: String,
+    pub accept_work: AcceptWork,
+    pub fleet_budgets: bool,
+    pub history_sync: bool,
+    /// While sharing: when it was last turned on (ms since the epoch).
+    pub sharing_since: Option<i64>,
+    pub fleet_allowance: Option<Value>,
+    pub link: CloudLink,
+}
+
+/// A project of the harness, and whether it is shown to iii cloud.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SharingProject {
+    pub id: String,
+    pub name: String,
+    pub shared: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AcceptWorkChange {
+    pub enabled: Option<bool>,
+    pub kinds: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FederationSetRequest {
+    pub sharing: Option<bool>,
+    pub machine_name: Option<String>,
+    pub projects: Option<std::collections::BTreeMap<String, bool>>,
+    pub remote_commands: Option<String>,
+    pub accept_work: Option<AcceptWorkChange>,
+    pub fleet_budgets: Option<bool>,
+    pub history_sync: Option<bool>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SharedViewResponse {
+    pub contract: u32,
+    pub revision: u64,
+    pub generated_at: i64,
+    pub machine: Json,
+    pub projects: Vec<Json>,
+    pub activities: Vec<Json>,
+    pub attention: Vec<Json>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FederationHistoryRequest {
+    pub after_seq: i64,
+    /// 1 to 500.
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FederationHistoryResponse {
+    pub entries: Vec<Json>,
+    pub last_seq: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FederationBudgetsRequest {
+    pub allowance: Json,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AppliedFlag {
+    pub applied: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RemoteExecuteRequest {
+    pub command: Json,
+}
+
+/// `{status, reason?, result?}`: iii cloud's `FleetCommandResult`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RemoteExecuteResponse {
+    /// `completed`, `refused` or `failed`.
+    pub status: String,
+    pub reason: Option<String>,
+    pub result: Option<Json>,
+}
+
+// --- events ------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActivityEvent {
+    pub activity_id: String,
+    pub cp_rev: i64,
+    pub kind: String,
+    pub project_id: Option<String>,
+    pub observed_state: String,
+    pub health: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HealthEvent {
+    pub activity_id: String,
+    pub cp_rev: i64,
+    pub health: String,
+    pub previous: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PressureEvent {
+    /// `normal`, `warning` or `critical`.
+    pub level: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SampledEvent {
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AttentionEvent {
+    pub item_id: String,
+    /// `set` or `clear`.
+    pub op: String,
+    pub cp_rev: i64,
+    pub kind: String,
+    pub severity: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CommandCompletedEvent {
+    pub command_id: String,
+    pub status: String,
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FederationChangedEvent {
+    pub revision: u64,
+    pub history_seq: Option<i64>,
+}
+
+/// A JSON object whose members this release does not list in its schema (a
+/// preview, an explanation, an event of another worker). The engine shows it
+/// as `object`, never as "anything".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Json(pub Value);
+
+impl JsonSchema for Json {
+    fn schema_name() -> String {
+        "Json".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        Schema::Object(SchemaObject {
+            instance_type: Some(InstanceType::Object.into()),
+            ..SchemaObject::default()
+        })
+    }
+}

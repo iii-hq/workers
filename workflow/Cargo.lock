@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "fp"
-version = "0.4.11"
+version = "0.4.12"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -756,6 +756,21 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2494,13 +2509,14 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workflow"
-version = "0.3.18"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "clap",
  "fp",
  "globset",
+ "iii-activity",
  "iii-config-client",
  "iii-console-ui",
  "iii-helpers",

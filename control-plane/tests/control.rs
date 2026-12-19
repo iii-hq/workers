@@ -1,0 +1,434 @@
+//! Phase 2 against a live engine: preview, execute, idempotency, stale
+//! previews, the agent's tree and the approval it needs outside it, the audit
+//! and the settle of a command the provider does not carry out.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use common::*;
+use iii_activity::testing::FakeProvider;
+use iii_activity::{
+    ActivityRecord, CommandRequest, CommandResponse, ExecutionContext, Handlers, KindManifest,
+    ObservedState, ProviderManifest, ProviderRuntime, SnapshotPage, with_context,
+};
+use iii_sdk::Error;
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn a_person_previews_executes_and_the_audit_remembers() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "fake-worker").await;
+    let fake = FakeProvider::start(&client, "fake", 3);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let ids = fake.external_ids();
+    let target = id_of("fake", &ids[0]);
+
+    let preview = call(
+        &caller,
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": target } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["counts"]["will_apply"], 1);
+    assert_eq!(preview["requires_approval"], false);
+    assert!(preview["memory_in_use_bytes"].is_null());
+
+    let executed = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "k1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(executed["status"], "completed", "{executed}");
+    let again = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "k1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        again["command_id"], executed["command_id"],
+        "the same key is the same command"
+    );
+
+    // The provider stopped it and said so by event.
+    let _stopped = until(5, || async {
+        let got = call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": target }),
+        )
+        .await
+        .ok()?;
+        (got["activity"]["observed_state"] == "stopped").then_some(got)
+    })
+    .await
+    .expect("the stop arrives as an event");
+    assert_eq!(list(&caller, "fake", "active").await.len(), 2);
+
+    // Audit: the command, and a `command` entry in the history of the activity.
+    let audit = call(
+        &caller,
+        "control-plane::commands::list",
+        json!({ "origin": "local" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(audit["commands"][0]["command_id"], executed["command_id"]);
+    assert_eq!(audit["commands"][0]["results"][0]["status"], "completed");
+    let history = call(
+        &caller,
+        "control-plane::activities::history",
+        json!({ "activity_id": target, "types": ["command"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(history["entries"].as_array().unwrap().len(), 1);
+
+    // A plan that changed between preview and execute is not run.
+    let victim = id_of("fake", &ids[1]);
+    let user = id_of("fake", &ids[2]);
+    let preview = call(
+        &caller,
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": victim } }),
+    )
+    .await
+    .unwrap();
+    call(
+        &caller,
+        "control-plane::relations::add",
+        json!({ "source_id": user, "target_id": victim, "relation": "uses" }),
+    )
+    .await
+    .unwrap();
+    let stale = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "k2" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stale["status"], "preview_stale");
+    assert_eq!(
+        stale["preview"]["counts"]["kept_shared"], 1,
+        "now someone outside uses it"
+    );
+    assert_eq!(stale["preview"]["counts"]["will_apply"], 0);
+    assert_eq!(
+        list(&caller, "fake", "active").await.len(),
+        2,
+        "nothing ran"
+    );
+
+    // Another person's preview and an unknown one are refused.
+    let missing = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": "pv_nope", "idempotency_key": "k3" }),
+    )
+    .await;
+    assert!(
+        matches!(&missing, Err(Error::Remote { code, .. }) if code == "not_found"),
+        "{missing:?}"
+    );
+}
+
+/// A provider with an agent session, its job, and a job of nobody's.
+struct Agents {
+    runtime: ProviderRuntime,
+    records: Arc<Mutex<BTreeMap<String, ActivityRecord>>>,
+}
+
+fn agents(client: &iii_sdk::IIIClient) -> Agents {
+    let records: Arc<Mutex<BTreeMap<String, ActivityRecord>>> = Arc::default();
+    let slot: Arc<OnceLock<ProviderRuntime>> = Arc::default();
+    let manifest = ProviderManifest::new("ag", "1.0.0")
+        .kind(KindManifest::new("agent.session", "Agent session").capabilities(["stop"]))
+        .kind(KindManifest::new("shell.job", "Shell job").capabilities(["stop"]));
+    let (snap, cmd) = (records.clone(), (records.clone(), slot.clone()));
+    let handlers = Handlers::new(move |_req| {
+        let snap = snap.clone();
+        async move {
+            let activities = snap.lock().unwrap().values().cloned().collect();
+            Ok(SnapshotPage {
+                activities,
+                attention: vec![],
+                cursor: None,
+            })
+        }
+    })
+    .command(move |req: CommandRequest| {
+        let (records, slot) = cmd.clone();
+        async move {
+            let stopped = {
+                let mut records = records.lock().unwrap();
+                records.get_mut(&req.external_id).map(|r| {
+                    r.observed_state = ObservedState::Stopped;
+                    r.capabilities.clear();
+                    r.clone()
+                })
+            };
+            if let (Some(record), Some(runtime)) = (stopped, slot.get()) {
+                runtime.emit_upsert(record).await;
+            }
+            Ok::<_, Error>(CommandResponse::completed())
+        }
+    });
+    let runtime = ProviderRuntime::register(client, manifest, handlers);
+    let _ = slot.set(runtime.clone());
+    Agents { runtime, records }
+}
+
+impl Agents {
+    async fn add(
+        &self,
+        kind: &str,
+        external_id: &str,
+        parent: Option<&str>,
+        session: Option<&str>,
+    ) {
+        let mut record = ActivityRecord::new("default", "ag", kind, external_id, external_id);
+        record.capabilities = vec!["stop".into()];
+        record.context.project_id = Some("p1".into());
+        record.context.session_id = session.map(str::to_owned);
+        record.parent_id = parent.map(str::to_owned);
+        self.records
+            .lock()
+            .unwrap()
+            .insert(external_id.into(), record.clone());
+        self.runtime.emit_upsert(record).await;
+    }
+}
+
+fn session_context() -> ExecutionContext {
+    ExecutionContext {
+        session_id: Some("s1".into()),
+        project_id: Some("p1".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn an_agent_acts_in_its_tree_and_needs_a_person_outside_it() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "agents-worker").await;
+    let ag = agents(&client);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let session_id = iii_activity::activity_id("default", "ag", "agent.session", "s1");
+    ag.add("agent.session", "s1", None, Some("s1")).await;
+    ag.add("shell.job", "mine", Some(&session_id), None).await;
+    ag.add("shell.job", "loose", None, None).await;
+    let loose_id = iii_activity::activity_id("default", "ag", "shell.job", "loose");
+    let mine_id = iii_activity::activity_id("default", "ag", "shell.job", "mine");
+    until(5, || async {
+        (list(&caller, "ag", "active").await.len() == 3).then_some(())
+    })
+    .await
+    .expect("indexed");
+    // The job under the session is owned by the agent.
+    let mine = call(
+        &caller,
+        "control-plane::activities::get",
+        json!({ "activity_id": mine_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mine["activity"]["owner_type"], "agent");
+    assert_eq!(mine["activity"]["project_id"], "p1");
+
+    // As an agent: reads its project and infrastructure.
+    let as_agent = |function: &'static str, payload: Value| {
+        let caller = caller.clone();
+        async move { with_context(&session_context(), call(&caller, function, payload)).await }
+    };
+    let seen = as_agent(
+        "control-plane::activities::list",
+        json!({ "filter": { "state": "all" } }),
+    )
+    .await
+    .unwrap();
+    let kinds: Vec<&str> = seen["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["kind"].as_str().unwrap())
+        .collect();
+    assert!(
+        kinds.contains(&"shell.job") && kinds.contains(&"worker.instance"),
+        "{kinds:?}"
+    );
+
+    // Inside its own tree: no approval.
+    let preview = as_agent(
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": mine_id } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["requires_approval"], false);
+    let done = as_agent(
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "a1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done["status"], "completed", "{done}");
+
+    // Outside it: awaiting approval, an item for the person, nothing ran.
+    let preview = as_agent(
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": loose_id } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["requires_approval"], true);
+    let waiting = as_agent(
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "a2" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(waiting["status"], "awaiting_approval");
+    let item = waiting["attention_id"].as_str().unwrap().to_owned();
+    let open = call(&caller, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(open["open_count"], 1);
+    assert_eq!(open["items"][0]["kind"], "approval");
+    // The same key returns the same waiting command.
+    let repeat = as_agent(
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "a2" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repeat["command_id"], waiting["command_id"]);
+
+    // An agent cannot answer; a person can.
+    let denied = as_agent(
+        "control-plane::attention::respond",
+        json!({ "item_id": item, "action_id": "approve" }),
+    )
+    .await;
+    assert!(
+        matches!(&denied, Err(Error::Remote { code, .. }) if code == "forbidden"),
+        "{denied:?}"
+    );
+    let approved = call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": item, "action_id": "approve" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approved["status"], "completed", "{approved}");
+    let stopped = until(5, || async {
+        let got = call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": loose_id }),
+        )
+        .await
+        .ok()?;
+        (got["activity"]["observed_state"] == "stopped").then_some(())
+    })
+    .await;
+    assert!(stopped.is_some());
+    let open = call(&caller, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(open["open_count"], 0);
+}
+
+#[tokio::test]
+async fn a_command_the_provider_does_not_carry_out_is_flagged_after_the_settle_time() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "stubborn-worker").await;
+    let manifest = ProviderManifest::new("stub", "1.0.0")
+        .kind(KindManifest::new("shell.job", "Shell job").capabilities(["stop"]));
+    let record = {
+        let mut r = ActivityRecord::new("default", "stub", "shell.job", "j1", "j1");
+        r.capabilities = vec!["stop".into()];
+        r
+    };
+    let snapshot = record.clone();
+    let handlers = Handlers::new(move |_req| {
+        let snapshot = snapshot.clone();
+        async move {
+            Ok(SnapshotPage {
+                activities: vec![snapshot],
+                attention: vec![],
+                cursor: None,
+            })
+        }
+    })
+    // It says completed and does nothing.
+    .command(|_req: CommandRequest| async { Ok::<_, Error>(CommandResponse::completed()) });
+    let _runtime = ProviderRuntime::register(&client, manifest, handlers);
+    let data = tempfile::tempdir().unwrap();
+    // A short settle time through the configuration entry's defaults is not
+    // reachable here; the default is 30 s, so the check runs for that long.
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let id = iii_activity::activity_id("default", "stub", "shell.job", "j1");
+    let preview = call(
+        &caller,
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": id } }),
+    )
+    .await
+    .unwrap();
+    call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "s1" }),
+    )
+    .await
+    .unwrap();
+    let flagged = until(45, || async {
+        let items = call(&caller, "control-plane::attention::list", json!({}))
+            .await
+            .ok()?;
+        items["items"]
+            .as_array()?
+            .iter()
+            .find(|i| i["kind"] == "failure")
+            .cloned()
+    })
+    .await
+    .expect("a failure item after the settle time");
+    assert!(flagged["title"].as_str().unwrap().ends_with("did not stop"));
+    let got = call(
+        &caller,
+        "control-plane::activities::get",
+        json!({ "activity_id": id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(got["activity"]["health"], "degraded");
+    assert_eq!(
+        got["activity"]["observed_state"], "running",
+        "nothing retried, nothing invented"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}

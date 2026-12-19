@@ -636,6 +636,11 @@ pub struct WorkflowRunRecord {
     /// a profile whose read failed has none. `from_run` compares them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profile_digests: BTreeMap<String, String>,
+    /// The Execution Context `workflow::start` was called under (the agent
+    /// session or node that started the run), kept so every call a node makes
+    /// later, from any tick, runs under it (`iii_activity::ExecutionContext`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_context: Option<iii_activity::ExecutionContext>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -931,6 +936,7 @@ mod tests {
                 reviewed: None,
             }),
             profile_digests: BTreeMap::from([("worker".into(), "0123456789abcdef".into())]),
+            activity_context: None,
             created_at: 1_700_000_000,
             updated_at: 1_700_000_001,
         };

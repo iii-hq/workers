@@ -1299,6 +1299,7 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
         session_id: "s1".into(),
         turn_id: turn_id.map(str::to_string),
         quiet_deadlines: false,
+        keep_job_ids: Vec::new(),
     }
 }
 

@@ -1,0 +1,1162 @@
+//! Phase 7 against a live engine: what is shared and what is not, each command
+//! iii cloud may send and each reason to refuse it, the sealed work from the
+//! browser's side to the provider's `start`, and the limits across machines.
+//! A stand-in for the `iii-cloud` worker registers the function the control
+//! plane trusts it by (`iii-cloud::machine::status`) and plays its part.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use common::*;
+use hpke::aead::AesGcm256;
+use hpke::kdf::HkdfSha256;
+use hpke::kem::X25519HkdfSha256;
+use hpke::{Deserializable, OpModeS, Serializable, single_shot_seal};
+use iii_activity::{
+    ActivityRecord, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState,
+    CommandRequest, CommandResponse, ExecutionContext, Handlers, KindManifest, Origin,
+    ProviderManifest, ProviderRuntime, RespondRequest, RespondResponse, SnapshotPage, StartRequest,
+    StartResponse, with_context,
+};
+use iii_control_plane::config::{PolicyConfig, config_id};
+use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction};
+use serde_json::{Value, json};
+
+const CLOUD_MACHINE: &str = "0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a";
+const SECRET_TEXT: &str = "SENTINEL-do-not-leak";
+
+#[derive(Default)]
+struct Seen {
+    starts: Vec<StartRequest>,
+    commands: Vec<CommandRequest>,
+    responds: Vec<RespondRequest>,
+}
+
+struct World {
+    _engine: Engine,
+    _plane: ControlPlane,
+    _data: tempfile::TempDir,
+    person: Arc<IIIClient>,
+    cloud: Arc<IIIClient>,
+    runtime: ProviderRuntime,
+    held: Arc<Mutex<Vec<ActivityRecord>>>,
+    items: Arc<Mutex<Vec<AttentionRecord>>>,
+    seen: Arc<Mutex<Seen>>,
+    link: Arc<Mutex<Value>>,
+    events: Arc<Mutex<Vec<Value>>>,
+    _provider: Arc<IIIClient>,
+}
+
+fn shell_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["command"],
+        "properties": {
+            "command": { "type": "string", "maxLength": 200 },
+            "args": { "type": "array" },
+            "cwd": { "type": "string" },
+        }
+    })
+}
+
+fn job(external: &str, project: &str, state: iii_activity::ObservedState) -> ActivityRecord {
+    let mut record = ActivityRecord::new("default", "shell", "shell.job", external, SECRET_TEXT);
+    record.label = "Shell job".into();
+    record.description = Some(SECRET_TEXT.into());
+    record.capabilities = vec!["stop".into()];
+    record.observed_state = state;
+    record.context.project_id = Some(project.into());
+    record.attributes.insert("cwd".into(), SECRET_TEXT.into());
+    record
+}
+
+async fn world() -> Option<World> {
+    let engine = Engine::start_configured()?;
+    // The harness: the projects and their folders.
+    let harness = connect(&engine.url, "harness-fake").await;
+    harness.register_function(
+        "harness::projects::list",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "projects": [
+                { "id": "p1", "name": "My-App", "folders": ["/work/app"] },
+                { "id": "p2", "name": "Other", "folders": ["/work/other"] },
+            ]}))
+        }),
+    );
+    // The provider, shaped like the ide: jobs, `start`, `command`, `respond`.
+    let provider = connect(&engine.url, "shell-worker").await;
+    let held: Arc<Mutex<Vec<ActivityRecord>>> = Arc::default();
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let items: Arc<Mutex<Vec<AttentionRecord>>> = Arc::default();
+    let snapshot_items = items.clone();
+    let (snapshot, starts, commands, responds) =
+        (held.clone(), seen.clone(), seen.clone(), seen.clone());
+    let manifest = ProviderManifest::new("shell", "1.0.0")
+        .kind(
+            KindManifest::new("shell.job", "Shell job")
+                .capabilities(["stop", "pause", "resume"])
+                .start_input(shell_schema()),
+        )
+        .kind(KindManifest::new("agent.session", "Agent session"));
+    let handlers = Handlers::new(move |_| {
+        let activities = snapshot.lock().unwrap().clone();
+        let attention = snapshot_items.lock().unwrap().clone();
+        async move {
+            Ok::<_, Error>(SnapshotPage {
+                activities,
+                attention,
+                cursor: None,
+            })
+        }
+    })
+    .command(move |request: CommandRequest| {
+        commands.lock().unwrap().commands.push(request);
+        async { Ok::<_, Error>(CommandResponse::completed()) }
+    })
+    .respond(move |request: RespondRequest| {
+        responds.lock().unwrap().responds.push(request);
+        async { Ok::<_, Error>(RespondResponse::completed()) }
+    })
+    .start(move |request: StartRequest| {
+        let refuse = request.input["command"] == "refuse-me";
+        let crash = request.input["command"] == "crash-me";
+        starts.lock().unwrap().starts.push(request);
+        async move {
+            if crash {
+                return Err(Error::Handler("database is locked".into()));
+            }
+            if refuse {
+                return Err(Error::Handler(
+                    "invalid_input: this machine has no default model".into(),
+                ));
+            }
+            Ok::<_, Error>(StartResponse {
+                external_id: "job-from-cloud".into(),
+            })
+        }
+    });
+    let runtime = ProviderRuntime::register(&provider, manifest, handlers);
+    // The stand-in for the iii-cloud worker.
+    let cloud = connect(&engine.url, "iii-cloud-fake").await;
+    let link = Arc::new(Mutex::new(
+        json!({ "state": "linked", "machine_id": "cloud-1" }),
+    ));
+    let status = link.clone();
+    cloud.register_function(
+        "iii-cloud::machine::status",
+        RegisterFunction::new(move |_: Value| Ok::<_, Error>(status.lock().unwrap().clone())),
+    );
+    let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = events.clone();
+    cloud.register_function(
+        "iii-cloud::on-federation",
+        RegisterFunction::new(move |event: Value| {
+            sink.lock().unwrap().push(event);
+            Ok::<_, Error>(json!({ "ok": true }))
+        }),
+    );
+    cloud.observe(
+        iii_sdk::Source::function("control-plane::on-federation-changed")
+            .capture([iii_sdk::Capture::Input]),
+        "iii-cloud::on-federation",
+    );
+    let data = tempfile::tempdir().unwrap();
+    let plane = ControlPlane::start(&engine.url, data.path());
+    let person = connect(&engine.url, "person").await;
+    wait_ready(&person).await;
+    std::mem::forget(harness);
+    Some(World {
+        _engine: engine,
+        _plane: plane,
+        _data: data,
+        person,
+        cloud,
+        runtime,
+        held,
+        items,
+        seen,
+        link,
+        events,
+        _provider: provider,
+    })
+}
+
+impl World {
+    async fn put(&self, record: ActivityRecord) {
+        {
+            let mut list = self.held.lock().unwrap();
+            list.retain(|r| r.id != record.id);
+            list.push(record.clone());
+        }
+        self.runtime.emit_upsert(record).await;
+    }
+
+    async fn raise(&self, record: AttentionRecord) {
+        self.items.lock().unwrap().push(record.clone());
+        self.runtime.emit_attention_set(record).await;
+    }
+
+    async fn policy(&self, mutate: impl FnOnce(&mut Value)) {
+        let mut value = PolicyConfig::default().to_json();
+        let current = call(&self.person, "control-plane::policies::get", json!({}))
+            .await
+            .unwrap();
+        value["federation"] = current["effective"]["federation"].clone();
+        value["budgets"] = current["effective"]["budgets"].clone();
+        mutate(&mut value);
+        self.person
+            .call(
+                CallRequest {
+                    function_id: "configuration::set".into(),
+                    payload: json!({ "id": config_id(), "value": value }),
+                    action: None,
+                    timeout_ms: Some(10_000),
+                }
+                .namespace("default"),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    async fn share(&self, grants: Value) -> Value {
+        let mut request = json!({ "sharing": true, "projects": { "p1": true } });
+        for (key, value) in grants.as_object().cloned().unwrap_or_default() {
+            request[key] = value;
+        }
+        call(&self.person, "control-plane::federation::set", request)
+            .await
+            .unwrap()
+    }
+
+    async fn execute(&self, kind: &str, payload: Value, expires_in_s: i64) -> Value {
+        let now = iii_activity::now_ms();
+        let command = json!({
+            "id": format!("cmd-{}", uuid::Uuid::new_v4()), "machine_id": CLOUD_MACHINE, "kind": kind,
+            "payload": payload, "issued_by": { "platform": "web" },
+            "issued_at": now, "expires_at": now + expires_in_s * 1000,
+        });
+        self.execute_raw(command).await
+    }
+
+    async fn execute_raw(&self, command: Value) -> Value {
+        call(
+            &self.cloud,
+            "control-plane::remote::execute",
+            json!({ "command": command }),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn public_key(&self) -> String {
+        call(&self.person, "control-plane::federation::get", json!({}))
+            .await
+            .unwrap()["public_key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn seal(&self, public_key: &str, work: &str, kind: &str, input: &Value) -> Value {
+        let pk = <X25519HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(
+            &B64.decode(public_key).unwrap(),
+        )
+        .unwrap();
+        let (enc, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+            &OpModeS::Base,
+            &pk,
+            b"iii-fleet-work-v1",
+            input.to_string().as_bytes(),
+            format!("{work}:{CLOUD_MACHINE}:{kind}").as_bytes(),
+        )
+        .unwrap();
+        json!({ "enc": B64.encode(enc.to_bytes()), "ct": B64.encode(ct) })
+    }
+
+    async fn offer(
+        &self,
+        work: &str,
+        kind: &str,
+        project: &str,
+        mode: &str,
+        input: &Value,
+    ) -> Value {
+        let sealed = self.seal(&self.public_key().await, work, kind, input);
+        self.execute(
+            "work.offer",
+            json!({ "work_id": work, "kind": kind, "label": "x", "project_id": project, "mode": mode, "sealed": sealed }),
+            60,
+        )
+        .await
+    }
+}
+
+fn futures_view(w: &World) -> String {
+    let person = w.person.clone();
+    let handle = tokio::runtime::Handle::current();
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                handle.block_on(call(&person, "control-plane::federation::view", json!({})))
+            })
+            .join()
+            .map(|r| format!("{r:?}"))
+            .unwrap_or_default()
+    })
+}
+
+fn reason(answer: &Value) -> &str {
+    answer["reason"].as_str().unwrap_or("")
+}
+
+/// Every key of every object in `value`, with the path it is found at.
+fn keys(value: &Value, path: &str, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map {
+                out.push(format!("{path}.{key}"));
+                keys(inner, &format!("{path}.{key}"), out);
+            }
+        }
+        Value::Array(list) => list.iter().for_each(|v| keys(v, &format!("{path}[]"), out)),
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn the_link_is_what_the_worker_says_and_a_missing_worker_is_said_so() {
+    let Some(w) = world().await else { return };
+    for state in [
+        "signed_out",
+        "off",
+        "linking",
+        "linked",
+        "offline",
+        "removed",
+        "error",
+    ] {
+        *w.link.lock().unwrap() = json!({ "state": state, "machine_id": "c1", "last_push_at": "2026-12-18T00:00:00Z",
+                                         "error": "e", "pending": ["machine_removal", "history_deletion"] });
+        let got = call(&w.person, "control-plane::federation::get", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(got["link"]["state"], state, "{got}");
+        assert_eq!(
+            got["link"]["pending"],
+            json!(["machine_removal", "history_deletion"])
+        );
+        assert_eq!(got["link"]["machine_id"], "c1");
+    }
+    *w.link.lock().unwrap() = json!({ "state": "something-new" });
+    let got = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(got["link"]["state"], "error");
+    // A fresh install warns of nothing: rules without a limit are inactive.
+    let policies = call(&w.person, "control-plane::policies::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(policies["warnings"], json!([]), "{policies}");
+    assert!(!policies["inactive"].as_array().unwrap().is_empty());
+    assert_eq!(got["sharing"], false);
+    assert!(got["public_key"].as_str().is_some_and(|k| !k.is_empty()));
+    assert_eq!(got["machine_id"].as_str().unwrap().len(), 36);
+    assert_eq!(
+        got["projects"].as_array().unwrap().len(),
+        2,
+        "the harness's projects, none shared"
+    );
+    // Without the worker: not installed.
+    let alone = Engine::start_configured().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&alone.url, data.path());
+    let caller = connect(&alone.url, "alone-caller").await;
+    // `get` answers while the control plane is still starting.
+    let early = call(&caller, "control-plane::federation::get", json!({})).await;
+    assert!(
+        early.is_ok()
+            || until(30, || async {
+                call(&caller, "control-plane::federation::get", json!({}))
+                    .await
+                    .ok()
+            })
+            .await
+            .is_some()
+    );
+    wait_ready(&caller).await;
+    let got = call(&caller, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(got["link"]["state"], "worker_missing");
+}
+
+#[tokio::test]
+async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provider() {
+    let Some(w) = world().await else { return };
+    let err = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "remote_commands": "respond" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("sharing_off"), "{err}");
+    let agent = ExecutionContext {
+        session_id: Some("agent-1".into()),
+        ..ExecutionContext::default()
+    };
+    let denied = with_context(
+        &agent,
+        call(
+            &w.person,
+            "control-plane::federation::set",
+            json!({ "sharing": true }),
+        ),
+    )
+    .await;
+    assert!(denied.is_err(), "an agent cannot share");
+    let err = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": true, "accept_work": { "enabled": true, "kinds": ["agent.session"] } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("kind_not_startable"), "{err}");
+    let on = w.share(json!({ "remote_commands": "respond", "accept_work": { "enabled": true, "kinds": ["shell.job"] } })).await;
+    assert_eq!(on["sharing"], true);
+    assert_eq!(on["remote_commands"], "respond");
+    assert_eq!(on["accept_work"]["kinds"], json!(["shell.job"]));
+    let shared: Vec<&Value> = on["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["shared"] == true)
+        .collect();
+    assert_eq!(shared.len(), 1);
+    // Turning sharing off turns every grant off with it.
+    let off = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": false }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(off["remote_commands"], "off");
+    assert_eq!(off["accept_work"]["enabled"], false);
+    assert_eq!(off["history_sync"], false);
+    // Each turn-on is dated, so the iii-cloud worker sees off-and-on again however quick it was.
+    let first = on["sharing_since"]
+        .as_i64()
+        .expect("sharing_since while sharing");
+    assert!(off["sharing_since"].is_null(), "{off}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let again = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": true }),
+    )
+    .await
+    .unwrap();
+    assert!(again["sharing_since"].as_i64().unwrap() > first, "{again}");
+    let kept = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": true, "machine_name": "Renamed" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        kept["sharing_since"], again["sharing_since"],
+        "a change while on is not a turn-on"
+    );
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": false }),
+    )
+    .await
+    .unwrap();
+    // iii cloud is not a person: it cannot call `set`, `budgets` or `execute` as another worker.
+    let intruder = call(
+        &w.person,
+        "control-plane::remote::execute",
+        json!({ "command": {} }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        intruder.to_string().to_lowercase().contains("forbidden"),
+        "{intruder}"
+    );
+}
+
+#[tokio::test]
+async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follows_what_it_says() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "fleet_budgets": true })).await;
+    w.put(job("a", "p1", iii_activity::ObservedState::Running))
+        .await;
+    w.put(job("other", "p2", iii_activity::ObservedState::Running))
+        .await;
+    w.put(job("loose", "p3", iii_activity::ObservedState::Running))
+        .await;
+    let id = |e: &str| format!("default:shell:shell.job:{e}");
+    w.raise(AttentionRecord {
+        id: "default:shell:attention:ask:a:q".into(),
+        activity_id: Some(id("a")),
+        project_id: Some("p1".into()),
+        source: "shell".into(),
+        kind: "approval".into(),
+        severity: AttentionSeverity::Warning,
+        title: SECRET_TEXT.into(),
+        description: SECRET_TEXT.into(),
+        subject: Some(iii_activity::AttentionSubject {
+            kind: "function_id".into(),
+            value: "github::pr::create".into(),
+        }),
+        actions: vec![
+            AttentionAction {
+                id: "approve".into(),
+                label: SECRET_TEXT.into(),
+                style: None,
+                input: None,
+            },
+            AttentionAction {
+                id: "deny".into(),
+                label: SECRET_TEXT.into(),
+                style: None,
+                input: None,
+            },
+        ],
+        state: AttentionState::Open,
+        created_at: 1,
+        resolved_at: None,
+        resolved_by: None,
+    })
+    .await;
+    w.raise(AttentionRecord {
+        id: "default:shell:attention:ask:a:q2".into(),
+        activity_id: Some(id("a")),
+        project_id: Some("p1".into()),
+        source: "shell".into(),
+        kind: "question".into(),
+        severity: AttentionSeverity::Info,
+        title: SECRET_TEXT.into(),
+        description: SECRET_TEXT.into(),
+        subject: None,
+        actions: vec![AttentionAction {
+            id: "answer".into(),
+            label: SECRET_TEXT.into(),
+            style: None,
+            input: None,
+        }],
+        state: AttentionState::Open,
+        created_at: 2,
+        resolved_at: None,
+        resolved_by: None,
+    })
+    .await;
+    let view = until(10, || async {
+        let v = call(&w.person, "control-plane::federation::view", json!({}))
+            .await
+            .ok()?;
+        (v["attention"].as_array()?.len() == 2).then_some(v)
+    })
+    .await;
+    let view = view.unwrap_or_else(|| {
+        panic!(
+            "the view shows the shared project's work and items: {:?}",
+            futures_view(&w)
+        )
+    });
+    assert!(
+        !view.to_string().contains(SECRET_TEXT),
+        "nothing of a name, description, title or label leaves: {view}"
+    );
+    assert_eq!(
+        view["activities"].as_array().unwrap().len(),
+        1,
+        "only the shared project's work"
+    );
+    assert_eq!(view["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(view["projects"][0]["name"], "My-App");
+    assert!(
+        view["projects"][0]["usage"].is_object(),
+        "usage while the machine counts in the budgets"
+    );
+    let approval = view["attention"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "approval")
+        .unwrap();
+    assert_eq!(
+        approval["subject"],
+        json!({ "type": "function_id", "value": "github::pr::create" })
+    );
+    assert_eq!(approval["actions"], json!(["approve", "deny"]));
+    let question = view["attention"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "question")
+        .unwrap();
+    assert_eq!(
+        question["actions"],
+        json!([]),
+        "a question is answered on the machine"
+    );
+    assert_eq!(view["activities"][0]["label"], "Shell job");
+    // The list of keys is closed.
+    let mut found = Vec::new();
+    keys(&view, "", &mut found);
+    let allowed = [
+        ".contract",
+        ".revision",
+        ".generated_at",
+        ".machine",
+        ".projects",
+        ".activities",
+        ".attention",
+        ".machine.local_id",
+        ".machine.name",
+        ".machine.os",
+        ".machine.arch",
+        ".machine.iii_version",
+        ".machine.control_plane_version",
+        ".machine.remote_commands",
+        ".machine.accept_work",
+        ".machine.fleet_budgets",
+        ".machine.history_sync",
+        ".machine.public_key",
+        ".machine.resources",
+        ".projects[].id",
+        ".projects[].name",
+        ".projects[].active",
+        ".projects[].attention",
+        ".projects[].usage",
+        ".projects[].usage.cost_today_usd",
+        ".projects[].usage.agents_active",
+        ".activities[].id",
+        ".activities[].kind",
+        ".activities[].label",
+        ".activities[].project_id",
+        ".activities[].parent_id",
+        ".activities[].root_id",
+        ".activities[].owner_type",
+        ".activities[].desired_state",
+        ".activities[].observed_state",
+        ".activities[].health",
+        ".activities[].capabilities",
+        ".activities[].started_at",
+        ".activities[].finished_at",
+        ".activities[].cpu_percent",
+        ".activities[].rss_bytes",
+        ".activities[].work_id",
+        ".attention[].id",
+        ".attention[].activity_id",
+        ".attention[].project_id",
+        ".attention[].kind",
+        ".attention[].severity",
+        ".attention[].subject",
+        ".attention[].subject.type",
+        ".attention[].subject.value",
+        ".attention[].actions",
+        ".attention[].created_at",
+    ];
+    for key in &found {
+        assert!(
+            allowed.contains(&key.as_str()) || key.starts_with(".machine.resources."),
+            "a key outside the list: {key}"
+        );
+    }
+    // The revision moves when the view moves and stays when it does not.
+    let again = call(&w.person, "control-plane::federation::view", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        again["revision"], view["revision"],
+        "an unchanged view keeps its revision"
+    );
+    let mut stopped = job("a", "p1", iii_activity::ObservedState::Stopped);
+    stopped.finished_at = Some(iii_activity::now_ms());
+    w.put(stopped).await;
+    let moved = until(10, || async {
+        let v = call(&w.person, "control-plane::federation::view", json!({}))
+            .await
+            .ok()?;
+        (v["revision"].as_u64()? > view["revision"].as_u64()?).then_some(v)
+    })
+    .await
+    .expect("a changed view has a greater revision");
+    assert_eq!(moved["activities"][0]["observed_state"], "stopped");
+    // And it was announced, once the view settled.
+    let announced = until(10, || async { w.events.lock().unwrap().last().cloned() })
+        .await
+        .expect("on-federation-changed");
+    assert!(
+        announced["input"]["revision"].as_u64().is_some(),
+        "{announced}"
+    );
+}
+
+#[tokio::test]
+async fn each_command_is_judged_in_order_and_answered_without_names() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond_and_control" }))
+        .await;
+    w.put(job("a", "p1", iii_activity::ObservedState::Running))
+        .await;
+    w.put(job("other", "p2", iii_activity::ObservedState::Running))
+        .await;
+    let id = |e: &str| format!("default:shell:shell.job:{e}");
+    for (item, activity, kind) in [
+        ("q", "a", "approval"),
+        ("q2", "a", "question"),
+        ("o", "other", "approval"),
+    ] {
+        w.raise(AttentionRecord {
+            id: format!("default:shell:attention:ask:{activity}:{item}"),
+            activity_id: Some(id(activity)),
+            project_id: None,
+            source: "shell".into(),
+            kind: kind.into(),
+            severity: AttentionSeverity::Warning,
+            title: SECRET_TEXT.into(),
+            description: String::new(),
+            subject: None,
+            actions: vec![AttentionAction {
+                id: "approve".into(),
+                label: "Approve".into(),
+                style: None,
+                input: None,
+            }],
+            state: AttentionState::Open,
+            created_at: 1,
+            resolved_at: None,
+            resolved_by: None,
+        })
+        .await;
+    }
+    until(10, || async {
+        call(
+            &w.person,
+            "control-plane::attention::get",
+            json!({ "item_id": "default:shell:attention:ask:other:o" }),
+        )
+        .await
+        .ok()
+    })
+    .await
+    .expect("the items arrive");
+    let item = |n: &str, a: &str| format!("default:shell:attention:ask:{a}:{n}");
+    // An approval of a shared project is answered, by iii cloud's authority.
+    let done = w
+        .execute(
+            "attention.respond",
+            json!({ "item_id": item("q", "a"), "action_id": "approve" }),
+            60,
+        )
+        .await;
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(w.seen.lock().unwrap().responds[0].by.origin, Origin::Cloud);
+    // A question never; another project's item never; a closed item no more.
+    let q = w
+        .execute(
+            "attention.respond",
+            json!({ "item_id": item("q2", "a"), "action_id": "approve" }),
+            60,
+        )
+        .await;
+    assert_eq!(reason(&q), "action_not_allowed");
+    let other = w
+        .execute(
+            "attention.respond",
+            json!({ "item_id": item("o", "other"), "action_id": "approve" }),
+            60,
+        )
+        .await;
+    assert_eq!(reason(&other), "project_not_shared");
+    // Expired, and repeated.
+    let late = w
+        .execute(
+            "attention.respond",
+            json!({ "item_id": item("q", "a"), "action_id": "approve" }),
+            -3600,
+        )
+        .await;
+    assert_eq!(reason(&late), "expired");
+    let now = iii_activity::now_ms();
+    let command = json!({ "id": "same-command", "machine_id": CLOUD_MACHINE, "kind": "commands.preview",
+        "payload": { "action": "stop", "target": { "activity_id": id("a") } },
+        "issued_by": { "platform": "app" }, "issued_at": now, "expires_at": now + 60_000 });
+    let preview = w.execute_raw(command.clone()).await;
+    assert_eq!(preview["status"], "completed", "{preview}");
+    assert_eq!(preview["result"]["counts"]["will_apply"], 1);
+    assert!(
+        !preview.to_string().contains(SECRET_TEXT),
+        "a preview leaves without names: {preview}"
+    );
+    assert_eq!(reason(&w.execute_raw(command).await), "duplicate");
+    // Not an action it may take, and not a project it may see.
+    for payload in [
+        json!({ "action": "restart", "target": { "activity_id": id("a") } }),
+        json!({ "action": "stop", "target": { "selector": "background" } }),
+        json!({ "action": "stop", "target": { "activity_id": id("a") }, "include_shared": true }),
+    ] {
+        assert_eq!(
+            reason(&w.execute("commands.preview", payload, 60).await),
+            "action_not_allowed"
+        );
+    }
+    let outside = w
+        .execute(
+            "commands.preview",
+            json!({ "action": "stop", "target": { "activity_id": id("other") } }),
+            60,
+        )
+        .await;
+    assert_eq!(reason(&outside), "project_not_shared");
+    // Execute only runs a preview a remote preview made.
+    let local = call(
+        &w.person,
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": id("a") } }),
+    )
+    .await
+    .unwrap();
+    let wrong = w
+        .execute(
+            "commands.execute",
+            json!({ "preview_id": local["preview_id"] }),
+            60,
+        )
+        .await;
+    assert_eq!(reason(&wrong), "preview_unknown");
+    let made = w
+        .execute(
+            "commands.preview",
+            json!({ "action": "stop", "target": { "activity_id": id("a") } }),
+            60,
+        )
+        .await;
+    let ran = w
+        .execute(
+            "commands.execute",
+            json!({ "preview_id": made["result"]["preview_id"] }),
+            60,
+        )
+        .await;
+    assert_eq!(ran["status"], "completed", "{ran}");
+    let sent = w
+        .seen
+        .lock()
+        .unwrap()
+        .commands
+        .iter()
+        .find(|c| c.action == "stop")
+        .cloned()
+        .expect("the provider was told");
+    assert_eq!(sent.authority.origin, Origin::Cloud);
+    assert!(!ran.to_string().contains(SECRET_TEXT));
+    // A lower grant refuses control; turning commands off refuses at once.
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "remote_commands": "respond" }),
+    )
+    .await
+    .unwrap();
+    let low = w
+        .execute(
+            "commands.preview",
+            json!({ "action": "stop", "target": { "activity_id": id("a") } }),
+            60,
+        )
+        .await;
+    assert_eq!(reason(&low), "grant_off");
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": false }),
+    )
+    .await
+    .unwrap();
+    let off = w
+        .execute(
+            "attention.respond",
+            json!({ "item_id": item("q", "a"), "action_id": "approve" }),
+            60,
+        )
+        .await;
+    assert_eq!(reason(&off), "sharing_off");
+    // Everything is in the audit, with the reason.
+    let audit: i64 = w.audited();
+    assert!(audit >= 8, "{audit}");
+}
+
+impl World {
+    /// The number of audited remote commands, read from the database file.
+    fn audited(&self) -> i64 {
+        let conn = rusqlite::Connection::open(self._data.path().join("control-plane.db")).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM remote_commands", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "accept_work": { "enabled": true, "kinds": ["shell.job"] } }))
+        .await;
+    let input = json!({ "command": "npm", "args": ["test"], "cwd": "packages/api" });
+    // The checks, in the order of §7.11.
+    let grant_kind = w
+        .offer("w-kind", "agent.session", "p1", "machine", &input)
+        .await;
+    assert_eq!(reason(&grant_kind), "kind_not_allowed");
+    assert_eq!(
+        reason(
+            &w.offer("w-project", "shell.job", "p2", "machine", &input)
+                .await
+        ),
+        "project_not_shared"
+    );
+    let now = iii_activity::now_ms();
+    let sealed = w.seal(&w.public_key().await, "w-exp", "shell.job", &input);
+    let stale = w.execute_raw(json!({ "id": "c-exp", "machine_id": CLOUD_MACHINE, "kind": "work.offer",
+        "payload": { "work_id": "w-exp", "kind": "shell.job", "label": "x", "project_id": "p1", "mode": "machine", "sealed": sealed },
+        "issued_by": { "platform": "web" }, "issued_at": now - 400_000, "expires_at": now - 300_000 })).await;
+    assert_eq!(reason(&stale), "expired");
+    // A seal made for another machine id, or another kind, does not open.
+    let foreign = w.seal(&w.public_key().await, "w-aad", "agent.session", &input);
+    let bad = w.execute("work.offer", json!({ "work_id": "w-aad", "kind": "shell.job", "label": "x", "project_id": "p1", "mode": "machine", "sealed": foreign }), 60).await;
+    assert_eq!(reason(&bad), "cannot_open");
+    let junk = w.execute("work.offer", json!({ "work_id": "w-junk", "kind": "shell.job", "label": "x", "project_id": "p1", "mode": "machine", "sealed": { "enc": "x", "ct": "y" } }), 60).await;
+    assert_eq!(reason(&junk), "cannot_open");
+    // An input outside `start_input`.
+    for (n, bad) in [
+        json!({ "args": [] }),
+        json!({ "command": "ls", "env": { "A": "b" } }),
+        json!({ "command": 5 }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            reason(
+                &w.offer(&format!("w-bad-{n}"), "shell.job", "p1", "machine", &bad)
+                    .await
+            ),
+            "invalid_input"
+        );
+    }
+    // Nothing of that started anything.
+    assert!(w.seen.lock().unwrap().starts.is_empty());
+    // The good one: started, with the project's folders and the cloud's authority.
+    let started = w.offer("w-ok", "shell.job", "p1", "any", &input).await;
+    assert_eq!(started["status"], "completed", "{started}");
+    assert_eq!(started["result"]["state"], "started");
+    let activity = started["result"]["activity_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(activity, "default:shell:shell.job:job-from-cloud");
+    {
+        let seen = w.seen.lock().unwrap();
+        assert_eq!(seen.starts.len(), 1);
+        assert_eq!(seen.starts[0].input, input);
+        assert_eq!(seen.starts[0].project.id, "p1");
+        assert_eq!(
+            seen.starts[0].project.folders,
+            vec!["/work/app".to_string()]
+        );
+        assert_eq!(seen.starts[0].order_id, "w-ok");
+        assert_eq!(seen.starts[0].by.origin, Origin::Cloud);
+    }
+    // The activity the provider reports carries the order's id, and says so.
+    w.put(job(
+        "job-from-cloud",
+        "p1",
+        iii_activity::ObservedState::Running,
+    ))
+    .await;
+    let explained = until(10, || async {
+        let e = call(
+            &w.person,
+            "control-plane::activities::explain",
+            json!({ "activity_id": activity }),
+        )
+        .await
+        .ok()?;
+        (e["reason"]["code"] == "started_from_cloud").then_some(e)
+    })
+    .await
+    .expect("explain says where it came from");
+    assert_eq!(
+        explained["reason"]["text"],
+        "Started from iii cloud by you."
+    );
+    let view = call(&w.person, "control-plane::federation::view", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(view["activities"][0]["work_id"], "w-ok");
+    // The same order again is a repeat, and what was opened is nowhere on disk.
+    assert_eq!(
+        reason(&w.offer("w-ok", "shell.job", "p1", "machine", &input).await),
+        "duplicate"
+    );
+    let conn = rusqlite::Connection::open(w._data.path().join("control-plane.db")).unwrap();
+    let dump: String = conn
+        .query_row("SELECT group_concat(COALESCE(target,'') || COALESCE(reason,'') || COALESCE(activity_id,''), '|') FROM remote_commands", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        !dump.contains("packages/api") && !dump.contains("npm"),
+        "the opened input is not stored: {dump}"
+    );
+    // The provider's own refusal is `invalid_input` with its words, not a failure.
+    let refusal = w
+        .offer(
+            "w-refuse",
+            "shell.job",
+            "p1",
+            "machine",
+            &json!({ "command": "refuse-me" }),
+        )
+        .await;
+    assert_eq!(refusal["status"], "refused", "{refusal}");
+    assert_eq!(reason(&refusal), "invalid_input");
+    // The provider's words may repeat the input: they stay on this machine (the log's `detail`).
+    assert!(refusal["result"].is_null(), "{refusal}");
+    assert!(
+        !refusal.to_string().contains("no default model"),
+        "{refusal}"
+    );
+    // A provider that crashes is a failure, not a refusal of the input.
+    let crash = w
+        .offer(
+            "w-crash",
+            "shell.job",
+            "p1",
+            "machine",
+            &json!({ "command": "crash-me" }),
+        )
+        .await;
+    assert_eq!(crash["status"], "failed", "{crash}");
+    assert_eq!(reason(&crash), "start_failed");
+    // What iii cloud asked is listed, refused ones too, with the reason and its text.
+    let log = call(
+        &w.person,
+        "control-plane::commands::list",
+        json!({ "origin": "cloud" }),
+    )
+    .await
+    .unwrap();
+    let rows = log["commands"].as_array().unwrap();
+    assert!(rows.len() >= 8, "{log}");
+    let refused = rows.iter().find(|r| r["target"] == "w-refuse").unwrap();
+    assert_eq!(refused["origin"], "cloud");
+    assert_eq!(refused["kind"], "work.offer");
+    assert_eq!(refused["result"], "refused");
+    assert_eq!(refused["reason"], "invalid_input");
+    assert_eq!(refused["detail"], "this machine has no default model");
+    assert!(!refused["text"].as_str().unwrap().is_empty());
+    assert!(refused["received_at"].as_i64().unwrap() > 0);
+    let accepted = rows
+        .iter()
+        .find(|r| r["target"] == "w-ok" && r["result"] == "accepted")
+        .unwrap();
+    assert_eq!(accepted["activity_id"], activity.as_str());
+    // The grant is separate: switched off, the same offer is refused.
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "accept_work": { "enabled": false } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reason(&w.offer("w-off", "shell.job", "p1", "machine", &input).await),
+        "grant_off"
+    );
+}
+
+#[tokio::test]
+async fn limits_here_and_across_machines_hold_work_from_iii_cloud_and_the_tighter_wins() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "accept_work": { "enabled": true, "kinds": ["shell.job"] }, "fleet_budgets": true })).await;
+    let input = json!({ "command": "npm", "args": ["test"] });
+    // The allowance only comes from iii cloud's worker.
+    let allowance = json!({ "at": 1, "timezone": "UTC", "budgets": [
+        { "scope": "*", "kind": "daily_cost_usd", "limit": 1.0, "used_elsewhere": 1.0 }] });
+    let refused = call(
+        &w.person,
+        "control-plane::federation::budgets",
+        json!({ "allowance": allowance }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.to_string().to_lowercase().contains("forbidden"),
+        "{refused}"
+    );
+    let applied = call(
+        &w.cloud,
+        "control-plane::federation::budgets",
+        json!({ "allowance": allowance }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied["applied"], true);
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        shown["fleet_allowance"]["received_at"].as_i64().unwrap() > 0,
+        "the allowance says when it arrived: {shown}"
+    );
+    assert_eq!(
+        reason(&w.offer("w-fleet", "shell.job", "p1", "any", &input).await),
+        "budget",
+        "the cost is spent across machines"
+    );
+    // Not counting in the budgets: the allowance is ignored and nothing is kept.
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "fleet_budgets": false }),
+    )
+    .await
+    .unwrap();
+    let ignored = call(
+        &w.cloud,
+        "control-plane::federation::budgets",
+        json!({ "allowance": allowance }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ignored["applied"], false);
+    let started = w.offer("w-free", "shell.job", "p1", "any", &input).await;
+    assert_eq!(started["status"], "completed", "{started}");
+    // A limit here holds work that cannot start now: `busy`.
+    w.policy(|v| v["budgets"]["machine"]["max_concurrent"] = json!({ "build": 0 }))
+        .await;
+    assert_eq!(
+        reason(
+            &w.offer("w-busy", "shell.job", "p1", "machine", &input)
+                .await
+        ),
+        "busy"
+    );
+    assert_eq!(
+        reason(
+            &w.offer("w-busy-any", "shell.job", "p1", "any", &input)
+                .await
+        ),
+        "busy"
+    );
+}

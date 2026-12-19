@@ -1,3 +1,5 @@
+> Superseded by the local control plane worker (`control-plane/`, activity providers and Command Gateway).
+
 # Control plane
 
 Renamed from “control tower” to “control plane” on 2026-11-23.

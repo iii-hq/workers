@@ -1,5 +1,10 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use iii_activity::{
+    AdmissionActivity, AdmissionDecision, AdmissionRequest, Decision, ExecutionContext,
+    ProcessIdentity,
+};
 use uuid::Uuid;
 
 use crate::calls::{CallFwd, IiiCallFwd};
@@ -8,8 +13,8 @@ use crate::exec::error::ExecError;
 use crate::exec::host::{build_command, parse_argv};
 use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
-use crate::functions::types::{ExecBgRequest, ExecBgResponse};
-use crate::jobs::{self, JobHandle, JobRecord, JobStatus};
+use crate::functions::types::{AdmissionInfo, ExecBgRequest, ExecBgResponse};
+use crate::jobs::{self, JobActivity, JobHandle, JobRecord, JobStatus, PendingLaunch};
 use crate::target::Target;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -52,9 +57,134 @@ fn resolve_job_id(job_id: Option<String>) -> Result<String, String> {
     }
 }
 
+/// What `shell::exec_bg` asks of admission control for a job an agent starts
+/// (ARCHITECTURE §6.4). A trait so tests can stand in for the control plane.
+#[async_trait]
+pub(crate) trait Admission: Send + Sync {
+    async fn decide(&self, request: AdmissionRequest) -> AdmissionDecision;
+    async fn release(&self, lease_id: &str);
+}
+
+struct IiiAdmission(iii_sdk::IIIClient);
+
+#[async_trait]
+impl Admission for IiiAdmission {
+    async fn decide(&self, request: AdmissionRequest) -> AdmissionDecision {
+        iii_activity::admission::request(&self.0, request).await
+    }
+
+    async fn release(&self, lease_id: &str) {
+        iii_activity::admission::release(&self.0, lease_id).await
+    }
+}
+
 pub async fn handle(
     cfg: Arc<ShellConfig>,
     iii: iii_sdk::IIIClient,
+    req: ExecBgRequest,
+) -> Result<ExecBgResponse, String> {
+    let fwd: Arc<dyn CallFwd> = Arc::new(IiiCallFwd::new(iii.clone()));
+    start_job(cfg, fwd, &IiiAdmission(iii), req).await
+}
+
+/// The Execution Context a job starts under, and whether an agent started it
+/// (the harness stamps `session_id` on the request, or `iii.session.id` is in
+/// the baggage): only those jobs ask admission control.
+fn job_context(session_id: Option<&str>) -> (JobActivity, bool) {
+    let mut context = ExecutionContext::current();
+    if context.session_id.is_none() {
+        context.session_id = session_id.map(str::to_owned);
+    }
+    let by_agent = context.session_id.is_some();
+    (
+        JobActivity {
+            context,
+            ..Default::default()
+        },
+        by_agent,
+    )
+}
+
+/// Asks admission control about a job an agent starts. `Ok((activity, true))`
+/// means the job is queued and must wait for `admit`; `Err` is a denial.
+async fn ask_admission(
+    admission: &dyn Admission,
+    session_id: Option<&str>,
+    job_id: &str,
+    argv: &[String],
+) -> Result<(JobActivity, bool), String> {
+    let (mut activity, by_agent) = job_context(session_id);
+    if !by_agent {
+        return Ok((activity, false));
+    }
+    let (command_name, subcommand) = iii_activity::command_parts(argv);
+    let mut request = AdmissionRequest::new(AdmissionActivity {
+        provider: crate::activities::PROVIDER_ID.to_owned(),
+        kind: crate::activities::KIND_JOB.to_owned(),
+        external_id: job_id.to_owned(),
+        command_name,
+        subcommand,
+    });
+    request.context = Some(activity.context.clone());
+    let decision = admission.decide(request).await;
+    activity.lease_id = decision.lease_id.clone();
+    match decision.decision {
+        Decision::Granted => activity.admission = Some("granted".into()),
+        Decision::Unavailable => activity.admission = Some("unavailable".into()),
+        Decision::Denied => {
+            return Err(format!(
+                "ADMISSION_DENIED: {}",
+                decision.reason.as_deref().unwrap_or("denied")
+            ));
+        }
+        Decision::Queued | Decision::RequiresApproval => {
+            let default = if decision.decision == Decision::RequiresApproval {
+                "requires_approval"
+            } else {
+                "queued"
+            };
+            activity.admission_reason = Some(decision.reason.unwrap_or_else(|| default.to_owned()));
+            activity.admission_position = decision.position;
+            return Ok((activity, true));
+        }
+    }
+    Ok((activity, false))
+}
+
+/// Starts a host job for a person (work sent from iii cloud): no agent
+/// context, so admission is never asked (the control plane ran it already).
+pub(crate) async fn start_for_person(
+    cfg: Arc<ShellConfig>,
+    req: ExecBgRequest,
+) -> Result<ExecBgResponse, String> {
+    struct NoAdmission;
+    #[async_trait]
+    impl Admission for NoAdmission {
+        async fn decide(&self, _: AdmissionRequest) -> AdmissionDecision {
+            AdmissionDecision::unavailable()
+        }
+        async fn release(&self, _: &str) {}
+    }
+    struct NoForward;
+    #[async_trait]
+    impl CallFwd for NoForward {
+        async fn call(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, iii_sdk::errors::Error> {
+            Err(iii_sdk::errors::Error::Handler(
+                "work from iii cloud runs on the host".into(),
+            ))
+        }
+    }
+    start_job(cfg, Arc::new(NoForward), &NoAdmission, req).await
+}
+
+async fn start_job(
+    cfg: Arc<ShellConfig>,
+    fwd: Arc<dyn CallFwd>,
+    admission: &dyn Admission,
     req: ExecBgRequest,
 ) -> Result<ExecBgResponse, String> {
     // Field-level type errors (wrong-type `command`, non-string `args[i]`,
@@ -89,41 +219,273 @@ pub async fn handle(
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
 
-    match req.target {
-        Target::Host => spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await,
+    if matches!(req.target, Target::Sandbox { .. }) && !overrides.is_empty() {
+        // cwd/env/stdin are host-only — the sandbox::exec payload does not
+        // forward them. Reject loudly (S210 in the message) rather than
+        // silently ignoring an override on a sandbox-targeted job.
+        // `is_empty()` is false when ANY of cwd/env/stdin is set, so the
+        // message must name all three or it sends `stdin` callers down the
+        // wrong correction path.
+        return Err(
+            "S210: cwd/env/stdin overrides are host-only; the sandbox exec protocol \
+             does not forward them. Drop cwd/env/stdin, or use target: host."
+                .to_string(),
+        );
+    }
+    if matches!(req.target, Target::Host) {
+        // A command that cannot be built fails now, not after a wait in the queue.
+        build_command(&argv, &cfg, &overrides)?;
+    }
+
+    // Agents ask admission control before the job exists (a person never does).
+    let id = resolve_job_id(req.job_id)?;
+    let (activity, queued) =
+        ask_admission(admission, req.session_id.as_deref(), &id, &argv).await?;
+    let lease = activity.lease_id.clone();
+
+    let result = match req.target {
+        Target::Host if queued => {
+            let launch = PendingLaunch::Host { cfg, overrides };
+            queue_job(req.session_id, id, argv, launch, activity).await
+        }
+        Target::Host => {
+            start_host_job(req.session_id, Some(id), cfg, argv, overrides, activity).await
+        }
         Target::Sandbox { sandbox_id } => {
-            // cwd/env/stdin are host-only — the sandbox::exec payload does not
-            // forward them. Reject loudly (S210 in the message) rather than
-            // silently ignoring an override on a sandbox-targeted job.
-            // `is_empty()` is false when ANY of cwd/env/stdin is set, so the
-            // message must name all three or it sends `stdin` callers down the
-            // wrong correction path.
-            if !overrides.is_empty() {
-                return Err(
-                    "S210: cwd/env/stdin overrides are host-only; the sandbox exec protocol \
-                     does not forward them. Drop cwd/env/stdin, or use target: host."
-                        .to_string(),
-                );
-            }
             // Resolve+clamp timeout for the sandbox path. The host path ignores
             // the per-call timeout_ms and uses cfg.max_bg_timeout_ms instead
             // (zero leaves background host jobs unbounded).
-            let resolved = cfg.resolve_timeout(req.timeout_ms);
-            let fwd: Arc<dyn CallFwd> = Arc::new(IiiCallFwd::new(iii));
-            spawn_sandbox_job(
-                req.session_id,
-                req.job_id,
-                cfg,
-                fwd,
-                sandbox_id,
-                argv,
-                resolved,
-            )
-            .await
+            let timeout_ms = cfg.resolve_timeout(req.timeout_ms);
+            if queued {
+                let launch = PendingLaunch::Sandbox {
+                    cfg,
+                    fwd,
+                    sandbox_id,
+                    timeout_ms,
+                };
+                queue_job(req.session_id, id, argv, launch, activity).await
+            } else {
+                start_sandbox_job(
+                    req.session_id,
+                    Some(id),
+                    cfg,
+                    fwd,
+                    sandbox_id,
+                    argv,
+                    timeout_ms,
+                    activity,
+                )
+                .await
+            }
+        }
+    };
+    if result.is_err()
+        && let Some(lease_id) = lease
+    {
+        admission.release(&lease_id).await;
+    }
+    result
+}
+
+/// `(pid, start_time, pgid)` of a job's process, read right after the spawn.
+/// The child leads its own process group (see `build_command`), so pgid = pid.
+fn process_of(pid: Option<u32>) -> Option<ProcessIdentity> {
+    let identity = ProcessIdentity::of(pid?)?;
+    #[cfg(unix)]
+    let identity = identity.with_pgid(pid?);
+    Some(identity)
+}
+
+fn new_record(id: &str, argv: &[String], status: JobStatus) -> JobRecord {
+    JobRecord {
+        id: id.to_owned(),
+        argv: argv.to_vec(),
+        started_at_ms: jobs::now_ms(),
+        finished_at_ms: None,
+        status,
+        exit_code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+}
+
+/// Holds a job for admission: a `pending` record without a process, answered
+/// to the agent as `state: "queued"`. `admit` launches it later.
+async fn queue_job(
+    owner_session_id: Option<String>,
+    id: String,
+    argv: Vec<String>,
+    launch: PendingLaunch,
+    mut activity: JobActivity,
+) -> Result<ExecBgResponse, String> {
+    activity.launch = Some(launch);
+    let response = ExecBgResponse {
+        job_id: id.clone(),
+        argv: argv.clone(),
+        state: Some("queued".into()),
+        admission: Some(AdmissionInfo {
+            reason: activity.admission_reason.clone(),
+            position: activity.admission_position,
+        }),
+    };
+    jobs::insert_pending(JobHandle {
+        record: new_record(&id, &argv, JobStatus::Pending),
+        finalized: false,
+        child: None,
+        host_pid: None,
+        owner_session_id,
+        activity,
+    })
+    .await?;
+    crate::activities::changed(&id).await;
+    Ok(response)
+}
+
+/// Why `admit` did not start a job.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AdmitError {
+    NotFound,
+    /// The job is no longer waiting (killed, or already admitted).
+    NotPending,
+    LeaseMismatch,
+    /// The job could not start; it is now `failed`.
+    Launch(String),
+}
+
+/// Starts a job that waited for admission (`command {action: "admit"}`).
+pub(crate) async fn admit(job_id: &str, lease_id: Option<&str>) -> Result<(), AdmitError> {
+    let handle = jobs::get(job_id).await.ok_or(AdmitError::NotFound)?;
+    let (launch, argv) = {
+        let mut h = handle.lock().await;
+        if h.record.status != JobStatus::Pending {
+            return Err(AdmitError::NotPending);
+        }
+        if let Some(lease) = lease_id
+            && h.activity.lease_id.as_deref() != Some(lease)
+        {
+            return Err(AdmitError::LeaseMismatch);
+        }
+        let Some(launch) = h.activity.launch.take() else {
+            return Err(AdmitError::NotPending);
+        };
+        (launch, h.record.argv.clone())
+    };
+    let started = match launch {
+        PendingLaunch::Host { cfg, overrides } => {
+            activate_host(&handle, job_id, cfg, argv, overrides).await
+        }
+        PendingLaunch::Sandbox {
+            cfg,
+            fwd,
+            sandbox_id,
+            timeout_ms,
+        } => activate_sandbox(&handle, job_id, cfg, fwd, sandbox_id, argv, timeout_ms).await,
+    };
+    match started {
+        Ok(()) => {
+            crate::activities::changed(job_id).await;
+            Ok(())
+        }
+        Err(message) => {
+            let finished = {
+                let mut h = handle.lock().await;
+                if h.record.status == JobStatus::Pending {
+                    h.record.status = JobStatus::Failed;
+                    h.record.stderr = message.clone();
+                    h.record.finished_at_ms = Some(jobs::now_ms());
+                    h.finalized = true;
+                }
+                h.record.clone()
+            };
+            crate::job_events::fire(&finished).await;
+            crate::activities::changed(job_id).await;
+            Err(AdmitError::Launch(message))
         }
     }
 }
 
+fn over_cap(cfg: &ShellConfig, running: usize) -> Result<(), String> {
+    if running >= cfg.max_concurrent_jobs {
+        return Err(format!(
+            "max concurrent jobs ({}) reached, currently running: {running}",
+            cfg.max_concurrent_jobs
+        ));
+    }
+    Ok(())
+}
+
+async fn activate_host(
+    handle: &Arc<Mutex<JobHandle>>,
+    id: &str,
+    cfg: Arc<ShellConfig>,
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+) -> Result<(), String> {
+    over_cap(&cfg, jobs::running_count().await)?;
+    {
+        let mut h = handle.lock().await;
+        if h.record.status != JobStatus::Pending {
+            // Killed while it waited for the process: nothing to start.
+            return Ok(());
+        }
+        let mut cmd = build_command(&argv, &cfg, &overrides)?;
+        let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
+        crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
+        let host_pid = child.id();
+        h.activity.process = process_of(host_pid);
+        h.child = Some(child);
+        h.host_pid = host_pid;
+        started(&mut h);
+    }
+    spawn_host_drain(
+        id.to_owned(),
+        jobs::running_guard(),
+        cfg.max_output_bytes,
+        cfg.max_bg_timeout_ms,
+    );
+    Ok(())
+}
+
+async fn activate_sandbox(
+    handle: &Arc<Mutex<JobHandle>>,
+    id: &str,
+    cfg: Arc<ShellConfig>,
+    fwd: Arc<dyn CallFwd>,
+    sandbox_id: Uuid,
+    argv: Vec<String>,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    over_cap(&cfg, jobs::running_count().await)?;
+    {
+        let mut h = handle.lock().await;
+        if h.record.status != JobStatus::Pending {
+            return Ok(());
+        }
+        started(&mut h);
+    }
+    spawn_sandbox_task(
+        id.to_owned(),
+        jobs::running_guard(),
+        fwd,
+        sandbox_id,
+        argv,
+        timeout_ms,
+    );
+    Ok(())
+}
+
+/// A queued job that is let go: it runs from now on.
+fn started(h: &mut JobHandle) {
+    h.record.status = JobStatus::Running;
+    h.record.started_at_ms = jobs::now_ms();
+    h.activity.admission = Some("granted".into());
+    h.activity.admission_reason = None;
+    h.activity.admission_position = None;
+}
+
+#[cfg(test)]
 pub(crate) async fn spawn_host_job(
     owner_session_id: Option<String>,
     job_id: Option<String>,
@@ -131,46 +493,67 @@ pub(crate) async fn spawn_host_job(
     argv: Vec<String>,
     overrides: ExecOverrides,
 ) -> Result<ExecBgResponse, String> {
+    start_host_job(
+        owner_session_id,
+        job_id,
+        cfg,
+        argv,
+        overrides,
+        JobActivity::default(),
+    )
+    .await
+}
+
+pub(crate) async fn start_host_job(
+    owner_session_id: Option<String>,
+    job_id: Option<String>,
+    cfg: Arc<ShellConfig>,
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+    mut activity: JobActivity,
+) -> Result<ExecBgResponse, String> {
     let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
-    let record = JobRecord {
-        id: id.clone(),
-        argv: argv.clone(),
-        started_at_ms: jobs::now_ms(),
-        finished_at_ms: None,
-        status: JobStatus::Running,
-        exit_code: None,
-        stdout: String::new(),
-        stderr: String::new(),
-        stdout_truncated: false,
-        stderr_truncated: false,
-    };
+    let record = new_record(&id, &argv, JobStatus::Running);
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
     let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
         let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
         crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
         let host_pid = child.id();
+        activity.process = process_of(host_pid);
         Ok(JobHandle {
             record,
             finalized: false,
             child: Some(child),
             host_pid,
             owner_session_id,
+            activity,
         })
     })
     .await?;
 
+    spawn_host_drain(
+        id.clone(),
+        running_guard,
+        cfg.max_output_bytes,
+        // Host bg hard cap, separate from the foreground `max_timeout_ms`: a bg job
+        // is how callers run long work (installs, builds, dev servers), so binding
+        // it to the short foreground cap would kill legitimate jobs. `0` means
+        // UNBOUNDED — run until exit or shell::kill. A positive value force-kills a
+        // runaway job. Snapshotting at spawn is intentional: a later hot-reload does
+        // not retroactively re-bound an already-running job; new jobs pick up the
+        // new cap on their next spawn.
+        cfg.max_bg_timeout_ms,
+    );
+    crate::activities::changed(&id).await;
+    Ok(ExecBgResponse::started(id, argv))
+}
+
+/// The task that owns a host job's process until it ends. `limit` caps the
+/// kept output, `cap_ms` is the host hard cap (0 = none).
+fn spawn_host_drain(id: String, running_guard: jobs::RunningJobGuard, limit: usize, cap_ms: u64) {
     let id_clone = id.clone();
-    let limit = cfg.max_output_bytes;
-    // Host bg hard cap, separate from the foreground `max_timeout_ms`: a bg job
-    // is how callers run long work (installs, builds, dev servers), so binding
-    // it to the short foreground cap would kill legitimate jobs. `0` means
-    // UNBOUNDED — run until exit or shell::kill. A positive value force-kills a
-    // runaway job. Snapshotting at spawn is intentional: a later hot-reload does
-    // not retroactively re-bound an already-running job; new jobs pick up the
-    // new cap on their next spawn.
-    let cap_ms = cfg.max_bg_timeout_ms;
     // Register the kill-signal channel BEFORE spawning the drain task so a
     // shell::kill (or shutdown sweep) arriving immediately can request
     // termination. The drain task below owns the un-reaped Child and is the ONLY
@@ -226,6 +609,7 @@ pub(crate) async fn spawn_host_job(
         // cannot have been reused and grandchildren die too — then loop back to
         // reap via wait(). The `if` guards make these arms fire at most once.
         let mut kill_reason: Option<String> = None;
+        let mut end_reason: Option<&'static str> = None;
         let mut killed_by_request = false;
         let exit_status = if let Some(mut ch) = child {
             let pid = ch.id();
@@ -248,6 +632,7 @@ pub(crate) async fn spawn_host_job(
                         kill_reason = Some(format!(
                             "background job exceeded the host hard cap of {cap_ms}ms and was killed"
                         ));
+                        end_reason = Some("timeout");
                         #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
                         #[cfg(not(unix))]
@@ -262,6 +647,7 @@ pub(crate) async fn spawn_host_job(
                     }
                     signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
                         kill_reason = Some(stopped_note(signal));
+                        end_reason = Some("stayed_stopped");
                         #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
                         #[cfg(not(unix))]
@@ -301,6 +687,7 @@ pub(crate) async fn spawn_host_job(
             };
         }
         h.record.exit_code = exit_status.and_then(|s| s.code());
+        h.activity.end_reason = end_reason;
         let record = &mut h.record;
         publish_kept(
             (&mut record.stdout, &mut record.stdout_truncated),
@@ -328,11 +715,11 @@ pub(crate) async fn spawn_host_job(
         // Announce AFTER the lock is released: a slow subscriber must never
         // hold up the job that woke it, or the next job's finalize.
         crate::job_events::fire(&finished).await;
+        crate::activities::changed(&id_clone).await;
     });
-
-    Ok(ExecBgResponse { job_id: id, argv })
 }
 
+#[cfg(test)]
 pub(crate) async fn spawn_sandbox_job(
     owner_session_id: Option<String>,
     job_id: Option<String>,
@@ -342,19 +729,32 @@ pub(crate) async fn spawn_sandbox_job(
     argv: Vec<String>,
     timeout_ms: u64,
 ) -> Result<ExecBgResponse, String> {
+    start_sandbox_job(
+        owner_session_id,
+        job_id,
+        cfg,
+        fwd,
+        sandbox_id,
+        argv,
+        timeout_ms,
+        JobActivity::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_sandbox_job(
+    owner_session_id: Option<String>,
+    job_id: Option<String>,
+    cfg: Arc<ShellConfig>,
+    fwd: Arc<dyn CallFwd>,
+    sandbox_id: Uuid,
+    argv: Vec<String>,
+    timeout_ms: u64,
+    activity: JobActivity,
+) -> Result<ExecBgResponse, String> {
     let id = resolve_job_id(job_id)?;
-    let record = JobRecord {
-        id: id.clone(),
-        argv: argv.clone(),
-        started_at_ms: jobs::now_ms(),
-        finished_at_ms: None,
-        status: JobStatus::Running,
-        exit_code: None,
-        stdout: String::new(),
-        stderr: String::new(),
-        stdout_truncated: false,
-        stderr_truncated: false,
-    };
+    let record = new_record(&id, &argv, JobStatus::Running);
     // For sandbox jobs, child is None — there is no local OS process.
     // The concurrency cap (max_concurrent_jobs) covers both backends
     // uniformly via the running-status count in try_reserve_and_insert.
@@ -366,14 +766,36 @@ pub(crate) async fn spawn_sandbox_job(
             child: None,
             host_pid: None,
             owner_session_id,
+            activity,
         },
         cfg.max_concurrent_jobs,
     )
     .await
     .map_err(|(error, _)| error)?;
 
-    let id_clone = id.clone();
-    let argv_for_payload = argv.clone();
+    spawn_sandbox_task(
+        id.clone(),
+        running_guard,
+        fwd,
+        sandbox_id,
+        argv.clone(),
+        timeout_ms,
+    );
+    crate::activities::changed(&id).await;
+    Ok(ExecBgResponse::started(id, argv))
+}
+
+/// The task that waits for `sandbox::exec` and finalizes the job.
+fn spawn_sandbox_task(
+    id: String,
+    running_guard: jobs::RunningJobGuard,
+    fwd: Arc<dyn CallFwd>,
+    sandbox_id: Uuid,
+    argv: Vec<String>,
+    timeout_ms: u64,
+) {
+    let id_clone = id;
+    let argv_for_payload = argv;
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge (see the
         // host path); dropped when this task ends, i.e. when the job finalizes.
@@ -404,6 +826,7 @@ pub(crate) async fn spawn_sandbox_job(
                     let mut h = handle.lock().await;
                     if h.record.status == JobStatus::Running {
                         h.record.status = JobStatus::Failed;
+                        h.activity.end_reason = Some("rpc_timeout");
                         h.record.stderr = format!(
                             "sandbox::exec RPC timed out after {}ms (engine unresponsive)",
                             rpc_timeout.as_millis()
@@ -416,6 +839,7 @@ pub(crate) async fn spawn_sandbox_job(
                     let finished = h.record.clone();
                     drop(h);
                     crate::job_events::fire(&finished).await;
+                    crate::activities::changed(&id_clone).await;
                 }
                 return;
             }
@@ -442,6 +866,9 @@ pub(crate) async fn spawn_sandbox_job(
                         h.record.stderr_truncated = p.stderr_truncated;
                         h.record.exit_code = p.exit_code;
                         if !already_killed {
+                            if p.timed_out {
+                                h.activity.end_reason = Some("timeout");
+                            }
                             h.record.status = if p.timed_out {
                                 JobStatus::Killed
                             } else if p.exit_code == Some(0) {
@@ -464,6 +891,9 @@ pub(crate) async fn spawn_sandbox_job(
                     // The adapter reports an in-VM timeout as an S200 error,
                     // not `timed_out: true`; it is the same kill.
                     let mapped = crate::scode::map_iii_err(&err, ExecError::new);
+                    if is_engine_timeout(&mapped) {
+                        h.activity.end_reason = Some("timeout");
+                    }
                     h.record.status = if is_engine_timeout(&mapped) {
                         JobStatus::Killed
                     } else {
@@ -485,9 +915,8 @@ pub(crate) async fn spawn_sandbox_job(
         let finished = h.record.clone();
         drop(h);
         crate::job_events::fire(&finished).await;
+        crate::activities::changed(&id_clone).await;
     });
-
-    Ok(ExecBgResponse { job_id: id, argv })
 }
 
 /// Resolves with the stop signal once `pid` has stayed stopped for
@@ -1480,5 +1909,340 @@ mod sandbox_path_tests {
         timeout_ms: u64,
     ) -> Result<crate::functions::types::ExecBgResponse, String> {
         super::spawn_sandbox_job(None, None, cfg, fwd, sandbox_id, argv, timeout_ms).await
+    }
+}
+
+/// Admission control and the activity record of a job (`shell.job`).
+#[cfg(all(test, unix))]
+mod activity_tests {
+    use super::*;
+    use crate::jobs::{GAUGE_TEST_GUARD, HOST_SWEEP_TEST_GUARD};
+    use iii_activity::{AdmissionDecision, ObservedState};
+    use serde_json::{Value, json};
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+
+    /// Stands in for the control plane: answers a canned decision and keeps
+    /// what it was asked and what was released.
+    struct Fake {
+        answer: AdmissionDecision,
+        asked: StdMutex<Vec<AdmissionRequest>>,
+        released: StdMutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(
+            decision: Decision,
+            lease: Option<&str>,
+            reason: Option<&str>,
+            pos: Option<u32>,
+        ) -> Self {
+            Self {
+                answer: AdmissionDecision {
+                    decision,
+                    lease_id: lease.map(str::to_owned),
+                    position: pos,
+                    reason: reason.map(str::to_owned),
+                    attention_id: None,
+                },
+                asked: StdMutex::new(Vec::new()),
+                released: StdMutex::new(Vec::new()),
+            }
+        }
+        fn asked(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl Admission for Fake {
+        async fn decide(&self, request: AdmissionRequest) -> AdmissionDecision {
+            self.asked.lock().unwrap().push(request);
+            self.answer.clone()
+        }
+        async fn release(&self, lease_id: &str) {
+            self.released.lock().unwrap().push(lease_id.to_owned());
+        }
+    }
+
+    struct NoCalls;
+
+    #[async_trait]
+    impl CallFwd for NoCalls {
+        async fn call(&self, _: &str, _: Value) -> Result<Value, iii_sdk::errors::Error> {
+            Ok(Value::Null)
+        }
+    }
+
+    fn cfg() -> Arc<ShellConfig> {
+        let mut c = ShellConfig {
+            env: crate::config::EnvConfig::inherit_all(),
+            max_output_bytes: 4096,
+            max_timeout_ms: 30_000,
+            max_bg_timeout_ms: 30_000,
+            max_concurrent_jobs: 64,
+            ..Default::default()
+        };
+        c.compile_denylist().unwrap();
+        Arc::new(c)
+    }
+
+    fn request(extra: Value) -> ExecBgRequest {
+        let mut base = json!({"command": "sh", "args": ["-c", "exit 0"]});
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    async fn start(fake: &Fake, req: ExecBgRequest) -> Result<ExecBgResponse, String> {
+        start_job(cfg(), Arc::new(NoCalls), fake, req).await
+    }
+
+    async fn status_of(id: &str) -> JobStatus {
+        jobs::get(id)
+            .await
+            .unwrap()
+            .lock()
+            .await
+            .record
+            .status
+            .clone()
+    }
+
+    async fn finished(id: &str) {
+        for _ in 0..300 {
+            if let Some(h) = jobs::get(id).await
+                && h.lock().await.finalized
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("job {id} did not finish");
+    }
+
+    async fn record(id: &str) -> iii_activity::ActivityRecord {
+        let handle = jobs::get(id).await.unwrap();
+        let h = handle.lock().await;
+        crate::activities::record_of("default", &h)
+    }
+
+    async fn forget(id: &str) {
+        jobs::JOBS.map.lock().await.remove(id);
+    }
+
+    #[tokio::test]
+    async fn a_queued_job_waits_pending_and_the_admit_command_launches_it() {
+        let _g = GAUGE_TEST_GUARD.lock().await;
+        let _s = HOST_SWEEP_TEST_GUARD.lock().await;
+        let fake = Fake::new(
+            Decision::Queued,
+            Some("lease_q"),
+            Some("class_limit"),
+            Some(2),
+        );
+        let resp = start(&fake, request(json!({"session_id": "s_1"})))
+            .await
+            .unwrap();
+        let id = resp.job_id.clone();
+
+        assert_eq!(resp.state.as_deref(), Some("queued"));
+        let info = resp.admission.clone().unwrap();
+        assert_eq!(
+            (info.reason.as_deref(), info.position),
+            (Some("class_limit"), Some(2))
+        );
+        assert_eq!(
+            serde_json::to_value(&resp).unwrap()["admission"],
+            json!({"reason": "class_limit", "position": 2})
+        );
+        assert_eq!(status_of(&id).await, JobStatus::Pending);
+        let rec = record(&id).await;
+        assert_eq!(rec.observed_state, ObservedState::Pending);
+        assert_eq!(rec.reason.as_deref(), Some("class_limit"));
+        assert_eq!(rec.attributes["lease_id"], "lease_q");
+        assert_eq!(rec.attributes["admission_position"], 2);
+        assert!(rec.process.is_none(), "no process before the admit");
+
+        // A wrong lease does not launch it; the right one does.
+        assert_eq!(
+            admit(&id, Some("other")).await,
+            Err(AdmitError::LeaseMismatch)
+        );
+        admit(&id, Some("lease_q")).await.unwrap();
+        assert_eq!(
+            admit(&id, Some("lease_q")).await,
+            Err(AdmitError::NotPending)
+        );
+        let rec = record(&id).await;
+        assert!(rec.process.is_some(), "the process exists once admitted");
+        assert_eq!(rec.attributes["admission"], "granted");
+        finished(&id).await;
+        assert_eq!(status_of(&id).await, JobStatus::Finished);
+        assert_eq!(record(&id).await.observed_state, ObservedState::Completed);
+        forget(&id).await;
+    }
+
+    #[tokio::test]
+    async fn a_killed_queued_job_never_starts() {
+        let _g = GAUGE_TEST_GUARD.lock().await;
+        let _s = HOST_SWEEP_TEST_GUARD.lock().await;
+        let fake = Fake::new(Decision::RequiresApproval, Some("lease_a"), None, None);
+        let resp = start(&fake, request(json!({"session_id": "s_1"})))
+            .await
+            .unwrap();
+        let id = resp.job_id;
+        assert_eq!(
+            resp.admission.unwrap().reason.as_deref(),
+            Some("requires_approval")
+        );
+        crate::functions::kill::handle(crate::functions::types::KillRequest { job_id: id.clone() })
+            .await
+            .unwrap();
+        assert_eq!(status_of(&id).await, JobStatus::Killed);
+        assert_eq!(admit(&id, None).await, Err(AdmitError::NotPending));
+        assert_eq!(record(&id).await.observed_state, ObservedState::Stopped);
+        forget(&id).await;
+    }
+
+    #[tokio::test]
+    async fn unavailable_and_granted_start_at_once_and_say_so() {
+        let _g = GAUGE_TEST_GUARD.lock().await;
+        let _s = HOST_SWEEP_TEST_GUARD.lock().await;
+        let none = Fake::new(Decision::Unavailable, None, None, None);
+        let resp = start(&none, request(json!({"session_id": "s_1"})))
+            .await
+            .unwrap();
+        assert!(resp.state.is_none() && resp.admission.is_none());
+        let rec = record(&resp.job_id).await;
+        assert_eq!(rec.attributes["admission"], "unavailable");
+        assert!(rec.process.is_some());
+        finished(&resp.job_id).await;
+        forget(&resp.job_id).await;
+
+        // Granted, with the Execution Context of the caller in the record.
+        let granted = Fake::new(Decision::Granted, Some("lease_g"), None, None);
+        let ctx = ExecutionContext {
+            activity_id: Some("default:harness:agent.session:s_1".into()),
+            session_id: Some("s_1".into()),
+            project_id: Some("prj_1".into()),
+            workflow_run_id: Some("r_1".into()),
+            workflow_node_id: Some("build".into()),
+            ..Default::default()
+        };
+        let resp = iii_activity::with_context(&ctx, start(&granted, request(json!({}))))
+            .await
+            .unwrap();
+        let rec = record(&resp.job_id).await;
+        assert_eq!(rec.attributes["admission"], "granted");
+        assert_eq!(rec.attributes["lease_id"], "lease_g");
+        assert_eq!(
+            rec.parent_id.as_deref(),
+            Some("default:harness:agent.session:s_1")
+        );
+        assert_eq!(rec.context.workflow_run_id.as_deref(), Some("r_1"));
+        assert_eq!(rec.context.project_id.as_deref(), Some("prj_1"));
+        let identity = rec.process.clone().expect("process identity");
+        assert!(identity.pgid.is_some());
+        assert!(
+            iii_activity::same_process(&identity)
+                || status_of(&resp.job_id).await != JobStatus::Running
+        );
+        // The request carried the context and only safe parts of the command.
+        {
+            let asked = granted.asked.lock().unwrap();
+            assert_eq!(asked[0].activity.command_name.as_deref(), Some("sh"));
+            assert_eq!(
+                asked[0].activity.subcommand, None,
+                "`-c` is not a plain word"
+            );
+            assert_eq!(
+                asked[0].context.as_ref().unwrap().session_id.as_deref(),
+                Some("s_1")
+            );
+        }
+        finished(&resp.job_id).await;
+        forget(&resp.job_id).await;
+    }
+
+    #[tokio::test]
+    async fn a_denied_job_is_an_error_and_a_person_never_asks() {
+        let _g = GAUGE_TEST_GUARD.lock().await;
+        let _s = HOST_SWEEP_TEST_GUARD.lock().await;
+        let denied = Fake::new(Decision::Denied, None, Some("project_limit"), None);
+        let error = start(
+            &denied,
+            request(json!({"session_id": "s_1", "job_id": "job-denied"})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "ADMISSION_DENIED: project_limit");
+        assert!(
+            jobs::get("job-denied").await.is_none(),
+            "a denied job does not exist"
+        );
+
+        // No session id and no baggage: started by a person, never asked.
+        let asked_none = Fake::new(Decision::Denied, None, Some("x"), None);
+        let resp = start(&asked_none, request(json!({}))).await.unwrap();
+        assert_eq!(asked_none.asked(), 0);
+        let rec = record(&resp.job_id).await;
+        assert!(!rec.attributes.contains_key("admission"));
+        finished(&resp.job_id).await;
+        forget(&resp.job_id).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_gives_the_lease_back() {
+        let _g = GAUGE_TEST_GUARD.lock().await;
+        let _s = HOST_SWEEP_TEST_GUARD.lock().await;
+        let fake = Fake::new(Decision::Granted, Some("lease_f"), None, None);
+        let ok = start(
+            &fake,
+            request(json!({"session_id": "s_1", "job_id": "job-dup"})),
+        )
+        .await
+        .unwrap();
+        let again = start(
+            &fake,
+            request(json!({"session_id": "s_1", "job_id": "job-dup"})),
+        )
+        .await;
+        assert!(again.is_err());
+        assert_eq!(*fake.released.lock().unwrap(), vec!["lease_f".to_owned()]);
+        finished(&ok.job_id).await;
+        forget(&ok.job_id).await;
+    }
+
+    #[tokio::test]
+    async fn the_record_holds_no_argv_env_cwd_or_stdin() {
+        let _g = GAUGE_TEST_GUARD.lock().await;
+        let _s = HOST_SWEEP_TEST_GUARD.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("SENTINEL-cwd");
+        std::fs::create_dir(&cwd).unwrap();
+        let overrides = ExecOverrides {
+            cwd: Some(cwd),
+            env: Some([("SENTINEL_KEY".to_owned(), "SENTINEL-env".to_owned())].into()),
+            stdin: Some("SENTINEL-stdin".into()),
+            ..Default::default()
+        };
+        let resp = start_host_job(
+            Some("s_1".into()),
+            None,
+            cfg(),
+            vec!["cat".into(), "SENTINEL-arg".into()],
+            overrides,
+            JobActivity::default(),
+        )
+        .await
+        .unwrap();
+        finished(&resp.job_id).await;
+        let rec = record(&resp.job_id).await;
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(!json.contains("SENTINEL"), "{json}");
+        assert_eq!(rec.name, "Job (cat)");
+        forget(&resp.job_id).await;
     }
 }

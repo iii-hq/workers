@@ -177,6 +177,8 @@ async fn main() -> Result<()> {
 
     let sessions = Sessions::new(shared.clone(), emitter, iii.clone());
     functions::register_all(&iii, &sessions);
+    // The tabs as activities for the local control plane.
+    browser::activities::register(&iii, &sessions);
 
     // Scrapling owns a private HTTP/dynamic/stealthy registry. Its ids never
     // enter or control the interactive browser::sessions::* registry.
