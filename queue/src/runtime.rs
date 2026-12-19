@@ -12,7 +12,9 @@ use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, SwappableAdapter};
+use crate::adapter::{
+    FunctionQueueConfig, QueueAdapter, QueueMessage, SwappableAdapter, fifo_group_key,
+};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
 use crate::subscribers::{Invoker, Subscribers};
@@ -883,6 +885,21 @@ async fn run_concurrent(
     while tasks.join_next().await.is_some() {}
 }
 
+/// How long a FIFO group's actor waits for its next message before it reports
+/// being idle.
+const GROUP_IDLE: Duration = Duration::from_secs(60);
+
+/// The sending side of one FIFO group's actor.
+struct GroupActor {
+    /// Tells this actor's idle reports from those of an earlier actor of the
+    /// same group.
+    id: u64,
+    sender: mpsc::UnboundedSender<QueueMessage>,
+    /// Messages sent to the actor. Its idle report counts those it handled:
+    /// when they match, none is waiting in its channel.
+    sent: u64,
+}
+
 async fn run_grouped_fifo(
     queue: String,
     config: FunctionQueueConfig,
@@ -891,15 +908,18 @@ async fn run_grouped_fifo(
     mut receiver: mpsc::Receiver<QueueMessage>,
 ) {
     let active = Arc::new(Semaphore::new(config.concurrency as usize));
-    let mut groups: HashMap<String, mpsc::UnboundedSender<QueueMessage>> = HashMap::new();
-    let (idle_tx, mut idle_rx) = mpsc::unbounded_channel::<String>();
+    let mut groups: HashMap<String, GroupActor> = HashMap::new();
+    // An idle actor reports its group, its id and how many messages it has
+    // handled.
+    let (idle_tx, mut idle_rx) = mpsc::unbounded_channel::<(String, u64, u64)>();
+    let mut next_actor_id: u64 = 0;
     let mut tasks = tokio::task::JoinSet::new();
 
     loop {
         tokio::select! {
             message = receiver.recv() => {
                 let Some(message) = message else { break };
-                let group = match group_key(&message.data, config.message_group_field.as_deref()) {
+                let group = match fifo_group_key(&message.data, config.message_group_field.as_deref()) {
                     Ok(group) => group,
                     Err(err) => {
                         tracing::warn!(queue = %queue, error = %err, "function queue message has no FIFO group");
@@ -918,9 +938,11 @@ async fn run_grouped_fifo(
                     }
                 };
 
-                groups.retain(|_, sender| !sender.is_closed());
-                if let Some(sender) = groups.get(&group)
-                    && sender.send(message.clone()).is_ok() {
+                // Closed only when an actor's task died: start a new one.
+                groups.retain(|_, actor| !actor.sender.is_closed());
+                if let Some(actor) = groups.get_mut(&group)
+                    && actor.sender.send(message.clone()).is_ok() {
+                        actor.sent += 1;
                         continue;
                     }
 
@@ -928,7 +950,9 @@ async fn run_grouped_fifo(
                 // A fresh channel cannot be closed before its receiver is moved
                 // into the task.
                 let _ = sender.send(message);
-                groups.insert(group.clone(), sender);
+                next_actor_id += 1;
+                let actor_id = next_actor_id;
+                groups.insert(group.clone(), GroupActor { id: actor_id, sender, sent: 1 });
 
                 let queue_name = queue.clone();
                 let adapter = adapter.clone();
@@ -939,28 +963,42 @@ async fn run_grouped_fifo(
                 let backoff_ms = config.backoff_ms;
                 let timeout_ms = config.timeout_ms;
                 let redeliver_on_engine_restart = config.redeliver_on_engine_restart;
+                // The actor never leaves on its own: a message sent to it
+                // after it decided to go would be lost, unsettled. It reports
+                // being idle, and the loop above drops its sender once it has
+                // handled every message sent to it; `recv` then ends.
                 tasks.spawn(async move {
-                    while let Ok(Some(message)) =
-                        tokio::time::timeout(Duration::from_secs(60), group_rx.recv()).await
-                    {
-                        process_fifo_message(
-                            &queue_name,
-                            max_retries,
-                            backoff_ms,
-                            timeout_ms,
-                            redeliver_on_engine_restart,
-                            active.clone(),
-                            adapter.clone(),
-                            invoker.clone(),
-                            message,
-                        )
-                        .await;
+                    let mut handled = 0;
+                    loop {
+                        match tokio::time::timeout(GROUP_IDLE, group_rx.recv()).await {
+                            Ok(Some(message)) => {
+                                process_fifo_message(
+                                    &queue_name,
+                                    max_retries,
+                                    backoff_ms,
+                                    timeout_ms,
+                                    redeliver_on_engine_restart,
+                                    active.clone(),
+                                    adapter.clone(),
+                                    invoker.clone(),
+                                    message,
+                                )
+                                .await;
+                                handled += 1;
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                let _ = idle_tx.send((group.clone(), actor_id, handled));
+                            }
+                        }
                     }
-                    let _ = idle_tx.send(group);
                 });
             }
-            Some(group) = idle_rx.recv() => {
-                if groups.get(&group).is_some_and(mpsc::UnboundedSender::is_closed) {
+            Some((group, actor_id, handled)) = idle_rx.recv() => {
+                if groups
+                    .get(&group)
+                    .is_some_and(|actor| actor.id == actor_id && actor.sent == handled)
+                {
                     groups.remove(&group);
                 }
             }
@@ -1349,20 +1387,6 @@ fn validate_queue_update(
         ));
     }
     Ok(())
-}
-
-fn group_key(data: &Value, field: Option<&str>) -> Result<String, String> {
-    let field = field.ok_or_else(|| "fifo queue requires message_group_field".to_string())?;
-    let value = data
-        .get(field)
-        .ok_or_else(|| format!("payload is missing message group field '{field}'"))?;
-    match value {
-        Value::String(value) if !value.is_empty() => Ok(value.clone()),
-        Value::Number(value) => Ok(value.to_string()),
-        _ => Err(format!(
-            "message group field '{field}' must be a non-empty string or number"
-        )),
-    }
 }
 
 fn priority_from_data(data: &Value, field: Option<&str>) -> Option<u8> {
@@ -1826,19 +1850,19 @@ mod tests {
     #[test]
     fn fifo_group_key_accepts_string_and_number() {
         assert_eq!(
-            group_key(&json!({"session_id": "s1"}), Some("session_id")).unwrap(),
+            fifo_group_key(&json!({"session_id": "s1"}), Some("session_id")).unwrap(),
             "s1"
         );
         assert_eq!(
-            group_key(&json!({"session_id": 42}), Some("session_id")).unwrap(),
+            fifo_group_key(&json!({"session_id": 42}), Some("session_id")).unwrap(),
             "42"
         );
     }
 
     #[test]
     fn fifo_group_key_rejects_missing_or_invalid_value() {
-        assert!(group_key(&json!({}), Some("session_id")).is_err());
-        assert!(group_key(&json!({"session_id": null}), Some("session_id")).is_err());
+        assert!(fifo_group_key(&json!({}), Some("session_id")).is_err());
+        assert!(fifo_group_key(&json!({"session_id": null}), Some("session_id")).is_err());
     }
 
     #[test]
@@ -1994,6 +2018,53 @@ mod tests {
         assert!(position("end:s2:1") < position("end:s1:1"));
         assert_eq!(adapter.acked.lock().unwrap().len(), 3);
         assert!(adapter.nacked.lock().unwrap().is_empty());
+    }
+
+    /// A group's actor that sat idle leaves once it has handled everything
+    /// sent to it, and the group's next messages start a new one, in order.
+    #[tokio::test(start_paused = true)]
+    async fn grouped_fifo_group_comes_back_after_going_idle() {
+        let adapter = Arc::new(RecordingAdapter::default());
+        let invoker = Arc::new(TimingInvoker::default());
+        let config = FunctionQueueConfig {
+            r#type: "fifo".to_string(),
+            message_group_field: Some("session_id".to_string()),
+            concurrency: 2,
+            ..FunctionQueueConfig::default()
+        };
+        let (sender, receiver) = mpsc::channel(8);
+        let consumer = tokio::spawn(run_grouped_fifo(
+            "harness-turn".to_string(),
+            config,
+            adapter.clone(),
+            invoker.clone(),
+            receiver,
+        ));
+
+        sender.send(message(1, "s1", 1, 0)).await.unwrap();
+        // Long enough for several idle reports.
+        tokio::time::sleep(GROUP_IDLE * 3).await;
+        assert_eq!(adapter.acked.lock().unwrap().len(), 1);
+        sender.send(message(2, "s1", 2, 50)).await.unwrap();
+        sender.send(message(3, "s1", 3, 0)).await.unwrap();
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(5), consumer)
+            .await
+            .expect("consumer timed out")
+            .expect("consumer task failed");
+
+        assert_eq!(
+            invoker.events.lock().unwrap().clone(),
+            [
+                "start:s1:1",
+                "end:s1:1",
+                "start:s1:2",
+                "end:s1:2",
+                "start:s1:3",
+                "end:s1:3"
+            ]
+        );
+        assert_eq!(adapter.acked.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
