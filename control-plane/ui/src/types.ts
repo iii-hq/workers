@@ -1,0 +1,236 @@
+/** The shapes of `control-plane::*` (ARCHITECTURE §4.2) that the page reads. */
+
+export type RunState = 'starting' | 'reconciling' | 'ready'
+
+export interface Owner {
+  type: string
+  id?: string | null
+}
+
+export interface ActivitySummary {
+  id: string
+  kind: string
+  label: string
+  name: string
+  provider: string
+  project_id: string | null
+  parent_id: string | null
+  root_id: string | null
+  owner: Owner | null
+  management: string
+  desired_state: string
+  observed_state: string
+  health: string
+  reason: string | null
+  capabilities: string[]
+  started_at: number | null
+  finished_at: number | null
+  cpu_percent: number | null
+  rss_bytes: number | null
+  ports: number[] | null
+  attention_count: number
+  cp_rev: number
+}
+
+export interface ListResponse {
+  activities: ActivitySummary[]
+  cursor: string | null
+  cp_rev: number
+  status: RunState
+}
+
+export interface ProjectRow {
+  id: string
+  name: string
+  color?: string | null
+  active_count: number
+  attention_count: number
+}
+
+export interface AttentionAction {
+  id: string
+  label: string
+  style?: string
+  input?: { type: string; options?: string[]; multiple?: boolean }
+}
+
+export interface AttentionItem {
+  id: string
+  activity_id: string | null
+  project_id: string | null
+  source: string
+  /** approval | question | failure | resource_warning | conflict | orphan | action_required */
+  kind: string
+  /** info | warning | critical */
+  severity: string
+  title: string | null
+  description: string | null
+  subject?: { type: string; value: string } | null
+  actions: AttentionAction[]
+  state: string
+  created_at: number | null
+  activity_kind?: string | null
+}
+
+export interface AttentionList {
+  items: AttentionItem[]
+  open_count: number
+}
+
+export interface StatusResponse {
+  state: RunState
+  machine_id: string
+  providers: number
+  activities_active: number
+  last_reconcile_at: number | null
+}
+
+export interface MachineNumbers {
+  cpu_percent: number | null
+  memory_used: number | null
+  memory_total: number | null
+  /** normal | warning | critical */
+  pressure: string | null
+  sampled_at: number | null
+}
+
+export interface ResourcesSummary {
+  machine: MachineNumbers | null
+  cost_today: { usd?: number | null; tokens?: number | null } | null
+  /** present | missing */
+  system_worker: string
+}
+
+export interface Relation {
+  source_id: string
+  target_id: string
+  relation: string
+  origin: string
+}
+
+export interface GraphResponse {
+  nodes: ActivitySummary[]
+  edges: Relation[]
+}
+
+export interface ActivityDetail extends Omit<ActivitySummary, 'owner'> {
+  owner: Owner | null
+  attributes?: Record<string, unknown>
+  process?: { pid?: number; start_time?: number } | null
+  instance_id?: string | null
+  external_id?: string | null
+  local_port_targets?: number[]
+}
+
+export interface GetResponse {
+  activity: ActivityDetail
+  relations: Relation[] | { outgoing: Relation[]; incoming: Relation[] }
+  attention: { id: string; kind: string | null; severity: string | null; title: string | null }[]
+}
+
+export interface ExplainNeighbour {
+  activity_id: string
+  name: string
+  relation: string
+}
+
+export interface StopImpact {
+  activity_id: string
+  name: string
+  /** stops_too | loses_target | kept_shared */
+  effect: string
+}
+
+export interface Explain {
+  activity: {
+    id: string
+    name: string
+    label: string
+    kind: string
+    project: { id: string | null; name?: string | null }
+    observed_state: string
+    health: string
+    started_at: number | null
+    running_for_ms: number | null
+  }
+  initiated_by: { activity_id: string | null; name: string; owner_type: string }
+  reason: { code: string; activity_id: string | null; text: string }
+  chain: { activity_id: string; name: string; kind: string }[]
+  resources: { cpu_percent: number | null; rss_bytes: number | null; ports: number[] | null }
+  depends_on: ExplainNeighbour[]
+  dependents: ExplainNeighbour[]
+  safe_to_stop: boolean
+  stop_impact: StopImpact[]
+  capabilities: string[]
+}
+
+export interface HistoryEntry {
+  seq: number
+  activity_id: string | null
+  at: number | null
+  /** state | command | relation_added | … */
+  type: string
+  from: string | null
+  to: string | null
+  detail: string | null
+}
+
+export interface UsagePoint {
+  at: number
+  cpu_percent: number | null
+  rss_bytes: number | null
+}
+
+export interface PreviewItem {
+  activity_id: string
+  name: string
+  label?: string
+  used_by?: string[]
+  effect?: string
+  why?: string
+}
+
+export interface Preview {
+  preview_id: string
+  plan_hash: string
+  expires_at: number
+  action: string
+  target: Record<string, unknown>
+  counts: { will_apply: number; kept_shared: number; impacted: number; skipped: number }
+  will_apply: PreviewItem[]
+  kept_shared: PreviewItem[]
+  impacted: PreviewItem[]
+  skipped: PreviewItem[]
+  memory_in_use_bytes: number | null
+  requires_approval: boolean
+}
+
+export interface CommandResult {
+  activity_id: string
+  status: string
+  reason?: string | null
+  message?: string | null
+}
+
+export interface Command {
+  command_id: string
+  status: string
+  action?: string | null
+  results: CommandResult[] | null
+  attention_id?: string
+}
+
+export interface PreviewTarget {
+  activity_id?: string
+  project_id?: string
+  root_id?: string
+  selector?: 'unused' | 'background'
+}
+
+/** What the page asks the command gateway to preview. */
+export interface PreviewRequest {
+  action: string
+  target: PreviewTarget
+  /** What to call the target in the panel title: "Project A", "Shell job". */
+  title: string
+}

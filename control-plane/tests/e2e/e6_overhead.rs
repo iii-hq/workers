@@ -58,12 +58,17 @@ async fn measure(activities: usize) -> Option<Measured> {
     let caller = connect(&stack.url, "e2e-caller").await;
     wait_ready(&caller, 60).await;
     let holds_all = until(60, || async {
-        let status = call(&caller, "control-plane::status", json!({})).await.ok()?;
+        let status = call(&caller, "control-plane::status", json!({}))
+            .await
+            .ok()?;
         let active = list_all(&caller, json!({ "provider": "fake", "state": "active" })).await;
         (active.len() == activities).then_some(status)
     })
     .await;
-    assert!(holds_all.is_some(), "the control plane never showed {activities} activities");
+    assert!(
+        holds_all.is_some(),
+        "the control plane never showed {activities} activities"
+    );
 
     // Idle: nobody observes, nothing has a process, nothing changes.
     tokio::time::sleep(Duration::from_secs(10)).await;
@@ -71,9 +76,8 @@ async fn measure(activities: usize) -> Option<Measured> {
     let began = Instant::now();
     tokio::time::sleep(Duration::from_secs(IDLE_SECONDS)).await;
     let ticks_after = cpu_ticks(plane).expect("control-plane stat");
-    let idle_cpu_percent = (ticks_after - ticks_before) as f64
-        / (began.elapsed().as_secs_f64() * clk_tck())
-        * 100.0;
+    let idle_cpu_percent =
+        (ticks_after - ticks_before) as f64 / (began.elapsed().as_secs_f64() * clk_tck()) * 100.0;
 
     // list p95: the page a screen asks for, then the largest page.
     let mut list_ms = Vec::with_capacity(QUERIES);
@@ -109,11 +113,17 @@ async fn measure(activities: usize) -> Option<Measured> {
         RegisterFunction::new_async(move |payload: Value| {
             let events_tx = events_tx.clone();
             async move {
-                let input = if payload["input"].is_object() { &payload["input"] } else { &payload };
+                let input = if payload["input"].is_object() {
+                    &payload["input"]
+                } else {
+                    &payload
+                };
                 if std::env::var("E2E_DEBUG_EVENTS").is_ok() {
                     eprintln!("event payload: {payload}");
                 }
-                if let (Some(id), Some(rev)) = (input["activity_id"].as_str(), input["cp_rev"].as_i64()) {
+                if let (Some(id), Some(rev)) =
+                    (input["activity_id"].as_str(), input["cp_rev"].as_i64())
+                {
                     let _ = events_tx.send((id.to_owned(), rev));
                 }
                 Ok::<Value, iii_sdk::Error>(Value::Null)
@@ -137,7 +147,10 @@ async fn measure(activities: usize) -> Option<Measured> {
     for _ in 0..40 {
         let id = fake.add(1).await.remove(0);
         fake.finish(&id).await;
-        if tokio::time::timeout(Duration::from_millis(500), events.recv()).await.is_ok() {
+        if tokio::time::timeout(Duration::from_millis(500), events.recv())
+            .await
+            .is_ok()
+        {
             warm = true;
             break;
         }
@@ -186,7 +199,10 @@ async fn measure(activities: usize) -> Option<Measured> {
         {
             break status;
         }
-        assert!(began.elapsed() < Duration::from_secs(60), "no ready after recovery");
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "no ready after recovery"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let recovery_s = began.elapsed().as_secs_f64();
@@ -255,8 +271,20 @@ async fn the_control_plane_stays_inside_its_overhead_targets() {
     let large = measure(1_000).await.expect("the stack is available");
 
     let targets = vec![
-        target("idle_cpu", "percent of a core", 1.0, small.idle_cpu_percent, 100),
-        target("idle_cpu", "percent of a core", 1.0, large.idle_cpu_percent, 1_000),
+        target(
+            "idle_cpu",
+            "percent of a core",
+            1.0,
+            small.idle_cpu_percent,
+            100,
+        ),
+        target(
+            "idle_cpu",
+            "percent of a core",
+            1.0,
+            large.idle_cpu_percent,
+            1_000,
+        ),
         target("rss", "MB", 100.0, small.rss_mb, 100),
         target("list_p95", "ms", 100.0, small.list_p95_ms, 100),
         target("list_p95", "ms", 100.0, large.list_p95_ms, 1_000),
@@ -301,9 +329,17 @@ async fn the_control_plane_stays_inside_its_overhead_targets() {
         });
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
-    println!("overhead.json: {}\n{}", path.display(), serde_json::to_string_pretty(&report).unwrap());
+    println!(
+        "overhead.json: {}\n{}",
+        path.display(),
+        serde_json::to_string_pretty(&report).unwrap()
+    );
 
     if std::env::var("E2E_OVERHEAD_SOFT").is_err() {
-        assert!(all_pass, "a target is missed: {}", serde_json::to_string_pretty(&report["targets"]).unwrap());
+        assert!(
+            all_pass,
+            "a target is missed: {}",
+            serde_json::to_string_pretty(&report["targets"]).unwrap()
+        );
     }
 }

@@ -83,7 +83,12 @@ pub async fn wait_activity(iii: &IIIClient, activity_id: &str, seconds: u64) -> 
     }
     let providers = call(iii, "control-plane::providers::list", json!({})).await;
     let jobs = call(iii, "shell::list", json!({})).await;
-    let all = call(iii, "control-plane::activities::list", json!({ "filter": { "state": "all" }, "limit": 50 })).await;
+    let all = call(
+        iii,
+        "control-plane::activities::list",
+        json!({ "filter": { "state": "all" }, "limit": 50 }),
+    )
+    .await;
     panic!(
         "the control plane never showed {activity_id}\nproviders: {providers:?}\nshell::list: {jobs:?}\nactivities: {all:?}"
     );
