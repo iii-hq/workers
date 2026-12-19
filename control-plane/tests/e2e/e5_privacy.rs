@@ -341,7 +341,6 @@ async fn a_refusal_keeps_the_input_it_names_on_the_machine() {
     let public_key = shared["public_key"]
         .as_str()
         .map(str::to_owned)
-        .or_else(|| None)
         .unwrap_or_default();
     let public_key = if public_key.is_empty() {
         ok(&caller, "control-plane::federation::get", json!({})).await["public_key"]
