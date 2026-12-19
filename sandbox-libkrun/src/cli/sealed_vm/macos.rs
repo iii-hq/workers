@@ -508,6 +508,8 @@ mod tests {
         exact: Option<([std::os::unix::net::UnixStream; 2], [u8; 32], Vec<bool>)>,
         specs: Vec<sealed_gate::MountSpec>,
         lower: Vec<(&'static str, bool)>,
+        /// A VMM that must fail before this progress byte; `None`: it boots.
+        fails_before: Option<u8>,
     }
 
     /// One folder (writable) and one exact file (writable) reach the guest
@@ -547,8 +549,32 @@ mod tests {
                 spec(FILES_TAG, "/srv/f", true),
             ],
             lower: vec![("data", true), ("srv", true), ("srv/f", false)],
+            fails_before: None,
         });
     }
+
+    /// A revoked proxy is no device: the VMM ends before `S`, so before
+    /// `build()` and any guest (on the Mac: at `R`, its closed socket is
+    /// no port; a live but revoked one fails the view's `HELLO`).
+    #[cfg(feature = "integration-vm")]
+    #[test]
+    #[ignore = "needs a signed adapter on Apple Silicon: SEALED_TEST_ADAPTER"]
+    fn a_revoked_proxy_stops_the_vmm_before_any_guest() {
+        let host = tempfile::tempdir().unwrap();
+        let folder = host.path().canonicalize().unwrap();
+        let (view, manager, served) = crate::folder_proxy::test_proxy(&[(folder.as_path(), true)]);
+        drop(manager);
+        served.join().unwrap().unwrap();
+        boot_with(VmGrants {
+            folders: Some(view),
+            fails_before: Some(b'S'),
+            ..VmGrants::default()
+        });
+    }
+
+    /// Every progress byte of a VMM that boots.
+    #[cfg(feature = "integration-vm")]
+    const FULL: &str = "VNUMRTPKAQIWCLSFHBX";
 
     #[cfg(feature = "integration-vm")]
     fn boot_with(grants: VmGrants) {
@@ -643,9 +669,18 @@ mod tests {
             .take(32)
             .read_to_end(&mut progress);
         let status = child.try_wait().unwrap();
+        if let Some(stage) = grants.fails_before {
+            let seen = String::from_utf8_lossy(&progress);
+            assert!(
+                FULL.starts_with(&*seen) && !progress.contains(&stage),
+                "progress {seen}"
+            );
+            assert!(!child.wait().unwrap().success());
+            return;
+        }
         assert_eq!(
             String::from_utf8_lossy(&progress),
-            "VNUMRTPKAQIWCLSFHBX",
+            FULL,
             "VMM status {status:?}"
         );
         // The guest's own words: the env frame, then the gate plan.
