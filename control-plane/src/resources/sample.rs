@@ -81,10 +81,18 @@ pub async fn run(ctx: Arc<Ctx>) {
     let mut last: i64 = 0;
     loop {
         let settings = config::current(&ctx.policy).resources;
-        tokio::time::sleep(Duration::from_secs(u64::from(
-            settings.sample_interval_observed_s.max(1),
-        )))
-        .await;
+        let wait = Duration::from_secs(u64::from(settings.sample_interval_observed_s.max(1)));
+        // Discovery woke us: the `system` worker may just have come. Sample at
+        // once instead of at the next tick (and past the missing backoff).
+        let woken = tokio::select! {
+            () = tokio::time::sleep(wait) => false,
+            () = ctx.resources.kick.notified() => true,
+        };
+        if woken && ctx.resources.system() == SystemWorker::Missing {
+            tick(&ctx, ctx.iii.is_observed(SAMPLED)).await;
+            last = now_ms();
+            continue;
+        }
         let observed = ctx.iii.is_observed(SAMPLED);
         let since = now_ms() - last;
         // The cheapest check first: unobserved, the idle pace is the longer one.

@@ -119,6 +119,16 @@ async fn resources_identity_and_a_stop_through_the_system_worker() {
     let _plane = ControlPlane::start(&engine.url, data.path());
     let caller = connect(&engine.url, "test-caller").await;
     wait_ready(&caller).await;
+    // The `system` worker was found at the start: the summary knows it at once,
+    // not at the tick after the next.
+    until(5, || async {
+        let summary = call(&caller, "control-plane::resources::summary", json!({}))
+            .await
+            .ok()?;
+        (summary["system_worker"] == "present" && summary["machine"].is_object()).then_some(())
+    })
+    .await
+    .expect("the summary shows the system worker right after the start");
     let sleeper_id = iii_activity::activity_id("default", "proc", "shell.job", "sleeper");
     let impostor_id = iii_activity::activity_id("default", "proc", "shell.job", "impostor");
 
