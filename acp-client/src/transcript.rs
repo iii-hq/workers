@@ -127,6 +127,9 @@ struct Call {
     /// the result until `_meta.terminal_exit`: a replay sends it after.
     terminal: Option<String>,
     exited: bool,
+    /// Its result is its raw output or `(no output)`, not text of its own:
+    /// the text a later update brings takes its place (a replay sends it so).
+    fallback: bool,
 }
 
 pub struct Mapper {
@@ -645,27 +648,27 @@ impl Mapper {
             }
         }
         call.exited |= meta.is_some_and(|m| m.get("terminal_exit").is_some());
-        if call.done {
-            // A replay gives a command's final status first and its output after.
-            let output = call
-                .terminal
-                .as_deref()
-                .filter(|_| data.is_some())
-                .map(shown);
-            if call.exited {
-                call.terminal = None;
-            }
-            if let Some(output) = output {
-                let entry_id = result_id(&self.turn_id, id);
+        if call.done && call.fallback {
+            // A replay gives a call's final status first and its text or output after.
+            let lines = present(update, "content").map(content_lines);
+            let output = call.terminal.as_deref().filter(|_| data.is_some());
+            let late = match (lines, output.map(shown)) {
+                (Some(lines), _) if !lines.is_empty() => Some(lines.join("\n")),
+                (_, output) => output.filter(|output| !output.is_empty()),
+            };
+            if let Some(late) = late {
+                call.fallback = false;
                 out.push(Write::UpdateResult {
-                    entry_id,
-                    content: vec![text(&cap(output))],
+                    entry_id: result_id(&self.turn_id, id),
+                    content: vec![text(&cap(late))],
                 });
-                return out;
             }
         }
+        if call.done && call.exited {
+            call.terminal = None;
+        }
         match update.get("status").and_then(Value::as_str) {
-            Some(status @ ("completed" | "failed")) => {
+            Some(status @ ("completed" | "failed")) if !done => {
                 let content = self.result_content(at);
                 out.extend(self.result(id, content, Value::Null, status == "failed"));
             }
@@ -721,6 +724,9 @@ impl Mapper {
         }
         let merged = json!({"content": call.content, "rawOutput": raw});
         let terminal = call.terminal.as_deref().map(shown);
+        let own =
+            has_text(call.content.as_ref()) || terminal.as_ref().is_some_and(|t| !t.is_empty());
+        self.calls[at].fallback = !own && images.is_empty();
         let mut content: Vec<Value> = result_text(&merged, terminal, !images.is_empty())
             .map(|t| text(&cap(t)))
             .into_iter()
@@ -816,6 +822,7 @@ impl Mapper {
             raw_output: None,
             terminal: None,
             exited: false,
+            fallback: false,
         });
         self.edit(|m| {
             m.blocks.push(block);
@@ -2438,5 +2445,48 @@ mod tests {
         assert_eq!(last_result(&writes), (vec![text("(no output)")], false));
         let bare = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "_meta": {}});
         assert_eq!(m.update(&bare), vec![]);
+    }
+
+    #[test]
+    fn a_finished_calls_fallback_result_follows_the_text_a_later_update_brings() {
+        // pi-acp's replay of a read: completed with only `rawOutput`, then the text.
+        let raw = json!({"role": "toolResult", "toolName": "read",
+                         "content": [{"type": "text", "text": "granite"}], "isError": false});
+        let mut m = Mapper::new("t1");
+        let first = json!({"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "read",
+                           "kind": "read", "status": "completed", "rawOutput": raw});
+        let (content, _) = last_result(&m.update(&first));
+        assert_eq!(content, vec![text(&raw.to_string())]);
+        let mut then = completed("r1", "granite");
+        then["rawOutput"] = raw;
+        let updated = vec![Write::UpdateResult {
+            entry_id: "e_t1_r1".into(),
+            content: vec![text("granite")],
+        }];
+        assert_eq!(m.update(&then), updated);
+        // Now the result is its own text.
+        assert!(m.update(&completed("r1", "again")).is_empty());
+
+        // `(no output)` gives way the same.
+        let bare = json!({"sessionUpdate": "tool_call", "toolCallId": "r2", "status": "completed"});
+        let (content, _) = last_result(&m.update(&bare));
+        assert_eq!(content, vec![text("(no output)")]);
+        let writes = m.update(&completed("r2", "late"));
+        assert!(
+            matches!(&writes[..], [Write::UpdateResult { entry_id, content }]
+                if entry_id == "e_t1_r2" && *content == vec![text("late")]),
+            "{writes:?}"
+        );
+    }
+
+    #[test]
+    fn a_finished_calls_own_text_result_stays() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        m.update(&completed("c1", "a.txt"));
+        let status =
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"});
+        assert!(m.update(&status).is_empty());
+        assert!(m.update(&completed("c1", "other")).is_empty());
     }
 }

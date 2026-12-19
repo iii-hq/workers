@@ -121,6 +121,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - A command run by an ACP version 1 agent that reports its output only in
   `_meta.terminal_output`, as pi-acp does, shows that output in its card and
   its result, also in a session's earlier messages, instead of "(no output)".
+- A finished tool call whose result was its raw output or "(no output)" now
+  shows the text a later update brings. A session pi-acp loads showed pi's
+  raw message as JSON in every read, edit and write card.
 - The README says that listing an agent's sessions records whether the
   built-in Codex refused ACP version 2.
 - A turn no longer fails as `agent_exited` when the agent exits right after

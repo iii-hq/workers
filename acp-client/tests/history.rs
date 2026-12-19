@@ -131,7 +131,10 @@ fn antigravity_replay_becomes_the_same_conversation() {
 }
 
 #[test]
-fn pi_replay_shows_each_shell_commands_output() {
+fn pi_replay_shows_each_shell_commands_output_and_each_tools_text() {
+    let read = json!({"type": "function_call", "id": "call_3", "function_id": "agent::read", "arguments": {
+        "title": "read", "kind": "read", "locations": [{"path": "/work/app/notes.txt"}],
+        "input": {"path": "notes.txt"}}});
     let shell = |id: &str, command: &str| {
         json!({"type": "function_call", "id": id, "function_id": "agent::execute",
                "arguments": {"title": command, "kind": "execute", "input": {"command": command}}})
@@ -152,6 +155,8 @@ fn pi_replay_shows_each_shell_commands_output() {
             output("call_1", "a.txt\nb.txt\n", false),
             reply(json!([shell("call_2", "make test")]), "function_call"),
             output("call_2", "boom\n\nCommand exited with code 2", true),
+            reply(json!([read]), "function_call"),
+            result("call_3", "granite", false),
             reply(json!([text("The tests fail.")]), "end"),
         ]
     );
