@@ -112,6 +112,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
             refresh_engine.refresh(&refresh_ctx).await;
         }
     }));
+    tasks.push(tokio::spawn(recovery::maintenance_loop(ctx.clone())));
     tasks.push(tokio::spawn(recovery::safety_loop(
         ctx.clone(),
         discovery.clone(),

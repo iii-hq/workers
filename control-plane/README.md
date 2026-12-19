@@ -109,3 +109,34 @@ activity carries it out.
   activity's history. `on-command-completed` is sent when a command settles.
 * `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
   keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered.
+
+## Recovery (phase 3)
+
+Start order: open the database (`starting`, reads already answer); observe the engine's changes;
+discover providers and observe each one's events **before** asking its snapshot (`reconciling`);
+snapshots in parallel (`since_ms` = the stored last event); merge by `(instance_started_at, revision)`;
+the activities a provider no longer lists are judged (below); owners and relations are recomputed;
+`ready`, with `last_reconcile_ms`.
+
+| Not in the snapshot | Decision |
+| --- | --- |
+| kind with `process: true` and a known identity, `system` says the process is alive and the same | `running`, `management = observed`, `reason = provider_lost`, an `orphan` item |
+| same, and it is gone or another process | `stopped`, `reason = ended_while_unobserved` |
+| kind with `snapshot_complete` (or no answer from `system`) | `stopped`, `reason = removed_while_unobserved` |
+| anything else | `unknown` (`not_in_snapshot`) until there is evidence; out of the active list after `retention.unknown_days` |
+
+Activities newer than the snapshot (same instance, revision after `as_of_seq`) are never judged by it.
+An orphan (active, managed, its parent or agent owner ended, nobody outside its tree uses it) raises
+one `orphan` item with **Stop** (opens the preview) and **Keep** (the person owns it); it is never
+stopped on its own.
+
+Afterwards: a provider that leaves is `disconnected` and its live activities `unknown`
+(`provider_disconnected`); it comes back as a new instance and a snapshot replaces them. A gap or new
+instance asks for a snapshot. Every `reconcile.safety_interval_s` each connected provider is asked for a
+snapshot (the only periodic read of state). A minute tick expires approvals, scans orphans and releases
+the leases of providers gone past `leases.disconnected_grace_s`; once an hour the retention pass runs.
+A lease is also released when its activity reaches a final state.
+
+Measured on the dev machine with 100 activities: idle CPU 0.2 %, RSS 29 MB, `activities::list` p95
+18 ms, event to `activities::get` p95 56 ms; 1000 activities recover in 0.2 s
+(`cargo test --test recovery -- --ignored --nocapture`).

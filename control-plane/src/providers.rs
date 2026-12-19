@@ -413,6 +413,11 @@ pub struct SnapshotRun {
     /// Every external activity id the provider listed.
     pub seen: HashSet<String>,
     pub complete: bool,
+    /// The run of the provider the snapshot describes, and where its events
+    /// stood: what changed after is not the snapshot's to judge.
+    pub instance_id: String,
+    pub instance_started_at: i64,
+    pub as_of_seq: i64,
 }
 
 /// Asks `provider` for its snapshot (all pages) and merges it.
@@ -452,6 +457,11 @@ pub async fn snapshot(
             .map_err(|e| e.to_string())?;
         let page: SnapshotResponse =
             serde_json::from_value(answer).map_err(|e| format!("bad snapshot: {e}"))?;
+        if run.instance_id.is_empty() {
+            run.instance_id = page.instance_id.clone();
+            run.instance_started_at = page.instance_started_at;
+            run.as_of_seq = page.as_of_seq as i64;
+        }
         for record in &page.activities {
             run.seen.insert(record.external_id.clone());
         }

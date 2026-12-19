@@ -117,7 +117,7 @@ fn has_capability(action: &str, capabilities: &[String]) -> bool {
 }
 
 /// The active activities that `use` or `depend_on` `id`, outside `set`.
-fn users_outside(
+pub fn users_outside(
     conn: &Connection,
     id: &str,
     set: &HashSet<String>,
