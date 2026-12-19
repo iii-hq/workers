@@ -99,6 +99,47 @@ stands for them all, value `""` (the series without a colon: `gpu`,
 `net.rx`, `disk.read`): `Automatic` (the GPU with the most memory), `All
 interfaces`, `All disks`.
 
+## Resources for the control plane
+
+The local control plane asks four more functions (agents may read the first
+three; only the control plane may call `system::processes::stop`):
+
+| Function | Request | Response |
+|---|---|---|
+| `system::processes::usage` | `{ targets: [{ key, pid, start_time }], ports?: bool }` | `{ sampled_at, machine: { cpu_percent, memory_used, memory_total, pressure }, samples: [{ key, alive, same_process, cpu_percent, rss_bytes, process_count, pids }], listeners?: [{ protocol, address, port, pid, start_time }] }` |
+| `system::ports::list` | `{}` | `{ supported, listeners: [{ protocol, address, port, pid, start_time }] }` |
+| `system::capabilities` | `{}` | `{ cpu_monitoring, memory_monitoring, per_process, descendants, ports, gpu, cpu_hard_limit, memory_hard_limit, process_grouping, admission_control }` |
+| `system::processes::stop` | `{ pid, start_time, signal?: "term" \| "kill" }` | `{ stopped, reason? }` |
+
+- One `usage` call samples every target. Each sample sums the target's whole
+  tree (the process and every descendant): `cpu_percent` is percent of one core
+  since the previous call (null until a call has seen the process before),
+  `rss_bytes` resident memory, `pids` the root first. `machine.cpu_percent` is
+  percent of all cores.
+- A process is `(pid, start_time)`, never the PID alone; `start_time` is seconds
+  since the epoch (what `sysinfo` reports). A target whose start time differs
+  from the process now holding that PID is `alive: true, same_process: false`
+  and nothing of it is counted. One second of difference is tolerated: the boot
+  time both readings count from can move by that much.
+- `machine.pressure` is the system's own level: macOS's memory pressure
+  (`normal`, `warning`, `critical`). Linux's PSI is a stall time, not a level,
+  so Linux reports `unknown` and adds `machine.memory_stall_percent` for a
+  caller that wants its own threshold.
+- Ports: on Linux, TCP sockets in `LISTEN` state from `/proc/net/tcp{,6}`, each
+  with the process holding it (from `/proc/<pid>/fd`; descriptors of other
+  users are unreadable and their sockets are left out). UDP is not listed.
+  macOS does not list ports here: `supported: false`, `capabilities.ports: false`.
+- `capabilities`: Linux follows descendants and process groups fully
+  (`full`), macOS partly (`partial`: only the worker's user's processes are
+  readable). No hard limits are applied anywhere. `admission_control` is the
+  control plane's to report; this worker says `false`.
+- `stop` sends `term` (default) or `kill` to the process group when the process
+  leads one, otherwise to the process; the identity is checked right before the
+  signal. It refuses with `identity_changed`, `not_running`, `refused` (PID 1,
+  this worker, or a group it belongs to), `permission_denied` or
+  `signal_failed`. A caller other than the worker that registers
+  `control-plane::status` gets `FORBIDDEN`.
+
 ## Configuration
 
 ```yaml

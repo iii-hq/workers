@@ -1,3 +1,4 @@
+pub mod activities;
 pub mod boot;
 pub mod manifest;
 pub mod on_tick;
