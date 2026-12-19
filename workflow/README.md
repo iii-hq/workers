@@ -1161,6 +1161,29 @@ only its own runs. The console's Workflow section calls it.
   `workflow::*` by default. `workflow::status` shows `paused` until the run
   ends.
 
+## Activities for the local control plane (`workflow::activities::*`)
+
+Every run is a `workflow.run` activity (label "Workflow run") and every node checkpoint a
+`workflow.node` activity (label "Workflow step", external id `<run_id>:<node_uid>`) of the local
+control plane (provider `workflow`, contract in `crates/activity`). The worker registers
+`workflow::activities::snapshot` (manifest in its metadata), `workflow::activities::on-changed` and
+`workflow::activities::command` (only the control plane may call it).
+
+- **States.** A run is `running`, `paused`, `stopping` (stop requested), `completed`, `failed` or
+  `stopped` (cancelled); capabilities `stop`, `pause`, `resume` map to `workflow::stop`,
+  `workflow::pause`, `workflow::resume`. A node is `pending`, `running`, `completed` (`reason:
+  skipped` when skipped), `failed` or `stopped`; it has no actions.
+- **Safe fields only.** `name` is the run's title (or "Workflow run") and the node's id; never inputs,
+  tasks, results, error texts or folders. The one node attribute is `retries`.
+- **Parents.** A run's parent is the activity that called `workflow::start`; a node's parent is its
+  run. Nodes are not linked to each other (the record has no field for `depends_on`).
+- **Events** go out after each commit of the run record, one per changed node.
+- **Execution Context.** `workflow::start` stores the caller's context in the run record
+  (`activity_context`). Every call a node makes (a function node's `call`, the agent node's
+  `harness::send`) runs under that context acting as the node (`iii.activity.id` = the node,
+  `iii.workflow.run`, `iii.workflow.node`), whichever tick drives the run: the queue, the sweep or a
+  wake. So a job a node starts is traced to its node, run and session.
+
 ## Limits
 
 - **Parked nodes and stop.** A node whose session waits on an armed wake stays

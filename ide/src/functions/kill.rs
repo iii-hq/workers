@@ -5,6 +5,15 @@ use crate::functions::types::{
 use crate::jobs::{self, JobStatus};
 
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
+    let job_id = req.job_id.clone();
+    let response = kill(req).await?;
+    if response.killed {
+        crate::activities::changed(&job_id).await;
+    }
+    Ok(response)
+}
+
+async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
     // Return the TYPED ExecError (not its JSON string): main.rs's
     // `.map_err(Error::from)` lifts it to `Error::Remote`, so the S-code
     // lands as the top-level wire `code` and an agent's single shell:: error
@@ -15,12 +24,30 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         .ok_or_else(|| crate::functions::status::no_such_job(&req.job_id))?;
 
     let mut h = handle.lock().await;
-    if h.record.status != JobStatus::Running {
+    if !matches!(h.record.status, JobStatus::Running | JobStatus::Pending) {
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: false,
             status: h.record.status.clone(),
             reason: Some("not running".into()),
+        });
+    }
+
+    // Branch 0: queued for admission, no process yet. It never starts: it is
+    // over, and the lease is given back by the activity publication.
+    if h.record.status == JobStatus::Pending {
+        h.activity.launch = None;
+        h.record.status = JobStatus::Killed;
+        h.record.finished_at_ms = Some(jobs::now_ms());
+        h.finalized = true;
+        let finished = h.record.clone();
+        drop(h);
+        crate::job_events::fire(&finished).await;
+        return Ok(KillResponse {
+            job_id: req.job_id,
+            killed: true,
+            status: JobStatus::Killed,
+            reason: None,
         });
     }
 
@@ -99,6 +126,9 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
     let mut killed = Vec::new();
     for job_id in jobs::running_owned_by(&req.session_ids).await {
+        if req.except_job_ids.contains(&job_id) {
+            continue;
+        }
         // A job that finished or was pruned since the scan has nothing to kill.
         if let Ok(resp) = handle(KillRequest { job_id }).await
             && resp.killed
@@ -183,6 +213,7 @@ mod sandbox_kill_tests {
                 child: None,
                 host_pid: None,
                 owner_session_id: None,
+                activity: Default::default(),
             })),
         );
 
@@ -338,6 +369,7 @@ mod host_kill_tests {
 
         let resp = handle_session(KillSessionJobsRequest {
             session_ids: vec!["session-a".into()],
+            except_job_ids: vec![],
         })
         .await;
         assert_eq!(resp.killed, vec![stopped.clone()]);
@@ -360,6 +392,95 @@ mod host_kill_tests {
         let mut map = jobs::JOBS.map.lock().await;
         map.remove(&stopped);
         map.remove(&other);
+    }
+
+    /// `except_job_ids`: a job named there is not killed with its session, and
+    /// a job queued for admission is (it must never start after the stop).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_sweep_spares_the_excepted_jobs_and_drops_queued_ones() {
+        use crate::jobs::{GAUGE_TEST_GUARD, HOST_SWEEP_TEST_GUARD};
+
+        let _gauge_gate = GAUGE_TEST_GUARD.lock().await;
+        let _guard = HOST_SWEEP_TEST_GUARD.lock().await;
+
+        let mut cfg = open_cfg();
+        cfg.max_timeout_ms = 60_000;
+        cfg.max_concurrent_jobs = 64;
+        let cfg = Arc::new(cfg);
+        let owner = format!("session-{}", uuid::Uuid::new_v4());
+        let spawn = || {
+            crate::functions::exec_bg::spawn_host_job(
+                Some(owner.clone()),
+                None,
+                cfg.clone(),
+                vec!["sleep".to_string(), "30".to_string()],
+                ExecOverrides::default(),
+            )
+        };
+        let kept = spawn().await.expect("spawn kept").job_id;
+        let doomed = spawn().await.expect("spawn doomed").job_id;
+        let queued = format!("job-{}", uuid::Uuid::new_v4());
+        jobs::insert_pending(JobHandle {
+            record: JobRecord {
+                id: queued.clone(),
+                argv: vec!["sleep".into(), "30".into()],
+                started_at_ms: jobs::now_ms(),
+                finished_at_ms: None,
+                status: JobStatus::Pending,
+                exit_code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+            finalized: false,
+            child: None,
+            host_pid: None,
+            owner_session_id: Some(owner.clone()),
+            activity: Default::default(),
+        })
+        .await
+        .unwrap();
+
+        let resp = handle_session(KillSessionJobsRequest {
+            session_ids: vec![owner.clone()],
+            except_job_ids: vec![kept.clone()],
+        })
+        .await;
+        let mut killed = resp.killed.clone();
+        killed.sort();
+        let mut expected = vec![doomed.clone(), queued.clone()];
+        expected.sort();
+        assert_eq!(killed, expected);
+        let queued_status = jobs::get(&queued)
+            .await
+            .unwrap()
+            .lock()
+            .await
+            .record
+            .status
+            .clone();
+        assert_eq!(queued_status, JobStatus::Killed);
+        let kept_status = jobs::get(&kept)
+            .await
+            .unwrap()
+            .lock()
+            .await
+            .record
+            .status
+            .clone();
+        assert_eq!(kept_status, JobStatus::Running);
+
+        handle(KillRequest {
+            job_id: kept.clone(),
+        })
+        .await
+        .unwrap();
+        let mut map = jobs::JOBS.map.lock().await;
+        for id in [kept, doomed, queued] {
+            map.remove(&id);
+        }
     }
 
     /// Coverage for branch 1: a Running host job whose `Child` is still in the
@@ -400,6 +521,7 @@ mod host_kill_tests {
                 child: Some(child),
                 host_pid: Some(pid),
                 owner_session_id: None,
+                activity: Default::default(),
             })),
         );
 
