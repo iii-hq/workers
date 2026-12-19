@@ -166,6 +166,26 @@ pub async fn orphan(ctx: &Arc<Ctx>, activity_id: &str, why: &str) -> Result<(), 
     .await
 }
 
+/// The open orphan items whose activity ended or is gone: nothing runs any
+/// more for them to stop or keep.
+fn ended_orphans(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    let mut statement = conn.prepare(
+        "SELECT t.id FROM attention t LEFT JOIN activities a ON a.id = t.activity_id
+         WHERE t.kind = 'orphan' AND t.source = 'control-plane' AND t.state = 'open'
+           AND (a.id IS NULL OR a.observed_state IN ('stopped','completed','failed'))",
+    )?;
+    statement.query_map([], |r| r.get(0))?.collect()
+}
+
+/// Closes the orphan items whose activity ended (§4.7), as a conflict that
+/// ended closes: the process exited, or something else stopped it.
+pub async fn close_ended_orphans(ctx: &Ctx) {
+    let ended = ctx.store.with_conn(ended_orphans).unwrap_or_default();
+    for id in ended {
+        close_and_tell(ctx, &id, &Authority::local_user(), "resolved").await;
+    }
+}
+
 /// Prefix of the ids of the pressure episodes' items.
 const PRESSURE_PREFIX: &str = "control-plane:resource_warning:pressure:";
 
@@ -800,6 +820,49 @@ pub async fn expire_approvals(ctx: &Arc<Ctx>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_orphan_item_ends_with_its_activity() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        store
+            .with_conn(|c| {
+                for (id, state) in [
+                    ("job:alive", "running"),
+                    ("job:exited", "stopped"),
+                    ("job:done", "completed"),
+                ] {
+                    c.execute(
+                        "INSERT INTO activities (id, observed_state) VALUES (?1, ?2)",
+                        params![id, state],
+                    )?;
+                }
+                for (item, activity, kind) in [
+                    ("control-plane:orphan:job:alive", "job:alive", "orphan"),
+                    ("control-plane:orphan:job:exited", "job:exited", "orphan"),
+                    ("control-plane:orphan:job:done", "job:done", "orphan"),
+                    ("control-plane:orphan:job:forgotten", "job:forgotten", "orphan"),
+                    ("control-plane:conflict:job:exited", "job:exited", "conflict"),
+                ] {
+                    c.execute(
+                        "INSERT INTO attention (id, activity_id, source, kind, state) VALUES (?1, ?2, 'control-plane', ?3, 'open')",
+                        params![item, activity, kind],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let mut ended = store.with_conn(ended_orphans).unwrap();
+        ended.sort();
+        assert_eq!(
+            ended,
+            vec![
+                "control-plane:orphan:job:done",
+                "control-plane:orphan:job:exited",
+                "control-plane:orphan:job:forgotten",
+            ],
+            "the running orphan stays open, and only orphan items close this way"
+        );
+    }
 
     fn session(id: &str, key: &str, ancestors: &str) -> (String, String, String, String) {
         (id.into(), id.into(), key.into(), ancestors.into())
