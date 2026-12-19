@@ -1,5 +1,6 @@
-//! Boot sequence: the scheduler, `cron::on-tick` (whose observers retain the
-//! scheduler's jobs, see [`crate::on_tick`]) and the console UI.
+//! Boot sequence: the scheduler, the activity provider, `cron::on-tick` (whose
+//! observers retain the scheduler's jobs, see [`crate::on_tick`]) and the
+//! console UI.
 
 use std::sync::Arc;
 
@@ -47,7 +48,8 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 /// scheduler, and its console UI.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
-    let on_tick = on_tick::register(&iii, scheduler.clone());
+    let activities = crate::activities::register(&iii);
+    let on_tick = on_tick::register(&iii, scheduler.clone(), activities);
 
     crate::ui::register(&iii);
 

@@ -29,6 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::activities::Provider;
 use crate::scheduler::{Scheduler, Ticker};
 
 pub const ON_TICK_FN: &str = "cron::on-tick";
@@ -69,8 +70,15 @@ pub struct CronTick {
 
 /// Sets the hooks of [`ON_TICK_FN`] over `scheduler` by id, then registers
 /// it, so the hooks run for every observer.
-pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>) -> FunctionRef {
-    let hooks = OnTickHooks { scheduler };
+pub fn register(
+    iii: &IIIClient,
+    scheduler: Arc<Scheduler>,
+    activities: Arc<Provider>,
+) -> FunctionRef {
+    let hooks = OnTickHooks {
+        scheduler,
+        activities,
+    };
     iii.on_observer_added_for(ON_TICK_FN, hooks.clone());
     iii.on_observer_removed_for(ON_TICK_FN, hooks);
     // Each tick goes to the observers of its expression.
@@ -114,6 +122,9 @@ fn same_expression(args: &Value, input: &Value) -> bool {
 #[derive(Clone)]
 pub struct OnTickHooks {
     scheduler: Arc<Scheduler>,
+    /// Told after the scheduler holds or has released a job, so the
+    /// schedules the control plane sees are the ones that fire.
+    activities: Arc<Provider>,
 }
 
 impl AddedHook for OnTickHooks {
@@ -123,6 +134,9 @@ impl AddedHook for OnTickHooks {
         // Retained before the ack: the first fire after the observer becomes
         // active reaches it.
         admit(&self.scheduler, obs.id(), &expression).await?;
+        self.activities
+            .scheduled(obs.id(), &expression, obs.target())
+            .await;
         tracing::info!(observer = %obs.id(), target = %obs.target(), expression = %expression, "cron::on-tick observer added");
         Ok(())
     }
@@ -130,7 +144,9 @@ impl AddedHook for OnTickHooks {
 
 impl RemovedHook for OnTickHooks {
     async fn on_removed(&self, obs: Observer) {
-        self.scheduler.release(obs.id()).await;
+        if self.scheduler.release(obs.id()).await {
+            self.activities.removed(obs.id()).await;
+        }
         tracing::info!(observer = %obs.id(), "cron::on-tick observer removed");
     }
 }

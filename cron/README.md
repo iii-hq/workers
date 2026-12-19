@@ -132,6 +132,22 @@ The event, the function's input and what its observers observe:
 A target that needs to know which schedule fired reads `observer_id` from the
 envelope, or observes with its own target per schedule.
 
+## Schedules as activities (the local control plane)
+
+Every observer of `cron::on-tick` is a scheduled task of the local control
+plane (provider `cron`, kind `schedule`, label "Scheduled task"). The worker
+registers `cron::activities::snapshot` and the private event function
+`cron::activities::on-changed`.
+
+- `external_id` is the observer's id. `name` is the cron expression (it says
+  when the task runs and is not sensitive); the attribute `target` is the
+  function the observer names, i.e. what the schedule runs.
+- `observed_state` is `waiting` while the observer is active and `stopped`
+  (`reason: "removed"`) once it is removed. After a restart of this worker the
+  engine hands the observers back and the schedules are published again.
+- No actions (a schedule belongs to whoever registered the observer) and no
+  Execution Context: the control plane makes the owner a `worker`.
+
 ## Configuration
 
 The worker has no settings. The engine passes a worker's `config:` block as
