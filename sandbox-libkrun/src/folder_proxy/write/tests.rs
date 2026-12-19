@@ -1060,18 +1060,20 @@ fn a_handle_keeps_its_file_after_a_rename_over_it() {
     assert_eq!(fs::read(e.rw.join("old")).unwrap(), b"src");
     // The moved source still walks, under its new name.
     assert_eq!(data(&e.t, s), b"src");
-    // A rmdir'd directory's listing handle reaches its fd too: Linux's own
-    // answer for a removed directory (ENOENT), not ESTALE.
+    // A rmdir'd directory's listing handle reaches its fd too: the host's
+    // own answer for a removed directory (Linux: ENOENT; APFS: empty),
+    // not ESTALE.
     let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
     let Ok(Reply::Handle(dh)) = super::super::read::opendir(&e.t, d) else {
         panic!()
     };
     rmdir(&e.t, RW, b"d").unwrap();
     let max = tree_proto::MAX_DIR_PAGE as u32;
-    assert_eq!(
-        super::super::read::readdir(&e.t, dh, 0, max),
-        Err(libc::ENOENT)
-    );
+    #[cfg(target_os = "linux")]
+    let removed = Err(libc::ENOENT);
+    #[cfg(target_os = "macos")]
+    let removed = Ok(Reply::Dir(Vec::new()));
+    assert_eq!(super::super::read::readdir(&e.t, dh, 0, max), removed);
 }
 
 #[test]

@@ -837,12 +837,19 @@ fn the_readers_abort_never_blocks_on_a_full_stream() {
         n
     };
     let mut calls = Vec::new();
-    while queued() < sndbuf {
+    'fill: while queued() < sndbuf {
         let before = queued();
         let v = view.clone();
         calls.push(thread::spawn(move || v.getattr(CTX, 6, None).unwrap_err()));
         let start = std::time::Instant::now();
         while queued() == before {
+            // macOS counts mbufs, not bytes: the stream is full before
+            // SO_SNDBUF bytes wait; a request that does not arrive is
+            // blocked on it.
+            #[cfg(target_os = "macos")]
+            if before > 0 && start.elapsed() > Duration::from_millis(500) {
+                break 'fill;
+            }
             assert!(
                 start.elapsed() < Duration::from_secs(5),
                 "a request is sent"
