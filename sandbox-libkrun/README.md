@@ -344,12 +344,16 @@ worker VM (sandboxes ignore them):
 
 ## Host prerequisites
 
-- **macOS, Apple Silicon only.** The released binary is ad-hoc signed with
-  the hardened runtime and the `com.apple.security.hypervisor` entitlement
-  only. The guest kernel is linked into the adapter (msb_krun
-  `static-krunfw`), so it loads no library of its own and needs no
-  `com.apple.security.cs.disable-library-validation`. An unsigned dev build
-  signs itself in place, with the hardened runtime too, on first run. `vm`
+- **macOS, Apple Silicon only.** The guest kernel is linked into the adapter
+  (msb_krun `static-krunfw`, built with `embed-libkrunfw`), so every VM,
+  sealed or not, boots that kernel and the adapter loads no dylib of its own.
+  The released binary is ad-hoc signed with the hardened runtime
+  (`codesign --options runtime`) and one entitlement,
+  `com.apple.security.hypervisor` (`entitlements.plist`); with no
+  `disable-library-validation`, macOS ignores `DYLD_INSERT_LIBRARIES` and the
+  other `DYLD_*` variables for it. A dev build that is not signed so (an
+  unsigned or linker-signed one) signs itself in place the same way on its
+  first VM start. A macOS build without `embed-libkrunfw` boots no VM. `vm`
   needs Hypervisor.framework: `sysctl kern.hv_support` is 1.
 - **Linux, glibc.** The Compose user needs read/write access to `/dev/kvm`
   for VMs. A jail needs no KVM (see [Boundaries](#boundaries)).
@@ -573,8 +577,11 @@ The host side differs:
   and `process-info-codesignature`, which deny default leaves open). No file
   path, no network, no fork or exec, no view of other processes.
 - **Resources.** The guest RAM and vCPUs are the caps. The memory cap is
-  not a hard limit: a watchdog in the boot owner samples the VMM's memory footprint every 0.5 s and ends the run (`MemoryOver`) after it passes `resources.memory` plus a fixed margin for the VMM; there is no swap limit. A `resources.cpus` that is not a whole number is rounded
-  up to whole vCPUs, with a warning.
+  not a hard limit: a watchdog in the boot owner samples the VMM's memory
+  footprint every 0.5 s and ends the run (`MemoryOver`, with the reason in
+  the run log) after it passes `resources.memory` plus 256 MiB for the VMM;
+  there is no swap limit. A `resources.cpus` that is not a whole number is
+  rounded up to whole vCPUs, with a warning (macOS has no CPU quota).
 - **Files.** Each grant must be on a local APFS volume, case-sensitive or not:
   any other type is S305 "a sealed grant needs a local APFS volume", with the
   type. `.iii` is hidden by name and by identity, so `.III` on a
@@ -591,6 +598,9 @@ The host side differs:
 - **The kernel.** Every VM on macOS, sealed or not, uses the kernel linked
   into the adapter: `III_LIBKRUNFW_PATH`, `~/.iii/lib` and the system and
   Homebrew folders are not read.
+- **The workspace.** The guest's workspace is a snapshot that the adapter
+  reads when the VM starts: one open descriptor per non-empty file, released
+  when the VM ends.
 
 What holds less strongly than on Linux is in [Known limits](#known-limits).
 See `src/cli/sealed_vm/PLATFORM.md`.
@@ -804,8 +814,9 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   writable mount must not hold `.iii` or the adapter's state: S001 when it
   holds Compose's state (a host root's `.iii`, made or not, so a host root
   itself; its `compose/` and the folders in that), the adapter's state, or a
-  file the adapter loads (`III_LIBKRUNFW_PATH`, `III_INIT_PATH`, the
-  libkrunfw it found, its own binary), or lies in a folder of those files.
+  file the adapter loads (`III_INIT_PATH`, its own binary, and on Linux
+  `III_LIBKRUNFW_PATH` and the libkrunfw it found), or lies in a folder of
+  those files.
   Each of these paths is resolved one part at a time, as the kernel does: a
   writable mount that holds any link or folder the resolution passes, below
   its own root, is refused too, as the guest could replace it, and so is one
@@ -994,13 +1005,20 @@ on the host is weaker):
   descriptors, and the adapter makes sealed descriptors under one lock; a
   process that the adapter starts outside that lock can get one for a short
   time.
-- Memory: not a hard limit: a watchdog in the boot owner samples the VMM's memory footprint every 0.5 s and ends the run (`MemoryOver`) after it passes `resources.memory` plus a fixed margin for the VMM; there is no swap limit. macOS can compress or swap guest pages.
+- Memory: not a hard limit: a watchdog in the boot owner samples the VMM's
+  memory footprint every 0.5 s and ends the run (`MemoryOver`) after it
+  passes `resources.memory` plus 256 MiB; there is no swap limit. macOS can
+  compress or swap guest pages.
 - CPU: no quota; the vCPU count bounds the guest, device threads are not
   capped, and a `resources.cpus` that is not a whole number is rounded up,
   with a warning.
 - Tasks: the VMM cannot fork, but its threads are not capped.
-- Grants: local APFS only; TCC-protected folders need Full Disk Access for
-  the app that runs Compose. On a case-insensitive volume a name that the
+- Grants: local APFS only. Folders under Desktop, Documents, Downloads,
+  iCloud Drive or a cloud storage folder need Full Disk Access for the app
+  that starts iii. The privacy check is by path and admission is by
+  descriptor: a process of the same user that mounts a volume over a part of
+  the path between the two can still meet a privacy prompt later. Every
+  `EPERM` of that check reads as TCC (a Seatbelt denial reads the same). On a case-insensitive volume a name that the
   guest did not list can find an object (`A` finds `a`). Every folder on the
   path to a grant must be searchable (macOS has no `O_PATH`); one that is not
   is a typed refusal. The folder proxy's Seatbelt rules name the grant roots
@@ -1008,6 +1026,22 @@ on the host is weaker):
   fail with ESTALE.
 - Exact files are not placed on `/dev/shm` (no tmpfs); Compose does not use
   that placement.
+- No `O_PATH`: through the folder proxy, an object with neither read nor
+  execute (a file) or neither search nor read (a folder) for the host user
+  is EACCES for lookup, getattr and setattr, and a listing skips it. A guest
+  that sets such a mode on its own object cannot change it back or remove it.
+- Set-group-ID: macOS clears it on a write and does not pass a parent's
+  set-group-ID to a new folder (the BSD rule; Linux keeps both). The proxy
+  keeps the host's rule.
+- The boot owner writes no drain witness: the end of the exact files is
+  proved by the boot owner's exit. A VMM that shuts a lane and then ends,
+  with its boot owner gone within 500 ms of the shut, reads as an orderly
+  end (on Linux, always a loss).
+- The undo of a failed create or mkdir, and the detach of a removed folder,
+  have a race with a host process that renames in that folder at that
+  instant; the guest cannot cause it.
+- The workspace snapshot holds one descriptor per non-empty file (at most
+  64K) until the VM ends, and its folders list no `.` and `..` entries.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
 mounted: iii-init logs the error and the VM boots without it.
