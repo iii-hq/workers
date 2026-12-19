@@ -28,6 +28,29 @@ const ENTITLEMENTS: &str = include_str!("../../../entitlements.plist");
 /// `CS_RUNTIME`: the hardened runtime flag of a code directory.
 #[cfg(any(target_os = "macos", test))]
 const CS_RUNTIME: u32 = 0x0001_0000;
+/// `CS_ADHOC`: an ad hoc signature (no certificate).
+#[cfg(any(target_os = "macos", test))]
+const CS_ADHOC: u32 = 0x0000_0002;
+/// `CS_LINKER_SIGNED`: the signature the linker adds to an arm64 build.
+#[cfg(any(target_os = "macos", test))]
+const CS_LINKER_SIGNED: u32 = 0x0002_0000;
+
+/// The system `codesign`, by its absolute path: never one that `PATH`
+/// (the engine's or the user's environment) puts first.
+#[cfg(any(target_os = "macos", test))]
+const CODESIGN: &str = "/usr/bin/codesign";
+
+/// The flags of the `CodeDirectory` line of `codesign -d --verbose=1`
+/// (`info`, its stderr); `None` when there is no such line.
+#[cfg(any(target_os = "macos", test))]
+fn code_directory_flags(info: &str) -> Option<u32> {
+    info.lines()
+        .filter(|line| line.starts_with("CodeDirectory "))
+        .flat_map(str::split_whitespace)
+        .filter_map(|word| word.strip_prefix("flags=0x"))
+        .filter_map(|hex| hex.split('(').next())
+        .find_map(|hex| u32::from_str_radix(hex, 16).ok())
+}
 
 /// The `<key>` and value of each entry of an XML plist dict, in order; a
 /// value without its whitespace (`<true/>`).
@@ -51,15 +74,37 @@ fn plist_entries(xml: &str) -> Vec<(&str, String)> {
 /// `disable-library-validation`).
 #[cfg(any(target_os = "macos", test))]
 fn signed_as_needed(info: &str, entitlements: &str) -> bool {
-    let runtime = info
-        .lines()
-        .filter(|line| line.starts_with("CodeDirectory "))
-        .flat_map(str::split_whitespace)
-        .filter_map(|word| word.strip_prefix("flags=0x"))
-        .filter_map(|hex| hex.split('(').next())
-        .filter_map(|hex| u32::from_str_radix(hex, 16).ok())
-        .any(|flags| flags & CS_RUNTIME != 0);
+    let runtime = code_directory_flags(info).is_some_and(|flags| flags & CS_RUNTIME != 0);
     runtime && plist_entries(entitlements) == plist_entries(ENTITLEMENTS)
+}
+
+/// What the self-sign does with a binary whose signature is not as needed
+/// (`info`: its `codesign -d` stderr; `None`: not signed).
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Resign {
+    /// Sign it ad hoc, in place: it is unsigned, linker-signed or ad hoc
+    /// (a dev build, or an older adapter's ad hoc signature).
+    Yes,
+    /// Refuse the VM start: a signature with a certificate (a Developer ID
+    /// build) is never replaced by an ad hoc one.
+    No(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resign(info: Option<&str>) -> Resign {
+    let Some(info) = info else {
+        return Resign::Yes;
+    };
+    match code_directory_flags(info) {
+        Some(flags) if flags & (CS_ADHOC | CS_LINKER_SIGNED) != 0 => Resign::Yes,
+        _ => Resign::No(
+            "the adapter binary has a signature with a certificate, but not the hardened \
+             runtime with exactly the com.apple.security.hypervisor entitlement; it is not \
+             signed again in place: install an adapter signed so"
+                .into(),
+        ),
+    }
 }
 
 /// Writes `bytes` to a new file at `path`, 0600; never through a link or
@@ -89,7 +134,7 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 /// `None` when it is not signed.
 #[cfg(target_os = "macos")]
 fn signature(binary: &std::path::Path) -> Result<Option<(String, String)>> {
-    let output = std::process::Command::new("codesign")
+    let output = std::process::Command::new(CODESIGN)
         .args(["-d", "--verbose=1", "--entitlements", "-", "--xml"])
         .arg(binary)
         .output()
@@ -103,22 +148,30 @@ fn signature(binary: &std::path::Path) -> Result<Option<(String, String)>> {
 }
 
 /// Ensure the binary is signed with the hardened runtime and only the
-/// hypervisor entitlement (macOS only). A binary signed otherwise (an
-/// unsigned or linker-signed dev build, or an older adapter's
-/// `disable-library-validation`) is signed again, ad hoc, in place. An
-/// error means the binary is not signed so: the caller starts no VM.
+/// hypervisor entitlement (macOS only). An unsigned, linker-signed or ad hoc
+/// binary signed otherwise (a dev build, or an older adapter's
+/// `disable-library-validation`) is signed again, ad hoc, in place; one with
+/// a certificate is refused ([`resign`]). An error means the binary is not
+/// signed so: the caller starts no VM.
 #[cfg(target_os = "macos")]
 pub fn ensure_macos_entitlements(binary: &std::path::Path) -> Result<()> {
     use std::process::Command;
 
-    if signature(binary)?.is_some_and(|(info, ents)| signed_as_needed(&info, &ents)) {
+    let found = signature(binary)?;
+    if found
+        .as_ref()
+        .is_some_and(|(info, ents)| signed_as_needed(info, ents))
+    {
         return Ok(());
+    }
+    if let Resign::No(why) = resign(found.as_ref().map(|(info, _)| info.as_str())) {
+        anyhow::bail!(why);
     }
 
     let plist_path =
         std::env::temp_dir().join(format!("iii-vm-entitlements.{}.plist", std::process::id()));
     write_new(&plist_path, ENTITLEMENTS.as_bytes())?;
-    let status = Command::new("codesign")
+    let status = Command::new(CODESIGN)
         .args([
             "--sign",
             "-",
@@ -191,5 +244,36 @@ mod tests {
         // codesign prints the plist with line breaks and indents.
         let pretty = "<plist>\n<dict>\n\t<key>com.apple.security.hypervisor</key>\n\t<true/>\n</dict>\n</plist>\n";
         assert!(signed_as_needed(runtime, pretty));
+    }
+
+    /// Review G6 L3: `codesign` by its absolute path, never from `PATH`.
+    #[test]
+    fn codesign_runs_by_its_absolute_path() {
+        assert_eq!(CODESIGN, "/usr/bin/codesign");
+        let source = include_str!("platform.rs");
+        let call = ["Command::new(", "\"codesign\")"].concat();
+        assert!(!source.contains(&call), "a codesign call by name");
+    }
+
+    /// Review G6 L3: only an unsigned, linker-signed or ad hoc binary is
+    /// signed again; a certificate signature (Developer ID) is refused.
+    #[test]
+    fn only_an_ad_hoc_or_missing_signature_is_replaced() {
+        assert_eq!(resign(None), Resign::Yes);
+        for info in [
+            "CodeDirectory v=20400 size=9 flags=0x20002(adhoc,linker-signed) hashes=1+0\n",
+            "CodeDirectory v=20400 size=9 flags=0x2(adhoc) hashes=1+7\n",
+            "CodeDirectory v=20500 size=9 flags=0x10002(adhoc,runtime) hashes=1+7\n",
+        ] {
+            assert_eq!(resign(Some(info)), Resign::Yes, "{info}");
+        }
+        for info in [
+            "Executable=/x\nCodeDirectory v=20500 size=9 flags=0x10000(runtime) hashes=1+7\n",
+            "CodeDirectory v=20400 size=9 flags=0x0(none) hashes=1+7\n",
+            // No CodeDirectory line: no proof that it is ad hoc.
+            "Executable=/a/flags=0x2 b\n",
+        ] {
+            assert!(matches!(resign(Some(info)), Resign::No(_)), "{info}");
+        }
     }
 }

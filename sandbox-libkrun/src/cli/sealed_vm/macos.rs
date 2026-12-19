@@ -42,10 +42,12 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 mod bootfs;
 mod confine;
 mod install;
+mod ready;
 mod snapshot;
 
 pub(super) use confine::deny_attach_first;
 pub(super) use install::install;
+pub(super) use ready::{PROFILE_CHECK_MODE, profile_child, start_checks};
 
 /// CoreFoundation sets this one variable in every process that loads it
 /// (at load, before `main`), also after an exec with an empty environment.
@@ -68,8 +70,9 @@ unsafe extern "C" {
 /// process has `com.apple.security.hypervisor`; the embedded init and the
 /// static kernel. Apple Silicon is the `sealed_hvf` cfg itself. The VMM
 /// profile is a constant of this build (its unit test compiles it on the
-/// Mac); at run time a refusal is the `F` stage. The proxy profile and the
-/// state folder rules are agents C2 and A/C1.
+/// Mac); at run time a refusal is the `F` stage. Checks 5 (both profiles
+/// compile, in a short child) and 6 (the state folder rules) are
+/// [`start_checks`], for `adapter::info` and the start, not the boot owner.
 pub(super) fn prerequisites() -> io::Result<()> {
     // The one reading of `kern.hv_support` (agent D): `adapter::info`
     // and this check never disagree.

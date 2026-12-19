@@ -345,7 +345,11 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     calls = []
-    signed = "CodeDirectory v=20500 size=9 flags=0x10002(adhoc,runtime) hashes=1+7\n<key>com.apple.security.hypervisor</key>"
+    signed = (
+        "CodeDirectory v=20500 size=9 flags=0x10002(adhoc,runtime) hashes=1+7\n"
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        "<key>com.apple.security.hypervisor</key><true/></dict></plist>"
+    )
     codesign_report = [signed]
 
     def fake_check_output(command, **kwargs):
@@ -384,9 +388,18 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     with pytest.raises(SystemExit, match="hardened runtime"):
         build(args)
     # An entitlement beyond the file's undoes the runtime.
-    codesign_report[0] = signed + "<key>com.apple.security.cs.allow-dyld-environment-variables</key>"
+    extra = "<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/></dict>"
+    codesign_report[0] = signed.replace("</dict>", extra)
     with pytest.raises(SystemExit, match="exactly the entitlements"):
         build(args)
+    # The same key with another value or type: the adapter's run-time check refuses it, so the release does.
+    for value in ("<false/>", "<integer>1</integer>", "<string>true</string>"):
+        codesign_report[0] = signed.replace("<true/>", value)
+        with pytest.raises(SystemExit, match="exactly the entitlements"):
+            build(args)
+    # The plist as codesign prints it (line breaks, indents) passes.
+    codesign_report[0] = signed.replace("<dict>", "<dict>\n\t").replace("<true/>", "\n\t<true/>\n")
+    build(args)
 
 
 def test_the_libkrun_entitlements_are_the_hypervisor_only() -> None:

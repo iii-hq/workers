@@ -3020,6 +3020,31 @@ fn with_notes(error: String, notes: &[String]) -> String {
     format!("{error} ({})", notes.join("; "))
 }
 
+/// macOS, design 3.5 check 6: why the adapter state folders of this user
+/// (`~/.iii/sandbox/workers`, as [`WorkerVms::from_env`] places them) fail
+/// the owner, mode and ACL rules that each start applies
+/// (`state_dir::ensure`, the same walk, so the same refusal); `None` when
+/// they pass. A unit test reaches a real home only through
+/// [`TEST_STATE_HOME`] (else `None`).
+#[cfg(sealed_hvf)]
+pub(crate) fn home_state_refusal() -> Option<String> {
+    #[cfg(not(test))]
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    #[cfg(test)]
+    let home = TEST_STATE_HOME.with(|home| home.borrow().clone())?;
+    let root = home.join(".iii/sandbox");
+    state_dir::ensure(&root, &root.join("workers"))
+        .err()
+        .map(|e| e.to_string())
+}
+
+#[cfg(all(test, sealed_hvf))]
+thread_local! {
+    /// The home of [`home_state_refusal`] in this test thread.
+    pub(crate) static TEST_STATE_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Whether a sealed start finds a backend on this host: a sealed VM, else a jail.
 pub fn sealed_backend_supported() -> bool {
     sealed_start::supported()
