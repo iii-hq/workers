@@ -26,7 +26,7 @@ pub(super) use index::FOREIGN_FS;
 pub(super) use index::FolderRoot;
 use index::{RootSet, Witness};
 use ledger::Record;
-pub(super) use ledger::{Marker, launch_key, wait_build_child};
+pub(super) use ledger::{Marker, launch_key, spawn_build_child, wait_build_child};
 
 pub(super) enum ReservationPins<'a> {
     Direct(&'a PinnedMountSet),
@@ -654,6 +654,8 @@ impl WorkerVms {
         }
         // Smoke case 47: a claim whose run ended with its adapter is released.
         let kept = ended::reclaim(&self.base, &mut released)?;
+        // R7 soak S1: so is the record of a build whose adapter is gone.
+        let writers = ledger::reclaim_writers(&self.base)?;
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
             return Err(ledger::full("sealed generations with a write claim"));
@@ -709,11 +711,17 @@ impl WorkerVms {
             batch.hold(scope);
         }
         let mine = RootSet::of(roots);
-        for record in records.into_iter().chain(ledger::writers(&self.base)?) {
+        let writers = writers.into_iter().map(|(record, why)| (record, Some(why)));
+        for (record, writer) in records.into_iter().map(|r| (r, None)).chain(writers) {
             if record.vm == vm {
-                return Err(refused(match kept.iter().find(|(_, id)| *id == vm) {
-                    Some((refusal, _)) => refusal,
-                    None => "state key already has a write generation",
+                // A writer's refusal names its record; a seal's, its claim.
+                const HELD: &str = "state key already has a write generation";
+                return Err(refused(&match &writer {
+                    Some(writer) => writer.refusal(HELD),
+                    None => match kept.iter().find(|(_, id)| *id == vm) {
+                        Some((refusal, _)) => refusal.clone(),
+                        None => HELD.into(),
+                    },
                 }));
             }
             if !writes && roots.is_empty() {
@@ -745,7 +753,12 @@ impl WorkerVms {
             if !writes {
                 continue;
             }
-            for w in record.scopes()? {
+            // R7 soak S1: a writer's refusal names its record.
+            let scopes = record.scopes().map_err(|e| match &writer {
+                Some(writer) => refused(&writer.refusal("unproved writer footprint")),
+                None => e,
+            })?;
+            for w in scopes {
                 batch.compare(&w, false)?;
                 batch.audit(self, &w)?;
             }

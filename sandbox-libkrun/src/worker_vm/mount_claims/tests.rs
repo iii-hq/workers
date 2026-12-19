@@ -14,6 +14,9 @@ use crate::wire::scoped_auth_token;
 #[cfg(target_os = "linux")]
 use crate::wire::{SealMount, SealMountKind};
 
+#[cfg(target_os = "linux")]
+mod writers;
+
 fn manager(root: &Path) -> WorkerVms {
     WorkerVms::new(
         root.join("control"),

@@ -807,9 +807,10 @@ const VM_ENTRIES: &[(&str, Entry)] = &[
 ];
 
 /// Rev 3.6h: the entries of the state folder the adapter itself uses. The
-/// claim records in `SEALS` and the `.active-build-writer-<n>` records have
-/// variable names: made with O_EXCL, and read only when a regular 0600 file
-/// of this user with one name.
+/// claim records in `SEALS`, the `.active-build-writer-<n>` records and the
+/// `.active-build-owner-<n>` and `.active-build-child-<n>` records beside
+/// them have variable names: made with O_EXCL (or linked whole, R7 soak S1),
+/// and read only when a regular 0600 file of this user with one name.
 const STATE_ENTRIES: &[(&str, Entry)] = &[
     (super::mount_claims::SEALED_INSTANCES, Entry::Folder),
     (super::mount_claims::SEALS, Entry::Folder),
