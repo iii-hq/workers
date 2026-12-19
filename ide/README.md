@@ -718,6 +718,15 @@ Every background job (`shell::exec_bg`) is a `shell.job` activity of the local c
 - `shell::kill-session-jobs` takes an optional `except_job_ids` (jobs not killed) and also drops the
   session's queued jobs.
 
+### Work sent from iii cloud (`shell::activities::start`)
+
+`shell.job` declares a closed `start_input`: `{command (required), args?: string[], cwd?, timeout_ms?}`;
+never `env` or stdin. The control plane calls `start` (no other caller) with the project's folders:
+the job runs in the first folder, `cwd` is relative to it and refused when absolute, with `..`, or
+when it leaves the folder after symlinks. The job id is `order-<order_id>`, so a repeat of the order
+returns the same job. The job is the person's: no agent context and no admission request (the
+control plane ran admission already). Folders never enter records or events.
+
 ## Hot-reload
 
 When the `configuration` worker pushes an updated config, the shell worker swaps in the new security policy and fs backend atomically. A few things to know:

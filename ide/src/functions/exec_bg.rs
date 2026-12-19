@@ -151,6 +151,36 @@ async fn ask_admission(
     Ok((activity, false))
 }
 
+/// Starts a host job for a person (work sent from iii cloud): no agent
+/// context, so admission is never asked (the control plane ran it already).
+pub(crate) async fn start_for_person(
+    cfg: Arc<ShellConfig>,
+    req: ExecBgRequest,
+) -> Result<ExecBgResponse, String> {
+    struct NoAdmission;
+    #[async_trait]
+    impl Admission for NoAdmission {
+        async fn decide(&self, _: AdmissionRequest) -> AdmissionDecision {
+            AdmissionDecision::unavailable()
+        }
+        async fn release(&self, _: &str) {}
+    }
+    struct NoForward;
+    #[async_trait]
+    impl CallFwd for NoForward {
+        async fn call(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, iii_sdk::errors::Error> {
+            Err(iii_sdk::errors::Error::Handler(
+                "work from iii cloud runs on the host".into(),
+            ))
+        }
+    }
+    start_job(cfg, Arc::new(NoForward), &NoAdmission, req).await
+}
+
 async fn start_job(
     cfg: Arc<ShellConfig>,
     fwd: Arc<dyn CallFwd>,

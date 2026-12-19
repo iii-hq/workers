@@ -515,7 +515,13 @@ async fn main() -> Result<()> {
 
     // The activity provider of the local control plane: every background job
     // is a `shell.job` activity (`shell::activities::*`).
-    activities::register(&iii);
+    activities::register(&iii, {
+        let st = state.clone();
+        std::sync::Arc::new(move || {
+            let st = st.clone();
+            Box::pin(async move { st.runtime.read().await.config.clone() })
+        })
+    });
 
     // Durable per-session change history: harness hooks on shell/coder
     // writes, read back by shell::turns::list / shell::turns::get.
