@@ -344,6 +344,40 @@ fn a_jail_claim_whose_start_was_cut_is_released() {
     }
 }
 
+/// The same witnesses keep the claim while the adapter, the folder proxy or
+/// the boot owner of the run runs.
+#[test]
+fn a_jail_claim_whose_start_was_cut_is_kept_while_a_process_of_its_run_runs() {
+    for alive in [OWNER, PROXY, BOOT] {
+        let case = Case::new();
+        let stage = case.left();
+        let mut running = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        for name in [OWNER, PROXY, BOOT] {
+            let who = if name == alive {
+                Identity::of(running.id()).unwrap()
+            } else {
+                ended()
+            };
+            record(&stage, name, Some(&who));
+        }
+        witnesses(&stage, SealBoundary::Jail, true);
+        let error = refusal(&case);
+        let named = match alive {
+            OWNER => format!("the adapter process {} that holds it", running.id()),
+            _ => format!("a process of its run (pid {}) still runs", running.id()),
+        };
+        assert!(error.contains(&named), "{alive}: {error}");
+        assert!(stage.exists() && case.claim().exists());
+        running.kill().unwrap();
+        running.wait().unwrap();
+        drop(case.reserve(&case.manager()).unwrap());
+        assert!(!stage.exists(), "{alive}");
+    }
+}
+
 /// The same failed drain keeps the claim while a process of the run runs,
 /// or when the leaf was not retired after it.
 #[test]

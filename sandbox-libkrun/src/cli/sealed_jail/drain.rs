@@ -255,14 +255,15 @@ impl LeafOwner {
 /// namespaces before its cgroup, so a retired leaf (killed, seen empty,
 /// removed) ended those namespaces and the FUSE stages mounted in them. The
 /// launcher makes its mount namespace in a new user namespace and private
-/// before its first stage: no stage is in the host's. In `linux::run` a
-/// leaf is retired only after the stage helpers were dropped (killed and
-/// reaped: `Helper::drop`): in the cleanup, in `Group::drop` after an error,
-/// or for an install refused before the first helper. A boot owner killed
-/// before it retired the leaf leaves the leaf allocating: not an end. The
-/// caller proves the boot owner, the folder proxy and the adapter (the
-/// exact-file owner) gone: no process is left that holds a host descriptor
-/// of a grant.
+/// before its first stage: no stage is in the host's (the mount check sees
+/// only this adapter's own namespace: an extra check, not the proof). In
+/// `linux::run` a leaf is retired only after the stage helpers were dropped
+/// (killed and reaped: `Helper::drop`): in the cleanup, in `Group::drop`
+/// after an error, or for an install refused before the first helper (a
+/// test there keeps this order). A boot owner killed before it retired the
+/// leaf leaves the leaf allocating: not an end. The caller proves the boot
+/// owner, the folder proxy and the adapter (the exact-file owner) gone: no
+/// process is left that holds a host descriptor of a grant.
 pub(crate) fn ended_without_leaf(scratch: &File, vm_id: &str) -> Result<(), &'static str> {
     ended(scratch, vm_id, || nothing_mounted_in(scratch))
 }

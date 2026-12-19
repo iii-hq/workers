@@ -153,8 +153,9 @@ VMs. The feature comes with two routes:
   boot owner started its stage helpers (a kill of the adapter alone), leaves
   no unmount receipt; there the run's leaf, retired by the boot owner after
   it, is the proof: every process of the jail ran in that leaf, the boot
-  owner retires it only after it killed every stage helper, and no mount
-  point may be in the staging folder. A boot owner killed before it retired
+  owner retires it only after it killed every stage helper, and, as an
+  extra check, no mount point of the adapter's own mount namespace may be in
+  the staging folder. A boot owner killed before it retired
   the leaf (a kill of the whole unit at once, or of the adapter and the boot
   owner, or a stop timeout) proves nothing. Else
   the start of that key is S501 "state key already has a write generation",

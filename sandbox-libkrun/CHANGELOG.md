@@ -403,7 +403,9 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   folder proxy and the boot owner are gone: the boot owner retires the leaf
   only after the helpers, and every process of the jail's namespaces ran in
   that leaf. For this case and for a failure written at the run's end, the
-  claim also stays while a mount point is in the run's staging folder. A
+  claim also stays while a mount point of the adapter's own mount namespace
+  is in the run's staging folder (an extra check: the stages are only in
+  the jail's namespaces). A
   boot owner killed before it retired the leaf (a kill of the whole unit, or
   of the adapter and the boot owner at once) still keeps the claim, with
   the refusal's remedy. The `iii-jail` launcher is unchanged: no root step
