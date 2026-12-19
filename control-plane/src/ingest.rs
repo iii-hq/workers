@@ -181,6 +181,9 @@ pub fn upsert(
             }
         }
     }
+    if is_terminal(&new_state) {
+        crate::leases::release_activity(conn, &record.id, now)?;
+    }
     // Children that arrived before this one learn their owner now.
     rederive_children(conn, &record.id, now, out)?;
     out.changed += 1;

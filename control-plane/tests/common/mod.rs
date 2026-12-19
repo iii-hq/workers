@@ -117,6 +117,10 @@ impl ControlPlane {
         );
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     /// Kills the process (no clean shutdown): the crash case.
     pub fn kill(&mut self) {
         if let Some(mut child) = self.child.take() {

@@ -63,7 +63,7 @@ async fn a_person_previews_executes_and_the_audit_remembers() {
     );
 
     // The provider stopped it and said so by event.
-    let stopped = until(5, || async {
+    let _stopped = until(5, || async {
         let got = call(
             &caller,
             "control-plane::activities::get",

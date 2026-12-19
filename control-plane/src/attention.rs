@@ -132,6 +132,36 @@ pub async fn request_approval(
     Ok(id)
 }
 
+/// An active activity nobody publishes or owns any more.
+pub async fn orphan(ctx: &Arc<Ctx>, activity_id: &str, why: &str) -> Result<(), StoreError> {
+    let name = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COALESCE(name,'') FROM activities WHERE id = ?1",
+                [activity_id],
+                |r| r.get::<_, String>(0),
+            )
+        })
+        .unwrap_or_default();
+    raise(
+        ctx,
+        item(
+            format!("control-plane:orphan:{activity_id}"),
+            Some(activity_id.to_owned()),
+            "orphan",
+            AttentionSeverity::Info,
+            format!("{name} is running with no owner"),
+            why.to_owned(),
+            vec![
+                action("stop", "Stop", Some("danger")),
+                action("keep", "Keep", None),
+            ],
+        ),
+    )
+    .await
+}
+
 /// An activity that did not reach the state a command asked for.
 pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id: &str) {
     let now = now_ms();
