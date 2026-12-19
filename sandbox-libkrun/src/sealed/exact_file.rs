@@ -107,6 +107,11 @@ mod limit_tests {
             unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) },
             0
         );
+        // macOS: the kernel's per-process cap bounds the hard limit.
+        #[cfg(target_os = "macos")]
+        {
+            before.rlim_max = before.rlim_max.min(max_files_per_process().unwrap());
+        }
         if before.rlim_max >= 2 * 1024 + 256 {
             reserve_descriptors(1024).unwrap();
             let mut after = before;
