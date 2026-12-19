@@ -129,7 +129,8 @@ pub struct Lifeline {
 /// macOS has no `pipe2`, so there is a tiny window between `pipe()` and the
 /// CLOEXEC fcntls where a concurrent spawn on another thread could inherit
 /// both ends, which would delay the child's EOF until that bystander also
-/// exits. The pid-poll backstop covers that case: [`LIFELINE_SPAWNER_PID_ENV`]
+/// exits. `platform::pipe` closes it for every spawn that takes
+/// `platform::fd_lock`. The pid-poll backstop covers that case: [`LIFELINE_SPAWNER_PID_ENV`]
 /// is set here and consumed by `__vm-boot`'s [`blocking_wait_pid_gone`]
 /// thread.
 #[cfg(unix)]
@@ -157,6 +158,14 @@ fn new_cloexec_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::Own
     {
         let (r, w) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)?;
         Ok((r, w))
+    }
+    // macOS: `platform::pipe` makes both ends under the descriptor lock
+    // (P40), closing the window for every spawn that takes that lock too.
+    // Until that body lands (`Unsupported`), pipe then fcntl.
+    #[cfg(target_os = "macos")]
+    match crate::sealed::platform::pipe() {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => (),
+        made => return made,
     }
     #[cfg(not(target_os = "linux"))]
     {

@@ -3,15 +3,21 @@
 
 //! The locked nix build does not expose sendmsg/recvmsg. In particular, a truncated
 //! ancillary message is not an empty one: Linux may have installed a prefix of the fds.
+//! macOS receives through `platform::recv_fds` (no `MSG_CMSG_CLOEXEC` there).
 
 use super::*;
-use std::mem::{size_of, size_of_val, zeroed};
+#[cfg(target_os = "linux")]
+use std::mem::size_of;
+use std::mem::{size_of_val, zeroed};
+#[cfg(target_os = "linux")]
 use std::os::fd::FromRawFd;
 use std::ptr;
 
 // Linux cmsghdr is aligned to usize. Round up the control buffer, but give the kernel
 // only CMSG_SPACE bytes. It can fit an extra int in alignment padding; adopt it too.
+#[cfg(target_os = "linux")]
 const SPACE: usize = unsafe { libc::CMSG_SPACE((MAX_MOUNTS * size_of::<RawFd>()) as _) } as usize;
+#[cfg(target_os = "linux")]
 type Control = [usize; SPACE.div_ceil(size_of::<usize>())];
 
 /// Data and rights must make up a single datagram, or a one-byte marker on a
@@ -59,6 +65,17 @@ pub(crate) fn send(socket: &impl AsRawFd, data: &[u8], fds: &[RawFd]) -> io::Res
     }
 }
 
+/// macOS: `recvmsg`, then close-on-exec under the descriptor lock
+/// (`platform::recv_fds`, at most `platform::MAX_RECEIVED_FDS`).
+#[cfg(sealed_hvf)]
+pub(crate) fn receive(socket: &impl AsRawFd, data: &mut [u8]) -> io::Result<(usize, Vec<File>)> {
+    // SAFETY: the caller's socket stays open for this call.
+    let socket = unsafe { std::os::fd::BorrowedFd::borrow_raw(socket.as_raw_fd()) };
+    let (n, fds) = crate::sealed::platform::recv_fds(socket, data)?;
+    Ok((n, fds.into_iter().map(File::from).collect()))
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn receive(socket: &impl AsRawFd, data: &mut [u8]) -> io::Result<(usize, Vec<File>)> {
     let mut files = Vec::with_capacity(MAX_MOUNTS + 1);
     let mut control: Control = [0; _];

@@ -3,7 +3,7 @@
 
 use super::*;
 use nix::fcntl::FdFlag;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 use std::os::fd::OwnedFd;
 use tokio::process::Command;
 
@@ -34,7 +34,7 @@ impl BootEndpoints {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl Endpoints {
     /// Trusted boot entry takes exclusive ownership of the two inherited fds exactly once,
     /// before starting threads or children. Never adopt numbers supplied by worker code.

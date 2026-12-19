@@ -305,9 +305,21 @@ fn identity(fd: BorrowedFd<'_>) -> Result<Id, SandboxError> {
     })
 }
 
+/// macOS: `fstat` and the volume's `f_fsid` (`platform::mount_id`); a user
+/// cannot make a bind view there. `dev` as std's `MetadataExt::dev` gives it.
+#[cfg(target_os = "macos")]
+fn identity(fd: BorrowedFd<'_>) -> Result<Id, SandboxError> {
+    let st = nix::sys::stat::fstat(fd).map_err(|_| unknown())?;
+    Ok(Id {
+        dev: st.st_dev as u64,
+        ino: st.st_ino,
+        mount: crate::sealed::platform::mount_id(fd).map_err(|_| unknown())?,
+    })
+}
+
 // Device numbers alone do not distinguish bind views. Keep ordinary build authorization on
 // these hosts, but do not turn missing mount-view evidence into a positive reservation.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn identity(_: BorrowedFd<'_>) -> Result<Id, SandboxError> {
     Err(refused(
         "sealed write overlap proof requires Linux mount-view identity",
@@ -523,6 +535,13 @@ impl Witness {
                     "writable overlap index requires a supported local filesystem",
                 ));
             }
+        }
+        // macOS: a local APFS volume only (no folder hard links there).
+        #[cfg(target_os = "macos")]
+        if !matches!(crate::sealed::platform::fs_refusal(fd.as_fd()), Ok(None)) {
+            return Err(refused(
+                "writable overlap index requires a supported local filesystem",
+            ));
         }
         audit(
             &fd,
@@ -751,7 +770,7 @@ mod trust_tests {
 
     /// Review L4: the control witness names the folder that was proven and
     /// locked, not one a path resolves to later.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_state_witness_must_end_at_the_proven_folder() {
         use super::Witness;

@@ -350,6 +350,12 @@ fn boot_command_with(
     if let Some((key, value)) = dev_key {
         cmd.env(key, value);
     }
+    // P42 test knob (macOS, test and dev builds only): the boot owner runs
+    // the watchdog and has a clean environment.
+    #[cfg(all(debug_assertions, sealed_hvf))]
+    if let Some(mib) = std::env::var_os(crate::sealed::limits::OVERHEAD_ENV) {
+        cmd.env(crate::sealed::limits::OVERHEAD_ENV, mib);
+    }
     Ok(cmd)
 }
 
@@ -668,6 +674,16 @@ impl WorkerVms {
         // writable (R7 rev 3); the proxy admits each host folder (R10). The
         // exact files pass the unchanged file-grant checks.
         let (folders, files) = admitted_mounts(mounts);
+        // R8: off Linux, a folder or file grant needs the run's folder proxy
+        // and exact-file owner (agent C2). Until they are here, refuse the
+        // start: never a grant without its mediation, never one dropped.
+        #[cfg(not(target_os = "linux"))]
+        if !mounts.is_empty() {
+            return Err(SandboxError::BoundaryUnavailable(
+                "sealed folder and file grants need the folder proxy, not available on this platform yet"
+                    .into(),
+            ));
+        }
         let folder_slots = folder_slots(&folders);
         // Only a project token grants a writable mount, folder or file.
         if authority == MountAuthority::Scoped && mounts.iter().any(|m| !m.read_only) {
