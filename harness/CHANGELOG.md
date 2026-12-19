@@ -95,6 +95,16 @@
 
 ### Fixed
 
+- A whole-stack kill no longer breaks a session for good. The state worker saves the turn
+  record on a timer, so a kill could roll it back a step while the transcript kept the step's
+  reply and the results of its calls. The redelivered step then generated again over that reply
+  and left the results without their call, which the OpenAI Responses backend rejects on every
+  later request. Now a step whose reply already has a logged call result replays that reply and
+  rebuilds the lost call checkpoints from the transcript, without generating or running anything
+  again. A call that may have been running at the kill closes as interrupted. A delivery ahead of
+  the record runs the record's step at once instead of waiting about two minutes for the orphan
+  redrive. A request never carries a function result without an earlier call, so a session
+  already broken this way continues.
 - A restart during delivery no longer loses a queued message. The harness keeps the row until
   the transcript accepts it and retries a failed deletion once. If cleanup still fails or the
   worker stops after appending, the console may show an already delivered row until the next
