@@ -209,6 +209,10 @@ impl Shared {
     fn close(&self) {
         self.fail_all();
         let _ = self.stream.shutdown(Shutdown::Both);
+        // macOS: once the read side is shut (the proxy's EOF), SHUT_RDWR
+        // fails (ENOTCONN) and shuts nothing; SHUT_WR alone still works.
+        #[cfg(target_os = "macos")]
+        let _ = self.stream.shutdown(Shutdown::Write);
     }
 
     /// The real tail of a cut frame, then `ABORT`, then the end of the

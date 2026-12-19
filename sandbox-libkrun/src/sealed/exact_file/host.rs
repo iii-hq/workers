@@ -172,9 +172,17 @@ impl Channels {
                 self.failure.send_replace(true);
             }
         }
-        let stop = |s: &UnixStream| match s.shutdown(Shutdown::Both) {
-            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
-            result => result,
+        let stop = |s: &UnixStream| {
+            let both = s.shutdown(Shutdown::Both);
+            // macOS: after the peer's SHUT_WR (our read side is shut),
+            // SHUT_RDWR fails (ENOTCONN) and shuts nothing: the peer would
+            // see no EOF. SHUT_WR alone still works.
+            #[cfg(target_os = "macos")]
+            let _ = s.shutdown(Shutdown::Write);
+            match both {
+                Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+                result => result,
+            }
         };
         stop(&self.ctrl).and(stop(&self.bytes))
     }

@@ -32,6 +32,13 @@ impl Wire {
         for lane in [&self.control, &self.data] {
             // SAFETY: shutdown only changes the state of a live socket.
             unsafe { libc::shutdown(lane.as_raw_fd(), libc::SHUT_RDWR) };
+            // macOS: SHUT_RDWR fails (ENOTCONN) and shuts nothing once the
+            // read side is shut (the peer's EOF); SHUT_WR alone still works.
+            #[cfg(target_os = "macos")]
+            // SAFETY: as above.
+            unsafe {
+                libc::shutdown(lane.as_raw_fd(), libc::SHUT_WR)
+            };
         }
     }
     /// The owner's hello (`host::HELLO`): every slot's mode. Another

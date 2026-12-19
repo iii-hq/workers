@@ -679,6 +679,9 @@ impl Drop for FolderProxy {
         #[cfg(target_os = "macos")]
         self.pidfd.reaping();
         let _ = self.control.shutdown(Shutdown::Both);
+        // macOS: after the proxy's EOF, SHUT_RDWR shuts nothing.
+        #[cfg(target_os = "macos")]
+        let _ = self.control.shutdown(Shutdown::Write);
         std::thread::spawn(move || {
             let end = std::time::Instant::now() + PROXY_LIMIT;
             while std::time::Instant::now() < end {
