@@ -449,7 +449,9 @@ async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provi
     assert_eq!(off["accept_work"]["enabled"], false);
     assert_eq!(off["history_sync"], false);
     // Each turn-on is dated, so the iii-cloud worker sees off-and-on again however quick it was.
-    let first = on["sharing_since"].as_i64().expect("sharing_since while sharing");
+    let first = on["sharing_since"]
+        .as_i64()
+        .expect("sharing_since while sharing");
     assert!(off["sharing_since"].is_null(), "{off}");
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let again = call(
@@ -467,10 +469,17 @@ async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provi
     )
     .await
     .unwrap();
-    assert_eq!(kept["sharing_since"], again["sharing_since"], "a change while on is not a turn-on");
-    call(&w.person, "control-plane::federation::set", json!({ "sharing": false }))
-        .await
-        .unwrap();
+    assert_eq!(
+        kept["sharing_since"], again["sharing_since"],
+        "a change while on is not a turn-on"
+    );
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": false }),
+    )
+    .await
+    .unwrap();
     // iii cloud is not a person: it cannot call `set`, `budgets` or `execute` as another worker.
     let intruder = call(
         &w.person,
