@@ -105,9 +105,19 @@ fn has_hypervisor_entitlement() -> bool {
 
 /// `CS_OPS_STATUS` of this process has `CS_VALID` and `CS_RUNTIME`.
 fn hardened_runtime() -> bool {
-    const CS_OPS_STATUS: libc::c_uint = 0;
+    runtime_flags(code_signing_status())
+}
+
+/// `CS_VALID` and `CS_RUNTIME` both set; no answer is `false`.
+fn runtime_flags(status: Option<u32>) -> bool {
     const CS_VALID: u32 = 0x0000_0001;
     const CS_RUNTIME: u32 = 0x0001_0000;
+    status.is_some_and(|flags| flags & (CS_VALID | CS_RUNTIME) == CS_VALID | CS_RUNTIME)
+}
+
+/// `CS_OPS_STATUS` of this process.
+fn code_signing_status() -> Option<u32> {
+    const CS_OPS_STATUS: libc::c_uint = 0;
     let mut flags: u32 = 0;
     // SAFETY: a writable u32 of its own size, for this process.
     let rc = unsafe {
@@ -118,7 +128,7 @@ fn hardened_runtime() -> bool {
             size_of::<u32>(),
         )
     };
-    rc == 0 && flags & (CS_VALID | CS_RUNTIME) == CS_VALID | CS_RUNTIME
+    (rc == 0).then_some(flags)
 }
 
 /// This process's entitlements plist (XML), `None` if it has none.
@@ -144,8 +154,8 @@ fn entitlements() -> Option<String> {
 }
 
 /// The plist's one dictionary holds exactly the hypervisor key, `<true/>`.
-/// Whitespace between tags is ignored; anything else (another key, a nested
-/// value, a comment, a second dictionary) is `false`.
+/// Whitespace between tags is ignored, never inside one; anything else
+/// (another key, a nested value, a comment, a second dictionary) is `false`.
 fn only_hypervisor(xml: &str) -> bool {
     const EXACT: &str = "<key>com.apple.security.hypervisor</key><true/>";
     let (Some(start), Some(end)) = (xml.find("<dict>"), xml.rfind("</dict>")) else {
@@ -154,7 +164,11 @@ fn only_hypervisor(xml: &str) -> bool {
     let Some(inner) = xml.get(start + "<dict>".len()..end) else {
         return false;
     };
-    inner.split_whitespace().collect::<String>() == EXACT
+    let parts: Vec<&str> = inner.split_whitespace().collect();
+    parts
+        .windows(2)
+        .all(|w| w[0].ends_with('>') && w[1].starts_with('<'))
+        && parts.concat() == EXACT
 }
 
 /// Writes one progress byte to the boot owner (stdout, a private pipe).
@@ -470,18 +484,39 @@ mod tests {
             plist(&format!("{hv}<key>a</key><dict>{hv}</dict>")),
             plist(&format!("{hv}<!-- x -->")),
             "<key>com.apple.security.hypervisor</key><true/>".to_owned(),
+            plist("<key>com.apple.security. hypervisor</key><true/>"),
+            plist("<key>com.apple.security.hypervisor</key><true />"),
         ] {
             assert!(!only_hypervisor(&refused), "{refused}");
         }
     }
 
-    /// The test binary is signed by the linker only (no hardened runtime, no
-    /// entitlement): the check refuses it, so no seal is offered.
     #[test]
-    fn an_unsigned_build_has_no_seal() {
-        assert!(!hardened_runtime());
-        assert!(!has_hypervisor_entitlement());
-        assert!(prerequisites().is_err());
+    fn the_runtime_needs_valid_and_hardened() {
+        assert!(runtime_flags(Some(0x0001_0001)));
+        assert!(runtime_flags(Some(0x0001_0001 | 0x0000_0300)));
+        for refused in [None, Some(0), Some(0x0000_0001), Some(0x0001_0000)] {
+            assert!(!runtime_flags(refused), "{refused:?}");
+        }
+    }
+
+    /// A test build is signed by the linker only (no hardened runtime, no
+    /// entitlement), so it gets no seal. A test of the VM command re-signs
+    /// the test binary on disk (`ensure_macos_entitlements`); a later run of
+    /// that same binary is runtime-signed. Either way the check agrees with
+    /// the signature this process runs with.
+    #[test]
+    fn the_live_check_follows_the_signature() {
+        let signed = hardened_runtime();
+        assert!(code_signing_status().is_some());
+        assert_eq!(
+            has_hypervisor_entitlement(),
+            signed && entitlements().is_some_and(|xml| only_hypervisor(&xml))
+        );
+        if !signed {
+            assert!(!has_hypervisor_entitlement());
+            assert!(prerequisites().is_err());
+        }
     }
 
     /// A tiny EROFS root: the folders the sealed init expects.

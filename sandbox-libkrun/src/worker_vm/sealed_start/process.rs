@@ -37,7 +37,8 @@ const REAP_WAIT: Duration = Duration::from_secs(30);
 /// run's end. The stop's escalation (`reap_boot`) still kills. Once the
 /// adapter has let go, only the boot owner's own bounds (`RETIRE_DEADLINE`)
 /// and the supervisor's group kill (Compose's) end it; while it lives, a later
-/// start of its key is refused and names it.
+/// start of its key is refused and names it. macOS has no leaf: at the
+/// lifeline's end the boot owner kills its VMM and leaves.
 pub(super) const BOOT_KILL_ON_DROP: bool = false;
 
 enum Phase {
