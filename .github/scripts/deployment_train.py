@@ -480,6 +480,12 @@ def build_oci_layout(*, context: Path, dockerfile: Path, platforms: list[object]
     return f"sha256:{sha256(index)}"
 
 
+# Workers whose Linux units stay on the GitHub-hosted pool whatever
+# vars.RELEASE_LINUX_BUILD_RUNNER says: the signed door's release key signs
+# sandbox-libkrun's Linux bytes, so they build only on fresh GitHub-hosted VMs.
+GITHUB_HOSTED_WORKERS = frozenset({"sandbox-libkrun"})
+
+
 def matrix(args: argparse.Namespace) -> int:
     descriptor = verify_descriptor(json.loads(args.descriptor.read_text(encoding="utf-8")))
     include: list[dict[str, str]] = []
@@ -494,7 +500,7 @@ def matrix(args: argparse.Namespace) -> int:
                 raise SystemExit(f"no runner configured for target {target}")
         else:
             runner = "workers-release-linux-8core"
-        if runner == "workers-release-linux-8core":
+        if runner == "workers-release-linux-8core" and descriptor["worker"] not in GITHUB_HOSTED_WORKERS:
             # vars.RELEASE_LINUX_BUILD_RUNNER moves the Linux builds to another pool (the Hetzner runners);
             # unset, they stay on the GitHub-hosted 8-core pool.
             runner = os.environ.get("RELEASE_LINUX_BUILD_RUNNER") or runner

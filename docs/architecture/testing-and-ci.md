@@ -154,8 +154,10 @@ moves the jobs back: `RELEASE_LINUX_BUILD_RUNNER` names the pool of the Linux
 build units (the organization's Hetzner runners, `hetzner-8cpu-once`: a fresh
 8-vCPU server per job, deleted after it, in the same release-only runner
 group), and `RELEASE_LINUX_RUNNER` the pool of `resolve`, `assemble`, `upload`
-and `manifest`. The legacy `rust`
-self-hosted label is not part of the Workers routing contract.
+and `manifest`. sandbox-libkrun's Linux build units ignore
+`RELEASE_LINUX_BUILD_RUNNER` and stay on `workers-release-linux-8core`: the
+signed door's release key signs only bytes built on fresh GitHub-hosted VMs.
+The legacy `rust` self-hosted label is not part of the Workers routing contract.
 
 ### Harness integration recovery and benchmark
 

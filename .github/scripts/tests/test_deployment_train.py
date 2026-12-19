@@ -673,6 +673,32 @@ def test_matrix_sends_the_linux_builds_to_the_pool_the_variable_names(
     }
 
 
+def test_matrix_keeps_the_signed_door_workers_on_the_github_hosted_pool(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The release key signs these Linux bytes: no other pool builds them.
+    monkeypatch.setenv("RELEASE_LINUX_BUILD_RUNNER", "hetzner-8cpu-once")
+    targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]
+    pools = {}
+    for worker in ("sandbox-libkrun", "smoke"):
+        path = tmp_path / f"{worker}.json"
+        path.write_text(json.dumps(rust_descriptor(worker, "a" * 40, targets)), encoding="utf-8")
+        assert matrix(argparse.Namespace(descriptor=path)) == 0
+        pools[worker] = {row["target"]: row["runner"] for row in json.loads(capsys.readouterr().out)["include"]}
+
+    assert deployment_train.GITHUB_HOSTED_WORKERS == {"sandbox-libkrun"}
+    assert pools["sandbox-libkrun"] == {
+        "x86_64-unknown-linux-gnu": "workers-release-linux-8core",
+        "aarch64-unknown-linux-gnu": "workers-release-linux-8core",
+        "aarch64-apple-darwin": "workers-release-macos-arm-5core",
+    }
+    assert pools["smoke"] == {
+        "x86_64-unknown-linux-gnu": "hetzner-8cpu-once",
+        "aarch64-unknown-linux-gnu": "hetzner-8cpu-once",
+        "aarch64-apple-darwin": "workers-release-macos-arm-5core",
+    }
+
+
 def test_matrix_of_a_bundle_is_its_single_untargeted_unit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
