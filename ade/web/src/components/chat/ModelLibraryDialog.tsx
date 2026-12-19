@@ -652,7 +652,11 @@ export function ModelLibraryDialog({
                       />
                       <span className="min-w-0 truncate">{column.label}</span>
                       <ConnectionIcon
-                        kind={connectionKindOf(column.id, column.provider)}
+                        kind={connectionKindOf(
+                          column.id,
+                          column.provider,
+                          accountOf(accounts, column.id),
+                        )}
                       />
                       <AccountTag
                         account={accountOf(accounts, column.id)}

@@ -114,7 +114,7 @@ export function ModelDetails({
   unavailable,
   onNavigate,
 }: ModelDetailsProps & { onNavigate?: () => void }) {
-  const kind = connectionKindOf(providerId, provider)
+  const kind = connectionKindOf(providerId, provider, account)
   const status = statusOf(provider, unavailable, kind)
   const claudeCode = providerId === 'claude-code'
   const claude = useClaudeAccounts(
@@ -273,7 +273,11 @@ export function ModelDetailsPopover({
   size?: 'xs' | 'icon-xs'
 }) {
   const [open, setOpen] = useState(false)
-  const kind = connectionKindOf(details.providerId, details.provider)
+  const kind = connectionKindOf(
+    details.providerId,
+    details.provider,
+    details.account,
+  )
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger

@@ -113,7 +113,7 @@ export function ModelIdentityMeta({
   className?: string
 }) {
   if (!providerId && !providerLabel) return null
-  const kind = connectionKindOf(providerId, provider)
+  const kind = connectionKindOf(providerId, provider, account)
   const named = account && (showAccount ?? account.multiple)
   return (
     <span

@@ -138,5 +138,16 @@ describe('Copilot and Antigravity sign-ins', () => {
       })?.method,
     ).toBe('gemini-key')
     expect(parseAntigravityStatus({ signed_in: false })).toBeNull()
+    // Unknown sign-in (agy could not be probed) with no key or ADC: none.
+    expect(
+      parseAntigravityStatus({ signed_in: null, credentials: {} }),
+    ).toBeNull()
+    const keyed = buildProviderAccounts({
+      claude: { account: null, count: 0 },
+      codex: null,
+      keyHints: new Map(),
+      antigravity: { method: 'gemini-key' },
+    }).get('antigravity')
+    expect(connectionKindOf('antigravity', null, keyed)).toBe('api')
   })
 })

@@ -181,6 +181,28 @@ describe('applyCatalogModelFallback', () => {
     expect(next[0].model).toBe(codex)
   })
 
+  it('brings a draft seated on a fallback back to the saved pick', () => {
+    // The saved pick is Codex; the first read had only Anthropic, so the
+    // page seated the draft there. Now only Codex is offered: the draft
+    // returns to it (only the person's own pick is held through a restart).
+    const codex = 'openai-codex::gpt-5.5'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [
+      conversation({ id: 'draft', model: anthropic, draft: true }),
+    ]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([codex]),
+      codex,
+      null,
+      codex,
+      new Set(),
+    )
+
+    expect(next[0].model).toBe(codex)
+  })
+
   it('moves an untouched draft off the interim catalog pick once the provider default is known', () => {
     const interim = 'provider::aaa-first-key'
     const preferred = 'provider::sonnet'

@@ -28,7 +28,11 @@ const LOCAL_IDS: ReadonlySet<string> = new Set(['llamacpp', 'ollama'])
 export function connectionKindOf(
   providerId: string | null | undefined,
   entry?: Pick<ProviderListEntry, 'credential_env_var'> | null,
+  /** The account it signed in with, when that says how it pays
+   *  (Antigravity can run on a Gemini API key instead of a Google plan). */
+  account?: { kind?: ConnectionKind } | null,
 ): ConnectionKind {
+  if (account?.kind) return account.kind
   if (!providerId) return 'api'
   if (LOCAL_IDS.has(providerId)) return 'local'
   if (SUBSCRIPTION_IDS.has(providerId)) return 'subscription'

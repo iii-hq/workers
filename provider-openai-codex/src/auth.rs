@@ -56,18 +56,25 @@ pub struct AccountProfile {
     pub plan: Option<String>,
 }
 
+/// A non-empty string claim.
+fn text_claim(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// The email and plan from a ChatGPT sign-in's id/access tokens (unsigned
 /// decode, display only): the first token that carries each one wins.
 pub fn account_profile(tokens: &[&str]) -> AccountProfile {
     let mut profile = AccountProfile::default();
     for claims in tokens.iter().filter_map(|t| decode_jwt_payload(t)) {
         if profile.email.is_none() {
-            profile.email = claims
-                .get("email")
-                .or_else(|| claims.get(PROFILE_CLAIM).and_then(|p| p.get("email")))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
+            // An empty or null top-level email still leaves the profile
+            // namespace's to read.
+            profile.email = text_claim(claims.get("email"))
+                .or_else(|| text_claim(claims.get(PROFILE_CLAIM).and_then(|p| p.get("email"))));
         }
         if profile.plan.is_none() {
             profile.plan = claims
@@ -205,6 +212,26 @@ mod tests {
     fn jwt_with(payload: Value) -> String {
         let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string());
         format!("h.{b}.s")
+    }
+
+    #[test]
+    fn account_profile_falls_back_past_an_empty_email() {
+        let token = jwt_with(json!({
+            "email": "",
+            "https://api.openai.com/profile": { "email": "ns@b.dev" }
+        }));
+        assert_eq!(
+            account_profile(&[&token]).email.as_deref(),
+            Some("ns@b.dev")
+        );
+        let token = jwt_with(json!({
+            "email": null,
+            "https://api.openai.com/profile": { "email": "ns@b.dev" }
+        }));
+        assert_eq!(
+            account_profile(&[&token]).email.as_deref(),
+            Some("ns@b.dev")
+        );
     }
 
     #[test]

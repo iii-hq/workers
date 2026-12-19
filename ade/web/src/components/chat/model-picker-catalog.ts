@@ -262,9 +262,10 @@ export function flattenSearchGroups(
         ),
       ]
     }
-    if (notice.length > 0) return notice
+    // The notice's own actions re-check and open xAI's console; setting the
+    // key up locally is still the Configure row's.
     return group.options.length > 0
-      ? [{ kind: 'configure', providerId: group.label }]
-      : []
+      ? [...notice, { kind: 'configure', providerId: group.label }]
+      : notice
   })
 }

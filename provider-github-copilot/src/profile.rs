@@ -11,7 +11,10 @@ use crate::request::client_headers;
 
 pub const USER_URL: &str = "https://api.github.com/user";
 pub const COPILOT_USER_URL: &str = "https://api.github.com/copilot_internal/user";
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
+/// Each GitHub lookup's budget. Both run at once, well inside the ADE's
+/// 8 s deadline for the whole call (credential resolution and the reply
+/// need their share), and one that stalls leaves the other's answer.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct AuthStatusRequest {}

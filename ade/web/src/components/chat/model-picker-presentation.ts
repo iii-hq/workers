@@ -72,10 +72,10 @@ export function formatProviderLabel(provider: string | null): string | null {
  * Code` use the subscription. The subscription workers declare `OpenAI Codex`
  * and `Claude (subscription)`, which read as the API providers at a glance.
  */
-const PROVIDER_NAMES: Record<string, string> = {
-  'openai-codex': 'Codex',
-  'claude-code': 'Claude Code',
-}
+const PROVIDER_NAMES: ReadonlyMap<string, string> = new Map([
+  ['openai-codex', 'Codex'],
+  ['claude-code', 'Claude Code'],
+])
 
 /** A provider's name in the picker: the override, its `display_name`, its id spelled out. */
 export function providerName(
@@ -83,7 +83,7 @@ export function providerName(
   displayName?: string | null,
 ): string | null {
   if (!id) return displayName ?? null
-  return PROVIDER_NAMES[id] ?? displayName ?? formatProviderLabel(id)
+  return PROVIDER_NAMES.get(id) ?? displayName ?? formatProviderLabel(id)
 }
 
 /** A model's name read off its id alone (`openai-codex::gpt-5` → `GPT-5`),

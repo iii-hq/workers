@@ -1525,10 +1525,10 @@ export function applyCatalogModelFallback(
       follow it, so one seated on a fallback while the person's last model
       was still loading moves back once that model is offered again. */
   draftModel: ModelId | null = null,
-  /** Models this page saw offered that the catalog lacks now: their
-      provider is restarting or reconnecting, not gone. A draft on one keeps
-      it (the picker marks it unavailable) instead of hopping to another
-      provider and back. */
+  /** The person's picked model when this page saw it offered and the
+      catalog lacks it now: its provider is restarting or reconnecting, not
+      gone. A draft on it keeps it (the picker marks it unavailable) instead
+      of hopping to another provider and back. */
   missingNow: ReadonlySet<string> = EMPTY_MODEL_SET,
 ): Conversation[] {
   let changed = false
@@ -3734,9 +3734,13 @@ export function useConversations(
     const last = loadLastModel()
     const draftModel = last && valid.has(last) ? last : fallback
     for (const key of keys) offeredModelsRef.current.add(key)
-    const missingNow = new Set(
-      [...offeredModelsRef.current].filter((key) => !valid.has(key)),
-    )
+    // Only the person's own pick waits out its provider's restart (picking
+    // saves it as the last model); a draft the page seated on a fallback
+    // follows the catalog back to that pick.
+    const missingNow: ReadonlySet<string> =
+      last && offeredModelsRef.current.has(last) && !valid.has(last)
+        ? new Set([last])
+        : new Set()
     setConversations((prev) => {
       return applyCatalogModelFallback(
         prev,

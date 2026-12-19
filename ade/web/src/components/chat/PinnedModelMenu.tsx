@@ -482,7 +482,7 @@ export function PinnedModelMenu({
         title={modelIdentityTitle({
           modelLabel: formatModelLabel(option.label),
           providerLabel: label || null,
-          kind: connectionKindOf(providerId, provider),
+          kind: connectionKindOf(providerId, provider, account),
           account,
         })}
         className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
@@ -637,6 +637,7 @@ export function PinnedModelMenu({
             status={provider.discovery}
             onRetry={ctx ? () => ctx.refreshModels('xai') : undefined}
             unavailable={provider.available === false}
+            flat
           />
         )
       }

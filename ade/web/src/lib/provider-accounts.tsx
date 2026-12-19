@@ -23,7 +23,10 @@ import {
 } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { connectionKindOf } from '@/lib/provider-connection'
+import {
+  type ConnectionKind,
+  connectionKindOf,
+} from '@/lib/provider-connection'
 import { getSecret, secretRefName } from '@/lib/secrets'
 
 export interface ProviderAccount {
@@ -47,6 +50,9 @@ export interface ProviderAccount {
   organization?: string
   /** The account's username on the provider (a GitHub login). */
   username?: string
+  /** How this sign-in pays, when it differs from the provider's usual
+   *  (Antigravity on a Gemini API key bills that key). */
+  kind?: ConnectionKind
 }
 
 /** GitHub Copilot's sign-in (`provider::github-copilot::auth::status`). */
@@ -215,11 +221,14 @@ export function buildProviderAccounts(input: {
   const agy = input.antigravity
   if (agy) {
     const method = ANTIGRAVITY_METHOD[agy.method]
+    const kind: ConnectionKind | undefined =
+      agy.method === 'gemini-key' ? 'api' : undefined
     map.set('antigravity', {
       label: method,
       title: `Antigravity, ${method}`,
       multiple: false,
       method,
+      kind,
     })
   }
   for (const [providerId, hint] of input.keyHints) {
@@ -299,8 +308,9 @@ export function parseCopilotStatus(answer: unknown): CopilotSignIn | null {
     : null
 }
 
-/** agy's status: signed out reads as null; how it signed in follows the
- *  credentials it found (a key or ADC only count when set up). */
+/** agy's status: how it signed in, from the credentials it found (a key or
+ *  ADC only count when set up); a Google sign-in only once agy proved it
+ *  (`signed_in: true`). An unknown sign-in names none. */
 export function parseAntigravityStatus(
   answer: unknown,
 ): AntigravitySignIn | null {
@@ -309,13 +319,9 @@ export function parseAntigravityStatus(
     credentials?: { api_key?: unknown; adc?: unknown } | null
   } | null
   if (!status || status.signed_in === false) return null
-  const method: AntigravitySignIn['method'] =
-    status.credentials?.api_key === true
-      ? 'gemini-key'
-      : status.credentials?.adc === true
-        ? 'adc'
-        : 'google'
-  return { method }
+  if (status.credentials?.api_key === true) return { method: 'gemini-key' }
+  if (status.credentials?.adc === true) return { method: 'adc' }
+  return status.signed_in === true ? { method: 'google' } : null
 }
 
 const SIGN_IN = {
@@ -342,13 +348,36 @@ export function resetProviderAccountReads(): void {
 }
 
 /** A provider's sign-in while it is present and answering; null otherwise. */
+/**
+ * A count that goes up once a read has gone stale (every minute while the
+ * page is visible) and when the page comes back: the reads below run again
+ * on it, so a switched account, a replaced key or a failed read is picked
+ * up by surfaces already on screen.
+ */
+function useReadTick(): number {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const bump = () => {
+      if (document.visibilityState === 'visible') setTick((n) => n + 1)
+    }
+    const timer = setInterval(bump, READ_TTL_MS)
+    document.addEventListener('visibilitychange', bump)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', bump)
+    }
+  }, [])
+  return tick
+}
+
 function useSignIn<T>(
   present: boolean,
   fn: string,
   parse: (answer: unknown) => T | null,
+  tick: number,
 ): T | null {
   const [signIn, setSignIn] = useState<T | null>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `parse` is a module constant for each `fn`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `parse` is a module constant for each `fn`; `tick` re-reads a stale answer
   useEffect(() => {
     if (!present) {
       setSignIn(null)
@@ -361,13 +390,14 @@ function useSignIn<T>(
     return () => {
       cancelled = true
     }
-  }, [present, fn])
+  }, [present, fn, tick])
   return signIn
 }
 
 /**
  * The subscription providers' sign-ins and the stored keys' hints for the
- * providers present: read once and shared. Absent providers are never asked.
+ * providers present: shared reads, re-run once they go stale. Absent
+ * providers are never asked.
  */
 export function useConnectedAccounts(providers: readonly ProviderListEntry[]): {
   codex: CodexSignIn | null
@@ -378,10 +408,19 @@ export function useConnectedAccounts(providers: readonly ProviderListEntry[]): {
 } {
   const present = (id: string) =>
     providers.some((p) => p.id === id && p.available !== false)
-  const codex = useSignIn(present('openai-codex'), ...SIGN_IN.codex)
-  const claudeSignIn = useSignIn(present('claude-code'), ...SIGN_IN.claude)
-  const copilot = useSignIn(present('github-copilot'), ...SIGN_IN.copilot)
-  const antigravity = useSignIn(present('antigravity'), ...SIGN_IN.antigravity)
+  const tick = useReadTick()
+  const codex = useSignIn(present('openai-codex'), ...SIGN_IN.codex, tick)
+  const claudeSignIn = useSignIn(
+    present('claude-code'),
+    ...SIGN_IN.claude,
+    tick,
+  )
+  const copilot = useSignIn(present('github-copilot'), ...SIGN_IN.copilot, tick)
+  const antigravity = useSignIn(
+    present('antigravity'),
+    ...SIGN_IN.antigravity,
+    tick,
+  )
   const [keyHints, setKeyHints] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   )
@@ -396,7 +435,7 @@ export function useConnectedAccounts(providers: readonly ProviderListEntry[]): {
     .filter((entry): entry is readonly [string, string] => Boolean(entry[1]))
   const keyedSig = keyed.map(([id, name]) => `${id}=${name}`).join(',')
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `keyedSig` is `keyed` as a stable key
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `keyedSig` is `keyed` as a stable key; `tick` re-reads a stale hint
   useEffect(() => {
     if (keyed.length === 0) {
       setKeyHints(new Map())
@@ -418,7 +457,7 @@ export function useConnectedAccounts(providers: readonly ProviderListEntry[]): {
     return () => {
       cancelled = true
     }
-  }, [keyedSig])
+  }, [keyedSig, tick])
 
   return { codex, keyHints, claudeSignIn, copilot, antigravity }
 }

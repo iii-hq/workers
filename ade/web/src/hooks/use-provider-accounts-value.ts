@@ -43,11 +43,14 @@ export function useProviderAccountsValue(
         },
         codex,
         keyHints,
-        claudeSignIn,
+        // Claude Code's own sign-in names the account only when no accounts
+        // worker resolved one: a chat pinned to an account that is gone
+        // runs on no other identity, so it names none.
+        claudeSignIn: id ? null : claudeSignIn,
         copilot,
         antigravity,
       }),
-    [account, count, codex, keyHints, claudeSignIn, copilot, antigravity],
+    [account, id, count, codex, keyHints, claudeSignIn, copilot, antigravity],
   )
 }
 

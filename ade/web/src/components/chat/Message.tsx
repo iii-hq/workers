@@ -92,7 +92,6 @@ import {
 } from '@/components/shadcn/tooltip'
 import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
 import { rememberedProvider } from '@/lib/models-catalog'
-import { accountOf, useProviderAccounts } from '@/lib/provider-accounts'
 import { connectionKindOf } from '@/lib/provider-connection'
 import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
@@ -1386,8 +1385,7 @@ function StreamingMarkdown({
  */
 /**
  * Who answered, in the header: the model's name, the provider that served
- * it, how it is paid for and (a provider with several accounts) the
- * account; the raw id stays in the tooltip.
+ * it and how it is paid for; the raw id stays in the tooltip.
  */
 function ReplyModel({
   model,
@@ -1396,10 +1394,12 @@ function ReplyModel({
   model: string
   providerId: string | null
 }) {
-  const accounts = useProviderAccounts()
   const provider = providerId ? rememberedProvider(providerId) : undefined
   const providerLabel = providerName(providerId, provider?.display_name)
-  const account = accountOf(accounts, providerId)
+  // A reply records no account: the one in use now may not be the one that
+  // answered (the chat or the global account changed since), so a past
+  // reply names its provider and how it is paid for, never an account.
+  const account = null
   const name = formatModelLabel(replyModelName(model, providerId))
   const title = modelIdentityTitle({
     modelLabel: name,
@@ -1451,6 +1451,9 @@ export function replyModelName(
 }
 
 export function replyProvider(model: string | null | undefined): string | null {
+  // A catalog key (`anthropic::claude-…`) names its provider before the `::`.
+  const keyed = model?.indexOf(CATALOG_MODEL_KEY_SEP) ?? -1
+  if (model && keyed > 0) return model.slice(0, keyed)
   const slash = model?.indexOf('/') ?? -1
   return model && slash > 0 ? model.slice(0, slash) : null
 }

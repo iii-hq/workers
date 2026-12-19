@@ -450,8 +450,8 @@ export function ModelPicker({
   const shownId = safeValue ?? unavailableValue ?? undefined
   const provider = providerPresentationFor(shownId, presentProviders)
   const providerEntry = presentProviders.find((p) => p.id === provider.id)
-  const connectionKind = connectionKindOf(provider.id, providerEntry)
   const account = accountOf(accounts, provider.id)
+  const connectionKind = connectionKindOf(provider.id, providerEntry, account)
   const automaticShown = automatic !== undefined && value == null
   const shownName = selected
     ? formatModelLabel(selected.label)
@@ -1211,7 +1211,7 @@ export function ModelPickerPanel({
         title={modelIdentityTitle({
           modelLabel: formatModelLabel(option.label),
           providerLabel,
-          kind: connectionKindOf(providerId, provider),
+          kind: connectionKindOf(providerId, provider, account),
           account,
         })}
         className={cn(
@@ -1281,6 +1281,7 @@ export function ModelPickerPanel({
         status={provider.discovery}
         onRetry={ctx ? () => ctx.refreshModels('xai') : undefined}
         unavailable={provider.available === false}
+        flat
       />
     ) : null
   }

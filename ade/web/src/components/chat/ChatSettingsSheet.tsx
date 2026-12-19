@@ -235,7 +235,7 @@ export function ChatSettingsSheet({
                         )}
                         account={accountOf(accounts, modelProviderId)}
                       />
-                      {modelPresentation.unavailable ? (
+                      {!catalogLoading && modelPresentation.unavailable ? (
                         <span className="text-warn">Unavailable</span>
                       ) : null}
                     </span>
