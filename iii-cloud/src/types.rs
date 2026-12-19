@@ -2870,3 +2870,50 @@ pub struct Promoted {
     /// False when a pull request from `head` into `base` was already open.
     pub created: bool,
 }
+
+// ------------------------------------------------------------------ machine link
+
+/// `iii-cloud::machine::status` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MachineStatusRequest {}
+
+/// Where this machine's link to iii cloud stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineState {
+    /// Sharing is on and the worker has no usable iii cloud sign-in: sign in again.
+    SignedOut,
+    /// Sharing is off and nothing is waiting to be removed.
+    #[default]
+    Off,
+    /// Sharing is on and the machine is being enrolled.
+    Linking,
+    /// Enrolled; the view and the commands flow.
+    Linked,
+    /// iii cloud can't be reached; the last view is sent when it can.
+    Offline,
+    /// The person removed this machine in iii cloud; it stays unshared until sharing is turned off and on.
+    Removed,
+    /// iii cloud refused something the worker can't fix by itself; `error` says what to do.
+    Error,
+}
+
+/// `iii-cloud::machine::status` output: the link of this machine's control plane to iii cloud.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineStatus {
+    pub state: MachineState,
+    /// The machine's id in iii cloud, once enrolled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// When the last view reached iii cloud (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_push_at: Option<String>,
+    /// What went wrong and the next step, for `error`, `signed_out` and `offline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What waits for iii cloud to be reachable: `machine_removal` (sharing was turned off) and
+    /// `history_deletion` (history sync was turned off). Absent when nothing waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<String>,
+}

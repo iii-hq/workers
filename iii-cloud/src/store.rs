@@ -156,6 +156,9 @@ pub struct State {
     /// The alerts the person dismissed, oldest first, at most `MAX_DISMISSED`: one does not come back for its event.
     #[serde(default)]
     pub dismissed_alerts: Vec<String>,
+    /// The link of this machine's control plane to iii cloud (`fleet.rs`).
+    #[serde(default)]
+    pub fleet: crate::fleet::FleetRecord,
     /// Set when the file was opened and some records could not be read (kept in `file`).
     /// Optional, so older builds still parse a file that has it.
     pub reset: Option<StateReset>,

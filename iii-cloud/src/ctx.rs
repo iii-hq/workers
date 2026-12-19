@@ -195,6 +195,8 @@ pub struct Ctx {
     pub alerts: Mutex<crate::alerts::AlertBook>,
     /// The vigil: one environment events stream per watched environment, by environment id.
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// This machine's link to iii cloud: what the control plane shares and what comes back.
+    pub fleet: crate::fleet::Fleet,
 }
 
 impl Ctx {
@@ -238,6 +240,11 @@ impl Ctx {
             store,
             follows: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
+            fleet: crate::fleet::Fleet::new(
+                tick.map_or(Duration::from_secs(crate::fleet::KEEPALIVE_S), |t| {
+                    t * crate::fleet::KEEPALIVE_S as u32
+                }),
+            ),
         })
     }
 
@@ -279,6 +286,10 @@ impl Ctx {
     /// Store the connection and emit `connection`; terminal unless waiting.
     pub fn set_connection(&self, connection: Connection) {
         let terminal = connection.status != ConnStatus::Waiting;
+        // A person who signs in again is the one a machine waiting at `signed_out` needs.
+        if connection.status == ConnStatus::Connected {
+            self.fleet.wake();
+        }
         let summary = match connection.status {
             ConnStatus::Connected => "signed in to iii cloud".to_string(),
             ConnStatus::Waiting => "waiting for the sign-in approval".to_string(),
