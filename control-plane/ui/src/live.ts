@@ -1,0 +1,128 @@
+import type { Host } from '@iii-dev/console-ui'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { errorMessage } from '@iii-dev/console-ui/format'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type DetailSnapshot,
+  fetchDetail,
+  fetchGraph,
+  fetchResources,
+  fetchWork,
+  LIVE_EVENTS,
+  SAMPLE_EVENTS,
+  type WorkSnapshot,
+} from './api'
+import { pushSample } from './model'
+import type { GraphResponse, ResourcesSummary } from './types'
+
+export interface Live<T> {
+  data: T | null
+  /** True until the first answer. */
+  loading: boolean
+  /** The last failure, kept while the previous answer stays in `data`. */
+  error: string | null
+  live: boolean
+  refresh: () => void
+}
+
+/** Wraps an `iii.call` failure into the text the page shows. */
+async function guarded<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (cause) {
+    throw new Error(errorMessage(cause))
+  }
+}
+
+/**
+ * Work, attention, projects and status, refetched when an activity or an
+ * attention item changes. `useWorkerLive` drops its data on an error, so the
+ * last good answer is kept here: the page greys it out instead of blanking.
+ */
+export function useWork(host: Host): Live<WorkSnapshot> {
+  const fetch = useCallback(() => guarded(() => fetchWork(host.iii)), [host])
+  const live = useWorkerLive<WorkSnapshot>({
+    iii: host.iii,
+    sources: LIVE_EVENTS,
+    fetch,
+    handlerId: 'iii::control-plane-ui::work',
+  })
+  const last = useRef<WorkSnapshot | null>(null)
+  if (live.data) last.current = live.data
+  return {
+    data: live.data ?? last.current,
+    loading: live.loading && last.current == null,
+    error: live.error,
+    live: live.live,
+    refresh: live.refresh,
+  }
+}
+
+export interface MachineLive {
+  summary: ResourcesSummary | null
+  /** The CPU readings seen since the page opened. */
+  cpu: number[]
+}
+
+/** The machine's numbers, sampled by the control plane only while the page watches. */
+export function useMachine(host: Host): MachineLive {
+  const fetch = useCallback(() => guarded(() => fetchResources(host.iii)), [host])
+  const live = useWorkerLive<ResourcesSummary>({
+    iii: host.iii,
+    sources: SAMPLE_EVENTS,
+    fetch,
+    handlerId: 'iii::control-plane-ui::resources',
+  })
+  const [cpu, setCpu] = useState<number[]>([])
+  const seen = useRef<number | null>(null)
+  const sampled = live.data?.machine?.sampled_at ?? null
+  const reading = live.data?.machine?.cpu_percent ?? null
+  useEffect(() => {
+    if (reading == null || sampled === seen.current) return
+    seen.current = sampled
+    setCpu((series) => pushSample(series, reading))
+  }, [reading, sampled])
+  return { summary: live.data, cpu }
+}
+
+/** One activity's record, refetched when that activity changes. */
+export function useDetail(host: Host, activityId: string | null): Live<DetailSnapshot> {
+  const fetch = useCallback(
+    () => guarded(() => (activityId ? fetchDetail(host.iii, activityId) : Promise.reject(new Error('No activity')))),
+    [host, activityId],
+  )
+  const sources = useMemo(
+    () =>
+      activityId
+        ? LIVE_EVENTS.slice(0, 3).map((function_id) => ({
+            function_id,
+            filters: { 'input.activity_id': { $eq: activityId } },
+          }))
+        : [],
+    [activityId],
+  )
+  const live = useWorkerLive<DetailSnapshot>({
+    iii: host.iii,
+    sources,
+    fetch,
+    handlerId: 'iii::control-plane-ui::detail',
+  })
+  return { ...live, loading: live.loading }
+}
+
+/** The relations of the selected node on the map, read on demand. */
+export function useRelations(host: Host, activityId: string | null): GraphResponse | null {
+  const [graph, setGraph] = useState<GraphResponse | null>(null)
+  useEffect(() => {
+    setGraph(null)
+    if (!activityId) return
+    let stale = false
+    fetchGraph(host.iii, activityId)
+      .then((g) => !stale && setGraph(g))
+      .catch(() => undefined)
+    return () => {
+      stale = true
+    }
+  }, [host, activityId])
+  return graph
+}
