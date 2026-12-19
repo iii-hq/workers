@@ -1008,6 +1008,13 @@ mod tests {
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
+            // The provider contract's functions (`iii-activity` registers them
+            // internal): callable only by the control plane.
+            "harness::activities::command",
+            "harness::activities::inspect",
+            "harness::activities::respond",
+            "harness::activities::snapshot",
+            "harness::activities::start",
         ] {
             assert_eq!(
                 seen.get(id),
@@ -1023,14 +1030,6 @@ mod tests {
         assert_eq!(
             public,
             [
-                // The provider contract's functions (`iii-activity` registers
-                // them): callable only by the control plane, and denied to
-                // agents by `iii-permissions.yaml`.
-                "harness::activities::command",
-                "harness::activities::inspect",
-                "harness::activities::respond",
-                "harness::activities::snapshot",
-                "harness::activities::start",
                 "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",
