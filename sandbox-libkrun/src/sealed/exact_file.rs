@@ -9,6 +9,8 @@ mod export;
 mod host;
 
 pub(crate) use client::Client;
+#[cfg(sealed_hvf)]
+pub(crate) use client::require_idle;
 #[cfg_attr(sealed_hvf, allow(unused_imports))] // R8: the macOS manager lands with D.
 pub(crate) use host::Owner;
 

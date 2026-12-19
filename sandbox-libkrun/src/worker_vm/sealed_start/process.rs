@@ -146,10 +146,12 @@ impl Waiter {
 }
 
 /// macOS (R8, C2): no jail and no drain witness (the boot owner writes
-/// none there). The lanes' end is in order only when the boot owner (the
-/// VMM) has exited: a lane that ends while it still runs, or does not exit
-/// within `BOOT_EXIT_PROOF`, is a provider loss, as on Linux. A stop
-/// revokes at once (`false`), as the VM on Linux.
+/// none there). The boot owner holds a copy of the lanes until it exits
+/// (after the VMM's reap), so an orderly end reaches the owner only at
+/// that exit. A lane that ends while the boot owner still runs (the VMM
+/// shut it), or whose boot owner has not exited within `BOOT_EXIT_PROOF`,
+/// is a provider loss, as on Linux. A stop revokes at once (`false`), as
+/// the VM on Linux.
 #[cfg(sealed_hvf)]
 impl Waiter {
     pub(super) fn order_exact(
@@ -184,10 +186,11 @@ impl Waiter {
     }
 }
 
-/// How long a lane's end waits for the boot owner's exit (its descriptors
-/// close just before it can be waited for).
+/// How long a lane's end waits for the boot owner's exit: its descriptors
+/// close in that exit, just before it can be waited for. Short, so a VMM
+/// that shuts a lane and then ends seldom reads as an orderly end.
 #[cfg(sealed_hvf)]
-const BOOT_EXIT_PROOF: Duration = Duration::from_secs(2);
+const BOOT_EXIT_PROOF: Duration = Duration::from_millis(500);
 
 /// The child `pid` has exited (a zombie, or reaped already); never reaps.
 #[cfg(sealed_hvf)]

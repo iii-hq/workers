@@ -14,12 +14,18 @@
 //! reused.
 //!
 //! Folders and exact files reach the VMM as on Linux (`GrantPlan`): the
-//! proxy's TreeFs stream and the exact lanes, kept at their numbers. Their
-//! end proof is the manager's (no drain witness here): it waits for this
-//! boot owner's exit after the lanes end (`Waiter::order_exact`). The
-//! workspace snapshot is a staged folder the VMM reads from its held
-//! descriptor (`macos/snapshot.rs`).
-use super::super::common::{cmdline, config::Config, grants::GrantPlan, startup};
+//! proxy's TreeFs stream and the exact lanes, kept at their numbers. No
+//! drain witness here: this process holds its own copy of the lanes until
+//! it exits, so the manager sees their end only then, or earlier when the
+//! VMM shuts them (a loss). It proves the end by this process's exit
+//! (`Waiter::order_exact`). The workspace snapshot is a staged folder the
+//! VMM reads from its held descriptor (`macos/snapshot.rs`).
+use super::super::common::{
+    cmdline,
+    config::Config,
+    grants::{self, GrantPlan},
+    startup,
+};
 use super::super::{VMM_MODE, VmStage, attempting, unsupported};
 use crate::sealed::boot_plan::{BootPlan, Lower};
 use crate::sealed::handoff::ReceivedGrants;
@@ -259,6 +265,9 @@ pub(in crate::cli::sealed_vm) async fn install(
         ));
     };
     attempting(VmStage::GrantPlan);
+    // Held to this process's exit, never closed before: close-on-exec, so
+    // no child gets it (the VMM's inventory would refuse it too).
+    std::mem::forget(grants::exact_lanes(&received)?);
     let GrantPlan {
         mut specs,
         exact,

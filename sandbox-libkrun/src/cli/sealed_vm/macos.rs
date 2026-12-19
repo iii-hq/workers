@@ -27,7 +27,7 @@
 //! | `W` | the workspace snapshot read from its held descriptor (every open before Seatbelt; files stay held) |
 //! | `C` | the boot root (`/dev/root`) is served from memory |
 //! | `L` | none (no capabilities to drop) |
-//! | `S` | every export is made |
+//! | `S` | every export is made: the `folders` view (the proxy's `HELLO`) and the exact files' client, each on its held stream |
 //! | `F` | `build()` done (it opened the disk), the held disk descriptor closed, Seatbelt (`sandbox_init`, `VMM_PROFILE`) on. In its place, a VMM failure byte names a failed `build()` |
 //! | `H` | none (the filtered root) |
 //! | `B` `X` | as on Linux: `enter()`, then the placement |
@@ -238,6 +238,11 @@ fn validate_ports(cfg: &Config) -> io::Result<()> {
             return Err(unsupported("aliased VMM ports"));
         }
         unnamed_stream(fd)?;
+    }
+    if let Some(exact) = &cfg.exact {
+        // The owner's hello is already queued on the control lane, and
+        // `Client::new` checks it. Only the byte lane must be idle.
+        crate::sealed::exact_file::require_idle(exact.channels[1])?;
     }
     let st = fstat(cfg.output)?;
     // SAFETY: scalar fcntl.

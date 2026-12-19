@@ -1,8 +1,7 @@
 //! At most one `folders` and one `files` device (F3, F8): preconnected
 //! endpoints and lanes, never a host path.
 //!
-//! Both hosts build the same devices. Only the boot owner's own copy of the
-//! exact lanes ([`exact_lanes`], the Linux drain witness) is Linux only.
+//! Both hosts build the same devices.
 use super::{MountSpec, ReceivedGrants, unsupported};
 use crate::sealed::boot_plan::{ExactSlot, FolderSlot};
 use iii_filesystem::DynFileSystem;
@@ -76,9 +75,9 @@ impl GrantPlan {
     }
 }
 
-#[cfg(sealed_vmm_abi)]
 /// The boot owner's own copy of the exact lanes (close-on-exec, never in
 /// `keep`), held with its end proof: the VMM's exit does not end the lanes.
+/// Linux: until the drain witness; macOS: until this process exits.
 pub(in crate::cli::sealed_vm) fn exact_lanes(
     received: &ReceivedGrants,
 ) -> io::Result<Option<(UnixStream, UnixStream)>> {
@@ -95,9 +94,10 @@ pub(in crate::cli::sealed_vm) fn exact_lanes(
 pub(in crate::cli::sealed_vm) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
 
 /// Called after the VMM's own confinement on Linux, before `build()` and
-/// Seatbelt on macOS (the view uses its held stream only). The view greets the proxy (`HELLO`) first: a
-/// closed or revoked proxy is no device. virtiofs checks modes in the guest,
-/// so every object reports the guest worker as its owner.
+/// Seatbelt on macOS (the view uses its held stream only). The view greets
+/// the proxy (`HELLO`) first: a closed or revoked proxy is no device.
+/// virtiofs checks modes in the guest, so every object reports the guest
+/// worker as its owner.
 pub(in crate::cli::sealed_vm) fn folders_export(stream: UnixStream) -> io::Result<Export> {
     let view = TreeViewFs::new(stream)?.owned_by(VM_WORKER_ID, VM_WORKER_ID);
     Ok((FOLDERS_TAG.into(), Box::new(view)))

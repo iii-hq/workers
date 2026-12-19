@@ -381,7 +381,7 @@ impl Slot {
 /// `iii_filesystem::require_idle` on macOS (R8): no bytes and no end queued.
 /// No POLLRDHUP there; an end reads as POLLIN (and POLLHUP).
 #[cfg(all(target_os = "macos", any(sealed_hvf, test)))]
-fn require_idle(fd: std::os::fd::RawFd) -> io::Result<()> {
+pub(crate) fn require_idle(fd: std::os::fd::RawFd) -> io::Result<()> {
     let mut ready = libc::pollfd {
         fd,
         events: libc::POLLIN,
