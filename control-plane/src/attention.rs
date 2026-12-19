@@ -741,6 +741,33 @@ pub fn keep(ctx: &Ctx, id: &str) -> Result<(), StoreError> {
     })
 }
 
+/// The namespace of the provider that raised an item: its activity's, else the
+/// connected provider of that name. An engine runs in its own namespace (a
+/// machine's `iii compose` sets one), not always in `default`.
+fn provider_namespace(
+    conn: &rusqlite::Connection,
+    source: &str,
+    activity_id: Option<&str>,
+) -> rusqlite::Result<String> {
+    use rusqlite::OptionalExtension;
+    if let Some(info) = activity_id
+        .map(|id| commands::info(conn, id))
+        .transpose()?
+        .flatten()
+    {
+        return Ok(info.namespace);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT namespace FROM providers WHERE provider = ?1
+             ORDER BY status = 'connected' DESC, last_event_at DESC LIMIT 1",
+            [source],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| "default".to_owned()))
+}
+
 async fn forward(
     ctx: &Arc<Ctx>,
     request: &AttentionRespondRequest,
@@ -750,7 +777,10 @@ async fn forward(
 ) -> Result<Value, Error> {
     let record = ctx
         .store
-        .with_conn(|c| rows::provider_get(c, "default", source))
+        .with_conn(|c| {
+            let namespace = provider_namespace(c, source, activity_id.as_deref())?;
+            rows::provider_get(c, &namespace, source)
+        })
         .map_err(db)?;
     let function_id = record
         .filter(|p| p.status == "connected")

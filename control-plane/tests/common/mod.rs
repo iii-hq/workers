@@ -100,14 +100,25 @@ pub struct ControlPlane {
     child: Option<Child>,
     url: String,
     data_dir: PathBuf,
+    namespace: Option<String>,
 }
 
 impl ControlPlane {
     pub fn start(url: &str, data_dir: &Path) -> Self {
+        Self::start_with(url, data_dir, None)
+    }
+
+    /// In an engine namespace of its own, as `iii compose` runs it on a machine.
+    pub fn start_in(url: &str, data_dir: &Path, namespace: &str) -> Self {
+        Self::start_with(url, data_dir, Some(namespace.into()))
+    }
+
+    fn start_with(url: &str, data_dir: &Path, namespace: Option<String>) -> Self {
         let mut plane = Self {
             child: None,
             url: url.into(),
             data_dir: data_dir.into(),
+            namespace,
         };
         plane.spawn();
         plane
@@ -116,17 +127,18 @@ impl ControlPlane {
     fn spawn(&mut self) {
         let config = self.data_dir.with_extension("config.yaml");
         std::fs::write(&config, format!("data_dir: {}\n", self.data_dir.display())).unwrap();
-        self.child = Some(
-            Command::new(env!("CARGO_BIN_EXE_control-plane"))
-                .arg("--config")
-                .arg(&config)
-                .arg("--url")
-                .arg(&self.url)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("the control-plane binary starts"),
-        );
+        let mut command = Command::new(env!("CARGO_BIN_EXE_control-plane"));
+        command
+            .arg("--config")
+            .arg(&config)
+            .arg("--url")
+            .arg(&self.url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(namespace) = &self.namespace {
+            command.env("III_NAMESPACE", namespace);
+        }
+        self.child = Some(command.spawn().expect("the control-plane binary starts"));
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -154,11 +166,17 @@ impl Drop for ControlPlane {
 }
 
 pub async fn connect(url: &str, name: &str) -> Arc<IIIClient> {
+    connect_in(url, name, None).await
+}
+
+/// A worker in its own namespace, as on a machine whose compose names one.
+pub async fn connect_in(url: &str, name: &str, namespace: Option<&str>) -> Arc<IIIClient> {
     let iii = Arc::new(register_worker(
         url,
         InitOptions {
             metadata: Some(WorkerMetadata {
                 name: name.into(),
+                namespace: namespace.map(str::to_owned),
                 ..WorkerMetadata::default()
             }),
             ..InitOptions::default()

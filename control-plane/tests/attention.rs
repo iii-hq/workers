@@ -307,3 +307,105 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
     assert_eq!(got[0].input, Some(json!({ "text": "main" })));
     assert_eq!(got[0].by.origin, iii_activity::Origin::Local);
 }
+
+#[tokio::test]
+async fn an_answer_reaches_a_provider_whose_engine_namespace_is_not_default() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    // A machine's compose runs every worker in its own namespace.
+    let client = connect_in(&engine.url, "ag-worker", Some("maquina-x")).await;
+    let manifest = ProviderManifest::new("ag", "1.0.0")
+        .kind(KindManifest::new("agent.session", "Agent session").capabilities(["stop"]));
+    let answers: Arc<Mutex<Vec<RespondRequest>>> = Arc::default();
+    let seen = answers.clone();
+    let held = vec![ActivityRecord::new(
+        "maquina-x",
+        "ag",
+        "agent.session",
+        "a",
+        "Review",
+    )];
+    let handlers = Handlers::new(move |_req| {
+        let activities = held.clone();
+        async move {
+            Ok::<_, Error>(SnapshotPage {
+                activities,
+                attention: vec![],
+                cursor: None,
+            })
+        }
+    })
+    .respond(move |req: RespondRequest| {
+        seen.lock().unwrap().push(req);
+        async { Ok::<_, Error>(RespondResponse::completed()) }
+    });
+    let runtime = ProviderRuntime::register(&client, manifest, handlers);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start_in(&engine.url, data.path(), "maquina-x");
+    let caller = connect_in(&engine.url, "test-caller", Some("maquina-x")).await;
+    wait_ready(&caller).await;
+
+    // One question on a session and one with no activity: both reach the provider.
+    let question = |id: &str, activity: Option<String>| AttentionRecord {
+        id: id.into(),
+        activity_id: activity,
+        project_id: None,
+        source: "ag".into(),
+        kind: "question".into(),
+        severity: AttentionSeverity::Info,
+        title: "Which language?".into(),
+        description: String::new(),
+        subject: None,
+        actions: vec![AttentionAction {
+            id: "answer".into(),
+            label: "Answer".into(),
+            style: None,
+            input: None,
+        }],
+        state: AttentionState::Open,
+        created_at: 1,
+        resolved_at: None,
+        resolved_by: None,
+    };
+    let on_session = "maquina-x:ag:attention:ask:a:q1";
+    let loose = "maquina-x:ag:attention:ask:none:q2";
+    let session = iii_activity::activity_id("maquina-x", "ag", "agent.session", "a");
+    until(10, || async {
+        call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": session }),
+        )
+        .await
+        .ok()
+    })
+    .await
+    .expect("the session is in the inventory");
+    runtime
+        .emit_attention_set(question(on_session, Some(session.clone())))
+        .await;
+    runtime.emit_attention_set(question(loose, None)).await;
+    until(5, || async {
+        (items(&caller, "question").await.len() == 2).then_some(())
+    })
+    .await
+    .expect("both questions are stored");
+    for id in [on_session, loose] {
+        let done = call(
+            &caller,
+            "control-plane::attention::respond",
+            json!({ "item_id": id, "action_id": "answer", "input": { "text": "pt" } }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        assert_eq!(done["status"], "completed", "{id}: {done}");
+    }
+    let got: Vec<String> = answers
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.attention_id.clone())
+        .collect();
+    assert_eq!(got, vec![on_session, loose]);
+}
