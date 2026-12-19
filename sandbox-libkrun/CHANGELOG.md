@@ -12,7 +12,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   boundary of each sandbox. A boundary the host cannot make now is S305
   (`BoundaryUnavailable`, type `platform`, not retryable).
 - **`adapter::info.boundaries`.** The boundaries this host can make now, the
-  default first: `vm` when `/dev/kvm` opens read-write (always on macOS), and
+  default first: `vm` when `/dev/kvm` opens read-write (on macOS: Apple
+  Silicon, when `kern.hv_support` is 1), and
   `jail` on Linux when a probe of the launcher can make the namespaces, the
   overlay and the TAP device. A failed probe is tried again after 10 s.
 - **The jail.** `iii-jail` (a second binary of `iii-init`, embedded with
