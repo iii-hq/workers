@@ -93,7 +93,7 @@ struct Vanished {
     management: String,
 }
 
-fn set_state(
+pub(crate) fn set_state(
     ctx: &Ctx,
     id: &str,
     state: &str,

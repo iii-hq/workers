@@ -797,6 +797,18 @@ async fn dispatch_one(
         .await
         {
             Ok(answer) if answer["stopped"].as_bool() == Some(true) => {
+                // No provider reports the end of a process it no longer
+                // publishes: the control plane records the stop it made.
+                let ended = crate::recovery::set_state(
+                    ctx,
+                    &item.id,
+                    "stopped",
+                    "unknown",
+                    "stopped_through_system",
+                    None,
+                    now_ms(),
+                );
+                ctx.send(ended.into_iter().collect()).await;
                 result(item, "completed", None, None)
             }
             Ok(answer) => result(

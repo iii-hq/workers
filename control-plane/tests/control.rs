@@ -471,3 +471,110 @@ async fn a_command_the_provider_does_not_carry_out_is_flagged_after_the_settle_t
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
+
+#[tokio::test]
+async fn a_process_stopped_through_system_ends_though_no_provider_reports_it() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    // The `system` worker: it stops the process it is asked to.
+    let system = connect(&engine.url, "system").await;
+    let stops = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let asked = stops.clone();
+    system.register_function(
+        "system::processes::stop",
+        RegisterFunction::new(move |request: Value| {
+            asked.lock().unwrap().push(request);
+            Ok::<_, Error>(json!({ "stopped": true }))
+        }),
+    );
+    let client = connect(&engine.url, "proc-worker").await;
+    let manifest = ProviderManifest::new("proc", "1.0.0").kind(
+        KindManifest::new("shell.job", "Shell job")
+            .capabilities(["stop"])
+            .with_process(),
+    );
+    let record = {
+        let mut r = ActivityRecord::new("default", "proc", "shell.job", "j1", "j1");
+        r.capabilities = vec!["stop".into()];
+        r.observed_state = ObservedState::Running;
+        r.process = Some(iii_activity::ProcessIdentity {
+            pid: 4242,
+            start_time: 7,
+            pgid: None,
+        });
+        r
+    };
+    let handlers = Handlers::new(move |_req| {
+        let record = record.clone();
+        async move {
+            Ok(SnapshotPage {
+                activities: vec![record],
+                attention: vec![],
+                cursor: None,
+            })
+        }
+    })
+    .command(|_req: CommandRequest| async { Ok::<_, Error>(CommandResponse::completed()) });
+    let _runtime = ProviderRuntime::register(&client, manifest, handlers);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let id = iii_activity::activity_id("default", "proc", "shell.job", "j1");
+    let state = |caller: Arc<iii_sdk::IIIClient>, id: String| async move {
+        call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": id }),
+        )
+        .await
+        .ok()
+        .map(|got| got["activity"].clone())
+    };
+    until(10, || async {
+        state(caller.clone(), id.clone())
+            .await
+            .filter(|a| a["observed_state"] == "running")
+    })
+    .await
+    .expect("the job is seen running");
+    // Its worker goes away; the process is left to `system`.
+    client.shutdown_async().await;
+    until(30, || async {
+        state(caller.clone(), id.clone())
+            .await
+            .filter(|a| a["reason"] == "provider_disconnected")
+    })
+    .await
+    .expect("the job is left without its worker");
+    let preview = call(
+        &caller,
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": id } }),
+    )
+    .await
+    .unwrap();
+    let done = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "sys1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(
+        stops.lock().unwrap().first().map(|s| s["pid"].clone()),
+        Some(json!(4242))
+    );
+    let ended = until(5, || async {
+        state(caller.clone(), id.clone())
+            .await
+            .filter(|a| a["observed_state"] == "stopped")
+    })
+    .await
+    .expect(
+        "the stopped process ends in the control plane, or the settle wait says it did not stop",
+    );
+    assert_eq!(ended["reason"], "stopped_through_system");
+}

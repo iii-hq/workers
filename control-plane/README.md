@@ -101,7 +101,8 @@ activity carries it out.
   runs nothing. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
   checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
   dispatch goes leaves first with `keep_external_ids` and the caller's authority. A process whose
-  provider is gone is stopped by `system::processes::stop {pid, start_time}`.
+  provider is gone is stopped by `system::processes::stop {pid, start_time}`. Nobody reports the end of that
+  process, so the control plane records it: `stopped`, `reason = stopped_through_system`.
 * **Settle.** After dispatch the control plane waits up to `commands.settle_timeout_s` for the state
   asked for. An activity that did not reach it becomes `degraded` and raises a `failure` item; nothing
   is retried. `accepted` results are completed or failed by that wait.
