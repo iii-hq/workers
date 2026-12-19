@@ -233,6 +233,21 @@ async fn vmm_end(
     result
 }
 
+/// The VMM's end after its reap, with `proved`, the exact files' END proof
+/// (`true` without exact files). Without the proof the end is no orderly
+/// end of the workload, whatever its status: the VMM shut the lanes or held
+/// back writes (files L5), so the run ends with no end record and the
+/// manager keeps no final page.
+fn reaped_end(status: io::Result<ExitStatus>, proved: bool) -> io::Result<()> {
+    let status = status?;
+    if !proved {
+        return Err(io::Error::other(
+            "the exact files' end was not proved: their last writes may be lost",
+        ));
+    }
+    vmm_exit(status)
+}
+
 /// The VMM's reaped status: exit 0, or a failure that keeps its non-zero
 /// code, which is the workload's (the guest's PID 1 passes it on).
 fn vmm_exit(status: ExitStatus) -> io::Result<()> {
@@ -261,6 +276,7 @@ pub(in crate::cli::sealed_vm) async fn install(
         && let Some(end) = end.take()
     {
         // Blocking: at most the END write and the ACK wait (`end.rs`).
+        // The start failed already: its own error stays.
         let _ = tokio::task::spawn_blocking(move || end.prove()).await;
     }
     result
@@ -287,9 +303,10 @@ impl ExactEnd {
             })
             .transpose()
     }
-    /// END, the owner's ACK, then the lanes close. Blocking.
-    fn prove(self) {
-        let _ = crate::sealed::exact_file::prove_end(&self.generation, &self.lanes);
+    /// END, the owner's ACK, then the lanes close: whether the owner took
+    /// the END. Blocking.
+    fn prove(self) -> bool {
+        crate::sealed::exact_file::prove_end(&self.generation, &self.lanes)
     }
 }
 
@@ -532,10 +549,11 @@ async fn boot(
     let reaped = tokio::task::spawn_blocking(move || {
         // The VMM was the lanes' only other holder: once reaped, whatever
         // its status, the END can say so. A failed wait proves nothing.
-        let proved = |status: &io::Result<ExitStatus>| {
-            if let (Ok(_), Some(end)) = (status, end) {
-                end.prove();
-            }
+        // `true` with no exact files.
+        let proved = |status: &io::Result<ExitStatus>| match (status, end) {
+            (Ok(_), Some(end)) => end.prove(),
+            (Ok(_), None) => true,
+            (Err(_), _) => false,
         };
         if let Err(e) = record.spawned(pid) {
             waiter.kill();
@@ -552,10 +570,10 @@ async fn boot(
         drop(record);
         let _ = written.send(Ok(()));
         let status = waiter.wait();
-        proved(&status);
+        let proof = proved(&status);
         // The VMM was the only writer: its last bytes reach the log before the end.
         output.finish(crate::sealed::output::DRAIN_WAIT);
-        status.and_then(vmm_exit)
+        reaped_end(status, proof)
     });
     let (stop, stopped) = oneshot::channel();
     let (finish, done) = oneshot::channel();
@@ -654,6 +672,24 @@ mod tests {
         assert_eq!(status.code(), Some(7));
         let error = vmm_exit(status).unwrap_err();
         assert_eq!(runtime::exit_code(&error).map(|c| c.get()), Some(7));
+    }
+
+    /// Files L5: an END the owner did not take after the reap is no
+    /// orderly end, even with exit 0 or the workload's own code: no code
+    /// for an end record.
+    #[test]
+    fn an_unproved_exact_end_is_no_orderly_end() {
+        let ok = ExitStatus::from_raw(0);
+        let seven = ExitStatus::from_raw(7 << 8);
+        assert!(reaped_end(Ok(ok), true).is_ok());
+        let code = |r: io::Result<()>| runtime::exit_code(&r.unwrap_err()).map(|c| c.get());
+        assert_eq!(code(reaped_end(Ok(seven), true)), Some(7));
+        for status in [ok, seven] {
+            let unproved = reaped_end(Ok(status), false);
+            assert!(unproved.is_err(), "{status:?}");
+            assert_eq!(code(unproved), None, "{status:?}");
+        }
+        assert!(reaped_end(Err(io::Error::other("wait")), true).is_err());
     }
 
     #[test]
