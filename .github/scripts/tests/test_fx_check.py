@@ -475,7 +475,7 @@ def test_the_fx_check_runs_vm_on_x86_and_jail_on_arm64_with_the_alpha() -> None:
     vm_steps, jail_steps = str(vm["steps"]), str(jail["steps"])
     assert "/dev/kvm" in vm_steps and "--sandbox vm" in vm_steps
     assert "embed-init,embed-libkrunfw" in vm_steps
-    assert "sudo target/aarch64-unknown-linux-musl/release/iii-jail install" in jail_steps
+    assert "door_ci.sh install target/aarch64-unknown-linux-musl/release" in jail_steps
     assert "--sandbox jail" in jail_steps
     for steps in (vm_steps, jail_steps):
         assert "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" in steps

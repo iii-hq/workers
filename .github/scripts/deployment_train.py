@@ -24,6 +24,9 @@ import worker_screenshots
 PREPARED_SCREENSHOTS = "screenshots"
 # iii fx: the archive member of the pipeline's interface.json, beside the binary.
 INTERFACE_MEMBER = "interface.json"
+# Set for every Rust release build: sandbox-libkrun's build.rs compiles the
+# signed door's dev self-sign (cfg door_dev_sign) only into builds without it.
+RELEASE_BUILD_ENV = "III_RELEASE_BUILD"
 
 def run(*command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command))
@@ -560,15 +563,16 @@ def build(args: argparse.Namespace) -> int:
                 )
             else:
                 manifest = source_dir / str(source["package_manifest"])
+                environment = {**os.environ, RELEASE_BUILD_ENV: "1"}
                 prebuild = artifact.get("prebuild")
                 if prebuild:
-                    run(*(str(part) for part in prebuild), cwd=source_dir, env={**os.environ, "BUILD_TARGET": target})
+                    run(*(str(part) for part in prebuild), cwd=source_dir, env={**environment, "BUILD_TARGET": target})
                 command = ["cargo", "build", "--release", "--target", target, "--manifest-path", str(manifest)]
                 if (source_dir / "Cargo.lock").is_file():
                     command.append("--locked")
                 if artifact.get("features"):
                     command += ["--features", ",".join(str(feature) for feature in artifact["features"])]
-                run(*command)
+                run(*command, env=environment)
                 binary_path = source_dir / "target" / target / "release" / binary_filename
             if not binary_path.is_file():
                 raise SystemExit(f"built binary not found at {binary_path}")

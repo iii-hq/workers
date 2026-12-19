@@ -2,19 +2,25 @@
 # Trusted base only, sourced by qualify.sh as root. The product root step is
 # the only grant. Every check below fails the job at once; nothing is unloaded,
 # removed or retried. GitHub deletes the VM after the job (last cleanup).
-# Globals from qualify.sh: base, r, control_props, unit_gone. Set here:
-# r7_launcher, r7_hashes (by r7_effects).
+# Globals from qualify.sh: base, r, control_props, unit_gone, r7_kind. Set
+# here: r7_launcher, r7_hashes (by r7_effects).
 # shellcheck disable=SC2154
 
+# The product's root step, per job (r7_kind, set by qualify.sh in both
+# roles): `v1` runs `<adapter folder>/iii-jail install` (launcher copies);
+# `door` runs `<adapter folder>/iii-door install --trust-key <the job's key>`
+# (the signed door, design section 12).
+#
 # Reviewed constants: the profile names, files and texts that one root step
-# may add. The reference expects what the base product installs
-# (r7_base_copies, set by qualify.sh from the base tree); a candidate may
+# may add. A v1 reference expects what the base product installs
+# (r7_base_copies, set by qualify.sh from the base tree); a v1 candidate may
 # install the jail and the VMM helper (same launcher bytes, two paths and
-# profiles).
+# profiles). A door installs one profile, iii-door.
 r7_expected_names() {
-  case $1 in
-    reference) [[ -n ${r7_base_copies:-} ]] && echo "$r7_base_copies";;
-    candidate) echo iii-jail iii-sealed-vmm;;
+  case ${r7_kind:?}:$1 in
+    v1:reference) [[ -n ${r7_base_copies:-} ]] && echo "$r7_base_copies";;
+    v1:candidate) echo iii-jail iii-sealed-vmm;;
+    door:reference|door:candidate) echo iii-door;;
     *) return 1;;
   esac
 }
@@ -52,6 +58,15 @@ r7_profile_text() {
   case $1 in
     iii-jail) what=$'the iii sandbox launcher create a\n# user namespace';;
     iii-sealed-vmm) what=$'the iii sealed VMM helper create the\n# VMM\'s user namespace';;
+    iii-door)
+      # The door's PROFILE_TEXT (crates/iii-door/src/paths.rs).
+      # shellcheck disable=SC2016 # the backticks are literal profile text
+      printf '%s\n' '# Written by `iii-door install`. Lets the iii signed door, and the signed' \
+        '# payloads it runs in place, create a user namespace and keep its' '# capabilities there.' \
+        'abi <abi/4.0>,' 'include <tunables/global>' '' \
+        'profile iii-door /usr/local/libexec/iii/iii-door flags=(unconfined) {' '  userns,' '' \
+        '  include if exists <local/iii-door>' '}'
+      return;;
     *) return 1;;
   esac
   # shellcheck disable=SC2016 # the backticks are literal profile text
@@ -73,13 +88,13 @@ r7_tighten() {
   value=$(< "$knob")
   [[ $value == 1 ]]
   # The product paths are new on this disposable host.
-  for name in iii-jail iii-sealed-vmm; do
+  for name in iii-jail iii-sealed-vmm iii-door; do
     [[ ! -e /etc/apparmor.d/$name && ! -L /etc/apparmor.d/$name ]]
     [[ ! -e /etc/apparmor.d/local/$name && ! -L /etc/apparmor.d/local/$name ]]
   done
   [[ ! -e /usr/local/libexec/iii && ! -L /usr/local/libexec/iii ]]
   value=$(< /sys/kernel/security/apparmor/profiles)
-  if grep -qE '^(iii-jail|iii-sealed-vmm) ' <<< "$value"; then return 1; fi
+  if grep -qE '^(iii-jail|iii-sealed-vmm|iii-door) ' <<< "$value"; then return 1; fi
   if [[ ! -e /usr/local/libexec ]]; then install -d -m 0755 -o root -g root /usr/local/libexec; fi
   [[ -d /usr/local/libexec && ! -L /usr/local/libexec ]]
 }
@@ -156,25 +171,100 @@ r7_snapshot() {
 }
 
 # S1 as the reviewed root step must leave it: S0 plus exactly these lines.
-# usage: r7_expected_s1 <role> <S0> <launcher sha256> <compiled sha256 per name>
+# v1: each copy is the launcher, 0755. door: the door, 0711, and its trust
+# file, 0644, whose sha256 comes first (r7_trust_check read it).
+# usage: r7_expected_s1 <role> <S0> <launcher or door sha256> [<trust file sha256>] <compiled sha256 per name>
 r7_expected_s1() {
-  local role=$1 s0=$2 launcher=$3 names name text
+  local role=$1 s0=$2 launcher=$3 names name text trust='' mode=755
   shift 3
   names=$(r7_expected_names "$role")
   [[ $launcher =~ ^[0-9a-f]{64}$ ]]
+  if [[ $r7_kind == door ]]; then
+    [[ $# -gt 0 && $1 =~ ^[0-9a-f]{64}$ ]]
+    trust=$1 mode=711
+    shift
+  fi
   {
     cat -- "$s0"
     printf 'tree d 0:0 755 - /usr/local/libexec/iii -\n'
+    if [[ -n $trust ]]; then printf 'tree f 0:0 644 1 /usr/local/libexec/iii/iii-door.trust %s\n' "$trust"; fi
     for name in $names; do
       [[ $# -gt 0 && $1 =~ ^[0-9a-f]{64}$ ]]
       printf 'profile %s unconfined %s\n' "$name" "$1"
       shift
       text=$(r7_profile_text "$name" | sha256sum)
       printf 'tree f 0:0 644 1 /etc/apparmor.d/%s %s\n' "$name" "${text%% *}"
-      printf 'tree f 0:0 755 1 /usr/local/libexec/iii/%s %s\n' "$name" "$launcher"
+      printf 'tree f 0:0 %s 1 /usr/local/libexec/iii/%s %s\n' "$mode" "$name" "$launcher"
     done
     [[ $# == 0 ]]
   } | LC_ALL=C sort
+}
+
+# The 32 raw bytes of 64 lowercase hex digits, to stdout.
+# usage: r7_hex_bytes <hex>
+r7_hex_bytes() {
+  local i
+  [[ $1 =~ ^([0-9a-f]{2})+$ ]]
+  for (( i = 0; i < ${#1}; i += 2 )); do printf '%b' "\\x${1:i:2}"; done
+}
+
+# The job's door key (door kind): made by the controller, root-only, never in
+# the image or a unit. key.pub is the 65-byte `--trust-key` form; key.id the
+# id the door computes (the first 16 hex of the sha256 of the raw key).
+# usage: r7_door_key <new folder>
+r7_door_key() {
+  local d=$1 pub id
+  [[ ! -e $d && ! -L $d ]]
+  install -d -m 0700 -- "$d"
+  (umask 077 && openssl genpkey -algorithm ed25519 -out "$d/key.pem")
+  pub=$(openssl pkey -in "$d/key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+  [[ $pub =~ ^[0-9a-f]{64}$ ]]
+  id=$(r7_hex_bytes "$pub" | sha256sum)
+  id=${id:0:16}
+  printf '%s\n' "$pub" > "$d/key.pub"
+  printf '%s\n' "$id" > "$d/key.id"
+}
+
+# One signature file of the door (design section 12) for <payload>, by the
+# job's key, with stock openssl: the signed message is "iii-door/v1\0" role
+# "\0" arch "\0" epoch (u32 big-endian) sha256(payload).
+# usage: r7_door_sign <key folder> <payload> <vmm|jail> <x86_64|aarch64> <epoch> <signature file>
+r7_door_sign() {
+  local d=$1 payload=$2 role=$3 arch=$4 epoch=$5 out=$6 digest id sig
+  [[ $role =~ ^(vmm|jail)$ && $arch =~ ^(x86_64|aarch64)$ && $epoch =~ ^[1-9][0-9]{0,9}$ ]]
+  (( epoch <= 4294967295 ))
+  id=$(< "$d/key.id")
+  [[ $id =~ ^[0-9a-f]{16}$ ]]
+  digest=$(sha256sum < "$payload")
+  {
+    printf 'iii-door/v1\0%s\0%s\0' "$role" "$arch"
+    r7_hex_bytes "$(printf '%08x' "$epoch")${digest%% *}"
+  } > "$d/message"
+  openssl pkeyutl -sign -rawin -inkey "$d/key.pem" -in "$d/message" -out "$d/signature"
+  sig=$(openssl base64 -A -in "$d/signature")
+  [[ ${#sig} == 88 ]]
+  [[ ! -e $out && ! -L $out ]]
+  printf 'iii-sig v1\nrole %s\narch %s\nepoch %s\nkey %s\nsig %s\n' "$role" "$arch" "$epoch" "$id" "$sig" > "$out"
+  chmod 0444 "$out"
+}
+
+# The trust file the door's install wrote (install::trust_file_text): a
+# regular file of at most 512 bytes, one `#` header line of at most 200
+# printable ASCII bytes, then exactly the job's key line, each with LF. No
+# pin, no other line, no other byte: the file must equal the two lines.
+# usage: r7_trust_check <trust file> <key folder>
+r7_trust_check() {
+  local LC_ALL=C file=$1 want header=''
+  want="key $(< "$2/key.id") $(< "$2/key.pub")"
+  if [[ -f $file && ! -L $file ]] && (( $(stat -c %s -- "$file") <= 512 )); then
+    # $( ) drops NUL bytes and final LFs: cmp then sees the difference.
+    header=$(head -n 1 -- "$file" 2>/dev/null) || :
+    if [[ $header =~ ^#[\ -~]{0,199}$ ]] && printf '%s\n%s\n' "$header" "$want" | cmp -s -- - "$file"; then
+      return 0
+    fi
+  fi
+  printf 'R7 door trust file: not one header line and the job key line\n' >&2
+  return 1
 }
 
 # Fixed counts per section, never the lines (no host profile list in logs).
@@ -233,13 +323,22 @@ r7_effects_check() {
 
 # Step 5. The kernel shows `<unknown>` as the attachment of a path profile on
 # 7.0, so the controller compiles each reviewed text itself (no load) and
-# requires the loaded raw_sha256 to equal that output.
+# requires the loaded raw_sha256 to equal that output. A door's trust file
+# is checked line by line first; its sha256 then goes into the exact S1.
 # Sets r7_launcher and r7_hashes for NC9.
 r7_effects() {
   local role=$1 s0=$2 s1=$3 name out
-  out=$(sha256sum < "$base/adapter/iii-jail")
-  r7_launcher=${out%% *}
   r7_hashes=()
+  if [[ ${r7_kind:?} == door ]]; then
+    out=$(sha256sum < "$base/adapter/iii-door")
+    r7_launcher=${out%% *}
+    r7_trust_check /usr/local/libexec/iii/iii-door.trust "$base/door-key"
+    out=$(sha256sum < /usr/local/libexec/iii/iii-door.trust)
+    r7_hashes+=("${out%% *}")
+  else
+    out=$(sha256sum < "$base/adapter/iii-jail")
+    r7_launcher=${out%% *}
+  fi
   install -d -m 0700 "$base/expected"
   for name in $(r7_expected_names "$role"); do
     r7_profile_text "$name" > "$base/expected/$name"
@@ -336,7 +435,9 @@ r7_effects_same() {
   printf 'R7 effects after the last unit: unchanged\n'
 }
 
-# Step 4. The product command and arguments, as UID 0, in a unit that can
+# Step 4. The product command and arguments (r7_kind: `iii-jail install`, or
+# `iii-door install --trust-key` with the job's key, which the door reads as
+# root from a root-owned path: no SUDO_USER), as UID 0, in a unit that can
 # write only the two product folders and the AppArmor policy interface. It
 # has no socket at all (no PID 1, D-Bus, journal or container daemon), sends
 # no signal (UID 0 could signal PID 1 without CAP_KILL), cannot leave its
@@ -347,6 +448,8 @@ r7_effects_same() {
 # RestrictAddressFamilies= allow-list: systemd-run sends `none` as a family
 # name, which PID 1 refuses. test_r7_systemd_properties.py checks every -p.
 r7_root_step() {
+  local command=("$base/adapter/iii-jail" install)
+  if [[ ${r7_kind:?} == door ]]; then command=("$base/adapter/iii-door" install --trust-key "$base/door-key/key.pub"); fi
   r7_unit root-step systemd-run --quiet --wait --collect --service-type=exec --unit=r7-root-step \
     -p NoNewPrivileges=yes -p CapabilityBoundingSet=CAP_MAC_ADMIN -p UMask=0022 \
     -p ProtectSystem=strict -p 'ReadWritePaths=/usr/local/libexec /etc/apparmor.d /sys/kernel/security/apparmor' \
@@ -361,7 +464,7 @@ r7_root_step() {
     -p RestrictRealtime=yes -p LockPersonality=yes -p KeyringMode=private \
     -p RuntimeMaxSec=60 -p KillMode=control-group -p TimeoutStopSec=5 \
     -p StandardOutput=null -p StandardError=null \
-    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$base/adapter/iii-jail" install
+    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${command[@]}"
   unit_gone r7-root-step
 }
 
