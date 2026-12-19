@@ -269,8 +269,8 @@ process starts.
   live writable folder through another mount (a bind view), as the Rev 3.4
   host rule does. The ledger holds each live writable folder by the
   identity chain from `/` to it: writable folder grants need Linux 5.8 or
-  newer (statx `STATX_MNT_ID`); on macOS the mount is its file system id. A writable folder whose chain cannot be read
-  is refused with S501.
+  newer (statx `STATX_MNT_ID`); on macOS the mount is its file system id.
+  A writable folder whose chain cannot be read is refused with S501.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. In the jail, the guest filter answers EPERM
   first to every system call not on its list, among them `fallocate` and
@@ -558,10 +558,12 @@ network stream to the boot owner, whose policy, journal and DNS are the
 Linux code. `adapter::info` offers `worker.seal` with `boundaries: ["vm"]`
 and the same `seal_limits` as on Linux (writable folders and writable exact
 files included) when `kern.hv_support` is 1, the adapter's signature has the
-hypervisor entitlement, the build has its embedded init and kernel, both
-Seatbelt profiles compile, and the state folders pass their checks; else
+hypervisor entitlement, and the build has its embedded init and kernel; else
 `seal_unavailable` gives `vm: <check>` (the first failed check) and
-`jail: needs Linux`.
+`jail: needs Linux`. A state folder or Seatbelt profile that fails shows at
+the start, not in `adapter::info`. A dev build that signs itself at its first
+VM start offers `worker.seal` after the adapter restarts: a running process
+keeps the signature it started with.
 
 The host side differs:
 
@@ -571,7 +573,7 @@ The host side differs:
   before it sends any grant; a mismatch kills it. In `main` the VMM sets
   `PT_DENY_ATTACH` first, moves stderr to `/dev/null`, refuses root and
   set-ID, watches its parent (kqueue), sets `RLIMIT_CORE 0` and
-  `RLIMIT_NOFILE 2048`, checks its descriptors and threads, opens every input
+  `RLIMIT_NOFILE` (2048 plus the workspace snapshot's files), checks its descriptors and threads, opens every input
   from held descriptors, builds the VM, and then enters a Seatbelt profile
   that denies everything (`vmm.sb`: deny default, and deny `process-info*`
   and `process-info-codesignature`, which deny default leaves open). No file
@@ -583,12 +585,14 @@ The host side differs:
   there is no swap limit. A `resources.cpus` that is not a whole number is
   rounded up to whole vCPUs, with a warning (macOS has no CPU quota).
 - **Files.** Each grant must be on a local APFS volume, case-sensitive or not:
-  any other type is S305 "a sealed grant needs a local APFS volume", with the
-  type. `.iii` is hidden by name and by identity, so `.III` on a
+  any other type is S305 "a sealed grant needs a local APFS volume" (a folder
+  grant names the type). `.iii` is hidden by name and by identity, so `.III` on a
   case-insensitive volume is hidden too, and a create or rename to a name that
   folds to `.iii` is EACCES. A grant that macOS protects (TCC) and the app that
-  runs Compose cannot read is S305 at once: "the grant is in a folder that
-  macOS protects (TCC): give Full Disk Access to <app>, or move the folder".
+  runs Compose cannot read is S305 after at most 2 s (the adapter never waits
+  for a privacy prompt longer): "the grant is in a folder that macOS protects
+  (TCC): give Full Disk Access to <app>, or move the folder" (an exact file
+  names "the app that starts iii").
   An ACL entry that lets another user write a grant, a folder above a
   writable grant or an exact file, or a state folder is refused.
 - **Reclaim.** The machine is its `IOPlatformUUID`, the boot
@@ -1018,8 +1022,8 @@ on the host is weaker):
   that starts iii. The privacy check is by path and admission is by
   descriptor: a process of the same user that mounts a volume over a part of
   the path between the two can still meet a privacy prompt later. Every
-  `EPERM` of that check reads as TCC (a Seatbelt denial reads the same). On a case-insensitive volume a name that the
-  guest did not list can find an object (`A` finds `a`). Every folder on the
+  `EPERM` of that check reads as TCC (a Seatbelt denial reads the same). On
+  a case-insensitive volume a name that the guest did not list can find an object (`A` finds `a`). Every folder on the
   path to a grant must be searchable (macOS has no `O_PATH`); one that is not
   is a typed refusal. The folder proxy's Seatbelt rules name the grant roots
   by path: when the host renames a granted root during a run, its operations

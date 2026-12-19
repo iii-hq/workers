@@ -1288,7 +1288,7 @@ mod vm_only_tests {
             })
         );
         assert_eq!(split(vm_only(None).map_err(|_| vec![])), (None, None));
-        let entitlement = "the adapter has no com.apple.security.hypervisor entitlement";
+        let entitlement = "the adapter is not signed with com.apple.security.hypervisor";
         let missing = vm_only(Some(entitlement.into())).unwrap_err();
         assert_eq!(
             missing,

@@ -164,10 +164,10 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **macOS: grants.** Folder grants (read-only and writable) and exact files
   are served by the folder proxy, confined by Seatbelt; `.iii` stays hidden
   under any spelling APFS maps to it. A grant must be on a local APFS volume;
-  other file systems are refused with S305 that names the type. A grant in a
-  folder that macOS privacy (TCC) protects is refused at once with S305 and
-  the app to give Full Disk Access to; the adapter never waits for a privacy
-  prompt. An access control list that lets another user write a grant, a
+  other file systems are refused with S305 (a folder grant names the type).
+  A grant in a folder that macOS privacy (TCC) protects is refused with S305
+  that says which app needs Full Disk Access; the adapter waits at most 2 s
+  for a privacy prompt, then refuses. An access control list that lets another user write a grant, a
   folder above a writable grant, or an adapter state folder is refused.
 - **macOS: resources and reclaim.** A memory watchdog samples the VMM every
   0.5 s and ends a run whose VMM passed `resources.memory` plus 256 MiB, with
