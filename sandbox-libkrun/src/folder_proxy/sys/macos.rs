@@ -257,3 +257,6 @@ pub(in crate::folder_proxy) fn list(dir: &OwnedFd) -> Result<Vec<(u64, Vec<u8>)>
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

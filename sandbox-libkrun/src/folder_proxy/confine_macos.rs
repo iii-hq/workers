@@ -109,6 +109,7 @@ pub(super) fn confine(roots: &[(PathBuf, bool)]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsFd;
 
     #[test]
     fn the_profile_has_one_rule_per_root_and_the_two_process_info_denies() {
@@ -133,5 +134,110 @@ mod tests {
         assert!(!text.contains("(allow process"));
         assert!(profile(&[(PathBuf::from("rel"), true)]).is_err());
         assert!(confine(&[]).is_err());
+    }
+
+    /// The child half of `seatbelt_confines_the_proxy_to_its_roots`: it
+    /// confines itself to `ro` (read-only) and `rw`, then probes. One line
+    /// per probe on stdout: `<name> ok` or `<name> <errno>`.
+    #[test]
+    #[ignore = "run by seatbelt_confines_the_proxy_to_its_roots in a child"]
+    fn confined_child() {
+        let Some(base) = std::env::var_os("C2_SEATBELT_BASE") else {
+            return;
+        };
+        let base = PathBuf::from(base);
+        let open = |p: &str| std::fs::File::open(base.join(p)).unwrap();
+        let roots = [(OwnedFd::from(open("ro")), true), (OwnedFd::from(open("rw")), false)];
+        confine(&paths(&roots).unwrap()).unwrap();
+        let report = |name: &str, r: std::io::Result<()>| match r {
+            Ok(()) => println!("{name} ok"),
+            Err(e) => println!("{name} {}", e.raw_os_error().unwrap_or(-1)),
+        };
+        report("read-ro", std::fs::read(base.join("ro/f")).map(drop));
+        report("read-rw", std::fs::read(base.join("rw/f")).map(drop));
+        report("write-rw", std::fs::write(base.join("rw/new"), b"x"));
+        report("write-ro", std::fs::write(base.join("ro/new"), b"x"));
+        report("read-outside", std::fs::read(base.join("outside")).map(drop));
+        report("write-outside", std::fs::write(base.join("outside2"), b"x"));
+        report("read-etc", std::fs::read("/etc/passwd").map(drop));
+        report("list-base", std::fs::read_dir(&base).map(drop));
+        report(
+            "spawn",
+            std::process::Command::new("/usr/bin/true").status().map(drop),
+        );
+        report(
+            "connect",
+            std::net::TcpStream::connect("127.0.0.1:9").map(drop),
+        );
+        // Another process of this user: its process-info is denied.
+        let parent = unsafe { libc::getppid() };
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        // SAFETY: a pid, a flavor and an output buffer of its size.
+        let n = unsafe {
+            libc::proc_pidinfo(
+                parent,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size_of::<libc::proc_bsdinfo>() as i32,
+            )
+        };
+        report(
+            "proc-info",
+            if n > 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) },
+        );
+        // The held descriptors still work (fds opened before the profile).
+        report(
+            "held-root",
+            crate::folder_proxy::sys::open(roots[1].0.as_fd(), b"f", libc::O_RDONLY, 0)
+                .map(drop)
+                .map_err(std::io::Error::from_raw_os_error),
+        );
+    }
+
+    #[test]
+    fn seatbelt_confines_the_proxy_to_its_roots() {
+        let d = tempfile::tempdir().unwrap();
+        for sub in ["ro", "rw"] {
+            std::fs::create_dir(d.path().join(sub)).unwrap();
+            std::fs::write(d.path().join(sub).join("f"), b"x").unwrap();
+        }
+        std::fs::write(d.path().join("outside"), b"x").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "folder_proxy::confine_macos::tests::confined_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("C2_SEATBELT_BASE", d.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let got = |name: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} in {text}\n{}", String::from_utf8_lossy(&out.stderr)))
+                .to_owned()
+        };
+        for name in ["read-ro", "read-rw", "write-rw", "held-root"] {
+            assert_eq!(got(name), "ok", "{name}: {text}");
+        }
+        for name in [
+            "write-ro",
+            "read-outside",
+            "write-outside",
+            "read-etc",
+            "list-base",
+            "spawn",
+            "connect",
+            "proc-info",
+        ] {
+            assert_ne!(got(name), "ok", "{name}: {text}");
+        }
+        assert!(!d.path().join("ro/new").exists());
+        assert!(!d.path().join("outside2").exists());
+        assert!(d.path().join("rw/new").exists());
     }
 }
