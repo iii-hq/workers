@@ -134,16 +134,23 @@ pub async fn request_approval(
 
 /// An active activity nobody publishes or owns any more.
 pub async fn orphan(ctx: &Arc<Ctx>, activity_id: &str, why: &str) -> Result<(), StoreError> {
-    let name = ctx
+    let (name, has_process) = ctx
         .store
         .with_conn(|c| {
             c.query_row(
-                "SELECT COALESCE(name,'') FROM activities WHERE id = ?1",
+                "SELECT COALESCE(name,''), process IS NOT NULL AND process != 'null' FROM activities WHERE id = ?1",
                 [activity_id],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
             )
         })
         .unwrap_or_default();
+    // Stop goes through the `system` worker and the process identity: without
+    // one there is nothing to stop it by, so only Keep is offered.
+    let mut actions = Vec::new();
+    if has_process {
+        actions.push(action("stop", "Stop", Some("danger")));
+    }
+    actions.push(action("keep", "Keep", None));
     raise(
         ctx,
         item(
@@ -153,10 +160,7 @@ pub async fn orphan(ctx: &Arc<Ctx>, activity_id: &str, why: &str) -> Result<(), 
             AttentionSeverity::Info,
             format!("{name} is running with no owner"),
             why.to_owned(),
-            vec![
-                action("stop", "Stop", Some("danger")),
-                action("keep", "Keep", None),
-            ],
+            actions,
         ),
     )
     .await

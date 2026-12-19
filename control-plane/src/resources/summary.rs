@@ -25,19 +25,33 @@ fn top(conn: &Connection, scope: Option<&Scope>) -> rusqlite::Result<Vec<Activit
         (Some(_), Some(_)) => format!("AND (project_id = ?1 OR kind IN ({infra}))"),
         (Some(_), None) => format!("AND kind IN ({infra})"),
     };
-    let sql = format!(
-        "SELECT {SUMMARY_COLUMNS} FROM activities
-         WHERE rss_bytes IS NOT NULL AND observed_state NOT IN ('stopped','completed','failed') {filter}
-         ORDER BY rss_bytes DESC, id LIMIT {TOP}"
-    );
-    let mut statement = conn.prepare(&sql)?;
-    if project.is_some() && scope.is_some() {
-        statement
-            .query_map(params![project], summary_row)?
-            .collect()
-    } else {
-        statement.query_map([], summary_row)?.collect()
+    // The biggest by memory and the busiest by CPU, once each: a job at 100 %
+    // with 3 MB belongs in the CPU treemap next to the workers' memory.
+    let mut out: Vec<ActivitySummary> = Vec::new();
+    for order in ["rss_bytes DESC, id", "COALESCE(cpu_permille, 0) DESC, id"] {
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM activities
+             WHERE rss_bytes IS NOT NULL AND observed_state NOT IN ('stopped','completed','failed') {filter}
+             ORDER BY {order} LIMIT {TOP}"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows: Vec<ActivitySummary> = if project.is_some() && scope.is_some() {
+            statement
+                .query_map(params![project], summary_row)?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            statement
+                .query_map([], summary_row)?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for row in rows {
+            if !out.iter().any(|seen| seen.id == row.id) {
+                out.push(row);
+            }
+        }
     }
+    out.sort_by(|a, b| b.rss_bytes.cmp(&a.rss_bytes).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
 }
 
 pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, StoreError> {

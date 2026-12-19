@@ -279,9 +279,15 @@ pub fn plan(
                     }
                 } else if found.terminal() {
                     skipped.push((found, "terminal"));
-                } else if found.management == "observed" || found.management == "external" {
+                } else if (found.management == "observed" || found.management == "external")
+                    && !via_system(&action, &found)
+                {
+                    // An observed orphan whose process is known is stopped
+                    // through the `system` worker (§4.7); any other is not ours to stop.
                     skipped.push((found, "observed"));
-                } else if !has_capability(&action, &found.capabilities) {
+                } else if !via_system(&action, &found)
+                    && !has_capability(&action, &found.capabilities)
+                {
                     skipped.push((found, "no_capability"));
                 } else {
                     candidates.push(found);
@@ -720,6 +726,11 @@ pub(crate) fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Op
         .filter(|p| p.status == "connected")
         .and_then(|p| p.manifest)
         .and_then(|m| m["command"].as_str().map(str::to_owned))
+}
+
+/// A stop that goes through `system::processes::stop` (§4.7).
+fn via_system(action: &str, item: &Info) -> bool {
+    action == "stop" && stop_through_system(item).is_some()
 }
 
 /// The process of an activity whose provider cannot be asked (lost or gone).

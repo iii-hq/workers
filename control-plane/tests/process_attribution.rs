@@ -97,6 +97,17 @@ async fn a_busy_job_shows_its_cpu_on_the_job_and_not_on_the_worker_that_started_
     })
     .await;
     let rows = listed.expect("the job shows its own CPU and memory");
+    let summary = call(&caller, "control-plane::resources::summary", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        summary["top"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == job.as_str()),
+        "the busy job is among the top: {summary}"
+    );
     let ide: Vec<&Value> = rows["activities"]
         .as_array()
         .unwrap()
@@ -111,4 +122,111 @@ async fn a_busy_job_shows_its_cpu_on_the_job_and_not_on_the_worker_that_started_
             "the worker is blamed for the job's CPU: {instance}"
         );
     }
+}
+
+fn alive(pid: u64) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z"))
+}
+
+#[tokio::test]
+async fn an_orphan_whose_ide_is_gone_is_stopped_through_the_system_worker() {
+    let Some(engine) = Engine::start_configured() else {
+        return;
+    };
+    let Some(_system) = spawn("III_SYSTEM_BIN", &engine.url, None) else {
+        return;
+    };
+    let work = tempfile::tempdir().unwrap();
+    let seed = work.path().join("ide.yaml");
+    std::fs::write(
+        &seed,
+        format!(
+            "max_bg_timeout_ms: 0\njob_retention_secs: 3600\nworking_dir: {}\nenv: {{ inherit: true }}\nfs: {{ allow_unjailed: true }}\n",
+            work.path().display()
+        ),
+    )
+    .unwrap();
+    let Some(ide) = spawn("III_IDE_BIN", &engine.url, Some(&seed)) else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "orphan-caller").await;
+    wait_ready(&caller).await;
+    until(60, || async {
+        call(&caller, "control-plane::providers::list", json!({}))
+            .await
+            .ok()
+            .filter(|p| p.to_string().contains("\"shell\""))
+    })
+    .await
+    .expect("the ide is a provider");
+    call(
+        &caller,
+        "shell::exec_bg",
+        json!({ "job_id": "stray", "command": "sleep", "args": ["600"] }),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("exec_bg: {e}"));
+    let job = iii_activity::activity_id("default", "shell", "shell.job", "stray");
+    let pid = until(30, || async {
+        let got = call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": job }),
+        )
+        .await
+        .ok()?;
+        got["activity"]["process"]["pid"].as_u64()
+    })
+    .await
+    .expect("the job has a process");
+    // The ide dies hard and comes back: the job is no one's.
+    drop(ide);
+    let _ide = spawn("III_IDE_BIN", &engine.url, Some(&seed)).unwrap();
+    let orphan = until(90, || async {
+        let list = call(&caller, "control-plane::attention::list", json!({}))
+            .await
+            .ok()?;
+        list["items"]
+            .as_array()?
+            .iter()
+            .find(|i| i["kind"] == "orphan" && i["activity_id"] == job.as_str())
+            .cloned()
+    })
+    .await
+    .expect("an orphan item for the job");
+    let actions: Vec<&str> = orphan["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, vec!["stop", "keep"]);
+    let answer = call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": orphan["id"], "action_id": "stop" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer["status"], "preview", "{answer}");
+    assert_eq!(
+        answer["preview"]["counts"]["will_apply"], 1,
+        "the orphan is in the plan: {answer}"
+    );
+    let done = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": answer["preview"]["preview_id"], "idempotency_key": "orphan-stop" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done["status"], "completed", "{done}");
+    assert!(
+        until(30, || async { (!alive(pid)).then_some(()) })
+            .await
+            .is_some(),
+        "the process is gone"
+    );
 }

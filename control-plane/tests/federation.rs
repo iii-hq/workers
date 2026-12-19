@@ -345,6 +345,12 @@ async fn the_link_is_what_the_worker_says_and_a_missing_worker_is_said_so() {
         .await
         .unwrap();
     assert_eq!(got["link"]["state"], "error");
+    // A fresh install warns of nothing: rules without a limit are inactive.
+    let policies = call(&w.person, "control-plane::policies::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(policies["warnings"], json!([]), "{policies}");
+    assert!(!policies["inactive"].as_array().unwrap().is_empty());
     assert_eq!(got["sharing"], false);
     assert!(got["public_key"].as_str().is_some_and(|k| !k.is_empty()));
     assert_eq!(got["machine_id"].as_str().unwrap().len(), 36);
