@@ -713,12 +713,13 @@ class ControllerTests(unittest.TestCase):
         driver = DRIVER.read_text()
         start = driver.index('accept_props=("${common[@]}" --unit=r7-accept')
         block = driver[start:driver.index('\ndevices=(', start)]
-        # The same pair as NC7c's probe, which mounts a fresh procfs too.
+        # NC7c's probe, which mounts a fresh procfs too, relaxes the same two
+        # settings; ProtectKernelTunables=no is in every lane's no-filter set.
         relax = '-p ProtectProc=default'
         nofilter = ['-p', 'ProtectKernelModules=no', '-p', 'ProtectKernelTunables=no',
                     '-p', 'CapabilityBoundingSet=~CAP_SYS_MODULE', '-p', 'InaccessiblePaths=-/usr/lib/modules']
         self.assertIn(f'[[ $arch == x86_64 ]] || accept_props+=({relax})', block)
-        self.assertIn(relax, GRANT.read_text())
+        self.assertIn('-p ProtectKernelTunables=no -p ProtectProc=default', GRANT.read_text())
         self.assertEqual(driver.count('ProtectKernelTunables=no'), 1)
         for arch, extra in [('x86_64', []), ('aarch64', relax.split())]:
             with self.subTest(arch=arch):
