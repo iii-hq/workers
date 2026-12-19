@@ -50,11 +50,13 @@ fn boot_error(e: impl std::fmt::Display) -> SandboxError {
 /// The jail's own refusal of a raw file grant keeps the manager's S305; a
 /// failed group drop gets the preflight's S300 text; every other backend
 /// failure is a boot failure. Any failure drops the signed door's cached
-/// readiness: a boot owner's door refusal is seen by the next readiness.
+/// readiness and the jail's cached probe: a boot owner's door refusal is
+/// seen by the next readiness and the next `adapter::info`.
 fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
     use crate::sealed::control::{Error, StartupFailure};
     #[cfg(target_os = "linux")]
     crate::sealed::door::forget_readiness();
+    crate::sandbox_daemon::jail::forget_probe();
     match e {
         #[cfg(target_os = "linux")]
         crate::sealed::supervisor::Error::Control(Error::Startup(StartupFailure::GroupsDrop)) => {

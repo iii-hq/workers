@@ -694,6 +694,24 @@ fn the_jail_refusal_of_exact_files_is_the_managers_s305() {
     assert!(matches!(other, SandboxError::BootFailed(_)), "{other}");
 }
 
+/// Every failed start forgets the jail's cached probe (and the door's
+/// readiness), so the next `adapter::info` sees a door that now refuses.
+#[test]
+fn a_failed_start_forgets_the_jail_probe() {
+    use crate::sandbox_daemon::jail::PROBE_FORGOTTEN;
+    use crate::sealed::{control, supervisor};
+    let forgotten = || PROBE_FORGOTTEN.with(std::cell::Cell::get);
+    for failure in [
+        control::StartupFailure::JailUnsupported,
+        control::StartupFailure::ExactFilesNeedVm,
+        control::StartupFailure::RootStep(control::RootStepReason::Absent),
+    ] {
+        let before = forgotten();
+        let _ = start_error(supervisor::Error::Control(control::Error::Startup(failure)));
+        assert_eq!(forgotten(), before + 1, "{failure:?}");
+    }
+}
+
 /// A group drop that failed at launch is S300 with the preflight's text.
 #[test]
 fn a_failed_group_drop_is_the_preflights_s300() {

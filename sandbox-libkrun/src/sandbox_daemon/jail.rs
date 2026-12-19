@@ -368,7 +368,15 @@ fn kept_for(result: &Result<Launcher, String>) -> Duration {
 
 /// Forget the last probe: a start the door refused probes again.
 pub(crate) fn forget_probe() {
+    #[cfg(test)]
+    PROBE_FORGOTTEN.with(|n| n.set(n.get() + 1));
     *PROBED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+// How often this thread forgot the probe (tests share `PROBED`).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PROBE_FORGOTTEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// `iii-jail probe` in a folder of the sandbox root, where sandboxes put
