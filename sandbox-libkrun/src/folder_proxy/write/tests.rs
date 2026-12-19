@@ -1130,7 +1130,8 @@ fn a_host_link_to_a_file_outside_is_never_followed() {
         // A create over the link neither follows nor replaces it.
         let made = create(&e.t, RW, name, 0o644, WR | TRUNC);
         assert!(made.is_err(), "{made:?}");
-        assert_eq!(err(mkdir(&e.t, RW, name, 0o755)), errno::HIDDEN);
+        // A new name over a hidden object: EACCES, as for `.iii`.
+        assert_eq!(err(mkdir(&e.t, RW, name, 0o755)), errno::RESERVED);
         assert_eq!(err(unlink(&e.t, RW, name)), errno::HIDDEN);
     }
     // A rename onto the link is refused; nothing outside changes.
@@ -1150,7 +1151,8 @@ fn a_host_link_to_a_directory_outside_is_never_walked() {
     std::os::unix::fs::symlink(&outside, e.rw.join("d")).unwrap();
     std::os::unix::fs::symlink("/etc", e.rw.join("etc")).unwrap();
     std::os::unix::fs::symlink("..", e.rw.join("up")).unwrap();
-    for name in [&b"d"[..], b"etc", b"up", b"..", b"."] {
+    // (`.` and `..` never get here: the TreeFs codec refuses them.)
+    for name in [&b"d"[..], b"etc", b"up", b".."] {
         assert_eq!(lookup(&e.t, RW, name), Err(errno::HIDDEN), "{name:?}");
         assert!(create(&e.t, RW, name, 0o644, WR).is_err(), "{name:?}");
     }
