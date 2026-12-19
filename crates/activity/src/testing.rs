@@ -180,6 +180,7 @@ fn register(
     );
     let runtime: Arc<std::sync::OnceLock<ProviderRuntime>> = Arc::default();
     let (start_state, start_runtime) = (state.clone(), runtime.clone());
+    let command_runtime = runtime.clone();
     let (ns, prov) = (namespace.to_owned(), provider.to_owned());
     let snapshot_state = state.clone();
     let handlers = Handlers::new(move |req: SnapshotRequest| {
@@ -187,8 +188,21 @@ fn register(
         async move { Ok(page(&state, &req)) }
     })
     .command(move |req: CommandRequest| {
-        let state = state.clone();
-        async move { Ok(command(&state, &req)) }
+        let (state, runtime) = (state.clone(), command_runtime.clone());
+        async move {
+            let response = command(&state, &req);
+            // Like a real provider: a stop is announced by an event.
+            if req.action == "stop"
+                && response.status == crate::CommandStatus::Completed
+                && let Some(runtime) = runtime.get()
+            {
+                let record = state.lock().unwrap().items.get(&req.external_id).cloned();
+                if let Some(record) = record {
+                    runtime.emit_upsert(record).await;
+                }
+            }
+            Ok(response)
+        }
     })
     .start(move |req: StartRequest| {
         let (state, runtime, ns, prov) = (

@@ -8,6 +8,8 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value as SqlValue};
 
+pub mod rows;
+
 use crate::types::{ActivityFilter, ActivityStateFilter, ActivitySummary, ListOrder, ProviderRow};
 
 pub const DB_FILE: &str = "control-plane.db";
@@ -16,6 +18,51 @@ pub const DEFAULT_DATA_DIR: &str = "./data/control-plane";
 
 /// Migrations in order; the user_version after migration `n` is `n`.
 const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+
+/// The columns [`summary_row`] reads.
+pub const SUMMARY_COLUMNS: &str =
+    "id, kind, label, name, provider, project_id, parent_id, root_id, owner_type,
+    owner_id, management, desired_state, observed_state, health, reason, capabilities, started_at,
+    finished_at, cp_rev, local_port_targets,
+    (SELECT COUNT(*) FROM attention a WHERE a.activity_id = activities.id AND a.state = 'open')";
+
+pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary> {
+    let owner_type: Option<String> = row.get(8)?;
+    let owner = owner_type.map(|kind| {
+        serde_json::json!({ "type": kind, "id": row.get::<_, Option<String>>(9).ok().flatten() })
+    });
+    let capabilities: Option<String> = row.get(15)?;
+    let ports: Option<String> = row.get(19)?;
+    let ports: Vec<u16> = ports
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    Ok(ActivitySummary {
+        id: row.get(0)?,
+        kind: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        label: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        name: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        provider: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        project_id: row.get(5)?,
+        parent_id: row.get(6)?,
+        root_id: row.get(7)?,
+        owner,
+        management: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+        desired_state: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+        observed_state: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        health: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+        reason: row.get(14)?,
+        capabilities: capabilities
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default(),
+        started_at: row.get(16)?,
+        finished_at: row.get(17)?,
+        cpu_percent: None,
+        rss_bytes: None,
+        ports: (!ports.is_empty()).then_some(ports),
+        attention_count: row.get::<_, i64>(20)? as u32,
+        cp_rev: row.get::<_, Option<i64>>(18)?.unwrap_or(0),
+    })
+}
 
 pub const MAX_LIMIT: u32 = 500;
 const DEFAULT_LIMIT: u32 = 100;
@@ -75,6 +122,26 @@ impl Store {
         Ok(store)
     }
 
+    /// Runs `f` with the connection (no transaction).
+    pub fn with_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> std::result::Result<T, rusqlite::Error>,
+    ) -> Result<T> {
+        Ok(f(&self.conn())?)
+    }
+
+    /// Runs `f` in one transaction: committed when it returns `Ok`.
+    pub fn with_tx<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> std::result::Result<T, rusqlite::Error>,
+    ) -> Result<T> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -113,13 +180,12 @@ impl Store {
         Ok(self.setting("machine_id")?.unwrap_or_default())
     }
 
-    /// The highest `cp_rev` of any activity (0 when there is none).
+    /// The last `cp_rev` given (0 when nothing was ever written).
     pub fn cp_rev(&self) -> Result<i64> {
-        Ok(self.conn().query_row(
-            "SELECT COALESCE(MAX(cp_rev), 0) FROM activities",
-            [],
-            |row| row.get(0),
-        )?)
+        Ok(self
+            .setting("cp_rev")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
     }
 
     pub fn active_count(&self) -> Result<i64> {
@@ -134,6 +200,30 @@ impl Store {
         Ok(self
             .conn()
             .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))?)
+    }
+
+    /// Per project: `(active activities, open attention items)`.
+    pub fn project_counts(&self) -> Result<std::collections::HashMap<String, (u32, u32)>> {
+        let conn = self.conn();
+        let mut map: std::collections::HashMap<String, (u32, u32)> =
+            std::collections::HashMap::new();
+        let mut active = conn.prepare(
+            "SELECT project_id, COUNT(*) FROM activities WHERE project_id IS NOT NULL
+               AND observed_state NOT IN ('stopped','completed','failed') GROUP BY project_id",
+        )?;
+        for row in active.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, n) = row?;
+            map.entry(id).or_default().0 = n as u32;
+        }
+        let mut attention = conn.prepare(
+            "SELECT a.project_id, COUNT(*) FROM attention t JOIN activities a ON a.id = t.activity_id
+             WHERE t.state = 'open' AND a.project_id IS NOT NULL GROUP BY a.project_id",
+        )?;
+        for row in attention.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, n) = row?;
+            map.entry(id).or_default().1 = n as u32;
+        }
+        Ok(map)
     }
 
     pub fn providers(&self) -> Result<Vec<ProviderRow>> {
@@ -216,6 +306,23 @@ impl Store {
             }
             ActivityStateFilter::All => {}
         }
+        if let Some(scope) = &filter.scope {
+            let infra = crate::graph::INFRASTRUCTURE_KINDS
+                .iter()
+                .map(|k| format!("'{k}'"))
+                .collect::<Vec<_>>()
+                .join(",");
+            match &scope.project_id {
+                Some(project) => {
+                    params.push(SqlValue::Text(project.clone()));
+                    clauses.push(format!(
+                        "(project_id = ?{} OR kind IN ({infra}))",
+                        params.len()
+                    ));
+                }
+                None => clauses.push(format!("kind IN ({infra})")),
+            }
+        }
         if let Some(text) = filter.text.as_ref().filter(|t| !t.is_empty()) {
             let like = format!(
                 "%{}%",
@@ -241,48 +348,13 @@ impl Store {
             ListOrder::Started => "started_at DESC, id",
         };
         let sql = format!(
-            "SELECT id, kind, label, name, provider, project_id, parent_id, root_id, owner_type,
-                    owner_id, management, desired_state, observed_state, health, reason,
-                    capabilities, started_at, finished_at, cp_rev
-             FROM activities {where_clause} ORDER BY {order_by} LIMIT {} OFFSET {offset}",
+            "SELECT {SUMMARY_COLUMNS} FROM activities {where_clause} ORDER BY {order_by} LIMIT {} OFFSET {offset}",
             limit + 1
         );
         let conn = self.conn();
         let mut statement = conn.prepare(&sql)?;
         let mut rows = statement
-            .query_map(params_from_iter(params.iter()), |row| {
-                let owner_type: Option<String> = row.get(8)?;
-                let owner = owner_type.map(|kind| {
-                    serde_json::json!({ "type": kind, "id": row.get::<_, Option<String>>(9).ok().flatten() })
-                });
-                let capabilities: Option<String> = row.get(15)?;
-                Ok(ActivitySummary {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    label: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    name: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    provider: row.get(4)?,
-                    project_id: row.get(5)?,
-                    parent_id: row.get(6)?,
-                    root_id: row.get(7)?,
-                    owner,
-                    management: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
-                    desired_state: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
-                    observed_state: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
-                    health: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
-                    reason: row.get(14)?,
-                    capabilities: capabilities
-                        .and_then(|text| serde_json::from_str(&text).ok())
-                        .unwrap_or_default(),
-                    started_at: row.get(16)?,
-                    finished_at: row.get(17)?,
-                    cpu_percent: None,
-                    rss_bytes: None,
-                    ports: None,
-                    attention_count: 0,
-                    cp_rev: row.get::<_, Option<i64>>(18)?.unwrap_or(0),
-                })
-            })?
+            .query_map(params_from_iter(params.iter()), summary_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let next = (rows.len() > limit as usize).then(|| {
             rows.truncate(limit as usize);

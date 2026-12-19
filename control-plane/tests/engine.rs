@@ -76,15 +76,22 @@ async fn the_skeleton_answers_status_list_ui_and_refuses_what_is_not_built() {
     assert_eq!(status["state"], "ready");
     assert_eq!(status["machine_id"].as_str().unwrap().len(), 36);
     assert_eq!(status["schema_version"], 1);
-    assert_eq!(status["activities_active"], 0);
+    // The only activities are the workers the engine runs (internal provider).
+    assert!(status["activities_active"].as_u64().unwrap() >= 1);
 
     // The inventory is empty and says it is ready.
     let list = call(&caller, "control-plane::activities::list", json!({}))
         .await
         .unwrap();
-    assert_eq!(list["activities"], json!([]));
+    assert!(
+        list["activities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["kind"] == "worker.instance"),
+        "only the engine's workers: {list}"
+    );
     assert_eq!(list["cursor"], Value::Null);
-    assert_eq!(list["cp_rev"], 0);
     assert_eq!(list["status"], "ready");
 
     // The console page and the configuration identity.
@@ -122,7 +129,13 @@ async fn the_skeleton_answers_status_list_ui_and_refuses_what_is_not_built() {
     let providers = call(&caller, "control-plane::providers::list", json!({}))
         .await
         .unwrap();
-    assert_eq!(providers["providers"], json!([]));
+    let names: Vec<&str> = providers["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["provider"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["engine"]);
     let federation = call(&caller, "control-plane::federation::get", json!({}))
         .await
         .unwrap();

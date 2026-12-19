@@ -39,6 +39,10 @@ pub struct ActivityFilter {
     /// Default `active`.
     pub state: Option<ActivityStateFilter>,
     pub text: Option<String>,
+    /// What the caller may read; set by the control plane, never by the caller.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub scope: Option<crate::authority::Scope>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]

@@ -127,6 +127,22 @@ pub struct ProviderRuntime {
     inner: Arc<Inner>,
 }
 
+/// `{"internal": true}`: the engine hides tagged functions from the default
+/// `engine::functions::list`, so agent catalogs do not offer them. Discovery
+/// lists with `include_internal: true`.
+pub fn internal_metadata() -> serde_json::Value {
+    serde_json::json!({ "internal": true })
+}
+
+/// The snapshot function's metadata: the manifest plus the internal tag.
+fn snapshot_metadata(manifest: &ProviderManifest) -> serde_json::Value {
+    let mut metadata = manifest.to_metadata();
+    if let Some(map) = metadata.as_object_mut() {
+        map.insert("internal".into(), serde_json::Value::Bool(true));
+    }
+    metadata
+}
+
 impl ProviderRuntime {
     /// Registers `<p>::activities::snapshot` (with the manifest in its
     /// `metadata`), the private event function `<p>::activities::on-changed`,
@@ -163,7 +179,8 @@ impl ProviderRuntime {
                 .description(
                     "Activity and attention changes of this provider (activity provider contract).",
                 )
-                .private(),
+                .private()
+                .metadata(internal_metadata()),
         );
 
         let rt = runtime.clone();
@@ -180,7 +197,7 @@ impl ProviderRuntime {
                 }
             })
             .description("Current activities of this provider (activity provider contract).")
-            .metadata(manifest.to_metadata()),
+            .metadata(snapshot_metadata(&manifest)),
         );
 
         let check = Arc::new(CallerCheck::new(&handlers.caller_reference));
@@ -195,7 +212,8 @@ impl ProviderRuntime {
                         f(req).await
                     }
                 })
-                .description("Runs an action on an activity; only the control plane may call it."),
+                .description("Runs an action on an activity; only the control plane may call it.")
+                .metadata(internal_metadata()),
             );
         }
         if let (Some(f), Some(id)) = (handlers.respond, manifest.respond.clone()) {
@@ -209,7 +227,8 @@ impl ProviderRuntime {
                         f(req).await
                     }
                 })
-                .description("Answers an attention item; only the control plane may call it."),
+                .description("Answers an attention item; only the control plane may call it.")
+                .metadata(internal_metadata()),
             );
         }
         if let (Some(f), Some(id)) = (handlers.inspect, manifest.inspect.clone()) {
@@ -223,7 +242,8 @@ impl ProviderRuntime {
                         f(req).await
                     }
                 })
-                .description("Local details of an activity; only the control plane may call it."),
+                .description("Local details of an activity; only the control plane may call it.")
+                .metadata(internal_metadata()),
             );
         }
         if let (Some(f), Some(id)) = (handlers.start, manifest.start.clone()) {
@@ -239,7 +259,8 @@ impl ProviderRuntime {
                 })
                 .description(
                     "Starts new work sent from iii cloud; only the control plane may call it.",
-                ),
+                )
+                .metadata(internal_metadata()),
             );
         }
         runtime
@@ -429,6 +450,14 @@ mod tests {
         assert_ne!(a.instance_id(), b.instance_id());
         assert_eq!(a.instance_id().len(), 36);
         assert_eq!(a.snapshot_header().instance_id, a.instance_id());
+    }
+
+    #[test]
+    fn the_snapshot_metadata_carries_the_manifest_and_the_internal_tag() {
+        let metadata = snapshot_metadata(&manifest());
+        assert_eq!(metadata["internal"], true);
+        assert_eq!(ProviderManifest::from_metadata(&metadata), Some(manifest()));
+        assert_eq!(internal_metadata()["internal"], true);
     }
 
     #[test]

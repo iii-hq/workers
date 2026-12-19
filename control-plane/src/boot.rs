@@ -1,21 +1,37 @@
-//! Start order (ARCHITECTURE §4.6, the part this version implements): open the
-//! database, load the configuration, register the functions and the console
-//! page, clean the old worker's state. Provider discovery comes with the next
-//! phase; until then the worker is `ready` with an empty inventory.
+//! Start order (ARCHITECTURE §4.6): open the database and answer reads
+//! (`starting`); observe the engine's changes; discover the providers and
+//! observe their events before asking for their snapshots (`reconciling`);
+//! merge; `ready`. Work that follows (a change in the engine, a gap, the
+//! safety reconciliation) never blocks the answers.
 
 use std::path::Path;
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
-use iii_sdk::IIIClient;
+use iii_activity::now_ms;
+use iii_sdk::{Capture, IIIClient, Source};
 
 use crate::config::{self, PolicyConfig, SharedPolicy};
 use crate::ctx::Ctx;
+use crate::engine_provider::EngineProvider;
+use crate::providers::{self, Discovery};
+use crate::recovery;
 use crate::store::Store;
 use crate::types::RunState;
 
 pub struct Booted {
     pub ctx: Arc<Ctx>,
     _reload: iii_config_client::Reload,
+    _observers: Vec<iii_sdk::ObserverHandle>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Booted {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
 }
 
 /// Resolves with the error that stopped `iii` for good (the engine refused the
@@ -30,6 +46,7 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 }
 
 pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Booted> {
+    let began = Instant::now();
     let store = Store::open(data_dir)?;
     tracing::info!(path = %store.path().display(), machine_id = %store.machine_id()?, "control-plane database ready");
 
@@ -37,8 +54,11 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     // of the callers' checks); the configuration, which may wait for the
     // `configuration` worker, is read after them.
     let policy: SharedPolicy = Arc::new(RwLock::new(PolicyConfig::default()));
-    let ctx = Arc::new(Ctx::new(store, policy.clone()));
+    let (ctx, resync) = Ctx::new(store, policy.clone(), iii.clone());
+    let ctx = Arc::new(ctx);
+    let discovery = Arc::new(Discovery::default());
     crate::functions::register_all(&iii, &ctx);
+    crate::functions::internal(&iii, &ctx, &discovery);
     crate::ui::register(&iii);
 
     match config::load(&iii).await {
@@ -55,9 +75,52 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     let engine = iii.clone();
     tokio::spawn(async move { crate::legacy::cleanup(&engine, &legacy.store).await });
 
+    // 2. Observe what changes in the engine.
+    let observers = vec![
+        iii.observe(
+            Source::function("engine::on-functions-changed").capture([Capture::Output]),
+            providers::REDISCOVER_FN,
+        ),
+        iii.observe(
+            Source::function("engine::on-workers-changed").capture([Capture::Output]),
+            providers::WORKERS_CHANGED_FN,
+        ),
+    ];
+    for observer in &observers {
+        if let Err(error) = observer.ready().await {
+            tracing::error!(%error, "could not observe the engine's changes; providers will only be found at start");
+        }
+    }
+
+    // 3-9. Discover, observe before the snapshot, merge, reconcile.
+    ctx.set_state(RunState::Reconciling);
+    let internal = Arc::new(EngineProvider::new());
+    internal.register(&ctx);
+    recovery::startup(&ctx, &discovery, &internal).await;
+    ctx.record_reconcile(now_ms(), began.elapsed().as_millis() as u64);
     ctx.set_state(RunState::Ready);
+
+    let mut tasks = Vec::new();
+    tasks.push(tokio::spawn(recovery::run_resync(ctx.clone(), resync)));
+    let (refresh_ctx, refresh_discovery, refresh_engine) =
+        (ctx.clone(), discovery.clone(), internal.clone());
+    tasks.push(tokio::spawn(async move {
+        loop {
+            refresh_discovery.kick.notified().await;
+            tokio::time::sleep(providers::DEBOUNCE).await;
+            refresh_discovery.run_once(&refresh_ctx, true).await;
+            refresh_engine.refresh(&refresh_ctx).await;
+        }
+    }));
+    tasks.push(tokio::spawn(recovery::safety_loop(
+        ctx.clone(),
+        discovery.clone(),
+        internal.clone(),
+    )));
     Ok(Booted {
         ctx,
         _reload: reload,
+        _observers: observers,
+        tasks,
     })
 }

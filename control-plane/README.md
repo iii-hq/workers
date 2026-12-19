@@ -59,3 +59,53 @@ output, prompts, URLs, paths, file contents or credentials.
 cd control-plane/ui && pnpm install && pnpm build      # the console page (build.rs does it when needed)
 cargo test --locked --all-features                      # III_ENGINE_WS_URL=ws://… runs tests/engine.rs
 ```
+
+## Visibility (phase 1)
+
+* **Discovery.** The worker lists `engine::functions::list {include_internal: true}`, takes every
+  function whose metadata carries an `iii.activity_provider` manifest (contract 1; another version is
+  ignored), checks it (the snapshot function is the manifest's, the events function is private and of
+  the same worker, every declared function exists) and shows an invalid one in `providers::list` with
+  the reason. It observes `engine::on-functions-changed` and `engine::on-workers-changed`, and the
+  optional `compose::on-operation-progress` and `harness::projects::on-changed` while they exist.
+* **Observe before snapshot.** A provider's events are observed (and the observer is `ready`) before
+  its snapshot is asked, so nothing between the two is lost. `control-plane::ingest` accepts only the
+  engine's delivery through an observer this worker made.
+* **Merge.** Per provider `(instance_id, instance_started_at, last_seq)`: the next `seq` applies, a
+  repeat is dropped, a gap or a new instance applies and asks for a snapshot. Per activity a record
+  applies only if `(instance_started_at, revision)` is newer. History keeps transitions only.
+* **Owner and relations** are derived from the stored parent chain (`graph.rs`): the nearest
+  `agent.session` above owns it; `spawned_by` and `owned_by` are derived, `uses`/`depends_on` are
+  declared with `relations::add`.
+* **Internal provider `engine`**: one `worker.instance` per worker, from `engine::workers::list/info`
+  and `compose::status`.
+* **Read authority.** A call born in an agent's chain (baggage `iii.session.id` or the harness's
+  `__harness_session` stamp) reads its own project and infrastructure only.
+
+## Control (phase 2)
+
+Every action goes through `commands::preview` and `commands::execute`; the provider that owns the
+activity carries it out.
+
+| Caller | How it is recognised | May |
+| --- | --- | --- |
+| agent | baggage `iii.session.id` or call metadata `__harness_session` | read its project and infrastructure; preview; execute inside its own tree; outside it the command waits for a person (`awaiting_approval` and an `approval` attention item). Never `attention::respond`, `adopt`, federation or policies |
+| local | none of the above (the Console, the CLI, the person's code) | everything on `managed`/`adopted` activities; `adopt` on `observed` ones |
+
+* **Preview** selects the activity and its tree (`activity_id`, `root_id`, `project_id`, or the
+  selectors `unused` and `background`) and classifies it into `will_apply`, `kept_shared` (used by an
+  active activity outside the set; left alone with its tree unless `include_shared`), `impacted` and
+  `skipped`. `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until
+  usage is measured.
+* **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
+  runs nothing. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
+  checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
+  dispatch goes leaves first with `keep_external_ids` and the caller's authority. A process whose
+  provider is gone is stopped by `system::processes::stop {pid, start_time}`.
+* **Settle.** After dispatch the control plane waits up to `commands.settle_timeout_s` for the state
+  asked for. An activity that did not reach it becomes `degraded` and raises a `failure` item; nothing
+  is retried. `accepted` results are completed or failed by that wait.
+* **Audit**: `commands` (authority, preview, result per activity) and a `command` entry in each affected
+  activity's history. `on-command-completed` is sent when a command settles.
+* `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
+  keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered.

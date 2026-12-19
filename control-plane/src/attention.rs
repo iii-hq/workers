@@ -1,0 +1,436 @@
+//! The items the control plane itself raises and answers (approvals of an
+//! agent's command outside its tree, "did not stop", orphans), and the answer
+//! to every item: a control-plane item is handled here, any other goes to the
+//! provider that raised it (§6.3).
+
+use std::sync::Arc;
+
+use iii_activity::{
+    AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority, Origin,
+    RespondRequest, RespondResponse, now_ms,
+};
+use iii_sdk::{CallRequest, Error};
+use rusqlite::params;
+use serde_json::{Value, json};
+
+use crate::commands::{self, Plan};
+use crate::ctx::Ctx;
+use crate::ingest::{ATTENTION, Emit};
+use crate::store::StoreError;
+use crate::store::rows;
+use crate::types::{AttentionEvent, AttentionRespondRequest, PreviewRequest};
+
+fn remote(code: &str, message: impl Into<String>) -> Error {
+    Error::Remote {
+        code: code.into(),
+        message: message.into(),
+        stacktrace: None,
+    }
+}
+
+fn db(error: impl std::fmt::Display) -> Error {
+    remote("database_error", error.to_string())
+}
+
+fn action(id: &str, label: &str, style: Option<&str>) -> AttentionAction {
+    AttentionAction {
+        id: id.into(),
+        label: label.into(),
+        style: style.map(str::to_owned),
+        input: None,
+    }
+}
+
+fn item(
+    id: String,
+    activity: Option<String>,
+    kind: &str,
+    severity: AttentionSeverity,
+    title: String,
+    description: String,
+    actions: Vec<AttentionAction>,
+) -> AttentionRecord {
+    AttentionRecord {
+        id,
+        activity_id: activity,
+        project_id: None,
+        source: "control-plane".into(),
+        kind: kind.into(),
+        severity,
+        title,
+        description,
+        subject: None,
+        actions,
+        state: AttentionState::Open,
+        created_at: now_ms(),
+        resolved_at: None,
+        resolved_by: None,
+    }
+}
+
+/// Stores an item of ours and tells whoever observes.
+pub async fn raise(ctx: &Ctx, record: AttentionRecord) -> Result<(), StoreError> {
+    let event = ctx.store.with_tx(|conn| {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM attention WHERE id = ?1)",
+            [&record.id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            return Ok(None);
+        }
+        let rev = rows::next_rev(conn)?;
+        rows::attention_put(conn, &record, rev)?;
+        Ok(Some(AttentionEvent {
+            item_id: record.id.clone(),
+            op: "set".into(),
+            cp_rev: rev,
+            kind: record.kind.clone(),
+            severity: crate::ingest::enum_str(&record.severity),
+        }))
+    })?;
+    if let Some(event) = event {
+        ctx.send(vec![Emit {
+            function: ATTENTION,
+            payload: json!(event),
+        }])
+        .await;
+    }
+    Ok(())
+}
+
+/// An agent asked for something outside its tree: a person decides.
+pub async fn request_approval(
+    ctx: &Arc<Ctx>,
+    command_id: &str,
+    plan: &Plan,
+) -> Result<String, StoreError> {
+    let id = format!("control-plane:approval:{command_id}");
+    let names: Vec<&str> = plan
+        .will_apply
+        .iter()
+        .map(|i| i.name.as_str())
+        .take(5)
+        .collect();
+    let record = item(
+        id.clone(),
+        plan.will_apply.first().map(|i| i.id.clone()),
+        "approval",
+        AttentionSeverity::Warning,
+        format!(
+            "An agent wants to {} {} activities",
+            plan.action,
+            plan.will_apply.len()
+        ),
+        format!("{} {}", plan.action, names.join(", ")),
+        vec![
+            action("approve", "Approve", Some("primary")),
+            action("deny", "Deny", Some("danger")),
+        ],
+    );
+    raise(ctx, record).await?;
+    Ok(id)
+}
+
+/// An activity that did not reach the state a command asked for.
+pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id: &str) {
+    let now = now_ms();
+    let name = ctx
+        .store
+        .with_tx(|conn| {
+            let name: String = conn
+                .query_row("SELECT COALESCE(name,'') FROM activities WHERE id = ?1", [activity_id], |r| r.get(0))
+                .unwrap_or_default();
+            let rev = rows::next_rev(conn)?;
+            conn.execute(
+                "UPDATE activities SET health = 'degraded', cp_rev = ?2, updated_at = ?3 WHERE id = ?1",
+                params![activity_id, rev, now],
+            )?;
+            rows::history(conn, activity_id, now, "health", None, Some("degraded"), Some("did_not_settle"))?;
+            Ok(name)
+        })
+        .unwrap_or_default();
+    let title = match what {
+        "stop" | "close" => format!("{name} did not stop"),
+        other => format!("{name} did not {other}"),
+    };
+    let record = item(
+        format!("control-plane:failure:{activity_id}:{command_id}"),
+        Some(activity_id.to_owned()),
+        "failure",
+        AttentionSeverity::Warning,
+        title,
+        "The command was sent and the activity did not reach the state asked for. Nothing is retried on its own.".into(),
+        vec![action("dismiss", "Dismiss", None)],
+    );
+    let _ = raise(ctx, record).await;
+}
+
+fn close(
+    ctx: &Ctx,
+    id: &str,
+    by: &Authority,
+    state: &str,
+) -> Result<Option<AttentionEvent>, StoreError> {
+    let now = now_ms();
+    ctx.store.with_tx(|conn| {
+        let rev = rows::next_rev(conn)?;
+        let changed = conn.execute(
+            "UPDATE attention SET state = ?2, resolved_at = ?3, resolved_by = ?4, cp_rev = ?5
+             WHERE id = ?1 AND state = 'open'",
+            params![id, state, now, json!(by).to_string(), rev],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let (kind, severity): (String, String) = conn.query_row(
+            "SELECT COALESCE(kind,''), COALESCE(severity,'') FROM attention WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Some(AttentionEvent {
+            item_id: id.to_owned(),
+            op: "clear".into(),
+            cp_rev: rev,
+            kind,
+            severity,
+        }))
+    })
+}
+
+async fn close_and_tell(ctx: &Ctx, id: &str, by: &Authority, state: &str) {
+    if let Ok(Some(event)) = close(ctx, id, by, state) {
+        ctx.send(vec![Emit {
+            function: ATTENTION,
+            payload: json!(event),
+        }])
+        .await;
+    }
+}
+
+/// The original request of a command, from its preview.
+fn stored_request(
+    ctx: &Ctx,
+    command_id: &str,
+) -> Result<(PreviewRequest, Authority, String), Error> {
+    ctx.store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT c.requester, p.body, p.plan_hash FROM commands c JOIN previews p
+                   ON p.id = json_extract(c.preview, '$.preview_id') WHERE c.id = ?1",
+                [command_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+        })
+        .map_err(|_| remote("not_found", "the command or its preview is gone"))
+        .and_then(|(requester, body, hash)| {
+            let body: Value = serde_json::from_str(&body).map_err(db)?;
+            let request: PreviewRequest =
+                serde_json::from_value(body["request"].clone()).map_err(db)?;
+            let requester: Authority = serde_json::from_str(&requester).map_err(db)?;
+            Ok((request, requester, hash))
+        })
+}
+
+fn finish_command(ctx: &Ctx, command_id: &str, status: &str, reason: &str) {
+    let _ = ctx.store.with_conn(|conn| {
+        conn.execute(
+            "UPDATE commands SET status = ?2, results = ?3, updated_at = ?4 WHERE id = ?1",
+            params![
+                command_id,
+                status,
+                json!([{ "status": status, "reason": reason }]).to_string(),
+                now_ms()
+            ],
+        )
+        .map(|_| ())
+    });
+}
+
+pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result<Value, Error> {
+    let by = crate::authority::current();
+    if by.origin != Origin::Local {
+        return Err(remote(
+            "forbidden",
+            "Only a person answers an attention item.",
+        ));
+    }
+    let found = ctx
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT source, kind, state, activity_id FROM attention WHERE id = ?1",
+                [&request.item_id],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+        })
+        .map_err(|_| remote("not_found", "no such attention item"))?;
+    let (source, kind, state, activity_id) = (
+        found.0.unwrap_or_default(),
+        found.1.unwrap_or_default(),
+        found.2.unwrap_or_default(),
+        found.3,
+    );
+    if state != "open" {
+        return Err(remote("not_open", "This item is already closed."));
+    }
+    if source != "control-plane" {
+        return forward(ctx, &request, &source, activity_id, &by).await;
+    }
+    match (kind.as_str(), request.action_id.as_str()) {
+        ("approval", "approve") => {
+            let command_id = request
+                .item_id
+                .trim_start_matches("control-plane:approval:")
+                .to_owned();
+            let (original, mut requester, hash) = stored_request(ctx, &command_id)?;
+            let scope = crate::authority::scope(&ctx.store, &mut requester);
+            let plan = commands::plan(&ctx.store, &requester, scope.as_ref(), &original)
+                .map_err(|_| remote("not_found", "the activities are gone"))?;
+            close_and_tell(ctx, &request.item_id, &by, "resolved").await;
+            if plan.plan_hash != hash {
+                finish_command(ctx, &command_id, "refused", "preview_stale");
+                return Ok(json!({ "status": "refused", "reason": "preview_stale" }));
+            }
+            commands::run(ctx, &command_id, &plan, &requester).await;
+            Ok(ctx
+                .store
+                .with_conn(|c| commands::command_json(c, &command_id))
+                .map_err(db)?
+                .unwrap_or(Value::Null))
+        }
+        ("approval", "deny") => {
+            let command_id = request
+                .item_id
+                .trim_start_matches("control-plane:approval:")
+                .to_owned();
+            finish_command(ctx, &command_id, "refused", "denied");
+            close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
+            Ok(json!({ "status": "refused", "reason": "denied" }))
+        }
+        ("orphan", "keep") => {
+            if let Some(id) = &activity_id {
+                keep(ctx, id).map_err(db)?;
+            }
+            close_and_tell(ctx, &request.item_id, &by, "resolved").await;
+            Ok(json!({ "status": "completed" }))
+        }
+        ("orphan", "stop") => {
+            let id = activity_id.ok_or_else(|| remote("not_found", "the item has no activity"))?;
+            let preview = commands::preview(
+                ctx,
+                &PreviewRequest {
+                    action: "stop".into(),
+                    target: json!({ "activity_id": id }),
+                    include_shared: None,
+                    args: None,
+                },
+            )?;
+            Ok(json!({ "status": "preview", "preview": preview }))
+        }
+        (_, "dismiss") => {
+            close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
+            Ok(json!({ "status": "completed" }))
+        }
+        _ => Err(remote("invalid_request", "This item has no such action.")),
+    }
+}
+
+/// Keep: the person takes the activity; it is no longer an orphan.
+pub fn keep(ctx: &Ctx, id: &str) -> Result<(), StoreError> {
+    let now = now_ms();
+    ctx.store.with_tx(|conn| {
+        let rev = rows::next_rev(conn)?;
+        conn.execute(
+            "UPDATE activities SET owner_type = 'user', owner_id = 'local', priority = 'user_initiated',
+                    cp_rev = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, rev, now],
+        )?;
+        rows::history(conn, id, now, "kept", None, Some("user"), None)?;
+        Ok(())
+    })
+}
+
+async fn forward(
+    ctx: &Arc<Ctx>,
+    request: &AttentionRespondRequest,
+    source: &str,
+    activity_id: Option<String>,
+    by: &Authority,
+) -> Result<Value, Error> {
+    let record = ctx
+        .store
+        .with_conn(|c| rows::provider_get(c, "default", source))
+        .map_err(db)?;
+    let function_id = record
+        .filter(|p| p.status == "connected")
+        .and_then(|p| p.manifest)
+        .and_then(|m| m["respond"].as_str().map(str::to_owned))
+        .ok_or_else(|| {
+            remote(
+                "provider_unavailable",
+                "The worker that raised this item is not connected.",
+            )
+        })?;
+    let external_id = activity_id.as_deref().and_then(|id| {
+        ctx.store
+            .with_conn(|c| commands::info(c, id))
+            .ok()
+            .flatten()
+            .map(|i| i.external_id)
+    });
+    let payload = RespondRequest {
+        attention_id: request.item_id.clone(),
+        activity_id,
+        external_id,
+        action_id: request.action_id.clone(),
+        input: request.input.clone(),
+        by: by.clone(),
+    };
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id,
+            payload: serde_json::to_value(&payload).unwrap_or_default(),
+            action: None,
+            timeout_ms: Some(30_000),
+        })
+        .await?;
+    let response: RespondResponse = serde_json::from_value(answer).map_err(db)?;
+    Ok(serde_json::to_value(response).unwrap_or_default())
+}
+
+/// Approvals nobody answered within `commands.approval_ttl_s` are refused.
+pub async fn expire_approvals(ctx: &Arc<Ctx>) {
+    let ttl = i64::from(crate::config::current(&ctx.policy).commands.approval_ttl_s) * 1000;
+    let cutoff = now_ms() - ttl;
+    let stale: Vec<String> = ctx
+        .store
+        .with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id FROM attention WHERE source = 'control-plane' AND kind = 'approval' AND state = 'open'
+                   AND created_at < ?1",
+            )?;
+            statement.query_map([cutoff], |r| r.get::<_, String>(0))?.collect()
+        })
+        .unwrap_or_default();
+    let system = Authority::local_user();
+    for id in stale {
+        let command_id = id.trim_start_matches("control-plane:approval:").to_owned();
+        finish_command(ctx, &command_id, "refused", "approval_expired");
+        close_and_tell(ctx, &id, &system, "dismissed").await;
+    }
+}

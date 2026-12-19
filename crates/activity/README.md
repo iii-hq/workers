@@ -67,3 +67,11 @@ cargo run --example fake_provider --features testing -- --url ws://127.0.0.1:491
 
 reads `add <n>`, `update <i|id>`, `finish <i|id>`, `remove <i|id>`, `list`, `quit` on stdin.
 `tests/engine.rs` runs the contract against a live engine (`III_ENGINE_WS_URL`, `III_E2E_REQUIRE=1`).
+
+## Hidden from agent catalogs
+
+Every function `ProviderRuntime::register` creates (`snapshot`, `on-changed`,
+`command`, `respond`, `inspect`, `start`) carries `metadata.internal = true`
+(on `snapshot` next to the manifest), so the default `engine::functions::list`
+does not offer them to agents. A reader that discovers providers lists with
+`include_internal: true`.
