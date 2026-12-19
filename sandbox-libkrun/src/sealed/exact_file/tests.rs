@@ -288,6 +288,8 @@ async fn data_loss_revokes_even_with_incomplete_control() -> io::Result<()> {
                 ctrl.write_all(&G[..13])?;
             }
             let kept = if half {
+                // Before the shutdown: macOS refuses socket options after it.
+                data.set_read_timeout(Some(Duration::from_secs(5)))?;
                 data.shutdown(std::net::Shutdown::Write)?;
                 Some(data)
             } else {
@@ -303,7 +305,6 @@ async fn data_loss_revokes_even_with_incomplete_control() -> io::Result<()> {
             // SHUT_RDWR after the peer's SHUT_WR shuts nothing there).
             if let Some(mut data) = kept {
                 use std::io::Read;
-                data.set_read_timeout(Some(Duration::from_secs(5)))?;
                 let mut byte = [0; 1];
                 assert_eq!(data.read(&mut byte)?, 0, "no EOF from the owner");
             }
