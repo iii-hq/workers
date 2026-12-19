@@ -40,6 +40,8 @@ fn classify(e: &supervisor::Error) -> StartCode {
             F::ExactFilesNeedVm | F::GroupsDrop => StartCode::BoundarySelection,
             F::GuestCommandLine => StartCode::VmmSetup,
             F::Network => StartCode::NetworkSetup,
+            // An adapter fault is no host setup: the door was not started.
+            F::RootStep(reason) if reason.is_adapter_fault() => StartCode::ProcessSpawn,
             F::RootStep(_) => StartCode::NamespaceSetup,
             F::Unsupported | F::Preparation | F::JailUnsupported => StartCode::Unclassified,
             F::VmStage(stage) => match stage {
@@ -108,6 +110,36 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// A door check that did not run is the adapter's fault, not the host's
+    /// namespace setup; a refusal of the door itself stays NamespaceSetup.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_adapter_fault_is_no_namespace_setup() {
+        use control::{DoorToken, RootStepReason as R};
+        let code = |reason| {
+            classify(&supervisor::Error::Control(control::Error::Startup(
+                F::RootStep(reason),
+            )))
+        };
+        for &token in crate::sealed::door::ADAPTER_FAULT_TOKENS {
+            assert_eq!(
+                code(R::Refused(DoorToken(token))),
+                StartCode::ProcessSpawn,
+                "{token}"
+            );
+        }
+        assert_eq!(code(R::PayloadTooLarge(464)), StartCode::ProcessSpawn);
+        assert_eq!(
+            code(R::Refused(DoorToken("payload-size"))),
+            StartCode::ProcessSpawn
+        );
+        assert_eq!(
+            code(R::Refused(DoorToken("traced"))),
+            StartCode::NamespaceSetup
+        );
+        assert_eq!(code(R::KeyNotTrusted), StartCode::NamespaceSetup);
     }
 
     #[test]

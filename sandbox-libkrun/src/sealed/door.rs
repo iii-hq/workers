@@ -64,8 +64,8 @@ pub(crate) const REASON_MAX: usize = 200;
 /// build but a release, see `build.rs`). A release build never names
 /// `--trust-dev-key`.
 pub(crate) const DEV_SIGN: bool = cfg!(door_dev_sign);
-/// The note `adapter::info` adds when
-/// `/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined` is 0.
+/// The note the adapter logs once (a warning, at the first `adapter::info`)
+/// when `/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined` is 0.
 pub(crate) const UNCONFINED_NOTE: &str = "apparmor_restrict_unprivileged_unconfined=0: any local \
      program can take the iii-door label with aa-exec";
 
@@ -138,6 +138,40 @@ pub(crate) const KNOWN_TOKENS: &[&str] = &[
     "unknown",
 ];
 
+/// The tokens of a fault in this adapter, not in the host's setup: its
+/// check did not start or did not answer, or its file was replaced while it
+/// runs. Their reasons name no root step.
+pub(crate) const ADAPTER_FAULT_TOKENS: &[&str] = &[
+    "image",
+    "sig-memfd",
+    "spawn",
+    "timeout",
+    "signal",
+    "restart",
+];
+/// The middle of an adapter fault's reason; its remedy follows.
+const ADAPTER_FAULT: &str = "an adapter fault, not the host's setup";
+
+/// The door's payload limit in MiB (`iii_door::payload::PAYLOAD_MAX`).
+const PAYLOAD_LIMIT_MIB: u64 = iii_door::payload::PAYLOAD_MAX >> 20;
+/// What makes an adapter over that limit fit it: in a dev build, its debug
+/// info; a release adapter is stripped and signed, so a new copy.
+fn payload_remedy(dev: bool) -> &'static str {
+    if dev {
+        "strip the adapter's debug info (strip --strip-debug) or build it with --release"
+    } else {
+        "reinstall the adapter"
+    }
+}
+
+/// [`DoorUnready::PayloadTooLarge`] for a `vmm` payload of `size` bytes, or
+/// `None` when the door takes that size.
+fn payload_too_large(size: u64) -> Option<DoorUnready> {
+    (size > iii_door::payload::PAYLOAD_MAX).then(|| {
+        DoorUnready::PayloadTooLarge(u32::try_from(size.div_ceil(1 << 20)).unwrap_or(u32::MAX))
+    })
+}
+
 /// The signature tokens: another candidate may pass where one of these
 /// refused. Every other token is the host's or the door's and refuses
 /// every candidate alike.
@@ -203,11 +237,26 @@ pub(crate) enum DoorUnready {
     SuidDumpable,
     /// `check`: `seccomp` (the adapter runs under a seccomp filter).
     Seccomp,
+    /// Role `vmm`: this adapter's file is larger than the door's payload
+    /// limit (its size in MiB, rounded up), as a debug build with its debug
+    /// info is. Seen before the door's check, which would refuse it with
+    /// `payload-size`.
+    PayloadTooLarge(u32),
     /// `check`: any other token, from [`KNOWN_TOKENS`].
     Refused(&'static str),
 }
 
 impl DoorUnready {
+    /// A fault in this adapter ([`ADAPTER_FAULT_TOKENS`]), not the host's.
+    /// The adapter's own size is its build's, not the host's, too.
+    pub(crate) fn is_adapter_fault(&self) -> bool {
+        match self {
+            DoorUnready::PayloadTooLarge(_) | DoorUnready::Refused("payload-size") => true,
+            DoorUnready::Refused(t) => ADAPTER_FAULT_TOKENS.contains(t),
+            _ => false,
+        }
+    }
+
     /// The `check` token's reason (stderr `iii-door: <token>: …`, exit 2 or 3).
     /// Signature tokens map to [`DoorUnready::SignatureMissing`]; in a dev
     /// build the caller tries the next signature candidate first. A token
@@ -225,7 +274,9 @@ impl DoorUnready {
     /// the line would be longer than [`REASON_MAX`] with it. `{trust}` is
     /// ` --trust-dev-key` in a build with [`DEV_SIGN`] (`install` replaces
     /// the trust file, so every key hint keeps the dev key; the pin hint
-    /// keeps the pin), empty in a release:
+    /// keeps the pin), empty in a release. `{remedy}` is `strip the adapter's
+    /// debug info (strip --strip-debug) or build it with --release` in a build
+    /// with [`DEV_SIGN`], `reinstall the adapter` in a release:
     ///
     /// | reason              | text |
     /// |---------------------|------|
@@ -241,8 +292,10 @@ impl DoorUnready {
     /// | MemfdNoexec         | `vm.memfd_noexec=2 forbids the door's memfd exec` |
     /// | SuidDumpable        | `fs.suid_dumpable=1 makes the door refuse: set it to 0 or 2` |
     /// | Seccomp             | `the adapter runs under a seccomp filter (systemd SystemCallFilter= or a container): the door refuses` |
-    /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check: {token}` |
-    /// | Refused(timeout, signal) | `the door check did not finish: {token}` |
+    /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check ({token}): an adapter fault, not the host's setup: restart the adapter` |
+    /// | Refused(timeout, signal) | `the door check did not finish ({token}): an adapter fault, not the host's setup: retry, or restart the adapter` |
+    /// | PayloadTooLarge(mib) | `the adapter's file is {mib} MiB, over the door's 256 MiB payload limit: {remedy}` |
+    /// | Refused(payload-size) | `the payload's size is out of the door's range (at most 256 MiB): {remedy}` |
     /// | Refused(userns)     | `the adapter runs inside a user namespace (a container or a rootless runtime): the door refuses` |
     /// | Refused(dynamic-payload) | `the door refuses a jail payload that is not static: reinstall the adapter` |
     /// | Refused(restart)    | `the adapter's file was replaced while it runs: restart the adapter` |
@@ -299,11 +352,15 @@ impl DoorUnready {
             DoorUnready::Seccomp => "the adapter runs under a seccomp filter (systemd \
                  SystemCallFilter= or a container): the door refuses"
                 .into(),
-            DoorUnready::Refused(token @ ("image" | "sig-memfd" | "spawn")) => {
-                format!("the adapter could not start the door check: {token}")
-            }
+            DoorUnready::Refused(token @ ("image" | "sig-memfd" | "spawn")) => format!(
+                "the adapter could not start the door check ({token}): {ADAPTER_FAULT}: restart \
+                 the adapter"
+            ),
             DoorUnready::Refused(token @ ("timeout" | "signal")) => {
-                format!("the door check did not finish: {token}")
+                format!(
+                    "the door check did not finish ({token}): {ADAPTER_FAULT}: retry, or restart \
+                     the adapter"
+                )
             }
             DoorUnready::Refused("userns") => "the adapter runs inside a user namespace \
                  (a container or a rootless runtime): the door refuses"
@@ -314,6 +371,16 @@ impl DoorUnready {
             DoorUnready::Refused("restart") => {
                 "the adapter's file was replaced while it runs: restart the adapter".into()
             }
+            DoorUnready::PayloadTooLarge(mib) => format!(
+                "the adapter's file is {mib} MiB, over the door's {PAYLOAD_LIMIT_MIB} MiB payload \
+                 limit: {}",
+                payload_remedy(dev)
+            ),
+            DoorUnready::Refused("payload-size") => format!(
+                "the payload's size is out of the door's range (at most {PAYLOAD_LIMIT_MIB} MiB): \
+                 {}",
+                payload_remedy(dev)
+            ),
             DoorUnready::Refused(token) => format!("the installed door refused: {token}"),
         }
     }
@@ -500,6 +567,16 @@ fn ready_on_restricting_host(role: Role) -> Result<Admitted, DoorUnready> {
     // the new build's. Never write this build's over them.
     if replaced_on_disk(std::fs::read_link("/proc/self/exe").ok().as_deref()) {
         return Err(DoorUnready::Refused("restart"));
+    }
+    // The door refuses a payload over its limit (`payload-size`): say so with
+    // the size and the remedy before the root step's hint (it needs no door)
+    // and before a copy of the whole file is made.
+    if role == Role::Vmm
+        && let Some(why) = std::fs::metadata("/proc/self/exe")
+            .ok()
+            .and_then(|m| payload_too_large(m.len()))
+    {
+        return Err(why);
     }
     // The hints name `<folder>/iii-door install` and `--trust-build <folder>`,
     // which hashes `<folder>/iii-jail`: both must be this build's.
@@ -1348,13 +1425,21 @@ fn read_dev_key(path: &Path) -> Option<[u8; 32]> {
 /// environment (`__sealed-boot`, `__jail-boot`, `__jail-build`), so its own
 /// self-sign uses the daemon's key. `None` in a release build or when unset.
 pub(crate) fn dev_key_env() -> Option<(&'static str, OsString)> {
+    dev_key_env_from(|key: &str| std::env::var_os(key))
+}
+
+/// [`dev_key_env`] from `var` (this process's environment in the adapter).
+fn dev_key_env_from(var: impl Fn(&str) -> Option<OsString>) -> Option<(&'static str, OsString)> {
     #[cfg(door_dev_sign)]
     {
         let key = iii_door::devkey::DEV_KEY_ENV;
-        std::env::var_os(key).map(|value| (key, value))
+        var(key).map(|value| (key, value))
     }
     #[cfg(not(door_dev_sign))]
-    None
+    {
+        let _ = var;
+        None
+    }
 }
 
 /// A sealed memfd (`MFD_CLOEXEC|MFD_ALLOW_SEALING`, all four seals) holding

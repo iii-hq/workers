@@ -203,11 +203,11 @@ def test_the_annotation_escapes_the_colons_of_its_title() -> None:
 
 
 def test_another_error_fails_with_its_message() -> None:
-    error = {"code": "FX_NO_SANDBOX", "message": "no /dev/kvm and no jail: sudo x/iii-jail install"}
+    error = {"code": "FX_NO_SANDBOX", "message": "no /dev/kvm and no jail: sudo x/iii-door install"}
     text, ok = fx_check.section(row(code=1, stdout="", stderr=f"Error: {json.dumps(error)}\n"))
     assert not ok
     assert "FX_NO_SANDBOX" in text.splitlines()[0]
-    assert "no /dev/kvm and no jail: sudo x/iii-jail install" in text
+    assert "no /dev/kvm and no jail: sudo x/iii-door install" in text
 
 
 def test_a_call_that_did_not_reach_the_check_fails_with_its_output() -> None:

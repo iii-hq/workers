@@ -339,6 +339,23 @@ removes the door, its trust file and its profile. `iii-jail` has no install
 step since v2. Ubuntu 22.04, Debian and most other distributions need no root
 step.
 
+The door can refuse only at exec, for a state the adapter's own check did not
+see (for example `traced`). The boot owner reads the door's token from the
+door's own stderr pipe, never from the workload's log, and answers the same
+S300 with the door's reason. When the check fails in the adapter itself (it
+cannot make its memfds or spawn the check, the check times out or ends on a
+signal, or the adapter's file was replaced), the S300 text is "boot failed:
+the adapter could not use the signed door: " and a reason that ends with
+"restart the adapter": the root step does not help there. A reason line, with its `vm: `
+or `jail: ` prefix, is at most 200 characters; a long adapter folder becomes
+`<adapter folder>`, so no command is cut. The S300 message is "boot failed: ",
+the text before the reason, and the whole reason; Compose does not cut it.
+
+Where `kernel.apparmor_restrict_unprivileged_unconfined` is 0, any local
+program can take the `iii-door` label with `aa-exec`. The adapter logs this
+once, as a warning (`signed door host note`) at the first `adapter::info`;
+`adapter::info` has no field for it.
+
 ### Jail limits
 
 A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
@@ -400,7 +417,11 @@ for role `vmm` (or root pinned this build). `__sealed-vmm` makes its own
 namespaces under the door's label. It is not dumpable from the first statement
 of `main`, except for a short window around `unshare` and the writes of its id
 maps (the kernel refuses those files to a task that is not dumpable). No copy
-of the adapter is installed. When the door cannot run the VMM but a jail can
+of the adapter is installed. The door runs a payload of at most 256 MiB; a
+debug build with its debug info is about 460 MiB, so the dev profile in
+`Cargo.toml` strips the adapter's debug info. An adapter over the limit gets
+S300 with its size, the limit and the remedy (in a dev build `strip
+--strip-debug` or `--release`; in a release, reinstall the adapter). When the door cannot run the VMM but a jail can
 start, a sealed start selects the jail, as on a host with no KVM, and
 `adapter::info` has no `vm:` line. Limits that stay: a process of the same
 user that starts the door itself can trace the VMM before that first statement

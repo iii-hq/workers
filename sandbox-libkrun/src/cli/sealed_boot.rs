@@ -131,7 +131,9 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
     }
 }
 
-/// Never parse resolver output, child stderr, or guest gate errors. An ambiguous
+/// Never parse resolver output, guest gate errors, or a child's stderr. The
+/// one exception is the signed door's own refusal line, written before the
+/// door's exec, which arrives here as a root-step refusal. An ambiguous
 /// installer error has no more authority than a failed preparation.
 #[cfg(target_os = "linux")]
 fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
