@@ -167,6 +167,21 @@ pub async fn waiting(
     })
 }
 
+/// Whether a live wake among `bindings` delivers into `session_id`: the rule
+/// [`waiting_sessions`] groups by, for one session.
+pub(crate) fn wakes(bindings: &[Binding], session_id: &str) -> bool {
+    bindings
+        .iter()
+        .any(|binding| live_wake_session(binding) == Some(session_id))
+}
+
+/// The session a live wake delivers into; `None` for a binding that calls
+/// another target or has spent its fires.
+fn live_wake_session(binding: &Binding) -> Option<&str> {
+    (binding.target.function_id == crate::functions::SEND_ID && !binding.is_spent())
+        .then(|| crate::bindings::expiry::wake_session(binding))
+}
+
 /// Group the live wakes by the session they deliver into. Pure — the store
 /// read is the only I/O. A wake past its deadline still counts: until the
 /// expiry pass retires it, it owes its session the expiry notice, which wakes
@@ -175,10 +190,9 @@ fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
     bindings.sort_by_key(|b| b.created_at);
     let mut sessions: Vec<WaitingSession> = Vec::new();
     for binding in &bindings {
-        if binding.target.function_id != crate::functions::SEND_ID || binding.is_spent() {
+        let Some(session_id) = live_wake_session(binding) else {
             continue;
-        }
-        let session_id = crate::bindings::expiry::wake_session(binding);
+        };
         let label = binding
             .event_action()
             .or_else(|| binding_label(binding))
@@ -476,5 +490,19 @@ mod tests {
         assert!(spent.is_spent());
         let reaction = live(binding("r_call", "state::set", 2));
         assert!(waiting_sessions(vec![spent, reaction]).is_empty());
+    }
+
+    #[test]
+    fn wakes_names_the_session_a_live_wake_delivers_into() {
+        let wake = live(binding("w_job", crate::functions::SEND_ID, 1));
+        assert!(wakes(std::slice::from_ref(&wake), "s_owner"));
+        assert!(!wakes(std::slice::from_ref(&wake), "s_someone_else"));
+        let mut elsewhere = wake.clone();
+        elsewhere.target.payload = Some(json!({ "session_id": "s_parent" }));
+        assert!(wakes(std::slice::from_ref(&elsewhere), "s_parent"));
+        assert!(!wakes(&[elsewhere], "s_owner"));
+        let spent = binding("w_spent", crate::functions::SEND_ID, 2);
+        let reaction = live(binding("r_call", "state::set", 3));
+        assert!(!wakes(&[spent, reaction], "s_owner"));
     }
 }

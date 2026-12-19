@@ -114,6 +114,9 @@ pub struct Waiting {
     pub approval: bool,
     /// Some other card (a question, permission, trust, terminal) waits.
     pub other: bool,
+    /// A live observer will wake the session (`harness::observers::waiting`):
+    /// its turn ended waiting on an event it asked for, such as its job's end.
+    pub wake: bool,
 }
 
 impl Waiting {
@@ -124,8 +127,9 @@ impl Waiting {
 
 /// The observed state of a session and the short code that says why
 /// (§3.5): `running` with a turn, `waiting` with a question or an approval
-/// open, `completed` when idle after a turn, `failed` when the last turn
-/// failed, `stopped` when it was cancelled.
+/// open, or after a turn that armed a wake (`awaiting_event`: what it
+/// started is still its own), `completed` when idle after a turn, `failed`
+/// when the last turn failed, `stopped` when it was cancelled.
 pub fn observed(
     status: &str,
     reason: Option<&str>,
@@ -146,6 +150,7 @@ pub fn observed(
             (ObservedState::Waiting, Some("awaiting_answer"))
         }
         (_, _) if waiting.any() => (ObservedState::Waiting, awaiting),
+        (_, _) if waiting.wake => (ObservedState::Waiting, Some("awaiting_event")),
         ("done", _) => (ObservedState::Completed, None),
         _ => (ObservedState::Completed, Some("idle")),
     }
@@ -331,6 +336,31 @@ mod tests {
         };
         assert_eq!(state("done", None, asked), ObservedState::Waiting);
         assert_eq!(state("error", None, asked), ObservedState::Failed);
+    }
+
+    #[test]
+    fn a_finished_turn_that_armed_a_wake_waits_on_its_event() {
+        let none = Waiting::default();
+        let wake = Waiting { wake: true, ..none };
+        // The agent ended its turn waiting on what it started (its job's end):
+        // it is not done with it, so the session waits instead of completing.
+        assert_eq!(
+            observed("done", None, wake),
+            (ObservedState::Waiting, Some("awaiting_event"))
+        );
+        assert_eq!(
+            observed("idle", None, wake),
+            (ObservedState::Waiting, Some("awaiting_event"))
+        );
+        // A turn in flight runs; a stop, a failure, or the person outranks the wake.
+        assert_eq!(state("working", None, wake), ObservedState::Running);
+        assert_eq!(state("done", Some("stopped"), wake), ObservedState::Stopped);
+        assert_eq!(state("error", None, wake), ObservedState::Failed);
+        let held = Waiting {
+            approval: true,
+            ..wake
+        };
+        assert_eq!(observed("done", None, held).1, Some("awaiting_approval"));
     }
 
     #[test]

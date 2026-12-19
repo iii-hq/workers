@@ -166,7 +166,7 @@ impl Hub {
         if facts.status != "working" {
             self.release_lease(deps, &facts).await;
         }
-        let record = record::build_record(session_id, &facts, waiting_of(deps, session_id));
+        let record = record::build_record(session_id, &facts, waiting_of(deps, session_id).await);
         let unchanged = lock(&self.inner.sent)
             .get(&record.id)
             .is_some_and(|sent| record::same_record(sent, &record));
@@ -329,8 +329,9 @@ async fn usage_of(deps: &Deps, session_id: &str) -> Option<Usage> {
     })
 }
 
-/// What waits on the session's person right now (the needs-you index).
-fn waiting_of(deps: &Deps, session_id: &str) -> Waiting {
+/// What waits on the session's person right now (the needs-you index), and
+/// whether a live observer will wake it.
+async fn waiting_of(deps: &Deps, session_id: &str) -> Waiting {
     let items = deps
         .needs_you
         .list(&ListRequest {
@@ -338,9 +339,14 @@ fn waiting_of(deps: &Deps, session_id: &str) -> Waiting {
             root_session_id: None,
         })
         .items;
+    let wake = match deps.bindings().await.list_for_owner(session_id).await {
+        Ok(bindings) => crate::functions::observers_list::wakes(&bindings, session_id),
+        Err(_) => false,
+    };
     Waiting {
         approval: items.iter().any(|item| item.kind == ItemKind::Approval),
         other: items.iter().any(|item| item.kind != ItemKind::Approval),
+        wake,
     }
 }
 
@@ -389,6 +395,18 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let runtime = ProviderRuntime::register(iii, manifest, handlers);
     // `register` runs once per process; a second call keeps the first.
     let _ = deps.activity.inner.runtime.set(runtime);
+    // A wake armed or spent changes a finished session between `waiting`
+    // and `completed`: publish it again on each change of its observers.
+    let (changes, mut changed) = tokio::sync::mpsc::unbounded_channel::<String>();
+    deps.events.listen_to_observer_changes(changes);
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        while let Some(session_id) = changed.recv().await {
+            deps.activity
+                .publish(&deps, &session_id, Change::Recheck)
+                .await;
+        }
+    });
 }
 
 /// The observers that keep the provider current: session-manager's status
@@ -504,6 +522,21 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
             found.insert(item.session_id.clone(), summary);
         }
     }
+    // A session a live observer will wake is not finished either (`awaiting_event`).
+    let woken = crate::functions::observers_list::waiting(
+        deps,
+        crate::functions::observers_list::ObserversWaitingRequest::default(),
+    )
+    .await
+    .map(|response| response.sessions)
+    .unwrap_or_default();
+    for waiting in woken {
+        if !found.contains_key(&waiting.session_id)
+            && let Some(summary) = session.summary(&waiting.session_id).await?
+        {
+            found.insert(waiting.session_id, summary);
+        }
+    }
     let mut ids: Vec<String> = found.keys().cloned().collect();
     ids.sort();
     let (offset, end) = page_bounds(ids.len(), request.cursor.as_deref(), request.limit);
@@ -531,7 +564,8 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
 
     let mut activities = Vec::with_capacity(built.len());
     for (session_id, facts) in built {
-        let mut record = record::build_record(&session_id, &facts, waiting_of(deps, &session_id));
+        let mut record =
+            record::build_record(&session_id, &facts, waiting_of(deps, &session_id).await);
         lock(&deps.activity.inner.facts).insert(session_id, facts);
         record.revision = deps.activity.runtime().map_or(0, ProviderRuntime::seq);
         // What the control plane now holds: later events dedupe against it.
@@ -861,7 +895,7 @@ async fn inspect(deps: &Deps, request: InspectRequest) -> Result<InspectResponse
     let turn =
         crate::state::get_turn_unhydrated(&deps.iii, &request.external_id, cfg.session_timeout_ms)
             .await?;
-    let waiting = waiting_of(deps, &request.external_id);
+    let waiting = waiting_of(deps, &request.external_id).await;
     let open = deps
         .needs_you
         .list(&ListRequest {
