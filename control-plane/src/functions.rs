@@ -20,7 +20,7 @@ use crate::config;
 use crate::ctx::Ctx;
 use crate::store::StoreError;
 use crate::types::*;
-use crate::{ingest, providers, queries, recovery};
+use crate::{commands, ingest, providers, queries, recovery};
 
 /// `status` is the reference function of the "only the control plane may call
 /// this" checks (§5.3): providers and `system::processes::stop` look for the
@@ -342,32 +342,41 @@ fn control(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "commands::preview",
         "Shows what an action would do before it runs.",
-        |_, _: PreviewRequest| -> Result<Value, Error> { Err(not_ready("Commands")) },
+        |ctx, req: PreviewRequest| commands::preview(ctx, &req),
     );
-    register(
+    register_async(
         iii,
         ctx,
         "commands::execute",
         "Runs a previewed action.",
-        |_, _: ExecuteRequest| -> Result<Value, Error> { Err(not_ready("Commands")) },
+        |ctx, req: ExecuteRequest| async move { commands::execute(&ctx, req).await },
     );
     register(
         iii,
         ctx,
         "commands::get",
         "One command and its result per activity.",
-        |_, _: CommandIdRequest| -> Result<Value, Error> { Err(not_found("command")) },
+        |ctx, req: CommandIdRequest| {
+            ctx.store
+                .with_conn(|conn| commands::command_json(conn, &req.command_id))
+                .map_err(db)?
+                .ok_or_else(|| not_found("command"))
+        },
     );
     register(
         iii,
         ctx,
         "commands::list",
         "The audit of commands, newest first.",
-        |_, _: CommandsListRequest| {
-            Ok(CommandsListResponse {
-                commands: vec![],
-                cursor: None,
-            })
+        |ctx, req: CommandsListRequest| {
+            let (commands, cursor) = commands::list(
+                &ctx.store,
+                req.origin.as_deref(),
+                req.cursor.as_deref(),
+                req.limit,
+            )
+            .map_err(db)?;
+            Ok(CommandsListResponse { commands, cursor })
         },
     );
 }
@@ -468,14 +477,12 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
                 .ok_or_else(|| not_found("attention item"))
         },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "attention::respond",
         "Answers an attention item. People only.",
-        |_, _: AttentionRespondRequest| -> Result<Value, Error> {
-            Err(not_ready("Answering attention items"))
-        },
+        |ctx, req: AttentionRespondRequest| async move { crate::attention::respond(&ctx, req).await },
     );
 }
 

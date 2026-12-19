@@ -81,3 +81,31 @@ cargo test --locked --all-features                      # III_ENGINE_WS_URL=ws:/
   and `compose::status`.
 * **Read authority.** A call born in an agent's chain (baggage `iii.session.id` or the harness's
   `__harness_session` stamp) reads its own project and infrastructure only.
+
+## Control (phase 2)
+
+Every action goes through `commands::preview` and `commands::execute`; the provider that owns the
+activity carries it out.
+
+| Caller | How it is recognised | May |
+| --- | --- | --- |
+| agent | baggage `iii.session.id` or call metadata `__harness_session` | read its project and infrastructure; preview; execute inside its own tree; outside it the command waits for a person (`awaiting_approval` and an `approval` attention item). Never `attention::respond`, `adopt`, federation or policies |
+| local | none of the above (the Console, the CLI, the person's code) | everything on `managed`/`adopted` activities; `adopt` on `observed` ones |
+
+* **Preview** selects the activity and its tree (`activity_id`, `root_id`, `project_id`, or the
+  selectors `unused` and `background`) and classifies it into `will_apply`, `kept_shared` (used by an
+  active activity outside the set; left alone with its tree unless `include_shared`), `impacted` and
+  `skipped`. `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until
+  usage is measured.
+* **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
+  runs nothing. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
+  checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
+  dispatch goes leaves first with `keep_external_ids` and the caller's authority. A process whose
+  provider is gone is stopped by `system::processes::stop {pid, start_time}`.
+* **Settle.** After dispatch the control plane waits up to `commands.settle_timeout_s` for the state
+  asked for. An activity that did not reach it becomes `degraded` and raises a `failure` item; nothing
+  is retried. `accepted` results are completed or failed by that wait.
+* **Audit**: `commands` (authority, preview, result per activity) and a `command` entry in each affected
+  activity's history. `on-command-completed` is sent when a command settles.
+* `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
+  keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered.

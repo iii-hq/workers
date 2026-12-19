@@ -61,6 +61,8 @@ pub struct PolicyConfig {
     #[serde(default)]
     pub reconcile: Reconcile,
     #[serde(default)]
+    pub orphans: Orphans,
+    #[serde(default)]
     pub commands: CommandSettings,
     #[serde(default)]
     pub admission: AdmissionSettings,
@@ -81,6 +83,7 @@ impl Default for PolicyConfig {
             retention: Retention::default(),
             leases: Leases::default(),
             reconcile: Reconcile::default(),
+            orphans: Orphans::default(),
             commands: CommandSettings::default(),
             admission: AdmissionSettings::default(),
             resources: ResourceSettings::default(),
@@ -284,12 +287,33 @@ impl Default for Reconcile {
     }
 }
 
+/// An activity whose owner or parent ended is an orphan after this long.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Orphans {
+    #[serde(default = "orphan_grace")]
+    pub grace_s: u32,
+}
+fn orphan_grace() -> u32 {
+    300
+}
+impl Default for Orphans {
+    fn default() -> Self {
+        Self { grace_s: 300 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommandSettings {
     #[serde(default = "approval_ttl")]
     pub approval_ttl_s: u32,
     #[serde(default = "settle")]
     pub settle_timeout_s: u32,
+    /// How long a preview can still be executed.
+    #[serde(default = "preview_ttl")]
+    pub preview_ttl_s: u32,
+}
+fn preview_ttl() -> u32 {
+    300
 }
 fn approval_ttl() -> u32 {
     3600
@@ -302,6 +326,7 @@ impl Default for CommandSettings {
         Self {
             approval_ttl_s: 3600,
             settle_timeout_s: 30,
+            preview_ttl_s: 300,
         }
     }
 }

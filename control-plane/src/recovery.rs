@@ -105,6 +105,7 @@ pub async fn safety_loop(ctx: Arc<Ctx>, discovery: Arc<Discovery>, internal: Arc
             }
         }
         internal.refresh(&ctx).await;
+        crate::attention::expire_approvals(&ctx).await;
         ctx.record_reconcile(now_ms(), started.elapsed().as_millis() as u64);
     }
 }
