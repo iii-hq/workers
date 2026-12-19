@@ -201,3 +201,6 @@ impl Exited {
         let _ = self.0.readable().await;
     }
 }
+
+#[cfg(test)]
+mod tests;

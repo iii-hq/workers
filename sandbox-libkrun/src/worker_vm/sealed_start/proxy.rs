@@ -197,7 +197,7 @@ impl AdmittedFolders {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn reserved(&self) -> &[ObjectIdentity] {
         &self.reserved
     }
@@ -694,5 +694,5 @@ impl Drop for FolderProxy {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

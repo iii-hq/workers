@@ -33,7 +33,7 @@ pub(super) enum ReservationPins<'a> {
     #[cfg(target_os = "linux")]
     Eligible(&'a crate::sealed::mounts::mediated::EligibleFiles),
     /// Rev 3.4: exact files admitted by the host folder rules.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     Host(&'a crate::sealed::mounts::mediated::EligibleFiles),
 }
 impl ReservationPins<'_> {
@@ -41,7 +41,9 @@ impl ReservationPins<'_> {
         match self {
             Self::Direct(p) => p.mounts(),
             #[cfg(target_os = "linux")]
-            Self::Eligible(e) | Self::Host(e) => e.pins().mounts(),
+            Self::Eligible(e) => e.pins().mounts(),
+            #[cfg(any(target_os = "linux", sealed_hvf))]
+            Self::Host(e) => e.pins().mounts(),
         }
     }
 }
@@ -95,7 +97,7 @@ fn live_overlap(other: &str) -> SandboxError {
 }
 /// Rev 3.6: the ledger holds each live writable folder by its root chain.
 /// A folder whose chain cannot be read is refused, with no path.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(super) fn writable_root(pin: &File) -> Result<FolderRoot, SandboxError> {
     FolderRoot::of(pin).map_err(|_| {
         SandboxError::SourceRejected(
@@ -690,7 +692,7 @@ impl WorkerVms {
                 return Err(refused("noncanonical writable label"));
             }
             let scope = match &mounts {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 ReservationPins::Host(_) => Witness::host_leaf(path, pin)?,
                 #[cfg(target_os = "linux")]
                 ReservationPins::Eligible(_) => Witness::placement_leaf(path, pin)?,
@@ -700,7 +702,7 @@ impl WorkerVms {
                 match &mounts {
                     #[cfg(target_os = "linux")]
                     ReservationPins::Eligible(_) => control.exclude_eligible_leaf(&scope)?,
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", sealed_hvf))]
                     ReservationPins::Host(_) => control.exclude_host_leaf(&scope)?,
                     ReservationPins::Direct(_) => control.exclude(&scope, false)?,
                 }

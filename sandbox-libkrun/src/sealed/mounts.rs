@@ -7,7 +7,7 @@
 //! lifetime control of a directory. A live directory would need a separate verified
 //! authority and filtered transport; it must never become a boot descriptor here.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod mediated;
 mod source;
 pub(crate) use source::PinnedSource;
@@ -154,7 +154,7 @@ impl<'a> BootFileGrants<'a> {
         Ok(Self { mounts, authority })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(crate) fn declarations(&self) -> (&'a [SealMount], MountAuthority) {
         (self.mounts, self.authority)
     }
@@ -307,7 +307,7 @@ impl PinnedMountSet {
 /// `check_paths` for host-admitted exact files. Their guest paths reach the
 /// guest in the private boot plan, so the kernel command line budget does not
 /// apply.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 fn validate_private(mounts: &[SealMount], authority: MountAuthority) -> Result<()> {
     check_paths(mounts, authority, false)
 }
