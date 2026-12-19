@@ -382,11 +382,11 @@ async fn boot_answers_from_a_stored_cache_with_the_same_fingerprint() {
 async fn a_cache_an_earlier_version_stored_lists_no_thinking_levels_as_a_mode() {
     let (host, manager) = start();
     let agent = Scripted::new(hang());
-    let levels = ["off", "low", "high"];
-    let values: Vec<Value> = (levels.iter())
+    // A model change left other effort values than the levels the modes hold.
+    let values: Vec<Value> = (["off", "minimal", "low"].iter())
         .map(|id| json!({"value": id, "name": id}))
         .collect();
-    let modes: Vec<Value> = (levels.iter())
+    let modes: Vec<Value> = (["off", "low", "xhigh", "max"].iter())
         .map(|id| json!({"id": id, "name": id}))
         .collect();
     let mut cache = AgentCache::new(&fingerprint(&agent));

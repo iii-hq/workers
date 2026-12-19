@@ -409,9 +409,18 @@ impl AgentCache {
     }
 
     /// Drops legacy `modes` that are thinking levels: a cache an earlier
-    /// version stored kept them.
+    /// version stored kept them. A model change may have left other effort
+    /// values beside them since, so here the level names decide too.
     pub fn drop_thinking_level_modes(&mut self) {
-        if (self.legacy_modes.as_ref()).is_some_and(|modes| self.thinking_levels(modes)) {
+        let Some(modes) = self.legacy_modes.as_ref() else {
+            return;
+        };
+        let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
+        // `max` is pi's highest level, which the harness has no name for.
+        let level = |id: &str| id == "max" || EFFORTS.contains(&id);
+        let named =
+            self.effort().is_some() && !ids.is_empty() && ids.iter().all(|c| level(&c.value));
+        if named || self.thinking_levels(modes) {
             self.modes_were_thinking_levels = true;
             self.legacy_modes = None;
         }
