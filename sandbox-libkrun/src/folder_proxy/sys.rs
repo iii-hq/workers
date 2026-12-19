@@ -6,9 +6,9 @@ use super::tree::Errno;
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
 use std::os::fd::BorrowedFd;
+use std::os::fd::OwnedFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::fd::OwnedFd;
 
 #[cfg(target_os = "macos")]
 mod macos;

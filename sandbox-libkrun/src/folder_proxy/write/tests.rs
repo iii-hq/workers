@@ -1173,7 +1173,12 @@ fn a_host_link_to_a_file_outside_is_never_followed() {
     let (f, _) = created(create(&e.t, RW, b"f", 0o644, WR));
     assert!(rename(&e.t, (RW, b"f"), (RW, b"pw"), 0).is_err());
     assert_eq!(fs::read(&outside).unwrap(), b"secret");
-    assert!(fs::symlink_metadata(e.rw.join("pw")).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(e.rw.join("pw"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(f.nlink, 1);
 }
 

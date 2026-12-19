@@ -291,7 +291,9 @@ impl AsFd for DirFd {
 }
 
 fn open_stream(dir: &OwnedFd) -> Result<Stream, Errno> {
-    let copy = dir.try_clone().map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
+    let copy = dir
+        .try_clone()
+        .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
     let raw = std::os::fd::IntoRawFd::into_raw_fd(copy);
     // SAFETY: fdopendir takes the descriptor on success.
     let stream = unsafe { libc::fdopendir(raw) };

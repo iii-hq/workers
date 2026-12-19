@@ -43,11 +43,7 @@ use std::{
     io,
     io::{Read, Write},
     net::Shutdown,
-    os::{
-        fd::AsRawFd,
-        unix::fs::FileExt,
-        unix::net::UnixStream,
-    },
+    os::{fd::AsRawFd, unix::fs::FileExt, unix::net::UnixStream},
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -484,8 +480,9 @@ fn stat(a: &Attr, (uid, gid): (u32, u32)) -> io::Result<stat64> {
     s.st_uid = uid;
     s.st_gid = gid;
     s.st_mode = a.mode as _;
-    // macOS `nlink_t` is u16: saturate, never wrap.
-    #[allow(clippy::unnecessary_fallible_conversions)]
+    // macOS `nlink_t` is u16: saturate, never wrap (u32 on aarch64 Linux,
+    // u64 on x86_64 Linux).
+    #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
     let nlink = a.nlink.try_into().unwrap_or(!0);
     s.st_nlink = nlink;
     s.st_size = a.size.try_into().map_err(|_| err(libc::EOVERFLOW))?;

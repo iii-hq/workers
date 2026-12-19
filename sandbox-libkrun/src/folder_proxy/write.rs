@@ -617,7 +617,8 @@ pub(super) fn rename(
         // macOS (R8): `.iii` now names a moved object (a fold the name rule
         // did not foresee): put it back.
         let made = super::tree::made_iii(&new_dir, source).and_then(|iii| {
-            Ok(iii || exchange && target.map_or(Ok(false), |t| super::tree::made_iii(&old_dir, t))?)
+            Ok(iii
+                || exchange && target.map_or(Ok(false), |t| super::tree::made_iii(&old_dir, t))?)
         });
         // Not sure (the check failed): put it back too.
         let why = match made {
@@ -625,7 +626,11 @@ pub(super) fn rename(
             Ok(true) => errno::RESERVED,
             Err(e) => e,
         };
-        let back = if exchange { RENAME_EXCHANGE } else { RENAME_NOREPLACE };
+        let back = if exchange {
+            RENAME_EXCHANGE
+        } else {
+            RENAME_NOREPLACE
+        };
         match rename_at((&new_dir, &b), (&old_dir, &a), back) {
             Ok(()) => Err(why),
             // The name may stay: never an orderly answer.
@@ -675,7 +680,15 @@ fn rename_at(
         host |= libc::RENAME_SWAP;
     }
     // SAFETY: live directory fds, C strings and Darwin RENAME_* flags.
-    check(unsafe { libc::renameatx_np(from.as_raw_fd(), a.as_ptr(), to.as_raw_fd(), b.as_ptr(), host) })
+    check(unsafe {
+        libc::renameatx_np(
+            from.as_raw_fd(),
+            a.as_ptr(),
+            to.as_raw_fd(),
+            b.as_ptr(),
+            host,
+        )
+    })
 }
 
 /// The identity of `name` in `dir` now; `None` if no such name.

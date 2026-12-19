@@ -107,11 +107,15 @@ pub(super) fn confine(roots: &[(PathBuf, bool)]) -> io::Result<()> {
         "unknown error".to_owned()
     } else {
         // SAFETY: libsandbox gave a NUL-terminated message; freed once.
-        let why = unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned();
+        let why = unsafe { CStr::from_ptr(error) }
+            .to_string_lossy()
+            .into_owned();
         unsafe { sandbox_free_error(error) };
         why
     };
-    Err(io::Error::other(format!("folder proxy: sandbox_init failed: {why}")))
+    Err(io::Error::other(format!(
+        "folder proxy: sandbox_init failed: {why}"
+    )))
 }
 
 #[cfg(test)]
@@ -155,7 +159,10 @@ mod tests {
         };
         let base = PathBuf::from(base);
         let open = |p: &str| std::fs::File::open(base.join(p)).unwrap();
-        let roots = [(OwnedFd::from(open("ro")), true), (OwnedFd::from(open("rw")), false)];
+        let roots = [
+            (OwnedFd::from(open("ro")), true),
+            (OwnedFd::from(open("rw")), false),
+        ];
         confine(&paths(&roots).unwrap()).unwrap();
         // The harness prints the test name before this line.
         println!();
@@ -167,7 +174,10 @@ mod tests {
         report("read-rw", std::fs::read(base.join("rw/f")).map(drop));
         report("write-rw", std::fs::write(base.join("rw/new"), b"x"));
         report("write-ro", std::fs::write(base.join("ro/new"), b"x"));
-        report("read-outside", std::fs::read(base.join("outside")).map(drop));
+        report(
+            "read-outside",
+            std::fs::read(base.join("outside")).map(drop),
+        );
         report("write-outside", std::fs::write(base.join("outside2"), b"x"));
         report("read-etc", std::fs::read("/etc/passwd").map(drop));
         report("list-base", std::fs::read_dir(&base).map(drop));
@@ -181,7 +191,9 @@ mod tests {
         report("read-iiii", std::fs::read(base.join("rw/.iiii")).map(drop));
         report(
             "spawn",
-            std::process::Command::new("/usr/bin/true").status().map(drop),
+            std::process::Command::new("/usr/bin/true")
+                .status()
+                .map(drop),
         );
         report(
             "connect",
@@ -202,7 +214,11 @@ mod tests {
         };
         report(
             "proc-info",
-            if n > 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) },
+            if n > 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            },
         );
         // The held descriptors still work (fds opened before the profile).
         report(
@@ -239,10 +255,22 @@ mod tests {
         let got = |name: &str| {
             text.lines()
                 .find_map(|l| l.strip_prefix(&format!("{name} ")))
-                .unwrap_or_else(|| panic!("no {name} in {text}\n{}", String::from_utf8_lossy(&out.stderr)))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no {name} in {text}\n{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                })
                 .to_owned()
         };
-        for name in ["read-ro", "read-rw", "write-rw", "held-root", "stat-iii", "read-iiii"] {
+        for name in [
+            "read-ro",
+            "read-rw",
+            "write-rw",
+            "held-root",
+            "stat-iii",
+            "read-iiii",
+        ] {
             assert_eq!(got(name), "ok", "{name}: {text}");
         }
         for name in [

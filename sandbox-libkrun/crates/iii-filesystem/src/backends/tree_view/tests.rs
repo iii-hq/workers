@@ -97,7 +97,9 @@ impl Drop for Peer {
 /// host constants (macOS: the view sends their Linux values).
 fn errno(e: io::Error) -> i32 {
     let got = e.raw_os_error().unwrap();
-    (1..200).find(|&host| linux_errno(host) == got).unwrap_or(got)
+    (1..200)
+        .find(|&host| linux_errno(host) == got)
+        .unwrap_or(got)
 }
 
 /// Linux open flags as a guest sends them (equal on x86_64 and aarch64).
@@ -231,7 +233,8 @@ fn open_and_create_send_only_the_protocol_flags() {
 
     let v = view.clone();
     let create = thread::spawn(move || {
-        let flags = guest::O_RDWR | guest::O_CREAT | guest::O_EXCL | guest::O_APPEND | guest::O_CLOEXEC;
+        let flags =
+            guest::O_RDWR | guest::O_CREAT | guest::O_EXCL | guest::O_APPEND | guest::O_CLOEXEC;
         v.create(
             CTX,
             9,

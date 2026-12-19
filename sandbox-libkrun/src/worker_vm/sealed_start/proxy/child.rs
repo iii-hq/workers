@@ -25,11 +25,7 @@ use tokio::io::unix::AsyncFd;
 pub(super) fn spawn(control: UnixStream, tree: UnixStream) -> io::Result<CleanChild> {
     // Fd 2 is below 3: a copy to keep.
     let stderr = std::io::stderr().as_fd().try_clone_to_owned()?;
-    let keep = [
-        (control.as_fd(), 0),
-        (tree.as_fd(), 1),
-        (stderr.as_fd(), 2),
-    ];
+    let keep = [(control.as_fd(), 0), (tree.as_fd(), 1), (stderr.as_fd(), 2)];
     platform::spawn_clean(Spawn {
         mode: std::ffi::OsStr::new(crate::folder_proxy::MODE),
         args: &[],
@@ -70,7 +66,14 @@ impl Watch {
         };
         // SAFETY: a live kqueue, one change and no event output.
         let added = unsafe {
-            libc::kevent(kq.as_raw_fd(), &change, 1, std::ptr::null_mut(), 0, std::ptr::null())
+            libc::kevent(
+                kq.as_raw_fd(),
+                &change,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
         };
         if added < 0 {
             let e = io::Error::last_os_error();
@@ -139,8 +142,16 @@ fn fire(kq: &OwnedFd) -> io::Result<()> {
         udata: std::ptr::null_mut(),
     };
     // SAFETY: a live kqueue, one change and no event output.
-    if unsafe { libc::kevent(kq.as_raw_fd(), &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
-        < 0
+    if unsafe {
+        libc::kevent(
+            kq.as_raw_fd(),
+            &change,
+            1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    } < 0
     {
         return Err(io::Error::last_os_error());
     }

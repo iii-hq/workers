@@ -139,7 +139,10 @@ impl DynFileSystem for ExportSet {
         if kill_priv {
             return Err(errno(libc::EOPNOTSUPP));
         }
-        Ok((Some(slot.open(flags).map_err(linux)?), OpenOptions::DIRECT_IO))
+        Ok((
+            Some(slot.open(flags).map_err(linux)?),
+            OpenOptions::DIRECT_IO,
+        ))
     }
     fn read(
         &self,

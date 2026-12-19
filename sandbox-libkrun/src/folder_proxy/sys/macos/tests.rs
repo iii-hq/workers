@@ -20,16 +20,34 @@ fn a_walk_takes_plain_names_only_and_follows_no_link() {
     assert!(open(r.as_fd(), b"a/b/f", O_PATH | libc::O_NOFOLLOW, 0).is_ok());
     assert!(open(r.as_fd(), b"a/b", O_PATH | libc::O_DIRECTORY, 0).is_ok());
     assert!(open(r.as_fd(), b"a/b/f", libc::O_RDONLY | libc::O_NOFOLLOW, 0).is_ok());
-    for bad in [&b"a/../a/b/f"[..], b"./a", b"a//b", b"/a", b"a/b/", b"..", b""] {
-        assert_eq!(open(r.as_fd(), bad, O_PATH, 0).err(), Some(libc::EXDEV), "{bad:?}");
+    for bad in [
+        &b"a/../a/b/f"[..],
+        b"./a",
+        b"a//b",
+        b"/a",
+        b"a/b/",
+        b"..",
+        b"",
+    ] {
+        assert_eq!(
+            open(r.as_fd(), bad, O_PATH, 0).err(),
+            Some(libc::EXDEV),
+            "{bad:?}"
+        );
     }
     // A link: refused as the last name and on the way, for probes and opens.
-    assert_eq!(open(r.as_fd(), b"a/link", O_PATH, 0).err(), Some(libc::ELOOP));
+    assert_eq!(
+        open(r.as_fd(), b"a/link", O_PATH, 0).err(),
+        Some(libc::ELOOP)
+    );
     assert_eq!(
         open(r.as_fd(), b"a/link", libc::O_RDONLY | libc::O_NOFOLLOW, 0).err(),
         Some(libc::ELOOP)
     );
-    assert_eq!(open(r.as_fd(), b"a/up/secret", O_PATH, 0).err(), Some(libc::ELOOP));
+    assert_eq!(
+        open(r.as_fd(), b"a/up/secret", O_PATH, 0).err(),
+        Some(libc::ELOOP)
+    );
     assert_eq!(
         open(r.as_fd(), b"a/up/secret", libc::O_RDONLY, 0).err(),
         Some(libc::ELOOP)
@@ -58,7 +76,10 @@ fn a_walk_never_crosses_a_mount() {
     // devfs is mounted at /dev: another device than the root volume.
     let r = dir(std::path::Path::new("/"));
     assert_eq!(open(r.as_fd(), b"dev", O_PATH, 0).err(), Some(libc::EXDEV));
-    assert_eq!(open(r.as_fd(), b"dev/null", O_PATH, 0).err(), Some(libc::EXDEV));
+    assert_eq!(
+        open(r.as_fd(), b"dev/null", O_PATH, 0).err(),
+        Some(libc::EXDEV)
+    );
     assert_eq!(
         open(r.as_fd(), b"dev/null", libc::O_RDONLY | libc::O_NOFOLLOW, 0).err(),
         Some(libc::EXDEV)
@@ -69,12 +90,17 @@ fn a_walk_never_crosses_a_mount() {
 fn a_probe_opens_no_fifo_socket_or_device_and_never_blocks() {
     let d = tempfile::tempdir().unwrap();
     let r = dir(d.path());
-    let fifo = std::ffi::CString::new(d.path().join("fifo").as_os_str().as_encoded_bytes()).unwrap();
+    let fifo =
+        std::ffi::CString::new(d.path().join("fifo").as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: a C path.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     let _sock = std::os::unix::net::UnixListener::bind(d.path().join("sock")).unwrap();
     for name in [&b"fifo"[..], b"sock"] {
-        assert_eq!(open(r.as_fd(), name, O_PATH, 0).err(), Some(libc::ELOOP), "{name:?}");
+        assert_eq!(
+            open(r.as_fd(), name, O_PATH, 0).err(),
+            Some(libc::ELOOP),
+            "{name:?}"
+        );
     }
 }
 
@@ -119,7 +145,10 @@ fn a_probe_needs_one_permission_and_keeps_the_identity() {
     let p = open(r.as_fd(), b"f", O_PATH, 0).unwrap();
     // SAFETY: a live fd and a scalar mode.
     assert_eq!(unsafe { libc::fchmod(p.as_raw_fd(), 0o640) }, 0);
-    let times = [libc::timespec { tv_sec: 5, tv_nsec: 0 }; 2];
+    let times = [libc::timespec {
+        tv_sec: 5,
+        tv_nsec: 0,
+    }; 2];
     // SAFETY: a live fd and two timespecs.
     assert_eq!(unsafe { libc::futimens(p.as_raw_fd(), times.as_ptr()) }, 0);
     let st = stat(p.as_fd()).unwrap();
@@ -142,7 +171,9 @@ fn a_stream_pages_every_name_once_and_resumes_at_any_cookie() {
         h.seek(cookie).unwrap();
         let mut got = Vec::new();
         while got.len() < n {
-            let Some((_, name)) = h.peek().unwrap().cloned() else { break };
+            let Some((_, name)) = h.peek().unwrap().cloned() else {
+                break;
+            };
             got.push(String::from_utf8(name).unwrap());
             h.advance();
         }

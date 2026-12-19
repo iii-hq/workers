@@ -35,7 +35,13 @@ fn exchange(a: &Path, b: &Path) {
         let (a, b) = (c(a), c(b));
         // SAFETY: two C paths; renameatx_np reads them only.
         let r = unsafe {
-            libc::renameatx_np(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_SWAP)
+            libc::renameatx_np(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_SWAP,
+            )
         };
         assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
     }

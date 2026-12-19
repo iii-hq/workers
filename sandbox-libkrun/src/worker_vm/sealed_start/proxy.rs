@@ -32,18 +32,18 @@
 #[cfg(target_os = "macos")]
 mod child;
 
+use super::folder::AdmittedFolder;
 #[cfg(target_os = "linux")]
 use super::folder::Health;
-use super::folder::AdmittedFolder;
 use super::*;
 use crate::folder_proxy::{FDS_PER_MESSAGE, ProxyRoot, ProxyStart, READY, REVOKE, ROOTS_BYTE};
 use crate::sealed::handoff::packet;
 use crate::sealed::mounts::ObjectIdentity;
 use crate::wire::SealMount;
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, RawFd};
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
@@ -516,7 +516,8 @@ impl FolderProxy {
             return Ok(lease.clone());
         }
         #[cfg(target_os = "linux")]
-        let exited = Health::watching(&[(self.pidfd.as_fd(), libc::EPOLLIN)]).map_err(boot_error)?;
+        let exited =
+            Health::watching(&[(self.pidfd.as_fd(), libc::EPOLLIN)]).map_err(boot_error)?;
         #[cfg(target_os = "macos")]
         let exited = Exited::watching(&self.pidfd).map_err(boot_error)?;
         let lease = Arc::new(Lease {

@@ -81,10 +81,12 @@ impl Channels {
             data: libc::intptr_t::MAX,
             udata: i as *mut libc::c_void,
         };
-        let changes = [watch(0, self.ctrl.as_raw_fd()), watch(1, self.bytes.as_raw_fd())];
-        let deadline = (timeout >= 0).then(|| {
-            std::time::Instant::now() + std::time::Duration::from_millis(timeout as u64)
-        });
+        let changes = [
+            watch(0, self.ctrl.as_raw_fd()),
+            watch(1, self.bytes.as_raw_fd()),
+        ];
+        let deadline = (timeout >= 0)
+            .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout as u64));
         let mut registered = false;
         loop {
             let left = deadline.map(|d| {

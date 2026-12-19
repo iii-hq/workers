@@ -63,7 +63,10 @@ fn top_has_one_entry_per_folder_and_no_listing() {
     assert_eq!(hello(&t, VERSION), Ok(Reply::Hello { folders: 2 }));
     assert_eq!(hello(&t, VERSION + 1), Err(libc::EPROTO));
     let top = entry_of(getattr(&t, TOP));
-    assert_eq!((top.node, top.mode), (TOP, crate::folder_proxy::sys::mode::S_IFDIR | 0o555));
+    assert_eq!(
+        (top.node, top.mode),
+        (TOP, crate::folder_proxy::sys::mode::S_IFDIR | 0o555)
+    );
     let r0 = entry_of(lookup(&t, TOP, b"0"));
     let r1 = entry_of(lookup(&t, TOP, b"1"));
     assert_eq!((r0.node, r1.node), (2, 3));
