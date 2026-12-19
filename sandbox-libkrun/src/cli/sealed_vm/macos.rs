@@ -510,6 +510,8 @@ mod tests {
         lower: Vec<(&'static str, bool)>,
         /// A VMM that must fail before this progress byte; `None`: it boots.
         fails_before: Option<u8>,
+        /// The boot owner's part after the VMM's kill and reap.
+        after_reap: Option<Box<dyn FnOnce()>>,
     }
 
     /// One folder (writable) and one exact file (writable) reach the guest
@@ -529,11 +531,14 @@ mod tests {
             crate::folder_proxy::test_proxy(&[(folder.as_path(), false)]);
         let file = tempfile::tempfile().unwrap();
         let generation = [7; 32];
-        let (_owner, (control, bytes)) = crate::sealed::exact_file::Owner::new(
+        let (owner, (control, bytes)) = crate::sealed::exact_file::Owner::new(
             generation,
             vec![(file, iii_filesystem::GrantMode::ReadWrite)],
         )
         .unwrap();
+        owner.end_on_frame().unwrap();
+        // The boot owner's own copy of the lanes, for the END after the reap.
+        let copy = (control.try_clone().unwrap(), bytes.try_clone().unwrap());
         let spec = |tag: &str, path: &str, file| MountSpec {
             tag: tag.into(),
             guest_path: path.into(),
@@ -550,7 +555,22 @@ mod tests {
             ],
             lower: vec![("data", true), ("srv", true), ("srv/f", false)],
             fails_before: None,
+            // The guest used the file's lanes; after a kill of the VMM, the
+            // END still proves an orderly end.
+            after_reap: Some(Box::new(move || {
+                assert!(crate::sealed::exact_file::prove_end(&generation, &copy));
+            })),
         });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !owner.ended_by_itself() {
+            assert!(std::time::Instant::now() < until, "owner still serving");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !*owner.failure_signal().borrow(),
+            "an orderly end is no loss"
+        );
+        owner.drain().unwrap();
     }
 
     /// A revoked proxy is no device: the VMM ends before `S`, so before
@@ -713,6 +733,9 @@ mod tests {
         let _gate = installed.unwrap();
         let _ = child.kill();
         let _ = child.wait();
+        if let Some(after) = grants.after_reap {
+            after();
+        }
     }
 
     #[test]

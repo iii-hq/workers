@@ -960,8 +960,6 @@ impl WorkerVms {
             let boot = ended::Helper::expect(&scratch, ended::BOOT).map_err(boot_error)?;
             let spawned = reservation.spawn_sealed(cmd, process.clone())?;
             boot.spawned(spawned.vm.pid.as_raw() as u32);
-            #[cfg(sealed_hvf)]
-            waiter.boot_spawned(spawned.vm.pid.as_raw());
             Ok::<_, SandboxError>((spawned, selected, io, input))
         }
         .await;
