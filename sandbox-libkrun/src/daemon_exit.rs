@@ -161,13 +161,9 @@ fn new_cloexec_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::Own
     }
     // macOS: `platform::pipe` makes both ends under the descriptor lock
     // (P40), closing the window for every spawn that takes that lock too.
-    // Until that body lands (`Unsupported`), pipe then fcntl.
     #[cfg(target_os = "macos")]
-    match crate::sealed::platform::pipe() {
-        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => (),
-        made => return made,
-    }
-    #[cfg(not(target_os = "linux"))]
+    return crate::sealed::platform::pipe();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let (r, w) = nix::unistd::pipe()?;
         set_cloexec(std::os::fd::AsRawFd::as_raw_fd(&r))?;

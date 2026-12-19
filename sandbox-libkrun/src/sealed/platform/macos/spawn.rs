@@ -492,10 +492,13 @@ fn spawn_image(
     let mut child = match CleanChild::from_pid(pid as u32) {
         Ok(child) => child,
         Err(e) => {
-            // SAFETY: scalar calls on our own unreaped child, if any.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            // Never a pid of 0 or less: `kill` would signal a group.
+            if pid > 0 {
+                // SAFETY: scalar calls on our own unreaped child.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    libc::waitpid(pid, std::ptr::null_mut(), 0);
+                }
             }
             return Err(e);
         }

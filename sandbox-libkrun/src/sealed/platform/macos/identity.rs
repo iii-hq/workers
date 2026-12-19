@@ -80,7 +80,9 @@ fn raw_pid(pid: u32) -> Option<libc::c_int> {
 
 /// `proc_pidinfo(PROC_PIDTBSDINFO)`: `pbi_start_tvsec * 1_000_000 +
 /// pbi_start_tvusec`; `SZOMB` is `Zombie`. That flavor does not find a
-/// zombie (`ESRCH`): then [`zombie`] asks `kern.proc.pid`, which does.
+/// zombie (`ESRCH`), and refuses a process of another user (`EPERM`): then
+/// [`zombie`] asks `kern.proc.pid`, which does both (a recorded pid that
+/// another user's process reuses reads as another start: gone).
 pub(in crate::sealed::platform) fn proc_id(pid: u32) -> io::Result<Option<ProcId>> {
     let Some(raw) = raw_pid(pid) else {
         return Ok(None);
@@ -100,7 +102,7 @@ pub(in crate::sealed::platform) fn proc_id(pid: u32) -> io::Result<Option<ProcId
     if n <= 0 {
         let e = io::Error::last_os_error();
         return match e.raw_os_error() {
-            Some(libc::ESRCH) => zombie(raw),
+            Some(libc::ESRCH | libc::EPERM) => zombie(raw),
             _ => Err(e),
         };
     }
@@ -256,6 +258,20 @@ mod tests {
         assert_eq!(zombie(pid).unwrap().unwrap().start, live.start);
         child.wait().unwrap();
         assert_eq!(zombie(pid).unwrap(), None);
+    }
+
+    /// A process of another user (launchd, root): `proc_pidinfo` refuses
+    /// it (`EPERM`); its identity still reads, so a recorded pid that such a
+    /// process reuses is another start, not "cannot be checked".
+    #[test]
+    fn a_process_of_another_user_has_an_identity() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let launchd = proc_id(1).unwrap().unwrap();
+        assert_eq!(launchd.pid, 1);
+        assert_eq!(launchd.state, ProcState::Live);
+        assert!(launchd.start > 0);
     }
 
     #[test]

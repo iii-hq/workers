@@ -242,8 +242,15 @@ impl Owner {
                 return Err(ERR(libc::EBADF));
             }
         }
-        let (ctrl, peer) = UnixStream::pair()?;
-        let (bytes, data) = UnixStream::pair()?;
+        // P40: made under the descriptor lock on macOS, so no spawn of the
+        // daemon inherits a lane end. Linux: `SOCK_CLOEXEC` (atomic).
+        #[cfg(target_os = "macos")]
+        let ((ctrl, peer), (bytes, data)) = (
+            crate::sealed::platform::stream_pair()?,
+            crate::sealed::platform::stream_pair()?,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let ((ctrl, peer), (bytes, data)) = (UnixStream::pair()?, UnixStream::pair()?);
         bytes.set_nonblocking(true)?;
         let channels = Arc::new(Channels {
             ctrl: ctrl.try_clone()?,
@@ -670,5 +677,28 @@ mod tests {
             // kernel clears the bits on the write itself.
             assert_eq!(set_id_to_clear(mode, 0, 1000), 0, "{mode:o}");
         }
+    }
+
+    /// P40 (macOS): the lanes are made under the descriptor lock, so a
+    /// spawn of the daemon that holds it cannot inherit a lane end. While
+    /// another thread holds the lock, `Owner::new` waits.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_lanes_are_made_under_the_descriptor_lock() {
+        use std::time::Duration;
+        let lock = crate::sealed::platform::fd_lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let maker = std::thread::spawn(move || {
+            let made = super::Owner::new([0; 32], vec![]).map(drop);
+            tx.send(()).unwrap();
+            made
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "lanes made while a spawn holds the descriptor lock"
+        );
+        drop(lock);
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        maker.join().unwrap().unwrap();
     }
 }

@@ -6,9 +6,6 @@
 //! host-side access and reserved-state policy before using `control` to report readiness.
 //! Neither a directory fd nor CLOEXEC confines code running in the same process: never
 //! give the worker this channel, its manifest, or the host descriptors (including by fork).
-// R8: the macOS callers (the boot owner's receive, the manager's FRV3/EFM1
-// send) land with agents B1 and C2; the integration (gate G3) removes this.
-#![cfg_attr(sealed_hvf, allow(dead_code))]
 
 #[cfg(any(target_os = "linux", sealed_hvf))]
 use std::fs::File;
@@ -154,6 +151,8 @@ pub(crate) fn send_mounts(socket: UnixDatagram, set: &PinnedMountSet) -> io::Res
 #[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) struct ReceivedMount {
     file: File,
+    // macOS: no backend reads the slot of a raw mount (only tests do).
+    #[cfg_attr(sealed_hvf, allow(dead_code))]
     slot: MountSlot,
 }
 
@@ -164,6 +163,7 @@ impl ReceivedMount {
     pub(crate) fn file(&self) -> &File {
         &self.file
     }
+    #[cfg_attr(sealed_hvf, allow(dead_code))]
     pub(crate) fn slot(&self) -> &MountSlot {
         &self.slot
     }
