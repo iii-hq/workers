@@ -20,6 +20,11 @@ rules:
   - '!*::activities::command'
   - '!*::activities::respond'
   - '!*::activities::inspect'
+  # A provider's snapshot lists every project's activities (titles included);
+  # agents read activities through control-plane::activities::*, which keeps
+  # them to their own project. start runs work sent from iii cloud.
+  - '!*::activities::snapshot'
+  - '!*::activities::start'
   - '!system::processes::stop'
   # Read-only verdict probe. The harness calls it worker-to-worker before
   # an observer calls an ordinary function; an agent probing its own
