@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  onlyOffers,
+  requestRow,
   allowanceAgeMs,
   allowanceState,
   budgetLimit,
@@ -130,5 +132,25 @@ describe('words', () => {
     expect(budgetLimit('daily_cost_usd', 5)).toBe('$5.00 a day')
     expect(budgetLimit('max_concurrent_agents', 1)).toBe('1 agent at once')
     expect(mask('Project A')).toBe('P' + '\u00b7'.repeat(8))
+  })
+})
+
+describe('the log of what came from iii cloud', () => {
+  const row = (over: Record<string, unknown>) =>
+    ({ command_id: 'c', origin: 'cloud', kind: 'commands.execute', target: 't', issued_by: 'web', issued_at: 1, received_at: 2, finished_at: 3, result: 'accepted', status: 'completed', reason: null, text: '', detail: null, activity_id: null, ...over }) as never
+  it('draws an accepted command', () => {
+    expect(requestRow(row({}))).toMatchObject({ tone: 'ok', token: 'Accepted', kind: 'Ran a command', text: null, detail: null, at: 3, by: 'web' })
+  })
+  it('draws a refused offer with its sentence, detail and activity', () => {
+    const r = requestRow(row({ kind: 'work.offer', result: 'refused', reason: 'invalid_input', text: 'The input was not valid.', detail: 'this machine has no default model', activity_id: 'a1' }))
+    expect(r).toMatchObject({ tone: 'warn', token: 'Refused', kind: 'Offered work', text: 'The input was not valid.', detail: 'this machine has no default model', activityId: 'a1' })
+  })
+  it('falls back to the reason code when the sentence is empty, and marks a failure', () => {
+    expect(requestRow(row({ result: 'refused', reason: 'grant_off' })).text).toBe('Grant off')
+    expect(requestRow(row({ result: 'failed', reason: 'busy' }))).toMatchObject({ tone: 'alert', token: 'Failed', text: 'Busy' })
+  })
+  it('keeps only offers in the offers log and uses the newest time known', () => {
+    expect(onlyOffers([row({ kind: 'work.offer' }), row({ kind: 'commands.execute' })])).toHaveLength(1)
+    expect(requestRow(row({ finished_at: null })).at).toBe(2)
   })
 })

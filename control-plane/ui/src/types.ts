@@ -372,14 +372,24 @@ export interface FederationChange {
   history_sync?: boolean
 }
 
+/** One row of `commands::list {origin: 'cloud'}`: what came from iii cloud, newest first. */
 export interface RemoteRequest {
-  command_id?: string
-  action?: string
-  status?: string
-  reason?: string | null
-  title?: string | null
-  created_at?: number | null
-  [key: string]: unknown
+  command_id: string
+  origin: string
+  /** attention.respond | commands.preview | commands.execute | work.offer */
+  kind: string
+  target: string | null
+  issued_by: string | null
+  issued_at: number | null
+  received_at: number | null
+  finished_at: number | null
+  /** accepted | refused | failed */
+  result: string
+  status: string
+  reason: string | null
+  text: string | null
+  detail: string | null
+  activity_id: string | null
 }
 
 export interface DeviceCode {
