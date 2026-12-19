@@ -454,6 +454,22 @@ user that starts the door itself can trace the VMM before that first statement
 and in that window, or control it with a seccomp user-notification supervisor
 that it installed before the exec. See `src/cli/sealed_vm/PLATFORM.md`.
 
+The door refuses an adapter that runs under a seccomp filter (S300 `the
+adapter runs under a seccomp filter (systemd SystemCallFilter= or a
+container): the door refuses`): under a filter, the results of its checks
+are not reliable. In a systemd unit that runs Compose or the adapter on such
+a host, leave out the directives that install a filter. In systemd 255
+(Ubuntu 24.04) these are `SystemCallFilter=`, `SystemCallArchitectures=`,
+`SystemCallLog=`, `RestrictAddressFamilies=`, `RestrictNamespaces=`,
+`RestrictRealtime=`, `RestrictSUIDSGID=` (`DynamicUser=` sets it),
+`LockPersonality=`, `PrivateDevices=`, `ProtectClock=`, `ProtectHostname=`,
+`ProtectKernelLogs=`, `ProtectKernelModules=`, `ProtectKernelTunables=` (a
+filter on x86_64) and `MemoryDenyWriteExecute=` (a filter on a kernel older
+than 6.3). For the effect of `ProtectKernelModules=` without a filter, use
+`CapabilityBoundingSet=~CAP_SYS_MODULE` and
+`InaccessiblePaths=-/usr/lib/modules`. A container runtime's default seccomp
+profile (Docker, Podman) is also a filter.
+
 ## Worker VMs
 
 Compose runs VM workers through `sandbox-libkrun::worker::*`. Because those
