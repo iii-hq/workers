@@ -82,9 +82,13 @@ async fn flow(iii: &iii_sdk::IIIClient, router: &Router, tag: &str) {
     wait_turn_done(iii, &session, 60).await;
 
     let run_id = until(30, || async {
-        let listed = call(iii, "workflow::list", json!({ "caller_session_id": session }))
-            .await
-            .ok()?;
+        let listed = call(
+            iii,
+            "workflow::list",
+            json!({ "caller_session_id": session }),
+        )
+        .await
+        .ok()?;
         listed["runs"][0]["run_id"].as_str().map(str::to_owned)
     })
     .await
@@ -92,36 +96,52 @@ async fn flow(iii: &iii_sdk::IIIClient, router: &Router, tag: &str) {
     let run_activity = activity_id("workflow", "workflow.run", &run_id);
 
     let check = |n: usize, via: &'static str| {
-        let (root_id, run_activity, run_id) = (root_id.clone(), run_activity.clone(), run_id.clone());
+        let (root_id, run_activity, run_id) =
+            (root_id.clone(), run_activity.clone(), run_id.clone());
         async move {
             let job = job_activity(&format!("e2e-{tag}-j{n}"));
             let got = wait_activity(iii, &job, 60).await;
             let links = chain(iii, &job).await;
             let ids: Vec<&str> = links.iter().map(|(id, _)| id.as_str()).collect();
             let kinds: Vec<&str> = links.iter().map(|(_, kind)| kind.as_str()).collect();
-            let node_activity = activity_id("workflow", "workflow.node", &format!("{run_id}:{}", ["first", "second", "third"][n - 1]));
+            let node_activity = activity_id(
+                "workflow",
+                "workflow.node",
+                &format!("{run_id}:{}", ["first", "second", "third"][n - 1]),
+            );
             // job -> node session -> node -> run -> root session
             assert_eq!(
                 kinds,
-                ["agent.session", "workflow.node", "workflow.run", "agent.session"],
+                [
+                    "agent.session",
+                    "workflow.node",
+                    "workflow.run",
+                    "agent.session"
+                ],
                 "{tag} job {n} ({via}): the chain {links:?}"
             );
             assert_eq!(ids[1], node_activity, "{tag} job {n} ({via}): the node");
             assert_eq!(ids[2], run_activity, "{tag} job {n} ({via}): the run");
             assert_eq!(ids[3], root_id, "{tag} job {n} ({via}): the root session");
             assert_eq!(
-                got["activity"]["workflow_run_id"], run_id.as_str(),
+                got["activity"]["workflow_run_id"],
+                run_id.as_str(),
                 "{tag} job {n} ({via}): the run in the job's context: {got}"
             );
             assert_eq!(
-                got["activity"]["workflow_node_id"], ["first", "second", "third"][n - 1],
+                got["activity"]["workflow_node_id"],
+                ["first", "second", "third"][n - 1],
                 "{tag} job {n} ({via}): the node in the job's context"
             );
             assert_eq!(
-                got["activity"]["root_id"], root_id.as_str(),
+                got["activity"]["root_id"],
+                root_id.as_str(),
                 "{tag} job {n} ({via}): the root of the job"
             );
-            assert_eq!(got["activity"]["parent_id"], ids[0], "{tag} job {n} ({via})");
+            assert_eq!(
+                got["activity"]["parent_id"], ids[0],
+                "{tag} job {n} ({via})"
+            );
         }
     };
 
@@ -133,7 +153,9 @@ async fn flow(iii: &iii_sdk::IIIClient, router: &Router, tag: &str) {
     ok(iii, "workflow::pause", json!({ "run_id": run_id })).await;
     router.release(&format!("g-{tag}-n1"));
     let first_done = until(60, || async {
-        let status = call(iii, "workflow::status", json!({ "run_id": run_id })).await.ok()?;
+        let status = call(iii, "workflow::status", json!({ "run_id": run_id }))
+            .await
+            .ok()?;
         (status["nodes"]["first"] == "done").then_some(status)
     })
     .await
@@ -141,7 +163,9 @@ async fn flow(iii: &iii_sdk::IIIClient, router: &Router, tag: &str) {
     ok(iii, "workflow::sweep", json!({})).await;
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     assert!(
-        get(iii, &job_activity(&format!("e2e-{tag}-j2"))).await.is_none(),
+        get(iii, &job_activity(&format!("e2e-{tag}-j2")))
+            .await
+            .is_none(),
         "{tag}: the second node started on a paused run: {first_done}"
     );
 
@@ -177,14 +201,16 @@ async fn a_job_names_its_run_and_session_through_queue_resume_and_wake() {
         let a = wait_activity(&caller, &job_activity(&format!("e2e-{mine}-j1")), 5).await;
         let b = wait_activity(&caller, &job_activity(&format!("e2e-{other}-j1")), 5).await;
         assert_ne!(
-            a["activity"]["workflow_run_id"],
-            b["activity"]["workflow_run_id"],
+            a["activity"]["workflow_run_id"], b["activity"]["workflow_run_id"],
             "two sessions share a run in their jobs' context"
         );
     }
     let jobs: Vec<Value> = list_all(&caller, json!({ "provider": "shell", "state": "all" })).await;
     for job in &jobs {
-        assert!(job["parent_id"].is_string(), "a job without a parent: {job}");
+        assert!(
+            job["parent_id"].is_string(),
+            "a job without a parent: {job}"
+        );
     }
     router.release_all();
     // The jobs end with the stack (pids tracked), nothing else is left.

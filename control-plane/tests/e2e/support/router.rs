@@ -257,7 +257,12 @@ impl Router {
 fn with_contract(registration: RegisterFunction, golden: &str) -> RegisterFunction {
     let golden: Value = serde_json::from_str(golden).expect("the router golden is JSON");
     registration
-        .description(golden["description"].as_str().unwrap_or_default().to_owned())
+        .description(
+            golden["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
         .request_format(golden["request_schema"].clone())
         .response_format(golden["response_schema"].clone())
 }
@@ -284,8 +289,13 @@ async fn chat(
     let step_index = messages.matches("\"role\":\"function_result\"").count();
     let step = {
         let mut guard = state.lock().unwrap();
-        let step = tag_of(&messages)
-            .and_then(|tag| guard.scripts.get(&tag).and_then(|s| s.get(step_index)).cloned());
+        let step = tag_of(&messages).and_then(|tag| {
+            guard
+                .scripts
+                .get(&tag)
+                .and_then(|s| s.get(step_index))
+                .cloned()
+        });
         if step.is_none() {
             let tag = tag_of(&messages);
             // A request without a tag is the harness's own (a title, a

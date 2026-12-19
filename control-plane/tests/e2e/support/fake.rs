@@ -20,7 +20,14 @@ impl FakeProcess {
     /// until it says it is registered.
     pub async fn start(bin_dir: &Path, url: &str, provider: &str, count: usize) -> Self {
         let mut child = Command::new(bin_dir.join("fake_provider"))
-            .args(["--url", url, "--provider", provider, "--count", &count.to_string()])
+            .args([
+                "--url",
+                url,
+                "--provider",
+                provider,
+                "--count",
+                &count.to_string(),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

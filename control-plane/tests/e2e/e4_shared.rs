@@ -53,14 +53,22 @@ async fn a_shared_process_is_kept_unless_the_person_says_otherwise() {
     router.script(
         "a",
         vec![
-            Reply::call_with("control-plane::relations::add", move || {
-                json!({ "source_id": a_source, "target_id": b_server, "relation": "uses" })
-            })
+            Reply::call_with(
+                "control-plane::relations::add",
+                move || json!({ "source_id": a_source, "target_id": b_server, "relation": "uses" }),
+            )
             .into(),
             Step::from(Reply::text("using the server")).after_gate("g-a"),
         ],
     );
-    send(&caller, session_a, "a", None, &["control-plane::relations::add"]).await;
+    send(
+        &caller,
+        session_a,
+        "a",
+        None,
+        &["control-plane::relations::add"],
+    )
+    .await;
     router.wait_gate("g-a", 1, 60).await;
     let uses = until(30, || async {
         let got = get(&caller, &server).await?;
@@ -84,11 +92,26 @@ async fn a_shared_process_is_kept_unless_the_person_says_otherwise() {
         json!({ "action": "stop", "target": { "activity_id": activity_b } }),
     )
     .await;
-    assert!(ids(&preview["will_apply"]).contains(&activity_b), "{preview}");
+    assert!(
+        ids(&preview["will_apply"]).contains(&activity_b),
+        "{preview}"
+    );
     assert!(!ids(&preview["will_apply"]).contains(&server), "{preview}");
-    assert_eq!(ids(&preview["kept_shared"]), vec![server.clone()], "{preview}");
-    for list in [&preview["will_apply"], &preview["kept_shared"], &preview["impacted"], &preview["skipped"]] {
-        assert!(!ids(list).contains(&activity_a), "A is in the preview: {preview}");
+    assert_eq!(
+        ids(&preview["kept_shared"]),
+        vec![server.clone()],
+        "{preview}"
+    );
+    for list in [
+        &preview["will_apply"],
+        &preview["kept_shared"],
+        &preview["impacted"],
+        &preview["skipped"],
+    ] {
+        assert!(
+            !ids(list).contains(&activity_a),
+            "A is in the preview: {preview}"
+        );
     }
     let executed = ok(
         &caller,
@@ -96,7 +119,10 @@ async fn a_shared_process_is_kept_unless_the_person_says_otherwise() {
         json!({ "preview_id": preview["preview_id"], "idempotency_key": "e4-keep" }),
     )
     .await;
-    assert!(matches!(executed["status"].as_str(), Some("completed" | "accepted")), "{executed}");
+    assert!(
+        matches!(executed["status"].as_str(), Some("completed" | "accepted")),
+        "{executed}"
+    );
     let stopped = until(30, || async {
         let got = get(&caller, &activity_b).await?;
         (got["activity"]["observed_state"] == "stopped").then_some(())
@@ -108,7 +134,10 @@ async fn a_shared_process_is_kept_unless_the_person_says_otherwise() {
     let server_now = get(&caller, &server).await.unwrap();
     assert_eq!(server_now["activity"]["observed_state"], "running");
     let a_now = get(&caller, &activity_a).await.unwrap();
-    assert_eq!(a_now["activity"]["observed_state"], "running", "A did not go on: {a_now}");
+    assert_eq!(
+        a_now["activity"]["observed_state"], "running",
+        "A did not go on: {a_now}"
+    );
 
     // With `include_shared` the server stops and A is told it loses it.
     let preview = ok(
@@ -124,19 +153,33 @@ async fn a_shared_process_is_kept_unless_the_person_says_otherwise() {
     )
     .await;
     assert!(
-        ids(&preview["will_apply"]).contains(&server) || ids(&direct["will_apply"]).contains(&server),
+        ids(&preview["will_apply"]).contains(&server)
+            || ids(&direct["will_apply"]).contains(&server),
         "include_shared leaves the server out: {preview} / {direct}"
     );
-    let chosen = if ids(&preview["will_apply"]).contains(&server) { &preview } else { &direct };
-    assert!(ids(&chosen["impacted"]).contains(&activity_a), "A is not impacted: {chosen}");
+    let chosen = if ids(&preview["will_apply"]).contains(&server) {
+        &preview
+    } else {
+        &direct
+    };
+    assert!(
+        ids(&chosen["impacted"]).contains(&activity_a),
+        "A is not impacted: {chosen}"
+    );
     ok(
         &caller,
         "control-plane::commands::execute",
         json!({ "preview_id": chosen["preview_id"], "idempotency_key": "e4-all" }),
     )
     .await;
-    let dead = until(20, || async { (!is_same_process(pid, ticks)).then_some(()) }).await;
-    assert!(dead.is_some(), "the server is still alive after include_shared");
+    let dead = until(20, || async {
+        (!is_same_process(pid, ticks)).then_some(())
+    })
+    .await;
+    assert!(
+        dead.is_some(),
+        "the server is still alive after include_shared"
+    );
     router.release_all();
     assert_eq!(router.unexpected(), Vec::<String>::new());
 }

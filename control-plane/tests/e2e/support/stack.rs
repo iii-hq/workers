@@ -171,7 +171,10 @@ impl Stack {
     }
 
     fn base_env(&self) -> Vec<(String, String)> {
-        let mut env = vec![("HOME".to_owned(), self.root.join("home").display().to_string())];
+        let mut env = vec![(
+            "HOME".to_owned(),
+            self.root.join("home").display().to_string(),
+        )];
         for key in ["PATH", "LANG", "RUST_LOG"] {
             if let Ok(value) = std::env::var(key) {
                 env.push((key.to_owned(), value));
@@ -329,7 +332,10 @@ pub fn start_ticks(pid: u32) -> Option<u64> {
 pub fn is_same_process(pid: u32, ticks: u64) -> bool {
     start_ticks(pid) == Some(ticks)
         && std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| !s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')))
+            .map(|s| {
+                !s.rsplit_once(')')
+                    .is_some_and(|(_, r)| r.trim_start().starts_with('Z'))
+            })
             .unwrap_or(false)
 }
 

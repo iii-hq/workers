@@ -39,7 +39,11 @@ async fn start_job(iii: &iii_sdk::IIIClient, job: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_inventory_after_a_crash_is_the_providers_truth() {
     let Some(bins) = stack::bin_dir() else { return };
-    let parts = Parts { agents: false, ide: true, system: true };
+    let parts = Parts {
+        agents: false,
+        ide: true,
+        system: true,
+    };
     let Some(mut stack) = Stack::start("e2", parts).await else {
         return;
     };
@@ -58,7 +62,10 @@ async fn the_inventory_after_a_crash_is_the_providers_truth() {
         (jobs.len() == 10 && fakes.len() == 10).then_some(())
     })
     .await;
-    assert!(seen.is_some(), "the control plane did not see the 20 activities");
+    assert!(
+        seen.is_some(),
+        "the control plane did not see the 20 activities"
+    );
 
     // The processes that are alive now.
     let mut alive: Vec<(String, u32, u64)> = Vec::new();
@@ -108,12 +115,20 @@ async fn the_inventory_after_a_crash_is_the_providers_truth() {
     assert!(
         converged.is_some(),
         "fake inventory {:?} != truth {truth:?}",
-        external_ids(&list_all(&caller, json!({ "provider": "fake", "state": "active" })).await, "fake")
+        external_ids(
+            &list_all(&caller, json!({ "provider": "fake", "state": "active" })).await,
+            "fake"
+        )
     );
     for id in finished.iter().chain([&removed]) {
-        let got = get(&caller, &activity_id("fake", "fake.item", id)).await.expect("kept in history");
+        let got = get(&caller, &activity_id("fake", "fake.item", id))
+            .await
+            .expect("kept in history");
         assert!(
-            matches!(got["activity"]["observed_state"].as_str(), Some("completed" | "stopped")),
+            matches!(
+                got["activity"]["observed_state"].as_str(),
+                Some("completed" | "stopped")
+            ),
             "{id} should be terminal: {got}"
         );
     }
@@ -141,25 +156,42 @@ async fn the_inventory_after_a_crash_is_the_providers_truth() {
         ));
     }
     let everything = list_all(&caller, json!({ "provider": "shell", "state": "all" })).await;
-    let all_ids: Vec<&str> = everything.iter().map(|r| r["id"].as_str().unwrap()).collect();
-    assert_eq!(all_ids.len(), all_ids.iter().collect::<BTreeSet<_>>().len(), "duplicate ids");
+    let all_ids: Vec<&str> = everything
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        all_ids.len(),
+        all_ids.iter().collect::<BTreeSet<_>>().len(),
+        "duplicate ids"
+    );
     assert_eq!(all_ids.len(), 15, "10 old and 5 new jobs: {all_ids:?}");
     for job in &killed {
         let got = get(&caller, &job_activity(job)).await.unwrap();
-        if !matches!(got["activity"]["observed_state"].as_str(), Some("stopped" | "failed" | "completed")) {
-            failures.push(format!("{job} was killed while the control plane was down but is {}", got["activity"]["observed_state"]));
+        if !matches!(
+            got["activity"]["observed_state"].as_str(),
+            Some("stopped" | "failed" | "completed")
+        ) {
+            failures.push(format!(
+                "{job} was killed while the control plane was down but is {}",
+                got["activity"]["observed_state"]
+            ));
         }
     }
     for job in &new {
-        let got = get(&caller, &job_activity(job)).await.expect("a job started while it was away");
+        let got = get(&caller, &job_activity(job))
+            .await
+            .expect("a job started while it was away");
         assert_eq!(got["activity"]["observed_state"], "running");
         let pid = got["activity"]["process"]["pid"].as_u64().unwrap() as u32;
         stack.track_pid(pid);
         alive.push((job.clone(), pid, start_ticks(pid).unwrap()));
     }
     // Every process that was alive and was not killed still is, and the same.
-    let survivors: Vec<&(String, u32, u64)> =
-        alive.iter().filter(|(job, _, _)| !killed.contains(&job)).collect();
+    let survivors: Vec<&(String, u32, u64)> = alive
+        .iter()
+        .filter(|(job, _, _)| !killed.contains(&job))
+        .collect();
     for (job, pid, ticks) in &survivors {
         assert!(is_same_process(*pid, *ticks), "{job} (pid {pid}) died");
     }
@@ -188,7 +220,12 @@ async fn the_inventory_after_a_crash_is_the_providers_truth() {
     })
     .await;
     let orphaned = orphaned.unwrap_or_else(|| panic!("old jobs are not observed orphans"));
-    let attention = ok(&caller, "control-plane::attention::list", json!({ "state": "open" })).await;
+    let attention = ok(
+        &caller,
+        "control-plane::attention::list",
+        json!({ "state": "open" }),
+    )
+    .await;
     let orphan_items: BTreeSet<String> = attention["items"]
         .as_array()
         .unwrap()
@@ -205,8 +242,15 @@ async fn the_inventory_after_a_crash_is_the_providers_truth() {
     }
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     for (job, pid, ticks) in &survivors {
-        assert!(is_same_process(*pid, *ticks), "{job} (pid {pid}) was stopped by the ide restart");
+        assert!(
+            is_same_process(*pid, *ticks),
+            "{job} (pid {pid}) was stopped by the ide restart"
+        );
     }
     fake.stop().await;
-    assert!(failures.is_empty(), "E2 found:\n- {}", failures.join("\n- "));
+    assert!(
+        failures.is_empty(),
+        "E2 found:\n- {}",
+        failures.join("\n- ")
+    );
 }

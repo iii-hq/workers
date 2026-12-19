@@ -43,7 +43,14 @@ async fn a_project_is_stopped_without_touching_the_other() {
             .collect();
         steps.push(Reply::text("the jobs are started").into());
         router.script(&format!("s-{name}"), steps);
-        send(&caller, &format!("session-{name}"), &format!("s-{name}"), Some(project), ALLOW).await;
+        send(
+            &caller,
+            &format!("session-{name}"),
+            &format!("s-{name}"),
+            Some(project),
+            ALLOW,
+        )
+        .await;
         wait_turn_done(&caller, &format!("session-{name}"), 60).await;
     }
 
@@ -67,11 +74,17 @@ async fn a_project_is_stopped_without_touching_the_other() {
     .await;
     let will_apply = ids(&preview["will_apply"]);
     for job in jobs("p1") {
-        assert!(will_apply.contains(&job_activity(&job)), "{job} is missing from {preview}");
+        assert!(
+            will_apply.contains(&job_activity(&job)),
+            "{job} is missing from {preview}"
+        );
     }
     for job in jobs("p2") {
         let id = job_activity(&job);
-        assert!(!will_apply.contains(&id), "P2's {job} is in the preview of P1: {preview}");
+        assert!(
+            !will_apply.contains(&id),
+            "P2's {job} is in the preview of P1: {preview}"
+        );
         assert!(
             !ids(&preview["kept_shared"]).contains(&id) && !ids(&preview["impacted"]).contains(&id),
             "P2's {job} shows up in the preview of P1: {preview}"
@@ -79,7 +92,10 @@ async fn a_project_is_stopped_without_touching_the_other() {
     }
     for id in &will_apply {
         let got = get(&caller, id).await.expect("a listed activity exists");
-        assert_eq!(got["activity"]["project_id"], "prj_E2E_ONE", "{id} is not P1's");
+        assert_eq!(
+            got["activity"]["project_id"], "prj_E2E_ONE",
+            "{id} is not P1's"
+        );
     }
 
     let executed = ok(
@@ -95,7 +111,10 @@ async fn a_project_is_stopped_without_touching_the_other() {
 
     for (name, pid, ticks) in &alive {
         if name == "p1" {
-            let gone = until(15, || async { (!is_same_process(*pid, *ticks)).then_some(()) }).await;
+            let gone = until(15, || async {
+                (!is_same_process(*pid, *ticks)).then_some(())
+            })
+            .await;
             assert!(gone.is_some(), "P1's process {pid} is still alive");
         }
     }
@@ -108,7 +127,11 @@ async fn a_project_is_stopped_without_touching_the_other() {
     for job in jobs("p1") {
         let stopped = until(15, || async {
             let got = get(&caller, &job_activity(&job)).await?;
-            matches!(got["activity"]["observed_state"].as_str(), Some("stopped" | "failed" | "completed")).then_some(())
+            matches!(
+                got["activity"]["observed_state"].as_str(),
+                Some("stopped" | "failed" | "completed")
+            )
+            .then_some(())
         })
         .await;
         assert!(stopped.is_some(), "{job} is not terminal in the inventory");
