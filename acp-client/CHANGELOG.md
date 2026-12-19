@@ -65,8 +65,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   there: its permission requests show as cards, and between turns they are
   answered `cancelled` with a notice line. `harness::release` empties the
   chat's options and tells the windows, and a message sent into a running
-  Codex turn after a change of them waits for the next turn. See "Options in
-  a chat" in the README.
+  Codex turn after a change of them waits for the next turn. Older `modes`
+  that are all values of the agent's effort option, as pi-acp's thinking
+  levels are, are no mode. See "Options in a chat" in the README.
 
 ### Removed
 

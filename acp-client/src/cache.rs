@@ -466,7 +466,7 @@ impl AgentCache {
 
     pub fn mode(&self) -> Option<SelectOption> {
         self.config_option("mode").or_else(|| {
-            let raw = self.legacy_modes.as_ref()?;
+            let raw = self.modes()?;
             Some(legacy(
                 raw,
                 "modes",
@@ -515,7 +515,7 @@ impl AgentCache {
             .filter(|(i, _)| !skip.contains(&Some(*i)))
             .filter_map(|(i, raw)| Some((Some(i) != mode, chat_option(raw)?)))
             .collect();
-        let legacy = self.legacy_modes.as_ref().filter(|_| mode.is_none());
+        let legacy = self.modes().filter(|_| mode.is_none());
         if let Some(raw) = legacy.filter(|_| self.protocol_version != Some(2)) {
             let values = legacy_choices(raw, ("availableModes", "available_modes"), ("id", "id"));
             if values.len() >= 2 {
@@ -559,8 +559,19 @@ impl AgentCache {
     pub fn mode_id(&self) -> Option<String> {
         match self.option_index("mode") {
             Some(i) => self.config_options[i]["id"].as_str().map(str::to_string),
-            None => self.legacy_modes.as_ref().map(|_| "mode".to_string()),
+            None => self.modes().map(|_| "mode".to_string()),
         }
+    }
+
+    /// The legacy `modes`, unless each of their ids is a value of the effort
+    /// option: then they are thinking levels (pi-acp's), no mode.
+    fn modes(&self) -> Option<&Value> {
+        let raw = self.legacy_modes.as_ref()?;
+        let efforts = self.effort().map(|e| e.values).unwrap_or_default();
+        let ids = legacy_choices(raw, ("availableModes", "available_modes"), ("id", "id"));
+        let levels = !efforts.is_empty()
+            && (ids.iter()).all(|c| efforts.iter().any(|(value, _)| *value == c.value));
+        (!levels).then_some(raw)
     }
 
     /// Runs `f`, then puts back each chat option's current value that is still offered.
@@ -1275,6 +1286,61 @@ mod tests {
 
         cache.protocol_version = Some(2);
         assert!(cache.chat_options().is_empty());
+    }
+
+    /// A pi-acp `session/new` answer: its legacy `modes` and its
+    /// `thought_level` option are both pi's thinking levels.
+    fn pi_session() -> Value {
+        let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+        let modes: Vec<Value> = levels
+            .iter()
+            .map(|id| json!({"id": id, "name": format!("Thinking: {id}"), "description": null}))
+            .collect();
+        let values: Vec<Value> = levels
+            .iter()
+            .map(|id| json!({"value": id, "name": format!("Thinking: {id}"), "description": null}))
+            .collect();
+        json!({
+            "sessionId": "s",
+            "configOptions": [
+                {"type": "select", "id": "model", "category": "model", "name": "Model",
+                    "currentValue": "anthropic/a", "options": two("anthropic/a", "openai/b")},
+                {"type": "select", "id": "thought_level", "category": "thought_level", "name": "Thinking",
+                    "currentValue": "medium", "options": values},
+            ],
+            "models": {"currentModelId": "anthropic/a", "availableModels": [
+                {"modelId": "anthropic/a", "name": "a", "description": null},
+                {"modelId": "openai/b", "name": "b", "description": null},
+            ]},
+            "modes": {"currentModeId": "medium", "availableModes": modes},
+        })
+    }
+
+    #[test]
+    fn thinking_levels_sent_as_legacy_modes_are_no_mode() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&pi_session());
+        assert!(cache.chat_options().is_empty());
+        assert_eq!(cache.mode(), None);
+        assert_eq!(cache.mode_id(), None);
+        assert_eq!(cache.effort().map(|e| e.id), Some("thought_level".into()));
+    }
+
+    #[test]
+    fn legacy_modes_beside_an_effort_option_stay_the_mode() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&json!({
+            "configOptions": [select("effort", "thought_level", "low", two("low", "high"))],
+            "modes": {"availableModes": [{"id": "default"}, {"id": "plan"}, {"id": "acceptEdits"}],
+                "currentModeId": "default"},
+        }));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["mode"]);
+        assert!(options[0].permission);
+        assert_eq!(cache.mode_id().as_deref(), Some("mode"));
+        assert_eq!(cache.mode().map(|m| m.values.len()), Some(3));
     }
 
     #[test]

@@ -1166,6 +1166,34 @@ async fn legacy_modes_do_not_speak_for_a_mode_taken_from_the_shared_list() {
 }
 
 #[tokio::test]
+async fn thinking_levels_sent_as_legacy_modes_are_no_mode_of_the_chat() {
+    // pi-acp builds both from pi's thinking levels, and its `set_mode` sets the level.
+    let levels = ["off", "low", "medium", "high", "xhigh", "max"];
+    let as_modes: Vec<Value> = (levels.iter())
+        .map(|id| json!({"id": id, "name": format!("Thinking: {id}"), "description": null}))
+        .collect();
+    let mut thinking = select("thought_level", "medium", &levels);
+    thinking["name"] = json!("Thinking");
+    let session = json!({"sessionId": "fake-1",
+        "configOptions": [select("model", "fake-smart", &["fake-fast", "fake-smart"]), thinking],
+        "modes": {"currentModeId": "medium", "availableModes": as_modes}});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({"mode": "high"}), fast_run()).await;
+    assert_eq!(get(&s, "s1").await["options"], json!([]));
+    assert_eq!(
+        set(&s, "s1", "mode", json!("high")).await.unwrap_err(),
+        "Fake has no option \"mode\"."
+    );
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    // The entry's `mode` would set the thinking level behind the chat's effort.
+    assert!(logged(&s, "session/set_mode").is_empty());
+    assert!(logged(&s, "session/set_config_option").is_empty());
+}
+
+#[tokio::test]
 async fn an_agent_that_says_it_kept_its_mode_is_asked_twice_then_fails_the_turn() {
     let s = boot(
         legacy_modes("default", json!({"before": "session/set_mode"})),
