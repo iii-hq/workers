@@ -548,6 +548,34 @@ use handoff::exact::Channels as ExactChannels;
 #[cfg(not(target_os = "linux"))]
 type ExactChannels = std::convert::Infallible;
 
+/// A refused grant of the Direct route: S501, or on macOS S305 for a
+/// grant macOS privacy (TCC) keeps or one off a local APFS volume.
+fn mount_refusal(e: MountError) -> SandboxError {
+    #[cfg(target_os = "macos")]
+    match e {
+        MountError::PrivacyProtected => return SandboxError::PrivacyProtected(e.to_string()),
+        MountError::NotLocalApfs => return SandboxError::UnsupportedFilesystem(e.to_string()),
+        _ => {}
+    }
+    SandboxError::SourceRejected(e.to_string())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn a_direct_grant_macos_keeps_or_off_apfs_is_s305() {
+    use crate::sandbox_daemon::errors::SandboxErrorCode;
+    for (e, code) in [
+        (MountError::PrivacyProtected, SandboxErrorCode::S305),
+        (MountError::NotLocalApfs, SandboxErrorCode::S305),
+        (MountError::SharedAcl, SandboxErrorCode::S501),
+        (MountError::OutsideRoot, SandboxErrorCode::S501),
+    ] {
+        let refused = mount_refusal(e);
+        assert_eq!(refused.code(), code, "{e:?}");
+        assert!(refused.to_string().contains(&e.to_string()), "{refused}");
+    }
+}
+
 impl WorkerVms {
     pub(crate) async fn start_sealed(
         &self,
@@ -1052,7 +1080,7 @@ impl WorkerVms {
         managed: Option<Pins>,
         _process: &Process,
     ) -> Result<(PinnedSource, Pins), SandboxError> {
-        let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
+        let denied = mount_refusal;
         let roots = ProjectMountRoot::for_source(
             &self.roots,
             source,
