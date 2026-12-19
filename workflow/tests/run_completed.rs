@@ -2674,3 +2674,61 @@ async fn a_start_reads_at_most_sixteen_profiles_at_once() {
     host.shutdown_async().await;
     stack.shutdown().await;
 }
+
+/// Work sent from iii cloud (`workflow::activities::start`) keeps its project:
+/// the run stores it, so the run record, its nodes and the jobs they start
+/// carry it, and the run has no parent (it is the person's).
+#[tokio::test]
+async fn a_run_started_from_cloud_stores_its_project_and_has_no_parent() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let stack = objective_stack(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let order = |order_id: &str| iii_activity::StartRequest {
+        kind: workflow::activities::KIND_RUN.into(),
+        project: iii_activity::StartProject {
+            id: "prj_7".into(),
+            folders: vec!["/projects/app".into()],
+        },
+        input: json!({ "definition": { "nodes": { "a": { "task": "t", "model": "m" } } } }),
+        order_id: order_id.into(),
+        by: iii_activity::Authority::local_user(),
+    };
+    let gate = functions::StartGate::default();
+    gate.open();
+    let started = workflow::activities::start(&deps, &gate, order("ord-1"))
+        .await
+        .expect("the order starts a run");
+
+    let stored = stack
+        .store
+        .lock()
+        .unwrap()
+        .get(&run_key(&started.external_id))
+        .cloned()
+        .expect("the run is stored");
+    let run: WorkflowRunRecord = serde_json::from_value(stored).unwrap();
+    assert_eq!(
+        run.activity_context
+            .as_ref()
+            .and_then(|c| c.project_id.as_deref()),
+        Some("prj_7"),
+        "the stored context carries the order's project"
+    );
+    assert_eq!(run.caller_fs_root.as_deref(), Some("/projects/app"));
+    let activity = workflow::activities::run_record("default", &run);
+    assert_eq!(activity.context.project_id.as_deref(), Some("prj_7"));
+    assert_eq!(activity.parent_id, None, "the person's run has no parent");
+    let node = workflow::activities::node_context(&run, "a");
+    assert_eq!(node.project_id.as_deref(), Some("prj_7"));
+
+    // The same order is the same run.
+    let again = workflow::activities::start(&deps, &gate, order("ord-1"))
+        .await
+        .expect("a repeat of the order");
+    assert_eq!(again.external_id, started.external_id);
+
+    host.shutdown_async().await;
+    stack.client.shutdown_async().await;
+}

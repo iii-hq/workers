@@ -331,7 +331,7 @@ pub fn order_context(project_id: &str) -> ExecutionContext {
 
 /// `workflow::activities::start`: a new run for the person, in the project's
 /// first folder. A repeat of the same order returns the same run.
-async fn start(
+pub async fn start(
     deps: &Deps,
     gate: &crate::functions::StartGate,
     req: iii_activity::StartRequest,
@@ -595,27 +595,6 @@ mod tests {
             assert!(start_body(&bad, Some("/p"), "o").is_err(), "{bad}");
         }
         assert!(start_body(&input, None, "o").is_err());
-    }
-
-    #[tokio::test]
-    async fn a_run_started_from_cloud_keeps_its_project_and_has_no_parent() {
-        // What `workflow::start` stores when `start` calls it under the order's context.
-        let stored =
-            iii_activity::with_context(&order_context("prj_7"), async { stored_context() }).await;
-        let mut r = record();
-        r.activity_context = stored;
-        let run = run_record("default", &r);
-        assert_eq!(run.context.project_id.as_deref(), Some("prj_7"));
-        assert_eq!(run.parent_id, None);
-        let node = node_context(&r, "build");
-        assert_eq!(node.project_id.as_deref(), Some("prj_7"));
-        assert_eq!(
-            node_record("default", &r, "build", &cp(NodeState::Running))
-                .context
-                .project_id
-                .as_deref(),
-            Some("prj_7")
-        );
     }
 
     #[test]
