@@ -1483,16 +1483,39 @@ class DoorRootStep(unittest.TestCase):
     def test_the_key_is_new_root_only_and_in_the_doors_forms(self):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / 'door-key'
-            r = grant('r7_door_key "$1"', key)
+            # A group-write umask (the door refuses a group-writable key.pub).
+            r = grant('umask 002; r7_door_key "$1"', key)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE((key / 'key.pem').stat().st_mode), 0o600)
+            for name in ('key.pub', 'key.id'):
+                self.assertEqual(stat.S_IMODE((key / name).stat().st_mode), 0o644, name)
             pub, kid = (key / 'key.pub').read_text(), (key / 'key.id').read_text()
             self.assertRegex(pub, r'\A[0-9a-f]{64}\n\Z')
             import hashlib
             self.assertEqual(kid, hashlib.sha256(bytes.fromhex(pub.strip())).hexdigest()[:16] + '\n')
             # One key per job: an existing folder stops it.
             self.assertNotEqual(grant('r7_door_key "$1"', key).returncode, 0)
+
+    def test_the_key_folder_is_below_root_owned_folders_only(self):
+        # Without SUDO_USER the door reads --trust-key only below folders that
+        # root owns without group or other write; GitHub's runner images make
+        # /opt 0777, so the controller takes the write bits away first.
+        driver = DRIVER.read_text()
+        first = driver_block('if [[ $0 == "$src/qualify.sh" ]]; then\n', '  exec /bin/bash')
+        self.assertLess(first.index('  chmod go-w /opt\n'), first.index('  mkdir -m 0755 "$base"\n'))
+        self.assertEqual(driver.count('chmod go-w /opt'), 1)
+        door = driver_block('  r7_door_key "$base/door-key"\n', '  if [[ $role == candidate ]]')
+        self.assertEqual([line for line in door.splitlines() if not line.lstrip().startswith('#')],
+                         ['  r7_door_key "$base/door-key"', '  r7_root_chain "$base/door-key"',
+                          '  r7_root_chain /usr/local/libexec', '  r7_root_chain /etc/apparmor.d'])
+        for path in ('/', '/usr', '/usr/bin'):
+            with self.subTest(path=path):
+                self.assertEqual(grant('r7_root_chain "$1"', path).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in (tmp, 'usr', '/usr/', '/usr/./bin', '/usr/../usr', '/usr//bin', '', '/no-such-r7-folder'):
+                with self.subTest(path=path):
+                    self.assertNotEqual(grant('r7_root_chain "$1"', path).returncode, 0)
 
     def test_the_trust_file_is_one_header_line_and_the_jobs_key(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1559,7 +1582,8 @@ class DoorRootStep(unittest.TestCase):
             for name in built:
                 (base / 'adapter' / name).write_text('x')
             (base / 'EPOCH').write_text('7\n')
-            stub = ('r7_door_key() { echo "key $1"; }; r7_door_sign() { echo "sign $2 $3 $4 $5 $6"; }; '
+            stub = ('r7_door_key() { echo "key $1"; }; r7_root_chain() { echo "chain $1"; }; '
+                    'r7_door_sign() { echo "sign $2 $3 $4 $5 $6"; }; '
                     'rm() { echo "rm $*"; }; r7_snapshot() { :; }; '
                     'role=$1 base_kind=$2 arch=$3 base=$4 r=/r '
                     'jail=/j vmm=/v door=/d trust=/t\n')
@@ -1570,20 +1594,20 @@ class DoorRootStep(unittest.TestCase):
 
     def test_the_kind_follows_the_build_and_never_goes_back_to_v1(self):
         drop = ['rm -- $base/door-key/key.pem', 'rm -f -- $base/door-key/message $base/door-key/signature']
-        door = ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
+        door = ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d',
                 'sign $base/adapter/iii-jail jail x86_64 7 /r/infra/iii-jail.iii-sig',
                 'sign $base/adapter/adapter vmm x86_64 7 /r/infra/sandbox-libkrun.iii-sig', *drop, 'kind door']
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         self.assertEqual(self.kind_block('candidate', 'door', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         # aarch64 signs no vmm payload.
         self.assertEqual(self.kind_block('candidate', 'door', ['iii-door'], 'aarch64')[1],
-                         ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
+                         ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d',
                           'sign $base/adapter/iii-jail jail aarch64 7 /r/infra/iii-jail.iii-sig', *drop, 'kind door'])
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail']),
                          (0, ['R7 root step: v1 (candidate)', 'rm -- /r/d /r/t', 'kind v1']))
         # The reference signs nothing (no acceptance run) and must match its base.
         self.assertEqual(self.kind_block('reference', 'door', ['iii-jail', 'iii-door']),
-                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', *drop,
+                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', 'chain $base/door-key', 'chain /usr/local/libexec', 'chain /etc/apparmor.d', *drop,
                               'kind door']))
         self.assertEqual(self.kind_block('reference', 'v1', ['iii-jail']),
                          (0, ['R7 root step: v1 (reference)', 'rm -- /r/d /r/t', 'kind v1']))
