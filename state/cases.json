@@ -68,6 +68,11 @@
       "payload": { "path": "state/styles.css" }
     },
     {
+      "function": "state::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": { "path": "state/nope.js" }
+    },
+    {
       "function": "state::delete",
       "payload": { "scope": "fx", "key": "k2" }
     },
