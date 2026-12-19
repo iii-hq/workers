@@ -627,6 +627,50 @@ mod tests {
         assert_eq!(recv_fds(b.as_fd(), &mut buf).unwrap().0, 0);
     }
 
+    /// The cdhash of `image` as the file is now: a suspended child that
+    /// never runs, read, killed and reaped.
+    fn file_cdhash(image: &CStr) -> [u8; CDHASH_LEN] {
+        let argv = [image.as_ptr().cast_mut(), std::ptr::null_mut()];
+        let envp = [std::ptr::null_mut::<libc::c_char>()];
+        let mut attr = Attributes::new().unwrap();
+        let mut pid = 0;
+        // SAFETY: valid attributes, C strings and vectors for one spawn.
+        unsafe {
+            check(libc::posix_spawnattr_setflags(
+                &mut attr.0,
+                (libc::POSIX_SPAWN_START_SUSPENDED | libc::POSIX_SPAWN_CLOEXEC_DEFAULT)
+                    as libc::c_short,
+            ))
+            .unwrap();
+            check(libc::posix_spawn(
+                &mut pid,
+                image.as_ptr(),
+                std::ptr::null(),
+                &attr.0,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            ))
+            .unwrap();
+        }
+        let hash = cdhash(pid);
+        // SAFETY: our own unreaped child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        hash.unwrap()
+    }
+
+    /// [`spawn_clean`] with the cdhash of the test binary's file. In the
+    /// full suite another test re-signs the test binary in place
+    /// (`ensure_macos_entitlements` on `current_exe`), so the file can
+    /// differ from this process; [`spawn_clean`] then refuses, closed (see
+    /// `a_swapped_image_never_runs`).
+    fn spawn_this_file(spawn: Spawn<'_>) -> io::Result<CleanChild> {
+        let image = own_image()?;
+        spawn_image(&image, &file_cdhash(&image), spawn)
+    }
+
     /// This process's open descriptors (`PROC_PIDLISTFDS`).
     fn open_fds() -> Vec<RawFd> {
         let mut fds = vec![
@@ -730,7 +774,7 @@ mod tests {
             OsStr::new("--ignored"),
             OsStr::new("--test-threads=1"),
         ];
-        let child = spawn_clean(Spawn {
+        let child = spawn_this_file(Spawn {
             mode: OsStr::new("sealed::platform::macos::spawn::tests::many_rights_probe"),
             args: &args,
             keep: &[(w.as_fd(), 7)],
@@ -758,7 +802,7 @@ mod tests {
             OsStr::new("--ignored"),
             OsStr::new("--test-threads=1"),
         ];
-        spawn_clean(Spawn {
+        spawn_this_file(Spawn {
             mode: OsStr::new("sealed::platform::macos::spawn::tests::clean_child_probe"),
             args: &args,
             keep,
