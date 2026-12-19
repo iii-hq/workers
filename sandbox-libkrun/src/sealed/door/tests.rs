@@ -122,6 +122,7 @@ fn every_reason() -> Vec<DoorUnready> {
         MemfdNoexec,
         SuidDumpable,
         Seccomp,
+        PayloadTooLarge(463),
         Refused("not-native"),
     ]
 }
@@ -208,6 +209,40 @@ fn no_reason_is_cut_after_the_placeholder() {
             "{} chars: {text}",
             text.chars().count()
         );
+    }
+}
+
+/// A `vmm` payload over the door's limit (a debug build with its debug
+/// info) names its size, the limit and the remedy, as an adapter fault; the
+/// door's own `payload-size` token names the limit and the remedy.
+#[test]
+fn an_adapter_over_the_payload_limit_names_its_size_and_remedy() {
+    let max = iii_door::payload::PAYLOAD_MAX;
+    assert_eq!(payload_too_large(max), None);
+    assert_eq!(
+        payload_too_large(max + 1),
+        Some(DoorUnready::PayloadTooLarge(257))
+    );
+    assert_eq!(
+        payload_too_large(485_610_880),
+        Some(DoorUnready::PayloadTooLarge(464))
+    );
+    for (why, needs) in [
+        (
+            DoorUnready::PayloadTooLarge(464),
+            &["464 MiB", "256 MiB"][..],
+        ),
+        (
+            DoorUnready::from_check_token("payload-size"),
+            &["256 MiB"][..],
+        ),
+    ] {
+        let text = why.text("/opt/iii", DEV_SIGN);
+        for need in needs.iter().chain(&["strip --strip-debug", "--release"]) {
+            assert!(text.contains(need), "{need}: {text}");
+        }
+        assert!(!text.contains("iii-door install"), "{text}");
+        assert!(why.is_adapter_fault(), "{why:?}");
     }
 }
 

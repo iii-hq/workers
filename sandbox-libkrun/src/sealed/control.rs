@@ -115,6 +115,7 @@ pub(crate) enum RootStepReason {
     MemfdNoexec,
     SuidDumpable,
     Seccomp,
+    PayloadTooLarge(u32),
     Refused(DoorToken),
 }
 
@@ -155,7 +156,8 @@ impl<'de> Deserialize<'de> for DoorToken {
 
 impl RootStepReason {
     /// A fault in this adapter (its door check did not run or did not answer,
-    /// or its file was replaced), not the host's setup: no root step helps.
+    /// its file was replaced, or it is over the door's payload limit), not
+    /// the host's setup: no root step helps.
     pub(crate) fn is_adapter_fault(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -208,6 +210,7 @@ impl From<crate::sealed::door::DoorUnready> for RootStepReason {
             U::MemfdNoexec => Self::MemfdNoexec,
             U::SuidDumpable => Self::SuidDumpable,
             U::Seccomp => Self::Seccomp,
+            U::PayloadTooLarge(mib) => Self::PayloadTooLarge(mib),
             U::Refused(token) => Self::Refused(DoorToken(token)),
         }
     }
@@ -230,6 +233,7 @@ impl From<RootStepReason> for crate::sealed::door::DoorUnready {
             R::MemfdNoexec => Self::MemfdNoexec,
             R::SuidDumpable => Self::SuidDumpable,
             R::Seccomp => Self::Seccomp,
+            R::PayloadTooLarge(mib) => Self::PayloadTooLarge(mib),
             R::Refused(DoorToken(token)) => Self::Refused(token),
         }
     }

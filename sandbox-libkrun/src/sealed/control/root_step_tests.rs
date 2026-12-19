@@ -20,6 +20,7 @@ fn every_door_reason_round_trips_on_the_wire() {
         DoorUnready::MemfdNoexec,
         DoorUnready::SuidDumpable,
         DoorUnready::Seccomp,
+        DoorUnready::PayloadTooLarge(463),
         DoorUnready::Refused("traced"),
         DoorUnready::Refused("unknown"),
     ] {

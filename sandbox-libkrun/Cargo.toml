@@ -103,3 +103,11 @@ strip = true
 lto = true
 codegen-units = 1
 opt-level = 2
+
+# The signed door runs a payload of at most 256 MiB, and its `vmm` payload is
+# this adapter. With its debug info a debug build is ~460 MiB, so a dev
+# adapter's sealed VM could not start on a host that restricts user
+# namespaces. Strip the adapter's debug info (~180 MiB); backtraces keep
+# function names, and panic locations stay exact.
+[profile.dev.package.sandbox-libkrun]
+strip = "debuginfo"
