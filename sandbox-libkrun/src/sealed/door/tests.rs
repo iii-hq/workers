@@ -190,6 +190,27 @@ fn a_release_text_never_names_the_dev_key() {
     }
 }
 
+/// No reason is cut: with the placeholder folder and the dev flag, every
+/// text fits the cap after the longest caller prefix (`jail: `), so a
+/// command in it is always whole.
+#[test]
+fn no_reason_is_cut_after_the_placeholder() {
+    let mut all = every_reason();
+    all.extend(
+        KNOWN_TOKENS
+            .iter()
+            .map(|t| DoorUnready::from_check_token(t)),
+    );
+    for reason in all {
+        let text = reason.text(FOLDER_PLACEHOLDER, true);
+        assert!(
+            text.chars().count() <= REASON_MAX - "jail: ".len(),
+            "{} chars: {text}",
+            text.chars().count()
+        );
+    }
+}
+
 #[test]
 fn a_long_folder_is_replaced_by_its_placeholder() {
     let long = PathBuf::from(format!("/{}", "a".repeat(250)));

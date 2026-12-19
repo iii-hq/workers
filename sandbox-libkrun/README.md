@@ -339,6 +339,23 @@ removes the door, its trust file and its profile. `iii-jail` has no install
 step since v2. Ubuntu 22.04, Debian and most other distributions need no root
 step.
 
+The door can refuse only at exec, for a state the adapter's own check did not
+see (for example `traced`). The boot owner reads the door's token from the
+door's own stderr pipe, never from the workload's log, and answers the same
+S300 with the door's reason. When the check fails in the adapter itself (it
+cannot make its memfds or spawn the check, the check times out or ends on a
+signal, or the adapter's file was replaced), the S300 text is "the adapter
+could not use the signed door: " and a reason that ends with "restart the
+adapter": the root step does not help there. A reason line, with its `vm: `
+or `jail: ` prefix, is at most 200 characters; a long adapter folder becomes
+`<adapter folder>`, so no command is cut. The S300 message is the prefix and
+the whole reason, and Compose does not cut it.
+
+Where `kernel.apparmor_restrict_unprivileged_unconfined` is 0, any local
+program can take the `iii-door` label with `aa-exec`. The adapter logs this
+once, as a warning (`signed door host note`) at the first `adapter::info`;
+`adapter::info` has no field for it.
+
 ### Jail limits
 
 A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
