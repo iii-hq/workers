@@ -147,15 +147,6 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Changed
 
-- **macOS: every VM boots the kernel linked into the adapter.** With
-  `embed-libkrunfw`, `build.rs` reads the guest kernel out of the pinned
-  `libkrunfw-darwin-aarch64.dylib` (it does not run it; the length, the
-  addresses and the image's sha256 are pinned) and the adapter links it
-  (msb_krun `static-krunfw`). Sealed and unsealed VMs use it. The adapter no
-  longer writes `~/.iii/lib/libkrunfw.5.dylib` and loads no libkrunfw dylib.
-  `III_LIBKRUNFW_PATH` has no effect on macOS, and neither has a copy in
-  `~/.iii/lib`, `/usr/lib`, `/usr/local/lib` or Homebrew's libkrun folder.
-  Linux is unchanged. A macOS build without `embed-libkrunfw` boots no VM.
 - **A sealed jail start accepts an image that the adapter owns.** The image's
   files can be owned by root or by the adapter's own uid and gid (a jail build
   makes them as the adapter's user). Any other owner is S305, as before.
@@ -230,15 +221,6 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Security
 
-- **macOS: hardened runtime, no library-validation waiver.** The release and
-  the dev self-sign sign the adapter ad hoc with `codesign --options runtime`
-  and only `com.apple.security.hypervisor`;
-  `com.apple.security.cs.disable-library-validation` is gone from
-  `entitlements.plist`. So macOS ignores `DYLD_INSERT_LIBRARIES` and the
-  other `DYLD_*` variables for the adapter and its VM processes, and loads
-  only system code and the adapter's own. A dev build signed otherwise (an
-  older adapter's signature with the waiver, or a linker signature) signs
-  itself again on its first VM start.
 - The plain jail starts a new session, and the plain jail and the jail build
   refuse the TIOCSTI and TIOCLINUX ioctls (EPERM). A command can no longer
   inject input into the adapter's terminal (the bubblewrap CVE-2017-5226

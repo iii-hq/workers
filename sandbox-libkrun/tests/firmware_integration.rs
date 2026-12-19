@@ -13,6 +13,7 @@
 
 mod common;
 
+#[cfg(not(target_os = "macos"))]
 use common::assertions::assert_paths_eq;
 use sandbox_libkrun::cli::firmware::constants::libkrunfw_filename;
 use sandbox_libkrun::cli::firmware::resolve::{

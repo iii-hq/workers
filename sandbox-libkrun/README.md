@@ -340,16 +340,10 @@ worker VM (sandboxes ignore them):
 
 ## Host prerequisites
 
-- **macOS, Apple Silicon only.** The guest kernel is linked into the adapter
-  (msb_krun `static-krunfw`, built with `embed-libkrunfw`), so every VM,
-  sealed or not, boots that kernel and the adapter loads no dylib of its own.
-  The released binary is ad-hoc signed with the hardened runtime
-  (`codesign --options runtime`) and one entitlement,
-  `com.apple.security.hypervisor` (`entitlements.plist`); with no
-  `disable-library-validation`, macOS ignores `DYLD_INSERT_LIBRARIES` and the
-  other `DYLD_*` variables for it. A dev build that is not signed so (an
-  unsigned or linker-signed one) signs itself in place the same way on its
-  first VM start. A macOS build without `embed-libkrunfw` boots no VM.
+- **macOS, Apple Silicon only.** The released binary is ad-hoc signed with
+  the `com.apple.security.hypervisor` and
+  `com.apple.security.cs.disable-library-validation` entitlements. An
+  unsigned dev build signs itself in place on first run.
 - **Linux, glibc.** The Compose user needs read/write access to `/dev/kvm`
   for VMs. A jail needs no KVM (see [Boundaries](#boundaries)).
 - Any other host gets a clear `UnsupportedPlatform` error from Compose when a
@@ -1055,13 +1049,11 @@ write. A link there may point to a file of root or of the adapter's user that
 the group and others cannot write, and every folder on the way to it takes
 the same folder rule. That rule allows group write, so members of the group
 of such a folder can change which file the link reaches; on hosts with shared
-groups, keep those folders 0755. On Linux, the VM process loads libkrunfw
-only by the full path of that checked copy, or of the copy that
-`III_LIBKRUNFW_PATH` (an absolute path) or a system library folder holds.
-Those last two are not checked: whoever can write them chooses code that the
-VM process runs. macOS uses no firmware file: the kernel is linked into the
-adapter, `~/.iii/lib` is not made or read, and `III_LIBKRUNFW_PATH`, a copy
-in `~/.iii/lib` and the system and Homebrew library folders have no effect.
+groups, keep those folders 0755. The VM process loads libkrunfw only by the
+full path of that checked copy, or of the copy that `III_LIBKRUNFW_PATH` (an
+absolute path) or a system library folder holds. Those last two are not checked:
+whoever can write them, such as the user who installed Homebrew on a shared
+Mac, chooses code that the VM process runs.
 
 A writable exact file of a sealed start, and every folder above it, is refused
 (S501) only when another user than the adapter's or root owns one, when one is

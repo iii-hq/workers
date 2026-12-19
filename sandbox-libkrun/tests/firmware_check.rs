@@ -1,4 +1,5 @@
 include!("../build/firmware_check.rs");
+include!("../build/static_kernel.rs");
 
 #[test]
 fn firmware_check_rejects_an_lfs_pointer_and_a_wrong_sum() {

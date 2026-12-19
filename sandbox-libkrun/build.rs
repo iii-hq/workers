@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 include!("build/firmware_check.rs");
+include!("build/static_kernel.rs");
 
 fn main() {
     // This is a compile-time ABI predicate, not evidence that KVM is usable.
@@ -31,6 +32,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_static_kernel)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/firmware_check.rs");
+    println!("cargo:rerun-if-changed=build/static_kernel.rs");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

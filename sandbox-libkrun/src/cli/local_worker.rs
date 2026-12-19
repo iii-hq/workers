@@ -2780,14 +2780,11 @@ printf '%s\n' IMAGE_WRITE >&2
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     const REBUILD_HINT: &str = "Rebuild with --features embed-libkrunfw";
 
     /// [`require_libkrunfw`] under a fresh `HOME` with `~/.iii/lib` made and
-    /// `~/.iii` set to `mode`; `None` when a system libkrunfw is found.
-    /// Linux only: macOS reads no `~/.iii/lib`.
-    #[cfg(not(target_os = "macos"))]
-    async fn start_with_iii_mode(mode: u32) -> Option<(String, String)> {
+    /// `~/.iii` set to `mode`; `None` when a system libkrunfw is found (Linux).
+    async fn start_with_iii_mode(mode: u32) -> Option<(Result<(), String>, String)> {
         use std::os::unix::fs::PermissionsExt;
         let _home = crate::cli::test_support::TempHome::new();
         let prior = std::env::var_os("III_LIBKRUNFW_PATH");
@@ -2797,7 +2794,8 @@ printf '%s\n' IMAGE_WRITE >&2
         crate::cli::rootfs_cache::private_folder(&home.join(".iii/lib"), "lib").unwrap();
         let lax = std::fs::Permissions::from_mode(mode);
         std::fs::set_permissions(home.join(".iii"), lax).unwrap();
-        let system = super::super::worker_manager::libkrun::libkrun_available();
+        let system = !cfg!(target_os = "macos")
+            && super::super::worker_manager::libkrun::libkrun_available();
         let result = require_libkrunfw().await;
         if let Some(v) = prior {
             // SAFETY: as above.
@@ -2807,18 +2805,29 @@ printf '%s\n' IMAGE_WRITE >&2
             eprintln!("[skip] a system libkrunfw is found");
             return None;
         }
-        Some((result.unwrap_err(), home.to_string_lossy().into_owned()))
+        Some((result, home.to_string_lossy().into_owned()))
+    }
+
+    /// macOS reads no `~/.iii/lib`: a start is the linked kernel's answer,
+    /// whatever `~/.iii` is.
+    fn macos_start() -> Result<(), String> {
+        super::super::firmware::static_kernel::require()
+            .map_err(|e| format!("No runtime available: {e}"))
     }
 
     /// Round 4: with no copy found, a start names why the provision failed
     /// (a refused `~/.iii`), with no path. The remedy is the folder's, so no
     /// rebuild hint follows it.
-    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_refused_lib_folder_is_shown_to_the_user() {
-        let Some((text, home)) = start_with_iii_mode(0o777).await else {
+        let Some((result, home)) = start_with_iii_mode(0o777).await else {
             return;
         };
+        if cfg!(target_os = "macos") {
+            assert_eq!(result, macos_start());
+            return;
+        }
+        let text = result.unwrap_err();
         assert!(
             text.starts_with("No runtime available: `~/.iii` is writable by others")
                 && text.ends_with("then chmod o-w")
@@ -2831,7 +2840,6 @@ printf '%s\n' IMAGE_WRITE >&2
     /// Smoke case 69: a `~/.iii` that a group other users share can write is
     /// refused with `chmod g-w ~/.iii` alone. The rebuild hint sent the user
     /// to a fix that cannot help (a release build embeds libkrunfw).
-    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_shared_group_iii_gets_its_remedy_and_no_rebuild_hint() {
         use crate::worker_vm::{HOME_GID, PRIVATE_GID};
@@ -2841,11 +2849,15 @@ printf '%s\n' IMAGE_WRITE >&2
         let out = start_with_iii_mode(0o775).await;
         HOME_GID.set(None);
         PRIVATE_GID.set(None);
-        let Some((text, _)) = out else {
+        let Some((result, _)) = out else {
             return;
         };
+        if cfg!(target_os = "macos") {
+            assert_eq!(result, macos_start());
+            return;
+        }
         assert_eq!(
-            text,
+            result.unwrap_err(),
             "No runtime available: `~/.iii` is writable by a group that other users \
              share; run `chmod g-w ~/.iii`"
         );

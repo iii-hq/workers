@@ -1667,19 +1667,13 @@ mod tests {
             Some(v) => unsafe { std::env::set_var("III_LIBKRUNFW_PATH", v) },
             None => unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") },
         }
-        match shown {
-            Ok(k) => {
-                assert!(cfg!(has_static_kernel));
-                assert!(
-                    k.contains("krunfw_path: None")
-                        && k.contains("init_path: Some(\"/init.krun\")"),
-                    "{k}"
-                );
-            }
-            Err(why) => {
-                assert!(!cfg!(has_static_kernel));
-                assert!(why.contains("embed-libkrunfw"), "{why}");
-            }
+        match (shown, cfg!(has_static_kernel)) {
+            (Ok(k), true) => assert!(
+                k.contains("krunfw_path: None") && k.contains("init_path: Some(\"/init.krun\")"),
+                "{k}"
+            ),
+            (Err(why), false) => assert!(why.contains("embed-libkrunfw"), "{why}"),
+            other => panic!("{other:?}"),
         }
     }
 

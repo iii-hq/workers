@@ -9,7 +9,7 @@ with `--features embed-libkrunfw`.
   (`_KERNEL_BUNDLE`) out of `libkrunfw-darwin-aarch64.dylib` without running
   it, and the adapter links it (msb_krun `static-krunfw`). The load and entry
   addresses come from code in the dylib, so they are pinned in
-  `build/firmware_check.rs` (`DARWIN_KERNEL`), with the image's length and
+  `build/static_kernel.rs` (`DARWIN_KERNEL`), with the image's length and
   sha256.
 
 | | |
@@ -77,7 +77,7 @@ shasum -a 256 libkrunfw-* > SHA256SUMS
 ```
 
 After changing `libkrunfw-darwin-aarch64.dylib`, also update `DARWIN_KERNEL`
-in `build/firmware_check.rs`: `len` and the addresses are what the dylib's
+in `build/static_kernel.rs`: `len` and the addresses are what the dylib's
 `krunfw_get_kernel` returns (they are in its code: `llvm-objdump -d --macho`
 shows them), and `sha256` is the hash of those `len` bytes at
 `_KERNEL_BUNDLE`.
