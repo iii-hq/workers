@@ -146,8 +146,48 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   host that runs VMs. An optional field of contract 1.8: an older Compose
   ignores it.
 
+- **Sealed workers on macOS (Apple Silicon).** A sealed start on a Mac runs
+  in a VM on Hypervisor.framework, the one sealed boundary there (no jail, no
+  cgroup, no root step). `adapter::info` offers `worker.seal` with
+  `boundaries: ["vm"]` and the same `seal_limits` as on Linux (folders, exact
+  files, both together, writable folders) when `kern.hv_support` is 1 and the
+  adapter has the hypervisor entitlement; else `seal_unavailable` gives
+  `vm: <check>` (the first failed check) and `jail: needs Linux` (a build for
+  an Intel Mac: `vm: needs Apple Silicon`). The guest, the grants and the
+  network policy are the Linux ones.
+- **macOS: the sealed VMM.** It runs under a deny-default Seatbelt profile,
+  with `PT_DENY_ATTACH`, a kqueue watch of its parent and an exact descriptor
+  check; the adapter checks the cdhash of each sealed child before it sends
+  any grant. The daemon's spawns hold one descriptor lock, so no child of the
+  adapter inherits a sealed descriptor before its close-on-exec. The guest's
+  workspace is a snapshot read when the VM starts.
+- **macOS: grants.** Folder grants (read-only and writable) and exact files
+  are served by the folder proxy, confined by Seatbelt; `.iii` stays hidden
+  under any spelling APFS maps to it. A grant must be on a local APFS volume;
+  other file systems are refused with S305 (a folder grant names the type).
+  A grant in a folder that macOS privacy (TCC) protects is refused with S305
+  that says which app needs Full Disk Access; the adapter waits at most 2 s
+  for a privacy prompt, then refuses. An access control list that lets another user write a grant, a
+  folder above a writable grant, or an adapter state folder is refused.
+- **macOS: resources and reclaim.** A memory watchdog samples the VMM every
+  0.5 s and ends a run whose VMM passed `resources.memory` plus 256 MiB, with
+  the reason in the run log. A `resources.cpus` that is not a whole number is
+  rounded up to whole vCPUs, with a warning (macOS has no CPU quota). A write
+  claim is released only when the run's VMM, boot owner and folder proxy are
+  gone (by pid and start time; no cgroup on macOS). What holds less strongly
+  than on Linux is in the README's Known limits.
+
 ### Changed
 
+- **macOS: every VM boots the kernel linked into the adapter.** With
+  `embed-libkrunfw`, `build.rs` reads the guest kernel out of the pinned
+  `libkrunfw-darwin-aarch64.dylib` (it does not run it; the length, the
+  addresses and the image's sha256 are pinned) and the adapter links it
+  (msb_krun `static-krunfw`). Sealed and unsealed VMs use it. The adapter no
+  longer writes `~/.iii/lib/libkrunfw.5.dylib` and loads no libkrunfw dylib.
+  `III_LIBKRUNFW_PATH` has no effect on macOS, and neither has a copy in
+  `~/.iii/lib`, `/usr/lib`, `/usr/local/lib` or Homebrew's libkrun folder.
+  Linux is unchanged. A macOS build without `embed-libkrunfw` boots no VM.
 - **A sealed jail start accepts an image that the adapter owns.** The image's
   files can be owned by root or by the adapter's own uid and gid (a jail build
   makes them as the adapter's user). Any other owner is S305, as before.
@@ -222,6 +262,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Security
 
+- **macOS: hardened runtime, no library-validation waiver.** The release and
+  the dev self-sign sign the adapter ad hoc with `codesign --options runtime`
+  and only `com.apple.security.hypervisor`;
+  `com.apple.security.cs.disable-library-validation` is gone from
+  `entitlements.plist`. So macOS ignores `DYLD_INSERT_LIBRARIES` and the
+  other `DYLD_*` variables for the adapter and its VM processes, and loads
+  only system code and the adapter's own. A dev build signed otherwise (an
+  older adapter's signature with the waiver, or a linker signature) signs
+  itself again on its first VM start.
 - The plain jail starts a new session, and the plain jail and the jail build
   refuse the TIOCSTI and TIOCLINUX ioctls (EPERM). A command can no longer
   inject input into the adapter's terminal (the bubblewrap CVE-2017-5226

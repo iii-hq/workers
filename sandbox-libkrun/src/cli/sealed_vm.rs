@@ -69,10 +69,6 @@ fn prerequisites() -> io::Result<()> {
 /// On Linux the last prerequisite is `cgroup::delegated()`, with its own
 /// text; then, on a host that restricts user namespaces, the signed door
 /// must run this adapter as the VMM (the reason a start would give, G4).
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "R8: agent D's backend() calls it on macOS")
-)]
 pub(crate) fn unavailable() -> Option<String> {
     if let Err(e) = prerequisites() {
         return Some(e.to_string());
