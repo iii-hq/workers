@@ -65,7 +65,9 @@ impl Vmm {
     /// Blocks until the VMM ends, then reaps it. A kqueue `NOTE_EXIT` wakes
     /// it; the timeout covers an exit before the watch was armed.
     fn wait(&self) -> io::Result<ExitStatus> {
-        let watch = exit_watch(self.child().id()).ok();
+        // Not under the child's lock: `exit_watch` takes `fd_lock`.
+        let pid = self.child().id();
+        let watch = exit_watch(pid).ok();
         loop {
             if let Some(status) = self.child().try_wait()? {
                 return Ok(status);
@@ -334,10 +336,11 @@ pub(in crate::cli::sealed_vm) async fn install(
     let rel = image
         .strip_prefix(&work.scratch)
         .map_err(|_| unsupported("sealed VMM requires private per-run staged objects"))?;
+    // Non-blocking: a FIFO at the path cannot stall the open.
     let lower = File::from(platform::open_beneath(
         root.as_fd(),
         rel,
-        OFlag::O_RDONLY,
+        OFlag::O_RDONLY | OFlag::O_NONBLOCK,
         Mode::empty(),
         true,
     )?);
@@ -345,6 +348,7 @@ pub(in crate::cli::sealed_vm) async fn install(
     if !lower.metadata()?.is_file() {
         return Err(io::Error::other("invalid staged object type"));
     }
+    nix::fcntl::fcntl(&lower, nix::fcntl::FcntlArg::F_SETFL(OFlag::empty()))?;
     attempting(VmStage::MachineConfig);
     let cfg = Config {
         id: run.seal_id,
@@ -489,6 +493,8 @@ mod tests {
         reason = "`Vmm` reaps it through `CleanChild`"
     )]
     fn vmm(program: &str, args: &[&str]) -> Vmm {
+        // No parallel test's half-made descriptor reaches the child.
+        let _lock = platform::fd_lock();
         let child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
