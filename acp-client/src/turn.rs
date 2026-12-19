@@ -818,6 +818,11 @@ impl Turn {
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        // A Mode picked while the agent's thinking levels were offered as one was never a mode.
+        let levels = live.values.modes_were_thinking_levels || shared.modes_were_thinking_levels;
+        let never_a_mode = |values: &AgentCache, id: &str| {
+            levels && id == "mode" && values.reported(id).is_none() && shared.reported(id).is_none()
+        };
         let mut ids: Vec<String> = Vec::new();
         let listed = [live.values.chat_options(), shared.chat_options()];
         let listed = listed.into_iter().flatten().map(|o| o.id);
@@ -888,7 +893,7 @@ impl Turn {
                             ..option
                         }
                     }
-                    None if person => {
+                    None if person && !never_a_mode(&live.values, &id) => {
                         let value = json!(value);
                         return Err(Failure::Other(format!(
                             "{name} has no {id} {value}.{again}"
@@ -948,7 +953,11 @@ impl Turn {
             }
         }
         // Also when the answer to a set left a picked option with one value, or none.
-        for id in &record.picks {
+        for id in record
+            .picks
+            .iter()
+            .filter(|id| !never_a_mode(&live.values, id))
+        {
             let Some(wanted) = record.values.get(id) else {
                 continue;
             };

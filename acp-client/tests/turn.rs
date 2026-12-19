@@ -121,6 +121,42 @@ async fn the_first_message_streams_thinking_text_a_tool_call_and_reports_complet
 }
 
 #[tokio::test]
+async fn a_shell_command_that_reports_its_output_only_in_meta_shows_it() {
+    // pi-acp's live frames for one `ls`: a terminal item, then the output and
+    // the exit only in `_meta`.
+    let info = json!({"terminal_info": {"terminal_id": "b1", "cwd": "/work"}});
+    let output = json!({"terminal_output": {"terminal_id": "b1", "data": "a.txt\n"}});
+    let exit = json!({"terminal_exit": {"terminal_id": "b1", "exit_code": 0, "signal": null}});
+    let update = |status: &str, meta: Value| json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": status, "_meta": meta});
+    let updates = [
+        json!({"sessionUpdate": "tool_call", "toolCallId": "b1", "title": "bash", "kind": "execute",
+               "status": "pending", "content": [{"type": "terminal", "terminalId": "b1"}], "_meta": info}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "title": "ls", "kind": "execute",
+               "status": "in_progress", "locations": []}),
+        update("in_progress", json!({})),
+        update("in_progress", output),
+        update("completed", exit),
+        msg("Done"),
+    ];
+    let script = json!({"prompts": [{"updates": updates, "stop_reason": "end_turn"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+
+    let entries = s.host.transcript("s1");
+    let ids: Vec<&str> = entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["e_t1_1_assistant", "e_t1_b1", "e_t1_2_assistant"]);
+    assert_eq!(
+        entries[0]["message"]["content"][0]["arguments"],
+        json!({"title": "ls", "kind": "execute", "progress": "a.txt\n"})
+    );
+    assert_eq!(
+        entries[1]["message"]["content"],
+        json!([{"type": "text", "text": "a.txt\n"}])
+    );
+}
+
+#[tokio::test]
 async fn usage_is_reported_as_progress() {
     // The delay lets the progress report go out while the prompt still runs.
     let script = json!({"prompts": [{"delay_ms": 50, "updates": [usage(10, 1000), msg("ok")]}]});

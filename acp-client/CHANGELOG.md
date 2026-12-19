@@ -67,6 +67,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   chat's options and tells the windows, and a message sent into a running
   Codex turn after a change of them waits for the next turn. See "Options in
   a chat" in the README.
+- **pi as a built-in agent.** With `pi-acp`, the community ACP adapter for
+  the pi coding agent, on the agent PATH, the worker adds the agent `pi`
+  (harness `acp-pi`) with no entry. It needs `pi` on the agent PATH too, and
+  it signs in from Settings ›
+  Harnesses through pi's own `/login`. pi runs its tools without asking; the
+  README's "pi" section shows a pi extension that asks first, with the
+  top-level `auto_allow` off. An entry with the key `pi` replaces it. An entry
+  under another key whose command is `pi-acp` hides it. A run through `npx`
+  is not recognized.
 
 ### Removed
 
@@ -118,6 +127,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- Thinking levels that an agent sends as its older `modes`, as pi does
+  through pi-acp, are no longer offered as a Mode: the effort picker sets
+  them. A chat that had picked one as its Mode keeps working instead of
+  failing every message with "has no mode".
+- A command run by an ACP version 1 agent that reports its output only in
+  `_meta.terminal_output`, as pi-acp does, shows that output in its card and
+  its result, also in a session's earlier messages, instead of "(no output)".
+- A finished tool call whose result was its raw output or "(no output)" now
+  shows the text a later update brings. A session pi-acp loads showed pi's
+  raw message as JSON in every read, edit and write card.
 - The README says that listing an agent's sessions records whether the
   built-in Codex refused ACP version 2.
 - A turn no longer fails as `agent_exited` when the agent exits right after
