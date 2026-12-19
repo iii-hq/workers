@@ -103,21 +103,38 @@ async fn no_secret_of_a_job_is_stored_answered_or_logged() {
         .collect();
     steps.push(Reply::text("the jobs are started").into());
     router.script("s-secret", steps);
-    send(&caller, "session-secret", "s-secret", Some(&project), &["shell::exec_bg"]).await;
+    send(
+        &caller,
+        "session-secret",
+        "s-secret",
+        Some(&project),
+        &["shell::exec_bg"],
+    )
+    .await;
     wait_turn_done(&caller, "session-secret", 60).await;
 
     for job in &jobs {
         let got = wait_activity(&caller, &job_activity(job), 30).await;
-        assert_eq!(got["activity"]["project_id"], project.as_str(), "{job}: {got}");
+        assert_eq!(
+            got["activity"]["project_id"],
+            project.as_str(),
+            "{job}: {got}"
+        );
         let pid = got["activity"]["process"]["pid"].as_u64().expect("a pid") as u32;
         stack.track_pid(pid);
         // The sentinels did reach the job (so their absence below means something).
         let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
         assert!(contains(&cmdline, &arg), "{job} did not get its argument");
-        assert!(contains(&environ, &env), "{job} did not get its environment");
+        assert!(
+            contains(&environ, &env),
+            "{job} did not get its environment"
+        );
         let cwd_link = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap_or_default();
-        assert!(cwd_link.to_string_lossy().contains(&cwd_name), "{job} is not in its cwd: {cwd_link:?}");
+        assert!(
+            cwd_link.to_string_lossy().contains(&cwd_name),
+            "{job} is not in its cwd: {cwd_link:?}"
+        );
     }
     // Something besides a start in the history.
     ok(&caller, "shell::kill", json!({ "job_id": jobs[0] })).await;
@@ -142,7 +159,10 @@ async fn no_secret_of_a_job_is_stored_answered_or_logged() {
             json!({ "after_seq": 0 }),
         )
         .await;
-        h["entries"].as_array().is_some_and(|e| !e.is_empty()).then_some(h)
+        h["entries"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty())
+            .then_some(h)
     })
     .await
     .expect("the synced history has entries");
@@ -164,11 +184,21 @@ async fn no_secret_of_a_job_is_stored_answered_or_logged() {
         let id = job_activity(job);
         answers.push((
             format!("activities::get {job}"),
-            ok(&caller, "control-plane::activities::get", json!({ "activity_id": id })).await,
+            ok(
+                &caller,
+                "control-plane::activities::get",
+                json!({ "activity_id": id }),
+            )
+            .await,
         ));
         answers.push((
             format!("activities::history {job}"),
-            ok(&caller, "control-plane::activities::history", json!({ "activity_id": id })).await,
+            ok(
+                &caller,
+                "control-plane::activities::history",
+                json!({ "activity_id": id }),
+            )
+            .await,
         ));
     }
     answers.push((
@@ -200,7 +230,10 @@ async fn no_secret_of_a_job_is_stored_answered_or_logged() {
             stack.kill("control-plane");
         }
         let files = db_bytes(&data);
-        seen_files = files.iter().map(|(n, b)| format!("{n}:{}", b.len())).collect();
+        seen_files = files
+            .iter()
+            .map(|(n, b)| format!("{n}:{}", b.len()))
+            .collect();
         for (name, bytes) in &files {
             for secret in sentinels {
                 if contains(bytes, secret) {
@@ -210,7 +243,9 @@ async fn no_secret_of_a_job_is_stored_answered_or_logged() {
         }
     }
     assert!(
-        seen_files.iter().any(|f| f.starts_with("control-plane.db:")),
+        seen_files
+            .iter()
+            .any(|f| f.starts_with("control-plane.db:")),
         "no control-plane.db in {data:?}: {seen_files:?}"
     );
     assert!(leaks.is_empty(), "E5 found:\n- {}", leaks.join("\n- "));
