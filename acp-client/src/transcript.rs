@@ -678,7 +678,11 @@ impl Mapper {
                 let lines = present(update, "content").map(content_lines);
                 let progress = match (lines, &call.terminal) {
                     (Some(lines), _) if any_text(&lines) => Some(lines.join("\n")),
-                    (_, Some(output)) if data.is_some() && !has_text(call.content.as_ref()) => {
+                    // Content with no text must not blank the output already shown.
+                    (lines, Some(output))
+                        if (data.is_some() || lines.is_some())
+                            && !has_text(call.content.as_ref()) =>
+                    {
                         Some(shown(output))
                     }
                     (lines, _) => lines.map(|lines| lines.join("\n")),
@@ -2536,6 +2540,16 @@ mod tests {
         assert_eq!(progress_of(&m.update(&both)), "a.txt\n");
         let writes = m.update(&bash_output("completed", None, Some(0)));
         assert_eq!(last_result(&writes), (vec![text("a.txt\n")], false));
+    }
+
+    #[test]
+    fn a_blank_text_update_without_new_output_keeps_a_commands_progress() {
+        let mut m = Mapper::new("t1");
+        m.update(&bash_call("in_progress"));
+        m.update(&bash_output("in_progress", Some("a.txt\n"), None));
+        let mut blank = bash_output("in_progress", None, None);
+        blank["content"] = completed("b1", "")["content"].clone();
+        assert_eq!(m.update(&blank), vec![], "the progress stays the output");
     }
 
     #[test]
