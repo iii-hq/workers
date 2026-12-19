@@ -62,7 +62,10 @@ pub(crate) fn tapped(folders: &[(&Path, bool)]) -> Tapped {
 
 /// `proxy` for tests outside the folder proxy: how the stream ended is
 /// not their concern.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Users: the jail (Linux).
+#[cfg_attr(
+    not(any(target_os = "linux", feature = "integration-vm")),
+    allow(dead_code, reason = "users: the jail (Linux), the macOS VM test")
+)]
 pub(crate) fn test_proxy(
     folders: &[(&Path, bool)],
 ) -> (UnixStream, UnixStream, JoinHandle<io::Result<()>>) {

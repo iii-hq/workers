@@ -148,8 +148,8 @@ mod kernel_tests; // D
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 /// The in-process proxy of the tests: `(view stream, manager, server)`.
-/// Its users (the jail) are Linux only.
-#[cfg(all(test, target_os = "linux"))]
+/// Its users: the jail (Linux) and the macOS VM test.
+#[cfg(all(test, any(target_os = "linux", feature = "integration-vm")))]
 pub(crate) use serve::tests::test_proxy;
 #[cfg(test)]
 mod view_tests;

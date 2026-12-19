@@ -1,19 +1,14 @@
 //! At most one `folders` and one `files` device (F3, F8): preconnected
 //! endpoints and lanes, never a host path.
 //!
-//! R8: on macOS only [`ExactFds`] (the frame) and [`Export`] are built until
-//! agents A (handoff) and C2 (`TreeViewFs`) bring the rest there.
-#[cfg(sealed_vmm_abi)]
+//! Both hosts build the same devices. Only the boot owner's own copy of the
+//! exact lanes ([`exact_lanes`], the Linux drain witness) is Linux only.
 use super::{MountSpec, ReceivedGrants, unsupported};
-#[cfg(sealed_vmm_abi)]
 use crate::sealed::boot_plan::{ExactSlot, FolderSlot};
 use iii_filesystem::DynFileSystem;
-#[cfg(sealed_vmm_abi)]
 use iii_filesystem::TreeViewFs;
-#[cfg(sealed_vmm_abi)]
 use iii_supervisor::sealed_gate::{FOLDERS_TAG, VM_WORKER_ID};
 use std::os::fd::RawFd;
-#[cfg(sealed_vmm_abi)]
 use std::{
     io,
     os::{
@@ -31,7 +26,6 @@ pub(in crate::cli::sealed_vm) struct ExactFds {
     pub(in crate::cli::sealed_vm) read_only: Vec<bool>,
 }
 
-#[cfg(sealed_vmm_abi)]
 #[derive(Default)]
 pub(in crate::cli::sealed_vm) struct GrantPlan {
     pub(in crate::cli::sealed_vm) specs: Vec<MountSpec>,
@@ -40,7 +34,6 @@ pub(in crate::cli::sealed_vm) struct GrantPlan {
     pub(in crate::cli::sealed_vm) folders: Option<RawFd>,
     pub(in crate::cli::sealed_vm) keep: Vec<OwnedFd>,
 }
-#[cfg(sealed_vmm_abi)]
 impl GrantPlan {
     /// Only what the plan authorized, in its order: every folder (entries
     /// `0..K` of `folders`), then every exact file (entries `0..N` of
@@ -99,14 +92,10 @@ pub(in crate::cli::sealed_vm) fn exact_lanes(
         .transpose()
 }
 
-#[cfg_attr(
-    not(sealed_vmm_abi),
-    allow(dead_code, reason = "R8: the macOS VMM's exports come with agent C2")
-)]
 pub(in crate::cli::sealed_vm) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
 
-#[cfg(sealed_vmm_abi)]
-/// Called after confinement. The view greets the proxy (`HELLO`) first: a
+/// Called after the VMM's own confinement on Linux, before `build()` and
+/// Seatbelt on macOS (the view uses its held stream only). The view greets the proxy (`HELLO`) first: a
 /// closed or revoked proxy is no device. virtiofs checks modes in the guest,
 /// so every object reports the guest worker as its owner.
 pub(in crate::cli::sealed_vm) fn folders_export(stream: UnixStream) -> io::Result<Export> {

@@ -31,7 +31,7 @@
 //! | `F` | `build()` done (it opened the disk), the held disk descriptor closed, Seatbelt (`sandbox_init`, `VMM_PROFILE`) on. In its place, a VMM failure byte names a failed `build()` |
 //! | `H` | none (the filtered root) |
 //! | `B` `X` | as on Linux: `enter()`, then the placement |
-use super::common::{cmdline, config::Config, entry};
+use super::common::{cmdline, config::Config, entry, grants};
 use super::unsupported;
 use iii_supervisor::{env_channel, sealed_gate};
 use std::fs::File;
@@ -305,12 +305,33 @@ fn enter(cfg: Config) -> io::Result<()> {
     let root = bootfs::BootRoot::new(iii_filesystem::init::INIT_BYTES);
     progress(b'C')?;
     no_op(b"L")?;
-    if cfg.folders.is_some() || cfg.exact.is_some() {
-        // `TreeViewFs` and the exact-file client come with agent C2; their
-        // exports are made here, before `build()` and Seatbelt.
-        return Err(unsupported(
-            "sealed folders and exact files on macOS are not available yet",
-        ));
+    // The grant devices, before `build()` and Seatbelt. Each uses its held
+    // stream only: no host path, no other open.
+    let mut exports: Vec<grants::Export> = Vec::new();
+    if let Some(fd) = cfg.folders {
+        // SAFETY: the inventory and port checks proved this exec owns the
+        // one stream at this number; nothing else takes it.
+        let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+        exports.push(grants::folders_export(stream)?);
+    }
+    if let Some(e) = cfg.exact {
+        // SAFETY: as above, for the two exact lanes.
+        let [control, bytes] = e
+            .channels
+            .map(|fd| unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) });
+        let modes = e
+            .read_only
+            .iter()
+            .map(|&ro| {
+                if ro {
+                    iii_filesystem::GrantMode::ReadOnly
+                } else {
+                    iii_filesystem::GrantMode::ReadWrite
+                }
+            })
+            .collect();
+        let client = crate::sealed::exact_file::Client::new(e.generation, (control, bytes), modes)?;
+        exports.push((sealed_gate::FILES_TAG.into(), client.export_set()?));
     }
     progress(b'S')?;
     // Keep SDK stdio on /dev/null. The bootstrap status pipe is consumed
@@ -318,7 +339,7 @@ fn enter(cfg: Config) -> io::Result<()> {
     let build_status = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     // SAFETY: fresh exec: this process owns the validated connected fd.
     let net = unsafe { OwnedFd::from_raw_fd(cfg.net) };
-    let builder = msb_krun::VmBuilder::new()
+    let mut builder = msb_krun::VmBuilder::new()
         .machine(|m| {
             m.vcpus(cfg.cpus)
                 .memory_mib(cfg.mib as usize)
@@ -356,6 +377,9 @@ fn enter(cfg: Config) -> io::Result<()> {
                     &cfg.id, &cfg.cwd, cfg.mib, cfg.ip, cfg.gw,
                 ))
         });
+    for (tag, fs) in exports {
+        builder = builder.fs(|f| f.tag(&tag).custom(fs));
+    }
     // SAFETY: dup2 onto stdio; the status pipe has its own copy above.
     check(unsafe { libc::dup2(2, 0) })?;
     // SAFETY: as above.
@@ -404,7 +428,7 @@ mod tests {
 
     /// A tiny EROFS root: the folders the sealed init expects.
     #[cfg(feature = "integration-vm")]
-    fn tiny_lower(dir: &std::path::Path) -> File {
+    fn tiny_lower(dir: &std::path::Path, extra: &[(&str, bool)]) -> File {
         let tar_file = dir.join("lower.tar");
         let mut tar = tar::Builder::new(File::create(&tar_file).unwrap());
         for name in [
@@ -424,6 +448,21 @@ mod tests {
             h.set_entry_type(tar::EntryType::Directory);
             h.set_size(0);
             h.set_mode(0o755);
+            h.set_uid(0);
+            h.set_gid(0);
+            h.set_mtime(0);
+            tar.append_data(&mut h, name, &b""[..]).unwrap();
+        }
+        // `(name, is a folder)`: the grants' mount points.
+        for &(name, dir) in extra {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(if dir {
+                tar::EntryType::Directory
+            } else {
+                tar::EntryType::Regular
+            });
+            h.set_size(0);
+            h.set_mode(if dir { 0o755 } else { 0o644 });
             h.set_uid(0);
             h.set_gid(0);
             h.set_mtime(0);
@@ -453,12 +492,67 @@ mod tests {
     #[test]
     #[ignore = "needs a signed adapter on Apple Silicon: SEALED_TEST_ADAPTER"]
     fn the_adapter_boots_a_sealed_vm_under_seatbelt() {
+        boot_with(VmGrants::default());
+    }
+
+    /// The grant devices of a sealed VM (C2), as the boot owner passes them.
+    #[cfg(feature = "integration-vm")]
+    #[derive(Default)]
+    struct VmGrants {
+        folders: Option<std::os::unix::net::UnixStream>,
+        exact: Option<([std::os::unix::net::UnixStream; 2], [u8; 32], Vec<bool>)>,
+        specs: Vec<sealed_gate::MountSpec>,
+        lower: Vec<(&'static str, bool)>,
+    }
+
+    /// One folder (writable) and one exact file (writable) reach the guest
+    /// through the VMM under Seatbelt: the guest init mounts each entry
+    /// only when its view answers (a TreeFs lookup through the folder
+    /// proxy, an exact-file stat through the owner), and checks its kind.
+    #[cfg(feature = "integration-vm")]
+    #[test]
+    #[ignore = "needs a signed adapter on Apple Silicon: SEALED_TEST_ADAPTER"]
+    fn the_vmm_serves_folders_and_exact_files_under_seatbelt() {
+        use iii_supervisor::sealed_gate::{FILES_TAG, FOLDERS_TAG, MountSpec};
+        let host = tempfile::tempdir().unwrap();
+        let folder = host.path().canonicalize().unwrap().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("hello"), b"hi").unwrap();
+        let (view, _manager, _served) =
+            crate::folder_proxy::test_proxy(&[(folder.as_path(), false)]);
+        let file = tempfile::tempfile().unwrap();
+        let generation = [7; 32];
+        let (_owner, (control, bytes)) = crate::sealed::exact_file::Owner::new(
+            generation,
+            vec![(file, iii_filesystem::GrantMode::ReadWrite)],
+        )
+        .unwrap();
+        let spec = |tag: &str, path: &str, file| MountSpec {
+            tag: tag.into(),
+            guest_path: path.into(),
+            file,
+            read_only: false,
+            entry: Some(0),
+        };
+        boot_with(VmGrants {
+            folders: Some(view),
+            exact: Some(([control, bytes], generation, vec![false])),
+            specs: vec![
+                spec(FOLDERS_TAG, "/data", false),
+                spec(FILES_TAG, "/srv/f", true),
+            ],
+            lower: vec![("data", true), ("srv", true), ("srv/f", false)],
+        });
+    }
+
+    #[cfg(feature = "integration-vm")]
+    fn boot_with(grants: VmGrants) {
         use crate::sealed::platform;
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
         let adapter = std::env::var_os("SEALED_TEST_ADAPTER").expect("SEALED_TEST_ADAPTER");
         let dir = tempfile::tempdir().unwrap();
-        let lower = tiny_lower(dir.path());
+        let lower = tiny_lower(dir.path(), &grants.lower);
         // A workspace snapshot: the guest mounts it at the gate plan.
         let source = dir.path().join("source");
         std::fs::create_dir_all(source.join("src")).unwrap();
@@ -486,8 +580,14 @@ mod tests {
             hidden: vec![],
             lower: lower.as_raw_fd(),
             workspace: Some(workspace.as_raw_fd()),
-            exact: None,
-            folders: None,
+            exact: grants.exact.as_ref().map(|(lanes, generation, read_only)| {
+                super::grants::ExactFds {
+                    channels: [lanes[0].as_raw_fd(), lanes[1].as_raw_fd()],
+                    generation: *generation,
+                    read_only: read_only.clone(),
+                }
+            }),
+            folders: grants.folders.as_ref().map(AsRawFd::as_raw_fd),
         };
         cfg.validate().unwrap();
         let frame = cfg.encode().unwrap();
@@ -514,7 +614,16 @@ mod tests {
             let _lock = platform::fd_lock();
             cmd.spawn().unwrap()
         };
-        drop((net, gate, env, output, lower, workspace));
+        drop((
+            net,
+            gate,
+            env,
+            output,
+            lower,
+            workspace,
+            grants.folders,
+            grants.exact,
+        ));
         let mut input = child.stdin.take().unwrap();
         input
             .write_all(&(frame.len() as u32).to_be_bytes())
@@ -544,11 +653,10 @@ mod tests {
         host_gate
             .set_read_timeout(Some(std::time::Duration::from_secs(90)))
             .unwrap();
-        let installed = sealed_gate::HostGate::install(
-            &host_gate,
-            id,
-            &[sealed_gate::MountSpec::source_snapshot()],
-        );
+        // F2 order: the folders, the exact files, then the snapshot.
+        let mut specs = grants.specs;
+        specs.push(sealed_gate::MountSpec::source_snapshot());
+        let installed = sealed_gate::HostGate::install(&host_gate, id, &specs);
         let pid = child.id();
         eprintln!(
             "VMM pid {pid}: gate install {:?}",
