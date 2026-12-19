@@ -9,6 +9,8 @@ rules:
   - '!system::on-processes'
   - '!system::on-workers'
   - '!system::on-containers'
+  # Signals a process: only the control plane calls it, after its own checks.
+  - '!system::processes::stop'
   # Reading the machine changes nothing.
   - system::snapshot
   - system::history
@@ -17,3 +19,6 @@ rules:
   - system::interfaces
   - system::disks
   - system::sensors
+  - system::processes::usage
+  - system::ports::list
+  - system::capabilities
