@@ -880,7 +880,7 @@ Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim i
 
 - **`fs.host_roots is empty ... refusing to start unjailed`**: set `fs.host_roots` to at least one directory, or set `fs.allow_unjailed: true`.
 - **`S215 path escapes the fs jail roots` on a path inside the jail**: a symlink in the path resolves outside the jail. Resolve it yourself, or move the target inside a jail root.
-- **`S300` on a sandbox target**: the sandbox boundary could not start. Read the message: a VM needs Apple Silicon or `/dev/kvm`; "this host restricts unprivileged user namespaces" needs the root step `sudo <adapter folder>/iii-door install`.
+- **`S300` on a sandbox target**: the sandbox boundary could not start. Follow the remedy the whole message names: a VM needs Apple Silicon or `/dev/kvm`, and a reason such as "root step needed: sudo <adapter folder>/iii-door install" names the root step.
 - **Worker never connects**: the engine is not running or not bound on the configured `--url`. Start the engine first; the default WebSocket port is 49134.
 - **`config keys removed in 0.7.0: ...` at boot or on reload**: the seed file or the stored configuration value still uses the 0.6.x `inherit_env`/`allowed_env` keys (nest them under `env:` as `inherit`/`allow`) or the single-root `fs.host_root` alias (use `fs.host_roots: [<path>]`) — see [Upgrading to 0.7.0](#upgrading-to-070).
 - **`` `allowlist` (removed in 0.8.0, no replacement) `` at boot or on reload**: the seed file or the stored configuration value still carries the removed `allowlist` key (even an empty `allowlist: []` trips this) — see [Upgrading to 0.8.0](#upgrading-to-080) for the fix.

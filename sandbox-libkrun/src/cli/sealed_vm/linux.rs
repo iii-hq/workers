@@ -510,16 +510,26 @@ async fn setup(
     status: Receiver,
     said: Option<tokio::task::JoinHandle<Vec<u8>>>,
 ) -> io::Result<()> {
-    let failed = match timeout(DEADLINE, startup::deliver(input, frame, status)).await {
-        Ok(Ok(())) => return Ok(()),
-        Ok(Err(e)) => e,
-        Err(elapsed) => elapsed.into(),
-    };
+    match timeout(DEADLINE, startup::deliver(input, frame, status)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(or_door_refusal(e, said).await),
+        Err(elapsed) => Err(or_door_refusal(elapsed.into(), said).await),
+    }
+}
+
+/// `failed`, or the door's refusal when the door said why (waiting at most
+/// [`SAID_WAIT`] for its stderr to close). A door that refuses at once can
+/// exit before the boot owner checks its cgroup, so the cgroup check uses
+/// this too.
+async fn or_door_refusal(
+    failed: io::Error,
+    said: Option<tokio::task::JoinHandle<Vec<u8>>>,
+) -> io::Error {
     let said = match said {
         Some(said) => timeout(SAID_WAIT, said).await.ok().and_then(Result::ok),
         None => None,
     };
-    Err(said.as_deref().and_then(door_refusal).unwrap_or(failed))
+    said.as_deref().and_then(door_refusal).unwrap_or(failed)
 }
 
 /// The VMM child before its exec. First the state of every door child (its
@@ -791,7 +801,10 @@ async fn boot(
         interrupt,
     };
     attempting(VmStage::CgroupMembership);
-    enrolled?;
+    let said = match enrolled {
+        Ok(()) => said,
+        Err(e) => return Err(or_door_refusal(e, said).await),
+    };
     attempting(VmStage::SetupPipe);
     let input = Sender::from_owned_fd(
         input
@@ -1068,6 +1081,38 @@ mod tests {
             (quiet.kind(), quiet.to_string()),
             (plain.kind(), plain.to_string())
         );
+    }
+
+    /// A door that refused and exited before the cgroup check: the failed
+    /// check gives the door's reason; with no door line, the check's error.
+    #[tokio::test]
+    async fn a_door_that_exits_before_the_cgroup_check_gives_its_reason() {
+        use crate::sealed::control::{DoorToken, RootStepReason as R, StartupFailure as F};
+        let said = |script: &str| {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .env_clear()
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = child.stderr.take().map(door_said);
+            child.wait().unwrap();
+            said
+        };
+        let not_enrolled = || io::Error::other("the VMM is not in its cgroup");
+        let refused = or_door_refusal(
+            not_enrolled(),
+            said("printf 'iii-door: traced: a process traces the door\\n' >&2; exit 2"),
+        )
+        .await;
+        assert_eq!(
+            root_step::refusal(&refused),
+            Some(F::RootStep(R::Refused(DoorToken("traced"))))
+        );
+        let kept = or_door_refusal(not_enrolled(), said("exit 0")).await;
+        assert_eq!(kept.to_string(), "the VMM is not in its cgroup");
+        let none = or_door_refusal(not_enrolled(), None).await;
+        assert_eq!(none.to_string(), "the VMM is not in its cgroup");
     }
 
     /// The door's reason is the VM's line in `seal_unavailable` (G4), within
