@@ -2,34 +2,25 @@
 //! journal and gate. The VMM subprocess receives only connected guest-facing
 //! ports and the objects for this run. Never delegate to ordinary `__vm-boot`.
 //!
-//! R8: on macOS (`sealed_hvf`) the VMM is `macos.rs`. Until agent A brings
-//! the handoff (`ReceivedGrants`) and the boot owner to macOS, the boot
-//! owner's side here (`install`, `observe_install`, the startup bytes) stays
-//! Linux-only; the VMM exec itself is built for both.
-#[cfg(target_os = "linux")]
+//! R8: on macOS (`sealed_hvf`) the boot owner's side and the VMM are
+//! `macos.rs`.
 use crate::sealed::{boot_plan::BootPlan, handoff::ReceivedGrants, runtime::InstalledBackend};
-#[cfg(target_os = "linux")]
 use iii_network::seal::SealJournal;
 use std::io;
-#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
-#[cfg(target_os = "linux")]
 use crate::sealed::control::StartupFailure;
-#[cfg(any(target_os = "linux", sealed_hvf))]
 use crate::sealed::control::VmStage;
 
 // Scoped to one polled install future, not a process/thread-global last error.
 // Preflight also runs outside installation; feature selection records nothing.
-#[cfg(target_os = "linux")]
 tokio::task_local! { static STAGE: std::cell::Cell<Option<VmStage>>; }
 
-#[cfg(sealed_vmm_abi)]
+#[cfg(any(sealed_vmm_abi, sealed_hvf))]
 fn attempting(stage: VmStage) {
     let _ = STAGE.try_with(|slot| slot.set(Some(stage)));
 }
 
-#[cfg(target_os = "linux")]
 pub(super) async fn observe_install<T>(
     install: impl Future<Output = Result<T, StartupFailure>>,
 ) -> Result<T, StartupFailure> {
@@ -49,8 +40,7 @@ pub(super) async fn observe_install<T>(
 mod common;
 #[cfg(sealed_vmm_abi)]
 mod linux;
-// R8 (agent B1): the HVF VMM. Compiled once `cli/mod.rs` gates `sealed_vm`
-// with `any(target_os = "linux", sealed_hvf)`.
+// The HVF boot owner and VMM (R8).
 #[cfg(sealed_hvf)]
 mod macos;
 
@@ -95,7 +85,6 @@ pub(crate) fn unavailable() -> Option<String> {
     None
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) async fn install(
     plan: BootPlan,
     grants: ReceivedGrants,
@@ -112,7 +101,11 @@ pub(crate) async fn install(
     {
         linux::install(plan, grants, journal).await
     }
-    #[cfg(not(sealed_vmm_abi))]
+    #[cfg(sealed_hvf)]
+    {
+        macos::install(plan, grants, journal).await
+    }
+    #[cfg(not(any(sealed_vmm_abi, sealed_hvf)))]
     {
         let _ = (grants, journal);
         prerequisites()?;

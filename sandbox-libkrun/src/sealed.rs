@@ -24,13 +24,13 @@ pub(crate) mod inherited;
 pub(crate) mod limits;
 pub(crate) mod manifest;
 pub(crate) mod mounts;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod output;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod platform;
 #[cfg(target_os = "linux")]
 pub(crate) mod root_step;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod runtime;
 pub(crate) mod staging;
 #[cfg(target_os = "linux")]

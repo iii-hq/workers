@@ -2,10 +2,10 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 //! Owner: agent B1. The sealed VM on Hypervisor.framework (R8, design
-//! section 3.3 with the S0 order). The boot owner keeps the Linux flow
-//! (progress pipe, gate, release, reap, end proof); the VMM is
+//! section 3.3 with the S0 order). The boot owner (`install.rs`) keeps the
+//! Linux flow (progress pipe, gate, release, reap); the VMM is
 //! `__sealed-vmm` of this same build, spawned with
-//! `sealed::platform::spawn_clean` (cdhash checked before any grant).
+//! `sealed::platform::spawn_clean` (cdhash checked before it runs).
 //!
 //! VMM order in `vmm()`: `confine::deny_attach_first` (from `main`) →
 //! `confine::watch_parent` → `confine::limits` → descriptor inventory and one
@@ -41,8 +41,10 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
 mod bootfs;
 mod confine;
+mod install;
 
 pub(super) use confine::deny_attach_first;
+pub(super) use install::install;
 
 /// CoreFoundation sets this one variable in every process that loads it
 /// (at load, before `main`), also after an exec with an empty environment.
@@ -428,7 +430,7 @@ mod tests {
         File::open(out).unwrap()
     }
 
-    /// The boot owner's part, played by this test (agent A brings the real
+    /// The boot owner's part, played by this test (`install.rs` is the real
     /// one): the planned descriptors stay open in a plain exec of the signed
     /// adapter's `__sealed-vmm`; the frame on stdin; every progress byte to
     /// the placement; then the gate plan, whose `I` is the guest init's own
