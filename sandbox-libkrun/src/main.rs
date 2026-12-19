@@ -51,7 +51,8 @@ fn main() -> anyhow::Result<()> {
         );
         return Ok(sandbox_libkrun::run_inherited_folder_host()?);
     }
-    #[cfg(target_os = "linux")]
+    // R8 (C2): the folder proxy runs on macOS too.
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__folder-proxy")) {
         anyhow::ensure!(
             std::env::args_os().nth(2).is_none(),

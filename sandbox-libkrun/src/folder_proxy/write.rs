@@ -1,6 +1,7 @@
 //! D: the writable folder's operations. Each re-walks with `Tree` and acts
 //! through the parent fd (`openat2`, `mkdirat`, `unlinkat`, `renameat2`
-//! with both parents), or on the walked object itself (chmod, utimes).
+//! with both parents; macOS: `sys::open`, `renameatx_np`), or on the walked
+//! object itself (chmod, utimes).
 //! Refused: `.iii` names, symlinks, hard links, device files and FIFOs (not
 //! in the protocol), and a write or a SETATTR on a regular file with more
 //! than one link (`errno::SHARED_FILE`): each would change the same file
@@ -10,6 +11,9 @@
 //! group execute, is EPERM; one of a directory may keep or clear its own
 //! bits, never add one (rev 3.5e).
 //! Writes are write-through: the reply follows the host `pwrite`.
+//! macOS (R8): a new name the volume folds to `.iii` is refused too
+//! (`check_new_name`), and a create, mkdir or rename that still made `.iii`
+//! is undone (`made_iii`): `errno::RESERVED`.
 use super::sys::{self, Stat};
 use super::tree::{Errno, Folder, Tree, Walked};
 use iii_filesystem::tree_proto::{RENAME_EXCHANGE, RENAME_NOREPLACE, Reply, TOP, Time, errno, set};
@@ -23,6 +27,7 @@ mod tests;
 
 /// `__NR_fchmodat2` (Linux 6.6) on x86_64 and aarch64; `libc` lacks it on
 /// aarch64.
+#[cfg(target_os = "linux")]
 const SYS_FCHMODAT2: libc::c_long = 452;
 const SET_KNOWN: u32 =
     set::MODE | set::SIZE | set::ATIME | set::MTIME | set::ATIME_NOW | set::MTIME_NOW;
@@ -124,6 +129,7 @@ pub(super) fn create(
     }
     let (folder, dir) = t.walk_parent(parent, name)?;
     writable(folder)?;
+    super::tree::check_new_name(&dir, name)?;
     let (writes, truncate) = open_mode(flags)?;
     // The same rule as OPEN: O_TRUNC counts as a write for the checks.
     let checked = writes || flags & libc::O_TRUNC as u32 != 0;
@@ -137,6 +143,9 @@ pub(super) fn create(
     let (file, new) = match made {
         Ok(fd) => {
             let file = File::from(fd);
+            // macOS (R8): no `.iii` made under another spelling.
+            #[cfg(target_os = "macos")]
+            undo_if_iii(t, &dir, name, &stat(&file)?, 0)?;
             // Exactly the asked mode: the proxy's umask plays no part.
             if let Err(e) = file.set_permissions(Permissions::from_mode(mode)) {
                 if let Ok(st) = stat(&file) {
@@ -229,11 +238,43 @@ fn blocking(file: &File) -> Result<(), Errno> {
     check(unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) })
 }
 
+/// macOS (R8): when `.iii` in `dir` is now `made` (a fold the name rule did
+/// not foresee), remove it: `errno::RESERVED`. `how` as `undo_new`.
+///
+/// Only an object this op made (`O_CREAT | O_EXCL`, `mkdirat`) comes here,
+/// never one that was there: a `.iii` already there makes the create
+/// `EEXIST`. The removal takes `name` only while it still names `made`, and
+/// holds the write side of `moves`, so no RENAME or UNLINK of the guest
+/// puts another object under `name` between the check and the unlink.
+fn undo_if_iii(
+    t: &Tree,
+    dir: &OwnedFd,
+    name: &[u8],
+    made: &Stat,
+    how: libc::c_int,
+) -> Result<(), Errno> {
+    #[cfg(target_os = "macos")]
+    let _moving = t.hold_moves();
+    #[cfg(target_os = "linux")]
+    let _ = t;
+    match super::tree::made_iii(dir, made.id) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            undo_new(dir, name, made, how);
+            Err(errno::RESERVED)
+        }
+        Err(e) => {
+            undo_new(dir, name, made, how);
+            Err(e)
+        }
+    }
+}
+
 /// When this op's reply is an error, remove what it made, if the name still
 /// names it. `how` is 0 or `AT_REMOVEDIR`.
 fn undo_new(dir: &OwnedFd, name: &[u8], made: &Stat, how: libc::c_int) {
     let still =
-        sys::open(dir.as_fd(), name, libc::O_PATH | libc::O_NOFOLLOW, 0).and_then(|fd| stat(&fd));
+        sys::open(dir.as_fd(), name, sys::O_PATH | libc::O_NOFOLLOW, 0).and_then(|fd| stat(&fd));
     if still.is_ok_and(|st| st.id == made.id)
         && let Ok(name) = cname(name)
     {
@@ -251,16 +292,24 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     }
     let (folder, dir) = t.walk_parent(parent, name)?;
     writable(folder)?;
+    super::tree::check_new_name(&dir, name)?;
     let mode = mode & 0o1777;
     let c = cname(name)?;
+    // `mode_t` is u16 on macOS; the mode is at most 0o1777.
+    #[allow(clippy::unnecessary_cast)]
+    let host_mode = mode as libc::mode_t;
+    // macOS (R8): the probe below needs a permission (`sys/macos.rs`): made
+    // with owner rwx, then the chmod below sets the asked mode.
+    #[cfg(target_os = "macos")]
+    let host_mode = host_mode | 0o700;
     // SAFETY: a live directory fd and a C string.
-    if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), mode) } != 0 {
+    if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), host_mode) } != 0 {
         return Err(match sys::errno() {
             libc::EEXIST => taken(t, &dir, name),
             e => e,
         });
     }
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let flags = sys::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let made = sys::open(dir.as_fd(), name, flags, 0).and_then(|fd| Ok((stat(&fd)?, fd)));
     let (st, fd) = match made {
         Ok(made) => made,
@@ -272,8 +321,9 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
             return Err(e);
         }
     };
+    undo_if_iii(t, &dir, name, &st, libc::AT_REMOVEDIR)?;
     let undo = || undo_new(&dir, name, &st, libc::AT_REMOVEDIR);
-    let inherited = st.mode & libc::S_ISGID;
+    let inherited = st.mode & sys::mode::S_ISGID;
     // A chmod by a user outside the directory's group clears its
     // set-group-ID, so none when mkdir gave the mode (the proxy's umask is
     // 0; a default ACL on the parent can still make one needed).
@@ -293,9 +343,25 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
         Some(end) if end <= i64::MAX as u64 => (),
         _ => return Err(libc::EFBIG),
     }
+    // macOS (R8): `pwrite` ignores O_APPEND there; Linux appends. An
+    // append handle writes at the end, as on Linux.
+    #[cfg(target_os = "macos")]
+    let append = {
+        // SAFETY: F_GETFL on a live descriptor.
+        let fl = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        fl >= 0 && fl & libc::O_APPEND != 0
+    };
     let mut done = 0;
     while done < data.len() {
-        match file.write_at(&data[done..], offset + done as u64) {
+        #[cfg(target_os = "macos")]
+        let wrote = if append {
+            std::io::Write::write(&mut &*file, &data[done..])
+        } else {
+            file.write_at(&data[done..], offset + done as u64)
+        };
+        #[cfg(target_os = "linux")]
+        let wrote = file.write_at(&data[done..], offset + done as u64);
+        match wrote {
             Ok(0) => break,
             Ok(n) => done += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
@@ -306,13 +372,13 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
     Ok(Reply::Written(done as u32))
 }
 
-const SET_ID: u32 = libc::S_ISUID | libc::S_ISGID;
+const SET_ID: u32 = sys::mode::S_ISUID | sys::mode::S_ISGID;
 
 /// Rev 3.5e: a directory takes no new set-ID bit; any other object no mode
 /// that grants one (`iii_filesystem::grants_set_id`, the exact files' rule
 /// too: set-user-ID, or set-group-ID with group execute).
 fn set_id_refused(st: &Stat, mode: u32) -> bool {
-    if st.mode & libc::S_IFMT == libc::S_IFDIR {
+    if st.mode & sys::mode::S_IFMT == sys::mode::S_IFDIR {
         mode & SET_ID & !st.mode != 0
     } else {
         iii_filesystem::grants_set_id(mode)
@@ -428,6 +494,7 @@ fn truncate(target: &Target, st: &Stat, size: u64) -> Result<(), Errno> {
 
 /// chmod on the walked object: `fchmodat2(AT_EMPTY_PATH)`; on a kernel
 /// without it (ENOSYS: before 6.6), chmod through `/proc/self/fd`.
+#[cfg(target_os = "linux")]
 fn chmod(object: BorrowedFd<'_>, mode: u32) -> Result<(), Errno> {
     // SAFETY: a live descriptor and an empty C string.
     let r = unsafe {
@@ -448,9 +515,17 @@ fn chmod(object: BorrowedFd<'_>, mode: u32) -> Result<(), Errno> {
     }
 }
 
+/// chmod on the walked object (macOS): `fchmod` of its probe fd.
+#[cfg(target_os = "macos")]
+fn chmod(object: BorrowedFd<'_>, mode: u32) -> Result<(), Errno> {
+    // SAFETY: a live descriptor; fchmod takes a scalar mode.
+    check(unsafe { libc::fchmod(object.as_raw_fd(), mode as libc::mode_t) })
+}
+
 /// The magic link names `object` itself, the identity the walk checked.
 /// `fchmodat`, not `chmod(2)`: the proxy's seccomp filter has only the
 /// former, and glibc's `chmod` is syscall `chmod` on x86_64.
+#[cfg(target_os = "linux")]
 fn chmod_proc(object: BorrowedFd<'_>, mode: u32) -> Result<(), Errno> {
     let path = cname(format!("/proc/self/fd/{}", object.as_raw_fd()).as_bytes())?;
     // SAFETY: a C string; fchmodat takes no flags here.
@@ -465,7 +540,8 @@ fn chmod_proc(object: BorrowedFd<'_>, mode: u32) -> Result<(), Errno> {
     if r == 0 { Ok(()) } else { Err(sys::errno()) }
 }
 
-/// utimes on the walked object (`utimensat(AT_EMPTY_PATH)`).
+/// utimes on the walked object (`utimensat(AT_EMPTY_PATH)`; macOS:
+/// `futimens`).
 fn utimes(object: BorrowedFd<'_>, valid: u32, atime: Time, mtime: Time) -> Result<(), Errno> {
     let spec = |now: u32, given: u32, t: Time| {
         let (tv_sec, tv_nsec) = if valid & now != 0 {
@@ -482,14 +558,18 @@ fn utimes(object: BorrowedFd<'_>, valid: u32, atime: Time, mtime: Time) -> Resul
         spec(set::MTIME_NOW, set::MTIME, mtime),
     ];
     // SAFETY: a live descriptor, an empty C string and two timespecs.
-    check(unsafe {
+    #[cfg(target_os = "linux")]
+    return check(unsafe {
         libc::utimensat(
             object.as_raw_fd(),
             c"".as_ptr(),
             times.as_ptr(),
             libc::AT_EMPTY_PATH,
         )
-    })
+    });
+    // SAFETY: a live descriptor and two timespecs.
+    #[cfg(target_os = "macos")]
+    return check(unsafe { libc::futimens(object.as_raw_fd(), times.as_ptr()) });
 }
 
 /// Both ends in one writable folder (else `errno::CROSS_FOLDER`); a hidden
@@ -517,6 +597,7 @@ pub(super) fn rename(
         return Err(errno::CROSS_FOLDER);
     }
     writable(from)?;
+    super::tree::check_new_name(&new_dir, new.1)?;
     let source = t.admit(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
     not_root(t, &stat(&source)?)?;
     let exchange = flags & RENAME_EXCHANGE != 0;
@@ -532,31 +613,87 @@ pub(super) fn rename(
         // Under the tree's lock: the identities the rename acts on.
         let source = identity(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
         let target = identity(&new_dir, new.1)?;
-        // The raw syscall: glibc's `renameat2` calls `renameat` for flags
-        // 0, which the proxy's seccomp filter does not allow.
-        // SAFETY: live directory fds, C strings and Linux RENAME_* flags.
-        let r = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                old_dir.as_raw_fd(),
-                a.as_ptr(),
-                new_dir.as_raw_fd(),
-                b.as_ptr(),
-                flags,
-            )
+        rename_at((&old_dir, &a), (&new_dir, &b), flags)?;
+        // macOS (R8): `.iii` now names a moved object (a fold the name rule
+        // did not foresee): put it back.
+        let made = super::tree::made_iii(&new_dir, source).and_then(|iii| {
+            Ok(iii
+                || exchange && target.map_or(Ok(false), |t| super::tree::made_iii(&old_dir, t))?)
+        });
+        // Not sure (the check failed): put it back too.
+        let why = match made {
+            Ok(false) => return Ok((source, target)),
+            Ok(true) => errno::RESERVED,
+            Err(e) => e,
         };
-        if r == 0 {
-            Ok((source, target))
+        let back = if exchange {
+            RENAME_EXCHANGE
         } else {
-            Err(sys::errno())
+            RENAME_NOREPLACE
+        };
+        match rename_at((&new_dir, &b), (&old_dir, &a), back) {
+            Ok(()) => Err(why),
+            // The name may stay: never an orderly answer.
+            Err(_) => Err(libc::EIO),
         }
     })?;
     Ok(Reply::Empty)
 }
 
+/// One host rename of `a` in `from` to `b` in `to`; `flags`: TreeFs
+/// `RENAME_NOREPLACE` or `RENAME_EXCHANGE` (Linux values).
+#[cfg(target_os = "linux")]
+fn rename_at(
+    (from, a): (&OwnedFd, &CString),
+    (to, b): (&OwnedFd, &CString),
+    flags: u32,
+) -> Result<(), Errno> {
+    // The raw syscall: glibc's `renameat2` calls `renameat` for flags
+    // 0, which the proxy's seccomp filter does not allow.
+    // SAFETY: live directory fds, C strings and Linux RENAME_* flags.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            from.as_raw_fd(),
+            a.as_ptr(),
+            to.as_raw_fd(),
+            b.as_ptr(),
+            flags,
+        )
+    };
+    if r == 0 { Ok(()) } else { Err(sys::errno()) }
+}
+
+/// macOS: `renameatx_np`, `RENAME_NOREPLACE` as `RENAME_EXCL` and
+/// `RENAME_EXCHANGE` as `RENAME_SWAP`.
+#[cfg(target_os = "macos")]
+fn rename_at(
+    (from, a): (&OwnedFd, &CString),
+    (to, b): (&OwnedFd, &CString),
+    flags: u32,
+) -> Result<(), Errno> {
+    let mut host = 0;
+    if flags & RENAME_NOREPLACE != 0 {
+        host |= libc::RENAME_EXCL;
+    }
+    if flags & RENAME_EXCHANGE != 0 {
+        host |= libc::RENAME_SWAP;
+    }
+    // SAFETY: live directory fds, C strings and Darwin RENAME_* flags.
+    check(unsafe {
+        libc::renameatx_np(
+            from.as_raw_fd(),
+            a.as_ptr(),
+            to.as_raw_fd(),
+            b.as_ptr(),
+            host,
+        )
+    })
+}
+
 /// The identity of `name` in `dir` now; `None` if no such name.
 fn identity(dir: &OwnedFd, name: &[u8]) -> Result<Option<(u64, u64)>, Errno> {
-    match sys::open(dir.as_fd(), name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+    match sys::open(dir.as_fd(), name, sys::O_PATH | libc::O_NOFOLLOW, 0) {
         Ok(fd) => Ok(Some(stat(&fd)?.id)),
         Err(libc::ENOENT) => Ok(None),
         Err(e) => Err(e),

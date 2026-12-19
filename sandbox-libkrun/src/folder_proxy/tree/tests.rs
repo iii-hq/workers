@@ -18,6 +18,35 @@ fn look(t: &Tree, parent: u64, name: &str) -> Result<Attr, Errno> {
     let fd = t.admit(&w.object, name.as_bytes())?.ok_or(libc::ENOENT)?;
     t.remember(parent, name.as_bytes(), &fd)
 }
+/// Swaps the names `a` and `b` on the host.
+fn exchange(a: &Path, b: &Path) {
+    #[cfg(target_os = "linux")]
+    nix::fcntl::renameat2(
+        nix::fcntl::AT_FDCWD,
+        a,
+        nix::fcntl::AT_FDCWD,
+        b,
+        nix::fcntl::RenameFlags::RENAME_EXCHANGE,
+    )
+    .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+        let (a, b) = (c(a), c(b));
+        // SAFETY: two C paths; renameatx_np reads them only.
+        let r = unsafe {
+            libc::renameatx_np(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_SWAP,
+            )
+        };
+        assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+    }
+}
+
 fn id_of(p: &Path) -> Id {
     let m = std::fs::symlink_metadata(p).unwrap();
     use std::os::unix::fs::MetadataExt;
@@ -211,14 +240,7 @@ fn renamed_nodes_follow_their_objects() {
     // Exchange swaps both names.
     let g = look(&t, 2, "g").unwrap();
     let h = look(&t, 2, "h").unwrap();
-    nix::fcntl::renameat2(
-        nix::fcntl::AT_FDCWD,
-        &r.join("g"),
-        nix::fcntl::AT_FDCWD,
-        &r.join("h"),
-        nix::fcntl::RenameFlags::RENAME_EXCHANGE,
-    )
-    .unwrap();
+    exchange(&r.join("g"), &r.join("h"));
     t.renamed((2, b"g"), (2, b"h"), true);
     assert_eq!(t.walk(g.node).unwrap().name, b"h");
     assert_eq!(t.walk(h.node).unwrap().name, b"g");
@@ -277,7 +299,7 @@ fn attributes_show_the_host_mode() {
     for (read_only, mode) in [(true, 0o6775), (false, 0o6775)] {
         let t = tree(&[(d.path(), read_only)], &[], MAX_NODES);
         let a = look(&t, 2, "f").unwrap();
-        assert_eq!(a.mode, libc::S_IFREG | mode);
+        assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFREG | mode);
         let w = t.walk(a.node).unwrap();
         assert_eq!(t.attr(a.node, &w.object).unwrap().mode, a.mode);
     }

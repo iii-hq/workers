@@ -6,7 +6,8 @@
 //! (`iii_filesystem::tree_proto`). It holds the pinned roots; the VMM and
 //! the jail hold only the stream. Nothing of a folder's content is kept in
 //! memory: every operation re-walks the real directory with `openat2`
-//! (`RESOLVE_BENEATH | NO_SYMLINKS | NO_XDEV | NO_MAGICLINKS`).
+//! (`RESOLVE_BENEATH | NO_SYMLINKS | NO_XDEV | NO_MAGICLINKS`; macOS, R8:
+//! one `openat` per name, `sys/macos.rs`).
 //!
 //! Start (fd 0, a Unix stream from the manager): one `ProxyStart` frame
 //! (u32 LE length, JSON; no fds), then `ceil(N / FDS_PER_MESSAGE)` messages,
@@ -14,6 +15,8 @@
 //! fds, in folder order. Read the frame with exact-size reads: a read that
 //! takes a `ROOTS_BYTE` drops its fds. fd 1 is the TreeFs stream; fd 2 is
 //! the manager's stderr. No environment; no_new_privs; own process group.
+//! Confinement: Landlock and seccomp (Linux, `confine.rs`), Seatbelt
+//! (macOS, `confine_macos.rs`).
 //! After the roots check, the proxy writes `K` on fd 0 (ready). An `R` byte
 //! or a hang-up on fd 0 revokes: no new op starts (the queued ones are
 //! dropped unanswered), the ops already started end, every handle closes,
@@ -23,10 +26,10 @@
 //! unread); exit 3 when the proxy ended the stream itself or the view sent
 //! ABORT (rev 3.5; `serve::End`). A start failure exits 1.
 
+#[cfg(target_os = "linux")]
 mod confine; // C
-// R8 (agent C2): compiled once `lib.rs` gates `folder_proxy` for macOS too.
 #[cfg(target_os = "macos")]
-mod confine_macos;
+mod confine_macos; // C2 (R8)
 mod read; // C
 mod serve; // C
 mod start; // C
@@ -45,15 +48,23 @@ use std::time::Duration;
 
 /// The hidden CLI mode the manager spawns for the proxy (`main.rs` matches
 /// the same text).
-#[cfg_attr(test, allow(dead_code))] // Unit tests spawn a fake proxy instead.
+// Unit tests spawn a fake proxy instead. R8: the macOS manager side lands
+// with the sealed start (A, D); G3 removes `target_os = "macos"`.
+#[cfg_attr(any(test, target_os = "macos"), allow(dead_code))]
 pub(crate) const MODE: &str = "__folder-proxy";
 /// Below the kernel's SCM_MAX_FD (253).
+#[cfg(target_os = "linux")]
 pub(crate) const FDS_PER_MESSAGE: usize = 250;
+/// macOS (R8): the sealed descriptor batch of the platform facade, well
+/// inside what one XNU `SCM_RIGHTS` message carries.
+#[cfg(target_os = "macos")]
+pub(crate) const FDS_PER_MESSAGE: usize = crate::sealed::platform::MAX_RECEIVED_FDS;
 /// The data byte of each message that carries root fds.
 pub(crate) const ROOTS_BYTE: u8 = b'F';
 /// Control bytes: the proxy is ready; the manager revokes.
 pub(crate) const READY: u8 = b'K';
 /// The manager sends it; here any byte or EOF on fd 0 revokes.
+#[cfg_attr(sealed_hvf, allow(dead_code))] // R8: the macOS manager side lands with D.
 pub(crate) const REVOKE: u8 = b'R';
 /// Metadata only: nodes the worker holds. Not a limit on folder contents.
 pub(crate) const MAX_NODES: usize = 1 << 20;
@@ -116,21 +127,29 @@ pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<serve::
     let roots = start::receive_roots(&control, start.folders.len())?;
     let roots = start::check_roots(&start, roots)?;
     control.set_read_timeout(None)?;
+    #[cfg(target_os = "linux")]
     confine::landlock(&roots)?;
+    // macOS: Seatbelt now, for the whole process and every thread it starts
+    // later. Its path rules come from the pinned roots, before it applies.
+    #[cfg(target_os = "macos")]
+    confine_macos::confine(&confine_macos::paths(&roots)?)?;
     let reserved = start.reserved.iter().copied().collect();
     let tree = tree::Tree::new(roots, reserved, MAX_NODES).map_err(io::Error::from_raw_os_error)?;
     let server = serve::Server::start(Arc::new(tree), stream, control.try_clone()?)?;
+    #[cfg(target_os = "linux")]
     confine::seccomp()?;
     (&control).write_all(&[READY])?;
     server.run()
 }
 
-#[cfg(test)]
+// Linux: a FUSE mount, and the child's Landlock and seccomp.
+#[cfg(all(test, target_os = "linux"))]
 mod kernel_tests; // D
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 /// The in-process proxy of the tests: `(view stream, manager, server)`.
-#[cfg(test)]
+/// Its users: the jail (Linux) and the macOS VM test.
+#[cfg(all(test, any(target_os = "linux", feature = "integration-vm")))]
 pub(crate) use serve::tests::test_proxy;
 #[cfg(test)]
 mod view_tests;

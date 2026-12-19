@@ -36,7 +36,7 @@ mod folder;
 ))]
 mod platform_tests;
 mod process;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 mod proxy;
 pub(super) use process::Process;
 #[cfg(all(test, target_os = "linux"))]
@@ -96,7 +96,7 @@ fn admitted_mounts(
 /// B3: no folder or exact file of the run is, or is inside, the pinned
 /// `package` (a package source's folder and `.iii/workers`); the proxy
 /// hides it. Nothing to check for any other source.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 fn outside_package(
     admitted: Option<&mut proxy::AdmittedFolders>,
     pins: &Pins,
@@ -362,36 +362,36 @@ fn boot_command_with(
 
 /// Authority retained in the trusted waiter, never serialized into the plan.
 enum Pins {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     Released,
     Direct(PinnedMountSet),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     Exact(crate::sealed::mounts::mediated::EligibleFiles),
 }
 impl std::ops::Deref for Pins {
     type Target = PinnedMountSet;
     fn deref(&self) -> &Self::Target {
         match self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             Self::Released => unreachable!("released pins"),
             Self::Direct(p) => p,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             Self::Exact(e) => e.pins(),
         }
     }
 }
 struct LaunchGrants {
     pins: Pins,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     exact: Option<Arc<crate::sealed::exact_file::Owner>>,
     /// The run's one folder proxy (R9).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     folders: Option<proxy::FolderProxy>,
     /// The proxy's TreeFs stream, until `send` hands it to the boot child.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     tree: Option<std::os::unix::net::UnixStream>,
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl Drop for LaunchGrants {
     fn drop(&mut self) {
         // Runtime shutdown is not a receipt. Keep the placement pinned during the
@@ -410,14 +410,14 @@ impl Drop for LaunchGrants {
 
 /// One mediated grant of a run, as its revoke order sees it. A drained
 /// grant is released; one that did not drain stays for the retained set.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 trait RunGrant {
     /// Unordered: end it at once, without waiting.
     fn end_now(&mut self);
     /// Ordered: revoke it and wait for its service. `true` once drained.
     fn revoke_and_wait(&mut self) -> impl Future<Output = bool> + Send;
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl RunGrant for Option<Arc<crate::sealed::exact_file::Owner>> {
     fn end_now(&mut self) {
         if let Some(owner) = self {
@@ -437,7 +437,7 @@ impl RunGrant for Option<Arc<crate::sealed::exact_file::Owner>> {
         drained
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl RunGrant for Option<proxy::FolderProxy> {
     fn end_now(&mut self) {
         if let Some(proxy) = self {
@@ -455,7 +455,7 @@ impl RunGrant for Option<proxy::FolderProxy> {
 }
 /// After the guest ended (on the jail, after the drain witness): the exact
 /// owner, then the folder proxy. Both are attempted; drained only if both are.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 async fn drain_in_order<E: RunGrant + Send, F: RunGrant + Send>(
     exact: &mut E,
     folders: &mut F,
@@ -465,7 +465,7 @@ async fn drain_in_order<E: RunGrant + Send, F: RunGrant + Send>(
     exact && folders
 }
 /// Provider loss, escalation or a VM stop: every grant ends at once.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 fn invalidate_all<E: RunGrant, F: RunGrant>(exact: &mut E, folders: &mut F) {
     exact.end_now();
     folders.end_now();
@@ -507,12 +507,12 @@ impl RunGrant for LoggedGrant {
 
 impl LaunchGrants {
     async fn drain(&mut self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         return drain_in_order(&mut self.exact, &mut self.folders).await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
         true
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     fn invalidate(&mut self) {
         invalidate_all(&mut self.exact, &mut self.folders);
     }
@@ -525,7 +525,7 @@ impl LaunchGrants {
         folders: &[crate::sealed::boot_plan::FolderSlot],
         exact: Option<(&[crate::sealed::boot_plan::ExactSlot], &ExactChannels)>,
     ) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if self.tree.is_some() || exact.is_some() {
             // Only the boot child keeps the stream: its end is the proxy's EOF.
             if let Some(stream) = self.tree.take() {
@@ -536,16 +536,16 @@ impl LaunchGrants {
             }
             return Ok(());
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
         let _ = (run, folders, exact);
         handoff::send_mounts(socket, &self.pins)
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 use handoff::exact::Channels as ExactChannels;
 /// No exact-file channels off Linux: `send` always gets `None`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", sealed_hvf)))]
 type ExactChannels = std::convert::Infallible;
 
 /// A refused grant of the Direct route: S501, or on macOS S305 for a
@@ -703,16 +703,6 @@ impl WorkerVms {
         // writable (R7 rev 3); the proxy admits each host folder (R10). The
         // exact files pass the unchanged file-grant checks.
         let (folders, files) = admitted_mounts(mounts);
-        // R8: off Linux, a folder or file grant needs the run's folder proxy
-        // and exact-file owner (agent C2). Until they are here, refuse the
-        // start: never a grant without its mediation, never one dropped.
-        #[cfg(not(target_os = "linux"))]
-        if !mounts.is_empty() {
-            return Err(SandboxError::BoundaryUnavailable(
-                "sealed folder and file grants need the folder proxy, not available on this platform yet"
-                    .into(),
-            ));
-        }
         let folder_slots = folder_slots(&folders);
         // Only a project token grants a writable mount, folder or file.
         if authority == MountAuthority::Scoped && mounts.iter().any(|m| !m.read_only) {
@@ -730,7 +720,7 @@ impl WorkerVms {
         jail_groups(host_backend(), crate::cli::sealed_jail::groups::refusal)?;
         // Rev 3.3: the run's descriptors, then R10 for every folder, before
         // backend selection. The pins go to the proxy unchanged.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         let mut admitted = if folders.is_empty() {
             None
         } else {
@@ -739,12 +729,12 @@ impl WorkerVms {
         };
         // Rev 3.4, the managed route: the exact files by the host folder
         // rules, before backend selection as the folders.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         let managed = {
             attempting!(FileGrant);
             self.admit_managed_files(&grants)?
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
         let managed = None;
         attempting!(SourceAdmission);
         let source = Source::of(&req.source);
@@ -767,7 +757,7 @@ impl WorkerVms {
             .await?;
         // B3: the folders and the managed files were admitted against the
         // packages as listed then; check them against the package as pinned.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         {
             let package = source_fd
                 .package_ids()
@@ -776,27 +766,30 @@ impl WorkerVms {
         }
         // Rev 3.4, before the proxy starts: a writable folder must not hold
         // an exact file (or the placement), on both routes.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if let (Some(admitted), Pins::Exact(eligible)) = (&admitted, &pins) {
             admitted.check_exact_overlap(eligible.chains())?;
         }
         let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             Pins::Exact(e) if e.is_host() => mount_claims::ReservationPins::Host(e),
             #[cfg(target_os = "linux")]
             Pins::Exact(e) => mount_claims::ReservationPins::Eligible(e),
-            #[cfg(target_os = "linux")]
+            // macOS (R8): host-admitted files only (the managed route).
+            #[cfg(sealed_hvf)]
+            Pins::Exact(e) => mount_claims::ReservationPins::Host(e),
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             Pins::Released => unreachable!(),
         };
         attempting!(GenerationReservation);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         let roots = match &admitted {
             Some(admitted) => admitted.writable_roots()?,
             None => vec![],
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
         let roots = vec![];
         // A refused write reservation is about the run's grants, not a
         // build directory: S501 with the same reason. A fault of the
@@ -824,11 +817,11 @@ impl WorkerVms {
         };
         let mut grants = LaunchGrants {
             pins,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             exact: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             folders: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             tree: None,
         };
         // An abandoned task is not evidence that staging stopped writing.
@@ -846,7 +839,7 @@ impl WorkerVms {
             blocking(|| ended::make_stage(&path)).map_err(boot_error)?;
             scratch = path;
             // One proxy serves every folder, all or none (R9).
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             if let Some(admitted) = admitted {
                 attempting!(FolderEnrollment);
                 let helper = ended::Helper::expect(&scratch, ended::PROXY).map_err(boot_error)?;
@@ -915,7 +908,7 @@ impl WorkerVms {
                 mediated_files: Vec::new(),
             };
             attempting!(PrivateHandoff);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             let exact_channels = if let Pins::Exact(eligible) = &grants.pins {
                 plan.mediated_files = eligible
                     .pins()
@@ -950,11 +943,11 @@ impl WorkerVms {
             // before spawn, never let a child pick a label/fd, and keep the admission
             // evidence until reap.
             parent.mounts.set_nonblocking(true).map_err(boot_error)?;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", sealed_hvf))]
             let exact = exact_channels
                 .as_ref()
                 .map(|ch| (&plan.mediated_files[..], ch));
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", sealed_hvf)))]
             let exact = None;
             grants
                 .send(parent.mounts, &run, &plan.folders, exact)
@@ -967,6 +960,8 @@ impl WorkerVms {
             let boot = ended::Helper::expect(&scratch, ended::BOOT).map_err(boot_error)?;
             let spawned = reservation.spawn_sealed(cmd, process.clone())?;
             boot.spawned(spawned.vm.pid.as_raw() as u32);
+            #[cfg(sealed_hvf)]
+            waiter.boot_spawned(spawned.vm.pid.as_raw());
             Ok::<_, SandboxError>((spawned, selected, io, input))
         }
         .await;
@@ -1056,13 +1051,18 @@ impl WorkerVms {
 
     /// Rev 3.4, the managed route (no provisioned placement): each exact
     /// file by the host folder rules. `None` with no files or a placement.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     fn admit_managed_files(
         &self,
         grants: &BootFileGrants<'_>,
     ) -> Result<Option<Pins>, SandboxError> {
         let (files, authority) = grants.declarations();
-        if files.is_empty() || self.project_placement.is_some() {
+        // macOS (R8): no provisioned placement (a private tmpfs is Linux).
+        #[cfg(target_os = "linux")]
+        let placed = self.project_placement.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let placed = false;
+        if files.is_empty() || placed {
             return Ok(None);
         }
         crate::sealed::exact_file::reserve_descriptors(files.len())
@@ -1098,10 +1098,17 @@ impl WorkerVms {
         let package = source.package_state().map_err(denied)?;
         let root = roots.mount_root();
         #[cfg(target_os = "linux")]
-        let (files, authority) = {
-            _process.mark_start(crate::sealed::start_failure::StartCode::FileGrant);
-            grants.declarations()
-        };
+        _process.mark_start(crate::sealed::start_failure::StartCode::FileGrant);
+        #[cfg(any(target_os = "linux", sealed_hvf))]
+        let (files, authority) = grants.declarations();
+        // macOS (R8): the managed route only.
+        #[cfg(sealed_hvf)]
+        let _ = authority;
+        #[cfg(sealed_hvf)]
+        if !files.is_empty() {
+            let managed = self.admit_managed_files(&grants)?;
+            return Ok((source, managed.expect("files and no placement")));
+        }
         // Both sealed boundaries mediate every exact file.
         #[cfg(target_os = "linux")]
         if !files.is_empty() {

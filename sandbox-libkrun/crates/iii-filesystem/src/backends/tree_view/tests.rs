@@ -1,5 +1,7 @@
 //! The view against a scripted peer. The real proxy runs in the
 //! sandbox-libkrun tests (`folder_proxy::view_tests`).
+// `mode_t` is u16 on macOS.
+#![allow(clippy::unnecessary_cast)]
 use super::*;
 use crate::tree_proto::{DirEntry as Dirent, Statfs, Time, op};
 use std::{sync::mpsc, thread};
@@ -18,7 +20,7 @@ fn attr(node: u64) -> Attr {
         atime: Time { sec: 1, nsec: 2 },
         mtime: Time { sec: 3, nsec: 4 },
         ctime: Time { sec: 5, nsec: 6 },
-        mode: libc::S_IFREG | 0o644,
+        mode: libc::S_IFREG as u32 | 0o644,
         nlink: 1,
         blksize: 4096,
     }
@@ -91,8 +93,43 @@ impl Drop for Peer {
     }
 }
 
+/// The FUSE errno of `e`, as the host errno it stands for: a test names
+/// host constants (macOS: the view sends their Linux values).
 fn errno(e: io::Error) -> i32 {
-    e.raw_os_error().unwrap()
+    let got = e.raw_os_error().unwrap();
+    (1..200)
+        .find(|&host| linux_errno(host) == got)
+        .unwrap_or(got)
+}
+
+/// Linux open flags as a guest sends them (equal on x86_64 and aarch64).
+mod guest {
+    pub(super) const O_WRONLY: u32 = 0o1;
+    pub(super) const O_RDWR: u32 = 0o2;
+    pub(super) const O_CREAT: u32 = 0o100;
+    pub(super) const O_EXCL: u32 = 0o200;
+    pub(super) const O_TRUNC: u32 = 0o1000;
+    pub(super) const O_APPEND: u32 = 0o2000;
+    pub(super) const O_CLOEXEC: u32 = 0o2000000;
+}
+
+#[test]
+fn errors_reach_the_guest_as_linux_errnos() {
+    for (host, linux) in [
+        (libc::ENOENT, 2),
+        (libc::EACCES, 13),
+        (libc::EXDEV, 18),
+        (libc::ESTALE, 116),
+        (libc::ENAMETOOLONG, 36),
+        (libc::ENOTEMPTY, 39),
+        (libc::ELOOP, 40),
+        (libc::EOVERFLOW, 75),
+        (libc::ENOTSUP, 95),
+        (libc::EOPNOTSUPP, 95),
+    ] {
+        assert_eq!(linux_errno(host), linux, "host errno {host}");
+        assert_eq!(err(host).raw_os_error(), Some(linux));
+    }
 }
 
 #[test]
@@ -157,8 +194,8 @@ fn attributes_and_entries_have_no_ttl_and_no_owner() {
     assert_eq!((e.entry_timeout, e.attr_timeout), (ZERO, ZERO));
     let a = e.attr;
     assert_eq!(
-        (a.st_ino, a.st_mode, a.st_size, a.st_blocks),
-        (7, libc::S_IFREG | 0o644, 5, 8)
+        (a.st_ino, a.st_mode as u32, a.st_size, a.st_blocks),
+        (7, libc::S_IFREG as u32 | 0o644, 5, 8)
     );
     assert_eq!((a.st_uid, a.st_gid), (0, 0));
     assert_eq!(a.st_nlink, 1);
@@ -179,8 +216,9 @@ fn open_and_create_send_only_the_protocol_flags() {
     let view = Arc::new(view);
     let v = view.clone();
     let open = thread::spawn(move || {
-        let flags = libc::O_WRONLY | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CREAT | 0x8000;
-        v.open(CTX, 9, true, flags as u32).unwrap()
+        // Guest (Linux) values; 0x8000 is no flag the view keeps.
+        let flags = guest::O_WRONLY | guest::O_TRUNC | guest::O_CREAT | 0x8000;
+        v.open(CTX, 9, true, flags).unwrap()
     });
     assert_eq!(
         peer.answer(Ok(&Reply::Handle(4))),
@@ -195,14 +233,15 @@ fn open_and_create_send_only_the_protocol_flags() {
 
     let v = view.clone();
     let create = thread::spawn(move || {
-        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_APPEND | libc::O_CLOEXEC;
+        let flags =
+            guest::O_RDWR | guest::O_CREAT | guest::O_EXCL | guest::O_APPEND | guest::O_CLOEXEC;
         v.create(
             CTX,
             9,
             c"new",
             0o4777,
             false,
-            flags as u32,
+            flags,
             0o022,
             Extensions::default(),
         )
@@ -248,7 +287,7 @@ fn links_special_files_and_xattrs_never_reach_the_proxy() {
         errno(view.link(CTX, 5, 2, c"l").err().unwrap()),
         libc::EPERM
     );
-    let mknod = view.mknod(CTX, 2, c"f", libc::S_IFIFO | 0o600, 0, 0, ext());
+    let mknod = view.mknod(CTX, 2, c"f", libc::S_IFIFO as u32 | 0o600, 0, 0, ext());
     assert_eq!(errno(mknod.err().unwrap()), libc::EPERM);
     assert_eq!(
         errno(view.setxattr(CTX, 5, c"user.a", b"x", 0).unwrap_err()),
@@ -369,9 +408,34 @@ fn the_reported_owner_is_the_boundarys_worker_and_never_changes() {
     chmod.join().unwrap();
 }
 
+/// Linux: through the memfd bounce, 3 bytes a call. macOS (no memfd):
+/// sequential, as the vendored server's reader and writer always are.
 #[derive(Default)]
 struct Bytes(Vec<u8>, usize);
+#[cfg(target_os = "macos")]
+impl io::Read for Bytes {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = buf.len().min(self.0.len() - self.1).min(3);
+        buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+        self.1 += n;
+        Ok(n)
+    }
+}
+#[cfg(target_os = "macos")]
+impl io::Write for Bytes {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 impl ZeroCopyWriter for Bytes {
+    #[cfg(target_os = "macos")]
+    fn as_sequential_writer(&mut self) -> Option<&mut dyn io::Write> {
+        Some(self)
+    }
     fn write_from(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
         let mut buf = vec![0; count];
         f.read_exact_at(&mut buf, off)?;
@@ -380,6 +444,10 @@ impl ZeroCopyWriter for Bytes {
     }
 }
 impl ZeroCopyReader for Bytes {
+    #[cfg(target_os = "macos")]
+    fn as_sequential_reader(&mut self) -> Option<&mut dyn io::Read> {
+        Some(self)
+    }
     fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
         let n = count.min(self.0.len() - self.1).min(3);
         f.write_all_at(&self.0[self.1..self.1 + n], off)?;
@@ -603,7 +671,20 @@ fn a_name_over_255_bytes_fails_alone_and_the_stream_stays_up() {
 #[test]
 fn a_reader_fault_mid_frame_sends_abort_after_the_frame_and_reads_on() {
     struct Whole(Vec<u8>);
+    #[cfg(target_os = "macos")]
+    impl io::Read for Whole {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = buf.len().min(self.0.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0.drain(..n);
+            Ok(n)
+        }
+    }
     impl ZeroCopyReader for Whole {
+        #[cfg(target_os = "macos")]
+        fn as_sequential_reader(&mut self) -> Option<&mut dyn io::Read> {
+            Some(self)
+        }
         fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
             f.write_all_at(&self.0[..count], off)?;
             Ok(count)
@@ -740,19 +821,39 @@ fn the_readers_abort_never_blocks_on_a_full_stream() {
         )
     };
     assert_eq!(got, 0);
+    #[cfg(target_os = "linux")]
     let queued = || {
         let mut n: libc::c_int = 0;
         // SAFETY: TIOCOUTQ writes one int: the bytes the send buffer holds.
         assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) }, 0);
         n
     };
+    // macOS: a Unix stream queues at the receiver (the sender's SO_NWRITE
+    // stays 0); the bytes the peer has not read yet.
+    #[cfg(target_os = "macos")]
+    let unread = std::os::fd::AsRawFd::as_raw_fd(&peer);
+    #[cfg(target_os = "macos")]
+    let queued = || {
+        let mut n: libc::c_int = 0;
+        // SAFETY: FIONREAD writes one int: the bytes ready to read.
+        assert_eq!(unsafe { libc::ioctl(unread, libc::FIONREAD, &mut n) }, 0);
+        n
+    };
     let mut calls = Vec::new();
-    while queued() < sndbuf {
+    #[cfg_attr(target_os = "linux", allow(unused_labels))]
+    'fill: while queued() < sndbuf {
         let before = queued();
         let v = view.clone();
         calls.push(thread::spawn(move || v.getattr(CTX, 6, None).unwrap_err()));
         let start = std::time::Instant::now();
         while queued() == before {
+            // macOS counts mbufs, not bytes: the stream is full before
+            // SO_SNDBUF bytes wait; a request that does not arrive is
+            // blocked on it.
+            #[cfg(target_os = "macos")]
+            if before > 0 && start.elapsed() > Duration::from_millis(500) {
+                break 'fill;
+            }
             assert!(
                 start.elapsed() < Duration::from_secs(5),
                 "a request is sent"

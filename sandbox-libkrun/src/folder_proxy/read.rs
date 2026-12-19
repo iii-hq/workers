@@ -1,6 +1,8 @@
 //! C: LOOKUP, FORGET, GETATTR, OPEN, READ, RELEASE, OPENDIR, READDIR,
 //! RELEASEDIR, STATFS. Every op re-walks its node from the folder's root
-//! (`Tree::walk`); a listing shows only what LOOKUP admits.
+//! (`Tree::walk`); a listing shows only what LOOKUP admits. macOS (R8): a
+//! listing pages from a directory stream (`sys::DirFd`), and an entry the
+//! proxy may not open (no permission) is not listed.
 use super::sys;
 use super::tree::{Errno, Folder, Tree};
 use iii_filesystem::tree_proto::{
@@ -16,7 +18,7 @@ const OPEN_FLAGS: u32 = (libc::O_ACCMODE | libc::O_APPEND | libc::O_TRUNC) as u3
 fn top() -> Attr {
     Attr {
         node: TOP,
-        mode: libc::S_IFDIR | 0o555,
+        mode: sys::mode::S_IFDIR | 0o555,
         nlink: 2,
         blksize: 4096,
         ..Attr::default()
@@ -182,6 +184,7 @@ fn encoded(name: &[u8]) -> usize {
 }
 
 /// One `getdents64` batch of `dir`: `(d_ino, d_off, name)`. Empty = end.
+#[cfg(target_os = "linux")]
 fn batch(dir: &OwnedFd, buf: &mut [u8]) -> Result<Vec<(u64, u64, Vec<u8>)>, Errno> {
     // SAFETY: a writable buffer of the stated length.
     let n = unsafe {
@@ -215,6 +218,7 @@ fn batch(dir: &OwnedFd, buf: &mut [u8]) -> Result<Vec<(u64, u64, Vec<u8>)>, Errn
 
 /// A page of what LOOKUP admits, from `cookie` (a `d_off`; 0 = the start),
 /// at most `max` bytes. An empty page is the end.
+#[cfg(target_os = "linux")]
 pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Reply, Errno> {
     let max = (max as usize).min(MAX_DIR_PAGE);
     if max < encoded(&[0; MAX_NAME]) {
@@ -247,9 +251,42 @@ pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Re
     }
 }
 
+/// macOS: a page of what LOOKUP admits from the handle's stream
+/// (`sys::DirFd`): cookie `n` resumes after its entry `n`. At most `max`
+/// bytes; an empty page is the end.
+#[cfg(target_os = "macos")]
+pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Reply, Errno> {
+    let max = (max as usize).min(MAX_DIR_PAGE);
+    if max < encoded(&[0; MAX_NAME]) {
+        return Err(libc::EINVAL);
+    }
+    let (_, dir) = t.dir(handle)?;
+    let mut dir = dir.lock().unwrap_or_else(|e| e.into_inner());
+    // A removed directory: Linux's own answer (ENOENT); APFS's is ESTALE.
+    let removed = |e| if e == libc::ESTALE { libc::ENOENT } else { e };
+    dir.seek(cookie).map_err(removed)?;
+    let mut page = Vec::new();
+    let mut used = 0;
+    while let Some((ino, name)) = dir.peek().map_err(removed)?.cloned() {
+        let next = dir.pos() + 1;
+        let Some(entry) = listed(t, &dir.fd, (ino, next, name))? else {
+            dir.advance();
+            continue;
+        };
+        if used + encoded(&entry.name) > max {
+            break;
+        }
+        used += encoded(&entry.name);
+        page.push(entry);
+        dir.advance();
+    }
+    Ok(Reply::Dir(page))
+}
+
 /// One host entry `(d_ino, d_off, name)` as READDIR shows it. `None`: `.`,
 /// `..`, a name over `MAX_NAME` bytes (the codec cannot send it), hidden,
-/// or gone since the listing.
+/// or gone since the listing. macOS: also an entry the proxy may not open
+/// (no `O_PATH`: `EACCES`); LOOKUP of it fails too.
 fn listed(
     t: &Tree,
     dir: &OwnedFd,
@@ -262,6 +299,13 @@ fn listed(
         Ok(Some(fd)) if sys::stat(fd.as_fd())?.is_dir() => libc::DT_DIR,
         Ok(Some(_)) => libc::DT_REG,
         Ok(None) | Err(errno::HIDDEN) => return Ok(None),
+        // No search or read permission for the probe: not listed.
+        #[cfg(target_os = "macos")]
+        Err(libc::EACCES) => return Ok(None),
+        // Seatbelt: the root's path rule missed (a host rename of the
+        // root). Fail closed, as stale.
+        #[cfg(target_os = "macos")]
+        Err(libc::EPERM) => return Err(errno::STALE),
         Err(e) => return Err(e),
     };
     Ok(Some(DirEntry {
@@ -292,6 +336,12 @@ pub(super) fn statfs(t: &Tree, node: u64) -> Result<Reply, Errno> {
     }
     // SAFETY: fstatfs succeeded.
     let s = unsafe { s.assume_init() };
+    #[cfg(target_os = "linux")]
+    let (namelen, frsize) = (s.f_namelen as u32, s.f_frsize as u32);
+    // macOS `statfs` has neither: APFS names are at most 255 bytes, and a
+    // fragment is a block.
+    #[cfg(target_os = "macos")]
+    let (namelen, frsize) = (MAX_NAME as u32, s.f_bsize);
     Ok(Reply::Statfs(Statfs {
         blocks: s.f_blocks as u64,
         bfree: s.f_bfree as u64,
@@ -299,8 +349,8 @@ pub(super) fn statfs(t: &Tree, node: u64) -> Result<Reply, Errno> {
         files: s.f_files as u64,
         ffree: s.f_ffree as u64,
         bsize: s.f_bsize as u32,
-        namelen: s.f_namelen as u32,
-        frsize: s.f_frsize as u32,
+        namelen,
+        frsize,
     }))
 }
 

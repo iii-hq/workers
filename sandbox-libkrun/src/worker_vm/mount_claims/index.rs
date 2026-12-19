@@ -174,6 +174,43 @@ impl FolderRoot {
         Err(unknown())
     }
 
+    /// macOS (R8, C2): [`Self::of`] with `O_SEARCH` (no `O_PATH` there),
+    /// else a plain directory open; every step `O_NOFOLLOW`.
+    #[cfg(target_os = "macos")]
+    pub(in crate::worker_vm) fn of(pin: &File) -> Result<Self, SandboxError> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let up = |dir: &File, name: &std::ffi::CStr| {
+            let open = |flags| {
+                // SAFETY: a live directory fd and a C string.
+                let fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        flags | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                // SAFETY: openat gave us this fresh descriptor.
+                (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
+            };
+            open(libc::O_SEARCH)
+                .or_else(|| open(libc::O_RDONLY))
+                .ok_or_else(unknown)
+        };
+        let mut here = up(pin, c".")?;
+        let mut chain = vec![identity(here.as_fd())?];
+        while chain.len() <= LEVELS {
+            let parent = up(&here, c"..")?;
+            let id = identity(parent.as_fd())?;
+            if chain.last() == Some(&id) {
+                chain.reverse();
+                return Ok(Self { chain });
+            }
+            chain.push(id);
+            here = parent;
+        }
+        Err(unknown())
+    }
+
     /// The chain of the directory at `path`, opened with no read access
     /// (never a blocking FIFO open); `None` if it cannot be read.
     #[cfg(target_os = "linux")]
@@ -472,7 +509,7 @@ impl Witness {
 
     /// Rev 3.4: a host-admitted exact file, compared and audited by the host
     /// rules.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn host_leaf(path: &Path, pin: &PinnedMount) -> Result<Self, SandboxError> {
         let mut w = Self::pinned(path, pin)?;
         w.host = true;
@@ -569,7 +606,7 @@ impl Witness {
     }
 
     /// Rev 3.4: the control (the adapter base) against a host-admitted leaf.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn exclude_host_leaf(&self, leaf: &Self) -> Result<(), SandboxError> {
         self.host_rule(leaf, false)
     }

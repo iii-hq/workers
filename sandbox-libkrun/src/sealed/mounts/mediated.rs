@@ -15,9 +15,11 @@
 //! admitted by the host folder rules instead (`EligibleFiles::host`).
 use super::*;
 
+#[cfg(target_os = "linux")]
 /// The longest wait for a busy placement lock.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[cfg(target_os = "linux")]
 /// Retries a busy (EWOULDBLOCK) flock for `LOCK_WAIT`: the manager's fork window, a child holds the lock until its exec.
 /// Async, so the wait never stops the manager's single runtime thread.
 async fn lock(placement: &File) -> bool {
@@ -52,6 +54,7 @@ pub(crate) struct EligibleFiles {
 
 pub(crate) use super::HostFile;
 
+#[cfg(target_os = "linux")]
 fn tmpfs(fd: &File) -> bool {
     let mut buf = std::mem::MaybeUninit::uninit();
     // SAFETY: live descriptor and writable statfs output, read only on success.
@@ -61,6 +64,7 @@ fn tmpfs(fd: &File) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Rev 3.6e: a pin in the placement may have group rw (a umask 002 user's
 /// file); the 0700 placement keeps the group out. It is a regular file of
 /// this euid with owner rw and one link, without exec, set-ID, sticky or o+w
@@ -74,6 +78,7 @@ fn placement_pin(m: &std::fs::Metadata, uid: u32) -> bool {
         && mode & 0o7113 == 0
 }
 
+#[cfg(target_os = "linux")]
 fn view(fd: &File) -> Result<u64> {
     let mut buf = std::mem::MaybeUninit::uninit();
     // SAFETY: empty path selects the live fd; read initialized output only on success.
@@ -100,6 +105,9 @@ impl EligibleFiles {
         &self.pins
     }
 
+    /// Linux only: the private tmpfs placement (R8: macOS has the managed
+    /// route alone).
+    #[cfg(target_os = "linux")]
     /// `manager` is mandatory; `other` includes every other configured state root.
     /// The independently retained project directory is privileged host input only.
     pub(crate) async fn admit(
@@ -228,6 +236,7 @@ impl EligibleFiles {
     }
 
     /// The placement folder the files are directly in.
+    #[cfg(target_os = "linux")]
     pub(crate) fn placement_dir(&self) -> Option<&Path> {
         self.placement.as_ref().map(|(_, label)| label.as_path())
     }
@@ -247,7 +256,7 @@ impl EligibleFiles {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};

@@ -1,15 +1,33 @@
-//! C: the proxy's host calls. Every open is `openat2` beneath a held
-//! directory that follows no link and crosses no mount.
+//! C: the proxy's host calls. Every open is beneath a held directory,
+//! follows no link and crosses no mount. Linux: one `openat2`. macOS (R8):
+//! one `openat` per plain name, the device checked at each step
+//! (`sys/macos.rs`).
 use super::tree::Errno;
+#[cfg(target_os = "linux")]
 use std::ffi::CString;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::BorrowedFd;
+use std::os::fd::OwnedFd;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::{O_PATH, open, stat};
+
+/// The object itself, not its data. Linux: `O_PATH`. macOS has none: see
+/// `macos::O_PATH`.
+#[cfg(target_os = "linux")]
+pub(super) const O_PATH: i32 = libc::O_PATH;
 
 /// Never leave the start directory, follow a link or cross a mount.
+#[cfg(target_os = "linux")]
 const RESOLVE: u64 = libc::RESOLVE_BENEATH
     | libc::RESOLVE_NO_SYMLINKS
     | libc::RESOLVE_NO_XDEV
     | libc::RESOLVE_NO_MAGICLINKS;
 /// `openat2` asks for a retry when a rename raced the walk.
+#[cfg(target_os = "linux")]
 const RETRIES: usize = 8;
 
 pub(super) fn errno() -> Errno {
@@ -20,6 +38,7 @@ pub(super) fn errno() -> Errno {
 
 /// `openat2(dir, path, flags | O_CLOEXEC, mode)` with `RESOLVE`. `path` is
 /// relative; `.` names `dir` itself.
+#[cfg(target_os = "linux")]
 pub(super) fn open(
     dir: BorrowedFd<'_>,
     path: &[u8],
@@ -62,6 +81,30 @@ pub(super) fn open(
     Err(libc::EAGAIN)
 }
 
+/// `mode_t` is `u32` on Linux and `u16` on macOS; a mode here is `u32`.
+#[allow(clippy::unnecessary_cast)]
+pub(super) mod mode {
+    pub(in crate::folder_proxy) const S_IFMT: u32 = libc::S_IFMT as u32;
+    pub(in crate::folder_proxy) const S_IFDIR: u32 = libc::S_IFDIR as u32;
+    pub(in crate::folder_proxy) const S_IFREG: u32 = libc::S_IFREG as u32;
+    pub(in crate::folder_proxy) const S_ISUID: u32 = libc::S_ISUID as u32;
+    pub(in crate::folder_proxy) const S_ISGID: u32 = libc::S_ISGID as u32;
+}
+
+/// An OPENDIR directory. Linux: its fd (the `getdents64` offset is the
+/// READDIR cookie). macOS: its fd and the stream READDIR pages from.
+#[cfg(target_os = "linux")]
+pub(super) type DirFd = OwnedFd;
+/// The `DirFd` of an OPENDIR directory.
+pub(super) fn dir_fd(fd: OwnedFd) -> DirFd {
+    #[cfg(target_os = "linux")]
+    return fd;
+    #[cfg(target_os = "macos")]
+    return DirFd::from(fd);
+}
+#[cfg(target_os = "macos")]
+pub(super) use macos::DirFd;
+
 /// The identity and attributes of an object, never following a link.
 #[derive(Clone, Copy)]
 pub(super) struct Stat {
@@ -74,22 +117,24 @@ pub(super) struct Stat {
     pub(super) atime: (i64, u32),
     pub(super) mtime: (i64, u32),
     pub(super) ctime: (i64, u32),
-    /// The root of a mount (an inner mount of a folder).
+    /// The root of a mount (an inner mount of a folder). macOS: always
+    /// false; `open` refuses a mount at each step (`EXDEV`).
     pub(super) mount_root: bool,
 }
 impl Stat {
     pub(super) fn kind(&self) -> u32 {
-        self.mode & libc::S_IFMT
+        self.mode & mode::S_IFMT
     }
     pub(super) fn is_dir(&self) -> bool {
-        self.kind() == libc::S_IFDIR
+        self.kind() == mode::S_IFDIR
     }
     pub(super) fn is_file(&self) -> bool {
-        self.kind() == libc::S_IFREG
+        self.kind() == mode::S_IFREG
     }
 }
 
 /// `statx(fd, "", AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)`.
+#[cfg(target_os = "linux")]
 pub(super) fn stat(fd: BorrowedFd<'_>) -> Result<Stat, Errno> {
     let mut x = std::mem::MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: an empty C path, a writable output read only on success.

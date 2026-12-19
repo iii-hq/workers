@@ -40,12 +40,12 @@ enum Phase {
 pub(super) type Completion = Option<Result<(), &'static str>>;
 
 /// The loss signal of one folder lease, as the process watches it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 trait Liveness: Send + Sync {
     fn live(&self) -> bool;
     fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl Liveness for proxy::Lease {
     fn live(&self) -> bool {
         proxy::Lease::live(self)
@@ -61,13 +61,13 @@ pub(crate) struct Process {
     /// Every folder lease of the run, in plan order. Weak: a lease and its
     /// end proof live with the proxy's owner and do not outlive its drain;
     /// a dropped lease reads as lost.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     folders: std::sync::OnceLock<Vec<std::sync::Weak<dyn Liveness>>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     exact_owner: std::sync::OnceLock<std::sync::Weak<crate::sealed::exact_file::Owner>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     exact_ordered: std::sync::atomic::AtomicBool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     exact_failure: std::sync::OnceLock<watch::Receiver<bool>>,
     #[cfg(test)]
     pub(super) staging_gate: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -84,6 +84,10 @@ pub(crate) struct Process {
 }
 
 pub(super) struct Waiter {
+    /// macOS: the boot owner's pid once spawned (`Waiter::boot_spawned`),
+    /// for the exact files' end proof (`order_exact`).
+    #[cfg(sealed_hvf)]
+    boot_pid: Arc<std::sync::OnceLock<libc::pid_t>>,
     #[cfg(target_os = "linux")]
     leaf: Option<crate::cli::sealed_jail::drain::LeafDrain>,
     #[cfg(target_os = "linux")]
@@ -141,6 +145,73 @@ impl Waiter {
     }
 }
 
+/// macOS (R8, C2): no jail and no drain witness (the boot owner writes
+/// none there). The boot owner holds a copy of the lanes until it exits
+/// (after the VMM's reap), so an orderly end reaches the owner only at
+/// that exit. A lane that ends while the boot owner still runs (the VMM
+/// shut it), or whose boot owner has not exited within `BOOT_EXIT_PROOF`,
+/// is a provider loss, as on Linux. A stop revokes at once (`false`), as
+/// the VM on Linux.
+#[cfg(sealed_hvf)]
+impl Waiter {
+    pub(super) fn order_exact(
+        &self,
+        owner: &crate::sealed::exact_file::Owner,
+        _scratch: &Path,
+        _run: &SealRun,
+    ) -> Result<bool, SandboxError> {
+        let pid = self.boot_pid.clone();
+        owner
+            .end_when(move || {
+                let Some(&pid) = pid.get() else {
+                    return false;
+                };
+                let end = std::time::Instant::now() + BOOT_EXIT_PROOF;
+                loop {
+                    if boot_exited(pid) {
+                        return true;
+                    }
+                    if std::time::Instant::now() >= end {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+            .map_err(boot_error)?;
+        Ok(false)
+    }
+    /// The boot owner is spawned: its pid, before it reads its plan.
+    pub(super) fn boot_spawned(&self, pid: libc::pid_t) {
+        let _ = self.boot_pid.set(pid);
+    }
+}
+
+/// How long a lane's end waits for the boot owner's exit: its descriptors
+/// close in that exit, just before it can be waited for. Short, so a VMM
+/// that shuts a lane and then ends seldom reads as an orderly end.
+#[cfg(sealed_hvf)]
+const BOOT_EXIT_PROOF: Duration = Duration::from_millis(500);
+
+/// The child `pid` has exited (a zombie, or reaped already); never reaps.
+#[cfg(sealed_hvf)]
+fn boot_exited(pid: libc::pid_t) -> bool {
+    // SAFETY: a zeroed siginfo_t is valid; waitid writes it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a pid of our own child and a siginfo_t we own.
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    match r {
+        0 => info.si_pid != 0,
+        _ => std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD),
+    }
+}
+
 impl Process {
     pub(super) fn new() -> (Arc<Self>, Waiter) {
         let (stop, receiver) = watch::channel(false);
@@ -151,11 +222,11 @@ impl Process {
                 start_hint: std::sync::atomic::AtomicU8::new(
                     crate::sealed::start_failure::StartCode::Unclassified as u8,
                 ),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 exact_owner: Default::default(),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 exact_ordered: Default::default(),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 exact_failure: Default::default(),
                 #[cfg(test)]
                 staging_gate: Mutex::new(None),
@@ -163,7 +234,7 @@ impl Process {
                 ended_at: Default::default(),
                 phase: Mutex::new(Phase::Starting),
                 ending: Default::default(),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 folders: Default::default(),
                 external_stop: watch::channel(false).0,
                 lost_end: watch::channel(false).0,
@@ -175,6 +246,8 @@ impl Process {
                 leaf: None,
                 #[cfg(target_os = "linux")]
                 jail_drain: None,
+                #[cfg(sealed_hvf)]
+                boot_pid: Default::default(),
                 stop: receiver,
                 finished: done,
             },
@@ -183,7 +256,7 @@ impl Process {
 
     /// Every folder lease of the run: live while all are live (an orderly
     /// end included); lost at the first loss.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn watch_folders(&self, healths: &[Arc<proxy::Lease>]) -> Result<(), SandboxError> {
         let healths: Vec<Arc<dyn Liveness>> = healths
             .iter()
@@ -191,7 +264,7 @@ impl Process {
             .collect();
         self.watch_live(&healths)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     fn watch_live(&self, healths: &[Arc<dyn Liveness>]) -> Result<(), SandboxError> {
         if healths.is_empty() || !healths.iter().all(|h| h.live()) {
             return Err(closed());
@@ -215,7 +288,7 @@ impl Process {
         }
         Ok(())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     /// `ordered` (`Waiter::order_exact`): a jail run, whose stop revokes the
     /// owner only after the boot owner is reaped (the launcher's unmount
     /// receipt), never in `teardown`. Owner failure still revokes at once.
@@ -238,7 +311,7 @@ impl Process {
     /// (a revoke or the boot owner's drain proof never sets it). A folder
     /// proxy's health is not: it ends with the run.
     fn exact_failed(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if let Some(s) = self.exact_failure.get() {
             return *s.borrow();
         }
@@ -246,11 +319,11 @@ impl Process {
     }
     /// The exact owner has not failed and every folder lease is live.
     pub(super) fn provider_live(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if self.exact_failure.get().is_some_and(|s| *s.borrow()) {
             return false;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if let Some(folders) = self.folders.get() {
             return folders
                 .iter()
@@ -260,7 +333,7 @@ impl Process {
     }
     /// The first loss of any provider: the exact owner or one folder lease.
     pub(super) async fn provider_lost(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         {
             let exact = async {
                 match self.exact_failure.get() {
@@ -283,7 +356,7 @@ impl Process {
             };
             tokio::select! { () = exact => (), () = folders => () }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
         std::future::pending().await
     }
     #[cfg(target_os = "linux")]
@@ -405,7 +478,7 @@ impl Process {
     // not cancel the waiter about to receive the trusted, redacted reason.
     fn teardown(&self) {
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Closed;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if let Some(owner) = self.exact_owner.get().and_then(std::sync::Weak::upgrade)
             && (!self
                 .exact_ordered
@@ -446,6 +519,8 @@ pub(super) fn supervise_child(
     let (reaped, reap) = oneshot::channel();
     let Waiter {
         mut stop,
+        #[cfg(sealed_hvf)]
+            boot_pid: _,
         finished,
         #[cfg(target_os = "linux")]
         leaf,
@@ -486,7 +561,7 @@ pub(super) fn supervise_child(
             BOOT_STOP_GRACE,
             ordered,
             || {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 grants.invalidate();
             },
         )

@@ -9,9 +9,7 @@
 //! disk and irqchip settings differ.
 use super::attempting;
 use super::{VmStage, unsupported};
-#[cfg(sealed_vmm_abi)]
 use crate::sealed::handoff::ReceivedGrants;
-#[cfg(sealed_vmm_abi)]
 use iii_supervisor::sealed_gate::MountSpec;
 
 pub(super) mod cmdline;

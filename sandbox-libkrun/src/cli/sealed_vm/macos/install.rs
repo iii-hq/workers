@@ -13,11 +13,19 @@
 //! same lock ([`Vmm`]): a kill never reaches a pid that was reaped and
 //! reused.
 //!
-//! R8: folders and exact files come with the folder proxy (agent C2); until
-//! then a plan with any of them is refused, typed, before any VMM resource.
-//! The workspace snapshot is a staged folder the VMM reads from its held
-//! descriptor (`macos/snapshot.rs`).
-use super::super::common::{cmdline, config::Config, startup};
+//! Folders and exact files reach the VMM as on Linux (`GrantPlan`): the
+//! proxy's TreeFs stream and the exact lanes, kept at their numbers. No
+//! drain witness here: this process holds its own copy of the lanes until
+//! it exits, so the manager sees their end only then, or earlier when the
+//! VMM shuts them (a loss). It proves the end by this process's exit
+//! (`Waiter::order_exact`). The workspace snapshot is a staged folder the
+//! VMM reads from its held descriptor (`macos/snapshot.rs`).
+use super::super::common::{
+    cmdline,
+    config::Config,
+    grants::{self, GrantPlan},
+    startup,
+};
 use super::super::{VMM_MODE, VmStage, attempting, unsupported};
 use crate::sealed::boot_plan::{BootPlan, Lower};
 use crate::sealed::handoff::ReceivedGrants;
@@ -257,18 +265,18 @@ pub(in crate::cli::sealed_vm) async fn install(
         ));
     };
     attempting(VmStage::GrantPlan);
-    let no_grants = matches!(&received, ReceivedGrants::Files(files) if files.is_empty())
-        && plan.folders.is_empty()
-        && plan.mediated_files.is_empty();
-    if !no_grants {
-        return Err(unsupported(
-            "the sealed VM on macOS has no folder or file grants yet",
-        ));
-    }
-    drop(received);
+    // Held to this process's exit, never closed before: close-on-exec, so
+    // no child gets it (the VMM's inventory would refuse it too).
+    std::mem::forget(grants::exact_lanes(&received)?);
+    let GrantPlan {
+        mut specs,
+        exact,
+        folders,
+        keep: grants,
+    } = GrantPlan::prepare(&plan.folders, &plan.mediated_files, received)?;
     cmdline::check(
         &cmdline::planned_env(&run.seal_id, &work.workdir, work.memory_mib),
-        0,
+        usize::from(exact.is_some()) + usize::from(folders.is_some()),
     )
     .map_err(io::Error::other)?;
     attempting(VmStage::GuestEnvironment);
@@ -389,15 +397,14 @@ pub(in crate::cli::sealed_vm) async fn install(
         hidden: plan.hidden_dirs,
         lower: lower.as_raw_fd(),
         workspace: workspace.as_ref().map(AsRawFd::as_raw_fd),
-        exact: None,
-        folders: None,
+        exact,
+        folders,
     };
     cfg.validate()?;
-    let specs: Vec<_> = cfg
-        .workspace
-        .map(|_| iii_supervisor::sealed_gate::MountSpec::source_snapshot())
-        .into_iter()
-        .collect();
+    // F2 order: the folders, the exact files, then the snapshot.
+    if cfg.workspace.is_some() {
+        specs.push(iii_supervisor::sealed_gate::MountSpec::source_snapshot());
+    }
     let frame = cfg.encode()?;
     // The VMM's stdin (the frame) and stdout (the progress bytes).
     let (setup_read, setup_write) = platform::pipe()?;
@@ -433,6 +440,8 @@ pub(in crate::cli::sealed_vm) async fn install(
         let keep: Vec<_> = keep
             .into_iter()
             .chain(workspace.map(|(dir, n)| (dir.as_fd(), n)))
+            // The grant devices (TreeFs stream, exact lanes) keep their own.
+            .chain(grants.iter().map(|fd| (fd.as_fd(), fd.as_raw_fd())))
             .collect();
         // Its own group: if this boot owner dies before the resume, the
         // suspended VMM's group is orphaned and the kernel ends it
@@ -464,6 +473,7 @@ pub(in crate::cli::sealed_vm) async fn install(
         workspace,
         setup_read,
         status_write,
+        grants,
     ));
     let pid = child.id();
     let vmm = Arc::new(Vmm(Mutex::new(child)));
