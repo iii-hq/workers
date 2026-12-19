@@ -128,8 +128,10 @@ pub(super) unsafe fn take(control: RawFd, mounts: RawFd) -> io::Result<Endpoints
     let endpoints = unsafe {
         Endpoints::from_boot_fds(OwnedFd::from_raw_fd(control), OwnedFd::from_raw_fd(mounts))
     }?;
-    // The protocol only uses unnamed, connected pairs. A listener, unconnected
-    // datagram socket or named local service isn't a private exec handoff.
+    // The protocol only uses unnamed, connected pairs. A listener or named
+    // local service isn't a private exec handoff. On macOS an unbound,
+    // unconnected datagram socket also passes (`datagram_peer_unnamed`): no
+    // one can send to it, so its receive times out.
     if !endpoints.control.peer_addr()?.is_unnamed()
         || !endpoints.control.local_addr()?.is_unnamed()
         || !datagram_peer_unnamed(&endpoints.mounts)?
@@ -160,15 +162,22 @@ mod tests {
     use std::os::unix::net::{UnixDatagram, UnixStream};
 
     /// The grant datagrams are queued and the spawner's end is closed before
-    /// the boot owner checks its end: still a private pair, on every host.
+    /// the boot owner checks its end: it passes and keeps its queue, on every
+    /// host. Linux still refuses an unbound, unconnected socket.
     #[test]
-    fn a_mounts_pair_whose_spawner_end_closed_is_still_private() {
+    fn a_mounts_end_whose_spawner_end_closed_passes_and_keeps_its_queue() {
         let (child, parent) = UnixDatagram::pair().unwrap();
         parent.send(b"MFD1").unwrap();
         drop(parent);
         assert!(datagram_peer_unnamed(&child).unwrap());
         let mut buf = [0u8; 4];
         assert_eq!(child.recv(&mut buf).unwrap(), 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_refuses_an_unconnected_datagram_end() {
+        assert!(datagram_peer_unnamed(&UnixDatagram::unbound().unwrap()).is_err());
     }
 
     #[test]

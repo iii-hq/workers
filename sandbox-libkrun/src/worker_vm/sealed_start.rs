@@ -1002,6 +1002,9 @@ impl WorkerVms {
             Err(e) => {
                 let provider_lost = !process.provider_live();
                 let drained = grants.drain().await;
+                // No boot child will take them: close after the drain (macOS).
+                #[cfg(sealed_hvf)]
+                grants.sent.clear();
                 // An undrained run keeps its staging folder: its records let a
                 // later adapter prove the end (`mount_claims::ended`).
                 let scratch_clean = drained && remove_entry(&scratch).is_ok();
