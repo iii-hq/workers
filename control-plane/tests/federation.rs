@@ -121,10 +121,16 @@ async fn world() -> Option<World> {
     })
     .start(move |request: StartRequest| {
         let refuse = request.input["command"] == "refuse-me";
+        let crash = request.input["command"] == "crash-me";
         starts.lock().unwrap().starts.push(request);
         async move {
+            if crash {
+                return Err(Error::Handler("database is locked".into()));
+            }
             if refuse {
-                return Err(Error::Handler("no default model".into()));
+                return Err(Error::Handler(
+                    "invalid_input: this machine has no default model".into(),
+                ));
             }
             Ok::<_, Error>(StartResponse {
                 external_id: "job-from-cloud".into(),
@@ -995,9 +1001,21 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
     assert!(
         refusal["result"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("no default model")),
+            .is_some_and(|m| m == "this machine has no default model"),
         "{refusal}"
     );
+    // A provider that crashes is a failure, not a refusal of the input.
+    let crash = w
+        .offer(
+            "w-crash",
+            "shell.job",
+            "p1",
+            "machine",
+            &json!({ "command": "crash-me" }),
+        )
+        .await;
+    assert_eq!(crash["status"], "failed", "{crash}");
+    assert_eq!(reason(&crash), "start_failed");
     // What iii cloud asked is listed, refused ones too, with the reason and its text.
     let log = call(
         &w.person,
@@ -1013,6 +1031,7 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
     assert_eq!(refused["kind"], "work.offer");
     assert_eq!(refused["result"], "refused");
     assert_eq!(refused["reason"], "invalid_input");
+    assert_eq!(refused["detail"], "this machine has no default model");
     assert!(!refused["text"].as_str().unwrap().is_empty());
     assert!(refused["received_at"].as_i64().unwrap() > 0);
     let accepted = rows

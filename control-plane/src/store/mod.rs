@@ -17,7 +17,11 @@ pub const DB_FILE: &str = "control-plane.db";
 pub const DEFAULT_DATA_DIR: &str = "./data/control-plane";
 
 /// Migrations in order; the user_version after migration `n` is `n`.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema_2.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("schema_2.sql"),
+    include_str!("schema_3.sql"),
+];
 
 /// The columns [`summary_row`] reads.
 pub const SUMMARY_COLUMNS: &str =

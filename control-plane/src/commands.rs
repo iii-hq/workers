@@ -1091,7 +1091,7 @@ fn list_remote(
     let offset: usize = cursor.and_then(|c| c.parse().ok()).unwrap_or(0);
     store.with_conn(|conn| {
         let mut statement = conn.prepare(
-            "SELECT id, kind, target, issued_by, issued_at, status, reason, received_at, finished_at, activity_id
+            "SELECT id, kind, target, issued_by, issued_at, status, reason, received_at, finished_at, activity_id, detail
              FROM remote_commands ORDER BY received_at DESC, id LIMIT ?1 OFFSET ?2",
         )?;
         let rows = statement
@@ -1111,6 +1111,7 @@ fn list_remote(
                     "reason": reason, "text": reason.as_deref().map(remote_reason_text).unwrap_or(""),
                     "received_at": r.get::<_, Option<i64>>(7)?, "finished_at": r.get::<_, Option<i64>>(8)?,
                     "activity_id": r.get::<_, Option<String>>(9)?,
+                    "detail": r.get::<_, Option<String>>(10)?,
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
