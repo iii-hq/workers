@@ -83,6 +83,7 @@ pub fn upsert(
         return Ok(false);
     }
     let derived = graph::derive(record, &|id| rows::parent_info(conn, id));
+    crate::resources::usage::record(conn, record, derived.project_id.as_deref(), now)?;
     let rev = rows::next_rev(conn)?;
     rows::put(
         conn,

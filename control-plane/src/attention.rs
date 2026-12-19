@@ -162,6 +162,52 @@ pub async fn orphan(ctx: &Arc<Ctx>, activity_id: &str, why: &str) -> Result<(), 
     .await
 }
 
+/// Prefix of the ids of the pressure episodes' items.
+const PRESSURE_PREFIX: &str = "control-plane:resource_warning:pressure:";
+
+/// Closes every open item of ours whose id starts with `prefix`.
+pub async fn resolve_prefix(ctx: &Ctx, prefix: &str, by: &Authority) {
+    let open: Vec<String> = ctx
+        .store
+        .with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id FROM attention WHERE source = 'control-plane' AND state = 'open' AND substr(id, 1, ?2) = ?1",
+            )?;
+            statement
+                .query_map(params![prefix, prefix.len() as i64], |r| r.get::<_, String>(0))?
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in open {
+        close_and_tell(ctx, &id, by, "resolved").await;
+    }
+}
+
+/// The machine's pressure changed level (§6.3): the item of the episode that
+/// ended closes, and `warning` or `critical` opens a new one.
+pub async fn pressure_changed(ctx: &Arc<Ctx>, level: &str, at: i64) {
+    resolve_prefix(ctx, PRESSURE_PREFIX, &Authority::local_user()).await;
+    let severity = match level {
+        "critical" => AttentionSeverity::Critical,
+        "warning" => AttentionSeverity::Warning,
+        _ => return,
+    };
+    let mut record = item(
+        format!("{PRESSURE_PREFIX}{at}"),
+        None,
+        "resource_warning",
+        severity,
+        format!("The machine is under {level} memory pressure"),
+        "The system reports it, and background work competes with what you are doing.".into(),
+        vec![
+            action("pause_background", "Pause background work", Some("primary")),
+            action("dismiss", "Dismiss", None),
+        ],
+    );
+    record.created_at = at;
+    let _ = raise(ctx, record).await;
+}
+
 /// An activity that did not reach the state a command asked for.
 pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id: &str) {
     let now = now_ms();
@@ -365,6 +411,18 @@ pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result
                 &PreviewRequest {
                     action: "stop".into(),
                     target: json!({ "activity_id": id }),
+                    include_shared: None,
+                    args: None,
+                },
+            )?;
+            Ok(json!({ "status": "preview", "preview": preview }))
+        }
+        ("resource_warning", "pause_background") => {
+            let preview = commands::preview(
+                ctx,
+                &PreviewRequest {
+                    action: "pause".into(),
+                    target: json!({ "selector": "background" }),
                     include_shared: None,
                     args: None,
                 },

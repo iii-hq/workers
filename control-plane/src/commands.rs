@@ -66,6 +66,8 @@ pub struct Info {
     pub parent_id: Option<String>,
     pub project_id: Option<String>,
     pub process: Option<ProcessIdentity>,
+    /// Memory the last resource sample measured, when it did.
+    pub rss_bytes: Option<u64>,
 }
 
 impl Info {
@@ -81,7 +83,7 @@ pub fn info(conn: &Connection, id: &str) -> rusqlite::Result<Option<Info>> {
     conn.query_row(
         "SELECT id, COALESCE(name,''), COALESCE(label,''), COALESCE(kind,''), COALESCE(provider,''),
                 COALESCE(namespace,'default'), COALESCE(external_id,''), COALESCE(management,'managed'),
-                COALESCE(observed_state,''), reason, capabilities, parent_id, project_id, process
+                COALESCE(observed_state,''), reason, capabilities, parent_id, project_id, process, rss_bytes
          FROM activities WHERE id = ?1",
         [id],
         |row| {
@@ -102,6 +104,7 @@ pub fn info(conn: &Connection, id: &str) -> rusqlite::Result<Option<Info>> {
                 parent_id: row.get(11)?,
                 project_id: row.get(12)?,
                 process: process.and_then(|t| serde_json::from_str(&t).ok()),
+                rss_bytes: row.get::<_, Option<i64>>(14)?.map(|b| b as u64),
             })
         },
     )
@@ -352,6 +355,13 @@ pub fn plan(
 }
 
 impl Plan {
+    /// What the activities the command touches hold in memory, as measured; `null`
+    /// when none was (no `system` worker, or nothing sampled yet).
+    pub fn memory_in_use_bytes(&self) -> Option<u64> {
+        let measured: Vec<u64> = self.will_apply.iter().filter_map(|i| i.rss_bytes).collect();
+        (!measured.is_empty()).then(|| measured.iter().sum())
+    }
+
     pub fn to_json(&self, preview_id: &str, expires_at: i64, authority: &Authority) -> Value {
         json!({
             "preview_id": preview_id, "plan_hash": self.plan_hash, "expires_at": expires_at,
@@ -368,7 +378,7 @@ impl Plan {
             "skipped": self.skipped.iter().map(|(i, why)| {
                 json!({ "activity_id": i.id, "name": i.name, "why": why })
             }).collect::<Vec<_>>(),
-            "memory_in_use_bytes": null,
+            "memory_in_use_bytes": self.memory_in_use_bytes(),
             "requires_approval": self.requires_approval,
             "authority": authority,
         })
@@ -643,9 +653,10 @@ fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Option<String
 /// The process of an activity whose provider cannot be asked (lost or gone).
 fn stop_through_system(item: &Info) -> Option<ProcessIdentity> {
     (item.reason.as_deref() == Some("provider_lost")
-        || item.reason.as_deref() == Some("provider_disconnected"))
-    .then(|| item.process.clone())
-    .flatten()
+        || item.reason.as_deref() == Some("provider_disconnected")
+        || item.provider == crate::resources::ports::PROVIDER)
+        .then(|| item.process.clone())
+        .flatten()
 }
 
 /// Checks the identity of every process involved, when the `system` worker

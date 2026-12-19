@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 use crate::config::SharedPolicy;
 use crate::ingest::{Applied, Emit};
+use crate::resources::Resources;
 use crate::store::Store;
 use crate::types::RunState;
 
@@ -15,6 +16,8 @@ pub struct Ctx {
     pub store: Store,
     pub policy: SharedPolicy,
     pub iii: Arc<IIIClient>,
+    /// What the last resource sample said.
+    pub resources: Resources,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -38,6 +41,7 @@ impl Ctx {
                 store,
                 policy,
                 iii,
+                resources: Resources::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,

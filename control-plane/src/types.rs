@@ -210,13 +210,7 @@ pub struct CommandsListResponse {
 
 // --- resources -------------------------------------------------------------
 
-/// What the machine can enforce: nothing hard in this release (§10, D29).
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct ResourceCapabilities {
-    pub hard_limits: bool,
-    pub admission: bool,
-    pub pressure: bool,
-}
+pub use crate::resources::ResourceCapabilities;
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ResourcesSummary {

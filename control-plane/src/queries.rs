@@ -532,7 +532,10 @@ pub fn explain(store: &Store, id: &str, scope: Option<&Scope>, now: i64) -> Resu
                 "text": reason_text(code, by.as_deref()),
             },
             "chain": chain,
-            "resources": { "cpu_percent": null, "rss_bytes": null, "ports": row["local_port_targets"] },
+            "resources": {
+                "cpu_percent": row["cpu_permille"].as_f64().map(|p| p / 10.0), "rss_bytes": row["rss_bytes"],
+                "ports": row["listening_ports"],
+            },
             "depends_on": describe(&depends_on),
             "dependents": describe(&dependents),
             "safe_to_stop": safe_to_stop,

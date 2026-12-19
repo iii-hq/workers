@@ -347,11 +347,36 @@ impl Default for AdmissionSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResourceSettings {
     /// List listening processes no activity claims (off by default).
     #[serde(default)]
     pub show_unmanaged_listeners: bool,
+    /// Seconds between samples while nobody watches but something runs (§6.1).
+    #[serde(default = "sample_interval")]
+    pub sample_interval_s: u32,
+    /// Seconds between samples while the Console watches.
+    #[serde(default = "sample_interval_observed")]
+    pub sample_interval_observed_s: u32,
+    /// Where the day of the cost budgets starts, in minutes east of UTC.
+    #[serde(default)]
+    pub day_offset_minutes: i32,
+}
+fn sample_interval() -> u32 {
+    30
+}
+fn sample_interval_observed() -> u32 {
+    5
+}
+impl Default for ResourceSettings {
+    fn default() -> Self {
+        Self {
+            show_unmanaged_listeners: false,
+            sample_interval_s: 30,
+            sample_interval_observed_s: 5,
+            day_offset_minutes: 0,
+        }
+    }
 }
 
 /// The grants the person gives the iii cloud (§7.10). All off by default.

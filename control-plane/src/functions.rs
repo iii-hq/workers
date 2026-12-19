@@ -20,7 +20,7 @@ use crate::config;
 use crate::ctx::Ctx;
 use crate::store::StoreError;
 use crate::types::*;
-use crate::{commands, ingest, providers, queries, recovery};
+use crate::{commands, ingest, providers, queries, recovery, resources};
 
 /// `status` is the reference function of the "only the control plane may call
 /// this" checks (§5.3): providers and `system::processes::stop` look for the
@@ -100,14 +100,6 @@ where
             .description(description)
             .private(),
     );
-}
-
-fn capabilities() -> ResourceCapabilities {
-    ResourceCapabilities {
-        hard_limits: false,
-        admission: false,
-        pressure: false,
-    }
 }
 
 pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
@@ -387,33 +379,33 @@ fn resources(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "resources::summary",
         "Machine pressure, usage per project and the top consumers.",
-        |_, _: Empty| {
-            Ok(ResourcesSummary {
-                machine: None,
-                by_project: vec![],
-                top: vec![],
-                ports: vec![],
-                cost_today: None,
-                capabilities: capabilities(),
-                system_worker: "missing".into(),
-            })
-        },
+        |ctx, _: Empty| resources::summary::summary(ctx, read_scope(ctx).as_ref()).map_err(db),
     );
     register(
         iii,
         ctx,
         "resources::usage",
         "CPU and memory over a window.",
-        |_, req: UsageRequest| {
-            let resolution = match req.window.as_str() {
-                "30m" => "raw",
-                "24h" => "minute",
-                _ => "hour",
-            };
-            Ok(UsageResponse {
-                series: vec![],
-                resolution: resolution.into(),
-            })
+        |ctx, req: UsageRequest| {
+            if let Some(scope) = read_scope(ctx) {
+                let allowed = match (&req.activity_id, &req.project_id) {
+                    (Some(id), _) => queries::get(&ctx.store, id, Some(&scope))
+                        .map_err(db)?
+                        .is_some(),
+                    (None, Some(project)) => scope.project_id.as_deref() == Some(project.as_str()),
+                    (None, None) => true,
+                };
+                if !allowed {
+                    return Err(not_found("activity"));
+                }
+            }
+            resources::summary::series(
+                ctx,
+                req.activity_id.as_deref(),
+                req.project_id.as_deref(),
+                &req.window,
+            )
+            .map_err(db)
         },
     );
     register(
@@ -524,7 +516,7 @@ fn state(iii: &IIIClient, ctx: &Arc<Ctx>) {
         |ctx, _: Empty| {
             Ok(PoliciesResponse {
                 effective: config::current(&ctx.policy),
-                enforceable: capabilities(),
+                enforceable: ctx.resources.capabilities(),
                 warnings: vec![],
             })
         },

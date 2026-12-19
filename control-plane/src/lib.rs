@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod providers;
 pub mod queries;
 pub mod recovery;
+pub mod resources;
 pub mod retention;
 pub mod store;
 pub mod types;

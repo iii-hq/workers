@@ -140,3 +140,32 @@ A lease is also released when its activity reaches a final state.
 Measured on the dev machine with 100 activities: idle CPU 0.2 %, RSS 29 MB, `activities::list` p95
 18 ms, event to `activities::get` p95 56 ms; 1000 activities recover in 0.2 s
 (`cargo test --test recovery -- --ignored --nocapture`).
+
+## Resources (phase 4)
+
+The `system` worker reads the machine; the control plane asks it once per tick
+(`system::processes::usage`) for every active activity with a process, and keeps the answer on the
+activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the series and in memory.
+
+| Situation | Tick |
+| --- | --- |
+| something observes `control-plane::on-resources-sampled` (the Console is open) | `resources.sample_interval_observed_s` (5) |
+| nobody observes, an active activity has a process, a memory budget is set, or `show_unmanaged_listeners` is on | `resources.sample_interval_s` (30) |
+| none of those | no sampling at all |
+
+* **Series**: `raw` (30 min), `minute` (24 h), `hour` (7 d) per activity and `_machine`, averaged as
+  samples arrive; `resources::usage {activity_id | project_id, window}` reads them.
+* **Ports**: a listening port belongs to the activity whose process tree holds the listener's pid (the
+  smallest tree wins). An activity that targets a local port *uses* the one that listens on it, which
+  *serves* it. With `resources.show_unmanaged_listeners` the listeners nobody owns appear as observed
+  `process.listener` activities (provider `ports`) that a person can adopt and stop.
+* **Pressure**: the level is the system's. macOS reports `normal|warning|critical`; Linux reports
+  `unknown` (plus `machine.memory_stall_percent`) and this worker never invents a threshold. A change of
+  level emits `on-resource-pressure` and, for `warning`/`critical`, opens a `resource_warning` item with
+  **Pause background work** (a preview).
+* **Usage**: the harness reports cumulative tokens and cost; the control plane stores the increases in
+  `usage_events` (an activity first seen long after it started counts from there). The budget day starts
+  at `resources.day_offset_minutes` east of UTC.
+* **Without `system`**: `resources::summary.system_worker` is `missing`, `memory_in_use_bytes` stays
+  null and ticks back off to 30 s. Everything else works.
+* `resources::summary.capabilities` is `system::capabilities` with `admission_control: true`.
