@@ -23,6 +23,8 @@ use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "support/required.rs"]
+mod required;
 
 struct Harness {
     iii: Child,
@@ -59,13 +61,17 @@ impl Drop for Harness {
 /// The worker's own resolver decides, so a machine whose only Chromium is a
 /// Playwright or downloaded copy runs these tests too.
 fn chromium_present() -> bool {
-    browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()).is_some()
+    required::required(
+        browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()),
+        "a Chromium",
+    )
+    .is_some()
 }
 
 /// Boot an engine and the worker, the worker seeded with `seed` (YAML
 /// under `browser:`). None when `iii` or a Chromium is missing.
 async fn boot(seed: &str) -> Option<Harness> {
-    let iii_bin = which::which("iii").ok()?;
+    let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
     if !chromium_present() || !private_home::in_child() {
         return None;
     }
