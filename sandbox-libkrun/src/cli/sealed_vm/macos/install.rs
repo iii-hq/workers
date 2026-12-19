@@ -15,17 +15,12 @@
 //!
 //! Folders and exact files reach the VMM as on Linux (`GrantPlan`): the
 //! proxy's TreeFs stream and the exact lanes, kept at their numbers. No
-//! drain witness here: this process holds its own copy of the lanes until
-//! it exits, so the manager sees their end only then, or earlier when the
-//! VMM shuts them (a loss). It proves the end by this process's exit
-//! (`Waiter::order_exact`). The workspace snapshot is a staged folder the
-//! VMM reads from its held descriptor (`macos/snapshot.rs`).
-use super::super::common::{
-    cmdline,
-    config::Config,
-    grants::{self, GrantPlan},
-    startup,
-};
+//! drain witness here: this process holds its own copy of the lanes and,
+//! after the VMM's reap or for a refusal before any VMM, writes the END
+//! frame on it (`ExactEnd`, `exact_file::end`), then closes it. The
+//! workspace snapshot is a staged folder the VMM reads from its held
+//! descriptor (`macos/snapshot.rs`).
+use super::super::common::{cmdline, config::Config, grants::GrantPlan, startup};
 use super::super::{VMM_MODE, VmStage, attempting, unsupported};
 use crate::sealed::boot_plan::{BootPlan, Lower};
 use crate::sealed::handoff::ReceivedGrants;
@@ -248,10 +243,61 @@ fn vmm_exit(status: ExitStatus) -> io::Result<()> {
     }
 }
 
+/// The exact files' end proof (`exact_file::end`), on this trusted boot
+/// owner's own copy of the lanes (close-on-exec, never in `keep`), taken
+/// before any refusal. Proved only for a refusal before the VMM exists
+/// (here) or the VMM's reap; nothing the guest controls holds this copy
+/// (the VMM can write an END of its own while it runs: `exact_file::end`).
+/// The END cannot be written on lanes the VMM shut (`Wire::break_off`): a
+/// loss for the owner, as on Linux.
 pub(in crate::cli::sealed_vm) async fn install(
     plan: BootPlan,
     received: ReceivedGrants,
     journal: Arc<SealJournal>,
+) -> io::Result<Box<dyn InstalledBackend>> {
+    let mut end = ExactEnd::take(&received)?;
+    let result = boot(plan, received, journal, &mut end).await;
+    if result.is_err()
+        && let Some(end) = end.take()
+    {
+        // Blocking: at most the END write and the ACK wait (`end.rs`).
+        let _ = tokio::task::spawn_blocking(move || end.prove()).await;
+    }
+    result
+}
+
+/// The END proof's inputs: the generation and this process's lane copy.
+struct ExactEnd {
+    generation: [u8; 32],
+    lanes: (UnixStream, UnixStream),
+}
+impl ExactEnd {
+    fn take(received: &ReceivedGrants) -> io::Result<Option<Self>> {
+        let ReceivedGrants::Mediated(grants) = received else {
+            return Ok(None);
+        };
+        grants
+            .files
+            .as_ref()
+            .map(|view| {
+                Ok(Self {
+                    generation: view.generation,
+                    lanes: (view.channels.0.try_clone()?, view.channels.1.try_clone()?),
+                })
+            })
+            .transpose()
+    }
+    /// END, the owner's ACK, then the lanes close. Blocking.
+    fn prove(self) {
+        let _ = crate::sealed::exact_file::prove_end(&self.generation, &self.lanes);
+    }
+}
+
+async fn boot(
+    plan: BootPlan,
+    received: ReceivedGrants,
+    journal: Arc<SealJournal>,
+    end: &mut Option<ExactEnd>,
 ) -> io::Result<Box<dyn InstalledBackend>> {
     attempting(VmStage::BootAssets);
     super::prerequisites()?;
@@ -265,9 +311,6 @@ pub(in crate::cli::sealed_vm) async fn install(
         ));
     };
     attempting(VmStage::GrantPlan);
-    // Held to this process's exit, never closed before: close-on-exec, so
-    // no child gets it (the VMM's inventory would refuse it too).
-    std::mem::forget(grants::exact_lanes(&received)?);
     let GrantPlan {
         mut specs,
         exact,
@@ -475,6 +518,8 @@ pub(in crate::cli::sealed_vm) async fn install(
         status_write,
         grants,
     ));
+    // From here the VMM's reap decides the exact files' proof.
+    let end = end.take();
     let pid = child.id();
     let vmm = Arc::new(Vmm(Mutex::new(child)));
     // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
@@ -484,6 +529,13 @@ pub(in crate::cli::sealed_vm) async fn install(
     let waiter = vmm.clone();
     let (written, recorded) = oneshot::channel();
     let reaped = tokio::task::spawn_blocking(move || {
+        // The VMM was the lanes' only other holder: once reaped, whatever
+        // its status, the END can say so. A failed wait proves nothing.
+        let proved = |status: &io::Result<ExitStatus>| {
+            if let (Ok(_), Some(end)) = (status, end) {
+                end.prove();
+            }
+        };
         if let Err(e) = record.spawned(pid) {
             waiter.kill();
             let status = waiter.wait();
@@ -491,6 +543,7 @@ pub(in crate::cli::sealed_vm) async fn install(
             if status.is_ok() {
                 let _ = record.forget();
             }
+            proved(&status);
             let _ = written.send(Err(e));
             output.finish(crate::sealed::output::DRAIN_WAIT);
             return Err(io::Error::other("the sealed VMM was not recorded"));
@@ -498,6 +551,7 @@ pub(in crate::cli::sealed_vm) async fn install(
         drop(record);
         let _ = written.send(Ok(()));
         let status = waiter.wait();
+        proved(&status);
         // The VMM was the only writer: its last bytes reach the log before the end.
         output.finish(crate::sealed::output::DRAIN_WAIT);
         status.and_then(vmm_exit)

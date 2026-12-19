@@ -5,12 +5,16 @@
 //! revocation and explicit drain. Neither a socket nor drain proves install.
 
 mod client;
+#[cfg(target_os = "macos")]
+mod end;
 mod export;
 mod host;
 
 pub(crate) use client::Client;
 #[cfg(sealed_hvf)]
 pub(crate) use client::require_idle;
+#[cfg(sealed_hvf)]
+pub(crate) use end::prove as prove_end;
 #[cfg_attr(sealed_hvf, allow(unused_imports))] // R8: the macOS manager lands with D.
 pub(crate) use host::Owner;
 

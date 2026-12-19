@@ -33,6 +33,9 @@ struct Channels {
     failure: tokio::sync::watch::Sender<bool>,
     // The peer's own proof of an orderly end, read when the lanes end.
     ended: std::sync::OnceLock<Ended>,
+    // macOS: the boot owner's END frame came (`end.rs`).
+    #[cfg(target_os = "macos")]
+    proved: Arc<AtomicBool>,
 }
 impl Channels {
     // Subscribe only to terminal events: SDK payload never wakes this waiter.
@@ -165,6 +168,11 @@ impl Channels {
     fn stop(&self, unexpected: bool) -> io::Result<()> {
         {
             let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
+            // macOS: a revoke that finds the lanes already ended without
+            // the END (the boot owner crashed) must not hide that loss
+            // before the hangup watch reports it.
+            #[cfg(target_os = "macos")]
+            let unexpected = unexpected || self.disconnected(0).unwrap_or(true);
             if !self.closed.swap(true, Ordering::SeqCst)
                 && unexpected
                 && !self.ended.get().is_some_and(|ended| ended())
@@ -244,6 +252,8 @@ impl Owner {
             admission: Mutex::new(()),
             failure: tokio::sync::watch::channel(false).0,
             ended: Default::default(),
+            #[cfg(target_os = "macos")]
+            proved: Default::default(),
         });
         let session = channels.clone();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -288,6 +298,14 @@ impl Owner {
             .ended
             .set(Box::new(ended))
             .map_err(|_| ERR(libc::EBUSY))
+    }
+    /// macOS: the lanes end in order only after the boot owner's END frame
+    /// (`end.rs`); any other end is a loss. Set before the peer gets the
+    /// lanes.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn end_on_frame(&self) -> io::Result<()> {
+        let proved = self.channels.proved.clone();
+        self.end_when(move || proved.load(Ordering::SeqCst))
     }
     /// Both service threads ended without a revoke or drain from here.
     #[cfg(test)]
@@ -416,6 +434,32 @@ async fn serve(
     for expected in 1..=u64::MAX {
         let mut frame = [0; 88];
         ctrl.read_exact(&mut frame)?;
+        // macOS: the boot owner's END (only between frames). The proof,
+        // then the ACK, then nothing more may come.
+        #[cfg(target_os = "macos")]
+        if frame == super::end::end_frame(&g) {
+            // As any frame: not on a lane that already ended, nor after a
+            // revoke.
+            if channels.disconnected(0)? || channels.closed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "END after a hangup",
+                ));
+            }
+            channels.proved.store(true, Ordering::SeqCst);
+            ctrl.write_all(&super::end::ack_frame(&g))?;
+            return match ctrl.read(&mut [0]) {
+                Ok(0) => Ok(()),
+                Ok(_) => {
+                    channels.violated();
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "a frame after END",
+                    ))
+                }
+                Err(e) => Err(e),
+            };
+        }
         let [seq, op, slot, handle, offset, size, flags]: [u64; 7] = std::array::from_fn(|i| {
             u64::from_le_bytes(frame[32 + i * 8..40 + i * 8].try_into().unwrap())
         });
@@ -588,6 +632,8 @@ async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
         admission: Mutex::new(()),
         failure: tx,
         ended: Default::default(),
+        #[cfg(target_os = "macos")]
+        proved: Default::default(),
     });
     let worker = spawn_service(channels.clone(), |_| panic!("synthetic service unwind"))?;
     let owner = Owner {

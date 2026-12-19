@@ -75,9 +75,10 @@ impl GrantPlan {
     }
 }
 
+#[cfg(sealed_vmm_abi)]
 /// The boot owner's own copy of the exact lanes (close-on-exec, never in
 /// `keep`), held with its end proof: the VMM's exit does not end the lanes.
-/// Linux: until the drain witness; macOS: until this process exits.
+/// (macOS holds its own with the generation: `macos/install.rs`.)
 pub(in crate::cli::sealed_vm) fn exact_lanes(
     received: &ReceivedGrants,
 ) -> io::Result<Option<(UnixStream, UnixStream)>> {

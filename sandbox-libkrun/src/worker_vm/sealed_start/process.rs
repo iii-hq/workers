@@ -84,10 +84,6 @@ pub(crate) struct Process {
 }
 
 pub(super) struct Waiter {
-    /// macOS: the boot owner's pid once spawned (`Waiter::boot_spawned`),
-    /// for the exact files' end proof (`order_exact`).
-    #[cfg(sealed_hvf)]
-    boot_pid: Arc<std::sync::OnceLock<libc::pid_t>>,
     #[cfg(target_os = "linux")]
     leaf: Option<crate::cli::sealed_jail::drain::LeafDrain>,
     #[cfg(target_os = "linux")]
@@ -145,13 +141,11 @@ impl Waiter {
     }
 }
 
-/// macOS (R8, C2): no jail and no drain witness (the boot owner writes
-/// none there). The boot owner holds a copy of the lanes until it exits
-/// (after the VMM's reap), so an orderly end reaches the owner only at
-/// that exit. A lane that ends while the boot owner still runs (the VMM
-/// shut it), or whose boot owner has not exited within `BOOT_EXIT_PROOF`,
-/// is a provider loss, as on Linux. A stop revokes at once (`false`), as
-/// the VM on Linux.
+/// macOS (R8, C2): no jail and no drain witness. The lanes end in order
+/// only after the boot owner's END frame (`exact_file::end`): it writes it
+/// after the VMM's reap, or for a refusal before any VMM, and only when
+/// the VMM did not shut the lanes. Any other end is a provider loss, as on
+/// Linux. A stop revokes at once (`false`), as the VM on Linux.
 #[cfg(sealed_hvf)]
 impl Waiter {
     pub(super) fn order_exact(
@@ -160,55 +154,8 @@ impl Waiter {
         _scratch: &Path,
         _run: &SealRun,
     ) -> Result<bool, SandboxError> {
-        let pid = self.boot_pid.clone();
-        owner
-            .end_when(move || {
-                let Some(&pid) = pid.get() else {
-                    return false;
-                };
-                let end = std::time::Instant::now() + BOOT_EXIT_PROOF;
-                loop {
-                    if boot_exited(pid) {
-                        return true;
-                    }
-                    if std::time::Instant::now() >= end {
-                        return false;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            })
-            .map_err(boot_error)?;
+        owner.end_on_frame().map_err(boot_error)?;
         Ok(false)
-    }
-    /// The boot owner is spawned: its pid, before it reads its plan.
-    pub(super) fn boot_spawned(&self, pid: libc::pid_t) {
-        let _ = self.boot_pid.set(pid);
-    }
-}
-
-/// How long a lane's end waits for the boot owner's exit: its descriptors
-/// close in that exit, just before it can be waited for. Short, so a VMM
-/// that shuts a lane and then ends seldom reads as an orderly end.
-#[cfg(sealed_hvf)]
-const BOOT_EXIT_PROOF: Duration = Duration::from_millis(500);
-
-/// The child `pid` has exited (a zombie, or reaped already); never reaps.
-#[cfg(sealed_hvf)]
-fn boot_exited(pid: libc::pid_t) -> bool {
-    // SAFETY: a zeroed siginfo_t is valid; waitid writes it.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // SAFETY: a pid of our own child and a siginfo_t we own.
-    let r = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    match r {
-        0 => info.si_pid != 0,
-        _ => std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD),
     }
 }
 
@@ -246,8 +193,6 @@ impl Process {
                 leaf: None,
                 #[cfg(target_os = "linux")]
                 jail_drain: None,
-                #[cfg(sealed_hvf)]
-                boot_pid: Default::default(),
                 stop: receiver,
                 finished: done,
             },
@@ -519,8 +464,6 @@ pub(super) fn supervise_child(
     let (reaped, reap) = oneshot::channel();
     let Waiter {
         mut stop,
-        #[cfg(sealed_hvf)]
-            boot_pid: _,
         finished,
         #[cfg(target_os = "linux")]
         leaf,
