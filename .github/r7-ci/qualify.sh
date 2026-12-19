@@ -275,7 +275,11 @@ if [[ $r7_kind == door ]]; then
   epoch=$(< "$base/EPOCH")
   [[ $epoch =~ ^[1-9][0-9]{0,9}$ ]]
   r7_door_key "$base/door-key"
+  # The folders the door checks before it reads or writes: a bad one stops
+  # here, at a named stage, not in the root-step unit (its stderr is null).
   r7_root_chain "$base/door-key"
+  r7_root_chain /usr/local/libexec
+  r7_root_chain /etc/apparmor.d
   if [[ $role == candidate ]]; then
     r7_door_sign "$base/door-key" "$base/adapter/iii-jail" jail "$arch" "$epoch" "$r/infra/iii-jail.iii-sig"
     if [[ $arch == x86_64 ]]; then

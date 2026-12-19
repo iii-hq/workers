@@ -239,6 +239,8 @@ r7_door_key() {
   id=${id:0:16}
   printf '%s\n' "$pub" > "$d/key.pub"
   printf '%s\n' "$id" > "$d/key.id"
+  # The door reads key.pub only without group or other write, whatever the umask.
+  chmod 0644 -- "$d/key.pub" "$d/key.id"
 }
 
 # One signature file of the door (design section 12) for <payload>, by the
