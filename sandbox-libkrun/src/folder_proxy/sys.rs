@@ -95,6 +95,13 @@ pub(super) mod mode {
 /// READDIR cookie). macOS: its fd and the listing READDIR pages from.
 #[cfg(target_os = "linux")]
 pub(super) type DirFd = OwnedFd;
+/// The `DirFd` of an OPENDIR directory.
+pub(super) fn dir_fd(fd: OwnedFd) -> DirFd {
+    #[cfg(target_os = "linux")]
+    return fd;
+    #[cfg(target_os = "macos")]
+    return DirFd::from(fd);
+}
 #[cfg(target_os = "macos")]
 pub(super) use macos::{DirFd, list};
 

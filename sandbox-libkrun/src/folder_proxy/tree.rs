@@ -642,7 +642,7 @@ impl Tree {
             h,
             Dir {
                 node,
-                dir: Arc::new(Mutex::new(dir.into())),
+                dir: Arc::new(Mutex::new(sys::dir_fd(dir))),
                 id,
                 folder,
                 detached: false,

@@ -1115,3 +1115,116 @@ fn a_read_only_trunc_handle_is_never_used_to_truncate() {
     assert_eq!(attr(super::super::read::getattr(&e.t, f)).size, 3);
     assert_eq!(data(&e.t, h), b"abc");
 }
+
+// ---- R8 escapes (both OSes; macOS: the walk of `sys/macos.rs`) ----
+
+#[test]
+fn a_host_link_to_a_file_outside_is_never_followed() {
+    let e = env();
+    let outside = e._dir.path().join("secret");
+    fs::write(&outside, b"secret").unwrap();
+    std::os::unix::fs::symlink(&outside, e.rw.join("pw")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", e.rw.join("passwd")).unwrap();
+    for name in [&b"pw"[..], b"passwd"] {
+        assert_eq!(lookup(&e.t, RW, name), Err(errno::HIDDEN));
+        // A create over the link neither follows nor replaces it.
+        let made = create(&e.t, RW, name, 0o644, WR | TRUNC);
+        assert!(made.is_err(), "{made:?}");
+        assert_eq!(err(mkdir(&e.t, RW, name, 0o755)), errno::HIDDEN);
+        assert_eq!(err(unlink(&e.t, RW, name)), errno::HIDDEN);
+    }
+    // A rename onto the link is refused; nothing outside changes.
+    let (f, _) = created(create(&e.t, RW, b"f", 0o644, WR));
+    assert!(rename(&e.t, (RW, b"f"), (RW, b"pw"), 0).is_err());
+    assert_eq!(fs::read(&outside).unwrap(), b"secret");
+    assert!(fs::symlink_metadata(e.rw.join("pw")).unwrap().file_type().is_symlink());
+    assert_eq!(f.nlink, 1);
+}
+
+#[test]
+fn a_host_link_to_a_directory_outside_is_never_walked() {
+    let e = env();
+    let outside = e._dir.path().join("out");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("f"), b"out").unwrap();
+    std::os::unix::fs::symlink(&outside, e.rw.join("d")).unwrap();
+    std::os::unix::fs::symlink("/etc", e.rw.join("etc")).unwrap();
+    std::os::unix::fs::symlink("..", e.rw.join("up")).unwrap();
+    for name in [&b"d"[..], b"etc", b"up", b"..", b"."] {
+        assert_eq!(lookup(&e.t, RW, name), Err(errno::HIDDEN), "{name:?}");
+        assert!(create(&e.t, RW, name, 0o644, WR).is_err(), "{name:?}");
+    }
+    assert!(!outside.join("new").exists());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[test]
+fn a_directory_swapped_for_a_link_makes_its_nodes_stale() {
+    let e = env();
+    let outside = e._dir.path().join("out");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("f"), b"outside").unwrap();
+    let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
+    let (f, h) = created(create(&e.t, d, b"f", 0o644, RDWR));
+    fs::rename(e.rw.join("d"), e.rw.join("d.old")).unwrap();
+    std::os::unix::fs::symlink(&outside, e.rw.join("d")).unwrap();
+    // Every op on the old nodes is stale; none reaches `outside`.
+    assert_eq!(err(super::super::read::getattr(&e.t, f.node)), errno::STALE);
+    assert_eq!(err(create(&e.t, d, b"g", 0o644, WR)), errno::STALE);
+    assert_eq!(err(mkdir(&e.t, d, b"g", 0o755)), errno::STALE);
+    assert_eq!(err(unlink(&e.t, d, b"f")), errno::STALE);
+    assert_eq!(err(size(&e.t, f.node, 0)), errno::STALE);
+    assert_eq!(err(write(&e.t, h, 0, b"x")), errno::STALE);
+    assert_eq!(fs::read(outside.join("f")).unwrap(), b"outside");
+    assert!(!outside.join("g").exists());
+}
+
+#[test]
+fn a_hard_link_to_a_file_outside_is_never_written() {
+    let e = env();
+    let outside = e._dir.path().join("outside");
+    fs::write(&outside, b"keep").unwrap();
+    fs::hard_link(&outside, e.rw.join("h")).unwrap();
+    let h = lookup(&e.t, RW, b"h").unwrap();
+    assert_eq!(open(&e.t, h, WR), Err(errno::SHARED_FILE));
+    assert_eq!(err(size(&e.t, h, 0)), errno::SHARED_FILE);
+    let made = create(&e.t, RW, b"h", 0o644, WR | TRUNC);
+    assert!(made.is_err(), "{made:?}");
+    assert_eq!(fs::read(&outside).unwrap(), b"keep");
+}
+
+#[test]
+fn renames_racing_the_walk_never_leave_the_folder() {
+    let e = env();
+    let outside = e._dir.path().join("out");
+    fs::create_dir_all(outside.join("b")).unwrap();
+    fs::write(outside.join("b/f"), b"outside").unwrap();
+    let a = entry(mkdir(&e.t, RW, b"a", 0o755)).node;
+    let b = entry(mkdir(&e.t, a, b"b", 0o755)).node;
+    let (f, _) = created(create(&e.t, b, b"f", 0o644, WR));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let racer = {
+        let (rw, outside, stop) = (e.rw.clone(), outside.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                // `a` flips between the real directory and a link outside.
+                let _ = fs::rename(rw.join("a"), rw.join("a.real"));
+                let _ = std::os::unix::fs::symlink(&outside, rw.join("a"));
+                let _ = fs::remove_file(rw.join("a"));
+                let _ = fs::rename(rw.join("a.real"), rw.join("a"));
+            }
+        })
+    };
+    for _ in 0..2000 {
+        if let Ok(h) = open(&e.t, f.node, WR) {
+            let _ = write(&e.t, h, 0, b"in");
+            let _ = super::super::read::release(&e.t, h);
+        }
+        let _ = create(&e.t, b, b"g", 0o644, WR);
+        let _ = unlink(&e.t, b, b"g");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    racer.join().unwrap();
+    assert_eq!(fs::read(outside.join("b/f")).unwrap(), b"outside");
+    assert!(!outside.join("b/g").exists());
+}
