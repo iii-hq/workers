@@ -39,6 +39,9 @@ base64 = "0.22"
 bytes = "1"
 rust-stemmers = "1"
 url = "2"
+# The baggage helpers of the SDK's own OpenTelemetry, so the loop guard's
+# baggage is the one the SDK carries.
+iii-helpers = "=0.27.0"
 
 [dev-dependencies]
 serde_json = "1"

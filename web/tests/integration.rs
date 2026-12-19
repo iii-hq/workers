@@ -214,3 +214,208 @@ async fn blocked_host_for_metadata_ip() {
     .await;
     assert_eq!(out["error"], "blocked_host");
 }
+
+#[tokio::test]
+async fn offset_pages_through_the_text_of_a_page_larger_than_max_bytes() {
+    let server = MockServer::start().await;
+    let text = format!("{}{}", "a".repeat(3000), "é".repeat(1000));
+    Mock::given(method("GET"))
+        .and(path("/long"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(text.clone(), "text/plain"))
+        .mount(&server)
+        .await;
+    let url = format!("{}/long", server.uri());
+    let mut read = String::new();
+    let mut offset = Some(0u64);
+    let mut pages = 0;
+    while let Some(at) = offset {
+        let out = execute_fetch(
+            payload(json!({ "url": url, "format": "text", "max_bytes": 1001, "offset": at })),
+            &WebConfig::default(),
+        )
+        .await;
+        let body = out["body"].as_str().unwrap();
+        assert!(body.len() <= 1001, "{}", body.len());
+        read.push_str(body);
+        offset = out["next_offset"].as_u64();
+        assert_eq!(out["bytes_truncated"], offset.is_some());
+        pages += 1;
+        assert!(pages < 10);
+    }
+    // Every byte once, no character cut in two, across pages.
+    assert_eq!(read, text);
+}
+
+#[tokio::test]
+async fn without_offset_page_mode_is_unchanged() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/p"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("hello", "text/plain"))
+        .mount(&server)
+        .await;
+    let out = execute_fetch(
+        payload(json!({ "url": format!("{}/p", server.uri()), "format": "text" })),
+        &WebConfig::default(),
+    )
+    .await;
+    assert_eq!(out["body"], "hello");
+    assert!(out.get("next_offset").is_none());
+}
+
+#[tokio::test]
+async fn offset_converts_an_html_page_larger_than_the_transform_cap() {
+    let server = MockServer::start().await;
+    let html = format!("<html><body>{}</body></html>", "<p>word</p>".repeat(200));
+    Mock::given(method("GET"))
+        .and(path("/big"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(html, "text/html"))
+        .mount(&server)
+        .await;
+    let cfg = WebConfig {
+        max_transform_bytes: 500,
+        ..WebConfig::default()
+    };
+    let out = execute_fetch(
+        payload(
+            json!({ "url": format!("{}/big", server.uri()), "format": "markdown", "offset": 0 }),
+        ),
+        &cfg,
+    )
+    .await;
+    assert_eq!(out["transformed"], "markdown", "{out}");
+    assert_eq!(out["bytes_truncated"], true);
+    let body = out["body"].as_str().unwrap();
+    assert!(!body.contains("<p>"), "{out}");
+    assert!(
+        body.ends_with("[Content truncated at max_transform_bytes, the most of a page that is converted — the page continues beyond this point]"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn offset_reads_unconverted_html_up_to_the_ceiling() {
+    let server = MockServer::start().await;
+    let html = format!("<html><body>{}</body></html>", "<p>word</p>".repeat(200));
+    Mock::given(method("GET"))
+        .and(path("/big"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(html.clone(), "text/html"))
+        .mount(&server)
+        .await;
+    let cfg = WebConfig {
+        max_transform_bytes: 500,
+        ..WebConfig::default()
+    };
+    let out = execute_fetch(
+        payload(
+            json!({ "url": format!("{}/big", server.uri()), "format": "html", "offset": 1000 }),
+        ),
+        &cfg,
+    )
+    .await;
+    assert_eq!(out["body"], html[1000..], "{out}");
+    assert_eq!(out["bytes_truncated"], false, "{out}");
+}
+
+#[tokio::test]
+async fn every_window_moves_on_even_when_shorter_than_a_character() {
+    let server = MockServer::start().await;
+    let text = "éa€😀";
+    Mock::given(method("GET"))
+        .and(path("/wide"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(text, "text/plain"))
+        .mount(&server)
+        .await;
+    let url = format!("{}/wide", server.uri());
+    let mut read = String::new();
+    let mut offset = Some(0u64);
+    while let Some(at) = offset {
+        let out = execute_fetch(
+            payload(json!({ "url": url, "format": "text", "max_bytes": 1, "offset": at })),
+            &WebConfig::default(),
+        )
+        .await;
+        read.push_str(out["body"].as_str().unwrap());
+        offset = out["next_offset"].as_u64();
+        assert!(offset.is_none_or(|next| next > at), "{out}");
+    }
+    assert_eq!(read, text);
+}
+
+#[tokio::test]
+async fn with_offset_an_image_is_cut_at_max_bytes_and_not_windowed() {
+    let server = MockServer::start().await;
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(5000, 7);
+    Mock::given(method("GET"))
+        .and(path("/i.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(png, "image/png"))
+        .mount(&server)
+        .await;
+    let out = execute_fetch(
+        payload(json!({
+            "url": format!("{}/i.png", server.uri()),
+            "format": "markdown",
+            "max_bytes": 100,
+            "offset": 0,
+        })),
+        &WebConfig::default(),
+    )
+    .await;
+    assert_eq!(out["response_format"], "base64", "{out}");
+    assert_eq!(out["bytes_truncated"], true);
+    // 100 bytes, whole: 136 base64 characters, never a window of them.
+    assert_eq!(out["body"].as_str().unwrap().len(), 136, "{out}");
+    // Nothing goes on after it.
+    assert_eq!(out["next_offset"], serde_json::Value::Null, "{out}");
+}
+
+#[tokio::test]
+async fn links_come_with_the_first_window_only() {
+    let server = MockServer::start().await;
+    let html = format!(
+        "<html><body><a href=\"/x\">x</a>{}</body></html>",
+        "<p>word</p>".repeat(50)
+    );
+    Mock::given(method("GET"))
+        .and(path("/links"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(html, "text/html"))
+        .mount(&server)
+        .await;
+    let url = format!("{}/links", server.uri());
+    let window = |at: u64| {
+        payload(json!({
+            "url": url, "format": "markdown", "include_links": true, "max_bytes": 50, "offset": at,
+        }))
+    };
+    let first = execute_fetch(window(0), &WebConfig::default()).await;
+    assert!(first.get("links").is_some(), "{first}");
+    let next = first["next_offset"].as_u64().unwrap();
+    let second = execute_fetch(window(next), &WebConfig::default()).await;
+    assert!(second.get("links").is_none(), "{second}");
+}
+
+#[tokio::test]
+async fn offset_names_the_ceiling_where_the_page_was_cut_at_it() {
+    let server = MockServer::start().await;
+    let html = format!("<html><body>{}</body></html>", "<p>word</p>".repeat(200));
+    Mock::given(method("GET"))
+        .and(path("/big"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(html, "text/html"))
+        .mount(&server)
+        .await;
+    let cfg = WebConfig {
+        max_response_bytes: 500,
+        max_transform_bytes: 500,
+        ..WebConfig::default()
+    };
+    let out = execute_fetch(
+        payload(json!({ "url": format!("{}/big", server.uri()), "format": "markdown", "max_bytes": 100000, "offset": 0 })),
+        &cfg,
+    )
+    .await;
+    assert!(
+        out["body"].as_str().unwrap().ends_with("[Content truncated at max_response_bytes, the most of a page that is read — the page continues beyond this point]"),
+        "{out}"
+    );
+}
