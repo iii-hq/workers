@@ -6,32 +6,68 @@
 //! host-side access and reserved-state policy before using `control` to report readiness.
 //! Neither a directory fd nor CLOEXEC confines code running in the same process: never
 //! give the worker this channel, its manifest, or the host descriptors (including by fork).
+// R8: the macOS callers (the boot owner's receive, the manager's FRV3/EFM1
+// send) land with agents B1 and C2; the integration (gate G3) removes this.
+#![cfg_attr(sealed_hvf, allow(dead_code))]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 use std::fs::File;
 use std::io::{self, Cursor};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixDatagram, UnixStream};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 use std::time::Duration;
 
 use super::manifest::MountSlot;
 use super::mounts::PinnedMountSet;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 use crate::wire::SealMountKind;
 use nix::fcntl::{FcntlArg, fcntl};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod exact;
 mod exec;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod filtered;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod packet;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+/// A private stream of one end of a socketpair (a TreeFs or exact-file
+/// lane): `AF_UNIX`, `SOCK_STREAM`, no name on either end.
+#[cfg(target_os = "linux")]
+use crate::folder_host::service::check_view_socket;
+#[cfg(sealed_hvf)]
+fn check_view_socket(s: &UnixStream) -> io::Result<()> {
+    // macOS has no `SO_DOMAIN`: `local_addr` and `peer_addr` refuse a
+    // socket that is not `AF_UNIX`.
+    let mut kind: libc::c_int = 0;
+    let mut size = size_of_val(&kind) as libc::socklen_t;
+    // SAFETY: `s` is live; `kind` and `size` are sized, writable outputs.
+    let rc = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&raw mut kind).cast(),
+            &mut size,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if size as usize != size_of_val(&kind)
+        || kind != libc::SOCK_STREAM
+        || !s.local_addr()?.is_unnamed()
+        || !s.peer_addr()?.is_unnamed()
+    {
+        return Err(invalid("not a private stream"));
+    }
+    Ok(())
+}
 
 // Private transport limits, not public admission guarantees. One datagram is the entire
 // set, so there is no partial commit, multi-packet timeout reset or EOF ambiguity.
@@ -44,7 +80,7 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", sealed_hvf)))]
 fn unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -62,22 +98,29 @@ pub(crate) struct Endpoints {
 /// Only the child bundle can be attached to a boot command.
 pub(crate) struct BootEndpoints(Endpoints);
 
-/// Returns (parent, trusted boot child), all CLOEXEC. Darwin lacks the atomic received-fd
-/// CLOEXEC guarantee used here; do not emulate it with a racy receive-then-fcntl sequence.
+/// Returns (parent, trusted boot child), all CLOEXEC. Linux: atomic
+/// (`SOCK_CLOEXEC`, and `MSG_CMSG_CLOEXEC` on receive). macOS has neither:
+/// each descriptor is made, then marked close-on-exec, under the one
+/// process-wide descriptor lock that every spawn of the daemon takes too
+/// (`platform::fd_lock`, P40 WEAKER).
 pub(crate) fn private_pair() -> io::Result<(Endpoints, BootEndpoints)> {
     #[cfg(target_os = "linux")]
-    {
-        let (control, child_control) = UnixStream::pair()?;
-        let (mounts, child_mounts) = UnixDatagram::pair()?;
-        Ok((
-            Endpoints { control, mounts },
-            BootEndpoints(Endpoints {
-                control: child_control,
-                mounts: child_mounts,
-            }),
-        ))
-    }
-    #[cfg(not(target_os = "linux"))]
+    let ((control, child_control), (mounts, child_mounts)) =
+        (UnixStream::pair()?, UnixDatagram::pair()?);
+    #[cfg(sealed_hvf)]
+    let ((control, child_control), (mounts, child_mounts)) = (
+        super::platform::stream_pair()?,
+        super::platform::datagram_pair()?,
+    );
+    #[cfg(any(target_os = "linux", sealed_hvf))]
+    return Ok((
+        Endpoints { control, mounts },
+        BootEndpoints(Endpoints {
+            control: child_control,
+            mounts: child_mounts,
+        }),
+    ));
+    #[cfg(not(any(target_os = "linux", sealed_hvf)))]
     Err(unsupported())
 }
 
@@ -97,9 +140,9 @@ pub(crate) fn send_mounts(socket: UnixDatagram, set: &PinnedMountSet) -> io::Res
     serde_json::to_writer(&mut out, &slots)
         .map_err(|_| invalid("mount manifest exceeds packet budget"))?;
     let len = HEADER + out.position() as usize;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     return packet::send(&socket, &data[..len], &fds);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", sealed_hvf)))]
     {
         let _ = (socket, len, fds);
         Err(unsupported())
@@ -108,13 +151,13 @@ pub(crate) fn send_mounts(socket: UnixDatagram, set: &PinnedMountSet) -> io::Res
 
 /// Validated pair for a trusted backend. Policy travels with the open object; never
 /// translate its guest name or its identity back to a host pathname.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) struct ReceivedMount {
     file: File,
     slot: MountSlot,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl ReceivedMount {
     // No backend mounts a received raw file; the boot owners refuse them.
     #[allow(dead_code)]
@@ -126,7 +169,7 @@ impl ReceivedMount {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
     let stat = file.metadata()?;
     let access = fcntl(&file, FcntlArg::F_GETFL)?;
@@ -156,7 +199,7 @@ fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
 
 /// The type is chosen by the independently received boot plan. Do not decode a
 /// missing or failed filtered grant as an empty or ordinary file grant.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) enum ReceivedGrants {
     Files(Vec<ReceivedMount>),
     Mediated(MediatedGrants),
@@ -164,7 +207,7 @@ pub(crate) enum ReceivedGrants {
 
 /// Every mediated grant of one run: `FRV3` (one TreeFs stream for every
 /// folder), then `EFM1` (exact files). At least one of the two is present.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) struct MediatedGrants {
     pub(crate) folders: Option<UnixStream>,
     pub(crate) files: Option<exact::View>,
@@ -172,7 +215,7 @@ pub(crate) struct MediatedGrants {
 
 /// The gate's slots of a run's mediated grants and what serves them (R3),
 /// the same on the VM and the jail.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) struct Planned {
     /// Every folder entry (`folders`, `0..K`), then every file entry
     /// (`files`, `0..N`), each in its own mode.
@@ -182,7 +225,7 @@ pub(crate) struct Planned {
     pub(crate) files: Option<exact::View>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl MediatedGrants {
     /// Only what the boot plan authorized, in its order. At least one grant.
     pub(crate) fn planned(
@@ -236,7 +279,7 @@ impl MediatedGrants {
 /// folders, then `EFM1` if it has exact files; `MFD1` only if it has neither.
 /// The plan chooses the packets: a mediated grant is never read as ordinary
 /// file grants, and a VM run takes no external file descriptor. Blocking.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) fn receive_grants(
     socket: UnixDatagram,
     run: &crate::wire::SealRun,
@@ -266,7 +309,7 @@ pub(crate) fn receive_grants(
 
 /// Blocking, bounded operation for trusted boot (not an async executor thread). Caller
 /// must abort the start on error. Consumes the socket even if the packet is malformed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) fn receive_mounts(socket: UnixDatagram) -> io::Result<Vec<ReceivedMount>> {
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut data = vec![0; MAX_BYTES];

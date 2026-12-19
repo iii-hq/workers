@@ -13,17 +13,39 @@ use std::io;
 use std::time::Duration;
 
 /// What the VMM process may use on top of the guest RAM (its own code,
-/// device threads, queues, ~65 pipes and 3 kqueues after `enter()`). Agent
-/// A measures it on the Mac and sets the final value.
+/// device threads, queues, ~65 pipes and 3 kqueues after `enter()`).
+/// Measured on an M-series Mac (macOS 15.8, the S0 msb_krun VMM, idle
+/// guest): the VMM's own footprint is 29-30 MB; `phys_footprint` with the
+/// touched guest pages is 67 MB (512 MiB, 1 vCPU) and 109 MB (2048 MiB,
+/// 4 vCPUs). 256 MiB leaves room for the grant devices' buffers.
 pub(crate) const VMM_OVERHEAD_MIB: u64 = 256;
+
+/// macOS test and dev builds only (`debug_assertions`): a number of MiB (1 or more) in
+/// this variable replaces [`VMM_OVERHEAD_MIB`], so a test can pass the limit
+/// with a small guest. The daemon passes it on to the boot owner. A release
+/// build never reads it.
+pub(crate) const OVERHEAD_ENV: &str = "III_SEALED_WATCHDOG_OVERHEAD_MIB";
+
+/// [`VMM_OVERHEAD_MIB`], or the test override ([`OVERHEAD_ENV`]).
+pub(crate) fn overhead_mib() -> u64 {
+    #[cfg(all(debug_assertions, sealed_hvf))]
+    if let Some(mib) = std::env::var(OVERHEAD_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&mib| (1..=1 << 20).contains(&mib))
+    {
+        return mib;
+    }
+    VMM_OVERHEAD_MIB
+}
 
 /// How often the watchdog samples the VMM.
 pub(crate) const WATCH_PERIOD: Duration = Duration::from_millis(500);
 
 /// P42: the most host memory a VMM with `memory_mib` of guest RAM may use:
-/// guest RAM plus [`VMM_OVERHEAD_MIB`], in bytes.
+/// guest RAM plus [`VMM_OVERHEAD_MIB`] ([`overhead_mib`]), in bytes.
 pub(crate) fn memory_limit_bytes(memory_mib: u32) -> u64 {
-    (u64::from(memory_mib) + VMM_OVERHEAD_MIB) << 20
+    (u64::from(memory_mib) + overhead_mib()) << 20
 }
 
 /// The typed end of a run that the memory watchdog killed. The boot owner
@@ -40,9 +62,10 @@ impl fmt::Display for MemoryOver {
         write!(
             f,
             "the sealed VM used {} MiB of host memory, over its limit of {} MiB \
-             (memory_mb + {VMM_OVERHEAD_MIB} MiB): the macOS memory watchdog ended it",
+             (memory_mb + {} MiB): the macOS memory watchdog ended it",
             self.footprint >> 20,
-            self.limit >> 20
+            self.limit >> 20,
+            overhead_mib()
         )
     }
 }
@@ -63,6 +86,44 @@ pub(crate) async fn watch_memory(pid: u32, limit: u64) -> io::Result<MemoryOver>
             Some(_) => tokio::time::sleep(WATCH_PERIOD).await,
         }
     }
+}
+
+/// P42 in the boot owner: waits for the VMM's spawn
+/// (`staging::record::spawned_vmm`), then watches it against
+/// `memory_mib` + [`VMM_OVERHEAD_MIB`]. Returns only when the run must end:
+/// the error holds [`MemoryOver`], or the VMM cannot be sampled (fail
+/// closed). Once the VMM is gone it never returns: the VMM's own end decides.
+#[cfg(any(sealed_hvf, all(test, target_os = "linux")))]
+pub(crate) async fn watch_vmm(memory_mib: u32) -> io::Error {
+    let vmm = crate::sealed::staging::record::spawned_vmm().await;
+    watch_process(vmm, memory_limit_bytes(memory_mib)).await
+}
+
+/// [`watch_memory`] on `vmm`, by identity: a sample counts only while `pid`
+/// still has the start of `vmm` (after the VMM's reap the pid can be
+/// another process's).
+#[cfg(any(sealed_hvf, all(test, target_os = "linux")))]
+async fn watch_process(vmm: crate::sealed::platform::ProcId, limit: u64) -> io::Error {
+    let same = || {
+        crate::sealed::platform::proc_id(vmm.pid)
+            .map(|now| now.is_some_and(|now| now.start == vmm.start))
+    };
+    match watch_memory(vmm.pid, limit).await {
+        Ok(over) => match same() {
+            Ok(true) => return io::Error::other(over),
+            Ok(false) => (),
+            Err(e) => return e,
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        // A failed sample of a VMM that is gone is no failure.
+        Err(e) if !matches!(same(), Ok(false)) => {
+            return io::Error::other(format!(
+                "the macOS memory watchdog cannot sample the VMM: {e}"
+            ));
+        }
+        Err(_) => (),
+    }
+    std::future::pending().await
 }
 
 /// P43: whole vCPUs for a CPU request, rounded up (macOS has no CPU quota).
@@ -111,7 +172,6 @@ mod tests {
         assert!(rounded_warning(0.5, whole_vcpus(0.5).unwrap()).contains("1 whole vCPUs"));
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_watchdog_returns_on_a_footprint_over_the_limit() {
         let over = watch_memory(std::process::id(), 0).await.unwrap();
@@ -119,9 +179,54 @@ mod tests {
         assert_eq!(over.limit, 0);
     }
 
+    /// The sample follows what a process touches (`phys_footprint` on
+    /// macOS): 384 MiB more passes a limit 128 MiB over the start.
+    #[cfg(any(target_os = "linux", sealed_hvf))]
+    #[tokio::test]
+    async fn the_watchdog_sees_a_process_grow() {
+        use crate::sealed::platform::{memory_footprint, proc_id};
+        let me = proc_id(std::process::id()).unwrap().unwrap();
+        let limit = memory_footprint(me.pid).unwrap().unwrap() + (128 << 20);
+        let grown = vec![1u8; 384 << 20];
+        let over =
+            tokio::time::timeout(std::time::Duration::from_secs(10), watch_process(me, limit))
+                .await
+                .unwrap();
+        let over = *over.into_inner().unwrap().downcast::<MemoryOver>().unwrap();
+        assert!(over.footprint > limit, "{over}");
+        drop(std::hint::black_box(grown));
+    }
+
+    /// A live process past the limit ends the run with [`MemoryOver`]; a
+    /// gone one, or a pid with another start, never does.
+    #[cfg(any(target_os = "linux", sealed_hvf))]
+    #[tokio::test]
+    async fn the_vmm_watch_counts_only_the_recorded_process() {
+        use crate::sealed::platform::{ProcId, proc_id};
+        use std::time::Duration;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let vmm = proc_id(child.id()).unwrap().unwrap();
+        let over = watch_process(vmm, 0).await;
+        assert!(over.into_inner().unwrap().is::<MemoryOver>());
+        // Another start on the same pid: not this VMM.
+        let other = ProcId {
+            start: vmm.start + 1,
+            ..vmm
+        };
+        let watch = tokio::time::timeout(Duration::from_secs(2), watch_process(other, 0));
+        assert!(watch.await.is_err());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let watch = tokio::time::timeout(Duration::from_secs(2), watch_process(vmm, 0));
+        assert!(watch.await.is_err());
+    }
+
     #[test]
     fn the_memory_limit_is_guest_ram_plus_overhead() {
-        assert_eq!(memory_limit_bytes(512), (512 + VMM_OVERHEAD_MIB) << 20);
+        assert_eq!(memory_limit_bytes(512), (512 + overhead_mib()) << 20);
         let over = MemoryOver {
             footprint: 900 << 20,
             limit: memory_limit_bytes(512),

@@ -36,6 +36,8 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Pars
     let mounts = number(args.next()).ok_or_else(invalid)?;
     let image = match args.next() {
         None => None,
+        // macOS has no signed door, so no image argument.
+        #[cfg(target_os = "linux")]
         Some(flag) if flag == OsStr::new(crate::sealed::door::VMM_IMAGE_ARG) => {
             Some(number(args.next()).ok_or_else(invalid)?)
         }
@@ -65,7 +67,25 @@ pub(super) struct Parsed {
 // Check raw numbers with syscalls, *not* BorrowedFd::borrow_raw or from_raw_fd:
 // those Rust types already require a valid open descriptor, even on error paths.
 fn check_socket(raw: RawFd, kind: libc::c_int) -> io::Result<()> {
-    for (option, expected) in [(libc::SO_DOMAIN, libc::AF_UNIX), (libc::SO_TYPE, kind)] {
+    // macOS has no `SO_DOMAIN`: the family of the socket's own address (an
+    // unnamed local socket still reports `AF_UNIX`).
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: zeroed sockaddr_storage is a valid output buffer.
+        let mut addr: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = size_of_val(&addr) as libc::socklen_t;
+        // SAFETY: both output pointers are live and len is the buffer size.
+        // Invalid or non-socket integers are rejected by the kernel.
+        let rc = unsafe { libc::getsockname(raw, (&raw mut addr).cast(), &raw mut len) };
+        if rc != 0 || libc::c_int::from(addr.ss_family) != libc::AF_UNIX {
+            return Err(invalid());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let options = [(libc::SO_DOMAIN, libc::AF_UNIX), (libc::SO_TYPE, kind)];
+    #[cfg(target_os = "macos")]
+    let options = [(libc::SO_TYPE, kind)];
+    for (option, expected) in options {
         let mut value: libc::c_int = 0;
         let mut len = size_of_val(&value) as libc::socklen_t;
         // SAFETY: both output pointers are live, len is their advertised value buffer
