@@ -5,7 +5,8 @@
 //! read-only bootstrap tree that Linux writes to the VMM's private tmpfs
 //! (`linux/confined.rs`, `/boot`): the embedded init as `init.sealed.krun`
 //! (0555) and the empty mount points the init pivots through. No host file
-//! or descriptor backs it, so it needs no Seatbelt rule (P31, P38).
+//! or descriptor backs it, so it needs no Seatbelt rule (P31, P38). It
+//! also takes the guest init's exit-code ioctl: the VMM's exit code.
 //!
 //! Errors are Linux errno values: the fs server passes a backend's number to
 //! the guest unchanged.
