@@ -64,6 +64,19 @@ pub(crate) enum MountError {
         "writable sealed directories are unsupported; use an explicit file grant if a fixed file suffices"
     )]
     WritableDirectory,
+    #[cfg(target_os = "macos")]
+    #[error(
+        "a sealed grant is in a folder that macOS protects (TCC): give Full Disk Access to the app that starts iii, or move the folder"
+    )]
+    PrivacyProtected,
+    #[cfg(target_os = "macos")]
+    #[error("a sealed grant needs a local APFS volume (case-sensitive or not)")]
+    NotLocalApfs,
+    #[cfg(target_os = "macos")]
+    #[error(
+        "a sealed grant, or a folder above it, has an access control list that lets another user write it"
+    )]
+    SharedAcl,
 }
 
 type Result<T> = std::result::Result<T, MountError>;
@@ -98,6 +111,16 @@ pub(crate) fn unstable_filesystem(kind: nix::sys::statfs::FsType) -> Option<&'st
 }
 /// (Device, inode) from the open object, not a substitute for holding its fd.
 pub(crate) type ObjectIdentity = (u64, u64);
+
+/// One exact file admitted by the host folder rules: its pin, identity and
+/// the identities of its parent and every directory above it.
+// R8: read on macOS once the managed exact files land there (agent C2).
+#[cfg_attr(sealed_hvf, allow(dead_code))]
+pub(crate) struct HostFile {
+    pub(crate) pin: File,
+    pub(crate) identity: ObjectIdentity,
+    pub(crate) chain: Vec<ObjectIdentity>,
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum MountAuthority {
@@ -241,6 +264,17 @@ impl PinnedMountSet {
             });
         }
         check_paths(mounts, authority, on_cmdline)?;
+        // macOS privacy first: before the root rule, and before anything
+        // opens a grant (a prompt is never waited for).
+        #[cfg(target_os = "macos")]
+        for m in mounts {
+            if !matches!(
+                crate::sealed::platform::privacy_refusal(Path::new(&m.host_path)),
+                Ok(None)
+            ) {
+                return Err(MountError::PrivacyProtected);
+            }
+        }
         state.collect_project(&root.dir)?;
         for dir in additional_state {
             state.reserve(dir.try_clone().map_err(|_| MountError::StateUnavailable)?)?;
@@ -347,14 +381,11 @@ fn open_relative(dir: &File, rel: &Path, flags: OFlag, same_fs: bool) -> nix::Re
     }
     #[cfg(target_os = "macos")]
     {
-        // Darwin rejects O_NOFOLLOW_ANY combined with O_NOFOLLOW (EINVAL).
-        // ANY alone covers intermediate components as well as the final leaf.
-        let flags = flags | OFlag::from_bits_retain(libc::O_NOFOLLOW_ANY);
-        let fd = openat(dir, rel, flags, Mode::empty())?;
-        if same_fs && fstat(dir)?.st_dev != fstat(&fd)?.st_dev {
-            return Err(Errno::EXDEV);
-        }
-        Ok(File::from(fd))
+        // P11: one plain name at a time, never through a link, and with
+        // `same_fs` the device checked at each step, not only at the end.
+        crate::sealed::platform::open_beneath(dir.as_fd(), rel, flags, Mode::empty(), same_fs)
+            .map(File::from)
+            .map_err(|e| Errno::from_raw(e.raw_os_error().unwrap_or(libc::ENOTSUP)))
     }
 }
 
@@ -416,6 +447,8 @@ fn pin(root: &ProjectMountRoot, state: &ReservedState, m: &SealMount) -> Result<
     if state.hidden.contains_key(&identity) || state.ancestors.contains(&identity) {
         return Err(MountError::Reserved);
     }
+    #[cfg(target_os = "macos")]
+    mac_rules(&file, parent.as_ref().unwrap_or(&root.dir))?;
     let mode = if m.read_only {
         GrantMode::ReadOnly
     } else {
@@ -437,6 +470,63 @@ fn pin(root: &ProjectMountRoot, state: &ReservedState, m: &SealMount) -> Result<
         mode,
         guest_path: m.guest_path.clone(),
     })
+}
+
+/// macOS (P9, P17) for a pinned grant `file` in `parent`: a local APFS
+/// volume, and no access control list that lets another user write the
+/// grant, its folder or any folder above it.
+#[cfg(target_os = "macos")]
+fn mac_rules(file: &File, parent: &File) -> Result<()> {
+    use crate::sealed::platform::{fs_refusal, others_may_write_acl};
+    if !matches!(fs_refusal(file.as_fd()), Ok(None)) {
+        return Err(MountError::NotLocalApfs);
+    }
+    if others_may_write_acl(file.as_fd()).unwrap_or(true) || acl_lets_others_up(parent) {
+        return Err(MountError::SharedAcl);
+    }
+    Ok(())
+}
+
+/// P17 on macOS: an access control list of `dir` or of a folder above it,
+/// up to `/` (mounts crossed), lets another user than its owner write it.
+/// Each `..` is opened for search only (`O_SEARCH`: no read right needed).
+/// A list or a folder that cannot be read counts as one (fail closed).
+#[cfg(target_os = "macos")]
+pub(crate) fn acl_lets_others_up(dir: &File) -> bool {
+    let lets = |f: &File| crate::sealed::platform::others_may_write_acl(f.as_fd()).unwrap_or(true);
+    let up = |f: &File| -> std::result::Result<File, Errno> {
+        let open = |flags| {
+            openat(
+                f,
+                "..",
+                flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+        };
+        match open(OFlag::from_bits_retain(libc::O_SEARCH)) {
+            Err(Errno::EINVAL) => open(OFlag::O_RDONLY | OFlag::O_DIRECTORY),
+            fd => fd,
+        }
+        .map(File::from)
+    };
+    let Ok(mut here) = dir.try_clone() else {
+        return true;
+    };
+    // A path holds at most PATH_MAX / 2 parts.
+    for _ in 0..libc::PATH_MAX / 2 {
+        if lets(&here) {
+            return true;
+        }
+        let (Ok(id), Ok(next)) = (identity(&here), up(&here)) else {
+            return true;
+        };
+        match identity(&next) {
+            Ok(n) if n == id => return false,
+            Ok(_) => here = next,
+            Err(_) => return true,
+        }
+    }
+    true
 }
 
 /// Walk kernel parent references of a trusted policy fd, never a request-supplied `..`.
