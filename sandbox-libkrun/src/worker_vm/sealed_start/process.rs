@@ -29,6 +29,17 @@ const BOOT_STOP_GRACE: Duration = DRAIN_GRACE;
 /// the boot owner's whole stop budget.
 const REAP_WAIT: Duration = Duration::from_secs(30);
 
+/// A dropped waiter never kills the boot owner. The waiter holds the boot
+/// owner's lifeline with its `Child`, so its drop (at the adapter's exit, the
+/// SDK's runtime drops its tasks) ends the lifeline, and the boot owner stops
+/// the run and retires its leaf itself. A kill there can come before the
+/// retire and leave the leaf allocating: no later adapter can prove that
+/// run's end. The stop's escalation (`reap_boot`) still kills. Once the
+/// adapter has let go, only the boot owner's own bounds (`RETIRE_DEADLINE`)
+/// and the supervisor's group kill (Compose's) end it; while it lives, a later
+/// start of its key is refused and names it.
+pub(super) const BOOT_KILL_ON_DROP: bool = false;
+
 enum Phase {
     Starting,
     Ready(Arc<Supervisor>),
@@ -758,6 +769,11 @@ mod tests {
     /// with its lifeline, `lane` on fd 0. Returns once the fake runs (its
     /// ready byte on fd 2), so no timed part counts its start.
     async fn boot(mode: &str, lane: Option<OwnedFd>) -> Fake {
+        boot_killed_on_drop(mode, lane, true).await
+    }
+
+    /// [`boot`] with the kill-on-drop setting of its `Child`.
+    async fn boot_killed_on_drop(mode: &str, lane: Option<OwnedFd>, kill: bool) -> Fake {
         use tokio::io::AsyncReadExt;
         let path = module_path!().split_once("::").unwrap().1;
         let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
@@ -774,7 +790,7 @@ mod tests {
             .stdin(lane.map_or_else(Stdio::null, Stdio::from))
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .kill_on_drop(kill);
         let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
         let mut child = cmd.spawn().unwrap();
         let mut stderr = child.stderr.take().unwrap();
@@ -829,8 +845,9 @@ mod tests {
     /// The boot owner stand-in that `boot` starts. It writes its ready
     /// byte, then by mode: `ignores` the stop (exit 3 after a long time);
     /// `obeys` it (exit 0 at lifeline EOF); `retires <ms>` (exit 0 that long
-    /// after the EOF); `receipt` (after the EOF, one byte on fd 0: exit 0,
-    /// or 1 when the lane is gone).
+    /// after the EOF); `retired <ms>` (the same, and `D` on fd 2 before the
+    /// exit); `receipt` (after the EOF, one byte on fd 0: exit 0, or 1 when
+    /// the lane is gone).
     #[test]
     #[ignore = "child helper for boot()"]
     fn fake_boot() {
@@ -861,6 +878,12 @@ mod tests {
                 eof();
                 std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
                 0
+            }
+            ("retired", ms) => {
+                eof();
+                std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                // SAFETY: fd 2 is this fake's stderr pipe; one byte.
+                i32::from(unsafe { libc::write(2, b"D".as_ptr().cast(), 1) } != 1)
             }
             ("receipt", _) => {
                 eof();
@@ -1041,6 +1064,41 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(process.exact_failed(), lost);
+        }
+    }
+
+    /// The adapter's exit (soak S4): its SDK's runtime drops the waiter
+    /// while the run is live. The boot owner sees its lifeline end and
+    /// retires its leaf; the drop never kills it before that.
+    #[test]
+    fn a_dropped_waiter_lets_the_boot_owner_retire_its_leaf() {
+        use std::io::Read;
+        for _ in 0..3 {
+            let waiters = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let Fake {
+                mut child,
+                life,
+                stderr,
+            } = waiters.block_on(boot_killed_on_drop("retired 300", None, BOOT_KILL_ON_DROP));
+            let mut said = std::fs::File::from(stderr.into_owned_fd().unwrap());
+            // The waiter of a live run, as `supervise_child` holds it.
+            waiters.spawn(async move {
+                let _life = life;
+                let _ = child.wait().await;
+            });
+            waiters.block_on(tokio::task::yield_now());
+            drop(waiters);
+            // Bounded: the fake's end closes the pipe.
+            let (text, read) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut all = Vec::new();
+                let _ = text.send(said.read_to_end(&mut all).map(|_| all));
+            });
+            let said = read.recv_timeout(HANG).expect("the fake hung").unwrap();
+            assert_eq!(said, b"D", "killed before its retire: {said:?}");
         }
     }
 
