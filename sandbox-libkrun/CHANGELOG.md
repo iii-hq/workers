@@ -362,28 +362,28 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   record (`~/.iii/sandbox/workers/.active-build-writer-<generation>`): only
   the build's own end removed it, so every later sealed start of the key got
   S501 "state key already has a write generation", which named no file. On
-  Linux the record now names its adapter (machine, boot, pid namespace, pid
-  and start time), and a write record (a sealed run's write claim too) is
-  written and synced as an unnamed file, then linked at its name, so a kill
-  never leaves one empty or half written; where the file system has no
-  unnamed files, or `/proc` is missing, it is made, then written, as before.
-  The process the build spawns (its build VM or jail) is recorded beside it
-  (`.active-build-child-<generation>`): empty before the spawn, its identity
-  after it, removed at its reap. A later sealed start releases both records
-  when the adapter and that process are gone, or this machine booted again;
-  the image writer is a thread of the adapter. A record of a live adapter or
+  Linux the adapter (machine, boot, pid namespace, pid and start time) is
+  now recorded beside it (`.active-build-owner-<generation>`) before it
+  appears, and the process the build spawns (its build VM or jail) too
+  (`.active-build-child-<generation>`: empty before the spawn, its identity
+  after it, removed at its reap). The writer's record keeps its format, so
+  an adapter of an earlier release still reads it. Write records (a sealed
+  run's write claim too) and the adapter's record are written and synced as
+  unnamed files, then linked at their names, so a kill never leaves one
+  empty or half written; where the file system has no unnamed files, or
+  `/proc` is missing, they are made, then written, as before. A later sealed
+  start releases a writer's record, and the records beside it, when the
+  adapter and that process are gone, or this machine booted again; the
+  image writer is a thread of the adapter. A record of a live adapter or
   build process stays, and the refusal names that process and the record. A
-  record whose end cannot be proved stays, and the refusal names the files
-  to delete once no build of the worker runs: one that names no adapter (of
+  record whose end cannot be proved stays, and the refusal names the file to
+  delete once no build of the worker runs: one with no adapter recorded (of
   an earlier release, or made on macOS), an adapter in another pid namespace
   or on another machine, a build process whose identity was not recorded
   (its adapter killed around the spawn). A sealed start with writes next to
-  such a record of another key, with no proved footprint, now names it too
-  ("unproved writer footprint: ..."). The record limit (128) now counts the
-  records kept, after the release. An adapter of an earlier release on the
-  same state folder cannot read the new record: it refuses with S216
-  "unrecognized or incomplete mount claim"; do not delete the record while a
-  build of the new adapter runs, and run one release per state folder.
+  a record of another key with no proved footprint now names that record
+  and why it is kept too ("unproved writer footprint: ..."). The record
+  limit (128) now counts the records kept, after the release.
 - **A VM worker with exact files that ends by itself no longer holds its
   key.** The boot owner wrote the exact files' end proof only for the VMM's
   exit 0. A workload that exited with another code (before or after it

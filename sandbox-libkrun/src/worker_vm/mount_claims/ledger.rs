@@ -9,7 +9,10 @@ use uuid::Uuid;
 pub(in crate::worker_vm) const SEALS: &str = ".sealed-write-claims-v1";
 pub(in crate::worker_vm) const OLD_SEAL: &str = ".sealed-write-reservation";
 const WRITER: &str = ".active-build-writer-";
-/// R7 soak S1: the record of the process a build writer spawned.
+/// R7 soak S1: beside a writer's record, the record of its adapter (written
+/// before it), and of the process its build spawned. Their own files, so an
+/// adapter of an earlier release still reads the writer's record.
+const OWNER: &str = ".active-build-owner-";
 const CHILD: &str = ".active-build-child-";
 const RECORD_LIMIT: usize = 128;
 /// Every field of a record but its scopes, with room to spare (the v1 limit).
@@ -68,12 +71,6 @@ pub(super) struct Record {
     /// Rev 3.6: a live run's writable folder roots. Never on a writer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     roots: Vec<index::FolderRoot>,
-    /// R7 soak S1: a writer's adapter, so that a later adapter can release
-    /// the record once it is gone (`reclaim_writers`). This release writes
-    /// none on a seal (the run's staging folder records its adapter, `ended`)
-    /// and ignores one there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner: Option<Identity>,
 }
 
 impl Record {
@@ -85,7 +82,6 @@ impl Record {
             start,
             scopes,
             roots: vec![],
-            owner: None,
         }
     }
     /// A sealed generation's writable folder roots (Rev 3.6).
@@ -245,6 +241,11 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
     Ok(records)
 }
 
+/// The record of the adapter of a build writer (R7 soak S1).
+fn owner_name(generation: Uuid) -> String {
+    format!("{OWNER}{generation}")
+}
+
 /// The record of the process a build writer spawned (R7 soak S1).
 fn child_name(generation: Uuid) -> String {
     format!("{CHILD}{generation}")
@@ -267,11 +268,6 @@ pub(super) struct Kept {
 }
 
 impl Kept {
-    /// No fact shows the build live: only the operator can remove its record.
-    pub(super) fn unproved(&self) -> bool {
-        matches!(self.why, Why::Unproved(_))
-    }
-
     /// `held`, then why the record is kept and what to do; it names the record.
     pub(super) fn refusal(&self, held: &str) -> String {
         let generation = self.generation;
@@ -287,9 +283,7 @@ impl Kept {
             ),
             Why::Unproved(why) => format!(
                 "{held}: the adapter cannot prove that the build that holds `{name}` ended \
-                 ({why}); when no build of that worker runs, delete `{name}` and, if it is \
-                 there, `~/.iii/sandbox/workers/{}`, then start again",
-                child_name(generation)
+                 ({why}); when no build of that worker runs, delete `{name}`, then start again"
             ),
         }
     }
@@ -297,10 +291,9 @@ impl Kept {
 
 /// Whether the process that the build of `generation` spawned is gone: it
 /// was not spawned (no record), or its record shows it gone.
-fn child_over(base: &Path, generation: Uuid) -> Result<(), Why> {
+fn child_over(base: &File, generation: Uuid) -> Result<(), Why> {
     const UNREAD: &str = "its build process cannot be checked";
-    let dir = File::open(base).map_err(|_| Why::Unproved(UNREAD))?;
-    match ended::recorded(&dir, &child_name(generation)) {
+    match ended::recorded(base, &child_name(generation)) {
         Ok(None) => Ok(()),
         Ok(Some(None)) => Err(Why::Unproved("its build process was not recorded")),
         Ok(Some(Some(child))) => match child.life() {
@@ -312,22 +305,32 @@ fn child_over(base: &Path, generation: Uuid) -> Result<(), Why> {
     }
 }
 
-/// Why the writer `record` is kept; `None` when its build is over: its
-/// machine booted again since, or its adapter is gone and so is the process
-/// its build spawned. The image writer is a thread of the adapter.
-fn kept(base: &Path, record: &Record) -> Option<Why> {
-    let Some(owner) = &record.owner else {
-        return Some(Why::Unproved(
-            "the record names no adapter: a record of an earlier release, \
-             or of an adapter that could not read its own identity",
-        ));
+/// Why the writer record of `generation` is kept; `None` when its build is
+/// over: its machine booted again since, or its adapter is gone and so is
+/// the process its build spawned. The image writer is a thread of the
+/// adapter.
+fn kept(base: &Path, generation: Uuid) -> Option<Why> {
+    const UNREAD: &str = "its adapter process cannot be checked";
+    let Ok(dir) = File::open(base) else {
+        return Some(Why::Unproved(UNREAD));
+    };
+    let owner = match ended::recorded(&dir, &owner_name(generation)) {
+        Ok(Some(Some(owner))) => owner,
+        Ok(None) => {
+            return Some(Why::Unproved(
+                "no adapter is recorded for it: a record of an earlier release, \
+                 or of an adapter that could not read its own identity",
+            ));
+        }
+        Ok(Some(None)) => return Some(Why::Unproved("the record of its adapter is incomplete")),
+        Err(_) => return Some(Why::Unproved(UNREAD)),
     };
     match owner.life() {
         Life::Alive => Some(Why::Owner(owner.pid())),
-        Life::Unknown => Some(Why::Unproved("its adapter process cannot be checked")),
+        Life::Unknown => Some(Why::Unproved(UNREAD)),
         // A new boot ends every process of the last one.
         Life::Rebooted => None,
-        Life::Gone => child_over(base, record.generation).err(),
+        Life::Gone => child_over(&dir, generation).err(),
     }
 }
 
@@ -340,15 +343,15 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// Under the base lock (R7 soak S1): removes the record of each build writer
-/// whose build is over (`kept`), with the record of its process. Only the
-/// writer's `Marker` removed one, so a `kill -9` of its adapter left it. Also
-/// removes a process record whose writer's record is gone. A record of a
+/// whose build is over (`kept`). Only the writer's `Marker` removed one, so a
+/// `kill -9` of its adapter left it. Then removes each adapter or process
+/// record (`OWNER`, `CHILD`) whose writer's record is gone. A record of a
 /// build that runs, or that cannot be checked, is kept. Returns each record
 /// kept, and why. `RECORD_LIMIT` counts the records kept only.
 pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, Kept)>, SandboxError> {
     let mut kept_records = Vec::new();
     let mut live = HashSet::new();
-    let mut children = Vec::new();
+    let mut beside = Vec::new();
     let mut released = false;
     for (i, entry) in std::fs::read_dir(base).map_err(state_io)?.enumerate() {
         if i >= STATE_ENTRY_LIMIT {
@@ -361,23 +364,22 @@ pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, Kept)>, Sandbo
         let entry = entry.map_err(state_io)?;
         let name = entry.file_name();
         let name = name.as_encoded_bytes();
-        if name.starts_with(CHILD.as_bytes()) {
-            children.push(entry.path());
+        if let Some(generation) = [OWNER, CHILD]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix.as_bytes()))
+        {
+            beside.push((generation.to_vec(), entry.path()));
             continue;
         }
         if !name.starts_with(WRITER.as_bytes()) {
             continue;
         }
         let record = read(base, &entry.path())?;
-        let why = match kept(base, &record) {
+        let why = match kept(base, record.generation) {
             Some(why) => why,
-            // Its process record first: a writer record left alone is then
-            // released next time.
             None => {
                 released = true;
-                match remove(&base.join(child_name(record.generation)))
-                    .and_then(|()| remove(&record.path(base)))
-                {
+                match remove(&record.path(base)) {
                     Ok(()) => {
                         tracing::warn!(
                             vm_id = %record.vm,
@@ -396,18 +398,14 @@ pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, Kept)>, Sandbo
         if kept_records.len() >= RECORD_LIMIT {
             return Err(full("build writer generations"));
         }
-        live.insert(child_name(record.generation));
+        live.insert(record.generation.to_string().into_bytes());
         let generation = record.generation;
         kept_records.push((record, Kept { generation, why }));
     }
-    // A process record whose writer's record is gone: a stop between the
-    // two removals. It holds nothing.
-    for child in children {
-        let name = child
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if !live.contains(name) && remove(&child).is_ok() {
+    // Writer records are made (after their adapter's record) and removed
+    // under this lock: one gone takes its adapter's and process's with it.
+    for (generation, path) in beside {
+        if !live.contains(&generation) && remove(&path).is_ok() {
             released = true;
         }
     }
@@ -451,8 +449,9 @@ pub(in crate::worker_vm) fn spawn_build_child(
     }
 }
 
-/// This adapter, for a writer's record (R7 soak S1). `None` where it cannot
-/// be read: no later adapter can release that record.
+/// This adapter, for the record beside a writer's (R7 soak S1). `None`
+/// where it cannot be read: no later adapter can release that writer's
+/// record.
 fn owner() -> Option<Identity> {
     if !cfg!(target_os = "linux") {
         return None;
@@ -548,7 +547,7 @@ pub(in crate::worker_vm) struct Marker {
     file: File,
     data: Vec<u8>,
     generation: Uuid,
-    /// R7 soak S1: a writer's record that names its adapter.
+    /// R7 soak S1: a writer whose adapter is recorded beside it.
     owned: bool,
     unlink: AtomicBool,
     // Prevent inode reuse while preparing or waiting for the exact spawned child.
@@ -572,10 +571,6 @@ impl Marker {
             .transpose()
             .map_err(state_io)?;
         let sealed = record.start.is_some();
-        if !sealed {
-            // In the record before it appears (`publish`).
-            record.owner = owner();
-        }
         if sealed {
             match std::fs::DirBuilder::new()
                 .mode(0o700)
@@ -598,7 +593,27 @@ impl Marker {
             data = serde_json::to_vec(&record)
                 .map_err(|_| state_fault("invalid writer generation"))?;
         }
-        let file = publish(&path, &data).map_err(state_io)?;
+        // R7 soak S1: a writer's adapter is recorded before its record
+        // appears, beside it. One left by a failure here is removed by a
+        // later sealed start.
+        let owned = match (!sealed).then(owner).flatten() {
+            None => None,
+            Some(who) => {
+                let at = base.join(owner_name(record.generation));
+                let who = serde_json::to_vec(&who).map_err(|_| state_fault("invalid adapter"))?;
+                publish(&at, &who)
+                    .and_then(|_| sync_dir(base))
+                    .map_err(state_io)?;
+                Some(at)
+            }
+        };
+        let file = publish(&path, &data)
+            .inspect_err(|_| {
+                if let Some(at) = &owned {
+                    let _ = remove(at);
+                }
+            })
+            .map_err(state_io)?;
         if sealed {
             File::open(base.join(SEALS))
                 .and_then(|d| d.sync_all())
@@ -613,7 +628,7 @@ impl Marker {
             file,
             data,
             generation: record.generation,
-            owned: record.owner.is_some(),
+            owned: owned.is_some(),
             unlink: AtomicBool::new(true),
             _pins: pins,
         })
@@ -650,10 +665,12 @@ impl Marker {
         // Unlink is the commit. A lost unlink after storage failure leaves an exclusion;
         // it is never safe to retry removal by name after returning from this transaction.
         std::fs::remove_file(&self.path).map_err(state_io)?;
-        // R7 soak S1: a writer's process record left after its reap (a
-        // later sealed start removes one left here).
+        // R7 soak S1: the records beside a writer's (a later sealed start
+        // removes one left here).
         if self.path.parent() == Some(self.base.as_path()) {
-            let _ = remove(&self.base.join(child_name(self.generation)));
+            for name in [child_name(self.generation), owner_name(self.generation)] {
+                let _ = remove(&self.base.join(name));
+            }
         }
         Ok(())
     }
