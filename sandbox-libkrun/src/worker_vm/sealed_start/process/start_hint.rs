@@ -130,6 +130,11 @@ mod tests {
                 "{token}"
             );
         }
+        assert_eq!(code(R::PayloadTooLarge(464)), StartCode::ProcessSpawn);
+        assert_eq!(
+            code(R::Refused(DoorToken("payload-size"))),
+            StartCode::ProcessSpawn
+        );
         assert_eq!(
             code(R::Refused(DoorToken("traced"))),
             StartCode::NamespaceSetup

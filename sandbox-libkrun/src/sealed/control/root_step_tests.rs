@@ -96,6 +96,19 @@ fn an_adapter_fault_does_not_read_as_the_hosts_setup() {
         assert!(!text.contains("restricts"), "{text}");
     }
     for reason in [
+        RootStepReason::PayloadTooLarge(464),
+        RootStepReason::Refused(DoorToken("payload-size")),
+    ] {
+        assert!(reason.is_adapter_fault(), "{reason:?}");
+        let text = StartupFailure::RootStep(reason).to_string();
+        assert!(
+            text.starts_with("the adapter could not use the signed door: "),
+            "{text}"
+        );
+        assert!(text.contains("256 MiB"), "{text}");
+        assert!(!text.contains("iii-door install"), "{text}");
+    }
+    for reason in [
         RootStepReason::Refused(DoorToken("traced")),
         RootStepReason::Refused(DoorToken::UNKNOWN),
         RootStepReason::KeyNotTrusted,

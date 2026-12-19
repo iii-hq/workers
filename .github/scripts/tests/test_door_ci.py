@@ -236,11 +236,14 @@ def test_the_vm_lane_runs_the_installed_door_with_the_signed_adapter() -> None:
     build = names.index("Build the adapter")
     assert names.index("Door root step (ephemeral key)") < build < door
     built = job["steps"][build]["run"]
-    assert "door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun" in built
+    sign = "door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun"
+    assert sign in built
+    assert built.index("cargo build --locked --features embed-init,embed-libkrunfw") < built.index(sign)
     # The door refuses a payload over 256 MiB: the dev profile strips the
     # adapter's debug info, so a plain debug build is the payload a developer gets.
-    cargo = tomllib.loads((ROOT / "sandbox-libkrun/Cargo.toml").read_text())
-    assert cargo["profile"]["dev"]["package"]["sandbox-libkrun"]["strip"] == "debuginfo"
+    cargo = tomllib.loads((ROOT / "sandbox-libkrun/Cargo.toml").read_text(encoding="utf-8"))
+    adapter = cargo.get("profile", {}).get("dev", {}).get("package", {}).get("sandbox-libkrun", {})
+    assert adapter.get("strip") == "debuginfo", "sandbox-libkrun/Cargo.toml: no dev strip for the adapter"
     run = job["steps"][door]["run"]
     assert "SEALED_TEST_ADAPTER=$PWD/target/debug/sandbox-libkrun" in run
     assert "--features embed-init,embed-libkrunfw,integration-vm --lib" in run

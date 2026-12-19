@@ -420,8 +420,8 @@ maps (the kernel refuses those files to a task that is not dumpable). No copy
 of the adapter is installed. The door runs a payload of at most 256 MiB; a
 debug build with its debug info is about 460 MiB, so the dev profile in
 `Cargo.toml` strips the adapter's debug info. An adapter over the limit gets
-S300 with its size, the limit and the remedy (`strip --strip-debug`, or
-`--release`). When the door cannot run the VMM but a jail can
+S300 with its size, the limit and the remedy (in a dev build `strip
+--strip-debug` or `--release`; in a release, reinstall the adapter). When the door cannot run the VMM but a jail can
 start, a sealed start selects the jail, as on a host with no KVM, and
 `adapter::info` has no `vm:` line. Limits that stay: a process of the same
 user that starts the door itself can trace the VMM before that first statement

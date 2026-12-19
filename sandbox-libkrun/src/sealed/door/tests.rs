@@ -237,12 +237,16 @@ fn an_adapter_over_the_payload_limit_names_its_size_and_remedy() {
             &["256 MiB"][..],
         ),
     ] {
-        let text = why.text("/opt/iii", DEV_SIGN);
+        let text = why.text("/opt/iii", true);
         for need in needs.iter().chain(&["strip --strip-debug", "--release"]) {
             assert!(text.contains(need), "{need}: {text}");
         }
         assert!(!text.contains("iii-door install"), "{text}");
         assert!(why.is_adapter_fault(), "{why:?}");
+        // A release adapter is stripped and signed: a new copy, not a strip.
+        let release = why.text("/opt/iii", false);
+        assert!(release.ends_with(": reinstall the adapter"), "{release}");
+        assert!(!release.contains("strip"), "{release}");
     }
 }
 

@@ -154,9 +154,15 @@ const ADAPTER_FAULT: &str = "an adapter fault, not the host's setup";
 
 /// The door's payload limit in MiB (`iii_door::payload::PAYLOAD_MAX`).
 const PAYLOAD_LIMIT_MIB: u64 = iii_door::payload::PAYLOAD_MAX >> 20;
-/// What makes an adapter over that limit fit it.
-const PAYLOAD_REMEDY: &str =
-    "strip the adapter's debug info (strip --strip-debug) or build it with --release";
+/// What makes an adapter over that limit fit it: in a dev build, its debug
+/// info; a release adapter is stripped and signed, so a new copy.
+fn payload_remedy(dev: bool) -> &'static str {
+    if dev {
+        "strip the adapter's debug info (strip --strip-debug) or build it with --release"
+    } else {
+        "reinstall the adapter"
+    }
+}
 
 /// [`DoorUnready::PayloadTooLarge`] for a `vmm` payload of `size` bytes, or
 /// `None` when the door takes that size.
@@ -268,7 +274,9 @@ impl DoorUnready {
     /// the line would be longer than [`REASON_MAX`] with it. `{trust}` is
     /// ` --trust-dev-key` in a build with [`DEV_SIGN`] (`install` replaces
     /// the trust file, so every key hint keeps the dev key; the pin hint
-    /// keeps the pin), empty in a release:
+    /// keeps the pin), empty in a release. `{remedy}` is `strip the adapter's
+    /// debug info (strip --strip-debug) or build it with --release` in a build
+    /// with [`DEV_SIGN`], `reinstall the adapter` in a release:
     ///
     /// | reason              | text |
     /// |---------------------|------|
@@ -286,8 +294,8 @@ impl DoorUnready {
     /// | Seccomp             | `the adapter runs under a seccomp filter (systemd SystemCallFilter= or a container): the door refuses` |
     /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check ({token}): an adapter fault, not the host's setup: restart the adapter` |
     /// | Refused(timeout, signal) | `the door check did not finish ({token}): an adapter fault, not the host's setup: retry, or restart the adapter` |
-    /// | PayloadTooLarge(mib) | `the adapter's file is {mib} MiB, over the door's 256 MiB payload limit: strip the adapter's debug info (strip --strip-debug) or build it with --release` |
-    /// | Refused(payload-size) | `the door refused the payload's size (limit 256 MiB): strip the adapter's debug info (strip --strip-debug) or build it with --release` |
+    /// | PayloadTooLarge(mib) | `the adapter's file is {mib} MiB, over the door's 256 MiB payload limit: {remedy}` |
+    /// | Refused(payload-size) | `the payload's size is out of the door's range (at most 256 MiB): {remedy}` |
     /// | Refused(userns)     | `the adapter runs inside a user namespace (a container or a rootless runtime): the door refuses` |
     /// | Refused(dynamic-payload) | `the door refuses a jail payload that is not static: reinstall the adapter` |
     /// | Refused(restart)    | `the adapter's file was replaced while it runs: restart the adapter` |
@@ -365,11 +373,13 @@ impl DoorUnready {
             }
             DoorUnready::PayloadTooLarge(mib) => format!(
                 "the adapter's file is {mib} MiB, over the door's {PAYLOAD_LIMIT_MIB} MiB payload \
-                 limit: {PAYLOAD_REMEDY}"
+                 limit: {}",
+                payload_remedy(dev)
             ),
             DoorUnready::Refused("payload-size") => format!(
-                "the door refused the payload's size (limit {PAYLOAD_LIMIT_MIB} MiB): \
-                 {PAYLOAD_REMEDY}"
+                "the payload's size is out of the door's range (at most {PAYLOAD_LIMIT_MIB} MiB): \
+                 {}",
+                payload_remedy(dev)
             ),
             DoorUnready::Refused(token) => format!("the installed door refused: {token}"),
         }
@@ -558,6 +568,16 @@ fn ready_on_restricting_host(role: Role) -> Result<Admitted, DoorUnready> {
     if replaced_on_disk(std::fs::read_link("/proc/self/exe").ok().as_deref()) {
         return Err(DoorUnready::Refused("restart"));
     }
+    // The door refuses a payload over its limit (`payload-size`): say so with
+    // the size and the remedy before the root step's hint (it needs no door)
+    // and before a copy of the whole file is made.
+    if role == Role::Vmm
+        && let Some(why) = std::fs::metadata("/proc/self/exe")
+            .ok()
+            .and_then(|m| payload_too_large(m.len()))
+    {
+        return Err(why);
+    }
     // The hints name `<folder>/iii-door install` and `--trust-build <folder>`,
     // which hashes `<folder>/iii-jail`: both must be this build's.
     if let Err(e) = write_door_sibling() {
@@ -575,15 +595,6 @@ fn ready_on_restricting_host(role: Role) -> Result<Admitted, DoorUnready> {
         return Err(DoorUnready::MemfdNoexec);
     }
     let door = Arc::new(pin_installed()?);
-    // The door refuses a payload over its limit (`payload-size`): say so with
-    // the size and the remedy, before a copy of the whole file is made.
-    if role == Role::Vmm
-        && let Some(why) = std::fs::metadata("/proc/self/exe")
-            .ok()
-            .and_then(|m| payload_too_large(m.len()))
-    {
-        return Err(why);
-    }
     let payload = image(role).map_err(|e| {
         tracing::warn!(role = role.name(), error = %e, "cannot make the payload image");
         DoorUnready::Refused("image")
