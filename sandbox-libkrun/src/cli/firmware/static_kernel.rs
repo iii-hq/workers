@@ -144,7 +144,7 @@ mod tests {
             assert!(size > 16 << 20 && size.is_multiple_of(page), "{size}");
             // An aarch64 `Image`: its magic at 0x38.
             let head = unsafe { std::slice::from_raw_parts(default.cast::<u8>(), 0x40) };
-            assert_eq!(&head[0x38..], b"ARM\x64");
+            assert_eq!(&head[0x38..0x3c], b"ARM\x64");
         } else {
             assert!(default.is_null());
             assert!(require().unwrap_err().contains("embed-libkrunfw"));
