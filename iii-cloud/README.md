@@ -188,7 +188,7 @@ While `control-plane::federation::get` says sharing is on, the worker
 - enrolls the machine once (`POST /me/machines`, with the control plane's machine id, name, versions
   and public key) and keeps the cloud's id;
 - sends the redacted view (`PUT /me/machines/{id}/view`) after each
-  `control-plane::on-federation-changed` whose revision is new, and every 300 s anyway so the
+  `control-plane::on-federation-changed` whose revision is new, and every 30 s anyway (also when nothing changed) so the
   machine stays online; the budgets in the answer go to `control-plane::federation::budgets`;
 - keeps `GET /me/machines/{id}/commands/stream` open (Server-Sent Events, resumed with
   `Last-Event-ID`), hands each command, work offers included, to `control-plane::remote::execute`
