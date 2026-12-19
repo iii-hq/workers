@@ -276,3 +276,79 @@ fn a_host_name_over_255_bytes_is_not_listed() {
     let root = entry_of(lookup(&t, TOP, b"0")).node;
     assert!(lookup(&t, root, &vec![b'a'; MAX_NAME + 1]).is_err());
 }
+
+/// Review G6 M2: an entry that macOS refuses with `EPERM` (privacy, Full
+/// Disk Access; here a Seatbelt rule of a child process) is not listed, and
+/// the rest of the folder is. A folder that its own rule refuses (the root
+/// renamed out of its path rule) is stale.
+#[cfg(target_os = "macos")]
+mod refused_entries {
+    use super::*;
+    use std::ffi::{CString, c_char};
+    use std::path::PathBuf;
+
+    unsafe extern "C" {
+        fn sandbox_init(profile: *const c_char, flags: u64, errorbuf: *mut *mut c_char) -> i32;
+    }
+
+    const CHILD: &str = "III_TEST_REFUSED_ENTRY_ROOT";
+
+    fn deny(paths: &[PathBuf]) {
+        let rules: String = paths
+            .iter()
+            .map(|p| format!(" (subpath \"{}\")", p.display()))
+            .collect();
+        let profile = format!("(version 1)(allow default)(deny file-read* file-write*{rules})");
+        let profile = CString::new(profile).unwrap();
+        let mut error = std::ptr::null_mut();
+        // SAFETY: a C string profile (flags 0) and a writable error pointer.
+        assert_eq!(unsafe { sandbox_init(profile.as_ptr(), 0, &mut error) }, 0);
+    }
+
+    #[test]
+    fn an_entry_refused_with_eperm_is_hidden_not_the_listing() {
+        if let Some(root) = std::env::var_os(CHILD) {
+            return child(Path::new(&root));
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        std::fs::write(root.join("a"), b"x").unwrap();
+        std::fs::create_dir(root.join("secret")).unwrap();
+        std::fs::create_dir(root.join("out")).unwrap();
+        std::fs::write(root.join("out/f"), b"x").unwrap();
+        let name = format!(
+            "{}::an_entry_refused_with_eperm_is_hidden_not_the_listing",
+            module_path!().split_once("::").unwrap().1
+        );
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, &root)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Under the child's own Seatbelt profile. `out` stands for a folder
+    /// that no longer passes its rule.
+    fn child(root: &Path) {
+        let t = tree(&[(root, true)]);
+        let top = lookup_path(&t, "0", "");
+        let out = OwnedFd::from(File::open(root.join("out")).unwrap());
+        deny(&[root.join("secret"), root.join("out")]);
+        let names: Vec<_> = listing(&t, top.node, 4096)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(names, [b"a".to_vec()]);
+        assert_eq!(lookup(&t, top.node, b"secret"), Err(libc::EPERM));
+        assert_eq!(
+            listed(&t, &out, (1, 1, b"f".to_vec())).err(),
+            Some(errno::STALE)
+        );
+    }
+}

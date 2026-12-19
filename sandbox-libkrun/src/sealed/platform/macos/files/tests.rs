@@ -222,6 +222,110 @@ fn a_grant_above_a_protected_folder_probes_it() {
     assert!(protected_below(&home.join("Documents/x"), home).is_empty());
 }
 
+/// Review G6 M1: the protected folders a grant holds are found by
+/// identity, so another spelling of the home holds them too.
+#[test]
+fn a_grant_spelled_another_way_holds_the_same_protected_folders() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    // The data volume here is case-insensitive APFS; `/System/Volumes/Data`
+    // is where it holds `/Users`.
+    let mut spellings = vec![PathBuf::from(home.to_str().unwrap().to_uppercase())];
+    let data = Path::new("/System/Volumes/Data").join(home.strip_prefix("/").unwrap());
+    if data.exists() {
+        spellings.push(data);
+    }
+    for grant in spellings {
+        assert_eq!(id(&grant), id(&home), "{grant:?}");
+        assert_eq!(
+            protected_below(&grant, &home),
+            [home.join("Documents")],
+            "{grant:?}"
+        );
+    }
+}
+
+/// Review G6 M2: a grant of the home also probes the Full Disk Access
+/// folders and a sample of other apps' data.
+#[test]
+fn a_grant_of_the_home_probes_other_apps_data_and_full_disk_access_folders() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().canonicalize().unwrap();
+    for dir in [
+        "Library/Mail",
+        "Library/Safari",
+        "Pictures/Photos Library.photoslibrary",
+        "Library/Containers/com.a/Data",
+        "Library/Containers/com.b",
+        "Library/Group Containers/group.c",
+        "code",
+    ] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    let set = |v: Vec<PathBuf>| v.into_iter().collect::<std::collections::BTreeSet<_>>();
+    let containers = [
+        "Library/Containers/com.a",
+        "Library/Containers/com.a/Data",
+        "Library/Containers/com.b",
+    ];
+    let expect = |names: &[&str]| set(names.iter().map(|n| home.join(n)).collect());
+    let mut all = vec![
+        "Library/Mail",
+        "Library/Safari",
+        "Pictures/Photos Library.photoslibrary",
+        "Library/Group Containers/group.c",
+    ];
+    all.extend(containers);
+    assert_eq!(set(protected_below(&home, &home)), expect(&all));
+    assert_eq!(
+        set(protected_below(&home.join("Library/Containers"), &home)),
+        expect(&containers)
+    );
+    assert!(protected_below(&home.join("code"), &home).is_empty());
+}
+
+/// Review G6 L1: `/dev/fd/N` is never opened by the probe (that would read
+/// from this process's own open file), directly or through a link.
+#[test]
+fn a_device_path_is_never_probed() {
+    use std::io::{Read, Seek, Write};
+    use std::os::fd::AsRawFd;
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(b"abc").unwrap();
+    file.rewind().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/dev/fd", dir.path().join("fds")).unwrap();
+    let n = file.as_raw_fd();
+    for path in [
+        PathBuf::from(format!("/dev/fd/{n}")),
+        dir.path().join(format!("fds/{n}")),
+    ] {
+        assert_eq!(privacy_refusal(&path).unwrap(), None, "{path:?}");
+    }
+    let mut left = String::new();
+    file.read_to_string(&mut left).unwrap();
+    assert_eq!(left, "abc");
+}
+
+/// Only a path the admission takes is probed.
+#[test]
+fn only_a_plain_absolute_path_is_probed() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(probe_allowed(dir.path()));
+    for path in [
+        "relative/p",
+        "/",
+        "/dev",
+        "/dev/null",
+        "/Users/x/../y",
+        "/Users/x/.iii/p",
+        "/Users/x/.III",
+    ] {
+        assert!(!probe_allowed(Path::new(path)), "{path}");
+    }
+}
+
 #[test]
 fn iii_rules_on_the_data_volume() {
     iii_rules_on(&std::env::temp_dir());
