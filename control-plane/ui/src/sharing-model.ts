@@ -1,4 +1,4 @@
-import type { CloudConnection, Federation, FederationChange } from './types'
+import type { CloudConnection, Federation, FederationChange, RemoteRequest } from './types'
 
 /** Which drawing the Sharing view shows (A8a to A8f). */
 export type Stage = 'not_installed' | 'signed_out' | 'linking' | 'off' | 'on' | 'removed' | 'error'
@@ -141,4 +141,45 @@ export function turnOnChange(chosen: ReadonlySet<string>, all: readonly { id: st
     machine_name: name.trim() || undefined,
     projects: Object.fromEntries(all.map((p) => [p.id, chosen.has(p.id)])),
   }
+}
+
+const KIND_WORD: Record<string, string> = {
+  'attention.respond': 'Answered an approval',
+  'commands.preview': 'Previewed a command',
+  'commands.execute': 'Ran a command',
+  'work.offer': 'Offered work',
+}
+
+export interface RequestRow {
+  id: string
+  tone: 'ok' | 'warn' | 'alert'
+  token: string
+  kind: string
+  text: string | null
+  detail: string | null
+  activityId: string | null
+  at: number | null
+  by: string | null
+}
+
+/** One audit row from iii cloud as the log draws it. */
+export function requestRow(r: RemoteRequest): RequestRow {
+  const refused = r.result === 'refused'
+  const failed = r.result === 'failed'
+  return {
+    id: r.command_id,
+    tone: refused ? 'warn' : failed ? 'alert' : 'ok',
+    token: refused ? 'Refused' : failed ? 'Failed' : 'Accepted',
+    kind: KIND_WORD[r.kind] ?? r.kind.replace(/[._]/g, ' '),
+    text: r.text?.trim() || (refused || failed ? refusalWord(r.reason) : null),
+    detail: r.detail?.trim() || null,
+    activityId: r.activity_id,
+    at: r.finished_at ?? r.received_at ?? r.issued_at,
+    by: r.issued_by,
+  }
+}
+
+/** The offers log keeps only work offers. */
+export function onlyOffers(rows: readonly RemoteRequest[]): RemoteRequest[] {
+  return rows.filter((r) => r.kind === 'work.offer')
 }

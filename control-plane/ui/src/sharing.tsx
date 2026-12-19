@@ -42,7 +42,8 @@ import {
   mask,
   needsDanger,
   pendingWords,
-  refusalWord,
+  onlyOffers,
+  requestRow,
   REMOTE_MODES,
   signInState,
   stageOf,
@@ -313,33 +314,34 @@ function Crossing({ view, active }: { view: SharedViewAnswer | null; active: Act
 
 // --- requests from iii cloud ----------------------------------------------------
 
-function reasonOf(r: RemoteRequest): string | null {
-  const results = (r as { results?: { reason?: string | null }[] | null }).results
-  const reason = r.reason ?? results?.find((x) => x?.reason)?.reason ?? null
-  return reason
-}
-
-function RequestsLog({ host, empty, only }: { host: Host; empty: { title: string; description: string }; only?: string }) {
+function RequestsLog({ host, empty, offers }: { host: Host; empty: { title: string; description: string }; offers?: boolean }) {
   const read = useCallback(() => fetchCloudRequests(host.iii), [host])
-  const live = useRead(host, 'cloud-requests', read, ['control-plane::on-command-completed'])
+  const live = useRead(host, 'cloud-requests', read, ['control-plane::on-command-completed', 'control-plane::on-federation-changed'])
   if (live.loading) return <Skeleton className="cp-ui-sk is-tile" />
   if (live.error && !live.data) return <StatusPanel variant="alert" role="alert" headline="Couldn't read the requests" detail={live.error} action={<Retry onClick={live.refresh} />} />
-  const rows = (live.data ?? []).filter((r) => !only || r.action === only)
+  const rows = (offers ? onlyOffers(live.data ?? []) : (live.data ?? [])).map(requestRow)
   if (rows.length === 0) return <EmptyState icon={Cloud} title={empty.title} description={empty.description} compact />
   return (
     <ul className="cp-sh-log">
-      {rows.map((r, i) => {
-        const refused = r.status === 'refused' || r.status === 'failed'
-        const reason = reasonOf(r)
-        return (
-          <li key={r.command_id ?? i} className="cp-sh-log-row">
-            <Badge variant={refused ? 'warn' : r.status === 'completed' ? 'ok' : 'default'}>{refused ? 'Refused' : r.status === 'completed' ? 'Accepted' : String(r.status ?? 'Waiting')}</Badge>
-            <span className="cp-ui-trunc">{r.title ?? r.action ?? 'Request'}</span>
-            {refused && <span className="cp-ui-meta">{refusalWord(reason)}</span>}
-            {typeof r.created_at === 'number' && <span className="cp-ui-meta">{formatRelative(new Date(r.created_at).toISOString())}</span>}
-          </li>
-        )
-      })}
+      {rows.map((r) => (
+        <li key={r.id} className="cp-sh-log-row">
+          <span className="cp-ui-tabn">
+            <Badge variant={r.tone === 'ok' ? 'ok' : r.tone === 'warn' ? 'warn' : 'alert'}>{r.token}</Badge>
+          </span>
+          <div className="cp-sh-log-x">
+            <span>{r.kind}</span>
+            {r.text && <span className="cp-ui-meta">{r.text}</span>}
+            {r.detail && <span className="cp-ui-meta">{r.detail}</span>}
+            {r.activityId && host.panels?.open && (
+              <button type="button" className="cp-sh-link" onClick={() => host.panels?.open({ pageId: 'control-plane-activity', context: { activity_id: r.activityId } })}>
+                Open the activity
+                <ChevronRight size={16} />
+              </button>
+            )}
+          </div>
+          {r.at != null && <span className="cp-ui-meta">{formatRelative(new Date(r.at).toISOString())}</span>}
+        </li>
+      ))}
     </ul>
   )
 }
@@ -514,7 +516,7 @@ function AcceptWork({ host, f, apply, onBack }: { host: Host; f: Federation; app
       )}
       {error && <StatusPanel variant="alert" role="alert" headline="Couldn't change that" detail={error} />}
       <h3 className="cp-sh-h3">Work offers</h3>
-      <RequestsLog host={host} only="work.offer" empty={{ title: 'No offers yet', description: 'No work sent from iii cloud yet.' }} />
+      <RequestsLog host={host} offers empty={{ title: 'No offers yet', description: 'No work sent from iii cloud yet.' }} />
       {dialog}
     </div>
   )
