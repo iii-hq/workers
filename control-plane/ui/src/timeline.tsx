@@ -7,10 +7,13 @@ import { OriginIcon } from './drawings'
 import { originWord } from './board-data'
 import { outcomeOf, stateWord } from './model'
 import type { ActivitySummary } from './types'
+import { useWidth } from './media'
 
 const hhmm = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 const BINS = 48
 
+/** Under this width a lane's label sits above its track, and the workers fold into one line. */
+const NARROW = 520
 const pct = (x: number) => `${(x * 100).toFixed(3)}%`
 
 function markerLabel(m: Marker): string {
@@ -24,9 +27,11 @@ export function TimelineChart({ timeline, at, onAt, selected, onSelect, onOpen, 
   const all = timeline.lanes.flatMap((l) => l.rows.flatMap((r) => r.markers.map((m) => m.at)))
   const bins = density(all, from, to, BINS)
   const peak = Math.max(1, ...bins)
+  const { ref, width } = useWidth()
+  const narrow = width > 0 && width < NARROW
   return (
-    <div className="cp-ui-tl-wrap">
-      <div className="cp-ui-tl" role="group" aria-label={label}>
+    <div className="cp-ui-tl-wrap" ref={ref}>
+      <div className={`cp-ui-tl${narrow ? ' is-narrow' : ''}`} role="group" aria-label={label}>
         <div className="cp-ui-tl-axis">
           <span />
           <span className="cp-ui-tl-ticks" aria-hidden="true">
@@ -37,10 +42,13 @@ export function TimelineChart({ timeline, at, onAt, selected, onSelect, onOpen, 
         </div>
         {timeline.lanes.map((lane) => (
           <div key={lane.key} className="cp-ui-tl-lane">
-            <span className="cp-ui-tl-ll cp-ui-trunc" title={lane.label}>
+            <span className="cp-ui-tl-ll" title={lane.label}>
               {lane.label}
               <span className="cp-ui-faint">{lane.count}</span>
             </span>
+            {narrow && lane.key === '_infra' ? (
+              <span className="cp-ui-meta cp-ui-tl-sum">{`${lane.count} ${lane.count === 1 ? 'worker' : 'workers'} on this machine`}</span>
+            ) : (
             <div className="cp-ui-tl-track">
               {lane.rows.map((row, i) => (
                 <div key={i} className="cp-ui-tl-row">
@@ -74,6 +82,7 @@ export function TimelineChart({ timeline, at, onAt, selected, onSelect, onOpen, 
                 </div>
               ))}
             </div>
+            )}
           </div>
         ))}
         <span className="cp-ui-tl-now" aria-hidden="true" />

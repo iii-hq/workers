@@ -324,6 +324,14 @@
   [data-iii-ui='control-plane'] .cp-ui-tm { height: 300px; }
 }
 
+[data-iii-ui='control-plane'] .cp-ui-tl-ll { min-width: 0; overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] .cp-ui-tl.is-narrow { --lw: 0px; gap: 4px; }
+[data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-axis, [data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-lane { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+[data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-axis > span:first-child { display: none; }
+[data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-ll { min-height: 18px; line-height: 18px; }
+[data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-ph { left: calc(100% * var(--at, 1)); }
+[data-iii-ui='control-plane'] .cp-ui-tl-sum { min-height: 24px; line-height: 24px; }
+
 /* ---- the command preview ---- */
 [data-iii-ui='control-plane'] .cp-ui-pv-dialog { width: min(720px, calc(100vw - 32px)); max-width: none; }
 [data-iii-ui='control-plane'] .cp-ui-pv { display: flex; flex-direction: column; gap: 12px; }
