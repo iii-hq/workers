@@ -232,14 +232,18 @@ mod tests {
     #[test]
     fn seatbelt_confines_the_proxy_to_its_roots() {
         let d = tempfile::tempdir().unwrap();
+        // The child names its objects by path: no symlink on the way (the
+        // profile grants no read of `/var`, a link to `/private/var`). The
+        // proxy itself uses its held fds only.
+        let base = d.path().canonicalize().unwrap();
         for sub in ["ro", "rw"] {
-            std::fs::create_dir(d.path().join(sub)).unwrap();
-            std::fs::write(d.path().join(sub).join("f"), b"x").unwrap();
+            std::fs::create_dir(base.as_path().join(sub)).unwrap();
+            std::fs::write(base.as_path().join(sub).join("f"), b"x").unwrap();
         }
-        std::fs::write(d.path().join("outside"), b"x").unwrap();
-        std::fs::create_dir(d.path().join("rw/.iii")).unwrap();
-        std::fs::write(d.path().join("rw/.iii/f"), b"x").unwrap();
-        std::fs::write(d.path().join("rw/.iiii"), b"x").unwrap();
+        std::fs::write(base.as_path().join("outside"), b"x").unwrap();
+        std::fs::create_dir(base.as_path().join("rw/.iii")).unwrap();
+        std::fs::write(base.as_path().join("rw/.iii/f"), b"x").unwrap();
+        std::fs::write(base.as_path().join("rw/.iiii"), b"x").unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -248,7 +252,7 @@ mod tests {
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env("C2_SEATBELT_BASE", d.path())
+            .env("C2_SEATBELT_BASE", base.as_path())
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
