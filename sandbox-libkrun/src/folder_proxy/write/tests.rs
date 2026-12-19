@@ -1270,3 +1270,38 @@ fn renames_racing_the_walk_never_leave_the_folder() {
     assert_eq!(fs::read(outside.join("b/f")).unwrap(), b"outside");
     assert!(!outside.join("b/g").exists());
 }
+
+/// Review G6 L8: what the proxy makes takes no access control entry from
+/// its folder, which here lets everyone write what is made in it.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_the_proxy_makes_takes_no_inherited_acl() {
+    use std::os::fd::AsFd;
+    let e = env();
+    let shared = e.rw.join("shared");
+    fs::create_dir(&shared).unwrap();
+    let out = std::process::Command::new("/bin/chmod")
+        .args([
+            "+a",
+            "everyone allow add_file,add_subdirectory,delete_child,file_inherit,directory_inherit",
+        ])
+        .arg(&shared)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let others_write =
+        |p: &Path| crate::sealed::platform::others_may_write_acl(File::open(p).unwrap().as_fd());
+    // What the host makes there inherits the entry.
+    fs::write(shared.join("host"), b"").unwrap();
+    assert!(others_write(&shared.join("host")).unwrap());
+    let sub = lookup(&e.t, RW, b"shared").unwrap();
+    created(create(&e.t, sub, b"f", 0o644, RDWR));
+    entry(mkdir(&e.t, sub, b"g", 0o755));
+    for name in ["f", "g"] {
+        assert!(!others_write(&shared.join(name)).unwrap(), "{name}");
+    }
+}

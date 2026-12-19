@@ -153,6 +153,13 @@ pub(super) fn create(
                 }
                 return Err(io(e));
             }
+            #[cfg(target_os = "macos")]
+            if let Err(e) = sys::no_inherited_acl(file.as_fd()) {
+                if let Ok(st) = stat(&file) {
+                    undo_new(&dir, name, &st, 0);
+                }
+                return Err(e);
+            }
             (file, true)
         }
         Err(libc::EEXIST) if flags & libc::O_EXCL as u32 == 0 => {
@@ -330,6 +337,8 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     if st.mode & 0o7777 != mode | inherited {
         chmod(fd.as_fd(), mode | inherited).inspect_err(|_| undo())?;
     }
+    #[cfg(target_os = "macos")]
+    sys::no_inherited_acl(fd.as_fd()).inspect_err(|_| undo())?;
     let attr = t.remember(parent, name, &fd).inspect_err(|_| undo())?;
     Ok(Reply::Entry(attr))
 }

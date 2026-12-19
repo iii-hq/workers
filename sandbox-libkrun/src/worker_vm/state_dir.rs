@@ -1146,15 +1146,22 @@ pub(super) fn private_dirs(path: &Path) -> std::io::Result<()> {
 }
 
 /// A folder above the adapter's own: held by this user or root, and not
-/// writable by others unless sticky. Group write is allowed.
+/// writable by others unless sticky. Group write is allowed. macOS: no ACL
+/// entry lets another user write it (P17).
 fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxError> {
     let m = dir
         .metadata()
         .map_err(|e| refused(name, path, format!("cannot be read ({e})")))?;
-    match host_fault(m.uid(), m.mode(), euid) {
-        Some(fault) => Err(refused(name, path, fault)),
-        None => Ok(()),
+    if let Some(fault) = host_fault(m.uid(), m.mode(), euid) {
+        return Err(refused(name, path, fault));
     }
+    // Review G6 L3: an ACL entry that lets another user write a folder
+    // above the adapter's own is a lax mode too (`~/.iii` and above).
+    #[cfg(target_os = "macos")]
+    if let Some(why) = acl_fault(dir) {
+        return Err(refused(name, path, why));
+    }
+    Ok(())
 }
 
 /// Review round 5: the kernel's `protected_symlinks` rule, which macOS does
