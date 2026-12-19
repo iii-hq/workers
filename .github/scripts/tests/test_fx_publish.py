@@ -639,9 +639,11 @@ def test_each_job_after_the_fx_check_runs_when_it_is_skipped_but_never_after_a_f
         return out
 
     after = sorted(name for name in jobs if "fx-check" in ancestors(name))
-    assert after == ["assemble", "build", "manifest", "upload"]
+    assert after == ["assemble", "build", "manifest", "sign", "upload"]
     for name in after:
-        assert jobs[name]["if"] == AFTER_A_SKIP, name
+        # The signed door's sign job runs only for a source with the door.
+        door = " && needs.resolve.outputs.door_sign == 'true'" if name == "sign" else ""
+        assert jobs[name]["if"] == AFTER_A_SKIP.replace(" }}", f"{door} }}}}"), name
         assert "always()" not in str(jobs[name]), name
 
 

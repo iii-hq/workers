@@ -2201,7 +2201,7 @@ impl BuildJob<'_> {
     #[cfg(target_os = "linux")]
     async fn jail_command(
         &self,
-        launcher: &Path,
+        launcher: &crate::sandbox_daemon::jail::Launcher,
     ) -> Result<(crate::cli::local_worker::BuildVm, jail_build::BuildLeaf), SandboxError> {
         let (mut vm, (vcpus, ram)) = crate::cli::local_worker::jail_build::jail_build_command(
             self.dir,
@@ -2225,7 +2225,7 @@ impl BuildJob<'_> {
     #[cfg(not(target_os = "linux"))]
     async fn jail_command(
         &self,
-        _launcher: &Path,
+        _launcher: &crate::sandbox_daemon::jail::Launcher,
     ) -> Result<(crate::cli::local_worker::BuildVm, ()), SandboxError> {
         Err(SandboxError::BuildFailed("no jail build on this OS".into()))
     }

@@ -26,6 +26,9 @@ import worker_screenshots
 PREPARED_SCREENSHOTS = "screenshots"
 # iii fx: the archive member of the pipeline's interface.json, beside the binary.
 INTERFACE_MEMBER = "interface.json"
+# Set for every Rust release build: sandbox-libkrun's build.rs compiles the
+# signed door's dev self-sign (cfg door_dev_sign) only into builds without it.
+RELEASE_BUILD_ENV = "III_RELEASE_BUILD"
 
 def run(*command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command))
@@ -477,6 +480,12 @@ def build_oci_layout(*, context: Path, dockerfile: Path, platforms: list[object]
     return f"sha256:{sha256(index)}"
 
 
+# Workers whose Linux units stay on the GitHub-hosted pool whatever
+# vars.RELEASE_LINUX_BUILD_RUNNER says: the signed door's release key signs
+# sandbox-libkrun's Linux bytes, so they build only on fresh GitHub-hosted VMs.
+GITHUB_HOSTED_WORKERS = frozenset({"sandbox-libkrun"})
+
+
 def matrix(args: argparse.Namespace) -> int:
     descriptor = verify_descriptor(json.loads(args.descriptor.read_text(encoding="utf-8")))
     include: list[dict[str, str]] = []
@@ -491,7 +500,7 @@ def matrix(args: argparse.Namespace) -> int:
                 raise SystemExit(f"no runner configured for target {target}")
         else:
             runner = "workers-release-linux-8core"
-        if runner == "workers-release-linux-8core":
+        if runner == "workers-release-linux-8core" and descriptor["worker"] not in GITHUB_HOSTED_WORKERS:
             # vars.RELEASE_LINUX_BUILD_RUNNER moves the Linux builds to another pool (the Hetzner runners);
             # unset, they stay on the GitHub-hosted 8-core pool.
             runner = os.environ.get("RELEASE_LINUX_BUILD_RUNNER") or runner
@@ -622,15 +631,16 @@ def build(args: argparse.Namespace) -> int:
                 )
             else:
                 manifest = source_dir / str(source["package_manifest"])
+                environment = {**os.environ, RELEASE_BUILD_ENV: "1"}
                 prebuild = artifact.get("prebuild")
                 if prebuild:
-                    run(*(str(part) for part in prebuild), cwd=source_dir, env={**os.environ, "BUILD_TARGET": target})
+                    run(*(str(part) for part in prebuild), cwd=source_dir, env={**environment, "BUILD_TARGET": target})
                 command = ["cargo", "build", "--release", "--target", target, "--manifest-path", str(manifest)]
                 if (source_dir / "Cargo.lock").is_file():
                     command.append("--locked")
                 if artifact.get("features"):
                     command += ["--features", ",".join(str(feature) for feature in artifact["features"])]
-                run(*command)
+                run(*command, env=environment)
                 binary_path = source_dir / "target" / target / "release" / binary_filename
             if not binary_path.is_file():
                 raise SystemExit(f"built binary not found at {binary_path}")

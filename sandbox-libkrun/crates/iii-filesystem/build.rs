@@ -4,18 +4,22 @@ use std::time::SystemTime;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_init_binary)");
     println!("cargo::rustc-check-cfg=cfg(has_jail_binary)");
+    println!("cargo::rustc-check-cfg=cfg(has_door_binary)");
     println!("cargo:rerun-if-changed=build.rs");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let dest = out_dir.join("iii-init");
     let jail_dest = out_dir.join("iii-jail");
-    // The jail launcher runs on the host, so only a Linux host embeds it.
+    let door_dest = out_dir.join("iii-door");
+    // The jail launcher and the door run on the host, so only a Linux host
+    // embeds them.
     let linux_host = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux");
 
     if !cfg!(feature = "embed-init") {
         // Feature disabled: write a single zero byte as placeholder.
         std::fs::write(&dest, [0u8]).expect("failed to write iii-init placeholder");
         std::fs::write(&jail_dest, [0u8]).expect("failed to write iii-jail placeholder");
+        std::fs::write(&door_dest, [0u8]).expect("failed to write iii-door placeholder");
         return;
     }
 
@@ -43,8 +47,11 @@ fn main() {
     if linux_host {
         embed(&release.join("iii-jail"), &jail_dest);
         println!("cargo:rustc-cfg=has_jail_binary");
+        embed(&release.join("iii-door"), &door_dest);
+        println!("cargo:rustc-cfg=has_door_binary");
     } else {
         std::fs::write(&jail_dest, [0u8]).expect("failed to write iii-jail placeholder");
+        std::fs::write(&door_dest, [0u8]).expect("failed to write iii-door placeholder");
     }
 }
 

@@ -27,17 +27,26 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   adapter's smoltcp stack on the TAP (`iii-network`'s new TAP backend) with
   the VM's policy and events files, and relays the shell socket, so `exec`,
   `fs::*`, `network::*` and `stop` are unchanged.
-- **The root step.** `sudo <adapter folder>/iii-jail install` copies the
-  launcher to `/usr/local/libexec/iii/iii-jail` and loads the AppArmor profile
-  `iii-jail` for that path (Ubuntu 24.04 and later restrict unprivileged user
-  namespaces). The adapter uses that copy when its bytes equal its own
-  launcher. It also installs a second copy,
-  `/usr/local/libexec/iii/iii-sealed-vmm`, with the profile `iii-sealed-vmm`:
-  that copy runs only the namespace step of a sealed worker's VMM. On such a
-  host, a sealed start (`vm` or `jail`) without a matching copy stops before
-  any exec: `worker::start-sealed` answers S300 with the message "VM boot
-  failed: this host restricts unprivileged user namespaces: run the root step
-  ...". `iii-jail uninstall` removes both copies and both profiles.
+- **The root step: the signed door.** Ubuntu 24.04 and later restrict
+  unprivileged user namespaces. There, `sudo <adapter folder>/iii-door
+  install` copies `iii-door` to `/usr/local/libexec/iii/iii-door`, writes its
+  trust file and loads one AppArmor profile, `iii-door`, for that file only.
+  The door runs only a payload that a key it trusts signed for its role, from
+  a sealed memfd: role `jail` runs the `iii-jail` launcher embedded in this
+  adapter, role `vmm` runs this adapter as a sealed worker's VMM. A release
+  ships `iii-jail.iii-sig` and `sandbox-libkrun.iii-sig` beside the adapter; a
+  dev build signs itself with the key that `install --trust-dev-key` trusts.
+  No launcher is installed, so an upgrade signed with the same key needs no
+  new root step. `install` also removes the copies and profiles of the
+  earlier root step (`iii-jail`, `iii-sealed-vmm`); `iii-jail install` now
+  exits 1 and names the door. On such a host, a start that the door cannot
+  run stops before any exec: `worker::start-sealed` answers S300 with "boot
+  failed: this host restricts unprivileged user namespaces: " and the reason
+  `adapter::info` gives (for example `root step needed: sudo <adapter
+  folder>/iii-door install`), or "the adapter could not use the signed door:
+  " and the reason for a fault of the adapter itself. `sudo <adapter
+  folder>/iii-door uninstall` removes the door, its trust file and its
+  profile.
 - **Sealed starts through the engine.** `adapter::info` advertises
   `worker.seal` in the overlay mode only when a sealed backend works on the
   host, and registers `worker::start-sealed` and `worker::seal-events`. The
@@ -424,7 +433,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   affected. The filter now allows `sendmmsg` and `recvmmsg`, batches of the
   `sendmsg` and `recvmsg` it already allowed. The network policy is the
   same: the adapter's stack still decides every flow. The filter is in the
-  `iii-jail` launcher, so on a host that needs the root step, run it again.
+  `iii-jail` launcher that the adapter embeds: no root step to run again.
 - **A grant on an unsupported file system names its own remedy.** A folder
   or exact file on vfat/msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or FUSE (or
   a writable exact file on overlayfs) is refused with S305, as before, but

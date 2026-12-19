@@ -216,21 +216,27 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
           workspaces: sandbox-libkrun -> target
 
-      # A release build, as in fx-check.
+      # A release build as the release pipeline makes it: III_RELEASE_BUILD=1
+      # leaves out the dev self-sign, so only a signature file admits the launcher.
       - name: Build the sandbox adapter and the jail launcher
         working-directory: sandbox-libkrun
+        env:
+          III_RELEASE_BUILD: '1'
         run: |
           BUILD_TARGET=aarch64-unknown-linux-gnu scripts/build-init.sh
           cargo build --locked --release --features embed-init
           echo "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" >> "$GITHUB_ENV"
 
       # Ubuntu 24.04 restricts unprivileged user namespaces: the root step that
-      # FX_NO_SANDBOX names installs the launcher with its AppArmor profile.
-      - name: Jail root step
+      # FX_NO_SANDBOX names installs the signed door with its AppArmor profile.
+      # It trusts a key made in this job (no secret); the launcher's signature
+      # by that key goes beside the release adapter.
+      - name: Door root step (ephemeral key)
         working-directory: sandbox-libkrun
         run: |
           ls -l /dev/kvm || true
-          sudo target/aarch64-unknown-linux-musl/release/iii-jail install
+          bash ../.github/scripts/door_ci.sh install target/aarch64-unknown-linux-musl/release
+          bash ../.github/scripts/door_ci.sh sign target/aarch64-unknown-linux-musl/release target/release/sandbox-libkrun
 
       - name: Install iii ${{ env.III_RELEASE_TAG }}
         env:

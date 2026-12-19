@@ -237,7 +237,13 @@ def test_rust_build_uses_deterministic_target_native_archive(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
     commands = []
-    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None: commands.append((command, cwd)))
+    environments = []
+
+    def fake_run(*command, cwd=None, env=None):
+        commands.append((command, cwd))
+        environments.append(env)
+
+    monkeypatch.setattr(deployment_train, "run", fake_run)
 
     outputs = []
     for output_name in ("first", "second"):
@@ -256,6 +262,8 @@ def test_rust_build_uses_deterministic_target_native_archive(
         (("cargo", "build", "--release", "--target", target, "--manifest-path", "smoke/Cargo.toml"), None),
         (("cargo", "build", "--release", "--target", target, "--manifest-path", "smoke/Cargo.toml"), None),
     ]
+    # A release build: the signed door's dev self-sign stays out of it.
+    assert [env["III_RELEASE_BUILD"] for env in environments] == ["1", "1"]
 
     if archive_name.endswith(".zip"):
         with zipfile.ZipFile(first_archive) as archive:
@@ -299,7 +307,7 @@ def test_rust_companions_ship_beside_the_binary_as_plain_files(
     descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
-    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None: None)
+    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None, env=None: None)
 
     build(argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=tmp_path / "out"))
 
@@ -352,6 +360,8 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     assert prebuild[0] == ("scripts/build-init.sh",)
     assert prebuild[1]["cwd"] == source_dir and prebuild[1]["env"]["BUILD_TARGET"] == target
     assert cargo[0][:2] == ("cargo", "build") and cargo[0][-2:] == ("--features", "embed-init,embed-libkrunfw")
+    # The prebuild (iii-init, iii-jail, iii-door) and cargo both see the release flag.
+    assert prebuild[1]["env"]["III_RELEASE_BUILD"] == "1" and cargo[1]["env"]["III_RELEASE_BUILD"] == "1"
     assert codesign[0] == (
         "codesign", "--sign", "-", "--entitlements", str(source_dir / "entitlements.plist"),
         "--force", str(source_dir / "target" / target / "release" / "smoke"),
@@ -660,6 +670,32 @@ def test_matrix_sends_the_linux_builds_to_the_pool_the_variable_names(
     assert {row["target"]: row["runner"] for row in rows} == {
         "x86_64-unknown-linux-musl": "hetzner-8cpu-once",
         "x86_64-pc-windows-msvc": "windows-latest",
+    }
+
+
+def test_matrix_keeps_the_signed_door_workers_on_the_github_hosted_pool(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The release key signs these Linux bytes: no other pool builds them.
+    monkeypatch.setenv("RELEASE_LINUX_BUILD_RUNNER", "hetzner-8cpu-once")
+    targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]
+    pools = {}
+    for worker in ("sandbox-libkrun", "smoke"):
+        path = tmp_path / f"{worker}.json"
+        path.write_text(json.dumps(rust_descriptor(worker, "a" * 40, targets)), encoding="utf-8")
+        assert matrix(argparse.Namespace(descriptor=path)) == 0
+        pools[worker] = {row["target"]: row["runner"] for row in json.loads(capsys.readouterr().out)["include"]}
+
+    assert deployment_train.GITHUB_HOSTED_WORKERS == {"sandbox-libkrun"}
+    assert pools["sandbox-libkrun"] == {
+        "x86_64-unknown-linux-gnu": "workers-release-linux-8core",
+        "aarch64-unknown-linux-gnu": "workers-release-linux-8core",
+        "aarch64-apple-darwin": "workers-release-macos-arm-5core",
+    }
+    assert pools["smoke"] == {
+        "x86_64-unknown-linux-gnu": "hetzner-8cpu-once",
+        "aarch64-unknown-linux-gnu": "hetzner-8cpu-once",
+        "aarch64-apple-darwin": "workers-release-macos-arm-5core",
     }
 
 

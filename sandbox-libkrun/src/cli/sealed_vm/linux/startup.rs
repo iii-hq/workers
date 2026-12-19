@@ -26,21 +26,19 @@ const CHECKPOINTS: &[(u8, VmStage)] = &[
     (entry::PLACED, VmStage::VmmPlacement),
 ];
 
-/// The root step's VMM copy writes one of these in place of `V` when its
-/// entry has inherited capabilities or the kernel refuses its namespace step
-/// (`vmm_ns.rs` in iii-init).
+/// The VMM writes this in place of `V` when its entry has inheritable or
+/// ambient capabilities (`confined::enter`). A refused namespace step or map
+/// write is the missing `U` or `M` that follows.
 fn helper_failure(byte: u8) -> Option<VmStage> {
     match byte {
         b'c' => Some(VmStage::InheritedCapabilities),
-        b'u' => Some(VmStage::NamespaceCreation),
-        b'm' => Some(VmStage::IdentityMaps),
         _ => None,
     }
 }
 
-/// Send the setup frame, then follow the progress bytes. The root step's VMM
-/// copy can refuse and exit before it reads the frame, so the write can fail
-/// with EPIPE: its failure byte still names the stage.
+/// Send the setup frame, then follow the progress bytes. The signed door
+/// can refuse and exit before the VMM reads the frame, so the write can fail
+/// with EPIPE: a failure byte, if any, still names the stage.
 pub(super) async fn deliver(
     mut input: impl AsyncWrite + Unpin,
     frame: &[u8],
@@ -89,7 +87,7 @@ pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Resul
 mod tests {
     use super::*;
     use crate::cli::sealed_vm::observe_install;
-    use crate::sealed::control::{self, StartupFailure};
+    use crate::sealed::control::{self, RootStepReason, StartupFailure};
     use iii_network::seal::SealRun;
 
     async fn reported(transcript: &[u8]) -> Option<StartupFailure> {
@@ -103,27 +101,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_vmm_copy_failure_bytes_name_the_namespace_step() {
-        for (byte, stage) in [
-            (b'c', VmStage::InheritedCapabilities),
-            (b'u', VmStage::NamespaceCreation),
-            (b'm', VmStage::IdentityMaps),
-            (b'x', VmStage::ChildFrame),
+    async fn the_vmm_failure_bytes_name_the_entry_and_namespace_steps() {
+        for (transcript, stage) in [
+            (&b"c"[..], VmStage::InheritedCapabilities),
+            (b"VN", VmStage::NamespaceCreation),
+            (b"VNU", VmStage::IdentityMaps),
+            // The v1 copy's bytes name nothing now.
+            (b"u", VmStage::ChildFrame),
+            (b"m", VmStage::ChildFrame),
+            (b"x", VmStage::ChildFrame),
         ] {
             assert_eq!(
-                reported(&[byte]).await,
+                reported(transcript).await,
                 Some(StartupFailure::VmStage(stage))
             );
         }
-        // Only in place of the first byte: later they are not the copy's.
+        // Only in place of the first byte.
         assert_eq!(
-            reported(b"VNUMu").await,
+            reported(b"VNUMc").await,
             Some(StartupFailure::VmStage(VmStage::PrivateStageInputs))
         );
     }
 
     #[tokio::test]
-    async fn a_copy_that_exits_before_the_frame_still_names_its_stage() {
+    async fn a_child_that_exits_before_the_frame_still_names_its_stage() {
         use std::process::{Command, Stdio};
         use tokio::net::unix::pipe::{Receiver, Sender};
         // `held`: another process still holds the read end. A spawn in a
@@ -133,10 +134,10 @@ mod tests {
         // at all (the frame was not confirmed).
         for held in [false, true] {
             for (script, stage) in [
-                ("printf u; exit 111", VmStage::NamespaceCreation),
-                ("printf m; exit 111", VmStage::IdentityMaps),
-                ("printf c; exit 111", VmStage::InheritedCapabilities),
+                ("printf c; exit 1", VmStage::InheritedCapabilities),
+                // The door's refusal: no byte, exit 2 to 6.
                 ("exit 2", VmStage::SetupPipe),
+                ("exit 5", VmStage::SetupPipe),
             ] {
                 let (reader, input) = std::io::pipe().unwrap();
                 let copy = held.then(|| reader.try_clone().unwrap());
@@ -183,10 +184,13 @@ mod tests {
     async fn the_root_step_refusal_is_not_replaced_by_a_stage() {
         let refused = observe_install(async {
             attempting(VmStage::Image);
-            Err::<(), _>(StartupFailure::RootStep)
+            Err::<(), _>(StartupFailure::RootStep(RootStepReason::Absent))
         })
         .await;
-        assert_eq!(refused.err(), Some(StartupFailure::RootStep));
+        assert_eq!(
+            refused.err(),
+            Some(StartupFailure::RootStep(RootStepReason::Absent))
+        );
         let other = observe_install(async {
             attempting(VmStage::Image);
             Err::<(), _>(StartupFailure::Preparation)

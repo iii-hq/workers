@@ -13,6 +13,14 @@ fn main() {
     {
         println!("cargo::rustc-cfg=sealed_vmm_abi");
     }
+    // Dev self-sign (signed door, design section 12 D2/D3) is compiled into
+    // every build except a release: `.github/scripts/deployment_train.py`
+    // `build()` sets III_RELEASE_BUILD=1 in cargo's environment.
+    println!("cargo::rustc-check-cfg=cfg(door_dev_sign)");
+    println!("cargo:rerun-if-env-changed=III_RELEASE_BUILD");
+    if std::env::var("III_RELEASE_BUILD").as_deref() != Ok("1") {
+        println!("cargo::rustc-cfg=door_dev_sign");
+    }
     println!("cargo::rustc-check-cfg=cfg(has_libkrunfw)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/firmware_check.rs");

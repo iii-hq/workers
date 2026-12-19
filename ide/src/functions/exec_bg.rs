@@ -1368,7 +1368,7 @@ mod sandbox_path_tests {
             async fn call(&self, _fid: &str, _payload: Value) -> Result<Value, Error> {
                 Err(Error::Remote {
                     code: "S300".into(),
-                    message: "VM boot failed".into(),
+                    message: "boot failed: no /dev/kvm".into(),
                     stacktrace: None,
                 })
             }

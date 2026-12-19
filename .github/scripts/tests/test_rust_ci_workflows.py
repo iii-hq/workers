@@ -422,12 +422,12 @@ def test_the_jail_boundary_runs_live_with_and_without_kvm() -> None:
     assert arm["runs-on"] == "ubuntu-24.04-arm" and "continue-on-error" not in arm
     steps = str(arm["steps"])
     for needle in ("BUILD_TARGET=aarch64-unknown-linux-gnu scripts/build-init.sh",
-                   "sudo target/aarch64-unknown-linux-musl/release/iii-jail install",
-                   "--features embed-init,integration-jail", "III_SANDBOX_BOUNDARY"):
+                   "door_ci.sh install target/aarch64-unknown-linux-musl/release",
+                   "features=embed-init,integration-jail", "III_SANDBOX_BOUNDARY"):
         assert needle in steps
-    assert steps.index("iii-jail install") < steps.index("--test sandbox_boundary_live")
+    assert steps.index("door_ci.sh install") < steps.index("--test sandbox_boundary_live")
     vm = str(jobs["sandbox-libkrun-vm-linux"]["steps"])
-    assert "sudo target/x86_64-unknown-linux-musl/release/iii-jail install" in vm
+    assert "door_ci.sh install target/x86_64-unknown-linux-musl/release" in vm
     assert "for boundary in jail vm" in vm
 
 

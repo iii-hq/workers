@@ -15,11 +15,16 @@
 //! ```
 //!
 //! The jail dies with this process: `iii-jail` asks for SIGKILL when its
-//! parent goes (`PR_SET_PDEATHSIG`), and so does its PID 1.
+//! parent goes (`PR_SET_PDEATHSIG`), and so does its PID 1. On a host that
+//! restricts user namespaces `iii-jail run` starts through the signed door
+//! (`--through-door`): `iii-door v1 jail <image> <sig> -- run …`, the same
+//! PID.
 
+use std::ffi::OsString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+
+use crate::sandbox_daemon::jail::{LaunchCommand, Launcher, launch_command};
 
 /// The ctl and shell fds in `iii-jail`.
 const CTL_FD: RawFd = 3;
@@ -32,9 +37,17 @@ pub(super) static LAUNCHER: std::sync::Mutex<Option<libc::pid_t>> = std::sync::M
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct JailBootArgs {
-    /// The `iii-jail` to run.
+    /// The `iii-jail` to run (a host that needs no door, or a test's).
+    #[arg(
+        long,
+        required_unless_present = "through_door",
+        conflicts_with = "through_door"
+    )]
+    pub launcher: Option<PathBuf>,
+    /// Run `iii-jail` through the installed signed door (a host that
+    /// restricts user namespaces).
     #[arg(long)]
-    pub launcher: PathBuf,
+    pub through_door: bool,
     /// The image: the read-only lower of the jail's root.
     #[arg(long)]
     pub rootfs: PathBuf,
@@ -104,6 +117,43 @@ pub fn jail_env(pairs: Vec<(String, String)>, gateway: Option<&str>) -> Vec<(Str
     env
 }
 
+/// `iii-jail run` with the jail's env only, as `args` name the launcher.
+fn run_command(
+    args: &JailBootArgs,
+    net_spec: Option<&str>,
+    env: Vec<(String, String)>,
+    gateway: Option<&str>,
+) -> Result<LaunchCommand, String> {
+    let launcher = Launcher::from_args(args.launcher.as_deref(), args.through_door)?;
+    let mut launch = launch_command(&launcher, "run", &run_args(args, net_spec))?;
+    launch
+        .command
+        .env_clear()
+        .envs(jail_env(env, gateway))
+        .stdin(std::process::Stdio::null());
+    Ok(launch)
+}
+
+/// `iii-jail run`'s arguments after the mode.
+fn run_args(args: &JailBootArgs, net_spec: Option<&str>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = vec![
+        "--ctl-fd".into(),
+        CTL_FD.to_string().into(),
+        "--shell-fd".into(),
+        SHELL_FD.to_string().into(),
+        "--rootfs".into(),
+        args.rootfs.clone().into(),
+        "--state".into(),
+        args.state.clone().into(),
+        "--tmpfs-mb".into(),
+        args.tmpfs_mb.to_string().into(),
+    ];
+    if let Some(spec) = net_spec {
+        out.extend(["--net".into(), spec.into()]);
+    }
+    out
+}
+
 pub(super) fn mac_string(mac: [u8; 6]) -> String {
     mac.iter()
         .map(|b| format!("{b:02x}"))
@@ -153,25 +203,14 @@ fn boot(args: &JailBootArgs, env: Vec<(String, String)>) -> Result<i32, String> 
     let shell_src = dup_high(jail_shell.as_raw_fd())?;
     drop((jail_ctl, jail_shell));
 
-    let mut cmd = std::process::Command::new(&args.launcher);
-    cmd.arg("run")
-        .args(["--ctl-fd", &CTL_FD.to_string()])
-        .args(["--shell-fd", &SHELL_FD.to_string()])
-        .arg("--rootfs")
-        .arg(&args.rootfs)
-        .arg("--state")
-        .arg(&args.state)
-        .args(["--tmpfs-mb", &args.tmpfs_mb.to_string()]);
-    if let Some(spec) = &net_spec {
-        cmd.args(["--net", spec]);
-    }
-    cmd.env_clear()
-        .envs(jail_env(env, gateway.as_deref()))
-        .stdin(std::process::Stdio::null());
+    let mut launch = run_command(args, net_spec.as_deref(), env, gateway.as_deref())?;
     let (ctl_raw, shell_raw) = (ctl_src.as_raw_fd(), shell_src.as_raw_fd());
-    // SAFETY: only dup2, async-signal-safe, between fork and exec.
+    // SAFETY: only dup2, async-signal-safe, between fork and exec. Through
+    // the door it runs after the door's step, which marks every descriptor
+    // close-on-exec but the door's (at 10 or above): the dup2 copies stay
+    // open.
     unsafe {
-        cmd.pre_exec(move || {
+        launch.pre_exec(move || {
             for (src, dst) in [(ctl_raw, CTL_FD), (shell_raw, SHELL_FD)] {
                 if libc::dup2(src, dst) < 0 {
                     return Err(std::io::Error::last_os_error());
@@ -182,10 +221,11 @@ fn boot(args: &JailBootArgs, env: Vec<(String, String)>) -> Result<i32, String> 
     }
     // Spawned from this thread, which lives until the process exits: the
     // launcher's PR_SET_PDEATHSIG fires when this thread ends.
-    let mut child = cmd
+    let mut child = launch
+        .command
         .spawn()
-        .map_err(|e| format!("run {}: {e}", args.launcher.display()))?;
-    drop((ctl_src, shell_src));
+        .map_err(|e| format!("run iii-jail: {e}"))?;
+    drop((launch, ctl_src, shell_src));
     *LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.id() as libc::pid_t);
     watch_lifeline();
 
@@ -370,6 +410,90 @@ mod tests {
 
     /// The env a VM's commands see: the kernel's HOME and TERM, the sandbox
     /// env with localhost on the gateway, and PATH unless the env has one.
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: JailBootArgs,
+    }
+
+    const BOOT: &[&str] = &[
+        "x",
+        "--rootfs",
+        "/c/img",
+        "--state",
+        "/s/jail",
+        "--shell-sock",
+        "/s/shell.sock",
+        "--tmpfs-mb",
+        "256",
+    ];
+
+    fn parse(launcher: &[&str]) -> Result<JailBootArgs, clap::Error> {
+        use clap::Parser;
+        Cli::try_parse_from(BOOT.iter().chain(launcher)).map(|cli| cli.args)
+    }
+
+    /// Exactly one of `--launcher` and `--through-door`.
+    #[test]
+    fn the_launcher_is_a_file_or_the_door() {
+        let file = parse(&["--launcher", "/x/iii-jail"]).unwrap();
+        assert_eq!(
+            Launcher::from_args(file.launcher.as_deref(), file.through_door),
+            Ok(Launcher::File("/x/iii-jail".into()))
+        );
+        let door = parse(&["--through-door"]).unwrap();
+        assert_eq!(
+            Launcher::from_args(door.launcher.as_deref(), door.through_door),
+            Ok(Launcher::Door)
+        );
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--launcher", "/x/iii-jail", "--through-door"]).is_err());
+    }
+
+    /// `iii-jail run` gets the fds, the folders and the network in argv, and
+    /// only the jail's env: nothing of this process's.
+    #[test]
+    fn the_run_command_has_its_arguments_and_only_the_jail_env() {
+        let args = parse(&["--launcher", "/x/iii-jail"]).unwrap();
+        let net = "100.96.0.2,100.96.0.1,02:00:00:00:00:02,1500";
+        let launch = run_command(&args, Some(net), kv(&[("A", "1")]), Some("100.96.0.1")).unwrap();
+        let cmd = &launch.command;
+        assert_eq!(cmd.get_program(), "/x/iii-jail");
+        let argv: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            argv,
+            [
+                "run",
+                "--ctl-fd",
+                "3",
+                "--shell-fd",
+                "4",
+                "--rootfs",
+                "/c/img",
+                "--state",
+                "/s/jail",
+                "--tmpfs-mb",
+                "256",
+                "--net",
+                net
+            ]
+        );
+        let env: Vec<(String, String)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_str().unwrap().to_string(),
+                    v.unwrap().to_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let mut want = jail_env(kv(&[("A", "1")]), Some("100.96.0.1"));
+        want.sort();
+        assert_eq!(env, want);
+        assert!(!launch.through_door());
+        assert!(launch.keep().is_empty());
+    }
+
     #[test]
     fn jail_env_is_the_vm_guest_env() {
         let env = jail_env(

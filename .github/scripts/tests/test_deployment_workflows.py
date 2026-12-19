@@ -92,7 +92,8 @@ def test_build_captures_interface_from_prepared_bytes():
     workflow = yaml.safe_load(text)
     capture_jobs = [job for job in workflow["jobs"].values() if "deployment_interface.py stage" in str(job)]
     assert len(capture_jobs) == 1
-    assert set(capture_jobs[0]["needs"]) == {"resolve", "build"}
+    # Signed door: sandbox-libkrun's sign job replaces each Linux unit's archive first.
+    assert set(capture_jobs[0]["needs"]) == {"resolve", "build", "sign"}
     assert "deployment_interface.py verify-evidence" in text
     assert "deployment-interface.json" in text
     interface_text = str(capture_jobs[0])
@@ -283,12 +284,14 @@ def test_build_workflow_only_builds_and_uploads_immutable_bytes():
         "group": "build-${{ inputs.worker }}-${{ inputs.source_sha }}",
         "cancel-in-progress": False,
     }
-    assert list(workflow["jobs"]) == ["resolve", "fx-check", "build", "assemble", "upload", "manifest"]
+    assert list(workflow["jobs"]) == ["resolve", "fx-check", "build", "sign", "assemble", "upload", "manifest"]
     assert workflow["jobs"]["build"]["uses"] == "./.github/workflows/_deploy-build.yml"
     assert set(workflow["jobs"]["build"]["needs"]) == {"resolve", "fx-check"}
     assert workflow["jobs"]["build"]["with"]["prepared_sha"] == "${{ inputs.source_sha }}"
     assert workflow["jobs"]["build"]["strategy"]["matrix"] == "${{ fromJSON(needs.resolve.outputs.matrix) }}"
-    assert set(workflow["jobs"]["assemble"]["needs"]) == {"resolve", "build"}
+    assert set(workflow["jobs"]["sign"]["needs"]) == {"resolve", "build"}
+    assert workflow["jobs"]["sign"]["environment"] == "iii-door-signing"
+    assert set(workflow["jobs"]["assemble"]["needs"]) == {"resolve", "build", "sign"}
     assert set(workflow["jobs"]["upload"]["needs"]) == {"resolve", "assemble"}
     assert set(workflow["jobs"]["manifest"]["needs"]) == {"resolve", "assemble", "upload"}
     # Content-addressed surfaces only.
@@ -351,6 +354,8 @@ def test_build_workflow_permissions_are_minimal_per_job():
     assert jobs["resolve"]["permissions"] == {"actions": "read", "contents": "read"}
     assert jobs["build"]["permissions"] == {"actions": "read", "contents": "read", "id-token": "write"}
     assert jobs["assemble"]["permissions"] == {"actions": "read", "contents": "read"}
+    # The signed door's sign job: reads the source through the API, and artifacts.
+    assert jobs["sign"]["permissions"] == {"actions": "read", "contents": "read"}
     assert jobs["upload"]["permissions"] == {"actions": "read", "contents": "write", "packages": "write"}
     assert jobs["fx-check"]["permissions"] == {"contents": "read"}
     assert jobs["manifest"]["permissions"] == {

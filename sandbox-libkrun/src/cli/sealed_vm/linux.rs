@@ -39,8 +39,9 @@ mod grants;
 use super::{VmStage, attempting, unsupported};
 mod startup;
 use crate::cli::sealed_jail::drain::Pending;
-use crate::sealed::{cgroup, root_step, runtime};
+use crate::sealed::{cgroup, door, root_step, runtime};
 use grants::GrantPlan;
+use iii_door::Role;
 const DEADLINE: Duration = Duration::from_secs(45);
 
 pub(super) fn prerequisites() -> io::Result<()> {
@@ -439,6 +440,136 @@ fn vmm_exit(status: std::process::ExitStatus) -> io::Result<()> {
     }
 }
 
+/// Why the door cannot run this adapter as the VMM here, for
+/// `adapter::info` (the reason a start would give, G4); `None` on a host that
+/// needs no door.
+pub(super) fn door_unavailable() -> Option<String> {
+    door::unavailable(Role::Vmm, door::REASON_MAX - "vm: ".len())
+}
+
+/// The VMM's exec. Through the door (a restricting host): `iii-door v1 vmm
+/// <image> <sig|-> -- __sealed-vmm`, the image being the daemon's sealed
+/// memfd of this adapter; the door execs it in place, and `__sealed-vmm`
+/// makes its own namespaces under the door's label. Else `/proc/self/exe
+/// __sealed-vmm`. Either way: an empty env (the door's role `vmm` refuses any
+/// other), the setup and progress pipes. Stderr: through the door a pipe for
+/// the door's own refusal line (`__sealed-vmm` moves its stderr to /dev/null
+/// first, so nothing else writes it), else /dev/null.
+fn vmm_command(door: Option<&door::DoorStart>) -> Command {
+    let mut cmd = match door {
+        Some(start) => start.command(super::VMM_MODE, &[]),
+        None => {
+            let mut cmd = Command::new("/proc/self/exe");
+            cmd.arg(super::VMM_MODE);
+            cmd
+        }
+    };
+    cmd.env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(if door.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    cmd
+}
+
+/// The most bytes read from the door's stderr, and how long a failed setup
+/// waits for them.
+const SAID_MAX: u64 = 4096;
+const SAID_WAIT: Duration = Duration::from_secs(2);
+
+/// The door's stderr until it closes: the door's line, or nothing once
+/// `__sealed-vmm` moved its own stderr to /dev/null.
+fn door_said(pipe: std::process::ChildStderr) -> tokio::task::JoinHandle<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut said = Vec::new();
+        let _ = pipe.take(SAID_MAX).read_to_end(&mut said);
+        said
+    })
+}
+
+/// The door's own refusal at its exec (a state its check before did not
+/// see, such as a tracer): the root-step refusal with the door's reason, as
+/// on the jail. `said` is only the door's stderr, never the guest's.
+fn door_refusal(said: &[u8]) -> Option<io::Error> {
+    let said = String::from_utf8_lossy(said);
+    let token = crate::sandbox_daemon::jail::door_token(&said)?;
+    Some(root_step::refused(door::DoorUnready::from_check_token(
+        token,
+    )))
+}
+
+/// The setup frame and the VMM's progress bytes. When they fail and the door
+/// said why, its refusal replaces the stage.
+async fn setup(
+    input: Sender,
+    frame: &[u8],
+    status: Receiver,
+    said: Option<tokio::task::JoinHandle<Vec<u8>>>,
+) -> io::Result<()> {
+    match timeout(DEADLINE, startup::deliver(input, frame, status)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(or_door_refusal(e, said).await),
+        Err(elapsed) => Err(or_door_refusal(elapsed.into(), said).await),
+    }
+}
+
+/// `failed`, or the door's refusal when the door said why (waiting at most
+/// [`SAID_WAIT`] for its stderr to close). A door that refuses at once can
+/// exit before the boot owner checks its cgroup, so the cgroup check uses
+/// this too.
+async fn or_door_refusal(
+    failed: io::Error,
+    said: Option<tokio::task::JoinHandle<Vec<u8>>>,
+) -> io::Error {
+    let said = match said {
+        Some(said) => timeout(SAID_WAIT, said).await.ok().and_then(Result::ok),
+        None => None,
+    };
+    said.as_deref().and_then(door_refusal).unwrap_or(failed)
+}
+
+/// The VMM child before its exec. First the state of every door child (its
+/// readiness check too): no inheritable or ambient capability,
+/// `no_new_privs`, PDEATHSIG, every fd >= 3 close-on-exec but the door's
+/// (the door marks those close-on-exec again). Then the staged root as cwd
+/// (only the VMM inherits it: the door execs in place; unlike an open fd,
+/// CLONE_NEWNS maps the cwd to the copied tree; the root fd itself stays
+/// close-on-exec and is never in the frame), the parent check, the cgroup
+/// enrollment, and the explicit VMM resources inherited. The close-on-exec
+/// sweep keeps the std spawn error pipe.
+///
+/// # Safety
+/// Only in a `pre_exec` closure: raw async-signal-safe syscalls, no
+/// allocation.
+unsafe fn vmm_pre_exec(
+    door_keep: &[RawFd],
+    root: RawFd,
+    parent: i32,
+    enrollment: RawFd,
+    keep: &[OwnedFd],
+) -> io::Result<()> {
+    // SAFETY: the caller's contract; scalar syscalls on held descriptors.
+    unsafe {
+        door::door_pre_exec(door_keep)?;
+        if libc::fchdir(root) != 0
+            || libc::getppid() != parent
+            || libc::write(enrollment, b"0".as_ptr().cast(), 1) != 1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        for fd in keep {
+            if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn boot(
     plan: BootPlan,
     received: ReceivedGrants,
@@ -446,8 +577,13 @@ async fn boot(
     end: &mut Option<ExactEnd>,
 ) -> io::Result<Box<dyn InstalledBackend>> {
     prerequisites()?;
-    // Before any resource or exec: the root step's VMM copy, or its refusal.
-    let helper = root_step::required(root_step::VMM_HELPER, iii_filesystem::init::JAIL_BYTES)?;
+    // Before any resource or exec: the signed door that runs this adapter as
+    // the VMM, or its refusal (S300 with the reason). Its readiness check can
+    // take seconds, so not on this runtime's only thread.
+    let door = tokio::task::spawn_blocking(|| door::start(Role::Vmm))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(root_step::refused)?;
     attempting(VmStage::Image);
     let run = (&plan.run).try_into().map_err(io::Error::other)?;
     journal.snapshot(&run, 0)?;
@@ -580,60 +716,24 @@ async fn boot(
         )
     })?);
     let enrollment = group.enrollment()?;
-    // With the root step's copy (its profile grants the user namespace), the
-    // copy creates the namespaces and execs this binary back into
-    // `__sealed-vmm` through `exe`; the copy closes `exe` before that exec.
-    let mut cmd = match &helper {
-        Some(copy) => {
-            let exe = File::open("/proc/self/exe")?;
-            let mut cmd = Command::new(format!("/proc/self/fd/{}", copy.as_raw_fd()));
-            cmd.arg(root_step::VMM_MODE)
-                .arg(exe.as_raw_fd().to_string());
-            keep.push(exe.into());
-            cmd
-        }
-        None => {
-            let mut cmd = Command::new("/proc/self/exe");
-            cmd.arg("__sealed-vmm");
-            cmd
-        }
-    };
-    cmd.env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    let mut cmd = vmm_command(door.as_ref());
+    let door_keep = door.as_ref().map(door::DoorStart::keep).unwrap_or_default();
     keep.extend([net, guest_gate.into(), guest_env.into(), lower.into()]);
     keep.extend(workspace.map(OwnedFd::from));
     let parent = cfg.parent;
-    // SAFETY: only async-signal-safe integer syscalls on held descriptors. The
-    // close-on-exec sweep includes incidental inherited fds and preserves the
-    // std spawn error pipe. Only the explicit VMM resources survive exec.
+    // SAFETY: `vmm_pre_exec` makes only async-signal-safe syscalls on held
+    // descriptors; every value is made before the fork.
     unsafe {
         cmd.pre_exec(move || {
-            crate::sealed::inherited::drop_inherited();
-            // Only the trusted helper inherits this cwd. Unlike an open fd, cwd
-            // is mapped to the copied mount tree by CLONE_NEWNS. The root fd
-            // itself is CLOEXEC and is never included in the child frame.
-            if libc::fchdir(root.as_raw_fd()) != 0
-                || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                || libc::getppid() != parent
-                || libc::syscall(
-                    libc::SYS_close_range,
-                    3u32,
-                    u32::MAX,
-                    libc::CLOSE_RANGE_CLOEXEC,
-                ) != 0
-                || libc::write(enrollment.as_raw_fd(), b"0".as_ptr().cast(), 1) != 1
-            {
-                return Err(io::Error::last_os_error());
-            }
-            for fd in &keep {
-                if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok(())
+            // The door, its image and signature stay open until the exec.
+            let _door = &door;
+            vmm_pre_exec(
+                &door_keep,
+                root.as_raw_fd(),
+                parent,
+                enrollment.as_raw_fd(),
+                &keep,
+            )
         });
     }
     let interrupt = host_gate.try_clone()?;
@@ -677,6 +777,7 @@ async fn boot(
     let enrolled = group.verify(pid);
     let input = child.stdin.take();
     let status = child.stdout.take();
+    let said = child.stderr.take().map(door_said);
     // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
     // outer future cannot cancel wait(2) or release/remove the cgroup early.
     let reaped = tokio::task::spawn_blocking(move || {
@@ -700,7 +801,10 @@ async fn boot(
         interrupt,
     };
     attempting(VmStage::CgroupMembership);
-    enrolled?;
+    let said = match enrolled {
+        Ok(()) => said,
+        Err(e) => return Err(or_door_refusal(e, said).await),
+    };
     attempting(VmStage::SetupPipe);
     let input = Sender::from_owned_fd(
         input
@@ -712,7 +816,7 @@ async fn boot(
             .ok_or_else(|| io::Error::other("missing VMM hardening pipe"))?
             .into(),
     )?;
-    timeout(DEADLINE, startup::deliver(input, &frame, status)).await??;
+    setup(input, &frame, status, said).await?;
     attempting(VmStage::GuestInstallGate);
     let install =
         tokio::task::spawn_blocking(move || HostGate::install(host_gate, &cfg.id, &specs));
@@ -751,6 +855,11 @@ pub(super) fn vmm() -> io::Result<()> {
     if std::env::args_os().count() != 2 || std::env::vars_os().next().is_some() {
         return Err(unsupported("private VMM requires a clean exec"));
     }
+    // `main` made it so before any other work (`undumpable_first`).
+    // SAFETY: a scalar prctl.
+    if unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(unsupported("private VMM must not be dumpable"));
+    }
     let mut header = [0u8; 4];
     let mut input = io::stdin().lock();
     input.read_exact(&mut header)?;
@@ -764,6 +873,316 @@ pub(super) fn vmm() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_start(signed: bool) -> door::DoorStart {
+        use std::os::fd::AsFd;
+        let open = || OwnedFd::from(File::open("/dev/null").unwrap());
+        let payload: &'static OwnedFd = Box::leak(Box::new(open()));
+        door::DoorStart {
+            door: Arc::new(door::InstalledDoor {
+                fd: open(),
+                abi: iii_door::abi::AbiLine::current(),
+            }),
+            role: Role::Vmm,
+            payload: payload.as_fd(),
+            signature: signed.then(open),
+        }
+    }
+
+    /// A sealed, read-only memfd of `bytes`, as the daemon's `vmm` image.
+    #[cfg(feature = "integration-vm")]
+    fn sealed_image(bytes: &[u8]) -> OwnedFd {
+        use std::io::Write;
+        let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+        // SAFETY: a valid C string and flags.
+        let mut raw =
+            unsafe { libc::memfd_create(c"sandbox-libkrun".as_ptr(), flags | libc::MFD_EXEC) };
+        if raw < 0 {
+            // SAFETY: as above (before Linux 6.3 there is no MFD_EXEC).
+            raw = unsafe { libc::memfd_create(c"sandbox-libkrun".as_ptr(), flags) };
+        }
+        assert!(raw >= 0, "memfd_create: {}", io::Error::last_os_error());
+        // SAFETY: a fresh descriptor.
+        let mut file = File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+        file.write_all(bytes).unwrap();
+        let seals =
+            libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+        // SAFETY: fcntl on our descriptor.
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_ADD_SEALS, seals) }, 0);
+        // Read-only, so no writable descriptor stays open at the exec.
+        let image = File::open(format!("/proc/self/fd/{raw}")).unwrap();
+        drop(file);
+        image.into()
+    }
+
+    /// The CI door lane: a host that restricts user namespaces, after
+    /// `sudo <folder>/iii-door install --trust-key <job key>`, with
+    /// `SEALED_TEST_ADAPTER` the adapter built with `embed-init,embed-libkrunfw`
+    /// and signed beside it (`sandbox-libkrun.iii-sig`). The installed door
+    /// admits the adapter as role `vmm`, and `__sealed-vmm` makes its
+    /// namespaces and writes its maps under the door's label, not dumpable but
+    /// for that window: progress `V N U M`. Without the label the map write
+    /// is EPERM (no `M`); without the window it is EACCES (no `M`).
+    #[cfg(feature = "integration-vm")]
+    #[test]
+    #[ignore = "needs the installed signed door: the CI door lane runs it"]
+    fn the_installed_door_runs_the_vmm_through_its_namespace_step() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let adapter = std::path::PathBuf::from(
+            std::env::var_os("SEALED_TEST_ADAPTER").expect("SEALED_TEST_ADAPTER"),
+        );
+        assert!(door::needed(), "the door lane needs a restricting host");
+        // `__sealed-vmm` opens /dev/kvm before its namespace step.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .expect("the door lane needs /dev/kvm");
+        let installed = door::pin_installed().expect("the installed door");
+        let signature = std::fs::read(adapter.with_file_name("sandbox-libkrun.iii-sig")).unwrap();
+        let signature = iii_door::sigfile::SignatureFile::parse(&signature).unwrap();
+        let image: &'static OwnedFd =
+            Box::leak(Box::new(sealed_image(&std::fs::read(&adapter).unwrap())));
+        let start = door::DoorStart {
+            door: Arc::new(installed),
+            role: Role::Vmm,
+            payload: image.as_fd(),
+            signature: Some(door::signature_memfd(&signature).unwrap()),
+        };
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("staged")).unwrap();
+        let lower = File::create_new(root.path().join("staged/lower.erofs")).unwrap();
+        let (net, _net) = UnixStream::pair().unwrap();
+        let (gate, _gate) = UnixStream::pair().unwrap();
+        let (env, _env) = UnixStream::pair().unwrap();
+        let cfg = Config {
+            parent: std::process::id() as i32,
+            net: net.as_raw_fd(),
+            gate: gate.as_raw_fd(),
+            env: env.as_raw_fd(),
+            lower: lower.as_raw_fd(),
+            workspace: None,
+            ..fixture()
+        };
+        cfg.validate().unwrap();
+        let frame = cfg.encode().unwrap();
+        let keep: Vec<OwnedFd> = vec![net.into(), gate.into(), env.into(), lower.into()];
+        let (enrolled, enrollment) = std::io::pipe().unwrap();
+        let mut cmd = vmm_command(Some(&start));
+        let door_keep = start.keep();
+        let root_fd = File::open(root.path()).unwrap();
+        let parent = cfg.parent;
+        // SAFETY: as in `boot`.
+        unsafe {
+            cmd.pre_exec(move || {
+                let _start = &start;
+                vmm_pre_exec(
+                    &door_keep,
+                    root_fd.as_raw_fd(),
+                    parent,
+                    enrollment.as_raw_fd(),
+                    &keep,
+                )
+            });
+        }
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        drop(enrolled);
+        let mut input = child.stdin.take().unwrap();
+        input
+            .write_all(&(frame.len() as u32).to_be_bytes())
+            .unwrap();
+        input.write_all(&frame).unwrap();
+        drop(input);
+        let mut progress = [0u8; 4];
+        let read = child.stdout.take().unwrap().read_exact(&mut progress);
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        // The door's own line, if it refused (the VMM moves its stderr away).
+        let mut said = String::new();
+        let _ = child.stderr.take().unwrap().read_to_string(&mut said);
+        assert!(
+            read.is_ok(),
+            "no namespace step through the door ({status}): {progress:?} {said}"
+        );
+        assert_eq!(&progress, b"VNUM", "{status}: {said}");
+    }
+
+    fn argv(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The door's own refusal at its exec is the root step with its reason;
+    /// any other text keeps the stage.
+    #[test]
+    fn the_doors_exec_refusal_is_the_root_step() {
+        use crate::sealed::control::{DoorToken, RootStepReason as R, StartupFailure as F};
+        let typed = |said: &str| door_refusal(said.as_bytes()).map(|e| root_step::refusal(&e));
+        assert_eq!(
+            typed("iii-door: traced: a process traces the door\n"),
+            Some(Some(F::RootStep(R::Refused(DoorToken("traced")))))
+        );
+        assert_eq!(
+            typed("iii-door: unknown-key: no such key\n"),
+            Some(Some(F::RootStep(R::KeyNotTrusted)))
+        );
+        assert_eq!(
+            typed("iii-door: made-up: x\n"),
+            Some(Some(F::RootStep(R::Refused(DoorToken::UNKNOWN))))
+        );
+        for not in [
+            "",
+            "warning\niii-door: traced: x",
+            "iii-jail: mount: EPERM\n",
+        ] {
+            assert!(door_refusal(not.as_bytes()).is_none(), "{not:?}");
+        }
+    }
+
+    /// A stand-in door that refuses at its exec: it says why on stderr and
+    /// exits before the frame. The setup fails with its reason, not a stage;
+    /// a child that says nothing, or a start with no door pipe, keeps the
+    /// setup's own error.
+    #[tokio::test]
+    async fn a_door_that_refuses_at_exec_gives_its_reason() {
+        use crate::sealed::control::{DoorToken, RootStepReason as R, StartupFailure as F};
+        async fn start(script: &str, door_pipe: bool) -> io::Error {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = child.stderr.take().filter(|_| door_pipe).map(door_said);
+            let input = Sender::from_owned_fd(OwnedFd::from(child.stdin.take().unwrap())).unwrap();
+            let status =
+                Receiver::from_owned_fd(OwnedFd::from(child.stdout.take().unwrap())).unwrap();
+            let result = setup(input, b"{}", status, said).await;
+            child.wait().unwrap();
+            result.expect_err(script)
+        }
+        let traced = "printf 'iii-door: traced: a process traces the door\\n' >&2; exit 2";
+        let error = start(traced, true).await;
+        assert_eq!(
+            root_step::refusal(&error),
+            Some(F::RootStep(R::Refused(DoorToken("traced")))),
+            "{error}"
+        );
+        let unread = start(traced, false).await;
+        assert_eq!(root_step::refusal(&unread), None, "{unread}");
+        let (quiet, plain) = (start("exit 2", true).await, start("exit 2", false).await);
+        assert_eq!(root_step::refusal(&quiet), None, "{quiet}");
+        assert_eq!(
+            (quiet.kind(), quiet.to_string()),
+            (plain.kind(), plain.to_string())
+        );
+    }
+
+    /// A door that refused and exited before the cgroup check: the failed
+    /// check gives the door's reason; with no door line, the check's error.
+    #[tokio::test]
+    async fn a_door_that_exits_before_the_cgroup_check_gives_its_reason() {
+        use crate::sealed::control::{DoorToken, RootStepReason as R, StartupFailure as F};
+        let said = |script: &str| {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .env_clear()
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = child.stderr.take().map(door_said);
+            child.wait().unwrap();
+            said
+        };
+        let not_enrolled = || io::Error::other("the VMM is not in its cgroup");
+        let refused = or_door_refusal(
+            not_enrolled(),
+            said("printf 'iii-door: traced: a process traces the door\\n' >&2; exit 2"),
+        )
+        .await;
+        assert_eq!(
+            root_step::refusal(&refused),
+            Some(F::RootStep(R::Refused(DoorToken("traced"))))
+        );
+        let kept = or_door_refusal(not_enrolled(), said("exit 0")).await;
+        assert_eq!(kept.to_string(), "the VMM is not in its cgroup");
+        let none = or_door_refusal(not_enrolled(), None).await;
+        assert_eq!(none.to_string(), "the VMM is not in its cgroup");
+    }
+
+    /// The door's reason is the VM's line in `seal_unavailable` (G4), within
+    /// Compose's limit after `vm: `; a host that needs no door, or a door
+    /// that is ready, adds none.
+    #[test]
+    fn the_vm_is_unavailable_with_the_doors_reason() {
+        use door::{DoorReadiness, DoorUnready};
+        for why in [
+            DoorUnready::Absent,
+            DoorUnready::V1Leftovers,
+            DoorUnready::KeyNotTrusted,
+            DoorUnready::Refused("traced"),
+        ] {
+            door::set_test_readiness(Role::Vmm, Some(DoorReadiness::Unready(why)));
+            let line = door_unavailable().expect("a reason");
+            assert!(
+                line.chars().count() + "vm: ".len() <= door::REASON_MAX,
+                "{line}"
+            );
+            let full = why.reason(std::path::Path::new("/x"));
+            let head = full.split(": sudo").next().unwrap();
+            assert!(line.starts_with(head), "{line} / {full}");
+        }
+        door::set_test_readiness(Role::Vmm, Some(DoorReadiness::NotNeeded));
+        assert_eq!(door_unavailable(), None);
+        door::set_test_readiness(Role::Vmm, None);
+    }
+
+    /// Through the door: the pinned door with role `vmm`, the image and the
+    /// signature (or `-`) by descriptor, then `__sealed-vmm` and nothing
+    /// else, with an empty env. The door keeps exactly those descriptors.
+    /// Without: this binary as `__sealed-vmm`, empty env too.
+    #[test]
+    fn the_vmm_exec_goes_through_the_door_with_an_empty_env() {
+        assert_eq!(iii_door::role::VMM_MODES, [super::super::VMM_MODE]);
+        for signed in [true, false] {
+            let start = fake_start(signed);
+            let cmd = vmm_command(Some(&start));
+            assert_eq!(
+                cmd.get_program().to_str(),
+                Some(format!("/proc/self/fd/{}", start.door.fd.as_raw_fd()).as_str())
+            );
+            let image = start.payload.as_raw_fd();
+            let sig = start.signature.as_ref().map(AsRawFd::as_raw_fd);
+            let sig_arg = sig.map_or("-".to_string(), |fd| fd.to_string());
+            assert_eq!(
+                argv(&cmd),
+                [
+                    "v1",
+                    "vmm",
+                    &image.to_string(),
+                    &sig_arg,
+                    "--",
+                    "__sealed-vmm"
+                ]
+            );
+            assert_eq!(
+                start.keep(),
+                [Some(image), sig].into_iter().flatten().collect::<Vec<_>>()
+            );
+            assert_eq!(cmd.get_envs().count(), 0);
+            assert!(format!("{cmd:?}").starts_with("env -i "), "{cmd:?}");
+        }
+        let direct = vmm_command(None);
+        assert_eq!(direct.get_program(), "/proc/self/exe");
+        assert_eq!(argv(&direct), ["__sealed-vmm"]);
+        assert_eq!(direct.get_envs().count(), 0);
+        assert!(format!("{direct:?}").starts_with("env -i "), "{direct:?}");
+    }
     pub(super) fn fixture() -> Config {
         Config {
             id: "a".repeat(32),

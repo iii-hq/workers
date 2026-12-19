@@ -57,7 +57,8 @@ Every id is prefixed with `sandbox-libkrun::`.
 
 `adapter::info` reports wire contract 1.8. The overlay mode advertises
 `worker.seal` only when a sealed backend works on this host (the sealed VM's
-prerequisites, else the jail's); the legacy mode never does. Without it,
+prerequisites and, on a host that restricts user namespaces, the signed door;
+else the jail's); the legacy mode never does. Without it,
 `adapter::info.seal_unavailable` lists why, one line per failed check,
 prefixed `vm:`, `jail:` or `cgroup:` (the legacy mode: `worker.seal needs
 the overlay rootfs mode`). The feature comes with two routes:
@@ -332,33 +333,54 @@ first command. `worker::*` runs in VMs, except a sealed start in a jail (see
 KVM (see "Builds in a jail").
 
 On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so a
-jail, and a sealed worker in either boundary, need the launcher installed once
-as root:
+jail, and a sealed worker in either boundary, need the signed door installed
+once as root:
 
 ```bash
-sudo <adapter folder>/iii-jail install
+sudo <adapter folder>/iii-door install
 ```
 
-This copies the launcher to two paths, both owned by root, and loads one
-AppArmor profile for each path that allows user namespaces for that file
-only:
+This copies `iii-door` to `/usr/local/libexec/iii/iii-door`, owned by root,
+writes its trust file and loads one AppArmor profile, `iii-door`, that allows
+user namespaces for that file only. It also removes the v1 root step
+(`iii-jail` and `iii-sealed-vmm` in that folder, and their profiles). The
+door runs only a payload that a trusted key signed for its role: role `jail`
+runs `iii-jail` (modes `__managed-v1`, `run`, `build` and `probe`), role `vmm`
+runs this adapter. The adapter starts every jail mode as `iii-door v1 jail
+<payload> <signature> -- <mode> …`, with a sealed memfd of the launcher
+embedded in this build; it never runs a launcher by path on such a host, and
+refuses `III_JAIL_LAUNCHER` there. An adapter upgrade signed with the same
+key needs no new root step.
 
-| File | Profile | Used for |
-|---|---|---|
-| `/usr/local/libexec/iii/iii-jail` | `iii-jail` | jails |
-| `/usr/local/libexec/iii/iii-sealed-vmm` | `iii-sealed-vmm` | the namespaces of a sealed worker's VMM only |
+The adapter writes `iii-door` and `iii-jail` beside itself the first time it
+checks for a jail. On such a host, a start that the door cannot run stops
+before it runs anything: `adapter::info` offers no `jail` and gives the door's
+reason (for example `root step needed: sudo <adapter folder>/iii-door
+install`), a sealed start answers S300 with "this host restricts unprivileged
+user namespaces: " and the same reason on both boundaries, and a jail never
+reports it as a failed VM boot. Compose records it in the worker's
+`last_error` under `FX_SEAL_START_REFUSED`, with the S300 payload, and never
+retries the worker unsealed. `sudo <adapter folder>/iii-door uninstall`
+removes the door, its trust file and its profile. `iii-jail` has no install
+step since v2. Ubuntu 22.04, Debian and most other distributions need no root
+step.
 
-The adapter writes `iii-jail` beside itself the first time it checks for a
-jail, and uses an installed copy only when its bytes are the same; after an
-upgrade, run the step again. On such a host, a sealed start without a matching
-copy stops before it runs anything: `worker::start-sealed` answers S300 with
-the message "VM boot failed: this host restricts unprivileged user namespaces:
-run the root step `sudo <adapter folder>/iii-jail install` (again after an
-upgrade)", with the same prefix on `jail`. Compose records it in the
-worker's `last_error` under `FX_SEAL_START_REFUSED`, with the S300 payload,
-and never retries the worker unsealed.
-`sudo <adapter folder>/iii-jail uninstall` removes both copies and both
-profiles. Ubuntu 22.04, Debian and most other distributions need no root step.
+The door can refuse only at exec, for a state the adapter's own check did not
+see (for example `traced`). The boot owner reads the door's token from the
+door's own stderr pipe, never from the workload's log, and answers the same
+S300 with the door's reason. When the check fails in the adapter itself (it
+cannot make its memfds or spawn the check, the check times out or ends on a
+signal, or the adapter's file was replaced), the S300 text is "boot failed:
+the adapter could not use the signed door: " and a reason that ends with
+"restart the adapter": the root step does not help there. A reason line, with its `vm: `
+or `jail: ` prefix, is at most 200 characters; a long adapter folder becomes
+`<adapter folder>`, so no command is cut. The S300 message is "boot failed: ",
+the text before the reason, and the whole reason; Compose does not cut it.
+
+Where `kernel.apparmor_restrict_unprivileged_unconfined` is 0, any local
+program can take the `iii-door` label with `aa-exec`. The adapter logs this
+once, as a warning (`signed door host note`) at the first `adapter::info`;
+`adapter::info` has no field for it.
 
 ### Jail limits
 
@@ -370,31 +392,83 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
   jail").
 - **Shared host kernel.** A kernel bug that an unprivileged user namespace
   can reach reaches the host.
-- **Nested user namespaces.** A command in a jail can make a new user
-  namespace, which opens more of the kernel to it. A jail build's seccomp
-  filter refuses new namespaces.
-- **One small filter.** The plain jail (`iii-jail run`) has one small seccomp
-  filter: an ioctl that injects terminal input (TIOCSTI) or controls the
-  console (TIOCLINUX) gives EPERM on the native, 32-bit and x32 ABIs; every
-  other syscall is allowed. Its PID 1 starts a new session, so the adapter's
-  terminal is never the jail's controlling tty.
-- **Any local user can run the installed copies.** The profiles grant user
-  namespaces to the two files, not to the adapter's user: `iii-jail run`, and
-  `iii-sealed-vmm` for the program that its caller gives it, work for every
-  user of the host. `iii-sealed-vmm` runs only that one step, and
-  `iii-jail` never runs it.
-- **The adapter writes to its own folder.** It writes `iii-jail` beside its
-  binary, and the root step runs that file, which installs both copies. If the
-  adapter cannot write
-  there, and no installed copy of this build exists, `adapter::info` offers
-  no `jail`.
+- **Nested user namespaces.** On a host with no root step, a command in a
+  jail can make a new user namespace, which opens more of the kernel to it.
+  Under the door (the process label is `iii-door`, or the host restricts
+  user namespaces), `iii-jail run` adds a second seccomp filter that refuses
+  them: `unshare` and `clone` with a `CLONE_NEW*` flag give EPERM, `setns`
+  gives EPERM, `clone3` gives ENOSYS, and any syscall of another architecture
+  (for example `int 0x80` on x86-64) kills the process. A jail build's filter and a sealed jail's filter refuse
+  new namespaces on every host.
+- **One small filter.** On a host with no root step, the plain jail
+  (`iii-jail run`) has one small seccomp filter: an ioctl that injects
+  terminal input (TIOCSTI) or controls the console (TIOCLINUX) gives EPERM on
+  the native, 32-bit and x32 ABIs; every other syscall is allowed. Its PID 1
+  starts a new session, so the adapter's terminal is never the jail's
+  controlling tty.
+- **Any local user can run the door.** The profile grants user namespaces to
+  the door, not to the adapter's user, and the door runs only signed payloads
+  in their allowed modes. A user who starts the door can attach to it before
+  its exec (ptrace, or a seccomp user-notification supervisor) and so get
+  user namespaces: no unprivileged door can close this, and Ubuntu's own
+  `userns` profiles share it. The payload is not dumpable from its first
+  statement. `iii-jail` makes it dumpable for one short step only, around
+  `unshare` and the writes of its own `uid_map`, `setgroups` and `gid_map`
+  (the kernel refuses those files to a task that is not dumpable); with Yama
+  `ptrace_scope` 1, as on Ubuntu, only an ancestor can attach in that step,
+  which is the same case. The door gives no protection against other
+  programs of the same user (they can read a process's `/proc` entries, and
+  two of them can share a user namespace with `setns`); it protects against
+  the workload.
+- **The adapter writes to its own folder.** It writes `iii-door` and
+  `iii-jail` beside its binary, and the root step runs `iii-door` from there.
+  If the adapter cannot write there, `adapter::info` offers no `jail` on a
+  host that needs no door (through the door the adapter runs its memfd).
 - **The first check can block.** The first `adapter::info` or `sandbox::create`
-  that checks for a jail runs `iii-jail probe`, which can take up to 10 s. A
-  probe that works is kept until the adapter stops; a probe that fails is run
-  again after 10 s.
+  that checks for a jail runs `iii-jail probe` (through the door when the host
+  needs it), which can take up to 10 s. A probe that works is kept until the
+  adapter stops (through the door: for 60 s, so a removed door or a changed
+  trust file shows); a probe that fails is run again after 10 s.
 - **Small differences from a VM.** A process can see that it runs as uid 0
   in a namespace, and a `ping` socket is refused (EACCES) where a VM allows
   it.
+
+### A sealed VM on a host that restricts user namespaces
+
+On such a host the boot owner runs the VMM through the signed door, role
+`vmm`: it gives the door the daemon's sealed memfd of this adapter and its
+signature, and the door runs it in place (same PID), only as `__sealed-vmm`
+with an empty environment, and only when a key that the door trusts signed it
+for role `vmm` (or root pinned this build). `__sealed-vmm` makes its own
+namespaces under the door's label. It is not dumpable from the first statement
+of `main`, except for a short window around `unshare` and the writes of its id
+maps (the kernel refuses those files to a task that is not dumpable). No copy
+of the adapter is installed. The door runs a payload of at most 256 MiB; a
+debug build with its debug info is about 460 MiB, so the dev profile in
+`Cargo.toml` strips the adapter's debug info. An adapter over the limit gets
+S300 with its size, the limit and the remedy (in a dev build `strip
+--strip-debug` or `--release`; in a release, reinstall the adapter). When the door cannot run the VMM but a jail can
+start, a sealed start selects the jail, as on a host with no KVM, and
+`adapter::info` has no `vm:` line. Limits that stay: a process of the same
+user that starts the door itself can trace the VMM before that first statement
+and in that window, or control it with a seccomp user-notification supervisor
+that it installed before the exec. See `src/cli/sealed_vm/PLATFORM.md`.
+
+The door refuses an adapter that runs under a seccomp filter (S300 `the
+adapter runs under a seccomp filter (systemd SystemCallFilter= or a
+container): the door refuses`): under a filter, the results of its checks
+are not reliable. In a systemd unit that runs Compose or the adapter on such
+a host, leave out the directives that install a filter. In systemd 255
+(Ubuntu 24.04) these are `SystemCallFilter=`, `SystemCallArchitectures=`,
+`SystemCallLog=`, `RestrictAddressFamilies=`, `RestrictNamespaces=`,
+`RestrictRealtime=`, `RestrictSUIDSGID=` (`DynamicUser=` sets it),
+`LockPersonality=`, `PrivateDevices=`, `ProtectClock=`, `ProtectHostname=`,
+`ProtectKernelLogs=`, `ProtectKernelModules=`, `ProtectKernelTunables=` (a
+filter on x86_64) and `MemoryDenyWriteExecute=` (a filter on a kernel older
+than 6.3). For the effect of `ProtectKernelModules=` without a filter, use
+`CapabilityBoundingSet=~CAP_SYS_MODULE` and
+`InaccessiblePaths=-/usr/lib/modules`. A container runtime's default seccomp
+profile (Docker, Podman) is also a filter.
 
 ## Worker VMs
 

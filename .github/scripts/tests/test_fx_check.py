@@ -203,11 +203,11 @@ def test_the_annotation_escapes_the_colons_of_its_title() -> None:
 
 
 def test_another_error_fails_with_its_message() -> None:
-    error = {"code": "FX_NO_SANDBOX", "message": "no /dev/kvm and no jail: sudo x/iii-jail install"}
+    error = {"code": "FX_NO_SANDBOX", "message": "no /dev/kvm and no jail: sudo x/iii-door install"}
     text, ok = fx_check.section(row(code=1, stdout="", stderr=f"Error: {json.dumps(error)}\n"))
     assert not ok
     assert "FX_NO_SANDBOX" in text.splitlines()[0]
-    assert "no /dev/kvm and no jail: sudo x/iii-jail install" in text
+    assert "no /dev/kvm and no jail: sudo x/iii-door install" in text
 
 
 def test_a_call_that_did_not_reach_the_check_fails_with_its_output() -> None:
@@ -475,7 +475,7 @@ def test_the_fx_check_runs_vm_on_x86_and_jail_on_arm64_with_the_alpha() -> None:
     vm_steps, jail_steps = str(vm["steps"]), str(jail["steps"])
     assert "/dev/kvm" in vm_steps and "--sandbox vm" in vm_steps
     assert "embed-init,embed-libkrunfw" in vm_steps
-    assert "sudo target/aarch64-unknown-linux-musl/release/iii-jail install" in jail_steps
+    assert "door_ci.sh install target/aarch64-unknown-linux-musl/release" in jail_steps
     assert "--sandbox jail" in jail_steps
     for steps in (vm_steps, jail_steps):
         assert "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" in steps

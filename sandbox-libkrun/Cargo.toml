@@ -30,7 +30,7 @@ embed-init = ["iii-filesystem/embed-init"]
 # Test-only features — gate heavy integration tests (never in default)
 integration-vm = []
 # Live jail sandboxes (tests/sandbox_boundary_live.rs): Linux, and on hosts that
-# restrict user namespaces, the root step `iii-jail install`.
+# restrict user namespaces, the root step `sudo <adapter folder>/iii-door install`.
 integration-jail = []
 integration-oci = []
 
@@ -43,6 +43,9 @@ iii-config-client = { path = "../crates/config-client" }
 iii-shell-client = { path = "crates/iii-shell-client" }
 iii-shell-proto = { path = "crates/iii-shell-proto" }
 iii-supervisor = { path = "crates/iii-supervisor" }
+# The signed door's formats (roles, signature file, `--abi` line) and, for the
+# dev self-sign of non-release builds (cfg `door_dev_sign`), its signer.
+iii-door = { path = "crates/iii-door", features = ["dev-sign"] }
 # Exact pin: the VMM must not float. musl hosts cannot build it since 0.1.21 (msb_krun_vmm
 # moves a pthread_t, a raw pointer on musl, into a Send closure); musl is not a release
 # target here (.deploy/workers.yaml). The old statx blocker is gone with libc >= 0.2.190.
@@ -103,3 +106,12 @@ strip = true
 lto = true
 codegen-units = 1
 opt-level = 2
+
+# The signed door runs a payload of at most 256 MiB, and its `vmm` payload is
+# this adapter. With its debug info a debug build is ~460 MiB, so a dev
+# adapter's sealed VM could not start on a host that restricts user
+# namespaces. Strip the adapter's debug info (~180 MiB): backtraces keep
+# function names and panic locations stay exact, but a debugger shows no
+# source lines for this package's binaries.
+[profile.dev.package.sandbox-libkrun]
+strip = "debuginfo"

@@ -366,7 +366,7 @@ fn only_a_jail_host_refuses_for_groups() {
     let refused = jail_groups(Some(SealBoundary::Jail), blocking).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "VM boot failed: the jail refuses the adapter's supplementary groups 4"
+        "boot failed: the jail refuses the adapter's supplementary groups 4"
     );
 }
 
@@ -713,6 +713,53 @@ fn the_jail_refusal_of_exact_files_is_the_managers_s305() {
     assert_eq!(refused.code(), SandboxErrorCode::S305);
     let other = start_error(failure(control::StartupFailure::JailUnsupported));
     assert!(matches!(other, SandboxError::BootFailed(_)), "{other}");
+}
+
+/// The boot owner starts with a cleared environment: only the dev key the
+/// daemon signs with reaches it, so a dev adapter self-signs the VMM as it
+/// does the jail (whose children inherit the environment).
+#[test]
+fn the_boot_owner_gets_only_the_dev_key() {
+    #[cfg(target_os = "linux")]
+    crate::sealed::door::set_test_readiness(
+        iii_door::Role::Vmm,
+        Some(crate::sealed::door::DoorReadiness::NotNeeded),
+    );
+    let envs = |dev_key| {
+        let (_, ends) = handoff::private_pair().unwrap();
+        let cmd = boot_command_with(ends, dev_key).unwrap();
+        assert!(format!("{:?}", cmd.as_std()).starts_with("env -i "));
+        cmd.as_std()
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+            .collect::<Vec<_>>()
+    };
+    let key = "III_DEV_SIGNING_KEY";
+    assert_eq!(
+        envs(Some((key, "/home/u/key".into()))),
+        [(key.into(), Some("/home/u/key".into()))]
+    );
+    assert_eq!(envs(None), []);
+    #[cfg(target_os = "linux")]
+    crate::sealed::door::set_test_readiness(iii_door::Role::Vmm, None);
+}
+
+/// Every failed start forgets the jail's cached probe (and the door's
+/// readiness), so the next `adapter::info` sees a door that now refuses.
+#[test]
+fn a_failed_start_forgets_the_jail_probe() {
+    use crate::sandbox_daemon::jail::PROBE_FORGOTTEN;
+    use crate::sealed::{control, supervisor};
+    let forgotten = || PROBE_FORGOTTEN.with(std::cell::Cell::get);
+    for failure in [
+        control::StartupFailure::JailUnsupported,
+        control::StartupFailure::ExactFilesNeedVm,
+        control::StartupFailure::RootStep(control::RootStepReason::Absent),
+    ] {
+        let before = forgotten();
+        let _ = start_error(supervisor::Error::Control(control::Error::Startup(failure)));
+        assert_eq!(forgotten(), before + 1, "{failure:?}");
+    }
 }
 
 /// A group drop that failed at launch is S300 with the preflight's text.

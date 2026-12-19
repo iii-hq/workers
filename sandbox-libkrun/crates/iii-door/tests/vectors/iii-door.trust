@@ -1,0 +1,4 @@
+# iii-door trust file (TEST VECTOR: its key is the test-only key of this folder, so the door refuses the file)
+
+key 30e136a4bc5601f4 11931fae7bf2b18091f3555ce5dc338bd57a6da20e1956d764cd755229d9a855
+pin jail 6d242aeeb03c654ab268d0e7bc71329008ac8337cd3b8b876a4046eb864530c8

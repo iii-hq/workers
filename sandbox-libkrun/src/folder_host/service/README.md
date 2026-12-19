@@ -15,7 +15,7 @@ Structured messages are `FHR1`, a four-byte big-endian length, then UTF-8 JSON. 
 
 Then, in either mode, one normal authenticated `WorkerStartSealedRequest`. The manager reserves the actual instance, admits each grant, runs the actual backend selection and boot command, and replies with the start receipt. After it, the supervisor has 60 seconds to deliver the complete authenticated stop (`FHR1` + `{auth,vm_id,instance,grace_ms}`) for that instance; the manager replies with the stopped status. This is not a general control API.
 
-A tracked startup failure may produce one best-effort `start-failed` FHR1 frame instead of a ready receipt, after the usual cancellation and cleanup attempt. Its integer code is a diagnostic hint, never a cleanup or startup acknowledgement. Nothing reads stderr or accepts a guest-provided reason.
+A tracked startup failure may produce one best-effort `start-failed` FHR1 frame instead of a ready receipt, after the usual cancellation and cleanup attempt. Its integer code is a diagnostic hint, never a cleanup or startup acknowledgement. Nothing accepts a guest-provided reason. The only stderr read is the signed door's own refusal line, which the door writes before its exec (see `src/cli/sealed_vm/PLATFORM.md`).
 
 ## Host folders
 

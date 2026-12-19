@@ -6,12 +6,25 @@
 
 use clap::{Parser, Subcommand};
 
+/// `--version`'s second line: the build kind, which the release sign job
+/// reads in the raw binary (a release adapter must have no dev self-sign,
+/// cfg `door_dev_sign`). Exactly one marker is linked; `-V` prints only the
+/// version.
+#[cfg(door_dev_sign)]
+const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "\niii-door-build:dev-self-sign:v1"
+);
+#[cfg(not(door_dev_sign))]
+const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\niii-door-build:release:v1");
+
 /// With no subcommand, serves the adapter.
 #[derive(Parser, Debug)]
 #[command(
     name = "sandbox-libkrun",
     bin_name = "sandbox-libkrun",
     version,
+    long_version = LONG_VERSION,
     about = "libkrun sandbox adapter"
 )]
 pub struct Cli {
