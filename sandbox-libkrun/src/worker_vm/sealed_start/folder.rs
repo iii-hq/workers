@@ -4,25 +4,42 @@
 //! Manager-only authority: the admission of host folders (R10), the folder
 //! proxy's loss signal, the exact project's placement and the private manager
 //! sessions. No pin enters the boot descriptor manifest.
+// R8: on macOS the callers (`proxy.rs` `admit_run_folders`, the managed
+// exact files) land with agent C2; the integration (gate G3 in
+// r8-interfaces.md) removes this line.
+#![cfg_attr(sealed_hvf, allow(dead_code))]
 
 use super::*;
-use crate::sealed::mounts::ObjectIdentity;
-use crate::sealed::mounts::mediated::{EligibleFiles, HostFile};
+#[cfg(target_os = "linux")]
+use crate::sealed::mounts::mediated::EligibleFiles;
+use crate::sealed::mounts::{HostFile, ObjectIdentity};
 use crate::wire::{SealMount, SealMountKind};
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat, openat2};
+use nix::fcntl::{OFlag, openat};
+#[cfg(target_os = "linux")]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::Mode;
+#[cfg(target_os = "linux")]
 use nix::sys::statfs::FsType;
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
+#[cfg(target_os = "linux")]
 use tokio::io::unix::AsyncFd;
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::admit_folder_scope;
+
+#[cfg(target_os = "linux")]
 fn ordinary(c: Component<'_>) -> bool {
     matches!(c, Component::Normal(n) if !is_compose_state(n.as_encoded_bytes()))
 }
 
 /// The exact project `path`, opened `O_PATH` from `/` without symlinks.
+#[cfg(target_os = "linux")]
 fn open_project(path: &Path) -> io::Result<File> {
     let relative = path
         .strip_prefix("/")
@@ -38,6 +55,7 @@ fn open_project(path: &Path) -> io::Result<File> {
 
 /// A directory's device, inode and unique mount ID: the same directory
 /// reached through another mount is not the same placement.
+#[cfg(target_os = "linux")]
 fn project_id(file: &File) -> io::Result<(ObjectIdentity, u64)> {
     if !file.metadata()?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
@@ -90,6 +108,9 @@ pub(super) enum Refusal {
     Linked,
     OutsideRoots,
     Unavailable,
+    /// macOS (P17): an access control list lets another user write it.
+    #[cfg(target_os = "macos")]
+    SharedAcl,
 }
 impl Refusal {
     fn text(self) -> &'static str {
@@ -110,6 +131,11 @@ impl Refusal {
                  III_SANDBOX_PROJECT_ROOT when it is set"
             }
             Self::Unavailable => "cannot be opened",
+            #[cfg(target_os = "macos")]
+            Self::SharedAcl => {
+                "has an access control list (ACL) that lets another user write it, or a folder \
+                 above it: remove that allow entry (`ls -led` shows it, `chmod -a` removes it)"
+            }
         }
     }
     fn of(errno: nix::errno::Errno) -> Self {
@@ -120,6 +146,12 @@ impl Refusal {
             Errno::ELOOP => Self::Symlink,
             _ => Self::Unavailable,
         }
+    }
+    /// [`Self::of`] for an `io::Error` (one without an errno is `Unavailable`).
+    #[cfg(target_os = "macos")]
+    fn of_io(e: io::Error) -> Self {
+        e.raw_os_error()
+            .map_or(Self::Unavailable, |n| Self::of(nix::errno::Errno::from_raw(n)))
     }
     pub(super) fn error(self, path: &str) -> SandboxError {
         SandboxError::SourceRejected(format!("folder grant at host path {path} {}", self.text()))
@@ -199,10 +231,12 @@ pub(super) fn holds_open_reserved(root: ObjectIdentity, reserved_paths: &[PathBu
 /// Refuses a grant on a file system whose names or identities are not
 /// stable (`unstable_filesystem`). The text names the guest path and the
 /// file system, never the host path.
+#[cfg(target_os = "linux")]
 pub(super) fn check_filesystem(guest_path: &str, kind: FsType) -> Result<(), SandboxError> {
     refuse_unstable(&format!("folder grant at guest path {guest_path}"), kind)
 }
 
+#[cfg(target_os = "linux")]
 fn refuse_unstable(grant: &str, kind: FsType) -> Result<(), SandboxError> {
     match crate::sealed::mounts::unstable_filesystem(kind) {
         None => Ok(()),
@@ -216,12 +250,18 @@ fn refuse_unstable(grant: &str, kind: FsType) -> Result<(), SandboxError> {
 /// The identity of `dir` and of each directory above it, walking up with
 /// `..` (mounts are crossed) until `..` is the directory itself.
 pub(super) fn lineage(dir: &File) -> io::Result<Vec<ObjectIdentity>> {
-    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+    #[cfg(target_os = "linux")]
+    let open = |dir: &File, name: &str| {
+        let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+        openat(dir, name, flags, Mode::empty()).map(File::from)
+    };
+    #[cfg(target_os = "macos")]
+    let open = |dir: &File, name: &str| macos::search(dir, name.as_ref());
     let mut chain = vec![identity(dir)?];
-    let mut here = openat(dir, ".", flags, Mode::empty()).map(File::from)?;
+    let mut here = open(dir, ".")?;
     // A path holds at most PATH_MAX / 2 parts.
     for _ in 0..libc::PATH_MAX / 2 {
-        let up = openat(&here, "..", flags, Mode::empty()).map(File::from)?;
+        let up = open(&here, "..")?;
         let id = identity(&up)?;
         if chain.last() == Some(&id) {
             return Ok(chain);
@@ -356,17 +396,27 @@ pub(super) fn admit_host_file(
     } else {
         OFlag::O_RDWR
     };
-    let how = OpenHow::new()
-        .flags(access | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY)
-        .resolve(
-            ResolveFlag::RESOLVE_BENEATH
-                | ResolveFlag::RESOLVE_NO_SYMLINKS
-                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
-        );
-    let pin: File = openat2(&walk.dir, *leaf, how).map_err(Refusal::of)?.into();
+    #[cfg(target_os = "linux")]
+    let pin: File = {
+        let how = OpenHow::new()
+            .flags(
+                access | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY,
+            )
+            .resolve(
+                ResolveFlag::RESOLVE_BENEATH
+                    | ResolveFlag::RESOLVE_NO_SYMLINKS
+                    | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+            );
+        openat2(&walk.dir, *leaf, how).map_err(Refusal::of)?.into()
+    };
+    #[cfg(target_os = "macos")]
+    let pin = macos::open_leaf(&walk.dir, leaf, access).map_err(Refusal::of_io)?;
     let meta = pin.metadata().map_err(|_| Refusal::Unavailable)?;
     let identity = (meta.dev(), meta.ino());
-    if identity != (seen.st_dev, seen.st_ino) || !meta.is_file() {
+    // `dev_t` is an `i32` on macOS: the widening of `MetadataExt::dev`.
+    #[allow(clippy::unnecessary_cast)]
+    let seen_id = (seen.st_dev as u64, seen.st_ino);
+    if identity != seen_id || !meta.is_file() {
         return Err(Refusal::Unavailable);
     }
     if meta.nlink() != 1 {
@@ -374,6 +424,11 @@ pub(super) fn admit_host_file(
     }
     if policy.reserved.contains(&identity) {
         return Err(Refusal::Reserved);
+    }
+    // P17: no ACL lets another user write the file or a folder above it.
+    #[cfg(target_os = "macos")]
+    if macos::shared_file(&walk.dir, &pin) {
+        return Err(Refusal::SharedAcl);
     }
     let mut chain = walk.chain;
     chain.reverse();
@@ -419,6 +474,7 @@ struct Walk {
 fn walk(names: &[&std::ffi::OsStr], policy: &FolderPolicy) -> Result<Walk, Refusal> {
     // No O_NOFOLLOW: with O_PATH it would open a final symlink itself;
     // RESOLVE_NO_SYMLINKS refuses it (ELOOP) instead.
+    #[cfg(target_os = "linux")]
     let how = OpenHow::new()
         .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
         .resolve(
@@ -426,6 +482,7 @@ fn walk(names: &[&std::ffi::OsStr], policy: &FolderPolicy) -> Result<Walk, Refus
                 | ResolveFlag::RESOLVE_NO_SYMLINKS
                 | ResolveFlag::RESOLVE_NO_MAGICLINKS,
         );
+    #[cfg(target_os = "linux")]
     let mut dir: File = nix::fcntl::open(
         "/",
         OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
@@ -433,6 +490,10 @@ fn walk(names: &[&std::ffi::OsStr], policy: &FolderPolicy) -> Result<Walk, Refus
     )
     .map_err(Refusal::of)?
     .into();
+    // macOS has no O_PATH: each folder is opened for search (`O_SEARCH`),
+    // one plain name at a time, never through a link (`open_beneath`).
+    #[cfg(target_os = "macos")]
+    let mut dir = macos::search_root().map_err(Refusal::of_io)?;
     let mut id = identity(&dir).map_err(|_| Refusal::Unavailable)?;
     let mut under = policy.roots.contains(&id);
     let mut chain = vec![id];
@@ -441,9 +502,16 @@ fn walk(names: &[&std::ffi::OsStr], policy: &FolderPolicy) -> Result<Walk, Refus
         // every failure is `OutsideRoots`.
         let inside = under;
         let outside = move |r| if inside { r } else { Refusal::OutsideRoots };
-        dir = openat2(&dir, *name, how)
-            .map_err(|e| outside(Refusal::of(e)))?
-            .into();
+        #[cfg(target_os = "linux")]
+        {
+            dir = openat2(&dir, *name, how)
+                .map_err(|e| outside(Refusal::of(e)))?
+                .into();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            dir = macos::search(&dir, name).map_err(|e| outside(Refusal::of_io(e)))?;
+        }
         id = identity(&dir).map_err(|_| outside(Refusal::Unavailable))?;
         chain.push(id);
         under |= policy.roots.contains(&id);
@@ -466,7 +534,9 @@ fn walk(names: &[&std::ffi::OsStr], policy: &FolderPolicy) -> Result<Walk, Refus
 /// Non-consuming liveness evidence, not ownership or authority: an epoll set
 /// that becomes readable on input or a hang-up of what it watches (the
 /// proxy's control end and its pidfd), never on TreeFs traffic.
+#[cfg(target_os = "linux")]
 pub(super) struct Health(AsyncFd<File>);
+#[cfg(target_os = "linux")]
 impl Health {
     /// Watches each `(fd, epoll events)`; HUP and ERR are always reported.
     /// Call in a Tokio runtime. A closed fd leaves the set.
@@ -510,6 +580,7 @@ impl Health {
 
 impl WorkerVms {
     /// The exact project `root`, held as `project`: their identities must match.
+    #[cfg(target_os = "linux")]
     fn place_exact(mut self, project: File, root: &Path) -> io::Result<Self> {
         let expected = open_project(root)?;
         if project_id(&expected)? != project_id(&project)? {
@@ -521,6 +592,7 @@ impl WorkerVms {
 
     /// The exact project is `III_SANDBOX_PROJECT_ROOT` when it is set, else
     /// the one host root.
+    #[cfg(target_os = "linux")]
     pub(crate) fn with_exact_project(self, project: File) -> io::Result<Self> {
         let root = match (&self.project_root, self.roots.as_slice()) {
             (Some(root), _) | (None, [root]) => root.clone(),
@@ -532,12 +604,14 @@ impl WorkerVms {
     /// F10b: the exact project `root`, held as `project`, apart from the
     /// source root (a mixed run). Requires the identity of `project` to
     /// equal that of `root`.
+    #[cfg(target_os = "linux")]
     pub(crate) fn with_exact_placement(self, project: File, root: PathBuf) -> io::Result<Self> {
         let mut vms = self.place_exact(project, &root)?;
         vms.exact_root = Some(root);
         Ok(vms)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn has_exact_project(&self) -> bool {
         self.project_placement.is_some()
     }
@@ -574,6 +648,7 @@ impl WorkerVms {
         for root in &self.roots {
             reserved.extend(package_dirs(&root.join(".iii/workers"))?);
         }
+        #[cfg(target_os = "linux")]
         if let Some(project) = &self.project_placement {
             let path = std::fs::read_link(format!("/proc/self/fd/{}", project.as_raw_fd()))
                 .map_err(boot_error)?;
@@ -614,12 +689,20 @@ impl WorkerVms {
                         m.host_path
                     )));
                 }
-                let (pin, identity) =
-                    admit_folder(&m.host_path, &policy).map_err(|r| r.error(&m.host_path))?;
-                let kind = nix::sys::statfs::fstatfs(&pin)
-                    .map_err(boot_error)?
-                    .filesystem_type();
-                check_filesystem(&m.guest_path, kind)?;
+                #[cfg(target_os = "linux")]
+                let (pin, identity) = {
+                    let (pin, identity) =
+                        admit_folder(&m.host_path, &policy).map_err(|r| r.error(&m.host_path))?;
+                    let kind = nix::sys::statfs::fstatfs(&pin)
+                        .map_err(boot_error)?
+                        .filesystem_type();
+                    check_filesystem(&m.guest_path, kind)?;
+                    (pin, identity)
+                };
+                // Privacy before any open, then the walk, the file system,
+                // and the ACL rule (P17).
+                #[cfg(target_os = "macos")]
+                let (pin, identity) = admit_folder_scope(m, &policy)?;
                 Ok(AdmittedFolder {
                     pin,
                     identity,
@@ -648,11 +731,28 @@ impl WorkerVms {
     /// file by the host folder rules, in order, all or none. Only a project
     /// token grants a writable one (R9b); its write reservation is
     /// `ReservationPins::Host`.
+    #[cfg(target_os = "linux")]
     pub(super) fn admit_host_files(
         &self,
         files: &[SealMount],
         authority: MountAuthority,
     ) -> Result<EligibleFiles, SandboxError> {
+        let admitted = self.admit_host_file_grants(files, authority)?;
+        EligibleFiles::host(files, authority, admitted).map_err(|e| match e {
+            MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
+            e => SandboxError::SourceRejected(e.to_string()),
+        })
+    }
+
+    /// The checks of [`Self::admit_host_files`] for each file, in order,
+    /// all or none: the scope, the folder walk and the file system; on
+    /// macOS also privacy (first), and the ACL rule on the file and every
+    /// folder above it.
+    pub(super) fn admit_host_file_grants(
+        &self,
+        files: &[SealMount],
+        authority: MountAuthority,
+    ) -> Result<Vec<HostFile>, SandboxError> {
         if authority == MountAuthority::Scoped && files.iter().any(|m| !m.read_only) {
             return Err(SandboxError::ScopeRefused(
                 "grant writable sealed mounts".into(),
@@ -668,24 +768,29 @@ impl WorkerVms {
                         m.guest_path
                     )));
                 }
+                #[cfg(target_os = "macos")]
+                macos::privacy(&m.host_path, &format!("exact file {}", m.guest_path))?;
                 let file = admit_host_file(&m.host_path, &policy, m.read_only)
                     .map_err(|r| r.file_error(&m.host_path))?;
-                let kind = nix::sys::statfs::fstatfs(&file.pin)
-                    .map_err(boot_error)?
-                    .filesystem_type();
-                refuse_unstable(&format!("exact file {}", m.guest_path), kind)?;
+                #[cfg(target_os = "linux")]
+                {
+                    let kind = nix::sys::statfs::fstatfs(&file.pin)
+                        .map_err(boot_error)?
+                        .filesystem_type();
+                    refuse_unstable(&format!("exact file {}", m.guest_path), kind)?;
+                }
+                #[cfg(target_os = "macos")]
+                macos::filesystem(&format!("exact file {}", m.guest_path), &file.pin)?;
                 Ok(file)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        EligibleFiles::host(files, authority, admitted).map_err(|e| match e {
-            MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
-            e => SandboxError::SourceRejected(e.to_string()),
-        })
+        Ok(admitted)
     }
 
     /// F12 v2: one run with host folders (any mode, plain host paths) and
     /// exact files. Both boundaries serve every folder and mediate every
     /// exact file, so the run takes the selected boundary.
+    #[cfg(target_os = "linux")]
     pub(crate) async fn private_grants_session(
         &self,
         req: WorkerStartSealedRequest,
@@ -696,6 +801,7 @@ impl WorkerVms {
             .await
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) async fn private_exact_session(
         &self,
         req: WorkerStartSealedRequest,
@@ -720,5 +826,7 @@ impl WorkerVms {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests;

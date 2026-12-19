@@ -481,6 +481,10 @@ pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File,
             ),
         ));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(why) = acl_fault(&dir) {
+        return Err(refused(&folder, &path, why));
+    }
     // Review M4: exactly 0700; only a lost group or other write is told.
     if m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
@@ -883,6 +887,20 @@ fn check_entry(
     if !folder && st.st_nlink as u64 != 1 {
         return Err(bad(format!("has {} names (hard links)", st.st_nlink)));
     }
+    // P17: the adapter's own entries, not the guest's folders.
+    #[cfg(target_os = "macos")]
+    if !matches!(entry, Entry::Guest) {
+        let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+        match openat(dir, name, flags, Mode::empty()) {
+            Err(nix::errno::Errno::ENOENT) => return Ok(true),
+            Err(e) => return Err(io(who, &at, "cannot be opened", e.into())),
+            Ok(fd) => {
+                if let Some(why) = acl_fault(&File::from(fd)) {
+                    return Err(bad(why));
+                }
+            }
+        }
+    }
     // `st_mode` is a u16 on macOS.
     #[allow(clippy::useless_conversion)]
     let mode = u32::from(st.st_mode) & 0o7777;
@@ -1045,6 +1063,10 @@ fn own_rules(
             ),
         ));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(why) = acl_fault(dir) {
+        return Err(refused(name, path, why));
+    }
     // Review M4: exactly 0700 (an older adapter under umask 022 left
     // 0755); only a lost group write is told.
     if fix && m.mode() & 0o077 != 0 {
@@ -1055,6 +1077,23 @@ fn own_rules(
         }
     }
     Ok(())
+}
+
+/// P17 on macOS: why an access control list of `dir` lets another user
+/// than its owner write it (deny entries pass); `None` when none does. A
+/// list that cannot be read counts as one (fail closed).
+#[cfg(target_os = "macos")]
+fn acl_fault(dir: &File) -> Option<String> {
+    use std::os::fd::AsFd;
+    match crate::sealed::platform::others_may_write_acl(dir.as_fd()) {
+        Ok(false) => None,
+        Ok(true) => Some(
+            "has an access control list (ACL) that lets another user write it; check its \
+             contents, then remove the entry (`ls -led` shows it, `chmod -N` removes all)"
+                .into(),
+        ),
+        Err(e) => Some(format!("has an access control list that cannot be read ({e})")),
+    }
 }
 
 /// Path-free names for the caller's errors: the fixed locations as a

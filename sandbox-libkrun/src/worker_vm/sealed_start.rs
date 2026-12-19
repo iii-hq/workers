@@ -23,7 +23,8 @@ use crate::wire::{
 use tokio::sync::broadcast;
 use tokio::time::{Instant, timeout_at};
 
-#[cfg(target_os = "linux")]
+// Folder and exact-file admission (R10), macOS too (R8, agent C1).
+#[cfg(any(target_os = "linux", sealed_hvf))]
 mod folder;
 #[cfg(all(
     test,

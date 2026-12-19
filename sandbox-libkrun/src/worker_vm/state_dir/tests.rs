@@ -1245,3 +1245,42 @@ fn a_private_group_is_the_users_own() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     assert!(others_primary(u32::MAX - 1, 0).is_some());
 }
+
+/// P17 on macOS: an access control list that lets another user write an
+/// adapter folder or entry refuses the state folder; deny entries pass.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_acl_for_others_on_an_adapter_folder_is_refused() {
+    let acl = |args: &[&str], path: &Path| {
+        let out = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let refused = |e: SandboxError| match e {
+        SandboxError::StateFolderRefused(m) => m,
+        e => panic!("not a state folder refusal: {e}"),
+    };
+    let t = private_tempdir();
+    let home = t.path().canonicalize().unwrap();
+    let root = home.join(".iii/sandbox");
+    let base = root.join("workers");
+    let state = ensure(&root, &base).unwrap();
+    for dir in [&root, &base] {
+        acl(&["+a", "everyone deny delete"], dir);
+        ensure(&root, &base).unwrap();
+        acl(&["+a", "everyone allow add_file"], dir);
+        let m = refused(ensure(&root, &base).unwrap_err());
+        assert!(m.contains("access control list"), "{m}");
+        assert!(!m.contains(home.to_str().unwrap()), "names no path: {m}");
+        acl(&["-N"], dir);
+        ensure(&root, &base).unwrap();
+    }
+    let vm = vm_dir_proven(&state, &base, "vm1").unwrap();
+    drop(vm);
+    acl(&["+a", "staff allow delete_child"], &base.join("vm1"));
+    let m = refused(vm_dir_proven(&state, &base, "vm1").unwrap_err());
+    assert!(m.contains("VM vm1") && m.contains("access control list"), "{m}");
+}

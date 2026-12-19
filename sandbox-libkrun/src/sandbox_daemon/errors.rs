@@ -469,6 +469,21 @@ impl SandboxError {
                      seal_unavailable says when it is needed and why",
                 ),
             ),
+            // R8 (owner decision Q4): on macOS only a local APFS volume.
+            #[cfg(target_os = "macos")]
+            Self::UnsupportedFilesystem(_) => (
+                None,
+                Some(
+                    "operator action required: a sealed grant needs a local APFS volume \
+                     (case-sensitive or not). Move the granted folder or file to one (the \
+                     startup disk, or a local APFS disk image), then start again. The grant \
+                     must stay under the project root (Compose's directory), or a host root \
+                     when no project root is set. The adapter refuses HFS+, exFAT, FAT32/msdos, \
+                     SMB, NFS, AFP, WebDAV and FUSE (macFUSE, FUSE-T) for every grant, \
+                     read-only too; the project folder and unsealed workers are not checked",
+                ),
+            ),
+            #[cfg(not(target_os = "macos"))]
             Self::UnsupportedFilesystem(_) => (
                 None,
                 Some(
@@ -884,8 +899,28 @@ mod tests {
         assert!(!note.contains("iii-sealed-vmm"), "{note}");
     }
 
+    /// R8 (Q4): on macOS the remedy is a local APFS volume.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s305_for_a_grant_off_local_apfs_names_its_own_remedy() {
+        let text = "folder grant at guest path /data/in: a sealed grant needs a local APFS \
+                    volume (this one is exfat)";
+        let fs = SandboxError::UnsupportedFilesystem(text.into()).to_payload();
+        assert_eq!(fs["code"], "S305");
+        assert_eq!(fs["message"], format!("boundary unavailable: {text}"));
+        let note = fs["fix_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("operator action required: a sealed grant needs a local APFS volume"),
+            "{note}"
+        );
+        for name in ["HFS+", "exFAT", "FAT32", "SMB", "NFS", "FUSE"] {
+            assert!(note.contains(name), "{name}: {note}");
+        }
+    }
+
     /// F18 (smoke case 82): an unstable file system is S305 with the same
     /// type and text as any S305, but its own remedy.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn s305_for_an_unstable_file_system_names_its_own_remedy() {
         let text = "folder grant at guest path /data/in: filesystem exfat is not supported \

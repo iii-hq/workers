@@ -50,13 +50,7 @@ pub(crate) struct EligibleFiles {
     chains: Vec<Vec<ObjectIdentity>>,
 }
 
-/// One exact file admitted by the host folder rules: its pin, identity and
-/// the identities of its parent and every directory above it.
-pub(crate) struct HostFile {
-    pub(crate) pin: File,
-    pub(crate) identity: ObjectIdentity,
-    pub(crate) chain: Vec<ObjectIdentity>,
-}
+pub(crate) use super::HostFile;
 
 fn tmpfs(fd: &File) -> bool {
     let mut buf = std::mem::MaybeUninit::uninit();
