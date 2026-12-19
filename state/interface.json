@@ -10,7 +10,7 @@
     "Cargo.lock": "sha256:f7594abe5f14390e9865807a7aa8a9df7e7e8d1bc99265359bd70da166391f99",
     "Cargo.toml": "sha256:564ec94525e160bac9a30eefba0d3a110ed64d7a92ff5f2b8513fcd8f3f9c01a",
     "build.rs": "sha256:b4740f1cb15388419a26f68787049f8ee4e1c529a816372fcae8da250f522778",
-    "cases.json": "sha256:32add267dfe61a6bbed106cfa82055b1f4f9dcae62d33deb2bb20894964b26e1",
+    "cases.json": "sha256:af75c7c22339fcb98a3a59a91e16af9a6052ff2e1521d054778e63650808dc02",
     "iii.worker.yaml": "sha256:cd03eeaceeac09cedfd3577dd78ebb37a8c10358413949c1f2efb05d24d2247f",
     "src/adapters.rs": "sha256:ae2f91d2a781a3efe173000269975ebf9fbc49735300e1a1fae632b5fca319f5",
     "src/barrier.rs": "sha256:0d06180cee1e2c8e5f7c7f48084fd7192339baf75248db2ac1ae612b30e9a2de",
@@ -640,7 +640,7 @@
         "title": "StateEventData",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
