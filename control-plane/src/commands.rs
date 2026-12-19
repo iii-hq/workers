@@ -576,6 +576,57 @@ pub async fn execute(ctx: &Arc<Ctx>, request: ExecuteRequest) -> Result<Value, E
         .ok_or_else(|| remote("not_found", "no such command"))
 }
 
+/// A command nobody previewed: the policies run theirs through the same
+/// gateway, recorded with their own actor, once per `key`. Returns whether it
+/// ran (false: it ran before, or the plan is not safe to run unasked).
+pub async fn run_direct(
+    ctx: &Arc<Ctx>,
+    authority: &Authority,
+    key: &str,
+    request: &PreviewRequest,
+) -> bool {
+    let origin = origin_str(authority.origin);
+    let fresh = match plan(&ctx.store, authority, None, request) {
+        Ok(fresh) => fresh,
+        Err(_) => return false,
+    };
+    // Only what is alone, managed and able: no shared child, nothing that a
+    // stop would take from another activity.
+    if fresh.will_apply.is_empty() || !fresh.kept_shared.is_empty() || !fresh.impacted.is_empty() {
+        return false;
+    }
+    let command_id = format!("cmd_{}", uuid::Uuid::new_v4().simple());
+    let now = now_ms();
+    let stored = ctx.store.with_tx(|conn| {
+        let taken: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM commands WHERE origin = ?1 AND idempotency_key = ?2)",
+            params![origin, key],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT INTO commands (id, idempotency_key, origin, requester, action, target, preview, status,
+                                   results, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,'pending','[]',?8,?8)",
+            params![
+                command_id, key, origin, json!(authority).to_string(), fresh.action,
+                fresh.target.to_string(), json!({ "plan_hash": fresh.plan_hash }).to_string(), now
+            ],
+        )?;
+        for item in &fresh.will_apply {
+            rows::history(conn, &item.id, now, "command", None, Some(&fresh.action), Some(&command_id))?;
+        }
+        Ok(true)
+    });
+    if !stored.unwrap_or(false) {
+        return false;
+    }
+    run(ctx, &command_id, &fresh, authority).await;
+    true
+}
+
 // --- dispatch ----------------------------------------------------------------
 
 fn depth(infos: &HashMap<String, Info>, id: &str) -> usize {
@@ -640,7 +691,7 @@ async fn call(
         .await
 }
 
-fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Option<String> {
+pub(crate) fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Option<String> {
     ctx.store
         .with_conn(|c| rows::provider_get(c, namespace, provider))
         .ok()

@@ -469,6 +469,7 @@ pub async fn snapshot(
             .map_err(|e| e.to_string())?;
         run.applied += applied.changed as u32;
         ctx.send(applied.emits).await;
+        ctx.followed(&applied.touched).await;
         cursor = page.cursor.clone();
         if cursor.is_none() {
             break;

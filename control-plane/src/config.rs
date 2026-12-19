@@ -104,7 +104,12 @@ impl PolicyConfig {
     /// Parses a stored value. `Err` carries why it was not accepted.
     pub fn from_json(value: &Value) -> Result<Self, String> {
         match value.get("contract").and_then(Value::as_u64) {
-            Some(1) => serde_json::from_value(value.clone()).map_err(|e| e.to_string()),
+            Some(1) => {
+                let config: Self =
+                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                crate::policies::validate(&config)?;
+                Ok(config)
+            }
             _ => Err("it has no `contract: 1` (it is the old control plane's)".into()),
         }
     }
@@ -393,6 +398,12 @@ pub struct FederationSettings {
     pub fleet_budgets: bool,
     #[serde(default)]
     pub history_sync: bool,
+    /// Seconds after which an allowance from iii cloud no longer limits anything.
+    #[serde(default = "stale_s")]
+    pub fleet_budgets_stale_s: u32,
+}
+fn stale_s() -> u32 {
+    900
 }
 fn off() -> String {
     "off".into()
@@ -406,6 +417,7 @@ impl Default for FederationSettings {
             accept_work: AcceptWorkSettings::default(),
             fleet_budgets: false,
             history_sync: false,
+            fleet_budgets_stale_s: stale_s(),
         }
     }
 }

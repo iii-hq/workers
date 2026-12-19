@@ -4,6 +4,8 @@
 //! carried as JSON values until their phase defines them.
 
 use schemars::JsonSchema;
+use schemars::r#gen::SchemaGenerator;
+use schemars::schema::{InstanceType, Schema, SchemaObject};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -491,4 +493,24 @@ pub struct CommandCompletedEvent {
 pub struct FederationChangedEvent {
     pub revision: u64,
     pub history_seq: Option<i64>,
+}
+
+/// A JSON object whose members this release does not list in its schema (a
+/// preview, an explanation, an event of another worker). The engine shows it
+/// as `object`, never as "anything".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Json(pub Value);
+
+impl JsonSchema for Json {
+    fn schema_name() -> String {
+        "Json".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        Schema::Object(SchemaObject {
+            instance_type: Some(InstanceType::Object.into()),
+            ..SchemaObject::default()
+        })
+    }
 }

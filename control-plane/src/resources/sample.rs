@@ -412,6 +412,8 @@ pub async fn tick(ctx: &Arc<Ctx>, observed: bool) {
         outcome.project_cpu,
     );
     pressure(ctx, &parsed.machine, previous).await;
+    // Memory moved: what waited for it may fit now.
+    crate::admission::promote(ctx).await;
     if settings.show_unmanaged_listeners {
         let unowned: Vec<Listener> = outcome
             .listeners
@@ -445,6 +447,7 @@ async fn pressure(ctx: &Arc<Ctx>, machine: &Machine, previous: Option<String>) {
     }
     ctx.resources.set_level(level);
     crate::attention::pressure_changed(ctx, level, machine.sampled_at).await;
+    crate::policies::pressure_changed(ctx, level, machine.sampled_at).await;
     ctx.send(vec![Emit {
         function: PRESSURE,
         payload: json!(PressureEvent {

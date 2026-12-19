@@ -190,3 +190,37 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 
 A shell job that fails inside an agent's work raises nothing: the agent handles it. Only a person
 answers (`local` origin); an agent is refused. `on-attention-required` carries every set and clear.
+
+## Autonomy (phase 6)
+
+**Admission** (`resources::request`, `::release`, `::reservations`): work an agent starts asks first. The
+decision runs in a fixed order over limits the person wrote (none by default):
+
+1. a person at the keyboard (no agent session, `interactive` or `user_initiated`): granted, only counted;
+2. the project's `daily_cost_usd` reached: `requires_approval` (`reason: daily_cost`), with an `approval` item
+   "Allow this time" (also refused on its own after `commands.approval_ttl_s`);
+3. the class's `max_concurrent` (`class_limit`);
+4. the project's `max_concurrent_agents` (`project_limit`);
+5. the machine's `reserve_memory_bytes` against the memory the `system` worker measured (`memory_reserve`);
+6. the project's `max_memory_bytes` (`project_memory`).
+
+A queued lease keeps a position (priority, then arrival). When a lease is released (the activity ended, or
+`resources::release`), the memory sample moved, or a minute passed, the queue is walked and what fits is
+granted: the provider gets `<p>::activities::command {action: "admit", lease_id}` and starts the work (the ide's
+pending job). A provider that cannot be told gets the lease back. Limits are per project id or lowercase
+project name. Without a measurement (the `system` worker is missing) the memory rules do not hold anything
+back. When this worker does not answer, the provider goes on (D14).
+
+"Allow this time" on a lease the provider already gave back (the harness refuses a held spawn and releases)
+lets the project's next request pass the cost check once.
+
+Limits across machines (`federation.fleet_budgets`) arrive in the allowance iii cloud sends and only ever
+tighten: `local use + used elsewhere >= limit` holds a request, and a stale allowance limits nothing.
+
+**Policies** (`policies::get` shows `effective`, `enforceable` and `warnings`): rules `when` an event
+happens, `do` something. `notify` and `ask` raise an item (`ask` offers Pause and Stop as previews); `pause`
+and `stop` run through the command gateway with the actor `{type: "policy", id}`, once per rule and activity,
+and only for an activity that is managed, able, alone, not an orphan and not observed. A configuration with a
+rule that could never work (for example `stop` on `failed`, `stop` for `pressure`, no kinds for a limit) is
+refused with a message naming the rule and why, and the previous configuration stays in force. No model is
+involved.

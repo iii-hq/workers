@@ -107,14 +107,23 @@ impl Ctx {
 
     /// Sends what an applied change implies, only to what somebody observes,
     /// after the commit; and asks for the snapshot a gap needs.
-    pub async fn publish(&self, namespace: &str, provider: &str, applied: Applied) {
+    pub async fn publish(self: &Arc<Self>, namespace: &str, provider: &str, applied: Applied) {
         if applied.resync {
             self.request_resync(namespace, provider);
         }
         self.send(applied.emits).await;
-        if !applied.touched.is_empty() {
-            crate::attention::scan(self, &applied.touched).await;
+        self.followed(&applied.touched).await;
+    }
+
+    /// What follows a commit that wrote `touched`: the items derived from the
+    /// activities, the queue of admission, and the limits the policies watch.
+    pub async fn followed(self: &Arc<Self>, touched: &[String]) {
+        if touched.is_empty() {
+            return;
         }
+        crate::attention::scan(self, touched).await;
+        crate::admission::promote(self).await;
+        crate::policies::evaluate(self).await;
     }
 
     pub async fn send(&self, emits: Vec<Emit>) {

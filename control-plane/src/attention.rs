@@ -208,6 +208,7 @@ pub async fn pressure_changed(ctx: &Ctx, level: &str, at: i64) {
     let _ = raise(ctx, record).await;
 }
 
+const ADMISSION_PREFIX: &str = crate::admission::APPROVAL_PREFIX;
 const FAILURE_PREFIX: &str = "control-plane:failure:";
 const CONFLICT_PREFIX: &str = "control-plane:conflict:";
 
@@ -358,6 +359,58 @@ async fn conflicts(ctx: &Ctx) {
     }
 }
 
+/// An activity went over a limit a rule watches: one item per rule and
+/// activity. `ask` offers to pause or stop it (a preview, as always).
+pub async fn policy_item(ctx: &Ctx, when: &str, activity: &str, label: &str, why: &str, ask: bool) {
+    let mut actions = Vec::new();
+    if ask {
+        actions.push(action("pause", "Pause", None));
+        actions.push(action("stop", "Stop", Some("danger")));
+    }
+    actions.push(action("dismiss", "Dismiss", None));
+    let record = item(
+        format!("control-plane:policy:{when}:{activity}"),
+        Some(activity.to_owned()),
+        "resource_warning",
+        AttentionSeverity::Warning,
+        format!("{label} {why}"),
+        "A rule you wrote watches this limit.".into(),
+        actions,
+    );
+    let _ = raise(ctx, record).await;
+}
+
+/// A request that reached the day's cost limit waits for "allow this time".
+pub async fn admission_approval(
+    ctx: &Ctx,
+    lease_id: &str,
+    asking: &crate::admission::Asking,
+    why: &str,
+) {
+    let what = if asking.kind == "agent.session" {
+        "start a sub-agent".to_owned()
+    } else {
+        format!("start a {}", asking.kind)
+    };
+    let record = item(
+        format!("{ADMISSION_PREFIX}{lease_id}"),
+        None,
+        "approval",
+        AttentionSeverity::Warning,
+        format!("The project reached its daily cost limit ({why})"),
+        format!("An agent wants to {what}. Allow it this time, or deny it."),
+        vec![
+            action("approve", "Allow this time", Some("primary")),
+            action("deny", "Deny", Some("danger")),
+        ],
+    );
+    let record = AttentionRecord {
+        project_id: asking.project_id.clone(),
+        ..record
+    };
+    let _ = raise(ctx, record).await;
+}
+
 /// An activity that did not reach the state a command asked for.
 pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id: &str) {
     let now = now_ms();
@@ -424,7 +477,7 @@ fn close(
     })
 }
 
-async fn close_and_tell(ctx: &Ctx, id: &str, by: &Authority, state: &str) {
+pub(crate) async fn close_and_tell(ctx: &Ctx, id: &str, by: &Authority, state: &str) {
     if let Ok(Some(event)) = close(ctx, id, by, state) {
         ctx.send(vec![Emit {
             function: ATTENTION,
@@ -517,6 +570,19 @@ pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result
         return forward(ctx, &request, &source, activity_id, &by).await;
     }
     match (kind.as_str(), request.action_id.as_str()) {
+        ("approval", "approve" | "deny") if request.item_id.starts_with(ADMISSION_PREFIX) => {
+            let lease = request.item_id.trim_start_matches(ADMISSION_PREFIX);
+            let allow = request.action_id == "approve";
+            crate::admission::answer(ctx, lease, allow).await;
+            close_and_tell(
+                ctx,
+                &request.item_id,
+                &by,
+                if allow { "resolved" } else { "dismissed" },
+            )
+            .await;
+            Ok(json!({ "status": "completed" }))
+        }
         ("approval", "approve") => {
             let command_id = request
                 .item_id
@@ -560,6 +626,19 @@ pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result
                 ctx,
                 &PreviewRequest {
                     action: "stop".into(),
+                    target: json!({ "activity_id": id }),
+                    include_shared: None,
+                    args: None,
+                },
+            )?;
+            Ok(json!({ "status": "preview", "preview": preview }))
+        }
+        ("resource_warning", "pause" | "stop") => {
+            let id = activity_id.ok_or_else(|| remote("not_found", "the item has no activity"))?;
+            let preview = commands::preview(
+                ctx,
+                &PreviewRequest {
+                    action: request.action_id.clone(),
                     target: json!({ "activity_id": id }),
                     include_shared: None,
                     args: None,
@@ -680,6 +759,11 @@ pub async fn expire_approvals(ctx: &Arc<Ctx>) {
         .unwrap_or_default();
     let system = Authority::local_user();
     for id in stale {
+        if let Some(lease) = id.strip_prefix(ADMISSION_PREFIX) {
+            crate::admission::answer(ctx, lease, false).await;
+            close_and_tell(ctx, &id, &system, "dismissed").await;
+            continue;
+        }
         let command_id = id.trim_start_matches("control-plane:approval:").to_owned();
         finish_command(ctx, &command_id, "refused", "approval_expired");
         close_and_tell(ctx, &id, &system, "dismissed").await;

@@ -84,20 +84,19 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
     })
     .await;
     if found.is_none() {
-        let all = call(
-            &caller,
-            "control-plane::activities::list",
-            json!({ "filter": { "provider": "ag", "state": "all" } }),
-        )
-        .await
-        .unwrap();
         let got = call(
             &caller,
             "control-plane::activities::get",
             json!({ "activity_id": iii_activity::activity_id("default", "ag", "agent.session", "a") }),
         )
         .await;
-        panic!("no conflict item; list = {all}; get = {got:?}");
+        let att = call(
+            &caller,
+            "control-plane::attention::list",
+            json!({"state":"all"}),
+        )
+        .await;
+        panic!("no conflict item; att = {att:?}; get = {got:?}");
     }
     let conflict = found.unwrap();
     assert_eq!(conflict["source"], "control-plane");
