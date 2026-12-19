@@ -402,15 +402,22 @@ pub(super) fn reclaim_writers(base: &Path) -> Result<Vec<(Record, Kept)>, Sandbo
         let generation = record.generation;
         kept_records.push((record, Kept { generation, why }));
     }
-    // Writer records are made (after their adapter's record) and removed
-    // under this lock: one gone takes its adapter's and process's with it.
+    // A writer's record is made under this lock, after its adapter's; its
+    // process's only while it exists. So a record beside one that is gone
+    // holds nothing: removed, once the removals above are durable (else a
+    // writer's record could come back after a crash without its adapter's).
+    // A lost sync only risks a record coming back.
+    if released && let Err(e) = sync_dir(base) {
+        tracing::warn!(error = %e, "cannot sync the adapter state folder");
+        return Ok(kept_records);
+    }
+    let mut swept = false;
     for (generation, path) in beside {
         if !live.contains(&generation) && remove(&path).is_ok() {
-            released = true;
+            swept = true;
         }
     }
-    // Released: a lost sync only risks a record coming back after a crash.
-    if released && let Err(e) = sync_dir(base) {
+    if swept && let Err(e) = sync_dir(base) {
         tracing::warn!(error = %e, "cannot sync the adapter state folder");
     }
     Ok(kept_records)
@@ -425,8 +432,9 @@ pub(in crate::worker_vm) fn spawn_build_child(
     cmd: &mut Command,
     marker: &Marker,
 ) -> io::Result<Child> {
-    // No adapter in the writer's record (not Linux): no later adapter
-    // releases it, so its process is not recorded either.
+    // No adapter recorded beside the writer's record (not Linux, or its
+    // identity unread): no later adapter releases it, so its process is not
+    // recorded either.
     if !marker.owned {
         return cmd.spawn();
     }
@@ -458,7 +466,7 @@ fn owner() -> Option<Identity> {
     }
     Identity::of(std::process::id())
         .inspect_err(|e| {
-            tracing::warn!(error = %e, "cannot record the adapter in a build writer's record; a later adapter cannot release it");
+            tracing::warn!(error = %e, "cannot record the adapter of a build writer; a later adapter cannot release its record");
         })
         .ok()
 }
@@ -607,13 +615,7 @@ impl Marker {
                 Some(at)
             }
         };
-        let file = publish(&path, &data)
-            .inspect_err(|_| {
-                if let Some(at) = &owned {
-                    let _ = remove(at);
-                }
-            })
-            .map_err(state_io)?;
+        let file = publish(&path, &data).map_err(state_io)?;
         if sealed {
             File::open(base.join(SEALS))
                 .and_then(|d| d.sync_all())
@@ -665,9 +667,9 @@ impl Marker {
         // Unlink is the commit. A lost unlink after storage failure leaves an exclusion;
         // it is never safe to retry removal by name after returning from this transaction.
         std::fs::remove_file(&self.path).map_err(state_io)?;
-        // R7 soak S1: the records beside a writer's (a later sealed start
-        // removes one left here).
-        if self.path.parent() == Some(self.base.as_path()) {
+        // R7 soak S1: the records beside a writer's, once its removal is
+        // durable (a later sealed start removes one left here).
+        if self.path.parent() == Some(self.base.as_path()) && sync_dir(&self.base).is_ok() {
             for name in [child_name(self.generation), owner_name(self.generation)] {
                 let _ = remove(&self.base.join(name));
             }
