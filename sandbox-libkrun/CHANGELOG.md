@@ -507,6 +507,21 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   lost a record, or its manager is gone) becomes exit 1, with no final
   page. The control stream is private to the adapter's own binary: no
   contract or root step change.
+- **A sealed worker's connect on a reused source port is not refused.** The
+  guest kernel reuses a source port as soon as its own side of a connection
+  is closed, while the network stack can still hold that connection's socket
+  in TIME-WAIT (10 s). In TIME-WAIT the stack dropped the new SYN; after it,
+  until the next cleanup (at most 1 s), it answered the SYN with a RST, so
+  connect failed with `ECONNREFUSED` on an allowed address, with no refusal
+  in the seal journal (soak smoke case 92; a focused test on a jail saw 7
+  of 3 668 connects fail, at 7 connects per second). A SYN now first
+  removes the socket of its own address pair when that socket is closed, or
+  in TIME-WAIT with its proxy ended (a half-closed upload still reaches the
+  server). TIME-WAIT sockets also counted against
+  the limit of 256 connections, so a worker that opened more than 256 short
+  connections in 10 s got `ECONNREFUSED` for each new one; at the limit, such
+  a finished connection now makes room. The seal policy and the routes are
+  unchanged.
 
 ## 0.5.3
 

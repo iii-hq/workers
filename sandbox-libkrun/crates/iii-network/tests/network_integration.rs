@@ -16,6 +16,7 @@ use iii_network::{
 use msb_krun::backends::net::NetBackend;
 use smoltcp::iface::{PollResult, SocketSet};
 use smoltcp::phy::{ChecksumCapabilities, Device};
+use smoltcp::socket::tcp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{
     ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
@@ -1163,9 +1164,9 @@ async fn refused_dial_then_same_port_reconnect_delivers_data() {
     let syn = guest_b.syn();
     shared.tx_ring.push(syn).unwrap();
 
-    // Drive with SYN retransmits like a real kernel: the stale entry pins
-    // the tuple while the old socket lingers (TIME-WAIT is 10s in smoltcp),
-    // so keep retrying for up to ~15s of wall time.
+    // Drive with SYN retransmits like a real kernel. The new SYN retires
+    // attempt A's socket once it is finished, so a retry at most is needed;
+    // the deadline only bounds a regression.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let mut next_retransmit = std::time::Instant::now() + std::time::Duration::from_secs(1);
     while !guest_b.established {
@@ -1216,6 +1217,372 @@ async fn refused_dial_then_same_port_reconnect_delivers_data() {
         req, b"attempt-b upgrade",
         "server must receive attempt B's bytes"
     );
+}
+
+/// The states of the stack's TCP sockets.
+fn tcp_states(state: &PollLoopState) -> Vec<tcp::State> {
+    state
+        .sockets
+        .iter()
+        .filter_map(|(_, socket)| match socket {
+            smoltcp::socket::Socket::Tcp(tcp) => Some(tcp.state()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A local listener that answers each connection with `reply` (then EOF),
+/// reads until the guest's EOF, and sends what it read on the channel.
+fn reply_server(reply: &'static [u8]) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                if !reply.is_empty() {
+                    let _ = stream.write_all(reply);
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                }
+                let mut got = Vec::new();
+                let _ = stream.read_to_end(&mut got);
+                let _ = tx.send(got);
+            });
+        }
+    });
+    (port, rx)
+}
+
+/// Send the SYN of `guest` and retry it every 20 ms, like a kernel SYN
+/// retry, until the handshake is done; panic after `limit`.
+async fn connect_with_retries(
+    state: &mut PollLoopState,
+    shared: &Arc<SharedState>,
+    config: &PollLoopConfig,
+    handle: &tokio::runtime::Handle,
+    guest: &mut TestGuest,
+    limit: std::time::Duration,
+    what: &str,
+) {
+    let deadline = std::time::Instant::now() + limit;
+    let syn = guest.syn();
+    shared.tx_ring.push(syn).unwrap();
+    loop {
+        for _ in 0..10 {
+            poll_iteration(state, shared, config, handle);
+            // Panics on a RST.
+            guest.drain_egress(shared);
+            if guest.established {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert!(std::time::Instant::now() < deadline, "{what}: no SYN-ACK");
+        let syn = guest.retransmit_syn();
+        shared.tx_ring.push(syn).unwrap();
+    }
+}
+
+/// A new kernel connection on the same tuple as `old`: a new ISN.
+fn same_port_again(config: &PollLoopConfig, old: &TestGuest) -> TestGuest {
+    let mut guest = TestGuest::new(config, old.dst_ip, old.src_port, old.dst_port);
+    guest.seq = old.seq.wrapping_add(700_000);
+    guest.peer_acked = guest.seq;
+    guest
+}
+
+/// Soak case 92: a guest reuses a source port as soon as its own side of
+/// the old connection is closed. Here the guest reset the old connection, so
+/// its socket is Closed but still tracked until the next cleanup (at most
+/// 1 s later). The SYN of the new connection on that tuple must get a
+/// SYN-ACK, not a RST: the guest's connect failed with ECONNREFUSED on an
+/// allowed destination.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_port_syn_while_old_socket_closed_is_not_reset() {
+    let (port, _) = reply_server(b"");
+    let shared = Arc::new(SharedState::new(2048));
+    let config = test_config();
+    let handle = tokio::runtime::Handle::current();
+    let mut state = build_state(&shared, &config, &handle);
+    let mut guest_a = TestGuest::new(&config, config.gateway_ipv4, 46100, port);
+    let src = std::net::SocketAddr::from((config.guest_ipv4, 46100));
+    let dst = std::net::SocketAddr::from((config.gateway_ipv4, port));
+
+    shared.tx_ring.push(guest_a.arp_announce()).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    let syn = guest_a.syn();
+    shared.tx_ring.push(syn).unwrap();
+    pump_until(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_a,
+        |g, _| g.established,
+        "attempt A handshake",
+    )
+    .await;
+
+    // No cleanup from here on: the closed socket stays tracked.
+    state.last_cleanup = std::time::Instant::now();
+    let rst = guest_a.tcp_frame(TcpControl::Rst, &[]);
+    shared.tx_ring.push(rst).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    assert_eq!(tcp_states(&state), vec![tcp::State::Closed]);
+    assert!(state.conn_tracker.has_socket_for(&src, &dst));
+
+    let mut guest_b = same_port_again(&config, &guest_a);
+    let syn = guest_b.syn();
+    shared.tx_ring.push(syn).unwrap();
+    for _ in 0..5 {
+        state.last_cleanup = std::time::Instant::now();
+        poll_iteration(&mut state, &shared, &config, &handle);
+        // Panics on a RST.
+        guest_b.drain_egress(&shared);
+        if guest_b.established {
+            break;
+        }
+    }
+    assert!(guest_b.established, "the SYN of attempt B got no SYN-ACK");
+}
+
+/// Attempt A closed by the server first: the guest's side is closed, the
+/// stack holds TIME-WAIT. Returns attempt A once its socket is in TIME-WAIT
+/// and its proxy has ended (the server saw the guest's EOF).
+async fn server_closed_first(
+    state: &mut PollLoopState,
+    shared: &Arc<SharedState>,
+    config: &PollLoopConfig,
+    handle: &tokio::runtime::Handle,
+    mut guest: TestGuest,
+    uploads: &std::sync::mpsc::Receiver<Vec<u8>>,
+) -> TestGuest {
+    let syn = guest.syn();
+    shared.tx_ring.push(syn).unwrap();
+    pump_until(
+        state,
+        shared,
+        config,
+        handle,
+        &mut guest,
+        |g, _| g.peer_fin && g.received == b"bye",
+        "attempt A reply and server FIN",
+    )
+    .await;
+    let fin = guest.fin();
+    shared.tx_ring.push(fin).unwrap();
+    pump_until(
+        state,
+        shared,
+        config,
+        handle,
+        &mut guest,
+        |_, s| tcp_states(s).contains(&tcp::State::TimeWait),
+        "attempt A in TIME-WAIT",
+    )
+    .await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while uploads.try_recv().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server never saw attempt A end"
+        );
+        poll_iteration(state, shared, config, handle);
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    // The proxy task ends right after its half-close.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    poll_iteration(state, shared, config, handle);
+    guest.drain_egress(shared);
+    guest
+}
+
+/// The same port reuse while the old socket is in TIME-WAIT (10 s in
+/// smoltcp): the new SYN must open a new connection at once (a retry at
+/// most, while the old proxy task ends), not wait for TIME-WAIT to end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_port_syn_during_time_wait_opens_a_new_connection() {
+    let (port, uploads) = reply_server(b"bye");
+    let shared = Arc::new(SharedState::new(2048));
+    let config = test_config();
+    let handle = tokio::runtime::Handle::current();
+    let mut state = build_state(&shared, &config, &handle);
+    let guest_a = TestGuest::new(&config, config.gateway_ipv4, 46200, port);
+    shared.tx_ring.push(guest_a.arp_announce()).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    let guest_a =
+        server_closed_first(&mut state, &shared, &config, &handle, guest_a, &uploads).await;
+
+    let mut guest_b = same_port_again(&config, &guest_a);
+    connect_with_retries(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_b,
+        std::time::Duration::from_secs(2),
+        "attempt B during TIME-WAIT",
+    )
+    .await;
+    pump_until(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_b,
+        |g, _| g.peer_fin && g.received == b"bye",
+        "attempt B reply from the server",
+    )
+    .await;
+}
+
+/// A TIME-WAIT socket whose proxy still relays the guest's last bytes is not
+/// retired: when the server half-closed first, the guest's upload and FIN
+/// can reach the stack in the same batch as the SYN of a new connection on
+/// that port. The upload must still reach the server, and the new
+/// connection opens once the old proxy has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_port_syn_keeps_time_wait_until_its_upload_is_relayed() {
+    let (port, uploads) = reply_server(b"bye");
+    let shared = Arc::new(SharedState::new(2048));
+    let config = test_config();
+    let handle = tokio::runtime::Handle::current();
+    let mut state = build_state(&shared, &config, &handle);
+    let mut guest_a = TestGuest::new(&config, config.gateway_ipv4, 46250, port);
+    shared.tx_ring.push(guest_a.arp_announce()).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    let syn = guest_a.syn();
+    shared.tx_ring.push(syn).unwrap();
+    pump_until(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_a,
+        |g, _| g.peer_fin && g.received == b"bye",
+        "attempt A reply and server FIN",
+    )
+    .await;
+
+    // One batch: A's upload and FIN (TIME-WAIT), then B's SYN on that port.
+    let data = guest_a.data(b"upload-a");
+    let fin = guest_a.fin();
+    let mut guest_b = same_port_again(&config, &guest_a);
+    let syn = guest_b.syn();
+    for frame in [data, fin, syn] {
+        shared.tx_ring.push(frame).unwrap();
+    }
+    poll_iteration(&mut state, &shared, &config, &handle);
+    // B's next SYNs are retries of that one (same ISN).
+    guest_b.seq = guest_b.seq.wrapping_sub(1);
+    connect_with_retries(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_b,
+        std::time::Duration::from_secs(2),
+        "attempt B after A's upload",
+    )
+    .await;
+
+    let got = uploads
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the server saw attempt A end");
+    assert_eq!(got, b"upload-a", "attempt A's upload was cut short");
+}
+
+/// The socket that served a pair can be tracked under another key: a
+/// listener left by a guest-reset handshake takes the next SYN on its
+/// endpoint. The new SYN on that pair must still retire it once finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_port_syn_retires_a_socket_tracked_under_another_key() {
+    let (port, uploads) = reply_server(b"bye");
+    let shared = Arc::new(SharedState::new(2048));
+    let config = test_config();
+    let handle = tokio::runtime::Handle::current();
+    let mut state = build_state(&shared, &config, &handle);
+
+    // X resets its handshake: its listener goes back to Listen, still
+    // tracked under X's key.
+    let mut guest_x = TestGuest::new(&config, config.gateway_ipv4, 46270, port);
+    shared.tx_ring.push(guest_x.arp_announce()).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    let syn = guest_x.syn();
+    shared.tx_ring.push(syn).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    while shared.rx_ring.pop().is_some() {}
+    let rst = guest_x.tcp_frame(TcpControl::Rst, &[]);
+    shared.tx_ring.push(rst).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    assert_eq!(tcp_states(&state), vec![tcp::State::Listen]);
+
+    // Y's SYN goes to X's listener (the first on the endpoint); Y's own
+    // listener stays in Listen.
+    let guest_y = TestGuest::new(&config, config.gateway_ipv4, 46271, port);
+    let guest_y =
+        server_closed_first(&mut state, &shared, &config, &handle, guest_y, &uploads).await;
+    let y = std::net::SocketAddr::from((config.guest_ipv4, 46271));
+    let dst = std::net::SocketAddr::from((config.gateway_ipv4, port));
+    assert!(state.conn_tracker.has_socket_for(&y, &dst));
+    let mut states = tcp_states(&state);
+    states.sort_by_key(|s| format!("{s:?}"));
+    assert_eq!(states, vec![tcp::State::Listen, tcp::State::TimeWait]);
+
+    let mut guest_z = same_port_again(&config, &guest_y);
+    connect_with_retries(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_z,
+        std::time::Duration::from_secs(2),
+        "a new connection on Y's port",
+    )
+    .await;
+}
+
+/// TIME-WAIT sockets do not hold the connection limit: at the limit, a new
+/// SYN takes the place of a finished connection instead of getting a RST (a
+/// guest that opened more than 256 short connections in 10 s had every
+/// further connect fail with ECONNREFUSED).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_wait_sockets_do_not_hold_the_connection_limit() {
+    let (port, uploads) = reply_server(b"bye");
+    let shared = Arc::new(SharedState::new(2048));
+    let config = test_config();
+    let handle = tokio::runtime::Handle::current();
+    let mut state = build_state(&shared, &config, &handle);
+    state.conn_tracker = ConnectionTracker::new(Some(1));
+    let guest_a = TestGuest::new(&config, config.gateway_ipv4, 46300, port);
+    shared.tx_ring.push(guest_a.arp_announce()).unwrap();
+    poll_iteration(&mut state, &shared, &config, &handle);
+    server_closed_first(&mut state, &shared, &config, &handle, guest_a, &uploads).await;
+
+    // Another source port, while the one slot is in TIME-WAIT.
+    let mut guest_b = TestGuest::new(&config, config.gateway_ipv4, 46301, port);
+    connect_with_retries(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_b,
+        std::time::Duration::from_secs(2),
+        "attempt B at the limit",
+    )
+    .await;
+    pump_until(
+        &mut state,
+        &shared,
+        &config,
+        &handle,
+        &mut guest_b,
+        |g, _| g.peer_fin && g.received == b"bye",
+        "attempt B reply from the server",
+    )
+    .await;
 }
 
 /// A server that half-closes first (reply, then EOF) must still receive
