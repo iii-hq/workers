@@ -1,111 +1,61 @@
-# control-plane 0.0.1
+# control-plane
 
-The `control-plane` worker owns the Control plane page, read model and summary
-schedule. Open it from the console navigation, via `#/workspace/control-plane`,
-or on its own at `#/worker/control-plane`. It aggregates harness roots and asks,
-kanban projects, cards, releases and questions, and pull requests from repositories
-declared on projects.
+What is running on this machine, who started it, what it uses and what needs you.
 
-The worker requires configuration, harness, session-manager, kanban, state and
-iii-directory. ADE hosts the page but is not required to start the backend.
-The optional GitHub worker supplies pull requests for repositories set on a
-Kanban project's Overview.
+The worker keeps one inventory of **activities** (agent sessions, workflow runs, shell jobs, browser
+sessions, workers), their owners and relations, the resources they use and the items that need a person,
+and one gateway to act on them (preview, then execute). It coordinates and never runs anything: each action
+goes to the worker that owns the activity. It is never a required path: no worker depends on it, and
+the only call a provider makes to it, admission, falls back to "go on" when it is missing.
+
+Providers publish activities through the contract of [`crates/activity`](../crates/activity/README.md).
+The worker finds them by the metadata of `<p>::activities::snapshot`, observes their events, then reads
+their snapshots.
+
+## Status of this version
+
+This is the skeleton: the database, the configuration entry, the console page and every function of the
+API are in place and answer from the (still empty) database. Provider ingestion, the command gateway,
+resources, attention, admission and federation land in the following phases; until then their functions
+answer an empty shape, and the command, remote and admission paths refuse with the code `not_ready`.
+
+## Functions
+
+All `control-plane::…`, with schemas generated from the Rust types (`src/types.rs`).
+
+| Group | Functions |
+| --- | --- |
+| Inventory | `activities::list`, `::get`, `::graph`, `::history`, `::explain`, `relations::add`, `::remove`, `projects::list` |
+| Control | `commands::preview`, `::execute`, `::get`, `::list` |
+| Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
+| Attention | `attention::list`, `::get`, `::respond` |
+| State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
+| Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `remote::execute` |
+| Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed` |
+
+`control-plane::status` is also the reference function of the "only the control plane may call this"
+check that providers and `system::processes::stop` apply.
 
 ## Configuration
 
-The worker connects to `III_URL`, or `III_ENGINE_URL` if `III_URL` is unset.
-If neither is set, it uses the SDK default. For WebSocket URLs with the exact
-IPv4 wildcard host `0.0.0.0`, the worker connects to `127.0.0.1` instead,
-without changing the port, path or query. This does not change where the
-engine listens.
+* `data_dir` (worker `config:` block, default `./data/control-plane`): where `control-plane.db` (SQLite,
+  WAL) lives. The machine id (a UUID v4) is made on the first start.
+* The `control-plane` entry of the `configuration` worker (`contract: 1`): priorities, admission classes,
+  budgets (empty by default: no limit), policies (notify only by default), retention and the grants given to
+  iii cloud (all off). An entry without `contract: 1` is the old control plane's and is replaced by the
+  defaults at the first start, with a log line.
 
-The worker registers the id provided by Compose in `III_CONFIG_NAME`, with
-`control-plane` as the default. Open the gear in the Control plane page to set the
-summary model and stall timeout.
+The first start also deletes the old worker's `summary:*` and `controller:*` keys from the `state`
+worker's scope `control-plane` (best effort, once).
 
-| Key | Default |
-| --- | --- |
-| `stall_after_min` | `30` |
-| `summary.model` | unset |
-| `summary.interval_min` | `10` |
-| `summary.reasoning` | unset (the model's default effort) |
-| `summary.language` | `English` |
-| `summary.guidance` | unset (free text: what the summary should focus on, its tone and length) |
-| `prs.watched_interval_min` | `5` |
-| `prs.idle_interval_min` | `30` |
-| `escalate` | `{}` |
-| `needs_you.card_labels` | `human-only`, `só humano`, `decisão` (open cards with one of these labels, or the "needs you" pill, show up in Needs you) |
+## Privacy
 
-An unset project escalation list means `security`, `publish`, `external_cost`
-and `data`. To enable the summary, apply the `control-plane` kit so iii-directory
-can resolve its `control-plane-writer` profile, then set `summary.model` to an
-available `provider::model`.
-
-## Functions and event
-
-- `control-plane::overview {scope}` returns the Overview facts (tiles, Needs you, releases, runs, PRs, board), the latest valid summary and
-  `prs_interval_min` (the watched PR interval used by the page freshness label).
-- `control-plane::needs-you::list {scope}` returns questions and stalled roots.
-- `control-plane::runs::list {scope}` returns scoped roots and context sizes.
-- `control-plane::prs::list {scope}` returns cached open pull requests.
-- `control-plane::decided::list {scope, cursor?}` pages settled questions.
-- `control-plane::assumptions::list {scope, since?}` filters recorded assumptions by comment time.
-- `control-plane::watch {scope}` watches the scope for two minutes.
-- `control-plane::summary::refresh {scope}` requests a rate-limited writer turn.
-- `control-plane::configuration-id {}` returns `{id}` for the worker's settings entry.
-- `control-plane::on-changed {scope, as_of, parts}` announces changed read-model parts.
-
-`scope` is `all` or a project id. `availability.github` indicates whether the
-GitHub pull request functions are available.
-
-## Source boundaries
-
-Root metadata comes from `session::list`; context size comes from verbose
-`harness::status`, with a cached messages-tail estimate when unavailable.
-The read model does not call `session::get` or `harness::metrics`: revision 5's
-explicit source allowance omits both, so run usage metrics remain absent.
-
-The current GitHub wrappers expose `headRefName` and `updatedAt`, not a head
-SHA. The source hash uses those fields plus check state.
-
-Writer state uses scope `control-plane`, key `summary:<scope>`. Alongside `result`,
-`valid_hash` and `checked_at`, it persists `pending_turn`, `send_order`,
-`failures`, `last_attempt_at` and `last_send_at`. Scheduled sends and Refresh
-reserve the same send budget. On startup, the worker reconciles a pending turn
-with the writer session's current Harness status.
+Nothing that can hold a secret is stored: no command lines beyond the executable name, environment, stdin,
+output, prompts, URLs, paths, file contents or credentials.
 
 ## Development
 
-Run from this directory:
-
-```sh
-pnpm install
-pnpm typecheck
-pnpm lint
-pnpm test
-pnpm build:bundle
 ```
-
-The worker uses the lockfile in this directory. The UI uses the root pnpm
-workspace and its `@iii-dev/console-ui` package. `build:bundle` installs those UI
-dependencies from the frozen root lockfile, runs the strict design lint and
-build, and copies `page.js` and `styles.css` into `dist/bundle/` beside the worker.
-The release lists all bundled files explicitly. Build from the monorepo
-source or start the published artifact.
-
-Run UI checks from `ui/` with the same environment:
-
-```sh
-pnpm --dir ../.. --filter @iii-workers/control-plane-ui run typecheck
-pnpm --dir ../.. --filter @iii-workers/control-plane-ui run build
-pnpm --dir ../.. --filter @iii-workers/control-plane-ui run test
+cd control-plane/ui && pnpm install && pnpm build      # the console page (build.rs does it when needed)
+cargo test --locked --all-features                      # III_ENGINE_WS_URL=ws://… runs tests/engine.rs
 ```
-
-Actions are console calls to the target workers.
-Decision side chats use the optional host capabilities, and are hidden when the
-host lacks them. Browsers sharing an engine can create duplicate copies if they
-open the same decision concurrently, since the creation lock is browser-local.
-The Overview follows the design canvas; the summary model is chosen with the chat's model picker.
-Run usage metrics were removed because the read model does not supply them.
-The worker UI has no Storybook setup; fixture tests and captures replace the
-old ADE-only stories.

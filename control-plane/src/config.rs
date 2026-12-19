@@ -1,0 +1,515 @@
+//! The `control-plane` configuration entry: policies, budgets, retention and the
+//! rest of what the person tunes (ARCHITECTURE §1.5, §6.2, §6.5). Everything is
+//! empty or notify-only by default (§10, D13): no limit is invented.
+//!
+//! `contract: 1` marks the shape. An entry stored without it is the old
+//! worker's: it is replaced by the defaults, once, with a log line (§7b).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use iii_config_client::EntrySpec;
+use iii_sdk::IIIClient;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub const CONFIG_ID: &str = "control-plane";
+pub const CONFIG_NAME: &str = "Activity";
+pub const CONFIG_DESCRIPTION: &str =
+    "Budgets, policies, retention and sharing for what runs on this machine.";
+pub const CONTRACT: u32 = 1;
+pub const RELOAD_FN_ID: &str = "control-plane::on-config-change";
+
+/// The entry id of this process: `III_CONFIG_NAME` when a supervisor assigns
+/// one, else `control-plane`. Stable for the life of the process.
+pub fn config_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        std::env::var("III_CONFIG_NAME")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| CONFIG_ID.to_string())
+    })
+    .as_str()
+}
+
+fn contract() -> u32 {
+    CONTRACT
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PolicyConfig {
+    /// Shape marker; always 1.
+    #[serde(default = "contract")]
+    pub contract: u32,
+    /// Priority order, highest first.
+    #[serde(default = "default_priorities")]
+    pub priorities: Vec<String>,
+    /// Admission classes, by rule over kind and command name (§6.4).
+    #[serde(default = "default_classes")]
+    pub classes: Vec<AdmissionClass>,
+    #[serde(default)]
+    pub budgets: Budgets,
+    #[serde(default = "default_policies")]
+    pub policies: Vec<Policy>,
+    #[serde(default)]
+    pub retention: Retention,
+    #[serde(default)]
+    pub leases: Leases,
+    #[serde(default)]
+    pub reconcile: Reconcile,
+    #[serde(default)]
+    pub commands: CommandSettings,
+    #[serde(default)]
+    pub admission: AdmissionSettings,
+    #[serde(default)]
+    pub resources: ResourceSettings,
+    #[serde(default)]
+    pub federation: FederationSettings,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            contract: CONTRACT,
+            priorities: default_priorities(),
+            classes: default_classes(),
+            budgets: Budgets::default(),
+            policies: default_policies(),
+            retention: Retention::default(),
+            leases: Leases::default(),
+            reconcile: Reconcile::default(),
+            commands: CommandSettings::default(),
+            admission: AdmissionSettings::default(),
+            resources: ResourceSettings::default(),
+            federation: FederationSettings::default(),
+        }
+    }
+}
+
+impl PolicyConfig {
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    pub fn json_schema() -> Value {
+        serde_json::to_value(schemars::schema_for!(PolicyConfig)).unwrap_or(Value::Null)
+    }
+
+    /// Parses a stored value. `Err` carries why it was not accepted.
+    pub fn from_json(value: &Value) -> Result<Self, String> {
+        match value.get("contract").and_then(Value::as_u64) {
+            Some(1) => serde_json::from_value(value.clone()).map_err(|e| e.to_string()),
+            _ => Err("it has no `contract: 1` (it is the old control plane's)".into()),
+        }
+    }
+}
+
+fn default_priorities() -> Vec<String> {
+    [
+        "interactive",
+        "user_initiated",
+        "agent_initiated",
+        "background",
+        "maintenance",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdmissionClass {
+    pub class: String,
+    pub kinds: Vec<String>,
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub subcommands: Vec<String>,
+}
+
+fn default_classes() -> Vec<AdmissionClass> {
+    let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    vec![AdmissionClass {
+        class: "build".into(),
+        kinds: words(&["shell.job"]),
+        commands: words(&[
+            "cargo", "pnpm", "npm", "yarn", "bun", "go", "make", "gradle", "mvn", "docker", "tsc",
+            "vite",
+        ]),
+        subcommands: words(&[
+            "build", "test", "check", "clippy", "install", "compile", "bundle",
+        ]),
+    }]
+}
+
+/// Limits; every field empty means no limit (§6.2).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Budgets {
+    #[serde(default)]
+    pub machine: MachineBudget,
+    #[serde(default)]
+    pub projects: BTreeMap<String, ProjectBudget>,
+    #[serde(default)]
+    pub kinds: BTreeMap<String, KindBudget>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineBudget {
+    pub reserve_memory_bytes: Option<u64>,
+    /// Per admission class.
+    #[serde(default)]
+    pub max_concurrent: BTreeMap<String, Option<u32>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectBudget {
+    pub max_concurrent_agents: Option<u32>,
+    pub max_memory_bytes: Option<u64>,
+    pub daily_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KindBudget {
+    pub idle_timeout_s: Option<u64>,
+    pub max_duration_s: Option<u64>,
+    pub max_cost_usd: Option<f64>,
+}
+
+/// A deterministic rule (§6.5). The defaults only notify.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Policy {
+    /// `budget_exceeded`, `idle_timeout`, `max_duration`, `failed`, `pressure`, `diverged`.
+    pub when: String,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// For `pressure`: `warning` or `critical`.
+    pub level: Option<String>,
+    /// `notify`, `ask`, `pause` or `stop`.
+    #[serde(rename = "do")]
+    pub action: String,
+}
+
+fn default_policies() -> Vec<Policy> {
+    let rule = |when: &str, kinds: &[&str], level: Option<&str>, action: &str| Policy {
+        when: when.into(),
+        kinds: kinds.iter().map(|s| s.to_string()).collect(),
+        level: level.map(String::from),
+        action: action.into(),
+    };
+    vec![
+        rule("budget_exceeded", &["agent.session"], None, "notify"),
+        rule("idle_timeout", &["browser.session"], None, "ask"),
+        rule(
+            "failed",
+            &["workflow.run", "worker.instance"],
+            None,
+            "notify",
+        ),
+        rule("pressure", &[], Some("critical"), "notify"),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Retention {
+    #[serde(default = "thirty")]
+    pub metrics_raw_minutes: u32,
+    #[serde(default = "twenty_four")]
+    pub metrics_minute_hours: u32,
+    #[serde(default = "seven")]
+    pub metrics_hour_days: u32,
+    /// Finished activities and history.
+    #[serde(default = "thirty")]
+    pub finished_days: u32,
+    /// Commands, remote commands and resolved attention items.
+    #[serde(default = "thirty")]
+    pub audit_days: u32,
+    /// An activity unknown for this long leaves the active list.
+    #[serde(default = "seven")]
+    pub unknown_days: u32,
+}
+
+fn thirty() -> u32 {
+    30
+}
+fn twenty_four() -> u32 {
+    24
+}
+fn seven() -> u32 {
+    7
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            metrics_raw_minutes: 30,
+            metrics_minute_hours: 24,
+            metrics_hour_days: 7,
+            finished_days: 30,
+            audit_days: 30,
+            unknown_days: 7,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Leases {
+    #[serde(default = "grace")]
+    pub disconnected_grace_s: u32,
+}
+fn grace() -> u32 {
+    120
+}
+impl Default for Leases {
+    fn default() -> Self {
+        Self {
+            disconnected_grace_s: 120,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Reconcile {
+    #[serde(default = "safety")]
+    pub safety_interval_s: u32,
+}
+fn safety() -> u32 {
+    600
+}
+impl Default for Reconcile {
+    fn default() -> Self {
+        Self {
+            safety_interval_s: 600,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommandSettings {
+    #[serde(default = "approval_ttl")]
+    pub approval_ttl_s: u32,
+    #[serde(default = "settle")]
+    pub settle_timeout_s: u32,
+}
+fn approval_ttl() -> u32 {
+    3600
+}
+fn settle() -> u32 {
+    30
+}
+impl Default for CommandSettings {
+    fn default() -> Self {
+        Self {
+            approval_ttl_s: 3600,
+            settle_timeout_s: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AdmissionSettings {
+    #[serde(default = "request_timeout")]
+    pub request_timeout_ms: u32,
+}
+fn request_timeout() -> u32 {
+    1000
+}
+impl Default for AdmissionSettings {
+    fn default() -> Self {
+        Self {
+            request_timeout_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResourceSettings {
+    /// List listening processes no activity claims (off by default).
+    #[serde(default)]
+    pub show_unmanaged_listeners: bool,
+}
+
+/// The grants the person gives the iii cloud (§7.10). All off by default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FederationSettings {
+    #[serde(default)]
+    pub sharing: bool,
+    /// `off`, `respond` or `respond_and_control`.
+    #[serde(default = "off")]
+    pub remote_commands: String,
+    #[serde(default)]
+    pub accept_work: AcceptWorkSettings,
+    #[serde(default)]
+    pub fleet_budgets: bool,
+    #[serde(default)]
+    pub history_sync: bool,
+}
+fn off() -> String {
+    "off".into()
+}
+
+impl Default for FederationSettings {
+    fn default() -> Self {
+        Self {
+            sharing: false,
+            remote_commands: off(),
+            accept_work: AcceptWorkSettings::default(),
+            fleet_budgets: false,
+            history_sync: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AcceptWorkSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+}
+
+/// The live policy, swapped when the entry changes.
+pub type SharedPolicy = Arc<RwLock<PolicyConfig>>;
+
+pub fn current(shared: &SharedPolicy) -> PolicyConfig {
+    shared.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn entry_spec() -> EntrySpec {
+    EntrySpec {
+        id: config_id(),
+        form_id: CONFIG_ID,
+        name: CONFIG_NAME,
+        description: CONFIG_DESCRIPTION,
+        schema: PolicyConfig::json_schema(),
+        default_value: PolicyConfig::default().to_json(),
+    }
+}
+
+/// Registers the entry (the defaults seed it only when nothing is stored),
+/// then reads it. A stored value without `contract: 1`, or one that does not
+/// parse, is replaced by the defaults, once, with a log line.
+pub async fn load(iii: &IIIClient) -> Result<PolicyConfig, String> {
+    iii_config_client::ensure(iii, &entry_spec(), None).await?;
+    match iii_config_client::fetch(iii, config_id()).await? {
+        None => Ok(PolicyConfig::default()),
+        Some(value) => match PolicyConfig::from_json(&value) {
+            Ok(config) => Ok(config),
+            Err(why) => {
+                tracing::warn!(
+                    entry = config_id(),
+                    %why,
+                    "the stored control-plane configuration is not usable; replacing it with the defaults"
+                );
+                if let Err(error) = replace_with_defaults(iii).await {
+                    tracing::warn!(%error, "could not store the default control-plane configuration");
+                }
+                Ok(PolicyConfig::default())
+            }
+        },
+    }
+}
+
+async fn replace_with_defaults(iii: &IIIClient) -> Result<(), iii_sdk::Error> {
+    iii.call(
+        iii_sdk::CallRequest {
+            function_id: "configuration::set".into(),
+            payload: json!({ "id": config_id(), "value": PolicyConfig::default().to_json() }),
+            action: None,
+            timeout_ms: Some(5_000),
+        }
+        .namespace("default"),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Follows `configuration::on-updated` for this entry: refetch and swap. An
+/// invalid value keeps the previous policy.
+pub fn bind_reload(iii: &Arc<IIIClient>, shared: SharedPolicy) -> iii_config_client::Reload {
+    let engine = iii.clone();
+    iii_config_client::on_change(
+        iii,
+        config_id(),
+        RELOAD_FN_ID,
+        "Internal: re-read the control-plane configuration after an operator change.",
+        move || {
+            let engine = engine.clone();
+            let shared = shared.clone();
+            async move {
+                match iii_config_client::fetch(&engine, config_id()).await {
+                    Ok(Some(value)) => match PolicyConfig::from_json(&value) {
+                        Ok(next) => {
+                            let mut live = shared.write().unwrap_or_else(|e| e.into_inner());
+                            if *live != next {
+                                *live = next;
+                                tracing::info!("control-plane configuration reloaded");
+                            }
+                        }
+                        Err(why) => {
+                            tracing::error!(%why, "invalid control-plane configuration; keeping the previous one")
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "control-plane configuration reload failed; keeping the previous one")
+                    }
+                }
+            }
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_have_no_limits_and_only_notify() {
+        let config = PolicyConfig::default();
+        assert_eq!(config.contract, 1);
+        assert_eq!(config.budgets, Budgets::default());
+        assert!(
+            config
+                .policies
+                .iter()
+                .all(|p| matches!(p.action.as_str(), "notify" | "ask"))
+        );
+        assert_eq!(config.classes[0].class, "build");
+        assert_eq!(config.federation.remote_commands, "off");
+        assert!(!config.federation.sharing);
+        assert_eq!(config.priorities[0], "interactive");
+    }
+
+    #[test]
+    fn the_defaults_round_trip_through_json() {
+        let json = PolicyConfig::default().to_json();
+        assert_eq!(
+            PolicyConfig::from_json(&json).unwrap(),
+            PolicyConfig::default()
+        );
+    }
+
+    #[test]
+    fn an_entry_without_the_marker_is_the_old_ones() {
+        let old = json!({ "summaries": { "enabled": true } });
+        assert!(PolicyConfig::from_json(&old).is_err());
+        assert!(PolicyConfig::from_json(&json!({ "contract": 2 })).is_err());
+    }
+
+    #[test]
+    fn a_partial_entry_with_the_marker_gets_defaults_for_the_rest() {
+        let config =
+            PolicyConfig::from_json(&json!({ "contract": 1, "retention": { "finished_days": 3 } }))
+                .unwrap();
+        assert_eq!(config.retention.finished_days, 3);
+        assert_eq!(config.retention.audit_days, 30);
+        assert_eq!(config.policies, default_policies());
+    }
+
+    #[test]
+    fn the_schema_describes_the_marker() {
+        let schema = PolicyConfig::json_schema();
+        assert!(schema["properties"]["contract"].is_object());
+    }
+}

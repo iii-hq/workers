@@ -1,61 +1,45 @@
 ---
 name: control-plane
+tags: control-plane, activity, inventory, resources, attention, commands
 description: >-
-  Read a project's live management view, decisions, runs, pull requests, and
-  referenced summary without acting on a person's behalf.
+  See everything that runs on this machine in one place: agent sessions,
+  workflow runs, shell jobs, browser sessions and workers, who started each,
+  what it uses, and what needs a person. Read it with the `control-plane::*`
+  functions; act on it only through the preview/execute gateway.
 ---
 
 # control-plane
 
-Control plane combines harness, kanban, session and optional GitHub facts into a
-read-only project view. Use it when an agent needs the same scoped portrait as
-the console without reproducing the aggregation and urgency rules.
+The `control-plane` worker keeps one inventory of the **activities** on this
+machine. Workers that run things (the harness, workflow, shell, browser and
+cron workers) publish their activities to it; the control plane stores them,
+links them to whoever started them, and lets a person act on them. It
+coordinates and never runs anything itself: every action goes to the worker
+that owns the activity.
 
-The summary writer is optional and runs only when a model is configured. Pull
-request data is unavailable when the GitHub worker is absent.
+Install it with `iii call compose::add worker=control-plane`.
 
-## When to Use
+## Read the inventory
 
-- Read the management-by-exception overview for one project or all projects.
-- Find open decisions, assumptions, stalled roots or active runs in control plane order.
-- Observe scoped changes instead of polling every underlying worker.
+- `control-plane::activities::list` — what runs now (`filter.state` is `active`
+  by default; use `terminal` or `all` for what ended). Filter by `project_id`,
+  `kinds`, `provider`, `owner_type`, `root_id`, `management` or `text`.
+- `control-plane::activities::get`, `::graph`, `::history`, `::explain` — one
+  activity, the tree around it, its transitions, and why it exists.
+- `control-plane::attention::list` — items that need a person (approvals,
+  questions, failures, resource warnings).
+- `control-plane::resources::summary` — machine pressure and the top consumers.
+- `control-plane::status` — whether the control plane is `starting`,
+  `reconciling` or `ready`.
 
-## Boundaries
+## Act
 
-- Control plane reads facts and refreshes its own summary.
-- Use harness to resume runs, harness or kanban to answer questions, and GitHub
-  for pull request actions.
+An action is two calls: `control-plane::commands::preview` shows what would
+stop and what would be kept, `control-plane::commands::execute` runs that
+preview. Agents may act only on the tree of their own session. Answering an
+attention item and changing sharing or policies are for people only.
 
-## Functions
+## What it keeps private
 
-- `control-plane::overview` — read the Overview facts, live work and summary freshness for a scope.
-- `control-plane::needs-you::list` — list urgent and non-urgent questions plus stalled roots.
-- `control-plane::runs::list` — list scoped root runs with state and context size.
-- `control-plane::prs::list` — list cached pull requests from configured project repositories.
-- `control-plane::decided::list` — page through settled project decisions.
-- `control-plane::assumptions::list` — list recorded assumptions, optionally since a timestamp.
-- `control-plane::watch` — keep a scope actively refreshed for two minutes.
-- `control-plane::summary::refresh` — request one rate-limited summary writer turn.
-- `control-plane::on-changed` — emit the scope, timestamp and read-model parts that changed.
-
-## Observing events
-
-Observe `control-plane::on-changed` when another function should refetch only the parts
-of a scope whose read model changed. It avoids polling all source workers.
-
-Register the target function, then observe the event for the desired scope:
-
-```typescript
-iii.observe(
-  {
-    function_id: 'control-plane::on-changed',
-    filters: { 'input.scope': { $eq: 'all' } },
-    capture: ['output'],
-  },
-  'consumer::on-control-plane-changed',
-)
-```
-
-Call `control-plane::watch` while a view is open; observing the change event alone does
-not establish a repository watch lease. See the API reference for the event
-payload and schemas.
+Only ids, names and states of work: never command lines, environment,
+prompts, output or file contents.
