@@ -169,6 +169,8 @@ export interface PoliciesResponse {
   effective: PolicyConfig
   enforceable: Capabilities
   warnings: string[]
+  /** Rules that wait for a limit to be set: not a problem. */
+  inactive?: { when: string; action: string; kind: string; reason: string }[]
 }
 
 export interface HistoryPage {

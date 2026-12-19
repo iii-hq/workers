@@ -4,6 +4,16 @@
 
 ### Added
 
+- **An ACP agent's mode and its other options in the composer.** For a harness that serves
+  acp-client's options functions, a pill after the memory picker names the mode the agent is in
+  ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
+  other lists and its switches. The choice belongs to the chat; picking the mode it is already in
+  counts as a pick. A line says what happens to permission requests ("acp-client allows every
+  request in this chat. Pick a mode to be asked." or "This chat shows you each request."), and
+  while a turn runs that a change takes effect with the next message. "Use the settings' default"
+  shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
+  On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
+  icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after

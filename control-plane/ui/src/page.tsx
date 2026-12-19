@@ -28,7 +28,8 @@ import { MachineStrip } from './strip'
 import type { ActivitySummary, PreviewRequest } from './types'
 import { MapDrawing } from './ui'
 import { SharingView } from './sharing'
-import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView, type TypeFilter } from './views'
+import type { HistoryFilters } from './board-data'
+import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
 import { WorkError, WorkSkeleton, WorkView, type WorkMode } from './work'
 
 export const PAGE_ID = 'control-plane'
@@ -58,7 +59,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [view, setView] = usePaneState<ViewId>(`control-plane:view:${paneKey}`, 'work')
   const [mode, setMode] = usePaneState<WorkMode>(`control-plane:mode:${paneKey}`, 'map')
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [historyFilter, setHistoryFilter] = useState<TypeFilter>('all')
+  const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ project: 'all', kind: 'all', origin: 'any' })
   const [inline, setInline] = useState<string | null>(null)
   const [request, setRequest] = useState<PreviewRequest | null>(null)
   const work = useWork(host)
@@ -163,7 +164,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         />
       )
     } else if (view === 'history') {
-      body = <HistoryView host={host} active={active} onOpen={onOpen} filter={historyFilter} onFilter={setHistoryFilter} />
+      body = <HistoryView host={host} projects={snapshot?.projects ?? []} onOpen={onOpen} filters={historyFilters} onFilters={setHistoryFilters} />
     } else if (view === 'policies') {
       body = <PoliciesView host={host} projects={snapshot?.projects ?? []} />
     } else {

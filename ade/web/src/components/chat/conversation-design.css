@@ -871,12 +871,18 @@
 
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory and
-   permissions first, then the judge (the judge worker folds its own picker
-   at the same width, judge/ui/styles.css), then the agent. */
+   choice stays in each trigger's accessible name. Order: memory, the ACP
+   agent's mode and permissions first, then the judge (the judge worker
+   folds its own picker at the same width, judge/ui/styles.css), then the
+   agent. */
 @container (max-width: 40rem) {
   .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+
+  .composer-fold[data-fold="agent-options"]
+    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
     display: none;
   }
 }
