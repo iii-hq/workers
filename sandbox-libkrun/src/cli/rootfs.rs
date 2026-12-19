@@ -11,15 +11,23 @@ pub fn clone_rootfs(base: &std::path::Path, dest: &std::path::Path) -> Result<()
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {}", e))?;
     }
-    let status = std::process::Command::new("cp")
-        .args(if cfg!(target_os = "macos") {
-            vec!["-c", "-a"]
-        } else {
-            vec!["--reflink=auto", "-a"]
-        })
-        .arg(base.as_os_str())
-        .arg(dest.as_os_str())
-        .status()
+    let mut cp = std::process::Command::new("cp");
+    cp.args(if cfg!(target_os = "macos") {
+        vec!["-c", "-a"]
+    } else {
+        vec!["--reflink=auto", "-a"]
+    })
+    .arg(base.as_os_str())
+    .arg(dest.as_os_str());
+    let spawned = {
+        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // creation and its FD_CLOEXEC.
+        #[cfg(target_os = "macos")]
+        let _fds = crate::sealed::platform::fd_lock();
+        cp.spawn()
+    };
+    let status = spawned
+        .and_then(|mut child| child.wait())
         .map_err(|e| format!("cp: {}", e))?;
     if !status.success() {
         return Err(format!("cp exited with {}", status));

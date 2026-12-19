@@ -313,13 +313,17 @@ pub(crate) async fn spawn_boundary(
         .map_err(|e| SandboxError::BootFailed(format!("lifeline pipe: {e}")))?;
 
     let t_spawn = Instant::now();
-    let mut child = cmd
-        .stdout(std::process::Stdio::null())
-        .stderr(stderr)
-        .spawn()
-        .map_err(|e| {
-            SandboxError::BootFailed(format!("spawn sandbox-libkrun {subcommand}: {e}"))
-        })?;
+    cmd.stdout(std::process::Stdio::null()).stderr(stderr);
+    let spawned = {
+        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // creation and its FD_CLOEXEC.
+        #[cfg(target_os = "macos")]
+        let _fds = crate::sealed::platform::fd_lock();
+        cmd.spawn()
+    };
+    let mut child = spawned.map_err(|e| {
+        SandboxError::BootFailed(format!("spawn sandbox-libkrun {subcommand}: {e}"))
+    })?;
     crate::cli::worker_manager::libkrun::feed_env_stdin(child.stdin.take(), &env_stdin)
         .await
         .map_err(|e| SandboxError::BootFailed(format!("send sandbox env to {subcommand}: {e}")))?;

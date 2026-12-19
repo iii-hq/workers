@@ -3608,7 +3608,14 @@ fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let lifeline = crate::daemon_exit::attach_lifeline(&mut cmd)?;
-    Ok((console, lifeline, cmd.spawn()?))
+    let spawned = {
+        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // creation and its FD_CLOEXEC.
+        #[cfg(target_os = "macos")]
+        let _fds = crate::sealed::platform::fd_lock();
+        cmd.spawn()
+    };
+    Ok((console, lifeline, spawned?))
 }
 
 /// A VM's `console.log`, rotated to `console.log.1` past `CONSOLE_LOG_CAP`.
