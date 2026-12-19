@@ -227,6 +227,11 @@ stage=device-setup
 # after the host folders exist. The manager raises its own soft file limit
 # for the exact files (two descriptors each).
 accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=420s -p LimitNOFILE=1024:524288)
+# The signed door refuses a process under any seccomp filter (its first
+# entry check, Seccomp: 0), and ProtectKernelModules= installs one. This unit
+# keeps what that setting gives without the filter: no CAP_SYS_MODULE in the
+# bounding set and no /usr/lib/modules.
+accept_props+=(-p ProtectKernelModules=no -p 'CapabilityBoundingSet=~CAP_SYS_MODULE' -p 'InaccessiblePaths=-/usr/lib/modules')
 # The jail (every arch but x86_64) mounts a fresh procfs in its PID namespace,
 # as NC7c's probe does: the kernel refuses that under the overmounts of
 # ProtectKernelTunables= and ProtectProc=. The VMM mounts no procfs.

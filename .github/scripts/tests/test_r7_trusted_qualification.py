@@ -715,6 +715,8 @@ class ControllerTests(unittest.TestCase):
         block = driver[start:driver.index('\ndevices=(', start)]
         # The same pair as NC7c's probe, which mounts a fresh procfs too.
         relax = '-p ProtectKernelTunables=no -p ProtectProc=default'
+        nofilter = ['-p', 'ProtectKernelModules=no', '-p', 'CapabilityBoundingSet=~CAP_SYS_MODULE',
+                    '-p', 'InaccessiblePaths=-/usr/lib/modules']
         self.assertIn(f'[[ $arch == x86_64 ]] || accept_props+=({relax})', block)
         self.assertIn(relax, GRANT.read_text())
         self.assertEqual(driver.count('ProtectKernelTunables=no'), 1)
@@ -725,7 +727,34 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stdout.split('\n')[:-1], ['C', '--unit=r7-accept', '-p', 'PrivateNetwork=yes', '-p',
                                  'MemoryMax=6G', '-p', 'Delegate=cpu memory pids', '-p', 'RuntimeMaxSec=420s',
-                                 '-p', 'LimitNOFILE=1024:524288', *extra])
+                                 '-p', 'LimitNOFILE=1024:524288', *nofilter, *extra])
+
+
+    def test_the_acceptance_unit_has_no_seccomp_filter(self):
+        # The door's first entry check is Seccomp: 0. Of the settings the
+        # acceptance unit gets, only ProtectKernelModules= installs a filter
+        # (systemd.exec); the unit turns it off and keeps its other effects.
+        driver = DRIVER.read_text()
+        start = driver.index('accept_props=("${common[@]}" --unit=r7-accept')
+        block = driver[start:driver.index('\ndevices=(', start)]
+        r = subprocess.run(['/bin/bash', '-euc', 'arch=x86_64; ' + driver[driver.index('common=('):].split('\n', 1)[0] +
+                            '\n' + block + '\nprintf "%s\\n" "${accept_props[@]}"'],
+                           env={'PATH': os.defpath, 'r': '/r'}, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        props = [w for w in r.stdout.splitlines() if '=' in w and not w.startswith('--')]
+        last = {}
+        for prop in props:
+            key, value = prop.split('=', 1)
+            last.setdefault(key, []).append(value)
+        self.assertEqual(last['ProtectKernelModules'], ['yes', 'no'])
+        self.assertEqual(last['CapabilityBoundingSet'], ['~CAP_SYS_MODULE'])
+        self.assertEqual(last['InaccessiblePaths'], ['-/usr/lib/modules'])
+        filters = {'SystemCallFilter', 'SystemCallArchitectures', 'RestrictAddressFamilies', 'RestrictNamespaces',
+                   'PrivateDevices', 'ProtectKernelLogs', 'ProtectClock', 'ProtectHostname', 'MemoryDenyWriteExecute',
+                   'RestrictRealtime', 'RestrictSUIDSGID', 'LockPersonality', 'NoNewPrivileges', 'SystemCallLog'}
+        self.assertEqual(filters & set(last), set())
+        # The controls and the build keep the filter.
+        self.assertIn('-p ProtectKernelModules=yes', driver[driver.index('common=('):].split('\n', 1)[0])
 
 
 class BaseCopies(unittest.TestCase):
