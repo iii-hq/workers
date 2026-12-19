@@ -69,8 +69,12 @@ fn apply_vm_tuning_env(mut push: impl FnMut(&str, Option<&str>)) {
     }
 }
 
-/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw.
+/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw
+/// (macOS: for the kernel linked into the binary).
 pub fn libkrun_available() -> bool {
+    if cfg!(target_os = "macos") {
+        return crate::cli::firmware::static_kernel::available();
+    }
     crate::cli::firmware::resolve::resolve_libkrunfw_dir().is_some()
 }
 

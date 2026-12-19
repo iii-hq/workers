@@ -242,6 +242,10 @@ static INSTALL_CLEANUP: LazyLock<String> = LazyLock::new(|| workspace_cleanup(BU
 /// the lookup found none; neither names a path), not only the hint.
 async fn require_libkrunfw() -> Result<(), String> {
     let provisioned = super::firmware::provision::ensure_libkrunfw().await;
+    // macOS: the kernel linked into the binary; no file is looked up.
+    if cfg!(target_os = "macos") {
+        return provisioned.map_err(|e| format!("No runtime available: {e:#}"));
+    }
     let Err(why) = super::firmware::resolve::libkrunfw_choice() else {
         if let Err(e) = provisioned {
             tracing::warn!(error = %e, "failed to ensure libkrunfw");
@@ -2776,10 +2780,13 @@ printf '%s\n' IMAGE_WRITE >&2
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     const REBUILD_HINT: &str = "Rebuild with --features embed-libkrunfw";
 
     /// [`require_libkrunfw`] under a fresh `HOME` with `~/.iii/lib` made and
     /// `~/.iii` set to `mode`; `None` when a system libkrunfw is found.
+    /// Linux only: macOS reads no `~/.iii/lib`.
+    #[cfg(not(target_os = "macos"))]
     async fn start_with_iii_mode(mode: u32) -> Option<(String, String)> {
         use std::os::unix::fs::PermissionsExt;
         let _home = crate::cli::test_support::TempHome::new();
@@ -2806,6 +2813,7 @@ printf '%s\n' IMAGE_WRITE >&2
     /// Round 4: with no copy found, a start names why the provision failed
     /// (a refused `~/.iii`), with no path. The remedy is the folder's, so no
     /// rebuild hint follows it.
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_refused_lib_folder_is_shown_to_the_user() {
         let Some((text, home)) = start_with_iii_mode(0o777).await else {
@@ -2823,6 +2831,7 @@ printf '%s\n' IMAGE_WRITE >&2
     /// Smoke case 69: a `~/.iii` that a group other users share can write is
     /// refused with `chmod g-w ~/.iii` alone. The rebuild hint sent the user
     /// to a fix that cannot help (a release build embeds libkrunfw).
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_shared_group_iii_gets_its_remedy_and_no_rebuild_hint() {
         use crate::worker_vm::{HOME_GID, PRIVATE_GID};

@@ -24,8 +24,17 @@ use super::symlinks;
 /// loaded: the embedded bytes replace it, or the start is refused.
 ///
 /// Fails closed when neither has it; nothing is downloaded.
-pub async fn ensure_libkrunfw() -> anyhow::Result<PathBuf> {
-    ensure_libkrunfw_from(super::libkrunfw_bytes::LIBKRUNFW_BYTES).await
+///
+/// macOS: the kernel is linked into the binary
+/// ([`super::static_kernel`]); this only checks that it is, and writes
+/// nothing (no `~/.iii/lib`).
+pub async fn ensure_libkrunfw() -> anyhow::Result<()> {
+    if cfg!(target_os = "macos") {
+        return super::static_kernel::require().map_err(anyhow::Error::msg);
+    }
+    ensure_libkrunfw_from(super::libkrunfw_bytes::LIBKRUNFW_BYTES)
+        .await
+        .map(drop)
 }
 
 async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
@@ -205,12 +214,14 @@ mod tests {
     }
 
     /// `~/.iii/lib` as the adapter makes it, under any umask.
+    #[cfg(not(target_os = "macos"))]
     fn lib_dir() -> std::path::PathBuf {
         let lib = dirs::home_dir().unwrap().join(".iii").join("lib");
         crate::cli::rootfs_cache::private_folder(&lib, LIB_DIR).unwrap();
         lib
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn mode(path: &std::path::Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::symlink_metadata(path)
@@ -220,6 +231,7 @@ mod tests {
             & 0o7777
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn chmod(path: &std::path::Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -233,7 +245,7 @@ mod tests {
             .block_on(f)
     }
 
-    #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn ensure_libkrunfw_replaces_a_copy_extracted_by_another_build() {
         use std::os::unix::fs::MetadataExt;
@@ -257,7 +269,7 @@ mod tests {
 
     /// Two first boots in one daemon provision at once; neither may fail or
     /// leave a temp file behind.
-    #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn concurrent_ensure_libkrunfw_calls_all_succeed() {
         with_clean_env(|| {
@@ -296,7 +308,7 @@ mod tests {
     /// copy in it that the group or others can write is never loaded but
     /// replaced from the embedded bytes, 0755; one that others can write
     /// with no embedded bytes is refused, unless the system has its own.
-    #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_lib_copy_that_others_could_write_is_never_loaded() {
         use std::os::unix::fs::MetadataExt;
@@ -346,7 +358,7 @@ mod tests {
 
     /// Rev 3.6f: a `~/.iii/lib` that others can write, or of another user, is
     /// refused with a text that names no host path, and is left as it is.
-    #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_lib_folder_of_others_is_refused() {
         with_clean_env(|| {
@@ -378,7 +390,7 @@ mod tests {
 
     /// Round 4: a temporary copy that an earlier start left, which the group
     /// can write, is removed before the scan; one of a live process stays.
-    #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_stale_temporary_copy_does_not_block_a_start() {
         with_clean_env(|| {
@@ -418,7 +430,7 @@ mod tests {
     /// lib path too. A sticky `~/.iii` passes (review F1), and group write
     /// with a private group (decision 3); one that others can write, or
     /// another owner above, and no copy there is loaded or made.
-    #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_lib_path_holds_home_iii_to_the_host_rule() {
         with_clean_env(|| {
@@ -453,7 +465,7 @@ mod tests {
         });
     }
 
-    #[cfg(not(has_libkrunfw))]
+    #[cfg(all(not(has_libkrunfw), not(target_os = "macos")))]
     #[test]
     fn ensure_libkrunfw_fails_closed_without_an_embed() {
         let (found, result) = with_clean_env(|| {
@@ -467,6 +479,28 @@ mod tests {
             let e = result.unwrap_err();
             assert!(e.to_string().contains("not embedded") && e.is::<NotEmbedded>());
         }
+    }
+
+    /// macOS: the kernel linked into the binary is the only one. A start
+    /// writes nothing in `~/.iii/lib`, and `III_LIBKRUNFW_PATH`, a copy in
+    /// `~/.iii/lib` or a system copy changes nothing.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_provisions_no_file_and_reads_no_override() {
+        with_clean_env(|| {
+            let lib = dirs::home_dir().unwrap().join(".iii/lib");
+            let fresh = block_on(ensure_libkrunfw()).map_err(|e| e.to_string());
+            assert!(!lib.exists(), "a start made `~/.iii/lib`");
+            let bad = dirs::home_dir().unwrap().join("bad.dylib");
+            std::fs::write(&bad, b"not a dylib").unwrap();
+            // SAFETY: `with_clean_env` holds the HOME lock and restores the variable.
+            unsafe { std::env::set_var("III_LIBKRUNFW_PATH", &bad) };
+            assert_eq!(super::super::resolve::resolve_libkrunfw_file(), None);
+            let overridden = block_on(ensure_libkrunfw()).map_err(|e| e.to_string());
+            assert_eq!(fresh, overridden);
+            assert_eq!(fresh.is_ok(), cfg!(has_static_kernel), "{fresh:?}");
+            assert!(!lib.exists());
+        });
     }
 
     #[cfg(not(feature = "embed-init"))]

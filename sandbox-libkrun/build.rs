@@ -28,6 +28,7 @@ fn main() {
         println!("cargo::rustc-cfg=door_dev_sign");
     }
     println!("cargo::rustc-check-cfg=cfg(has_libkrunfw)");
+    println!("cargo::rustc-check-cfg=cfg(has_static_kernel)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/firmware_check.rs");
 
@@ -59,7 +60,29 @@ fn main() {
         let sums = std::fs::read_to_string(&sums_path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", sums_path.display()));
         check_firmware(&file_name, &bytes, &sums).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(&libkrunfw_dest, &bytes).expect("failed to write libkrunfw to OUT_DIR");
+        if os == "macos" {
+            // macOS links the guest kernel into the binary (msb_krun
+            // `static-krunfw`): no dylib is embedded, written or loaded.
+            let pin = &DARWIN_KERNEL;
+            assert_eq!(file_name, pin.file_name, "no pinned kernel for {file_name}");
+            let image = darwin_kernel(pin, &bytes).unwrap_or_else(|e| panic!("{e}"));
+            std::fs::write(out_dir.join("kernel.bin"), image).expect("failed to write the kernel");
+            std::fs::write(
+                out_dir.join("static_kernel.rs"),
+                format!(
+                    "pub const LEN: usize = {};\npub const GUEST_ADDR: u64 = {:#x};\n\
+                     pub const ENTRY_ADDR: u64 = {:#x};\n",
+                    image.len(),
+                    pin.guest_addr,
+                    pin.entry_addr
+                ),
+            )
+            .expect("failed to write the kernel constants");
+            println!("cargo:rustc-cfg=has_static_kernel");
+            std::fs::write(&libkrunfw_dest, [0u8]).expect("failed to write libkrunfw placeholder");
+        } else {
+            std::fs::write(&libkrunfw_dest, &bytes).expect("failed to write libkrunfw to OUT_DIR");
+        }
     } else {
         std::fs::write(&libkrunfw_dest, [0u8]).expect("failed to write libkrunfw placeholder");
     }

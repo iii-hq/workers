@@ -217,6 +217,8 @@ impl VmLauncher for VmBootLauncher {
         // error: libkrunfw: load", shell_relay binds shell.sock briefly
         // and then exits, and the caller sees the classic S300
         // "Connection refused" on the socket that should still be live.
+        // macOS links the kernel into the binary: this only checks that it
+        // does, and writes nothing.
         if !PROVISION_DONE.load(Ordering::Acquire) {
             let t_fw = Instant::now();
             // Hard-fail: without libkrunfw the child `__vm-boot` will

@@ -282,7 +282,8 @@ pub fn build_virtiofs_mount_plan(
     Ok(VirtiofsMountPlan { entries, env_var })
 }
 
-/// The libkrunfw file to load; a file override keeps its own name.
+/// The libkrunfw file to load; a file override keeps its own name. None on
+/// macOS: the kernel is linked into the binary.
 pub fn resolve_krunfw_file_path() -> Option<std::path::PathBuf> {
     crate::cli::firmware::resolve::resolve_libkrunfw_file()
 }
@@ -291,11 +292,15 @@ pub fn resolve_krunfw_file_path() -> Option<std::path::PathBuf> {
 /// checked copy (`libkrunfw_choice`), and `/init.krun`. Without a copy, the
 /// boot fails here with the reason (no path): never a load by name through
 /// the dynamic linker's search path, which could find another copy.
+/// macOS: the kernel linked into the binary, with no path (no file).
 pub(crate) fn kernel() -> Result<msb_krun::KernelBuilder, String> {
+    let kernel = msb_krun::KernelBuilder::new().init_path("/init.krun");
+    if cfg!(target_os = "macos") {
+        crate::cli::firmware::static_kernel::require()?;
+        return Ok(kernel);
+    }
     let krunfw = crate::cli::firmware::resolve::libkrunfw_choice()?;
-    Ok(msb_krun::KernelBuilder::new()
-        .krunfw_path(krunfw)
-        .init_path("/init.krun"))
+    Ok(kernel.krunfw_path(krunfw))
 }
 
 /// Pre-flight check for KVM availability on Linux.
@@ -1643,10 +1648,46 @@ fn shut_down_vm(trigger: impl FnOnce(), why: &str) {
 mod tests {
     use super::*;
 
+    /// macOS: the kernel is the one linked into the binary, with no path,
+    /// whatever `III_LIBKRUNFW_PATH` or `~/.iii/lib` holds.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_boots_the_linked_kernel_only() {
+        let _home = crate::cli::test_support::TempHome::new();
+        let prior = std::env::var_os("III_LIBKRUNFW_PATH");
+        let lib = dirs::home_dir().unwrap().join(".iii/lib");
+        crate::cli::rootfs_cache::private_folder(&lib, "lib").unwrap();
+        let file = lib.join(crate::cli::firmware::constants::libkrunfw_filename());
+        std::fs::write(&file, b"fixture").unwrap();
+        // SAFETY: `TempHome` holds TEST_HOME_LOCK, which serializes env changes.
+        unsafe { std::env::set_var("III_LIBKRUNFW_PATH", &file) };
+        let shown = kernel().map(|k| format!("{k:?}"));
+        match prior {
+            // SAFETY: as above.
+            Some(v) => unsafe { std::env::set_var("III_LIBKRUNFW_PATH", v) },
+            None => unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") },
+        }
+        match shown {
+            Ok(k) => {
+                assert!(cfg!(has_static_kernel));
+                assert!(
+                    k.contains("krunfw_path: None")
+                        && k.contains("init_path: Some(\"/init.krun\")"),
+                    "{k}"
+                );
+            }
+            Err(why) => {
+                assert!(!cfg!(has_static_kernel));
+                assert!(why.contains("embed-libkrunfw"), "{why}");
+            }
+        }
+    }
+
     /// Round 4: the kernel loads libkrunfw only by the full path of a
     /// checked copy. With none, the boot fails with the reason, which names
     /// no path; never a kernel without a path (a load by name). A relative
     /// III_LIBKRUNFW_PATH is refused.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_kernel_loads_only_a_checked_copy_by_its_full_path() {
         use std::os::unix::fs::PermissionsExt;
