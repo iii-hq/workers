@@ -620,10 +620,7 @@ fn an_acl_for_others_on_a_file_or_its_folders_refuses_the_grant() {
         acl(&["+a", "everyone deny delete"], &path);
         admit().unwrap();
         acl(&["+a", "everyone allow write"], &path);
-        assert!(
-            matches!(admit(), Err(MountError::SharedAcl)),
-            "{path:?}"
-        );
+        assert!(matches!(admit(), Err(MountError::SharedAcl)), "{path:?}");
         acl(&["-N"], &path);
     }
     admit().unwrap();

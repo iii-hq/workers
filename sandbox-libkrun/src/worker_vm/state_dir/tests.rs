@@ -1282,5 +1282,8 @@ fn an_acl_for_others_on_an_adapter_folder_is_refused() {
     drop(vm);
     acl(&["+a", "staff allow delete_child"], &base.join("vm1"));
     let m = refused(vm_dir_proven(&state, &base, "vm1").unwrap_err());
-    assert!(m.contains("VM vm1") && m.contains("access control list"), "{m}");
+    assert!(
+        m.contains("VM vm1") && m.contains("access control list"),
+        "{m}"
+    );
 }

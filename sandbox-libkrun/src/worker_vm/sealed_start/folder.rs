@@ -150,8 +150,9 @@ impl Refusal {
     /// [`Self::of`] for an `io::Error` (one without an errno is `Unavailable`).
     #[cfg(target_os = "macos")]
     fn of_io(e: io::Error) -> Self {
-        e.raw_os_error()
-            .map_or(Self::Unavailable, |n| Self::of(nix::errno::Errno::from_raw(n)))
+        e.raw_os_error().map_or(Self::Unavailable, |n| {
+            Self::of(nix::errno::Errno::from_raw(n))
+        })
     }
     pub(super) fn error(self, path: &str) -> SandboxError {
         SandboxError::SourceRejected(format!("folder grant at host path {path} {}", self.text()))
@@ -826,7 +827,7 @@ impl WorkerVms {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod tests;
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

@@ -116,9 +116,7 @@ fn an_acl_for_others_refuses_the_folder_and_for_a_writable_one_its_parents() {
     let b = h.root.join("a/b");
     let a = h.root.join("a");
     let ok = |path: &Path, ro: bool| admit_folder_scope(&mount(path, ro), &policy);
-    let acl = |r: Result<(File, ObjectIdentity), SandboxError>| {
-        matches!(r, Err(SandboxError::SourceRejected(m)) if m.contains("access control list"))
-    };
+    let acl = |r: Result<(File, ObjectIdentity), SandboxError>| matches!(r, Err(SandboxError::SourceRejected(m)) if m.contains("access control list"));
     ok(&b, true).unwrap();
     ok(&b, false).unwrap();
     // Deny entries pass (macOS puts "everyone deny delete" on ~/Documents).

@@ -199,7 +199,9 @@ pub(in crate::sealed::platform) fn others_may_write_acl(fd: BorrowedFd<'_>) -> i
             return Ok(true);
         }
     }
-    Err(io::Error::other("an access control list with too many entries"))
+    Err(io::Error::other(
+        "an access control list with too many entries",
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -222,8 +224,10 @@ enum Access {
     Granted,
     /// `EPERM`: macOS privacy keeps the path from this process.
     Denied,
-    /// No answer in `PRIVACY_PROBE` (a prompt waits), or too many waiting.
+    /// No answer in `PRIVACY_PROBE` (a prompt waits).
     NoAnswer,
+    /// `PRIVACY_PENDING` earlier probes still wait: no new one starts.
+    Busy,
     /// Any other result (a missing path, a link, a special file): the
     /// admission refuses it with its own reason.
     Other,
@@ -232,12 +236,45 @@ enum Access {
 /// Probes `path` on a thread of its own with a deadline: the caller never
 /// waits for a privacy prompt longer than `PRIVACY_PROBE`. `Some` is the
 /// S305 text, which names the protected folder class and the remedy.
+/// A grant that holds a protected folder of the account (a grant of the
+/// home, for example) probes that folder too: the folder proxy reads in it
+/// later, and must never meet a prompt there.
 pub(in crate::sealed::platform) fn privacy_refusal(path: &Path) -> io::Result<Option<String>> {
-    Ok(match probe(path.to_path_buf(), PRIVACY_PROBE, touch)? {
-        Access::Granted | Access::Other => None,
-        Access::Denied => Some(protected_text(path, None)),
-        Access::NoAnswer => Some(protected_text(path, Some(PRIVACY_PROBE))),
-    })
+    let mut paths = vec![path.to_path_buf()];
+    if let Some(home) = account_home() {
+        paths.extend(protected_below(path, &home));
+    }
+    for path in paths {
+        let text = match probe(path.clone(), PRIVACY_PROBE, touch)? {
+            Access::Granted | Access::Other => continue,
+            Access::Denied => protected_text(&path, None),
+            Access::NoAnswer => protected_text(&path, Some(PRIVACY_PROBE)),
+            Access::Busy => format!(
+                "the privacy check of {PRIVACY_PENDING} earlier grants has no answer yet (a \
+                 privacy prompt, or a volume that does not answer): answer or close the \
+                 prompt, or unmount the volume, then start again"
+            ),
+        };
+        return Ok(Some(text));
+    }
+    Ok(None)
+}
+
+/// The protected folders of the account at or under `path` (they exist;
+/// their own metadata needs no privacy right). Absolute paths compare as
+/// written: the probe of `path` itself covers any other spelling.
+fn protected_below(path: &Path, home: &Path) -> Vec<PathBuf> {
+    [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Library/Mobile Documents",
+        "Library/CloudStorage",
+    ]
+    .into_iter()
+    .map(|p| home.join(p))
+    .filter(|p| p.starts_with(path) && p != path && std::fs::symlink_metadata(p).is_ok())
+    .collect()
 }
 
 /// `access` on a thread of its own; `NoAnswer` when it does not end in
@@ -245,7 +282,7 @@ pub(in crate::sealed::platform) fn privacy_refusal(path: &Path) -> io::Result<Op
 fn probe(path: PathBuf, deadline: Duration, access: fn(&Path) -> Access) -> io::Result<Access> {
     if PENDING.fetch_add(1, Ordering::SeqCst) >= PRIVACY_PENDING {
         PENDING.fetch_sub(1, Ordering::SeqCst);
-        return Ok(Access::NoAnswer);
+        return Ok(Access::Busy);
     }
     let (tx, rx) = mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
@@ -262,9 +299,9 @@ fn probe(path: PathBuf, deadline: Duration, access: fn(&Path) -> Access) -> io::
     match rx.recv_timeout(deadline) {
         Ok(access) => Ok(access),
         Err(mpsc::RecvTimeoutError::Timeout) => Ok(Access::NoAnswer),
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err(io::Error::other("the privacy probe ended without an answer"))
-        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(
+            "the privacy probe ended without an answer",
+        )),
     }
 }
 
@@ -470,11 +507,21 @@ pub(in crate::sealed::platform) fn hidden_iii(
 /// or `.ⅲ` (compatibility forms) are other names on APFS and stay allowed.
 /// A fold APFS makes that Unicode does not is caught after the create by
 /// `is_iii_object`, and on read by `hidden_iii`.
-pub(in crate::sealed::platform) fn iii_alias(
-    _dir: BorrowedFd<'_>,
-    name: &[u8],
-) -> io::Result<bool> {
-    Ok(iii_name(name))
+///
+/// Then, as no table can follow every APFS version, the volume answers for
+/// itself: a `name` that already resolves to the object `.iii` resolves to
+/// is `.iii` (a RENAME onto it or an `O_CREAT` open of it never reaches it).
+pub(in crate::sealed::platform) fn iii_alias(dir: BorrowedFd<'_>, name: &[u8]) -> io::Result<bool> {
+    if iii_name(name) {
+        return Ok(true);
+    }
+    let name = std::ffi::OsStr::from_bytes(name);
+    match nix::sys::stat::fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
+        // `dev_t` is an `i32` here: the same widening as `MetadataExt::dev`.
+        Ok(st) => is_iii_object(dir, (st.st_dev as u64, st.st_ino)),
+        Err(nix::errno::Errno::ENOENT) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// `fstatat(dir, ".iii", AT_SYMLINK_NOFOLLOW)` is `entry`.

@@ -895,7 +895,14 @@ fn check_entry(
             Err(nix::errno::Errno::ENOENT) => return Ok(true),
             Err(e) => return Err(io(who, &at, "cannot be opened", e.into())),
             Ok(fd) => {
-                if let Some(why) = acl_fault(&File::from(fd)) {
+                // The list of the object checked above, not of a swap.
+                let fd = File::from(fd);
+                let now = nix::sys::stat::fstat(&fd)
+                    .map_err(|e| io(who, &at, "cannot be read", e.into()))?;
+                if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) {
+                    return Err(bad("changed while it was checked".into()));
+                }
+                if let Some(why) = acl_fault(&fd) {
                     return Err(bad(why));
                 }
             }
@@ -1092,7 +1099,9 @@ fn acl_fault(dir: &File) -> Option<String> {
              contents, then remove the entry (`ls -led` shows it, `chmod -N` removes all)"
                 .into(),
         ),
-        Err(e) => Some(format!("has an access control list that cannot be read ({e})")),
+        Err(e) => Some(format!(
+            "has an access control list that cannot be read ({e})"
+        )),
     }
 }
 

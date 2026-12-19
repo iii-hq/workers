@@ -65,10 +65,12 @@ pub(crate) enum MountError {
     )]
     WritableDirectory,
     #[cfg(target_os = "macos")]
-    #[error("a sealed grant is in a folder that macOS protects (TCC)")]
+    #[error(
+        "a sealed grant is in a folder that macOS protects (TCC): give Full Disk Access to the app that starts iii, or move the folder"
+    )]
     PrivacyProtected,
     #[cfg(target_os = "macos")]
-    #[error("a sealed grant needs a local APFS volume")]
+    #[error("a sealed grant needs a local APFS volume (case-sensitive or not)")]
     NotLocalApfs,
     #[cfg(target_os = "macos")]
     #[error(
@@ -262,6 +264,17 @@ impl PinnedMountSet {
             });
         }
         check_paths(mounts, authority, on_cmdline)?;
+        // macOS privacy first: before the root rule, and before anything
+        // opens a grant (a prompt is never waited for).
+        #[cfg(target_os = "macos")]
+        for m in mounts {
+            if !matches!(
+                crate::sealed::platform::privacy_refusal(Path::new(&m.host_path)),
+                Ok(None)
+            ) {
+                return Err(MountError::PrivacyProtected);
+            }
+        }
         state.collect_project(&root.dir)?;
         for dir in additional_state {
             state.reserve(dir.try_clone().map_err(|_| MountError::StateUnavailable)?)?;
@@ -384,14 +397,6 @@ fn pin(root: &ProjectMountRoot, state: &ReservedState, m: &SealMount) -> Result<
     if !rel.components().all(plain) {
         return Err(MountError::Reserved);
     }
-    // macOS privacy, before anything opens the grant (never a prompt wait).
-    #[cfg(target_os = "macos")]
-    if !matches!(
-        crate::sealed::platform::privacy_refusal(Path::new(&m.host_path)),
-        Ok(None)
-    ) {
-        return Err(MountError::PrivacyProtected);
-    }
     let mut parent = None;
     for part in rel.parent().ok_or(MountError::OutsideRoot)?.components() {
         let dir = open_relative(
@@ -443,7 +448,7 @@ fn pin(root: &ProjectMountRoot, state: &ReservedState, m: &SealMount) -> Result<
         return Err(MountError::Reserved);
     }
     #[cfg(target_os = "macos")]
-    mac_rules(&file, parent.as_ref().unwrap_or(&root.dir), &root.dir)?;
+    mac_rules(&file, parent.as_ref().unwrap_or(&root.dir))?;
     let mode = if m.read_only {
         GrantMode::ReadOnly
     } else {
@@ -467,41 +472,61 @@ fn pin(root: &ProjectMountRoot, state: &ReservedState, m: &SealMount) -> Result<
     })
 }
 
-/// macOS (P9, P17) for a pinned grant `file` in `parent`, under the project
-/// root `top`: a local APFS volume, and no access control list that lets
-/// another user write the grant, its folder or a folder up to `top`.
+/// macOS (P9, P17) for a pinned grant `file` in `parent`: a local APFS
+/// volume, and no access control list that lets another user write the
+/// grant, its folder or any folder above it.
 #[cfg(target_os = "macos")]
-fn mac_rules(file: &File, parent: &File, top: &File) -> Result<()> {
+fn mac_rules(file: &File, parent: &File) -> Result<()> {
     use crate::sealed::platform::{fs_refusal, others_may_write_acl};
     if !matches!(fs_refusal(file.as_fd()), Ok(None)) {
         return Err(MountError::NotLocalApfs);
     }
-    let shared = |f: &File| others_may_write_acl(f.as_fd()).unwrap_or(true);
-    if shared(file) {
+    if others_may_write_acl(file.as_fd()).unwrap_or(true) || acl_lets_others_up(parent) {
         return Err(MountError::SharedAcl);
     }
-    let top = identity(top)?;
-    let mut here = parent.try_clone().map_err(|_| MountError::Unavailable)?;
+    Ok(())
+}
+
+/// P17 on macOS: an access control list of `dir` or of a folder above it,
+/// up to `/` (mounts crossed), lets another user than its owner write it.
+/// Each `..` is opened for search only (`O_SEARCH`: no read right needed).
+/// A list or a folder that cannot be read counts as one (fail closed).
+#[cfg(target_os = "macos")]
+pub(crate) fn acl_lets_others_up(dir: &File) -> bool {
+    let lets = |f: &File| crate::sealed::platform::others_may_write_acl(f.as_fd()).unwrap_or(true);
+    let up = |f: &File| -> std::result::Result<File, Errno> {
+        let open = |flags| {
+            openat(
+                f,
+                "..",
+                flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+        };
+        match open(OFlag::from_bits_retain(libc::O_SEARCH)) {
+            Err(Errno::EINVAL) => open(OFlag::O_RDONLY | OFlag::O_DIRECTORY),
+            fd => fd,
+        }
+        .map(File::from)
+    };
+    let Ok(mut here) = dir.try_clone() else {
+        return true;
+    };
     // A path holds at most PATH_MAX / 2 parts.
     for _ in 0..libc::PATH_MAX / 2 {
-        if shared(&here) {
-            return Err(MountError::SharedAcl);
+        if lets(&here) {
+            return true;
         }
-        let id = identity(&here)?;
-        if id == top {
-            return Ok(());
+        let (Ok(id), Ok(next)) = (identity(&here), up(&here)) else {
+            return true;
+        };
+        match identity(&next) {
+            Ok(n) if n == id => return false,
+            Ok(_) => here = next,
+            Err(_) => return true,
         }
-        let up = File::from(
-            openat(&here, "..", dir_flags() | OFlag::O_CLOEXEC, Mode::empty())
-                .map_err(|_| MountError::Unavailable)?,
-        );
-        if identity(&up)? == id {
-            // `/`: the grant is not under its root (pinned from it, so never).
-            return Err(MountError::OutsideRoot);
-        }
-        here = up;
     }
-    Err(MountError::Unavailable)
+    true
 }
 
 /// Walk kernel parent references of a trusted policy fd, never a request-supplied `..`.

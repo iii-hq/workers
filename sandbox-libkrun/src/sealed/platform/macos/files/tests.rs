@@ -61,7 +61,10 @@ fn only_an_allow_entry_for_another_than_the_owner_fails() {
     assert!(!fails(path), "no list");
     chmod_acl(&["+a", "everyone deny delete"], path);
     assert!(!fails(path), "deny only");
-    chmod_acl(&["+a", &format!("{user} allow write,add_file,delete_child")], path);
+    chmod_acl(
+        &["+a", &format!("{user} allow write,add_file,delete_child")],
+        path,
+    );
     assert!(!fails(path), "the owner's own allow entry");
     chmod_acl(&["+a", "everyone allow list,search,readattr"], path);
     assert!(!fails(path), "read rights only");
@@ -84,7 +87,10 @@ fn only_an_allow_entry_for_another_than_the_owner_fails() {
     chmod_acl(&["+a", "staff allow add_file"], path);
     assert!(fails(path), "a group");
     chmod_acl(&["-N"], path);
-    chmod_acl(&["+a", "everyone allow add_file,file_inherit,only_inherit"], path);
+    chmod_acl(
+        &["+a", "everyone allow add_file,file_inherit,only_inherit"],
+        path,
+    );
     assert!(fails(path), "for children only");
     chmod_acl(&["-N"], path);
     assert!(!fails(path), "removed");
@@ -101,7 +107,14 @@ fn the_object_iii_resolves_to_is_hidden_under_any_spelling() {
     std::fs::create_dir(dir.path().join(".iii")).unwrap();
     let iii = id(&dir.path().join(".iii"));
     // The ASCII rule, whatever the entry.
-    for name in [&b".iii"[..], b".III", b".Iii", b".iii.", b".Iii .", b".iii "] {
+    for name in [
+        &b".iii"[..],
+        b".III",
+        b".Iii",
+        b".iii.",
+        b".Iii .",
+        b".iii ",
+    ] {
         assert!(hidden_iii(root.as_fd(), name, (0, 0)).unwrap(), "{name:?}");
         assert!(iii_alias(root.as_fd(), name).unwrap(), "{name:?}");
     }
@@ -172,6 +185,43 @@ fn iii_rules_on(volume: &Path) {
     );
 }
 
+/// A new name that already resolves to the object `.iii` resolves to is
+/// `.iii` too, whatever the spelling (here a second link of a file `.iii`).
+#[test]
+fn a_name_of_the_object_iii_is_an_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = File::open(dir.path()).unwrap();
+    assert!(!iii_alias(root.as_fd(), b"other").unwrap());
+    std::fs::write(dir.path().join(".iii"), b"x").unwrap();
+    std::fs::hard_link(dir.path().join(".iii"), dir.path().join("second")).unwrap();
+    std::fs::write(dir.path().join("other"), b"x").unwrap();
+    assert!(iii_alias(root.as_fd(), b"second").unwrap());
+    assert!(!iii_alias(root.as_fd(), b"other").unwrap());
+    assert!(!iii_alias(root.as_fd(), b"absent").unwrap());
+    assert!(iii_alias(root.as_fd(), b".III").unwrap());
+}
+
+/// A grant that holds a protected folder of the account probes it too.
+#[test]
+fn a_grant_above_a_protected_folder_probes_it() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::create_dir_all(home.join("Library/CloudStorage")).unwrap();
+    let mut found = protected_below(home, home);
+    found.sort();
+    assert_eq!(
+        found,
+        [home.join("Documents"), home.join("Library/CloudStorage")]
+    );
+    assert_eq!(
+        protected_below(&home.join("Library"), home),
+        [home.join("Library/CloudStorage")]
+    );
+    assert!(protected_below(&home.join("Documents"), home).is_empty());
+    assert!(protected_below(&home.join("Documents/x"), home).is_empty());
+}
+
 #[test]
 fn iii_rules_on_the_data_volume() {
     iii_rules_on(&std::env::temp_dir());
@@ -201,7 +251,10 @@ fn the_privacy_text_names_the_class_and_the_remedy() {
     for (path, class) in [
         ("/Users/someone/Documents/p", Some("Documents")),
         ("/Users/someone/documents/p", Some("Documents")),
-        ("/System/Volumes/Data/Users/someone/Desktop", Some("Desktop")),
+        (
+            "/System/Volumes/Data/Users/someone/Desktop",
+            Some("Desktop"),
+        ),
         ("/Users/someone/Downloads/a/b", Some("Downloads")),
         (
             "/Users/someone/Library/Mobile Documents/com~apple~CloudDocs/p",
@@ -301,7 +354,9 @@ impl Image {
         let mount = dir.path().join("mnt");
         std::fs::create_dir(&mount).unwrap();
         run(Command::new("/usr/bin/hdiutil")
-            .args(["create", "-quiet", "-size", size, "-fs", fs, "-volname", "fxc1"])
+            .args([
+                "create", "-quiet", "-size", size, "-fs", fs, "-volname", "fxc1",
+            ])
             .arg(&image));
         run(Command::new("/usr/bin/hdiutil")
             .args(["attach", "-quiet", "-nobrowse", "-noverify", "-mountpoint"])

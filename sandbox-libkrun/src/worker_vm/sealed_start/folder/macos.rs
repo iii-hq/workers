@@ -45,9 +45,14 @@ pub(super) fn search(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
     let open = |fallback| -> io::Result<File> {
         let flags = search_flags(fallback);
         if name == ".." {
-            openat(dir, name, flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC, Mode::empty())
-                .map(File::from)
-                .map_err(Into::into)
+            openat(
+                dir,
+                name,
+                flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .map(File::from)
+            .map_err(Into::into)
         } else {
             platform::open_beneath(dir.as_fd(), Path::new(name), flags, Mode::empty(), false)
                 .map(File::from)
@@ -95,7 +100,9 @@ pub(super) fn privacy(path: &str, grant: &str) -> Result<(), SandboxError> {
     match platform::privacy_refusal(Path::new(path)) {
         Ok(None) => Ok(()),
         Ok(Some(why)) => Err(SandboxError::PrivacyProtected(format!("{grant}: {why}"))),
-        Err(e) => Err(boot_error(format!("{grant}: the privacy probe failed ({e})"))),
+        Err(e) => Err(boot_error(format!(
+            "{grant}: the privacy probe failed ({e})"
+        ))),
     }
 }
 
@@ -113,39 +120,14 @@ pub(super) fn filesystem(grant: &str, fd: &File) -> Result<(), SandboxError> {
 }
 
 /// P17: an ACL of `dir` lets another user write it, or, with `above`, an
-/// ACL of a folder above it does (walked up with `..` to `/`, mounts
-/// crossed). Any failure to read a list counts as one (fail closed).
+/// ACL of a folder above it does (`mounts::acl_lets_others_up`, to `/`).
+/// Any failure to read a list counts as one (fail closed).
 pub(super) fn shared(dir: &File, above: bool) -> bool {
-    let lets = |f: &File| platform::others_may_write_acl(f.as_fd()).unwrap_or(true);
-    if lets(dir) {
-        return true;
+    if above {
+        crate::sealed::mounts::acl_lets_others_up(dir)
+    } else {
+        platform::others_may_write_acl(dir.as_fd()).unwrap_or(true)
     }
-    if !above {
-        return false;
-    }
-    let Ok(mut here) = dir.try_clone() else {
-        return true;
-    };
-    let Ok(mut id) = identity(&here) else {
-        return true;
-    };
-    // A path holds at most PATH_MAX / 2 parts.
-    for _ in 0..libc::PATH_MAX / 2 {
-        let Ok(up) = search(&here, "..".as_ref()) else {
-            return true;
-        };
-        let Ok(next) = identity(&up) else {
-            return true;
-        };
-        if next == id {
-            return false;
-        }
-        if lets(&up) {
-            return true;
-        }
-        (here, id) = (up, next);
-    }
-    true
 }
 
 /// One folder grant of a run on macOS, in the order that keeps each
