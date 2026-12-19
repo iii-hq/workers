@@ -68,7 +68,9 @@ unsafe extern "C" {
 /// Mac); at run time a refusal is the `F` stage. The proxy profile and the
 /// state folder rules are agents C2 and A/C1.
 pub(super) fn prerequisites() -> io::Result<()> {
-    if !hv_support() {
+    // The one reading of `kern.hv_support` (agent D): `adapter::info`
+    // and this check never disagree.
+    if !crate::sandbox_daemon::boundary::hv_support() {
         return Err(unsupported(
             "this Mac has no Hypervisor.framework support (kern.hv_support is not 1)",
         ));
@@ -86,22 +88,6 @@ fn boot_assets() -> io::Result<()> {
         return Err(unsupported("this build has no embedded sealed guest init"));
     }
     crate::cli::firmware::static_kernel::require().map_err(unsupported)
-}
-
-fn hv_support() -> bool {
-    let mut value: libc::c_int = 0;
-    let mut size = std::mem::size_of::<libc::c_int>();
-    // SAFETY: a NUL-terminated name and a writable int of `size` bytes.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            c"kern.hv_support".as_ptr(),
-            (&raw mut value).cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    rc == 0 && size == std::mem::size_of::<libc::c_int>() && value == 1
 }
 
 /// This process's XML entitlements (`CS_OPS_ENTITLEMENTS_BLOB`) grant the
@@ -290,6 +276,8 @@ fn enter(cfg: Config) -> io::Result<()> {
     no_op(b"UM")?;
     validate_ports(&cfg)?;
     progress(b'R')?;
+    // No host folder stays this process's cwd (Linux: chroot).
+    std::env::set_current_dir("/")?;
     no_op(b"TPKAQ")?;
     // msb_krun opens the disk by this name in `build()`, before Seatbelt:
     // `/dev/fd/N` dups the held descriptor, no host path is resolved.
