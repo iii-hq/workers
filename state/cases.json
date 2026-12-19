@@ -54,6 +54,20 @@
       "payload": { "condition_config": { "id": "join", "expect": 2 }, "event": { "key": "b", "new_value": 2 } }
     },
     {
+      "function": "state::on-changed",
+      "payload": { "type": "state", "event_type": "state:created", "scope": "fx", "key": "k1", "old_value": null, "new_value": 1 }
+    },
+    {
+      "function": "state::ui-content",
+      "name": "the page script",
+      "payload": { "path": "state/page.js" }
+    },
+    {
+      "function": "state::ui-content",
+      "name": "the stylesheet",
+      "payload": { "path": "state/styles.css" }
+    },
+    {
       "function": "state::delete",
       "payload": { "scope": "fx", "key": "k2" }
     },
