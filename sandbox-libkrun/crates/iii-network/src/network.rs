@@ -179,7 +179,9 @@ impl SmoltcpNetwork {
 
     /// Create the VMM's connected fd and the trusted owner's relay. No path,
     /// listener, inherited host network backend or mutable configuration.
-    #[cfg(target_os = "linux")]
+    /// The sealed VM's boot owner on Linux (KVM) and on macOS
+    /// (Hypervisor.framework).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn sealed_packet_pair(
         &mut self,
     ) -> std::io::Result<(

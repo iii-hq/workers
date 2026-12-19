@@ -1,6 +1,9 @@
 //! Private endpoint for msb_krun 0.1.42 `net.unixstream(OwnedFd)`. The wire
 //! payload is Ethernet, not a virtio header. Only this connected fd crosses
 //! into the VMM; host sockets, admission decisions and the journal do not.
+//! On macOS the pair gets close-on-exec after `socketpair` (no `SOCK_CLOEXEC`
+//! there): the boot owner that makes it spawns only the VMM, with
+//! `POSIX_SPAWN_CLOEXEC_DEFAULT`, so no other program gets either end.
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
