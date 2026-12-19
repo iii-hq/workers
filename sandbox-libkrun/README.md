@@ -1037,10 +1037,9 @@ on the host is weaker):
 - Set-group-ID: macOS clears it on a write and does not pass a parent's
   set-group-ID to a new folder (the BSD rule; Linux keeps both). The proxy
   keeps the host's rule.
-- The boot owner writes no drain witness: the end of the exact files is
-  proved by the boot owner's exit. A VMM that shuts a lane and then ends,
-  with its boot owner gone within 500 ms of the shut, reads as an orderly
-  end (on Linux, always a loss).
+- Exact files: a VMM that runs can claim its own orderly end of the exact
+  files (the boot owner's END frame), as on Linux a VMM that ends without a
+  break-off gets the drain witness.
 - The undo of a failed create or mkdir, and the detach of a removed folder,
   have a race with a host process that renames in that folder at that
   instant; the guest cannot cause it.
