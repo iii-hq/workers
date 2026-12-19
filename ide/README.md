@@ -694,6 +694,30 @@ created files, the page's last-seen content otherwise. Hidden segments,
 noise directories (`target`, `node_modules`, `dist`, `build`, …) at any
 depth, and build/temp artifact extensions never steal the view.
 
+## Activities for the local control plane (`shell::activities::*`)
+
+Every background job (`shell::exec_bg`) is a `shell.job` activity of the local control plane
+(provider `shell`, contract in `crates/activity`). The worker registers
+`shell::activities::snapshot` (the manifest is in its metadata), the event function
+`shell::activities::on-changed` and `shell::activities::command` (only the control plane may call it).
+
+- **Record.** `name` is `Job (<basename of argv[0]>)`; states `pending` (queued for admission),
+  `running`, `completed` (exit 0), `failed` (`reason` `exit_<n>` or `timeout`), `stopped` (killed).
+  `process` is `{pid, start_time, pgid}` read right after the spawn. Attributes (all local):
+  `exit_code`, `admission` (`granted`/`unavailable`), `admission_position`, `lease_id`. Never argv
+  beyond the executable, env, cwd, stdin or output. Jobs stay in memory only.
+- **Context.** `exec_bg` keeps the caller's Execution Context (baggage) with the job; its parent is
+  the context's `activity_id`.
+- **Commands.** `stop` runs `shell::kill`; `admit {lease_id}` starts a queued job.
+- **Admission.** A job an agent starts (the harness stamps `session_id`, or `iii.session.id` is in the
+  baggage) asks `control-plane::resources::request` first. `queued` (and `requires_approval`) creates a
+  `pending` job without a process and answers `{job_id, argv, state: "queued", admission: {reason,
+  position}}`; the job starts when the control plane sends `admit`. `denied` is the error
+  `ADMISSION_DENIED: <reason>`. No answer in time starts the job with `admission: "unavailable"`. The
+  lease is released when the job ends. A person's job never asks.
+- `shell::kill-session-jobs` takes an optional `except_job_ids` (jobs not killed) and also drops the
+  session's queued jobs.
+
 ## Hot-reload
 
 When the `configuration` worker pushes an updated config, the shell worker swaps in the new security policy and fs backend atomically. A few things to know:

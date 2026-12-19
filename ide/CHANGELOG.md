@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Activity provider for the local control plane (0.14.0).** Background jobs are `shell.job`
+  activities (`shell::activities::{snapshot,on-changed,command}`), with the caller's Execution
+  Context and the process identity. `shell::exec_bg` asks admission control for jobs an agent starts
+  and may answer `{state: "queued", admission: {reason, position}}`; `ADMISSION_DENIED` when denied.
+  `shell::kill-session-jobs` takes `except_job_ids`. New job status `pending`.
+
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the

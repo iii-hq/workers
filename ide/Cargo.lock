@@ -945,7 +945,7 @@ checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "ide"
-version = "0.13.17"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -955,6 +955,7 @@ dependencies = [
  "futures-util",
  "globset",
  "ignore",
+ "iii-activity",
  "iii-console-ui",
  "iii-helpers",
  "iii-sdk",
@@ -1016,6 +1017,21 @@ dependencies = [
  "same-file",
  "walkdir",
  "winapi-util",
+]
+
+[[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

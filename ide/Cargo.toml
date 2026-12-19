@@ -2,7 +2,7 @@
 
 [package]
 name = "ide"
-version = "0.13.17"
+version = "0.14.0"
 edition = "2024"
 publish = false
 
@@ -15,6 +15,7 @@ iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
+iii-activity = { path = "../crates/activity" }
 # Filesystem watch behind shell::on-changed (FSEvents/inotify).
 notify = "8"
 schemars = { version = "0.8", features = ["uuid1"] }

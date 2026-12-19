@@ -6,6 +6,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
+mod activities;
 mod calls;
 mod code;
 mod config;
@@ -511,6 +512,10 @@ async fn main() -> Result<()> {
     // The background-job completion feed: observers name a job_id in their
     // args and are woken once, without polling shell::status.
     job_events::register_job_finished(&iii);
+
+    // The activity provider of the local control plane: every background job
+    // is a `shell.job` activity (`shell::activities::*`).
+    activities::register(&iii);
 
     // Durable per-session change history: harness hooks on shell/coder
     // writes, read back by shell::turns::list / shell::turns::get.
