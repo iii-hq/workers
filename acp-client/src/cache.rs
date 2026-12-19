@@ -408,6 +408,15 @@ impl AgentCache {
         }
     }
 
+    /// Drops legacy `modes` that are thinking levels: a cache an earlier
+    /// version stored kept them.
+    pub fn drop_thinking_level_modes(&mut self) {
+        if (self.legacy_modes.as_ref()).is_some_and(|modes| self.thinking_levels(modes)) {
+            self.modes_were_thinking_levels = true;
+            self.legacy_modes = None;
+        }
+    }
+
     /// One `session/update`'s `update`; kinds that say nothing about the
     /// agent's options, window or slash commands are ignored.
     pub fn absorb_update(&mut self, update: &Value) {
