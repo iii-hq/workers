@@ -430,7 +430,7 @@ fn a_sealed_start_releases_only_what_is_over() {
 /// reap (or at once, when the spawn fails); the writer record stays until
 /// the build ends.
 #[tokio::test]
-async fn a_build_writer_record_names_its_adapter_and_its_process() {
+async fn a_build_writer_has_its_adapter_and_its_process_recorded() {
     let (_t, root) = root();
     fixture::directory(root.join("out"));
     let vms = manager(&root);
