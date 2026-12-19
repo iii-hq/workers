@@ -150,9 +150,10 @@ pub(crate) fn recv_fds(
 
 /// Held while sealed descriptors are made close-on-exec in two steps and
 /// while the daemon spawns any process (P40). Linux: a no-op guard (every
-/// step there is atomic). macOS: one process-wide lock, not re-entrant.
-/// [`stream_pair`], [`datagram_pair`], [`pipe`], [`recv_fds`] and
-/// [`spawn_clean`] take it themselves: never call them while holding it.
+/// step there is atomic). macOS: one process-wide lock, re-entrant per
+/// thread (a nested hold on the same thread counts and does not wait;
+/// other threads wait). [`stream_pair`], [`datagram_pair`], [`pipe`],
+/// [`recv_fds`] and [`spawn_clean`] take it themselves.
 /// Take it with [`fd_lock`] around any other spawn of the daemon on macOS
 /// (`std::process::Command`, `tokio::process::Command`), so no child
 /// inherits a sealed descriptor in the window between its creation and
@@ -198,18 +199,27 @@ pub(crate) struct Spawn<'a> {
 /// `dup2` actions, under [`fd_lock`], of the path of the running image; then
 /// `csops(child, CS_OPS_CDHASH)` must equal this process's cdhash, else the
 /// child is killed and reaped and this is an error (P37 WEAKER: a swap is
-/// caught after the exec, before the child gets any grant).
+/// caught after the exec, before the child gets any grant). An error leaves
+/// no child of this call running.
+///
+/// macOS: the child starts suspended. When this process dies before the
+/// resume, the child's process group is orphaned with a stopped member, and
+/// the kernel sends it `SIGHUP` then `SIGCONT` (default actions: it ends
+/// before its first instruction). That holds for `new_group: true`, and for
+/// `false` when this process's own group becomes orphaned with it.
 pub(crate) fn spawn_clean(spawn: Spawn<'_>) -> io::Result<CleanChild> {
     imp::spawn_clean(spawn)
 }
 
 /// A child of [`spawn_clean`]. Its pid is not reused before [`Self::wait`]
 /// or [`Self::try_wait`] reaps it, so [`Self::kill`] reaches only it. Drop
-/// does not kill or reap.
+/// does not kill or reap. If something else reaps it (`ECHILD`), it is gone
+/// for good: no later call signals its pid.
 #[derive(Debug)]
 pub(crate) struct CleanChild {
     pid: libc::pid_t,
     status: Option<ExitStatus>,
+    lost: bool,
 }
 
 impl CleanChild {
@@ -220,7 +230,11 @@ impl CleanChild {
             .ok()
             .filter(|&pid| pid > 0)
             .ok_or_else(|| io::Error::other("invalid child pid"))?;
-        Ok(Self { pid, status: None })
+        Ok(Self {
+            pid,
+            status: None,
+            lost: false,
+        })
     }
 
     pub(crate) fn id(&self) -> u32 {
@@ -229,7 +243,7 @@ impl CleanChild {
 
     /// `SIGKILL` while it is not reaped; nothing after.
     pub(crate) fn kill(&self) -> io::Result<()> {
-        if self.status.is_some() {
+        if self.status.is_some() || self.lost {
             return Ok(());
         }
         // SAFETY: a scalar signal to our own unreaped child.
@@ -261,6 +275,9 @@ impl CleanChild {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
+        if self.lost {
+            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        }
         let mut raw = 0;
         // SAFETY: our own child and a writable status word.
         match unsafe { libc::waitpid(self.pid, &mut raw, flags) } {
@@ -272,10 +289,14 @@ impl CleanChild {
             }
             _ => {
                 let e = io::Error::last_os_error();
-                if e.raw_os_error() == Some(libc::EINTR) {
-                    Ok(None)
-                } else {
-                    Err(e)
+                match e.raw_os_error() {
+                    Some(libc::EINTR) => Ok(None),
+                    // Reaped elsewhere: its pid may be reused from now on.
+                    Some(libc::ECHILD) => {
+                        self.lost = true;
+                        Err(e)
+                    }
+                    _ => Err(e),
                 }
             }
         }

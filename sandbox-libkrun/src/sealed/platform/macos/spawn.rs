@@ -48,10 +48,8 @@ static FD_LOCK: Mutex<()> = Mutex::new(());
 
 thread_local! {
     /// This thread's hold on [`FD_LOCK`]: how many guards, and the lock.
-    /// The facade's contract is "not re-entrant: never call a facade
-    /// helper while holding the lock". This body still counts nested holds
-    /// on one thread, so a caller that breaks the rule waits for nothing
-    /// (no self-deadlock); other threads still wait.
+    /// Re-entrant per thread: nested holds on one thread count and wait for
+    /// nothing; other threads wait.
     static HELD: RefCell<(usize, Option<MutexGuard<'static, ()>>)> =
         const { RefCell::new((0, None)) };
 }
@@ -881,6 +879,84 @@ mod tests {
         );
         assert_eq!(spawn(&[(decoy_fd(), 7)]), io::ErrorKind::InvalidInput);
         assert_eq!(spawn(&[(w.as_fd(), -1)]), io::ErrorKind::InvalidInput);
+    }
+
+    /// A suspended child whose parent dies before the resume ends: its own
+    /// group is orphaned with a stopped member, so the kernel sends `SIGHUP`
+    /// then `SIGCONT` (the `spawn_clean` attributes: own group, default
+    /// signal actions, empty mask). The middle process stands for a boot
+    /// owner killed between the spawn and the cdhash check.
+    #[test]
+    fn a_suspended_orphan_ends() {
+        let mut attr = Attributes::new().unwrap();
+        let image = c"/bin/sleep";
+        let argv = [
+            image.as_ptr().cast_mut(),
+            c"30".as_ptr().cast_mut(),
+            std::ptr::null_mut(),
+        ];
+        let envp = [std::ptr::null_mut::<libc::c_char>()];
+        // SAFETY: valid attributes and signal sets for one spawn.
+        unsafe {
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigfillset(&mut all);
+            check(libc::posix_spawnattr_setsigmask(&mut attr.0, &none)).unwrap();
+            check(libc::posix_spawnattr_setsigdefault(&mut attr.0, &all)).unwrap();
+            check(libc::posix_spawnattr_setpgroup(&mut attr.0, 0)).unwrap();
+            check(libc::posix_spawnattr_setflags(
+                &mut attr.0,
+                (libc::POSIX_SPAWN_START_SUSPENDED
+                    | libc::POSIX_SPAWN_CLOEXEC_DEFAULT
+                    | libc::POSIX_SPAWN_SETSIGMASK
+                    | libc::POSIX_SPAWN_SETSIGDEF
+                    | libc::POSIX_SPAWN_SETPGROUP) as libc::c_short,
+            ))
+            .unwrap();
+        }
+        let (r, w) = std::io::pipe().unwrap();
+        // SAFETY: the child makes raw calls only (everything is made before
+        // the fork), then `_exit`s.
+        let middle = unsafe { libc::fork() };
+        assert!(middle >= 0);
+        if middle == 0 {
+            let mut pid = 0;
+            // SAFETY: as above.
+            unsafe {
+                let rc = libc::posix_spawn(
+                    &mut pid,
+                    image.as_ptr(),
+                    std::ptr::null(),
+                    &attr.0,
+                    argv.as_ptr(),
+                    envp.as_ptr(),
+                );
+                let bytes = if rc == 0 { pid } else { -1 }.to_ne_bytes();
+                libc::write(w.as_raw_fd(), bytes.as_ptr().cast(), bytes.len());
+                libc::_exit(0);
+            }
+        }
+        drop(w);
+        let mut bytes = [0u8; 4];
+        (&r).read_exact(&mut bytes).unwrap();
+        let orphan = libc::pid_t::from_ne_bytes(bytes);
+        assert!(orphan > 0);
+        // SAFETY: our own child.
+        assert_eq!(
+            unsafe { libc::waitpid(middle, std::ptr::null_mut(), 0) },
+            middle
+        );
+        let started = std::time::Instant::now();
+        // SAFETY: a probe with signal 0; launchd reaps the orphan.
+        while unsafe { libc::kill(orphan, 0) } == 0 {
+            if started.elapsed() > std::time::Duration::from_secs(10) {
+                // SAFETY: as above; no stopped process stays behind a failure.
+                unsafe { libc::kill(orphan, libc::SIGKILL) };
+                panic!("the suspended orphan {orphan} still lives");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// P37: another image at the spawn path is caught by its cdhash and

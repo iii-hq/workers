@@ -12,7 +12,9 @@
 //! ([`VmmRecord::expect`]) and writes the VMM's identity right after the
 //! spawn, before the VMM gets anything of the run ([`VmmRecord::spawned`]).
 //! An empty record keeps the run's claim (the end is not proved), so a VMM
-//! never runs unrecorded. The spawn also tells the memory watchdog (P42)
+//! never runs unrecorded. A spawn that failed leaves no VMM: the boot owner
+//! removes the empty record then ([`VmmRecord::forget`]). Both calls sync
+//! the disk: callers on an async runtime run them in `spawn_blocking`. The spawn also tells the memory watchdog (P42)
 //! which process to sample ([`spawned_vmm`]).
 // R8: the caller is the macOS VMM spawn (agent B1); the integration (gate G3
 // in r8-interfaces.md) removes this line.
@@ -42,8 +44,11 @@ struct Record<'a> {
     start: u64,
 }
 
-/// The run's VMM record, open for its one write.
-pub(crate) struct VmmRecord(File);
+/// The run's VMM record, open for its one write, and its staging folder.
+pub(crate) struct VmmRecord {
+    file: File,
+    stage: File,
+}
 
 /// The VMM this process spawned: its pid and start (one run per boot owner).
 static SPAWNED: OnceLock<platform::ProcId> = OnceLock::new();
@@ -76,7 +81,15 @@ impl VmmRecord {
         let file: File = openat(&stage, VMM, flags, Mode::S_IRUSR | Mode::S_IWUSR)?.into();
         // The empty record must outlive a crash of this host, as the VMM may.
         stage.sync_all()?;
-        Ok(Self(file))
+        Ok(Self { file, stage })
+    }
+
+    /// Removes the empty record: call it only when no VMM of this record
+    /// can exist (its spawn failed, which leaves no child). Its claim then
+    /// ends with the boot owner's and the proxy's records, as usual.
+    pub(crate) fn forget(self) -> io::Result<()> {
+        nix::unistd::unlinkat(&self.stage, VMM, nix::unistd::UnlinkatFlags::NoRemoveDir)?;
+        self.stage.sync_all()
     }
 
     /// Writes the identity of the spawned VMM `pid` (a child of this process,
@@ -93,8 +106,8 @@ impl VmmRecord {
             start: who.start,
         })
         .map_err(io::Error::other)?;
-        self.0.write_all_at(&data, 0)?;
-        self.0.sync_all()?;
+        self.file.write_all_at(&data, 0)?;
+        self.file.sync_all()?;
         if SPAWNED.set(who).is_ok() {
             NOTICE.notify_waiters();
         }

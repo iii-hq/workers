@@ -201,3 +201,16 @@ fn the_adapter_records_itself_in_a_new_staging_folder() {
     assert_eq!(owner.pid(), std::process::id());
     assert_eq!(owner.life(), Life::Alive);
 }
+
+/// A spawn that failed (no VMM): the boot owner forgets the empty record,
+/// and the run's end is proved by the other records as usual.
+#[test]
+fn a_forgotten_vmm_record_does_not_hold_the_claim() {
+    let (base, stage, generation) = stage();
+    let owner = running();
+    record(&stage, OWNER, owner.id());
+    VmmRecord::expect(&stage).unwrap().forget().unwrap();
+    assert!(!stage.join(VMM).exists());
+    kill9(owner);
+    assert_eq!(over(&base, generation).unwrap(), stage);
+}

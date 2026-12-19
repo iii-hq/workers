@@ -24,7 +24,7 @@
 //! | `R` | the ports are unique unnamed stream sockets; output a write-only pipe; lower a regular file; workspace a folder |
 //! | `T` `P` `K` `A` `Q` | none (no mount tree, no `/dev/kvm`, no procfs) |
 //! | `I` | the lower disk is named by its held descriptor (`/dev/fd/N`) only |
-//! | `W` | the workspace export, from its held descriptor |
+//! | `W` | the workspace snapshot read from its held descriptor (every open before Seatbelt; files stay held) |
 //! | `C` | the boot root (`/dev/root`) is served from memory |
 //! | `L` | none (no capabilities to drop) |
 //! | `S` | every export is made |
@@ -42,6 +42,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 mod bootfs;
 mod confine;
 mod install;
+mod snapshot;
 
 pub(super) use confine::deny_attach_first;
 pub(super) use install::install;
@@ -270,7 +271,12 @@ fn enter(cfg: Config) -> io::Result<()> {
     boot_assets()?;
     progress(b'V')?;
     let watch = confine::watch_parent(cfg.parent)?;
-    confine::limits()?;
+    // Room for one held descriptor per snapshot file.
+    confine::limits(if cfg.workspace.is_some() {
+        snapshot::MAX_ENTRIES
+    } else {
+        0
+    })?;
     inventory(&cfg, watch.as_raw_fd())?;
     // From here a second thread runs: it ends the VMM with its parent.
     confine::exit_with_parent(watch)?;
@@ -285,14 +291,15 @@ fn enter(cfg: Config) -> io::Result<()> {
     // `/dev/fd/N` dups the held descriptor, no host path is resolved.
     let lower = format!("/dev/fd/{}", cfg.lower);
     progress(b'I')?;
-    if cfg.workspace.is_some() {
-        // The Linux export (`vm_boot::sealed_snapshot`) is a passthrough of
-        // the folder: it opens files by name while the VM runs, which the
-        // empty Seatbelt allow list refuses. Fail closed until the snapshot
-        // is served another way (coordinator decision).
-        return Err(unsupported(
-            "sealed workspace snapshot on macOS is not available yet",
-        ));
+    // Every open of the snapshot happens now, before Seatbelt; then the
+    // held folder descriptor closes (`snapshot.rs`).
+    let workspace = cfg
+        .workspace
+        // SAFETY: fresh exec: this process owns the checked folder descriptor.
+        .map(|fd| snapshot::Snapshot::read(unsafe { File::from_raw_fd(fd) }, &cfg.hidden))
+        .transpose()?;
+    if let Some(snapshot) = &workspace {
+        confine::lower_nofile(snapshot.held())?;
     }
     progress(b'W')?;
     let root = bootfs::BootRoot::new(iii_filesystem::init::INIT_BYTES);
@@ -328,7 +335,12 @@ fn enter(cfg: Config) -> io::Result<()> {
                 .format(msb_krun::DiskImageFormat::Raw)
                 .read_only(true)
         })
-        .fs(|f| f.tag("/dev/root").custom(Box::new(root)))
+        .fs(|f| f.tag("/dev/root").custom(Box::new(root)));
+    let builder = match workspace {
+        Some(snapshot) => builder.fs(|f| f.tag("workspace").custom(Box::new(snapshot))),
+        None => builder,
+    };
+    let builder = builder
         .net(|n| n.mac(cfg.mac).unixstream(net))
         .console(|c| {
             c.disable_implicit()
@@ -447,6 +459,11 @@ mod tests {
         let adapter = std::env::var_os("SEALED_TEST_ADAPTER").expect("SEALED_TEST_ADAPTER");
         let dir = tempfile::tempdir().unwrap();
         let lower = tiny_lower(dir.path());
+        // A workspace snapshot: the guest mounts it at the gate plan.
+        let source = dir.path().join("source");
+        std::fs::create_dir_all(source.join("src")).unwrap();
+        std::fs::write(source.join("src/main.txt"), b"snapshot").unwrap();
+        let workspace = File::open(&source).unwrap();
         let (net, _net) = platform::stream_pair().unwrap();
         let (gate, host_gate) = platform::stream_pair().unwrap();
         let (env, mut host_env) = platform::stream_pair().unwrap();
@@ -468,7 +485,7 @@ mod tests {
             output: output.as_raw_fd(),
             hidden: vec![],
             lower: lower.as_raw_fd(),
-            workspace: None,
+            workspace: Some(workspace.as_raw_fd()),
             exact: None,
             folders: None,
         };
@@ -497,7 +514,7 @@ mod tests {
             let _lock = platform::fd_lock();
             cmd.spawn().unwrap()
         };
-        drop((net, gate, env, output, lower));
+        drop((net, gate, env, output, lower, workspace));
         let mut input = child.stdin.take().unwrap();
         input
             .write_all(&(frame.len() as u32).to_be_bytes())
@@ -527,7 +544,11 @@ mod tests {
         host_gate
             .set_read_timeout(Some(std::time::Duration::from_secs(90)))
             .unwrap();
-        let installed = sealed_gate::HostGate::install(&host_gate, id, &[]);
+        let installed = sealed_gate::HostGate::install(
+            &host_gate,
+            id,
+            &[sealed_gate::MountSpec::source_snapshot()],
+        );
         let pid = child.id();
         eprintln!(
             "VMM pid {pid}: gate install {:?}",

@@ -369,6 +369,32 @@ fn a_killed_child_ends_by_signal() {
 }
 
 #[test]
+// The test reaps it behind `CleanChild`'s back.
+#[allow(clippy::zombie_processes)]
+fn a_child_reaped_elsewhere_is_never_signalled_again() {
+    let child = {
+        let _lock = fd_lock();
+        std::process::Command::new("true").spawn().unwrap()
+    };
+    let pid = child.id();
+    let mut status = 0;
+    // SAFETY: our own child and a writable status word.
+    assert_eq!(
+        unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) },
+        pid as libc::pid_t
+    );
+    let mut child = CleanChild::from_pid(pid).unwrap();
+    let lost = child.wait().unwrap_err();
+    assert_eq!(lost.raw_os_error(), Some(libc::ECHILD));
+    // Lost for good: no waitpid, no signal to a pid that may be reused.
+    assert_eq!(
+        child.try_wait().unwrap_err().raw_os_error(),
+        Some(libc::ECHILD)
+    );
+    child.kill().unwrap();
+}
+
+#[test]
 fn pid_zero_is_no_child() {
     assert!(CleanChild::from_pid(0).is_err());
     assert!(CleanChild::from_pid(u32::MAX).is_err());
