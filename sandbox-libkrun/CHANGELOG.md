@@ -136,6 +136,14 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   build, and a sealed run of a local worker, copy the code with a plain `tar`
   (the host's private copy already left the excluded names out), so a base
   image with busybox `tar` works.
+- **`adapter::info.seal_vm_unavailable`.** When a sealed start selects the
+  jail because the sealed VM does not run here (no KVM, `aarch64`, or a
+  signed door that runs the jail but not the VMM), `adapter::info` gives the
+  VM's first failed check beside `worker.seal`, from the same readiness as
+  `seal_unavailable`. Before, that fallback had no reason anywhere. Compose
+  shows it as `vm_unavailable` in `compose::status`, and warns with it on a
+  host that runs VMs. An optional field of contract 1.8: an older Compose
+  ignores it.
 
 ### Changed
 

@@ -1503,6 +1503,56 @@ async fn a_project_token_sealed_run_is_leased() {
     .unwrap();
 }
 
+/// A jail in place of the VM keeps the VM's first failed check, and one
+/// readiness gives both `adapter::info` fields from it: `seal_vm_unavailable`
+/// beside a selected jail, nothing beside a VM, and only `seal_unavailable`
+/// when neither runs. The jail and the cgroup are checked only when needed.
+#[test]
+fn a_jail_backend_keeps_why_the_vm_is_not_used() {
+    const DOOR: &str = "root step needed again: the door does not trust this adapter's key";
+    let jail = backend_from(
+        Some(DOOR.into()),
+        || None,
+        || unreachable!("no cgroup check"),
+    );
+    assert_eq!(
+        jail,
+        Ok(Backend {
+            selected: SealBoundary::Jail,
+            vm: Some(DOOR.into()),
+        })
+    );
+    assert_eq!(split(jail), (None, Some(DOOR.into())));
+
+    let vm = backend_from(None, || unreachable!("no jail check"), || unreachable!());
+    assert_eq!(
+        vm,
+        Ok(Backend {
+            selected: SealBoundary::Vm,
+            vm: None,
+        })
+    );
+    assert_eq!(split(vm), (None, None));
+
+    let neither = backend_from(
+        Some("missing KVM device".into()),
+        || Some("refuses to run as root".into()),
+        || None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (neither.vm.as_str(), neither.jail.as_str(), neither.cgroup),
+        ("missing KVM device", "refuses to run as root", None)
+    );
+    let why = vec!["vm: missing KVM device".to_string()];
+    assert_eq!(split(Err(why.clone())), (Some(why), None));
+    // This host: the VM's reason only beside a selected jail.
+    let (unavailable, vm) = unavailable_and_vm();
+    if vm.is_some() {
+        assert_eq!(unavailable, None);
+    }
+}
+
 /// The reasons are pure: the mode lines first, then one line per backend
 /// and the delegated cgroup; never empty while anything stops a start, and
 /// never a host path.

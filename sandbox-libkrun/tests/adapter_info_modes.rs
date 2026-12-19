@@ -64,6 +64,11 @@ fn advertises_build() -> bool {
                 .all(|r| !r.contains("/sys/") && !r.contains("/proc/"))
         );
     }
+    // Why a sealed start takes the jail and not a VM: only beside `worker.seal`.
+    if let Some(vm) = &info.seal_vm_unavailable {
+        assert!(advertises(FEATURE_WORKER_SEAL), "{vm}");
+        assert!(!vm.contains("/sys/") && !vm.contains("/proc/"), "{vm}");
+    }
     // A binary package boots only a build, and only a start with build boots on
     // the data a destroy without prune kept. Mounts need the overlay mode too.
     assert_eq!(advertises(FEATURE_BINARY), build);
