@@ -346,7 +346,7 @@ It works only with `"auto_allow": false` at the top level of the worker's config
 
 1. Save the file below as `~/.pi/agent/extensions/iii-approval.ts`. pi loads the files in that folder when it starts. A project's own `.pi/extensions` folder loads only in a trusted project, and pi under pi-acp cannot ask about trust, so use this global folder.
 2. Set the top-level `"auto_allow": false`.
-3. A chat loads the extension when its agent process starts.
+3. A chat loads the extension when its agent process starts. A chat whose pi process was already running when you saved the file still runs its tools without asking, until that process stops (after `idle_timeout_s` without activity, or when the worker restarts). Check that a card opens before you rely on it.
 
 ```ts
 // Asks the person in an iii chat before pi runs a tool that can change something.
