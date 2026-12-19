@@ -149,8 +149,8 @@ pub(crate) const ADAPTER_FAULT_TOKENS: &[&str] = &[
     "signal",
     "restart",
 ];
-/// The end of an adapter fault's reason.
-const ADAPTER_FAULT_REMEDY: &str = "an adapter fault, not the host's setup: restart the adapter";
+/// The middle of an adapter fault's reason; its remedy follows.
+const ADAPTER_FAULT: &str = "an adapter fault, not the host's setup";
 
 /// The signature tokens: another candidate may pass where one of these
 /// refused. Every other token is the host's or the door's and refuses
@@ -261,7 +261,7 @@ impl DoorUnready {
     /// | SuidDumpable        | `fs.suid_dumpable=1 makes the door refuse: set it to 0 or 2` |
     /// | Seccomp             | `the adapter runs under a seccomp filter (systemd SystemCallFilter= or a container): the door refuses` |
     /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check ({token}): an adapter fault, not the host's setup: restart the adapter` |
-    /// | Refused(timeout, signal) | `the door check did not finish ({token}): an adapter fault, not the host's setup: restart the adapter` |
+    /// | Refused(timeout, signal) | `the door check did not finish ({token}): an adapter fault, not the host's setup: retry, or restart the adapter` |
     /// | Refused(userns)     | `the adapter runs inside a user namespace (a container or a rootless runtime): the door refuses` |
     /// | Refused(dynamic-payload) | `the door refuses a jail payload that is not static: reinstall the adapter` |
     /// | Refused(restart)    | `the adapter's file was replaced while it runs: restart the adapter` |
@@ -319,10 +319,14 @@ impl DoorUnready {
                  SystemCallFilter= or a container): the door refuses"
                 .into(),
             DoorUnready::Refused(token @ ("image" | "sig-memfd" | "spawn")) => format!(
-                "the adapter could not start the door check ({token}): {ADAPTER_FAULT_REMEDY}"
+                "the adapter could not start the door check ({token}): {ADAPTER_FAULT}: restart \
+                 the adapter"
             ),
             DoorUnready::Refused(token @ ("timeout" | "signal")) => {
-                format!("the door check did not finish ({token}): {ADAPTER_FAULT_REMEDY}")
+                format!(
+                    "the door check did not finish ({token}): {ADAPTER_FAULT}: retry, or restart \
+                     the adapter"
+                )
             }
             DoorUnready::Refused("userns") => "the adapter runs inside a user namespace \
                  (a container or a rootless runtime): the door refuses"

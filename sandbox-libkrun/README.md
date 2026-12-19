@@ -344,12 +344,12 @@ see (for example `traced`). The boot owner reads the door's token from the
 door's own stderr pipe, never from the workload's log, and answers the same
 S300 with the door's reason. When the check fails in the adapter itself (it
 cannot make its memfds or spawn the check, the check times out or ends on a
-signal, or the adapter's file was replaced), the S300 text is "the adapter
-could not use the signed door: " and a reason that ends with "restart the
-adapter": the root step does not help there. A reason line, with its `vm: `
+signal, or the adapter's file was replaced), the S300 text is "boot failed:
+the adapter could not use the signed door: " and a reason that ends with
+"restart the adapter": the root step does not help there. A reason line, with its `vm: `
 or `jail: ` prefix, is at most 200 characters; a long adapter folder becomes
-`<adapter folder>`, so no command is cut. The S300 message is the prefix and
-the whole reason, and Compose does not cut it.
+`<adapter folder>`, so no command is cut. The S300 message is "boot failed: ",
+the text before the reason, and the whole reason; Compose does not cut it.
 
 Where `kernel.apparmor_restrict_unprivileged_unconfined` is 0, any local
 program can take the `iii-door` label with `aa-exec`. The adapter logs this

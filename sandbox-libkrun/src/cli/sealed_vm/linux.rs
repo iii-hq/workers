@@ -1029,17 +1029,12 @@ mod tests {
 
     /// A stand-in door that refuses at its exec: it says why on stderr and
     /// exits before the frame. The setup fails with its reason, not a stage;
-    /// a child that says nothing keeps the setup's own error.
+    /// a child that says nothing, or a start with no door pipe, keeps the
+    /// setup's own error.
     #[tokio::test]
     async fn a_door_that_refuses_at_exec_gives_its_reason() {
         use crate::sealed::control::{DoorToken, RootStepReason as R, StartupFailure as F};
-        for (script, typed) in [
-            (
-                "printf 'iii-door: traced: a process traces the door\\n' >&2; exit 2",
-                Some(F::RootStep(R::Refused(DoorToken("traced")))),
-            ),
-            ("exit 2", None),
-        ] {
+        async fn start(script: &str, door_pipe: bool) -> io::Error {
             let mut child = std::process::Command::new("/bin/sh")
                 .args(["-c", script])
                 .env_clear()
@@ -1048,15 +1043,29 @@ mod tests {
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let said = child.stderr.take().map(door_said);
+            let said = child.stderr.take().filter(|_| door_pipe).map(door_said);
             let input = Sender::from_owned_fd(OwnedFd::from(child.stdin.take().unwrap())).unwrap();
             let status =
                 Receiver::from_owned_fd(OwnedFd::from(child.stdout.take().unwrap())).unwrap();
             let result = setup(input, b"{}", status, said).await;
             child.wait().unwrap();
-            let error = result.expect_err(script);
-            assert_eq!(root_step::refusal(&error), typed, "{script}: {error}");
+            result.expect_err(script)
         }
+        let traced = "printf 'iii-door: traced: a process traces the door\\n' >&2; exit 2";
+        let error = start(traced, true).await;
+        assert_eq!(
+            root_step::refusal(&error),
+            Some(F::RootStep(R::Refused(DoorToken("traced")))),
+            "{error}"
+        );
+        let unread = start(traced, false).await;
+        assert_eq!(root_step::refusal(&unread), None, "{unread}");
+        let (quiet, plain) = (start("exit 2", true).await, start("exit 2", false).await);
+        assert_eq!(root_step::refusal(&quiet), None, "{quiet}");
+        assert_eq!(
+            (quiet.kind(), quiet.to_string()),
+            (plain.kind(), plain.to_string())
+        );
     }
 
     /// The door's reason is the VM's line in `seal_unavailable` (G4), within
