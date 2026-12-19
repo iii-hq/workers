@@ -325,7 +325,9 @@ function RequestsLog({ host, empty, offers }: { host: Host; empty: { title: stri
     <ul className="cp-sh-log">
       {rows.map((r) => (
         <li key={r.id} className="cp-sh-log-row">
-          <Badge variant={r.tone === 'ok' ? 'ok' : r.tone === 'warn' ? 'warn' : 'alert'}>{r.token}</Badge>
+          <span className="cp-ui-tabn">
+            <Badge variant={r.tone === 'ok' ? 'ok' : r.tone === 'warn' ? 'warn' : 'alert'}>{r.token}</Badge>
+          </span>
           <div className="cp-sh-log-x">
             <span>{r.kind}</span>
             {r.text && <span className="cp-ui-meta">{r.text}</span>}

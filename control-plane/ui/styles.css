@@ -458,3 +458,4 @@
   [data-iii-ui='control-plane'] .cp-sh-cross-row { grid-template-columns: minmax(0, 1fr); }
   [data-iii-ui='control-plane'] .cp-sh-cross-row > svg { display: none; }
 }
+[data-iii-ui='control-plane'] .cp-sh-log-row .cp-ui-tabn { margin-left: 0; margin-top: 2px; flex: none; }
