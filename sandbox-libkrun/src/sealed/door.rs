@@ -1367,13 +1367,21 @@ fn read_dev_key(path: &Path) -> Option<[u8; 32]> {
 /// environment (`__sealed-boot`, `__jail-boot`, `__jail-build`), so its own
 /// self-sign uses the daemon's key. `None` in a release build or when unset.
 pub(crate) fn dev_key_env() -> Option<(&'static str, OsString)> {
+    dev_key_env_from(|key: &str| std::env::var_os(key))
+}
+
+/// [`dev_key_env`] from `var` (this process's environment in the adapter).
+fn dev_key_env_from(var: impl Fn(&str) -> Option<OsString>) -> Option<(&'static str, OsString)> {
     #[cfg(door_dev_sign)]
     {
         let key = iii_door::devkey::DEV_KEY_ENV;
-        std::env::var_os(key).map(|value| (key, value))
+        var(key).map(|value| (key, value))
     }
     #[cfg(not(door_dev_sign))]
-    None
+    {
+        let _ = var;
+        None
+    }
 }
 
 /// A sealed memfd (`MFD_CLOEXEC|MFD_ALLOW_SEALING`, all four seals) holding

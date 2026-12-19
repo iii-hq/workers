@@ -664,6 +664,19 @@ mod dev {
 fn a_release_build_has_no_self_sign() {
     const { assert!(!DEV_SIGN) };
     assert_eq!(dev_key_env(), None);
+    // Not even with the variable set: a release never passes a dev key.
+    assert_eq!(dev_key_env_from(|_| Some("/k".into())), None);
+}
+
+/// A dev build passes the daemon's `III_DEV_SIGNING_KEY` on, and nothing
+/// when it is unset.
+#[cfg(door_dev_sign)]
+#[test]
+fn a_dev_build_passes_its_signing_key_on() {
+    let key = iii_door::devkey::DEV_KEY_ENV;
+    let got = dev_key_env_from(|name| (name == key).then(|| "/home/u/key".into()));
+    assert_eq!(got, Some((key, "/home/u/key".into())));
+    assert_eq!(dev_key_env_from(|_| None), None);
 }
 
 /// Every token the door prints is in the table, so none falls to `unknown`.

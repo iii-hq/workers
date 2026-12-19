@@ -281,6 +281,18 @@ pub(super) fn unavailable() -> Option<Vec<String>> {
 }
 
 fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
+    #[cfg(target_os = "linux")]
+    let dev_key = crate::sealed::door::dev_key_env();
+    #[cfg(not(target_os = "linux"))]
+    let dev_key = None;
+    boot_command_with(ends, dev_key)
+}
+
+/// [`boot_command`] with the dev key variable to pass (`None`: none).
+fn boot_command_with(
+    ends: handoff::BootEndpoints,
+    dev_key: Option<(&'static str, std::ffi::OsString)>,
+) -> io::Result<Command> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.env_clear().arg("__sealed-boot");
     let (control, mounts) = ends.attach_to_boot(&mut cmd)?;
@@ -291,11 +303,9 @@ fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
     // The signed door: the daemon's one `vmm` image (its pages are shared by
     // every VMM), and in a dev build the dev key the daemon signs with.
     #[cfg(target_os = "linux")]
-    {
-        crate::sealed::door::attach_vmm_image(cmd.as_std_mut());
-        if let Some((key, value)) = crate::sealed::door::dev_key_env() {
-            cmd.env(key, value);
-        }
+    crate::sealed::door::attach_vmm_image(cmd.as_std_mut());
+    if let Some((key, value)) = dev_key {
+        cmd.env(key, value);
     }
     Ok(cmd)
 }
