@@ -246,7 +246,8 @@ fn vmm_exit(status: ExitStatus) -> io::Result<()> {
 /// The exact files' end proof (`exact_file::end`), on this trusted boot
 /// owner's own copy of the lanes (close-on-exec, never in `keep`), taken
 /// before any refusal. Proved only for a refusal before the VMM exists
-/// (here) or the VMM's reap; nothing the guest controls holds this copy.
+/// (here) or the VMM's reap; nothing the guest controls holds this copy
+/// (the VMM can write an END of its own while it runs: `exact_file::end`).
 /// The END cannot be written on lanes the VMM shut (`Wire::break_off`): a
 /// loss for the owner, as on Linux.
 pub(in crate::cli::sealed_vm) async fn install(
@@ -259,7 +260,7 @@ pub(in crate::cli::sealed_vm) async fn install(
     if result.is_err()
         && let Some(end) = end.take()
     {
-        // Blocking: at most the ACK wait.
+        // Blocking: at most the END write and the ACK wait (`end.rs`).
         let _ = tokio::task::spawn_blocking(move || end.prove()).await;
     }
     result

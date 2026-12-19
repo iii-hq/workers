@@ -168,6 +168,11 @@ impl Channels {
     fn stop(&self, unexpected: bool) -> io::Result<()> {
         {
             let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
+            // macOS: a revoke that finds the lanes already ended without
+            // the END (the boot owner crashed) must not hide that loss
+            // before the hangup watch reports it.
+            #[cfg(target_os = "macos")]
+            let unexpected = unexpected || self.disconnected(0).unwrap_or(true);
             if !self.closed.swap(true, Ordering::SeqCst)
                 && unexpected
                 && !self.ended.get().is_some_and(|ended| ended())
@@ -433,6 +438,14 @@ async fn serve(
         // then the ACK, then nothing more may come.
         #[cfg(target_os = "macos")]
         if frame == super::end::end_frame(&g) {
+            // As any frame: not on a lane that already ended, nor after a
+            // revoke.
+            if channels.disconnected(0)? || channels.closed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "END after a hangup",
+                ));
+            }
             channels.proved.store(true, Ordering::SeqCst);
             ctrl.write_all(&super::end::ack_frame(&g))?;
             return match ctrl.read(&mut [0]) {

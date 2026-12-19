@@ -8,6 +8,11 @@
 //! after the proof is set. A lane that ends without it is a loss, whenever
 //! the boot owner exits.
 //!
+//! The VMM knows the generation, so a VMM that runs can write the same
+//! END: it claims its own orderly end. That is no more than on Linux, where
+//! a VMM that ends without shutting the lanes gets the witness. A broken
+//! frame before it, or any byte after it, is still a loss.
+//!
 //! The END frame is a request frame (88 bytes): the generation, then
 //! sequence 0 (requests start at 1), `END_OP`, and zeros. The ACK is a
 //! reply frame (56 bytes): the generation, sequence 0, status 0, `END_ACK`.

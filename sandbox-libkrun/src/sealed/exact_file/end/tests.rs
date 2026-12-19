@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 const G: [u8; 32] = [0x5a; 32];
 
-fn owner(data: &[u8]) -> io::Result<(Owner, (UnixStream, UnixStream))> {
+fn served(data: &[u8]) -> io::Result<(Owner, (UnixStream, UnixStream))> {
     let file = tempfile::tempfile()?;
     file.write_all_at(data, 0)?;
     let (owner, lanes) = Owner::new(G, vec![(file, GrantMode::ReadWrite)])?;
@@ -58,7 +58,7 @@ fn lost(owner: &Owner) -> bool {
 #[test]
 fn an_end_frame_after_the_reap_is_an_orderly_end() -> io::Result<()> {
     for left in ["hello", "replies", "payload"] {
-        let (owner, (mut ctrl, data)) = owner(&vec![7; 256 << 10])?;
+        let (owner, (mut ctrl, data)) = served(&vec![7; 256 << 10])?;
         match left {
             "hello" => (),
             "replies" => {
@@ -94,9 +94,10 @@ fn a_lane_the_vmm_shut_gets_no_end_and_is_a_loss() -> io::Result<()> {
         (1, Shutdown::Both),
         (0, Shutdown::Write),
         (1, Shutdown::Write),
+        (0, Shutdown::Read),
         (1, Shutdown::Read),
     ] {
-        let (owner, (mut ctrl, data)) = owner(b"x")?;
+        let (owner, (mut ctrl, data)) = served(b"x")?;
         skip_hello(&mut ctrl)?;
         [&ctrl, &data][lane].shutdown(how)?;
         assert!(!prove(&G, &(ctrl, data)), "lane {lane} {how:?}");
@@ -111,19 +112,27 @@ fn a_lane_the_vmm_shut_gets_no_end_and_is_a_loss() -> io::Result<()> {
 /// while it still holds them) are a loss.
 #[test]
 fn lanes_that_end_without_the_end_frame_are_a_loss() -> io::Result<()> {
-    let (owner, lanes) = owner(b"x")?;
+    let (owner, lanes) = served(b"x")?;
     drop(lanes);
     ended_by_itself(&owner);
+    assert!(lost(&owner));
+    owner.drain()?;
+    // A revoke right after (the manager saw the boot owner exit) does not
+    // hide it, whichever comes first.
+    let (owner, lanes) = served(b"x")?;
+    drop(lanes);
+    owner.revoke()?;
     assert!(lost(&owner));
     owner.drain()
 }
 
-/// An END of another generation, a partial request before it, or any byte
-/// after it is no proof: a protocol break, so a loss.
+/// An END of another generation, a partial request before it (the frame
+/// read is then out of sequence), or any byte after it is no proof: a
+/// protocol break, so a loss.
 #[test]
 fn a_broken_end_is_a_loss() -> io::Result<()> {
     for case in ["generation", "partial", "after"] {
-        let (owner, (mut ctrl, data)) = owner(b"x")?;
+        let (owner, (mut ctrl, data)) = served(b"x")?;
         skip_hello(&mut ctrl)?;
         match case {
             "generation" => ctrl.write_all(&end_frame(&[1; 32]))?,
