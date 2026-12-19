@@ -36,6 +36,9 @@ const STATUS_TIMEOUT_MS: u64 = 1_500;
 const SHARED: &str = "shared_projects";
 const HISTORY_SINCE: &str = "history_since_seq";
 const NAME: &str = "machine_name";
+/// When sharing was last turned on (ms): the iii-cloud worker reads a later one as "turned off
+/// and on again", however quickly it happened.
+const SHARING_SINCE: &str = "sharing_since";
 pub const ALLOWANCE: &str = "fleet_allowance";
 pub const ALLOWANCE_AT: &str = "fleet_allowance_received_at";
 
@@ -315,6 +318,11 @@ pub async fn get(ctx: &Ctx) -> Result<FederationResponse, Error> {
         },
         fleet_budgets: config.fleet_budgets,
         history_sync: config.history_sync,
+        sharing_since: config
+            .sharing
+            .then(|| ctx.store.setting(SHARING_SINCE).ok().flatten())
+            .flatten()
+            .and_then(|text| text.parse().ok()),
         fleet_allowance: ctx
             .store
             .setting(ALLOWANCE)
@@ -465,6 +473,11 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
             ));
         }
         ctx.store.set_setting(NAME, name).map_err(db)?;
+    }
+    if turning_on && !before.sharing {
+        ctx.store
+            .set_setting(SHARING_SINCE, &now_ms().to_string())
+            .map_err(db)?;
     }
     let seq = ctx.store.with_conn(max_seq).map_err(db)?;
     if let Some(choice) = req.projects {

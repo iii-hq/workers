@@ -43,13 +43,15 @@ fn refused(reason: &str) -> Outcome {
     }
 }
 
-/// A refusal that carries the provider's own words in `result.message`.
+/// A refusal with the provider's own words. They may repeat the person's input, so they stay
+/// on this machine (the audit row's `detail`, shown in Activity › Sharing); iii cloud gets the
+/// code only.
 fn refused_with(code: &str, message: &str) -> Outcome {
     let text: String = message.trim().chars().take(200).collect();
     Outcome {
         status: "refused",
         reason: Some(code.to_owned()),
-        result: Some(json!({ "message": text })),
+        result: None,
         activity_id: None,
         detail: Some(text),
     }
@@ -543,7 +545,7 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
     let started = match started {
         Ok(answer) => answer,
         // The provider looked at the input and said no (e.g. "no default
-        // model"): that is `invalid_input`, with its words as the reason.
+        // model"): that is `invalid_input`; its words stay in the local audit.
         Err(Error::Remote { message, .. }) if input_refusal(&message).is_some() => {
             return refused_with("invalid_input", input_refusal(&message).unwrap_or_default());
         }

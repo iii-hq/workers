@@ -24,6 +24,8 @@ const MACHINE: &str = "/api/v1/me/machines/0b6f1a2c-3d4e-4f50-8a61-7b8c9d0e1f23"
 #[derive(Default)]
 struct Cp {
     sharing: bool,
+    /// When sharing was last turned on, as `federation::get` gives it.
+    sharing_since: Option<i64>,
     history_sync: bool,
     revision: i64,
     /// History entries by `seq`.
@@ -45,7 +47,7 @@ fn control_plane(fake: &Fake) -> Arc<Mutex<Cp>> {
         Ok(json!({
             "sharing": cp.sharing, "machine_id": LOCAL, "machine_name": "Work laptop",
             "public_key": "PK", "history_sync": cp.history_sync, "remote_commands": "respond",
-            "link": {"state": "linked"}
+            "sharing_since": cp.sharing_since, "link": {"state": "linked"}
         }))
     });
     let c = cp.clone();
@@ -682,6 +684,44 @@ async fn a_machine_the_person_removed_stays_removed_until_sharing_is_turned_off_
 }
 
 #[tokio::test]
+async fn turning_sharing_off_and_on_quickly_after_a_removal_shares_again() {
+    let server = MockServer::start().await;
+    let (h, cp) = setup(&server);
+    enroll_ok(&server, 0).await;
+    Mock::given(method("PUT"))
+        .and(path(format!("{MACHINE}/view")))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(json!({"code": "NOT_FOUND", "message": "No such machine."})),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    view_ok(&server).await;
+    quiet_stream(&server).await;
+    {
+        let mut cp = cp.lock().unwrap();
+        cp.sharing = true;
+        cp.sharing_since = Some(1_000);
+    }
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(state(&h), MachineState::Removed);
+    // The same turn-on is not a new one: the removal holds.
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(state(&h), MachineState::Removed);
+    assert_eq!(count(&server, "POST", "/api/v1/me/machines").await, 1);
+
+    // Off and on again between two passes: no pass ever reads sharing off, only a later
+    // `sharing_since`.
+    cp.lock().unwrap().sharing_since = Some(2_000);
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(state(&h), MachineState::Linked);
+    assert_eq!(count(&server, "POST", "/api/v1/me/machines").await, 2);
+    let record = h.ctx.store.read(|s| s.fleet.clone());
+    assert!(!record.removed && record.removed_since.is_none());
+}
+
+#[tokio::test]
 async fn a_machine_linked_to_another_session_is_taken_over_by_enrolling_again() {
     let server = MockServer::start().await;
     let (h, cp) = setup(&server);
@@ -788,6 +828,7 @@ fn the_status_has_the_documented_shape_and_the_record_survives_a_restart() {
         cloud_url: "https://cloud.iii.dev".into(),
         machine_id: Some(CLOUD.into()),
         removed: false,
+        removed_since: None,
         history_dirty: true,
     };
     let again: FleetRecord =

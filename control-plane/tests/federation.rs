@@ -448,6 +448,29 @@ async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provi
     assert_eq!(off["remote_commands"], "off");
     assert_eq!(off["accept_work"]["enabled"], false);
     assert_eq!(off["history_sync"], false);
+    // Each turn-on is dated, so the iii-cloud worker sees off-and-on again however quick it was.
+    let first = on["sharing_since"].as_i64().expect("sharing_since while sharing");
+    assert!(off["sharing_since"].is_null(), "{off}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let again = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": true }),
+    )
+    .await
+    .unwrap();
+    assert!(again["sharing_since"].as_i64().unwrap() > first, "{again}");
+    let kept = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": true, "machine_name": "Renamed" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept["sharing_since"], again["sharing_since"], "a change while on is not a turn-on");
+    call(&w.person, "control-plane::federation::set", json!({ "sharing": false }))
+        .await
+        .unwrap();
     // iii cloud is not a person: it cannot call `set`, `budgets` or `execute` as another worker.
     let intruder = call(
         &w.person,
@@ -998,10 +1021,10 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
         .await;
     assert_eq!(refusal["status"], "refused", "{refusal}");
     assert_eq!(reason(&refusal), "invalid_input");
+    // The provider's words may repeat the input: they stay on this machine (the log's `detail`).
+    assert!(refusal["result"].is_null(), "{refusal}");
     assert!(
-        refusal["result"]["message"]
-            .as_str()
-            .is_some_and(|m| m == "this machine has no default model"),
+        !refusal.to_string().contains("no default model"),
         "{refusal}"
     );
     // A provider that crashes is a failure, not a refusal of the input.

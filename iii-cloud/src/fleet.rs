@@ -58,8 +58,12 @@ pub struct FleetRecord {
     /// The machine's id in iii cloud. Set from enrollment until its removal there is done: with
     /// sharing off, a set id is a removal that waits.
     pub machine_id: Option<String>,
-    /// The person removed the machine in iii cloud: no new enrollment until sharing is turned off.
+    /// The person removed the machine in iii cloud: no new enrollment until sharing is turned on
+    /// again.
     pub removed: bool,
+    /// The control plane's `sharing_since` when the removal was recorded: a later one means the
+    /// person turned sharing off and on again, even too quickly for a pass to see it off.
+    pub removed_since: Option<i64>,
     /// History reached iii cloud since the last deletion: turning the sync off must delete it.
     pub history_dirty: bool,
 }
@@ -70,6 +74,8 @@ struct Inner {
     error: Option<String>,
     last_push_at: Option<String>,
     sharing: bool,
+    /// When sharing was last turned on, as the control plane says.
+    sharing_since: Option<i64>,
     history_sync: bool,
     /// Enrolled in this process with the current session.
     linked: bool,
@@ -249,6 +255,7 @@ pub async fn reconcile(ctx: &Arc<Ctx>) {
     {
         let mut inner = ctx.fleet.inner();
         inner.sharing = sharing;
+        inner.sharing_since = get.get("sharing_since").and_then(Value::as_i64);
         inner.history_sync = history_sync;
     }
     let cloud_url = ctx.config().await.cloud_url.clone();
@@ -310,11 +317,15 @@ fn removed(ctx: &Ctx) {
         inner.sent_revision = None;
         inner.last_event = None;
     }
-    let sharing = ctx.fleet.inner().sharing;
+    let (sharing, since) = {
+        let inner = ctx.fleet.inner();
+        (inner.sharing, inner.sharing_since)
+    };
     ctx.store.update(|s| {
         s.fleet.machine_id = None;
         s.fleet.history_dirty = false;
         s.fleet.removed = sharing;
+        s.fleet.removed_since = since;
     });
     if sharing {
         ctx.fleet.set(
@@ -335,7 +346,10 @@ async fn unshare(ctx: &Arc<Ctx>, get: &Value) -> Result<(), Fail> {
         inner.sent_revision = None;
         inner.last_event = None;
     }
-    ctx.store.update(|s| s.fleet.removed = false);
+    ctx.store.update(|s| {
+        s.fleet.removed = false;
+        s.fleet.removed_since = None;
+    });
     // A person who is not signed in is `signed_out` whatever sharing says: the screen asks them to sign in.
     if ctx.credential().await.is_err() {
         return Err(Fail::SignedOut);
@@ -373,6 +387,14 @@ async fn share(ctx: &Arc<Ctx>, get: &Value, history_sync: bool) -> Result<(), Fa
     if ctx.credential().await.is_err() {
         return Err(Fail::SignedOut);
     }
+    // Sharing turned on after the removal (off and on again, however quickly): share again.
+    let since = get.get("sharing_since").and_then(Value::as_i64);
+    ctx.store.update(|s| {
+        if s.fleet.removed && since > s.fleet.removed_since {
+            s.fleet.removed = false;
+            s.fleet.removed_since = None;
+        }
+    });
     if ctx.store.read(|s| s.fleet.removed) {
         ctx.fleet.stop_stream();
         ctx.fleet.set(

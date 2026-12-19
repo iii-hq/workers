@@ -409,6 +409,8 @@ pub struct FederationResponse {
     pub accept_work: AcceptWork,
     pub fleet_budgets: bool,
     pub history_sync: bool,
+    /// While sharing: when it was last turned on (ms since the epoch).
+    pub sharing_since: Option<i64>,
     pub fleet_allowance: Option<Value>,
     pub link: CloudLink,
 }
