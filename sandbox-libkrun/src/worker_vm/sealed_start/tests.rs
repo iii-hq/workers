@@ -1514,25 +1514,26 @@ fn a_jail_backend_keeps_why_the_vm_is_not_used() {
         Some(DOOR.into()),
         || None,
         || unreachable!("no cgroup check"),
-    );
+    )
+    .unwrap();
     assert_eq!(
         jail,
-        Ok(Backend {
+        Backend {
             selected: SealBoundary::Jail,
             vm: Some(DOOR.into()),
-        })
+        }
     );
-    assert_eq!(split(jail), (None, Some(DOOR.into())));
+    assert_eq!(split(Ok(jail)), (None, Some(DOOR.into())));
 
-    let vm = backend_from(None, || unreachable!("no jail check"), || unreachable!());
+    let vm = backend_from(None, || unreachable!("no jail check"), || unreachable!()).unwrap();
     assert_eq!(
         vm,
-        Ok(Backend {
+        Backend {
             selected: SealBoundary::Vm,
             vm: None,
-        })
+        }
     );
-    assert_eq!(split(vm), (None, None));
+    assert_eq!(split(Ok(vm)), (None, None));
 
     let neither = backend_from(
         Some("missing KVM device".into()),
