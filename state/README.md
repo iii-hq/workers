@@ -19,7 +19,11 @@ Workers can reserve private scopes with `state::claim-namespace`. Their internal
 `<worker>::state::compare-and-set` accessor accepts `durable: true` to persist
 the scope before acknowledging the operation. It also persists on an unmatched
 retry, so a cleanup that previously changed memory but failed to persist can be
-retried safely. The default is `false`; the public state API is unchanged. With
+retried safely. The default is `false`; the public state API is unchanged.
+The namespace has no delete accessor: a swap to `null` removes the key, where
+the public `state::compare-and-set` stores a `null`. `expected` and `get` do not
+tell the two apart. The nulls older versions left in a scope are removed when it
+is claimed and at every boot. With
 the file-based `kv` adapter the scope's file and its directory are synced to the
 disk first, so an acknowledged write survives a power cut; with `redis`,
 durability is the server's own.
@@ -48,7 +52,7 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::compare-and-set` | `{ scope, key, expected?, value }` — writes `value` only when the stored value equals `expected`; without `expected`, only when the key is absent | `{ swapped, current? }` — `current` is the stored value when the swap did not happen | `state:created` or `state:updated` when it swaps |
 | `state::barrier` | `{ event, condition_config: { id, expect, key_from?, carry? } }` — records one arrival at the barrier `id`: `expect` is a count or the list of arrival keys, `key_from` a JSON pointer to the arrival key in `event` (default `/key`), `carry` a JSON pointer to the value to keep (default: the whole event) | `{ decision: "allow", payload, reason }` exactly once, on the arrival that completes the set (`payload` carries every arrival's value); `{ decision: "skip", reason }` otherwise | — |
 | `state::claim-namespace` | `{ functions_prefix, scopes }` — `functions_prefix` must equal the calling worker's name | `{ claimed, scopes, functions }` — the scopes leave the public `state::*` functions and `state::on-changed`; `claimed` is `false` when the worker already owned them all; `functions` names its accessors (next row) | — |
-| `<prefix>::state::get`, `<prefix>::state::list`, `<prefix>::state::compare-and-set` | as `state::get`, `state::list` and `state::compare-and-set`, limited to the scopes the worker `<prefix>` claimed; `compare-and-set` also takes `durable` (see [Install](#install)) | as their public counterparts; `compare-and-set` adds `durable` and `volatile?` | — (internal: registered by the first `state::claim-namespace` of `<prefix>`, and at every boot for each namespace claimed before) |
+| `<prefix>::state::get`, `<prefix>::state::list`, `<prefix>::state::compare-and-set` | as `state::get`, `state::list` and `state::compare-and-set`, limited to the scopes the worker `<prefix>` claimed; `compare-and-set` also takes `durable`, and a `null` value removes the key (see [Install](#install)) | as their public counterparts; `compare-and-set` adds `durable` and `volatile?` | — (internal: registered by the first `state::claim-namespace` of `<prefix>`, and at every boot for each namespace claimed before) |
 | `state::list` | `{ scope }` | flat array of every value in the scope | — |
 | `state::list_keys` | `{ scope }` | `{ keys }` — the keys stored in the scope, adapter order (additive; no builtin counterpart — added for the console state UI, whose per-item navigation `state::list`'s values-only shape cannot drive) | — |
 | `state::list_groups` | `{}` | `{ groups }` — sorted, deduplicated scope names | — |

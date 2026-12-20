@@ -286,14 +286,12 @@ async fn private_compare_and_set(
 ) -> Result<PrivateCompareAndSetResult, Error> {
     let update = input.update;
     require_owned_scope(&ctx.private.owned_scopes(prefix), prefix, &update.scope)?;
+    // A namespace has no delete accessor: a swap to `null` is how its worker
+    // deletes. It reads a key with no value and one that is not there alike.
+    let value = Some(update.value).filter(|value| !value.is_null());
     let outcome = ctx
         .adapter
-        .compare_and_set(
-            &update.scope,
-            &update.key,
-            update.expected.as_ref(),
-            update.value,
-        )
+        .compare_and_set(&update.scope, &update.key, update.expected.as_ref(), value)
         .await
         .map_err(|_| Error::Handler("CAS_ERROR: private state update failed".into()))?;
     if input.durable {
@@ -486,7 +484,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                             &input.scope,
                             &input.key,
                             input.expected.as_ref(),
-                            input.value.clone(),
+                            Some(input.value.clone()),
                         )
                         .await
                         .map_err(|e| Error::Handler(format!("CAS_ERROR: {e}")))?;
@@ -1076,8 +1074,24 @@ async fn claim_and_persist(
             ctx.private.release(functions_prefix, &fresh);
             return Err(error);
         }
+        remove_stored_nulls(ctx, &fresh).await;
     }
     Ok((claimed, namespace_is_new, scopes))
+}
+
+/// Keys a worker deleted with a swap to `null` before that removed them. They
+/// read as absent, so nobody misses them; a failure leaves them for the next
+/// boot.
+async fn remove_stored_nulls(ctx: &Arc<StateCtx>, scopes: &[String]) {
+    for scope in scopes {
+        match ctx.adapter.remove_nulls(scope).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(%scope, removed, "removed the deleted keys of a scope"),
+            Err(error) => {
+                tracing::warn!(%scope, %error, "could not remove the deleted keys of a scope");
+            }
+        }
+    }
 }
 
 async fn persist_claim(
@@ -1127,6 +1141,7 @@ pub async fn restore_persisted_claims(
                 );
             }
             _ => {
+                remove_stored_nulls(ctx, &namespace.scopes).await;
                 register_private_namespace_functions(iii, ctx, &namespace);
                 tracing::info!(
                     prefix = %namespace.functions_prefix,
@@ -1283,10 +1298,7 @@ mod private_namespace_tests {
                 .swapped
         );
         let reopened = crate::adapters::KvStoreAdapter::new(Some(config));
-        assert_eq!(
-            reopened.get(scope, "session").await.unwrap().as_deref(),
-            Some(&Value::Null)
-        );
+        assert_eq!(reopened.get(scope, "session").await.unwrap(), None);
         for file in std::fs::read_dir(&dir).unwrap().flatten() {
             assert!(
                 !std::fs::read(file.path())
@@ -1298,6 +1310,91 @@ mod private_namespace_tests {
         adapter.destroy().await.unwrap();
         reopened.destroy().await.unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_private_swap_to_null_removes_the_key_and_the_public_one_stores_it() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("state-removal-{}", uuid::Uuid::new_v4()));
+        let config =
+            json!({"store_method":"file_based", "file_path":dir, "save_interval_ms":3_600_000});
+        let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(config.clone())));
+        let emitter = Arc::new(RecordingEmitter::default());
+        emitter
+            .observed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ctx = ctx_with(adapter.clone(), emitter.clone());
+        ctx.private.claim("harness", &["bindings".into()]);
+        let swap = async |key: &str, expected: Value, value: Value, durable: bool| {
+            let input = serde_json::from_value(json!({
+                "scope":"bindings", "key":key, "expected":expected, "value":value, "durable":durable
+            }))
+            .unwrap();
+            let result = private_compare_and_set(&ctx, "harness", input).await;
+            serde_json::to_value(result.unwrap()).unwrap()
+        };
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        let swapped = |durable| json!({"swapped": true, "durable": durable});
+
+        for key in ["a", "b", "c"] {
+            swap(key, Value::Null, json!({"fires": 1}), false).await;
+        }
+        assert_eq!(
+            swap("b", json!({"fires": 2}), Value::Null, false).await,
+            json!({"swapped": false, "current": {"fires": 1}, "durable": false})
+        );
+        assert_eq!(
+            swap("b", json!({"fires": 1}), Value::Null, false).await,
+            swapped(false)
+        );
+        assert_eq!(adapter.list_keys("bindings").await.unwrap(), ["a", "c"]);
+        // Nothing there, and nothing left behind by saying so.
+        assert_eq!(
+            swap("b", Value::Null, Value::Null, false).await,
+            swapped(false)
+        );
+        assert_eq!(adapter.list_keys("bindings").await.unwrap(), ["a", "c"]);
+        // It can be claimed again, as a key that never was.
+        assert_eq!(
+            swap("b", Value::Null, json!(7), false).await,
+            swapped(false)
+        );
+        assert_eq!(swap("b", json!(7), Value::Null, true).await, swapped(true));
+
+        // The last key takes the scope with it, from the disk too.
+        assert_eq!(files(), 1);
+        for key in ["a", "c"] {
+            swap(key, json!({"fires": 1}), Value::Null, true).await;
+        }
+        assert_eq!(adapter.list_groups().await.unwrap(), Vec::<String>::new());
+        assert_eq!(files(), 0);
+        assert!(emitter.emitted.lock().await.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_nulls_of_a_scope_go_when_it_is_claimed() {
+        let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(
+            serde_json::json!({"store_method": "in_memory"}),
+        )));
+        for (scope, key, value) in [
+            ("ours", "gone", Value::Null),
+            ("ours", "kept", serde_json::json!({"n": null})),
+            ("ours", "gone too", Value::Null),
+            ("all gone", "x", Value::Null),
+            ("theirs", "reserved", Value::Null),
+        ] {
+            adapter.set(scope, key, value).await.unwrap();
+        }
+        let ctx = test_ctx(adapter.clone());
+        claim_and_persist(&ctx, "harness", &["ours".into(), "all gone".into()])
+            .await
+            .unwrap();
+        assert_eq!(adapter.list_keys("ours").await.unwrap(), ["kept"]);
+        assert_eq!(adapter.list_keys("theirs").await.unwrap(), ["reserved"]);
+        let mut scopes = adapter.list_groups().await.unwrap();
+        scopes.sort();
+        assert_eq!(scopes, [CLAIMS_SCOPE, "ours", "theirs"]);
     }
 
     #[tokio::test]
@@ -1386,18 +1483,21 @@ mod private_namespace_tests {
             _: &str,
             _: &str,
             expected: Option<&Value>,
-            value: Value,
+            value: Option<Value>,
         ) -> anyhow::Result<CompareAndSetOutcome> {
             let mut current = self.cas_value.lock().await;
             if crate::adapters::cas_matches(expected, current.as_ref()) {
                 Ok(CompareAndSetOutcome::Swapped {
-                    old_value: current.replace(value),
+                    old_value: std::mem::replace(&mut *current, value),
                 })
             } else {
                 Ok(CompareAndSetOutcome::NotSwapped {
                     current: current.clone().unwrap_or(Value::Null),
                 })
             }
+        }
+        async fn remove_nulls(&self, _: &str) -> anyhow::Result<usize> {
+            Ok(0)
         }
         fn is_volatile(&self) -> bool {
             false
@@ -1487,7 +1587,7 @@ mod private_namespace_tests {
                 .await
                 .is_err()
         );
-        assert_eq!(*adapter.cas_value.lock().await, Some(Value::Null));
+        assert_eq!(*adapter.cas_value.lock().await, None);
         let retried = private_compare_and_set(&ctx, "provider-openai-codex", request())
             .await
             .unwrap();

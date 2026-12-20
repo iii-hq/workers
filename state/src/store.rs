@@ -523,6 +523,17 @@ impl DiskWriter {
     }
 }
 
+/// What a scope owes the disk after it lost a key. A scope exists while it
+/// holds one: the empty map goes too, or `list_groups` keeps naming the scope
+/// until the next restart reloads from disk.
+fn settle_removal(store: &mut HashMap<String, Scope>, index: &str) -> DirtyOp {
+    if store.get(index).is_some_and(|scope| !scope.is_empty()) {
+        return DirtyOp::Upsert;
+    }
+    store.remove(index);
+    DirtyOp::Delete
+}
+
 impl KvStore {
     pub fn new(config: Option<Value>) -> Self {
         tracing::debug!("Initializing KvStore with config: {:?}", config);
@@ -759,36 +770,41 @@ impl KvStore {
     pub(crate) async fn remove_shared(&self, index: String, key: String) -> Option<Arc<Value>> {
         let (removed, dirty_op) = {
             let mut store = self.store.write().await;
-            let index_map = store.get_mut(&index);
-
-            if let Some(index_map) = index_map {
-                let removed = index_map.shift_remove(&key);
-                let dirty_op = if removed.is_some() {
-                    if index_map.is_empty() {
-                        // A scope exists while it holds a key: drop the empty
-                        // map too, or `list_groups` keeps naming the scope
-                        // until the next restart reloads from disk.
-                        store.remove(&index);
-                        Some(DirtyOp::Delete)
-                    } else {
-                        Some(DirtyOp::Upsert)
-                    }
-                } else {
-                    None
-                };
-                (removed, dirty_op)
-            } else {
-                (None, None)
-            }
+            let removed = store
+                .get_mut(&index)
+                .and_then(|index_map| index_map.shift_remove(&key));
+            let dirty_op = removed
+                .is_some()
+                .then(|| settle_removal(&mut store, &index));
+            (removed, dirty_op)
         };
 
-        if removed.is_some()
-            && self.file_store_dir.is_some()
-            && let Some(dirty_op) = dirty_op
-        {
-            self.dirty.write().await.insert(index, dirty_op);
-        }
+        self.mark_dirty(index, dirty_op).await;
+        removed
+    }
 
+    /// Queue a scope for the save loop, when there is one and it changed.
+    async fn mark_dirty(&self, index: String, op: Option<DirtyOp>) {
+        if self.file_store_dir.is_some()
+            && let Some(op) = op
+        {
+            self.dirty.write().await.insert(index, op);
+        }
+    }
+
+    /// Remove the keys of a scope that hold `null`, under one lock.
+    pub async fn remove_nulls(&self, index: &str) -> usize {
+        let (removed, dirty_op) = {
+            let mut store = self.store.write().await;
+            let removed = store.get_mut(index).map_or(0, |index_map| {
+                let before = index_map.len();
+                index_map.retain(|_, value| !value.is_null());
+                before - index_map.len()
+            });
+            let dirty_op = (removed > 0).then(|| settle_removal(&mut store, index));
+            (removed, dirty_op)
+        };
+        self.mark_dirty(index.to_owned(), dirty_op).await;
         removed
     }
 
@@ -799,8 +815,9 @@ impl KvStore {
         }
     }
 
-    /// Swap `key` from `expected` to `value`, atomically. Returns the observed
-    /// old value on success, or the current value when the expectation missed.
+    /// Swap `key` from `expected` to `value`, atomically; `None` removes it.
+    /// Returns the observed old value on success, or the current value when the
+    /// expectation missed.
     ///
     /// The whole point is the read and the write happening under ONE lock. A
     /// caller doing `get` then `set` cannot tell "nobody touched it" from "two
@@ -811,7 +828,7 @@ impl KvStore {
         index: String,
         key: String,
         expected: Option<&Value>,
-        value: Value,
+        value: Option<Value>,
     ) -> crate::adapters::CompareAndSetOutcome {
         let mut store = self.store.write().await;
         let current = store
@@ -828,15 +845,22 @@ impl KvStore {
             };
         }
 
-        store
-            .entry(index.clone())
-            .or_insert_with(IndexMap::new)
-            .insert(key, Arc::new(value));
+        let dirty_op = match value {
+            Some(value) => {
+                store
+                    .entry(index.clone())
+                    .or_default()
+                    .insert(key, Arc::new(value));
+                Some(DirtyOp::Upsert)
+            }
+            None => store
+                .get_mut(&index)
+                .and_then(|index_map| index_map.shift_remove(&key))
+                .map(|_| settle_removal(&mut store, &index)),
+        };
         drop(store);
 
-        if self.file_store_dir.is_some() {
-            self.dirty.write().await.insert(index, DirtyOp::Upsert);
-        }
+        self.mark_dirty(index, dirty_op).await;
         crate::adapters::CompareAndSetOutcome::Swapped { old_value: current }
     }
 
@@ -1368,21 +1392,21 @@ mod cas_tests {
         // Absent → set-if-absent succeeds.
         assert_eq!(
             store
-                .compare_and_set("s".into(), "k".into(), None, json!(1))
+                .compare_and_set("s".into(), "k".into(), None, Some(json!(1)))
                 .await,
             Swapped { old_value: None }
         );
         // Absent again → now occupied, so the same call reports what is there.
         assert_eq!(
             store
-                .compare_and_set("s".into(), "k".into(), None, json!(2))
+                .compare_and_set("s".into(), "k".into(), None, Some(json!(2)))
                 .await,
             NotSwapped { current: json!(1) }
         );
         // Correct expectation swaps.
         assert_eq!(
             store
-                .compare_and_set("s".into(), "k".into(), Some(&json!(1)), json!(2))
+                .compare_and_set("s".into(), "k".into(), Some(&json!(1)), Some(json!(2)))
                 .await,
             Swapped {
                 old_value: Some(json!(1))
@@ -1392,7 +1416,7 @@ mod cas_tests {
         // caller can recompute instead of re-reading.
         assert_eq!(
             store
-                .compare_and_set("s".into(), "k".into(), Some(&json!(1)), json!(3))
+                .compare_and_set("s".into(), "k".into(), Some(&json!(1)), Some(json!(3)))
                 .await,
             NotSwapped { current: json!(2) }
         );
@@ -1407,7 +1431,12 @@ mod cas_tests {
         let store = in_memory_store();
         assert_eq!(
             store
-                .compare_and_set("phantom".into(), "k".into(), Some(&json!(1)), json!(2))
+                .compare_and_set(
+                    "phantom".into(),
+                    "k".into(),
+                    Some(&json!(1)),
+                    Some(json!(2))
+                )
                 .await,
             NotSwapped {
                 current: Value::Null
@@ -1460,7 +1489,7 @@ mod cas_tests {
         const N: usize = 40;
         let store = Arc::new(in_memory_store());
         store
-            .compare_and_set("claims".into(), "counter".into(), None, json!(0))
+            .compare_and_set("claims".into(), "counter".into(), None, Some(json!(0)))
             .await;
 
         let mut handles = Vec::new();
@@ -1481,7 +1510,7 @@ mod cas_tests {
                                 "claims".into(),
                                 "counter".into(),
                                 Some(&current),
-                                json!(next),
+                                Some(json!(next)),
                             )
                             .await,
                         Swapped { .. }
@@ -1517,7 +1546,7 @@ mod cas_tests {
         store.set("s".into(), "k".into(), Value::Null).await;
         assert_eq!(
             store
-                .compare_and_set("s".into(), "k".into(), None, json!("claimed"))
+                .compare_and_set("s".into(), "k".into(), None, Some(json!("claimed")))
                 .await,
             Swapped {
                 old_value: Some(Value::Null)

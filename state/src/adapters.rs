@@ -51,8 +51,9 @@ pub trait StateAdapter: Send + Sync + 'static {
         ops: Vec<UpdateOp>,
     ) -> anyhow::Result<StreamUpdateResult>;
     /// Swap `scope/key` from `expected` to `value` atomically. `expected:
-    /// None` means "expect absent". Returns the observed old value when the
-    /// swap happened, or the current value when it did not.
+    /// None` means "expect absent", and `value: None` removes the key. Returns
+    /// the observed old value when the swap happened, or the current value when
+    /// it did not.
     ///
     /// `get` then `set` from outside cannot express this: two callers reading
     /// the same value both believe they hold it, and both write.
@@ -61,8 +62,10 @@ pub trait StateAdapter: Send + Sync + 'static {
         scope: &str,
         key: &str,
         expected: Option<&Value>,
-        value: Value,
+        value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome>;
+    /// Remove the keys of `scope` that hold `null`, and say how many they were.
+    async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize>;
 
     /// Apply one barrier arrival atomically to `scope/key`.
     ///
@@ -150,12 +153,15 @@ impl StateAdapter for KvStoreAdapter {
         scope: &str,
         key: &str,
         expected: Option<&Value>,
-        value: Value,
+        value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome> {
         Ok(self
             .storage
             .compare_and_set(scope.to_string(), key.to_string(), expected, value)
             .await)
+    }
+    async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
+        Ok(self.storage.remove_nulls(scope).await)
     }
 
     async fn barrier_arrive(
@@ -801,11 +807,16 @@ impl StateAdapter for RedisAdapter {
         scope: &str,
         key: &str,
         expected: Option<&Value>,
-        value: Value,
+        value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome> {
         let scope_key = format!("state:{}", scope);
-        let next = serde_json::to_string(&value)
-            .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+        let mut write = redis::cmd(if value.is_some() { "HSET" } else { "HDEL" });
+        write.arg(&scope_key).arg(key);
+        if let Some(value) = &value {
+            let next = serde_json::to_string(value)
+                .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+            write.arg(next);
+        }
 
         // ponytail: WATCH is scope-wide and retries are capped at 8; use
         // per-field version keys if unrelated writes cause contention.
@@ -852,10 +863,7 @@ impl StateAdapter for RedisAdapter {
             // retry would then report our write as someone else's.
             let committed: Option<(usize,)> = redis::pipe()
                 .atomic()
-                .cmd("HSET")
-                .arg(&scope_key)
-                .arg(key)
-                .arg(&next)
+                .add_command(write.clone())
                 .query_async(&mut *conn)
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to compare-and-set value in Redis: {e}"))?;
@@ -866,6 +874,29 @@ impl StateAdapter for RedisAdapter {
         anyhow::bail!(
             "Failed to compare-and-set value in Redis after {REDIS_CAS_MAX_ATTEMPTS} attempts"
         )
+    }
+
+    /// One script, so a key written in between is not removed.
+    async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
+        let script = redis::Script::new(
+            r#"
+            local removed = 0
+            local fields = redis.call('HGETALL', KEYS[1])
+            for i = 1, #fields, 2 do
+                if fields[i + 1] == 'null' then
+                    removed = removed + redis.call('HDEL', KEYS[1], fields[i])
+                end
+            end
+            return removed
+            "#,
+        );
+        let mut conn = self.publisher.lock().await;
+        ready(&mut conn).await?;
+        script
+            .key(format!("state:{scope}"))
+            .invoke_async(&mut *conn)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to remove the nulls of a scope from Redis: {e}"))
     }
 
     /// Redis has the atomicity for this (a Lua script over the hash field),
@@ -1270,7 +1301,7 @@ mod tests {
                 "claims".into(),
                 "slot".into(),
                 None,
-                serde_json::json!({"owner": "a"}),
+                Some(serde_json::json!({"owner": "a"})),
             )
             .await;
         assert!(matches!(outcome, CompareAndSetOutcome::Swapped { .. }));

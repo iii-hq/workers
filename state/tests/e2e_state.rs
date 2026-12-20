@@ -1420,6 +1420,10 @@ async fn a_private_write_is_acknowledged_by_every_adapter_and_only_memory_is_vol
             .await
             .expect("state worker should boot");
         let scope = unique("volatile");
+        for (key, value) in [("deleted", Value::Null), ("kept", json!(1))] {
+            let seed = json!({"scope": scope, "key": key, "value": value});
+            call(&iii, "state::set", seed).await.expect("seed");
+        }
         call(
             &iii,
             "state::claim-namespace",
@@ -1441,6 +1445,30 @@ async fn a_private_write_is_acknowledged_by_every_adapter_and_only_memory_is_vol
             json!({"swapped": true, "durable": true})
         };
         assert_eq!(answer, expected, "{adapter}");
+
+        // The accessor has no delete: a swap to `null` is one. A null stored
+        // before the claim is gone as well.
+        let listed = async || {
+            let id = format!("{name}::state::list");
+            call(&iii, &id, json!({"scope": scope}))
+                .await
+                .expect("list")
+        };
+        assert_eq!(listed().await, json!([1, 1]), "{adapter}");
+        for key in ["k", "kept"] {
+            let answer = call(
+                &iii,
+                &format!("{name}::state::compare-and-set"),
+                json!({"scope": scope, "key": key, "expected": 1, "value": null, "durable": true}),
+            )
+            .await
+            .expect("durable removal");
+            assert_eq!(answer, expected, "{adapter}");
+        }
+        assert_eq!(listed().await, json!([]), "{adapter}");
+        let read = json!({"scope": scope, "key": "k"});
+        let got = call(&iii, &format!("{name}::state::get"), read).await;
+        assert_eq!(got.expect("get"), Value::Null, "{adapter}");
 
         boot.shutdown().await;
         iii.shutdown_async().await;

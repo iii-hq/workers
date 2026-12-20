@@ -28,14 +28,14 @@ async fn redis_cas_swaps_only_on_match() {
 
     // Set-if-absent claims the key and reports no previous value.
     let claimed = adapter
-        .compare_and_set(&scope, "slot", None, json!({"owner": "a", "n": 1}))
+        .compare_and_set(&scope, "slot", None, Some(json!({"owner": "a", "n": 1})))
         .await
         .expect("set-if-absent");
     assert_eq!(claimed, CompareAndSetOutcome::Swapped { old_value: None });
 
     // A second set-if-absent loses and returns the current value.
     let lost = adapter
-        .compare_and_set(&scope, "slot", None, json!({"owner": "b"}))
+        .compare_and_set(&scope, "slot", None, Some(json!({"owner": "b"})))
         .await
         .expect("competing set-if-absent");
     assert_eq!(
@@ -48,7 +48,12 @@ async fn redis_cas_swaps_only_on_match() {
     // Equality is parsed-JSON equality: object key order must not matter.
     let reordered = serde_json::from_str(r#"{"n":1,"owner":"a"}"#).unwrap();
     let swapped = adapter
-        .compare_and_set(&scope, "slot", Some(&reordered), json!({"owner": "b"}))
+        .compare_and_set(
+            &scope,
+            "slot",
+            Some(&reordered),
+            Some(json!({"owner": "b"})),
+        )
         .await
         .expect("reordered-expectation CAS");
     assert!(
@@ -65,11 +70,60 @@ async fn redis_cas_swaps_only_on_match() {
             &scope,
             "nulled",
             Some(&serde_json::Value::Null),
-            json!("filled"),
+            Some(json!("filled")),
         )
         .await
         .expect("CAS with a null expectation");
     assert!(matches!(over_null, CompareAndSetOutcome::Swapped { .. }));
+
+    // A swap to nothing removes the key, and only on a match.
+    let filled = json!("filled");
+    for (key, expected, outcome) in [
+        (
+            "nulled",
+            json!("other"),
+            CompareAndSetOutcome::NotSwapped {
+                current: filled.clone(),
+            },
+        ),
+        (
+            "nulled",
+            filled.clone(),
+            CompareAndSetOutcome::Swapped {
+                old_value: Some(filled.clone()),
+            },
+        ),
+        (
+            "never",
+            serde_json::Value::Null,
+            CompareAndSetOutcome::Swapped { old_value: None },
+        ),
+    ] {
+        let swapped = adapter
+            .compare_and_set(&scope, key, Some(&expected), None)
+            .await
+            .expect("CAS that removes");
+        assert_eq!(swapped, outcome);
+    }
+    assert_eq!(adapter.list_keys(&scope).await.unwrap(), ["slot"]);
+
+    // Stored nulls go together, and no other value that looks like one.
+    for (key, value) in [
+        ("n1", json!(null)),
+        ("n2", json!(null)),
+        ("t", json!("null")),
+    ] {
+        adapter.set(&scope, key, value).await.expect("seed");
+    }
+    assert_eq!(adapter.remove_nulls(&scope).await.unwrap(), 2);
+    assert_eq!(adapter.remove_nulls(&scope).await.unwrap(), 0);
+    adapter.delete(&scope, "slot").await.expect("cleanup");
+    let last = adapter
+        .compare_and_set(&scope, "t", Some(&json!("null")), None)
+        .await
+        .expect("CAS that removes the last key");
+    assert!(matches!(last, CompareAndSetOutcome::Swapped { .. }));
+    assert!(!adapter.list_groups().await.unwrap().contains(&scope));
 
     // The redis adapter refuses barriers rather than faking atomicity.
     let cfg = iii_state::barrier::BarrierConfig {
@@ -83,10 +137,6 @@ async fn redis_cas_swaps_only_on_match() {
         .await
         .expect_err("redis barriers must refuse, not race");
     assert!(refusal.to_string().contains("kv adapter"), "{refusal}");
-
-    for key in ["slot", "nulled"] {
-        adapter.delete(&scope, key).await.expect("cleanup");
-    }
 }
 
 /// What a Redis restart (node drain, upgrade, OOM kill) does to the worker:
@@ -146,7 +196,12 @@ async fn redis_commands_survive_a_dropped_connection() {
 
     drop_connections().await;
     let swapped = adapter
-        .compare_and_set(&scope, "k", Some(&json!({"n": 1, "m": 2})), json!("v3"))
+        .compare_and_set(
+            &scope,
+            "k",
+            Some(&json!({"n": 1, "m": 2})),
+            Some(json!("v3")),
+        )
         .await
         .expect("compare-and-set after drop");
     assert!(matches!(swapped, CompareAndSetOutcome::Swapped { .. }));
