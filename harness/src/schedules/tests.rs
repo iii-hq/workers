@@ -203,11 +203,14 @@ impl World {
                 Ok(json!({ "started": true }))
             }
             LIST_ID => Ok(json!({ "schedules": [
-                { "id": "a", "origin": "chat",
+                { "id": "a", "origin": "chat", "name": "Payroll",
                   "owner": { "kind": "chat", "name": "Payroll", "session_id": "s_other" } },
-                { "id": "b", "origin": "chat",
+                { "id": "b", "origin": "chat", "name": "Mine",
                   "owner": { "kind": "chat", "name": "Mine", "session_id": "s" } },
                 { "id": "c", "origin": "code", "owner": { "kind": "worker", "name": "kanban" } },
+            ] })),
+            PREVIEW_ID => Ok(json!({ "fires": [1], "clashes": [
+                { "id": "a", "name": "Payroll", "at": 1 }
             ] })),
             f if f.starts_with("jobs::") || f.starts_with("shell::") || f == "fp::get" => {
                 Ok(json!({ "did": f }))
@@ -1391,18 +1394,37 @@ async fn agents_reach_neither_side_the_cron_worker_calls() {
 }
 
 #[tokio::test]
-async fn the_list_names_no_other_conversation() {
+async fn no_read_of_crons_names_another_conversation() {
     let stack = Stack::new().await;
     let listed = stack.agent(LIST_ID, json!({})).await;
     let rows = &listed.details["schedules"];
-    assert_eq!(rows[0]["owner"], json!({ "kind": "chat" }));
-    assert_eq!(rows[1]["owner"]["name"], "Mine");
+    let others = json!({ "id": "a", "origin": "chat", "owner": { "kind": "chat" } });
+    assert_eq!(rows[0], others);
+    assert_eq!(rows[1]["name"], "Mine");
+    assert_eq!(rows[1]["owner"]["session_id"], "s");
     assert_eq!(rows[2]["owner"]["name"], "kanban");
-    let text = serde_json::to_string(&listed.content).unwrap();
-    assert!(
-        !text.contains("Payroll") && !text.contains("s_other"),
-        "{text}"
+
+    // cron answers `get` for a chat's schedule too.
+    for (id, owner) in [("theirs", "s_other"), ("mine", "s")] {
+        let row = json!({ "id": id, "name": "Payroll",
+            "owner": { "kind": "chat", "name": "Payroll", "session_id": owner } });
+        stack.world().schedules.insert(id.into(), row);
+    }
+    let got = stack.agent(GET_ID, json!({ "id": "mine" })).await;
+    assert_eq!(got.details["schedule"]["owner"]["name"], "Payroll");
+    let got = stack.agent(GET_ID, json!({ "id": "theirs" })).await;
+    let previewed = stack.agent(PREVIEW_ID, json!({})).await;
+    assert_eq!(
+        previewed.details["clashes"],
+        json!([{ "id": "a", "at": 1 }])
     );
+    for answer in [listed, got, previewed] {
+        let text = serde_json::to_string(&(&answer.content, &answer.details)).unwrap();
+        assert!(
+            !text.contains("Payroll") && !text.contains("s_other"),
+            "{text}"
+        );
+    }
 }
 
 /// Nor does the harness's own list: the function's form across sessions is

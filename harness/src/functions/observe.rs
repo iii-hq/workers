@@ -512,8 +512,8 @@ pub async fn invoke(
                 )
                 .await
             }
-            crate::schedules::LIST_ID => {
-                schedules::list(engine, policy, namespace, arguments, session_id).await
+            read if crate::schedules::names_chats(read) => {
+                schedules::read(engine, policy, read, namespace, arguments, session_id).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`); the stamp overwrites a forged one.

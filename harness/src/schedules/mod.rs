@@ -32,6 +32,7 @@ pub const RESUME_ID: &str = "cron::schedules::resume";
 pub const RUN_ID: &str = "cron::schedules::run";
 pub const GET_ID: &str = "cron::schedules::get";
 pub const LIST_ID: &str = "cron::schedules::list";
+pub const PREVIEW_ID: &str = "cron::schedules::preview";
 
 /// The functions that make a target run later, or now in cron's name: an
 /// agent's call of one is checked against that target, at [`agent::call`].
@@ -43,6 +44,14 @@ pub const CHECKED: [&str; 4] = [CREATE_ID, UPDATE_ID, RESUME_ID, RUN_ID];
 /// `code-runner` guest would skip the check.
 pub fn is_checked_in_turn(function_id: &str) -> bool {
     CHECKED.iter().any(|id| is_or_prefixes(function_id, id))
+}
+
+/// Whether `function_id` is a read whose answer names the conversations that
+/// keep schedules ([`agent::read`]).
+pub(crate) fn names_chats(function_id: &str) -> bool {
+    [GET_ID, LIST_ID, PREVIEW_ID]
+        .iter()
+        .any(|id| is_or_prefixes(function_id, id))
 }
 
 /// Functions that call the `function_id` in their arguments, with a worker's

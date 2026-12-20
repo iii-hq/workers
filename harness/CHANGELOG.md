@@ -20,8 +20,8 @@
   the session checks it a last time with the session's own settings and folders. The four are
   refused as the target or condition of an observer, inside `engine::queue::enqueue`,
   `bridge.invoke`, `bridge.invoke_async` and `gantry::middleware`, as `fp` steps and to
-  `code-runner` guests. `cron::schedules::list` leaves other conversations' names and ids out of
-  an agent's answer. The default prompt names `cron::schedules::create`.
+  `code-runner` guests. `cron::schedules::list`, `get` and `preview` leave other conversations' names
+  and session ids out of an agent's answer. The default prompt names `cron::schedules::create`.
 - `harness::observers::list { function_id }`: the observers of one function, and without
   `session_id` those of every session, for callers outside a turn (an agent's call still lists its
   own session's). Rows gain `engine_observer_id`, the id `engine::observers::list` shows, and,

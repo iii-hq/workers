@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::grant::{FrozenScope, Grant, GrantStore, MAX_PER_SESSION, Target};
-use super::{CREATE_ID, GET_ID, LIST_ID, RESUME_ID, RUN_ID, UPDATE_ID, check};
+use super::{CREATE_ID, GET_ID, RESUME_ID, RUN_ID, UPDATE_ID, check};
 use crate::call::{self, ResultData};
 use crate::clients::EngineClient;
 use crate::deps::Deps;
@@ -414,34 +414,51 @@ pub(crate) fn refused(why: String) -> ResultData {
     )
 }
 
-/// `cron::schedules::list` for an agent: the schedules other conversations
-/// keep stay, without naming them. A chat's title and session are no more the
-/// agent's to read here than through `harness::observers::list`.
-pub(crate) async fn list(
+/// A read of cron's schedules for an agent, without the names of other
+/// conversations. A chat's title and session are no more the agent's to read
+/// here than through `harness::observers::list`.
+pub(crate) async fn read(
     engine: &EngineClient,
     policy: &CompiledPolicy,
+    function_id: &str,
     namespace: Option<&str>,
     arguments: &Value,
     session_id: &str,
 ) -> (ResultData, bool) {
     let (result, outcome_unknown) =
-        call::invoke_target_classified(engine, policy, LIST_ID, namespace, arguments).await;
+        call::invoke_target_classified(engine, policy, function_id, namespace, arguments).await;
     if result.is_error {
         return (result, outcome_unknown);
     }
-    let mut list = result.details;
-    hide_other_chats(&mut list, session_id);
-    (call::normalized_result(list), outcome_unknown)
+    let mut answer = result.details;
+    hide_other_chats(&mut answer, session_id);
+    (call::normalized_result(answer), outcome_unknown)
 }
 
-fn hide_other_chats(list: &mut Value, session_id: &str) {
-    let rows = list["schedules"].as_array_mut().into_iter().flatten();
-    for owner in rows.filter_map(|row| row["owner"].as_object_mut()) {
-        if owner.get("kind").and_then(Value::as_str) == Some("chat")
-            && owner.get("session_id").and_then(Value::as_str) != Some(session_id)
-        {
-            owner.remove("name");
-            owner.remove("session_id");
+fn hide_other_chats(answer: &mut Value, session_id: &str) {
+    let Some(answer) = answer.as_object_mut() else {
+        return;
+    };
+    // `preview` does not say whose schedule a clash is; `list` does, by its id.
+    let clashes = answer.get_mut("clashes").and_then(Value::as_array_mut);
+    for clash in clashes.into_iter().flatten() {
+        if let Some(clash) = clash.as_object_mut() {
+            clash.remove("name");
         }
     }
+    let hide = |row: &mut Value| {
+        let Some(row) = row.as_object_mut() else {
+            return;
+        };
+        let owner = row.get("owner").unwrap_or(&Value::Null);
+        if owner["kind"] != "chat" || owner["session_id"] == session_id {
+            return;
+        }
+        // A chat's schedule goes by its label, or else by the chat's title.
+        row.remove("name");
+        row.insert("owner".into(), json!({ "kind": "chat" }));
+    };
+    answer.get_mut("schedule").into_iter().for_each(hide);
+    let rows = answer.get_mut("schedules").and_then(Value::as_array_mut);
+    rows.into_iter().flatten().for_each(hide);
 }

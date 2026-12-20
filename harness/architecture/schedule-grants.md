@@ -68,6 +68,10 @@ sub-agent, as its observers would); the four in another namespace or under a
 machine prefix, whose cron worker could not ask this harness; more than 64
 schedules for one conversation.
 
+Cron's reads name the chats whose agents observe `cron::on-tick`. An agent's
+`list`, `get` and `preview` answer without the name and the session of another
+conversation, as `harness::observers::list` does for it.
+
 ### `update` and `resume` also ask the person
 
 `iii-permissions.yaml` has no rule for them, so the approval gate holds the
@@ -174,7 +178,7 @@ carrying it: the schedule is deleted, or a write replaced its target.
 | File | Role |
 |---|---|
 | `schedules/mod.rs` | the ids, the check both sides make, the functions that carry another's id |
-| `schedules/agent.rs` | the four calls from a turn, and `cron::schedules::list` without other chats' names |
+| `schedules/agent.rs` | the four calls from a turn, and cron's reads without other chats' names |
 | `schedules/fire.rs` | `harness::schedules::fire` and `release`, the last check of a deleted session |
 | `schedules/grant.rs` | the record and its CAS store |
 | `functions/unattended.rs` | the policy and approval checks of any call with no one there to approve it |
