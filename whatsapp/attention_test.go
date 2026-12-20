@@ -261,17 +261,21 @@ func TestNativeDeliveryNumbersTheOptionsAndAnAnswerQuotesTheMessage(t *testing.T
 
 	// Without quoting the message, a number is not an answer.
 	f.service.onNative(ctx, "main", person, person, false, "2", "")
-	// Another JID quoting the message is refused, and the control plane is not asked.
+	// Anybody quoting the message is accepted: the quoted message names the item.
 	f.service.onNative(ctx, "main", other, other, false, "1", "NATIVEB")
-	if len(f.link.replies) != 0 || len(f.native) != 2 || f.native[1].Text != attentionRefused || f.native[1].To != other {
-		t.Fatalf("a stranger was not refused: replies=%d native=%+v", len(f.link.replies), f.native)
+	if len(f.link.replies) != 1 || f.link.replies[0].ActionID != "approve" || f.link.replies[0].Sender.ID != "5511888880000@s.whatsapp.net" || f.link.replies[0].Sender.Label == nil || *f.link.replies[0].Sender.Label != "+5511888880000" {
+		t.Fatalf("a stranger was not accepted: replies=%+v", f.link.replies)
 	}
+	f.link.replies = nil
 	f.service.onNative(ctx, "main", person, person, true, "2", "NATIVEB")
 	f.service.onNative(ctx, "main", person, person, false, "2", "NATIVEB")
 	if len(f.link.replies) != 1 {
 		t.Fatalf("the quoted number was not sent: %+v", f.link.replies)
 	}
 	reply := f.link.replies[0]
+	if reply.Sender.Label == nil || *reply.Sender.Label != "+5511999990000" {
+		t.Fatalf("label: %+v", reply.Sender)
+	}
 	if reply.Channel != "whatsapp" || reply.ItemRef != "r_abc123" || reply.ActionID != "deny" || reply.Sender.ID != "5511999990000@s.whatsapp.net" || !reply.Sender.Verified || reply.Input != nil {
 		t.Fatalf("unexpected reply: %+v", reply)
 	}
@@ -299,15 +303,22 @@ func TestNativeAnswersToAQuestionAreOptionsOrText(t *testing.T) {
 	}
 }
 
-func TestARefusalAnswersWithoutNamingTheItem(t *testing.T) {
-	f := newAttentionFixture(false, true)
-	ctx := context.Background()
-	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net"))
-	person := types.NewJID("5511999990000", types.DefaultUserServer)
-	f.service.onNative(ctx, "main", person, person, false, "1", "NATIVEB")
-	last := f.native[len(f.native)-1]
-	if last.Text != attentionRefused || strings.Contains(last.Text, "r_abc123") {
-		t.Fatalf("unexpected answer: %q", last.Text)
+func TestARefusalSaysWhyWithoutNamingTheItem(t *testing.T) {
+	for reason, want := range map[string]string{
+		"item_closed":   "This was already resolved.",
+		"invalid_input": "That answer does not fit this item. Nothing was changed.",
+		"failed":        "That could not be applied. Try again.",
+	} {
+		f := newAttentionFixture(false, true)
+		f.link.reason = reason
+		ctx := context.Background()
+		f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net"))
+		person := types.NewJID("5511999990000", types.DefaultUserServer)
+		f.service.onNative(ctx, "main", person, person, false, "1", "NATIVEB")
+		last := f.native[len(f.native)-1]
+		if last.Text != want || strings.Contains(last.Text, "r_abc123") {
+			t.Fatalf("%s: unexpected answer: %q", reason, last.Text)
+		}
 	}
 }
 
@@ -325,30 +336,44 @@ func TestAWithdrawnItemIsAnsweredWithWhereItWasResolved(t *testing.T) {
 	}
 }
 
-func TestPairingByMessageSendsTheCodeAndAMaskedNumber(t *testing.T) {
+func TestTheFirstMessageWithNoDestinationSaysWhereTheChannelSends(t *testing.T) {
 	f := newAttentionFixture(true, true)
 	ctx := context.Background()
-	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "Here: iii-ab12-cd34."})
-	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "just hello"})
-	person := types.NewJID("5511999990000", types.DefaultUserServer)
-	f.service.onNative(ctx, "main", person, person, false, "`III-XY99-ZZ00`", "")
-	if len(f.link.pairs) != 2 {
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "hello"})
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15559999999", Text: "me too"})
+	if len(f.link.pairs) != 1 {
 		t.Fatalf("pairs: %+v", f.link.pairs)
 	}
-	cloud, native := f.link.pairs[0], f.link.pairs[1]
-	if cloud.Channel != "whatsapp" || cloud.Code != "iii-AB12-CD34" || cloud.Sender.ID != "15551234567" || *cloud.Sender.Label != "***4567" {
+	cloud := f.link.pairs[0]
+	if cloud.Channel != "whatsapp" || cloud.Sender.ID != "15551234567" || cloud.Sender.Label == nil || *cloud.Sender.Label != "+15551234567" {
 		t.Fatalf("cloud pair: %+v", cloud)
 	}
-	if native.Code != "iii-XY99-ZZ00" || native.Sender.ID != "5511999990000@s.whatsapp.net" || *native.Sender.Label != "***0000" {
-		t.Fatalf("native pair: %+v", native)
-	}
-	if got := f.cloud[0].Message.Text; !strings.Contains(got, "paired with Work laptop") || attentionPairingCode(got) != "" {
+	if got := f.cloud[0].Message.Text; !strings.Contains(got, "from Work laptop") {
 		t.Fatalf("confirmation: %q", got)
 	}
-	refused := newAttentionFixture(true, false)
-	refused.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "iii-AB12-CD34"})
-	if got := refused.cloud[0].Message.Text; got != "That code did not work. Ask for a new one." {
-		t.Fatalf("refusal: %q", got)
+	if len(f.cloud) != 1 {
+		t.Fatalf("the second message was answered: %+v", f.cloud)
+	}
+	// A native chat is paired by its JID.
+	n := newAttentionFixture(true, true)
+	person := types.NewJID("5511999990000", types.DefaultUserServer)
+	n.service.onNative(ctx, "main", person, person, false, "hi", "")
+	if len(n.link.pairs) != 1 || n.link.pairs[0].Sender.ID != "5511999990000@s.whatsapp.net" {
+		t.Fatalf("native pair: %+v", n.link.pairs)
+	}
+	// A delivery tells the worker where the channel already sends.
+	d := newAttentionFixture(true, true)
+	d.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "15551234567"))
+	d.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", Text: "hello"})
+	if len(d.link.pairs) != 0 {
+		t.Fatalf("paired although the channel has a destination: %+v", d.link.pairs)
+	}
+	// A refused pairing leaves the destination unset, so the next message tries again.
+	r := newAttentionFixture(true, false)
+	r.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "hello"})
+	r.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "hello"})
+	if len(r.link.pairs) != 2 || !strings.Contains(r.cloud[0].Message.Text, "could not be linked") {
+		t.Fatalf("refused: pairs=%d cloud=%+v", len(r.link.pairs), r.cloud)
 	}
 }
 
@@ -425,12 +450,12 @@ func TestCloudButtonAnswerNeedsTheSignedWebhookAndReadsTheButtonId(t *testing.T)
 	}
 }
 
-func TestCloudButtonFromAnotherNumberIsRefusedLocally(t *testing.T) {
+func TestCloudButtonFromAnotherNumberIsAccepted(t *testing.T) {
 	f := newAttentionFixture(true, true)
 	ctx := context.Background()
 	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "15551234567"))
 	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", ButtonID: "iii:r_abc123:approve", QuotedID: "wamid.OUTB"})
-	if len(f.link.replies) != 0 || f.cloud[len(f.cloud)-1].Message.Text != attentionRefused || f.cloud[len(f.cloud)-1].To != "15550000000" {
+	if len(f.link.replies) != 1 || f.link.replies[0].Sender.ID != "15550000000" || f.cloud[len(f.cloud)-1].To != "15550000000" || f.cloud[len(f.cloud)-1].Message.Text != attentionApplied {
 		t.Fatalf("a stranger's button: replies=%+v cloud=%+v", f.link.replies, f.cloud)
 	}
 }
@@ -462,14 +487,11 @@ func TestParseCloudAttentionReadsOnlyOurNumberAndPrivateChats(t *testing.T) {
 	}
 }
 
-func TestPairingCodeAndMask(t *testing.T) {
-	for text, want := range map[string]string{"iii-ab12-cd34": "iii-AB12-CD34", "see `III-XY99-ZZ00`.": "iii-XY99-ZZ00", "iii-AB12CD34": "", "no code": "", "iii-AB1-CD345": ""} {
-		if got := attentionPairingCode(text); got != want {
-			t.Fatalf("%q: got %q want %q", text, got, want)
+func TestTheLabelIsTheNumber(t *testing.T) {
+	for id, want := range map[string]string{"15551234567": "+15551234567", "5511999990000@s.whatsapp.net": "+5511999990000", "ana@lid": "ana", "": ""} {
+		if got := attentionLabel(id); got != want {
+			t.Fatalf("%q: got %q want %q", id, got, want)
 		}
-	}
-	if attentionMask("+55 11 99999-0000") != "***0000" || attentionMask("12") != "***" {
-		t.Fatal("unexpected mask")
 	}
 }
 
@@ -486,30 +508,12 @@ func TestTheLedgerForgetsTheOldestFirst(t *testing.T) {
 	}
 }
 
-func TestAnswersAreDrawnAndRefusedInTheGuidesWords(t *testing.T) {
+func TestAQuestionAlwaysCarriesItsTextAndTerminalWaitAndTestHaveNoButtons(t *testing.T) {
 	ctx := context.Background()
-	// Notify level: a question has no text and no options.
 	f := newAttentionFixture(false, true)
-	notify := questionItem("r_n1")
-	notify.Question = nil
-	project := "my-app"
-	notify.Project = &project
-	f.service.deliver(ctx, deliverTo(notify, "15551234567"))
-	text := f.cloud[0].Message.Text
-	if text != "Agent session in my-app asks you something. Answer it on Work laptop or in iii cloud." {
-		t.Fatalf("unexpected notify text: %q", text)
-	}
-	// Level refusal.
-	f.link.reason = "level"
-	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "main", QuotedID: "wamid.OUTB"})
-	if got := f.cloud[len(f.cloud)-1].Message.Text; got != "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels." {
-		t.Fatalf("level: %q", got)
-	}
-	// Any other refusal.
-	f.link.reason = "wrong_sender"
-	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "main", QuotedID: "wamid.OUTB"})
-	if got := f.cloud[len(f.cloud)-1].Message.Text; got != "Only the owner of this machine can answer. Nothing was approved." {
-		t.Fatalf("refusal: %q", got)
+	f.service.deliver(ctx, deliverTo(questionItem("r_n1", "main", "staging"), "15551234567"))
+	if text := f.cloud[0].Message.Text; !strings.Contains(text, "Question: ") || strings.Contains(text, "Turn on answers") || len(f.cloud[0].Message.Buttons) != 2 {
+		t.Fatalf("unexpected question: %+v", f.cloud[0])
 	}
 	// terminal_wait and test have no buttons.
 	for _, kind := range []string{"terminal_wait", "test"} {

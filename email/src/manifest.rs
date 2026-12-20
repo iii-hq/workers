@@ -17,7 +17,7 @@ pub fn build_manifest() -> Value {
             {
                 "id": "email::attention::deliver",
                 "stability": "beta",
-                "description": "Delivers an item that needs the person to their paired address; only the control plane may call it."
+                "description": "Delivers an item that needs the person to the address the channel sends to; only the control plane may call it."
             },
             {
                 "id": "email::attention::withdraw",

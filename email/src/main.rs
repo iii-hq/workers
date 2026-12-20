@@ -97,7 +97,18 @@ async fn main() -> Result<()> {
 
     email::handlers::register_all(&iii, &state);
     email::events::new_mail::register(&iii);
-    dispatcher.attach(email::attention::register(&iii, &state.cell));
+    let attention = email::attention::register(&iii, &state.cell);
+    dispatcher.attach(attention.clone());
+    let _ = state.attention.set(attention.clone());
+    tokio::spawn(async move {
+        // The control plane may start after this worker: try again for a while.
+        for _ in 0..20 {
+            if attention.announce().await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+    });
 
     let supervised = state.start_idle().await;
 
