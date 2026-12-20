@@ -3,6 +3,8 @@
 
 //! The real virtio-fs server lends the current request cursor, never the
 //! guest memory mapping. File descriptors for grants stay on the host.
+//! Every error reaches the guest as its Linux errno (macOS, R8: the host's
+//! and the owner's errnos are mapped; `iii_filesystem::linux_errno`).
 use super::{Client, client::Slot};
 use iii_filesystem::{
     Context, DynFileSystem, Entry, OpenOptions, SetattrValid, ZeroCopyReader, ZeroCopyWriter,
@@ -14,8 +16,14 @@ const ROOT: u64 = 1;
 /// The inode of entry 0 of the set.
 const LEAF: u64 = 2;
 
+/// The FUSE error for the host errno `code`.
 fn errno(code: i32) -> io::Error {
-    io::Error::from_raw_os_error(code)
+    io::Error::from_raw_os_error(iii_filesystem::linux_errno(code))
+}
+
+/// A slot's host error (its own, or the owner's errno) as a FUSE error.
+fn linux(e: io::Error) -> io::Error {
+    errno(e.raw_os_error().unwrap_or(libc::EIO))
 }
 
 impl Client {
@@ -56,13 +64,14 @@ impl ExportSet {
         // SAFETY: stat64 is a plain C aggregate; no host metadata is forwarded.
         let mut stat: stat64 = unsafe { std::mem::zeroed() };
         if ino == ROOT {
-            self.0[0].size()?; // The lane is still live for this generation.
+            self.0[0].size().map_err(linux)?; // The lane is still live for this generation.
             stat.st_mode = libc::S_IFDIR | 0o555;
             stat.st_nlink = 2;
         } else {
             let slot = self.entry(ino).ok_or_else(|| errno(libc::ENOENT))?;
             stat.st_size = slot
-                .size()?
+                .size()
+                .map_err(linux)?
                 .try_into()
                 .map_err(|_| errno(libc::EOVERFLOW))?;
             stat.st_mode = libc::S_IFREG | if slot.read_only() { 0o444 } else { 0o666 };
@@ -111,7 +120,10 @@ impl DynFileSystem for ExportSet {
         if self.entry(ino).is_some_and(Slot::read_only) {
             return Err(errno(libc::EROFS));
         }
-        if valid.contains(SetattrValid::MODE) && iii_filesystem::grants_set_id(attr.st_mode) {
+        // `mode_t` is u16 on macOS.
+        #[allow(clippy::useless_conversion)]
+        let mode = u32::from(attr.st_mode);
+        if valid.contains(SetattrValid::MODE) && iii_filesystem::grants_set_id(mode) {
             return Err(errno(libc::EPERM));
         }
         Err(errno(libc::ENOSYS))
@@ -127,7 +139,10 @@ impl DynFileSystem for ExportSet {
         if kill_priv {
             return Err(errno(libc::EOPNOTSUPP));
         }
-        Ok((Some(slot.open(flags)?), OpenOptions::DIRECT_IO))
+        Ok((
+            Some(slot.open(flags).map_err(linux)?),
+            OpenOptions::DIRECT_IO,
+        ))
     }
     fn read(
         &self,
@@ -145,7 +160,9 @@ impl DynFileSystem for ExportSet {
             .as_sequential_writer()
             .ok_or_else(|| errno(libc::EOPNOTSUPP))?;
         // The slot validates the terminal count against the u32 request.
-        Ok(slot.read_into(handle, offset, size.into(), sink)? as usize)
+        Ok(slot
+            .read_into(handle, offset, size.into(), sink)
+            .map_err(linux)? as usize)
     }
     fn write(
         &self,
@@ -172,7 +189,9 @@ impl DynFileSystem for ExportSet {
         let source = input
             .as_sequential_reader()
             .ok_or_else(|| errno(libc::EOPNOTSUPP))?;
-        Ok(slot.write_from(handle, offset, size.into(), source)? as usize)
+        Ok(slot
+            .write_from(handle, offset, size.into(), source)
+            .map_err(linux)? as usize)
     }
     fn release(
         &self,
@@ -187,6 +206,7 @@ impl DynFileSystem for ExportSet {
         self.entry(ino)
             .ok_or_else(|| errno(libc::EBADF))?
             .release(handle)
+            .map_err(linux)
     }
     fn opendir(&self, _: Context, _: u64, _: u32) -> io::Result<(Option<u64>, OpenOptions)> {
         Err(errno(libc::EOPNOTSUPP))
@@ -276,15 +296,26 @@ mod tests {
             pid: 1,
         }
     }
+    /// The host errno a FUSE error stands for (macOS: from its Linux value).
     fn code<T>(r: io::Result<T>) -> Option<i32> {
-        r.err().and_then(|e| e.raw_os_error())
+        let got = r.err().and_then(|e| e.raw_os_error())?;
+        // macOS: ENOTSUP and EOPNOTSUPP both reach the guest as one value.
+        if got == iii_filesystem::linux_errno(libc::EOPNOTSUPP) {
+            return Some(libc::EOPNOTSUPP);
+        }
+        (1..200)
+            .find(|&host| iii_filesystem::linux_errno(host) == got)
+            .or(Some(got))
     }
 
     /// One SETATTR of `mode` (and size 0) on `ino`: its errno.
     fn setattr(fs: &dyn DynFileSystem, ino: u64, mode: u32, valid: SetattrValid) -> Option<i32> {
         // SAFETY: stat64 is a plain C aggregate.
         let mut attr: stat64 = unsafe { std::mem::zeroed() };
-        attr.st_mode = libc::S_IFREG | mode;
+        // `mode_t` is u16 on macOS; these modes fit.
+        #[allow(clippy::unnecessary_cast)]
+        let host = (libc::S_IFREG as u32 | mode) as libc::mode_t;
+        attr.st_mode = host;
         code(fs.setattr(ctx(), ino, attr, None, valid))
     }
 
@@ -493,7 +524,11 @@ mod tests {
             gid: 1000,
             pid: 1,
         };
+        // The guest's Linux flags (macOS hosts run aarch64 guests).
+        #[cfg(target_os = "linux")]
         let flags = (libc::O_RDWR | libc::O_LARGEFILE) as u32;
+        #[cfg(target_os = "macos")]
+        let flags = 2 | 0x20000;
         let h = fs.open(ctx, LEAF, false, flags)?.0.unwrap();
         std::fs::rename(&path, dir.path().join("held-b"))?;
         std::fs::write(&path, [5; 16])?;
@@ -551,7 +586,13 @@ mod tests {
             fs.write(ctx, LEAF, h, &mut In(b"x"), 1, 0, None, false, true, 2)?,
             1
         );
-        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o2660);
+        // The host's own rule: Linux keeps a set-group-ID without group
+        // execute; macOS clears it on a write too.
+        #[cfg(target_os = "linux")]
+        let kept = 0o2660;
+        #[cfg(target_os = "macos")]
+        let kept = 0o660;
+        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, kept);
         owner.revoke()?;
         owner.drain()
     }

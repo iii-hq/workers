@@ -62,6 +62,10 @@ pub(crate) fn tapped(folders: &[(&Path, bool)]) -> Tapped {
 
 /// `proxy` for tests outside the folder proxy: how the stream ended is
 /// not their concern.
+#[cfg_attr(
+    not(any(target_os = "linux", feature = "integration-vm")),
+    allow(dead_code, reason = "users: the jail (Linux), the macOS VM test")
+)]
 pub(crate) fn test_proxy(
     folders: &[(&Path, bool)],
 ) -> (UnixStream, UnixStream, JoinHandle<io::Result<()>>) {
@@ -609,13 +613,19 @@ fn requests_queued_or_buffered_at_a_revoke_never_run() {
         thread::sleep(std::time::Duration::from_millis(200));
         manager.write_all(&[crate::folder_proxy::REVOKE]).unwrap();
         // The revoke shuts the stream's read side: a write then fails (EPIPE).
-        let probe = Request::Getattr { node: root };
-        let mut tries = 0;
-        while tree_proto::write_request(&mut view, 20_000 + tries, &probe).is_ok() {
-            tries += 1;
-            assert!(tries < 1000, "no revoke");
-            thread::sleep(std::time::Duration::from_millis(5));
+        // macOS: a write after SHUT_RD still succeeds (and is dropped).
+        #[cfg(target_os = "linux")]
+        {
+            let probe = Request::Getattr { node: root };
+            let mut tries = 0;
+            while tree_proto::write_request(&mut view, 20_000 + tries, &probe).is_ok() {
+                tries += 1;
+                assert!(tries < 1000, "no revoke");
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
+        #[cfg(target_os = "macos")]
+        thread::sleep(std::time::Duration::from_millis(300));
         let mut answered = Vec::new();
         while let Ok(Some((id, _))) = tree_proto::read_reply(&mut view) {
             answered.push(id);

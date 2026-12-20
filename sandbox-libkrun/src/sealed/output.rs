@@ -25,9 +25,16 @@ pub(crate) const DRAIN_WAIT: Duration = Duration::from_secs(2);
 pub(crate) struct Relay(mpsc::Receiver<()>);
 
 /// A close-on-exec pipe: the read end stays here, the write end goes to the
-/// workload side.
+/// workload side. macOS has no `pipe2`: the facade makes it under `FD_LOCK`.
 pub(crate) fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(io::Error::from)
+    #[cfg(target_os = "linux")]
+    {
+        nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(io::Error::from)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        crate::sealed::platform::pipe()
+    }
 }
 
 impl Relay {

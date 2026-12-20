@@ -1,13 +1,17 @@
 //! At most one `folders` and one `files` device (F3, F8): preconnected
 //! endpoints and lanes, never a host path.
+//!
+//! Both hosts build the same devices.
 use super::{MountSpec, ReceivedGrants, unsupported};
 use crate::sealed::boot_plan::{ExactSlot, FolderSlot};
-use iii_filesystem::{DynFileSystem, TreeViewFs};
+use iii_filesystem::DynFileSystem;
+use iii_filesystem::TreeViewFs;
 use iii_supervisor::sealed_gate::{FOLDERS_TAG, VM_WORKER_ID};
+use std::os::fd::RawFd;
 use std::{
     io,
     os::{
-        fd::{AsRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
 };
@@ -15,25 +19,25 @@ use std::{
 /// The exact files' lanes and modes; the guest paths stay in the gate plan.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ExactFds {
-    pub(super) channels: [RawFd; 2],
-    pub(super) generation: [u8; 32],
-    pub(super) read_only: Vec<bool>,
+pub(in crate::cli::sealed_vm) struct ExactFds {
+    pub(in crate::cli::sealed_vm) channels: [RawFd; 2],
+    pub(in crate::cli::sealed_vm) generation: [u8; 32],
+    pub(in crate::cli::sealed_vm) read_only: Vec<bool>,
 }
 
 #[derive(Default)]
-pub(super) struct GrantPlan {
-    pub(super) specs: Vec<MountSpec>,
-    pub(super) exact: Option<ExactFds>,
+pub(in crate::cli::sealed_vm) struct GrantPlan {
+    pub(in crate::cli::sealed_vm) specs: Vec<MountSpec>,
+    pub(in crate::cli::sealed_vm) exact: Option<ExactFds>,
     /// The folder proxy's one TreeFs stream.
-    pub(super) folders: Option<RawFd>,
-    pub(super) keep: Vec<OwnedFd>,
+    pub(in crate::cli::sealed_vm) folders: Option<RawFd>,
+    pub(in crate::cli::sealed_vm) keep: Vec<OwnedFd>,
 }
 impl GrantPlan {
     /// Only what the plan authorized, in its order: every folder (entries
     /// `0..K` of `folders`), then every exact file (entries `0..N` of
     /// `files`), each slot in its own mode.
-    pub(super) fn prepare(
+    pub(in crate::cli::sealed_vm) fn prepare(
         folders: &[FolderSlot],
         slots: &[ExactSlot],
         received: ReceivedGrants,
@@ -71,9 +75,11 @@ impl GrantPlan {
     }
 }
 
+#[cfg(sealed_vmm_abi)]
 /// The boot owner's own copy of the exact lanes (close-on-exec, never in
 /// `keep`), held with its end proof: the VMM's exit does not end the lanes.
-pub(super) fn exact_lanes(
+/// (macOS holds its own with the generation: `macos/install.rs`.)
+pub(in crate::cli::sealed_vm) fn exact_lanes(
     received: &ReceivedGrants,
 ) -> io::Result<Option<(UnixStream, UnixStream)>> {
     let ReceivedGrants::Mediated(grants) = received else {
@@ -86,12 +92,14 @@ pub(super) fn exact_lanes(
         .transpose()
 }
 
-pub(super) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
+pub(in crate::cli::sealed_vm) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
 
-/// Called after confinement. The view greets the proxy (`HELLO`) first: a
-/// closed or revoked proxy is no device. virtiofs checks modes in the guest,
-/// so every object reports the guest worker as its owner.
-pub(super) fn folders_export(stream: UnixStream) -> io::Result<Export> {
+/// Called after the VMM's own confinement on Linux, before `build()` and
+/// Seatbelt on macOS (the view uses its held stream only). The view greets
+/// the proxy (`HELLO`) first: a closed or revoked proxy is no device.
+/// virtiofs checks modes in the guest, so every object reports the guest
+/// worker as its owner.
+pub(in crate::cli::sealed_vm) fn folders_export(stream: UnixStream) -> io::Result<Export> {
     let view = TreeViewFs::new(stream)?.owned_by(VM_WORKER_ID, VM_WORKER_ID);
     Ok((FOLDERS_TAG.into(), Box::new(view)))
 }

@@ -40,11 +40,29 @@ impl ZeroCopyReader for In<'_> {
     }
 }
 
+/// Linux open flags as a guest sends them (equal on x86_64 and aarch64).
+mod guest {
+    pub(super) const O_RDONLY: u32 = 0;
+    pub(super) const O_WRONLY: u32 = 0o1;
+    pub(super) const O_RDWR: u32 = 0o2;
+    pub(super) const O_CREAT: u32 = 0o100;
+    pub(super) const O_EXCL: u32 = 0o200;
+    pub(super) const O_TRUNC: u32 = 0o1000;
+    pub(super) const O_CLOEXEC: u32 = 0o2000000;
+}
+
 fn c(name: &str) -> CString {
     CString::new(name).unwrap()
 }
+/// The host errno a FUSE error stands for (macOS: from its Linux value).
 fn errno<T>(r: io::Result<T>) -> i32 {
-    r.err().expect("an error").raw_os_error().unwrap()
+    let got = r.err().expect("an error").raw_os_error().unwrap();
+    if got == iii_filesystem::linux_errno(libc::EOPNOTSUPP) {
+        return libc::EOPNOTSUPP;
+    }
+    (1..200)
+        .find(|&host| iii_filesystem::linux_errno(host) == got)
+        .unwrap_or(got)
 }
 fn lookup(v: &TreeViewFs, parent: u64, name: &str) -> io::Result<stat64> {
     v.lookup(CTX, parent, &c(name)).map(|e| e.attr)
@@ -57,7 +75,7 @@ fn walk(v: &TreeViewFs, path: &str) -> io::Result<u64> {
     Ok(node)
 }
 fn read_all(v: &TreeViewFs, node: u64) -> Vec<u8> {
-    let (h, _) = v.open(CTX, node, false, libc::O_RDONLY as u32).unwrap();
+    let (h, _) = v.open(CTX, node, false, guest::O_RDONLY).unwrap();
     let h = h.unwrap();
     let mut data = Vec::new();
     loop {
@@ -142,9 +160,9 @@ fn read_only_folders_read_list_and_refuse_every_change() {
     assert_eq!(lookup(&v, TOP, "0").unwrap().st_mode & 0o7777, 0o755);
     let (s, _) = v.getattr(CTX, deep, None).unwrap();
     assert_eq!(s.st_mode & 0o7777, 0o644);
-    let w = v.open(CTX, deep, false, libc::O_WRONLY as u32);
+    let w = v.open(CTX, deep, false, guest::O_WRONLY);
     assert_eq!(errno(w), libc::EROFS);
-    let t = v.open(CTX, deep, false, (libc::O_RDONLY | libc::O_TRUNC) as u32);
+    let t = v.open(CTX, deep, false, guest::O_RDONLY | guest::O_TRUNC);
     assert_eq!(errno(t), libc::EROFS);
     let create = v.create(
         CTX,
@@ -152,7 +170,7 @@ fn read_only_folders_read_list_and_refuse_every_change() {
         &c("n"),
         0o644,
         false,
-        libc::O_WRONLY as u32,
+        guest::O_WRONLY,
         0,
         Extensions::default(),
     );
@@ -190,7 +208,7 @@ fn writable_folders_take_every_change_on_the_host() {
         fs::metadata(d.path().join("d")).unwrap().mode() & 0o7777,
         0o755
     );
-    let flags = (libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC) as u32;
+    let flags = guest::O_RDWR | guest::O_CREAT | guest::O_EXCL | guest::O_CLOEXEC;
     let (e, h, _) = v
         .create(CTX, dir.inode, &c("f"), 0o666, false, flags, 0o022, ext())
         .unwrap();
@@ -273,14 +291,14 @@ fn writable_folders_take_every_change_on_the_host() {
     );
     assert_eq!(fs::read(d.path().join("g")).unwrap(), b"hello");
     let (h, _) = v
-        .open(CTX, e.inode, false, (libc::O_WRONLY | libc::O_TRUNC) as u32)
+        .open(CTX, e.inode, false, guest::O_WRONLY | guest::O_TRUNC)
         .unwrap();
     v.release(CTX, e.inode, 0, h.unwrap(), false, false, None)
         .unwrap();
     assert_eq!(fs::metadata(d.path().join("g")).unwrap().len(), 0);
 
     fs::hard_link(d.path().join("g"), d.path().join("g2")).unwrap();
-    let shared = v.open(CTX, e.inode, false, libc::O_WRONLY as u32);
+    let shared = v.open(CTX, e.inode, false, guest::O_WRONLY);
     assert_eq!(errno(shared), libc::EPERM);
 
     let iii = v.mkdir(CTX, root, &c(".iii"), 0o755, 0, ext());
@@ -374,7 +392,7 @@ fn a_big_deep_writable_folder_has_no_count_or_depth_cap() {
     let leaf = walk(&v, &format!("0/{deep}/leaf")).unwrap();
     assert_eq!(read_all(&v, leaf), b"deep");
     let bottom = walk(&v, &format!("0/{deep}")).unwrap();
-    let flags = (libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC) as u32;
+    let flags = guest::O_RDWR | guest::O_CREAT | guest::O_EXCL | guest::O_CLOEXEC;
     let (e, h, _) = v
         .create(CTX, bottom, &c("new"), 0o644, false, flags, 0o022, ext())
         .unwrap();

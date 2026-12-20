@@ -10,7 +10,7 @@ pub mod device;
 pub mod dns;
 pub mod network;
 pub mod observe;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod packet_stream;
 pub mod proxy;
 pub mod seal;

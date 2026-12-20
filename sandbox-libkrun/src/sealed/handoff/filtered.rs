@@ -8,8 +8,7 @@
 //! the stream to the run and the plan's ordered `(guest_path, mode)`; the
 //! folders themselves travel in the boot plan.
 
-use super::{invalid, packet};
-use crate::folder_host::service::check_view_socket;
+use super::{check_view_socket, invalid, packet};
 use crate::sealed::boot_plan::FolderSlot;
 use crate::wire::{SealRun, WorkerMount, validate_mounts};
 use sha2::{Digest, Sha256};
@@ -99,7 +98,8 @@ pub(crate) fn receive_tree(
     Ok(stream)
 }
 
-#[cfg(test)]
+// macOS: receive is `platform::recv_fds` (agent B1); these run there once it lands.
+#[cfg(all(test, target_os = "linux"))]
 mod tree_tests {
     use super::*;
     use std::io::{Read, Write};

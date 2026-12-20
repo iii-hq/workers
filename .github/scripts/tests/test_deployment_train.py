@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import re
 import struct
 import subprocess
 import tarfile
@@ -331,6 +332,9 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     release.mkdir(parents=True)
     (tmp_path / "smoke" / "Cargo.toml").write_text("[package]\nname='smoke'\n", encoding="utf-8")
     (release / "smoke").write_bytes(b"smoke")
+    (tmp_path / "smoke" / "entitlements.plist").write_text(
+        "<plist><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>", encoding="utf-8"
+    )
     selected = rust_descriptor("smoke", source_sha, [target])
     selected["artifact"].update(
         features=["embed-init", "embed-libkrunfw"],
@@ -341,12 +345,17 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     calls = []
-    codesign_report = ["com.apple.security.hypervisor"]
+    signed = (
+        "CodeDirectory v=20500 size=9 flags=0x10002(adhoc,runtime) hashes=1+7\n"
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        "<key>com.apple.security.hypervisor</key><true/></dict></plist>"
+    )
+    codesign_report = [signed]
 
     def fake_check_output(command, **kwargs):
         if command[:2] == ["git", "rev-parse"]:
             return source_sha + "\n"
-        assert command[:3] == ["codesign", "-d", "--entitlements"]
+        assert command[:6] == ["codesign", "-d", "--verbose=1", "--entitlements", "-", "--xml"]
         return codesign_report[0]
 
     monkeypatch.setattr(deployment_train.subprocess, "check_output", fake_check_output)
@@ -363,13 +372,40 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     # The prebuild (iii-init, iii-jail, iii-door) and cargo both see the release flag.
     assert prebuild[1]["env"]["III_RELEASE_BUILD"] == "1" and cargo[1]["env"]["III_RELEASE_BUILD"] == "1"
     assert codesign[0] == (
-        "codesign", "--sign", "-", "--entitlements", str(source_dir / "entitlements.plist"),
+        "codesign", "--sign", "-", "--options", "runtime", "--entitlements", str(source_dir / "entitlements.plist"),
         "--force", str(source_dir / "target" / target / "release" / "smoke"),
     )
 
     codesign_report[0] = ""
     with pytest.raises(SystemExit, match="hypervisor"):
         build(args)
+    # Signed without the hardened runtime (an ad hoc or linker signature).
+    codesign_report[0] = signed.replace("flags=0x10002(adhoc,runtime)", "flags=0x20002(adhoc,linker-signed)")
+    with pytest.raises(SystemExit, match="hardened runtime"):
+        build(args)
+    # Only the CodeDirectory line counts, not a path that looks like flags.
+    codesign_report[0] = "Executable=/x/flags=0x10000 y/smoke\n" + codesign_report[0]
+    with pytest.raises(SystemExit, match="hardened runtime"):
+        build(args)
+    # An entitlement beyond the file's undoes the runtime.
+    extra = "<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/></dict>"
+    codesign_report[0] = signed.replace("</dict>", extra)
+    with pytest.raises(SystemExit, match="exactly the entitlements"):
+        build(args)
+    # The same key with another value or type: the adapter's run-time check refuses it, so the release does.
+    for value in ("<false/>", "<integer>1</integer>", "<string>true</string>"):
+        codesign_report[0] = signed.replace("<true/>", value)
+        with pytest.raises(SystemExit, match="exactly the entitlements"):
+            build(args)
+    # The plist as codesign prints it (line breaks, indents) passes.
+    codesign_report[0] = signed.replace("<dict>", "<dict>\n\t").replace("<true/>", "\n\t<true/>\n")
+    build(args)
+
+
+def test_the_libkrun_entitlements_are_the_hypervisor_only() -> None:
+    """sandbox-libkrun links its guest kernel on macOS: no library-validation waiver."""
+    plist = (Path(__file__).resolve().parents[3] / "sandbox-libkrun" / "entitlements.plist").read_text()
+    assert re.findall(r"<key>([^<]+)</key>", plist) == ["com.apple.security.hypervisor"]
 
 
 def elf_needing(*versions: str, wide: bool = True) -> bytes:

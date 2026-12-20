@@ -595,3 +595,33 @@ fn the_unstable_file_system_note_names_every_refused_one() {
         assert!(note.contains(name), "{name}: {note}");
     }
 }
+
+/// macOS (P17): an exact file whose ACL, or its folder's up to the project
+/// root, lets another user write it is not a grant; deny entries pass.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_acl_for_others_on_a_file_or_its_folders_refuses_the_grant() {
+    let acl = |args: &[&str], path: &Path| {
+        let out = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let p = Project::new();
+    let admit = || p.admit(&[p.mount("data/item", "/item", SealMountKind::File, false)]);
+    admit().unwrap();
+    for path in [
+        p.root.label.join("data/item"),
+        p.root.label.join("data"),
+        p.root.label.clone(),
+    ] {
+        acl(&["+a", "everyone deny delete"], &path);
+        admit().unwrap();
+        acl(&["+a", "everyone allow write"], &path);
+        assert!(matches!(admit(), Err(MountError::SharedAcl)), "{path:?}");
+        acl(&["-N"], &path);
+    }
+    admit().unwrap();
+}

@@ -14,7 +14,7 @@ pub(crate) mod core;
 pub mod daemon_exit;
 #[cfg(target_os = "linux")]
 pub(crate) mod folder_host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod folder_proxy;
 pub mod sandbox_daemon;
 pub(crate) mod sealed;
@@ -64,7 +64,7 @@ pub fn try_fuse_server_early() -> Option<i32> {
 
 /// Entry point of the per-run folder proxy exec (`__folder-proxy`) only.
 /// Returns the exit code: 0 for an orderly end, 3 for a stream fault.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 #[doc(hidden)]
 pub fn run_inherited_folder_proxy() -> std::io::Result<i32> {
     folder_proxy::run_inherited()

@@ -1002,7 +1002,8 @@ mod registration_tests {
     }
 
     /// R7 rev 3: no fixed cap, mixed and writable folders, only with
-    /// `worker.seal` and a boundary.
+    /// `worker.seal` and a boundary. A Mac (the VM alone) gets every limit
+    /// too: no cut.
     #[test]
     fn adapter_info_states_the_seal_limits_with_worker_seal() {
         let limits = |overlay, b: Vec<&'static str>, sealed| {
@@ -1012,6 +1013,7 @@ mod registration_tests {
         let all = serde_json::json!({"files": null, "folders": null, "mixed": true, "writable_folders": true});
         assert_eq!(limits(true, vec!["vm", "jail"], true), all);
         assert_eq!(limits(true, vec!["jail"], true), all);
+        assert_eq!(limits(true, vec!["vm"], true), all);
         assert_eq!(limits(true, vec!["vm"], false), serde_json::Value::Null);
         assert_eq!(limits(false, vec!["vm"], true), serde_json::Value::Null);
         assert_eq!(limits(true, vec![], true), serde_json::Value::Null);

@@ -5,10 +5,17 @@
 //! revocation and explicit drain. Neither a socket nor drain proves install.
 
 mod client;
+#[cfg(target_os = "macos")]
+mod end;
 mod export;
 mod host;
 
 pub(crate) use client::Client;
+#[cfg(sealed_hvf)]
+pub(crate) use client::require_idle;
+#[cfg(sealed_hvf)]
+pub(crate) use end::prove as prove_end;
+#[cfg_attr(sealed_hvf, allow(unused_imports))] // R8: the macOS manager lands with D.
 pub(crate) use host::Owner;
 
 /// Raise this process's soft `RLIMIT_NOFILE` to its hard limit before the
@@ -25,6 +32,12 @@ pub(crate) fn reserve_descriptors(files: usize) -> std::io::Result<()> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // macOS: the kernel holds no more than `kern.maxfilesperproc` whatever
+    // the hard limit says (often unlimited), and clamps a higher soft one.
+    #[cfg(target_os = "macos")]
+    {
+        limit.rlim_max = limit.rlim_max.min(max_files_per_process()?);
+    }
     let soft = raised(limit.rlim_cur, limit.rlim_max, files)?;
     if soft != limit.rlim_cur {
         limit.rlim_cur = soft;
@@ -34,6 +47,26 @@ pub(crate) fn reserve_descriptors(files: usize) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn max_files_per_process() -> std::io::Result<libc::rlim_t> {
+    let mut max: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>();
+    // SAFETY: a C name and an int-sized output with its length.
+    if unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut max).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    libc::rlim_t::try_from(max).map_err(|_| std::io::Error::other("kern.maxfilesperproc"))
 }
 
 /// The new soft limit (the hard one), or the refusal.
@@ -78,6 +111,11 @@ mod limit_tests {
             unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) },
             0
         );
+        // macOS: the kernel's per-process cap bounds the hard limit.
+        #[cfg(target_os = "macos")]
+        {
+            before.rlim_max = before.rlim_max.min(max_files_per_process().unwrap());
+        }
         if before.rlim_max >= 2 * 1024 + 256 {
             reserve_descriptors(1024).unwrap();
             let mut after = before;

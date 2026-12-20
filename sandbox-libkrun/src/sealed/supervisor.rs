@@ -389,6 +389,12 @@ impl Link {
                     ended = Some(code);
                     parent = Some(next);
                 }
+                // P42 (macOS): a typed end; the boot owner exits with its code.
+                Ok((next, control::Next::MemoryOver(over))) => {
+                    tracing::warn!(reason = %over, "sealed run ended by the memory watchdog");
+                    ended = Some(control::MEMORY_OVER_EXIT);
+                    parent = Some(next);
+                }
                 // EOF between pages: while live, the run's own end or a lost
                 // stream, which its exit tells apart; after the stop, its end.
                 Err(control::Error::Disconnected) => {
