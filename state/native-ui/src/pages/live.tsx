@@ -33,7 +33,7 @@ import { beat, beatSoon, feed, live, useLive } from '../live'
 import { go } from '../nav'
 import { type ChangeRow, changeRows } from '../rows'
 
-/** Scopes offered as a filter: the most active ones. */
+/** Scopes offered as a filter: those listed, the most active first. */
 const MAX_CHIPS = 20
 
 /** The kinds of change the header's filter shows, as its menu says them. */
@@ -82,6 +82,11 @@ export function LivePage() {
     beat()
     return feed.waiting(scope(), kind())
   })
+  /** Something is listed or held: there is no first write to wait for. */
+  const heard = createMemo(() => {
+    beat()
+    return feed.list().length > 0 || feed.waiting() > 0
+  })
   const dropped = createMemo(() => {
     beat()
     return feed.dropped
@@ -89,7 +94,7 @@ export function LivePage() {
   const scopes = createMemo(
     () => {
       beat()
-      const active = feed.scopes().slice(0, MAX_CHIPS)
+      const active = feed.listedScopes().slice(0, MAX_CHIPS)
       const mine = scope()
       return mine !== null && !active.includes(mine) ? [mine, ...active] : active
     },
@@ -123,9 +128,11 @@ export function LivePage() {
           <Show
             when={minute()}
             fallback={
-              <Text testTag="live-rate" role="body" tone="secondary" weight={1}>
-                Waiting for the first write
-              </Text>
+              <Show when={!heard()} fallback={<Column weight={1} />}>
+                <Text testTag="live-rate" role="body" tone="secondary" weight={1}>
+                  Waiting for the first write
+                </Text>
+              </Show>
             }
           >
             <Row align="end" gap={8} weight={1}>

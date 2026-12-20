@@ -69,6 +69,23 @@ describe('the live feed', () => {
     ])
   })
 
+  it('after a time unwatched, its chips are the scopes listed and it no longer waits', async () => {
+    const { host, fake } = await start({ page: 'live' })
+    await fake.write('orders', '4801', 1)
+    await fake.write('payments', 'cursor', 'evt_9KBX')
+    await host.tick(500)
+    await host.env({ visible: false })
+    await host.tick(60_000)
+    await host.env({ visible: true })
+    await host.tick(500)
+    // Counts start over, the rows stay: the page says nothing of a rate, and waits for nothing.
+    expect(host.items('changes')).toHaveLength(2)
+    expect(host.findAll('live-rate').map((n) => n.props?.text)).not.toContain('Waiting for the first write')
+    await fake.write('sessions', 'u_77c1', undefined, 'auth::logout')
+    await host.tick(500)
+    expect(host.findAll('scope-chip').map((n) => n.props?.text)).toEqual(['sessions', 'payments', 'orders'])
+  })
+
   it('opens the key of a change', async () => {
     const { host, fake } = await start({ page: 'live', params: { scope: 'orders' } })
     await fake.write('orders', '4802', 5)

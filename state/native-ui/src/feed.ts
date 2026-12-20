@@ -423,6 +423,21 @@ export class Feed {
     return [...this.pulses].sort((a, b) => b[1].changes - a[1].changes || b[1].last - a[1].last).map(([name]) => name)
   }
 
+  /**
+   * The scopes of the changes listed or held: the most active since it began
+   * to watch this time first, then the others by their latest change.
+   */
+  listedScopes(): string[] {
+    const out = this.scopes()
+    const seen = new Set(out)
+    for (const row of [...this.held, ...this.rows]) {
+      if (seen.has(row.scope)) continue
+      seen.add(row.scope)
+      out.push(row.scope)
+    }
+    return out
+  }
+
   /** Writes in the minute up to now, or since it began to watch when that is less. */
   rate(now: number): { writes: number; seconds: number } {
     const from = now - WINDOW * SECOND
