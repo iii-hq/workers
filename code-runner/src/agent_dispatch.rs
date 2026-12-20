@@ -137,6 +137,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
                 "cron::state::",
                 // The cron worker's side of a schedule an agent made.
                 "harness::schedules::",
+                // `call` runs a function as any session, and `resolve` lets go
+                // a call that waits for the person.
+                "harness::function::",
             ],
         )
         || [

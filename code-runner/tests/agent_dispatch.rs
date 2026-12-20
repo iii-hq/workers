@@ -27,6 +27,8 @@ const FORBIDDEN: &[&str] = &[
     "harness::state::compare-and-set",
     "laptop::harness::state::compare-and-set",
     "harness::schedules::fire",
+    "harness::function::call",
+    "harness::function::resolve",
     "cron::state::get",
     "cron::state::list",
     "cron::state::compare-and-set",
