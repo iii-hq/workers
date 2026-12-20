@@ -40,8 +40,7 @@ import { useChannel } from './live'
 import type { Pin } from './pins'
 import { createScope } from './scope'
 
-/** The header of a widget, as the host draws it. */
-const HEADER = 44
+// `useWidget().box()` is the body's box, under the header the host draws.
 
 const usePinned = (pin: Pin): Pinned =>
   usePin(
@@ -87,8 +86,7 @@ function PinView() {
   return (
     <Widget
       testTag="pin-widget"
-      title={which()?.key}
-      subtitle={which()?.scope}
+      title={which()?.scope}
       open={which() ? 'key' : 'root'}
       openParams={which() ? { scope: which()?.scope ?? '', key: which()?.key ?? '' } : undefined}
     >
@@ -101,13 +99,21 @@ function PinView() {
           </Show>
         }
       >
-        {(mine) => <PinBody pin={mine} />}
+        {(mine) => (
+          <Column gap={4} weight={1}>
+            <Text testTag="widget-key" role="title" maxLines={1} overflow="middle">
+              {mine.key}
+            </Text>
+            <PinBody pin={mine} small={w.size() === 'S'} />
+          </Column>
+        )}
       </Show>
     </Widget>
   )
 }
 
-function PinBody(props: { pin: Pin }) {
+/** `small`: a switch's share in words only, no slider. */
+function PinBody(props: { pin: Pin; small: boolean }) {
   const pinned = usePinned(props.pin)
   const line = useSeries(pinned)
   const figure = () => {
@@ -128,7 +134,7 @@ function PinBody(props: { pin: Pin }) {
         </Column>
       </Match>
       <Match when={pinned.control()?.kind === 'switch'}>
-        <Flag pin={props.pin} pinned={pinned} slider />
+        <Flag pin={props.pin} pinned={pinned} slider={!props.small} />
       </Match>
     </Choose>
   )
@@ -225,7 +231,8 @@ export const flags = defineWidget({
   view: FlagsView,
 })
 
-const FLAG_ROW = 60
+/** Its name and its state in words, beside the switch. */
+const FLAG_ROW = 56
 
 function FlagsView() {
   void loadDevice()
@@ -233,31 +240,34 @@ function FlagsView() {
   const all = mapArray(pins, (mine) => ({ pin: mine, pinned: usePinned(mine) }))
   const switches = createMemo(() => all().filter((one) => one.pinned.control()?.kind === 'switch'))
   const reading = () => all().some((one) => one.pinned.value.held().status === 'loading')
-  const fit = () => Math.max(1, Math.floor((w.box().h - HEADER) / FLAG_ROW))
+  // Whole rows only: a widget never shows half of one.
+  const fit = () => Math.floor(w.box().h / FLAG_ROW)
   const left = () => switches().length - fit()
   return (
-    <Widget testTag="flags-widget" badge={left() > 0 ? `${left()} more` : undefined} open="root">
-      <Column>
-        <For
-          each={switches().slice(0, fit())}
-          fallback={
-            <Show when={pinsReady() && !reading()}>
-              <Hint>Pin a flag in State, a yes or no, to turn it on and off here.</Hint>
-            </Show>
-          }
-        >
-          {(one, i) => (
-            <Column>
-              <Show when={i() > 0}>
-                <Divider />
-              </Show>
-              <Column height={FLAG_ROW - 1} justify="center">
-                <Flag pin={one.pin} pinned={one.pinned} name />
+    <Widget testTag="flags-widget" badge={left() > 0 ? `${count(left())} more` : undefined} open="root">
+      <Show
+        when={switches().length}
+        fallback={
+          <Show when={pinsReady() && !reading()}>
+            <Hint>Pin a flag in State, a yes or no, to turn it on and off here.</Hint>
+          </Show>
+        }
+      >
+        <Column>
+          <For each={switches().slice(0, fit())}>
+            {(one, i) => (
+              <Column>
+                <Show when={i() > 0}>
+                  <Divider />
+                </Show>
+                <Column height={FLAG_ROW - 1} justify="center">
+                  <Flag pin={one.pin} pinned={one.pinned} name />
+                </Column>
               </Column>
-            </Column>
-          )}
-        </For>
-      </Column>
+            )}
+          </For>
+        </Column>
+      </Show>
     </Widget>
   )
 }
@@ -285,8 +295,12 @@ export const live = defineWidget({
   view: LiveView,
 })
 
+/** Two lines: the key, and who wrote it. */
 const CHANGE_ROW = 48
+/** The chart's height, and how far it gives way to a row. */
 const CHART = 72
+const LEAST_CHART = 40
+const GAP = 8
 
 function LiveView() {
   const w = useWidget<typeof live>()
@@ -327,11 +341,16 @@ function LiveView() {
     const { value, unit } = rateText(feed().rate(Date.now()))
     return `${value} ${unit}`
   })
+  // Whole rows only: as many as fit under the chart, and the chart gives way
+  // for the first one when none does.
   const rows = createMemo(() => {
     beat()
-    const room = Math.max(1, Math.floor((w.box().h - HEADER - CHART - 8) / CHANGE_ROW))
-    return feed().list().slice(0, room)
+    const under = (chart: number) => Math.max(0, Math.floor((w.box().h - chart - GAP) / CHANGE_ROW))
+    return feed()
+      .list()
+      .slice(0, under(CHART) || Math.min(1, under(LEAST_CHART)))
   })
+  const chart = () => Math.max(0, Math.min(CHART, w.box().h - (rows().length ? GAP : 0) - rows().length * CHANGE_ROW))
   const bars = () => {
     const at = now()
     return at ? at.updated.map((n, i) => n + at.created[i] + at.deleted[i]) : []
@@ -352,17 +371,17 @@ function LiveView() {
         }
       >
         {(minute) => (
-          <Column gap={8} weight={1}>
+          <Column gap={GAP} weight={1}>
             <Chart
               testTag="live-bars"
               kind="bar"
-              height={CHART}
+              height={chart()}
               series={[bars()]}
               tones={['muted']}
               live={{ at: minute().at, every: 1000 }}
               a11yLabel="Writes by second, the last minute"
             />
-            <Column>
+            <Column visible={rows().length > 0}>
               <For each={rows()}>
                 {(row) => (
                   <Column height={CHANGE_ROW} justify="center">
@@ -405,8 +424,9 @@ export const breakdown = defineWidget({
   view: BreakdownView,
 })
 
+/** At least, and the rows share what is left of the height. */
 const PART_ROW = 36
-const TOTAL = 48
+const TOTAL = 56
 
 function BreakdownView() {
   const w = useWidget<typeof breakdown>()
@@ -467,19 +487,19 @@ function Parts(props: { scope: string; field: string; height: number; say: (head
       { label: 'no', hue: 'purple', value: no },
     ]
   })
-  const fit = () => Math.max(1, Math.floor((props.height - HEADER - TOTAL) / PART_ROW))
+  const fit = () => Math.max(1, Math.floor((props.height - TOTAL) / PART_ROW))
   createEffect(() => {
     const left = (parts()?.length ?? 0) - fit()
     props.say({
       title: parts() ? `${props.scope}, by ${props.field}` : props.scope,
-      badge: left > 0 ? `${left} more` : undefined,
+      badge: left > 0 ? `${count(left)} more` : undefined,
     })
   })
-  /** What the big number counts: every key, or the ones read; and the ones the bars leave out. */
+  /** What the big number counts, by the scope's name: every key, or the ones read; and the ones the bars leave out. */
   const of = () => {
     const read = data.entries().length
     const without = read - (parts() ?? []).reduce((sum, part) => sum + part.value, 0)
-    const what = data.complete() ? (read === 1 ? 'key' : 'keys') : `first keys of ${count(data.total())}`
+    const what = data.complete() ? props.scope : `of ${count(data.total())} ${props.scope}`
     return without ? `${what}, ${count(without)} without ${props.field}` : what
   }
   const most = () => Math.max(1, ...(parts() ?? []).map((part) => part.value))
@@ -492,28 +512,33 @@ function Parts(props: { scope: string; field: string; height: number; say: (head
   return (
     <Show when={data.loaded() && parts()} fallback={<Hint>{why()}</Hint>}>
       {(list) => (
-        <Column>
+        <Column weight={1}>
           <Row gap={8} align="end" height={TOTAL}>
-            <Text testTag="total" role="title">
+            <Text testTag="total" role="display" maxLines={1}>
               {count(data.entries().length)}
             </Text>
-            <Text testTag="of" role="small" tone="secondary" weight={1} maxLines={1}>
+            <Text testTag="of" tone="secondary" weight={1} maxLines={1} overflow="middle">
               {of()}
             </Text>
           </Row>
           <For each={list().slice(0, fit())}>
-            {(part) => (
-              <Row height={PART_ROW} gap={12} align="center">
-                <Text testTag="part" weight={2} maxLines={1}>
-                  {part.label}
-                </Text>
-                <Column weight={3}>
-                  <Meter values={[part.value]} max={most()} hues={[part.hue]} thickness={12} a11yLabel={part.label} />
-                </Column>
-                <Text testTag="part-count" width={56} align="end">
-                  {count(part.value)}
-                </Text>
-              </Row>
+            {(part, i) => (
+              <Column weight={1}>
+                <Show when={i() > 0}>
+                  <Divider />
+                </Show>
+                <Row weight={1} gap={12} align="center">
+                  <Text testTag="part" weight={2} maxLines={1}>
+                    {part.label}
+                  </Text>
+                  <Column weight={3}>
+                    <Meter values={[part.value]} max={most()} hues={[part.hue]} thickness={12} a11yLabel={part.label} />
+                  </Column>
+                  <Text testTag="part-count" width={56} align="end">
+                    {count(part.value)}
+                  </Text>
+                </Row>
+              </Column>
             )}
           </For>
         </Column>

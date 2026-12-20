@@ -506,10 +506,10 @@ it('a widget keeps its key when another one is unpinned, and no pin gets a numbe
   const { host } = await start({ storage: pins(['counters', 'signups-today'], ['feature-flags', 'maintenance']), ui })
   const inst = await host.mountWidget('pin', { pin: 2 }, { size: 'S', w: 170, h: 170 })
   await host.tick(500)
-  expect(host.prop('pin-widget', 'title')).toBe('maintenance')
+  expect(host.prop('widget-key', 'text')).toBe('maintenance')
   await host.press('pins-edit')
   await host.itemPress('pins', host.keys('pins')[0])
-  expect(host.prop('pin-widget', 'title')).toBe('maintenance')
+  expect(host.prop('widget-key', 'text')).toBe('maintenance')
   // The last one goes too, and the next one is another.
   await host.itemPress('pins', host.keys('pins')[0])
   expect(words(host, 'hint')).toEqual([

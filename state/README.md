@@ -214,7 +214,9 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   pinned keys and, in the last one, of the field chosen for it; without a field
   it shows none. The first one is told its key by the pin's number, which does
   not change when pins move and is not given to another key: after an unpin the
-  widget says so.
+  widget says so. Each draws only whole rows in the body's box the host gives
+  it under its header, and writes its numbers as the person's locale groups
+  them (the scopes the form offers, asked without a locale, as English does).
 
 What is on screen follows the events: of each key, the change with the greatest
 `order` wins, whatever order they are heard in, and nothing is read again. The

@@ -1,13 +1,15 @@
 /** The widgets on the iii app's Home. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
+import { marksOf } from '../src/format'
 import { acme, FakeState, type Json, NOW, start, words } from './fake'
 
 type Any = Record<string, any>
+/** The body's box under the header, as Android gives it on a phone: the cell less 32 dp wide and 58 dp tall. */
 const CELLS = {
-  S: { size: 'S', w: 170, h: 170 },
-  M: { size: 'M', w: 358, h: 170 },
-  L: { size: 'L', w: 358, h: 358 },
+  S: { size: 'S', w: 138, h: 112 },
+  M: { size: 'M', w: 326, h: 112 },
+  L: { size: 'L', w: 326, h: 300 },
 } as const
 
 async function widget(
@@ -36,11 +38,12 @@ describe('a pinned key', () => {
   it('a counter, hearing only of its own key', async () => {
     const { host, fake } = await widget('pin', 'S', {}, pins(['counters', 'signups-today']))
     expect(host.find('pin-widget').props).toMatchObject({
-      title: 'signups-today',
-      subtitle: 'counters',
+      title: 'counters',
       open: 'key',
       openParams: { scope: 'counters', key: 'signups-today' },
     })
+    expect(host.prop('pin-widget', 'subtitle') ?? null).toBeNull()
+    expect(host.prop('widget-key', 'text')).toBe('signups-today')
     expect(filters(host)).toEqual([{ 'input.scope': { $eq: 'counters' }, 'input.key': { $eq: 'signups-today' } }])
     expect(host.prop('figure', 'text')).toBe('128')
     await fake.write('counters', 'signups-today', 130)
@@ -55,6 +58,18 @@ describe('a pinned key', () => {
     expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: true, rollout: 60 })
     await host.toggle('flag')
     expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: false, rollout: 60 })
+  })
+
+  it('at S, a flag is its scope above, its key big and its share in words, without the slider', async () => {
+    const flag = pins(['feature-flags', 'checkout-v2'])
+    const { host } = await widget('pin', 'S', {}, flag)
+    expect(host.prop('pin-widget', 'title')).toBe('feature-flags')
+    expect([host.prop('widget-key', 'text'), host.prop('widget-key', 'role')]).toEqual(['checkout-v2', 'title'])
+    expect(host.prop('flag-said', 'text')).toBe('On for 25%')
+    expect(host.findAll('flag-share')).toHaveLength(0)
+    expect(host.findAll('flag')).toHaveLength(1)
+    const wider = await widget('pin', 'M', {}, flag)
+    expect(wider.host.findAll('flag-share')).toHaveLength(1)
   })
 
   it('a value of several fields, and a key that is gone', async () => {
@@ -80,7 +95,7 @@ describe('a pinned key', () => {
     // Number 1 went, and the others moved up.
     const left = storage(3, pin('maintenance', 3), pin('checkout-v2', 2))
     const { host } = await widget('pin', 'S', { pin: 2 }, left)
-    expect(host.prop('pin-widget', 'title')).toBe('checkout-v2')
+    expect(host.prop('widget-key', 'text')).toBe('checkout-v2')
     const gone = await widget('pin', 'S', { pin: 1 }, left)
     expect(gone.host.findAll('flag')).toHaveLength(0)
     expect(words(gone.host, 'hint')).toEqual([
@@ -158,6 +173,23 @@ describe('live', () => {
     expect(host.messages.join('')).not.toContain('hunter2')
   })
 
+  it('draws only whole rows, from the body it has', async () => {
+    const drawn = async (size: 'M' | 'L') => {
+      const { host, fake } = await widget('live', size)
+      for (const key of ['4821', '4822', '4823', '4824', '4825', '4826']) {
+        await fake.write('orders', key, { n: 1 }, 'checkout::start')
+      }
+      await host.tick(1000)
+      const rows = host.findAll('changed').length
+      const chart = host.prop('live-bars', 'height') as number
+      return { rows, chart, used: chart + (rows ? 8 : 0) + rows * 48 }
+    }
+    // M: 112 dp under the header; the chart gives way for one row, whole.
+    expect(await drawn('M')).toEqual({ rows: 1, chart: 56, used: 112 })
+    // L: the chart as it is, and the rows that fit under it.
+    expect(await drawn('L')).toEqual({ rows: 4, chart: 72, used: 272 })
+  })
+
   it('of one scope', async () => {
     const { host } = await widget('live', 'M', { of: 'scope' })
     expect(words(host, 'hint')).toEqual(["Choose the scope in the widget's settings."])
@@ -189,6 +221,11 @@ describe('the breakdown', () => {
     const { host, fake } = await widget('breakdown', 'L', { scope: 'orders', field: 'status' })
     expect(host.prop('breakdown-widget', 'title')).toBe('orders, by status')
     expect(host.prop('total', 'text')).toBe('30')
+    // The count big, by the scope's name, and the rows over the height, a hairline between them.
+    expect([host.prop('total', 'role'), host.prop('of', 'text')]).toEqual(['display', 'orders'])
+    const parts = host.findAll('part').length
+    expect(parts).toBeGreaterThan(1)
+    expect(host.findAll({ type: 'Divider' })).toHaveLength(parts - 1)
     const shown = () => {
       const counts = host.findAll('part-count').map((n) => n.props?.text)
       return Object.fromEntries(host.findAll('part').map((n, i) => [n.props?.text, counts[i]]))
@@ -213,7 +250,19 @@ describe('the breakdown', () => {
     await fake.write('orders', '4809', 'not an order')
     await host.tick(1000)
     expect(host.prop('breakdown-widget', 'badge')).toMatch(/^\d more$/)
-    expect(host.prop('of', 'text')).toBe('keys, 1 without status')
+    expect(host.prop('of', 'text')).toBe('orders, 1 without status')
+  })
+
+  it('writes its numbers as the locale of the person does', async () => {
+    const orders = Array.from({ length: 1204 }, (_, i) => [`o${i}`, { status: i % 2 ? 'paid' : 'shipped' }])
+    const fake = new FakeState().put('orders', Object.fromEntries(orders))
+    const { host } = await widget('breakdown', 'L', { scope: 'orders', field: 'status' }, { fake })
+    const said = () => [host.prop('total', 'text'), ...host.findAll('part-count').map((n) => n.props?.text)]
+    expect(said()).toEqual(['1,204', '602', '602'])
+    await host.env({ locale: 'pt-BR' })
+    expect(said()).toEqual(['1.204', '602', '602'])
+    await host.env({ locale: 'fr-FR' })
+    expect(said()[0]).toBe('1\u202f204')
   })
 
   it('shows nothing of a scope until the person chose the field', async () => {
@@ -239,5 +288,22 @@ describe('the breakdown', () => {
     expect(await why({ scope: 'orders', field: 'status' }, bad)).toEqual([
       'It could not be read. Failed to read entries: io',
     ])
+  })
+})
+
+describe('numbers in words', () => {
+  it('group as the locale does', () => {
+    const group = (locale: string) => marksOf(locale).group
+    expect(['en-US', 'pt-BR', 'de-DE', 'de-CH', 'sv-SE', 'es-MX', 'xx'].map(group)).toEqual([
+      ',',
+      '.',
+      '.',
+      '’',
+      '\u00a0',
+      ',',
+      ',',
+    ])
+    // Spanish and Polish leave four digits together.
+    expect([marksOf('es-ES').from, marksOf('pl-PL').from, marksOf('pt-BR').from]).toEqual([5, 5, 4])
   })
 })

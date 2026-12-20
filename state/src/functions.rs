@@ -877,13 +877,27 @@ fn scope_options(mut scopes: Vec<StateScope>) -> Vec<StateScopeOption> {
         .map(|scope| StateScopeOption {
             detail: format!(
                 "{} {}",
-                scope.keys,
+                grouped(scope.keys),
                 if scope.keys == 1 { "key" } else { "keys" }
             ),
             label: scope.name.clone(),
             value: scope.name,
         })
         .collect()
+}
+
+/// `1205` as `1,205`. The host asks for the options without the person's
+/// locale, so the thousands are apart as in English.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// Input for [`CLAIM_NAMESPACE_ID`]. The handler resolves the caller (see
@@ -1281,6 +1295,28 @@ mod private_namespace_tests {
         let names: Vec<&str> = options.iter().take(3).map(|o| o.value.as_str()).collect();
         assert_eq!(names, ["s98", "s99", "s96"], "a tie goes by name");
         assert_eq!(options[0].detail, "49 keys");
+    }
+
+    #[test]
+    fn scope_options_write_their_counts_with_the_thousands_apart() {
+        let details: Vec<String> = [1_205u64, 1, 999, 1_000, 1_234_567]
+            .into_iter()
+            .map(|keys| StateScope {
+                name: format!("s{keys}"),
+                keys,
+            })
+            .map(|scope| scope_options(vec![scope]).remove(0).detail)
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "1,205 keys",
+                "1 key",
+                "999 keys",
+                "1,000 keys",
+                "1,234,567 keys"
+            ]
+        );
     }
 
     #[test]
