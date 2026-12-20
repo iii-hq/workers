@@ -5,7 +5,8 @@
 //! State serves them through `cron::state::get`, `list` and
 //! `compare-and-set`. The last is the only way to write, so two writers never
 //! overwrite each other, and with `durable` it answers once the scope is on
-//! disk. There is no delete: a deleted key holds `null`.
+//! disk. Writing `null` deletes: State removes the key, and an older one keeps
+//! it with a `null`. Nothing here tells the two apart, and nothing else does.
 
 use std::sync::Arc;
 use std::time::Duration;

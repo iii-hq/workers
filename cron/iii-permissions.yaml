@@ -13,7 +13,8 @@ rules:
   - '!cron::native-ui'
   - '!cron::schedules::options'
   # Reading what is scheduled, what it did, and what an expression would do,
-  # is safe. `create`, `run`, `update`, `pause`, `resume` and `delete` ask.
+  # is safe. `create`, `run`, `update`, `pause`, `resume`, `skip` and `delete`
+  # ask.
   - cron::schedules::list
   - cron::schedules::get
   - cron::schedules::fires

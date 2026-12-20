@@ -193,6 +193,9 @@ pub struct Definition {
     /// Since when its fires count: when it was made, resumed, or last given
     /// other times. Nothing before it was missed.
     pub armed_at: i64,
+    /// The revision that gave it the expression and the timezone it has.
+    #[serde(default)]
+    pub times_revision: u64,
 }
 
 /// The fields of a schedule as they are asked for, for a new one or over one
@@ -253,6 +256,7 @@ impl Definition {
             created_at: now_ms,
             updated_at: now_ms,
             armed_at: now_ms,
+            times_revision: 1,
         };
         definition.tidy();
         definition.check()?;
@@ -301,6 +305,9 @@ impl Definition {
             sent => sent.flatten(),
         };
         let other_times = next.expression != self.expression || next.timezone != self.timezone;
+        if other_times {
+            next.times_revision = next.revision;
+        }
         if other_times || (next.enabled && !self.enabled) {
             next.armed_at = next.updated_at;
         }
@@ -506,6 +513,7 @@ mod tests {
                 "created_at": now().timestamp_millis(),
                 "updated_at": now().timestamp_millis(),
                 "armed_at": now().timestamp_millis(),
+                "times_revision": 1,
             })
         );
         let read: Definition =
@@ -666,6 +674,12 @@ mod tests {
         }));
         let paused = definition.paused(later);
         assert!(!paused.enabled && paused.armed_at == definition.armed_at);
+        let moved = Wanted {
+            expression: Some("0 0 10 * * Mon-Fri".to_string()),
+            ..Wanted::default()
+        };
+        let moved = paused.changed(moved, later).unwrap();
+        assert_eq!((paused.times_revision, moved.times_revision), (1, 3));
         let on = Wanted {
             enabled: Some(true),
             ..Wanted::default()

@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
 use crate::keeper::{
-    ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Written,
+    Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Written,
 };
-use crate::log::{Hour, Run, RunStatus, Totals};
+use crate::log::{Asker, Hour, Run, RunStatus, Totals};
 use crate::schedules::{Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
 
 pub const GET_FN: &str = "cron::schedules::get";
@@ -24,6 +24,7 @@ pub const CREATE_FN: &str = "cron::schedules::create";
 pub const UPDATE_FN: &str = "cron::schedules::update";
 pub const PAUSE_FN: &str = "cron::schedules::pause";
 pub const RESUME_FN: &str = "cron::schedules::resume";
+pub const SKIP_FN: &str = "cron::schedules::skip";
 pub const DELETE_FN: &str = "cron::schedules::delete";
 pub const RUN_FN: &str = "cron::schedules::run";
 pub const RUNS_LIST_FN: &str = "cron::runs::list";
@@ -52,6 +53,12 @@ pub const RESUME_DESCRIPTION: &str = "Have a paused schedule fire again, from it
      durable }. What passed while it was paused was not missed. With revision, it fails with \
      REVISION_CONFLICT when the schedule changed since it was read.";
 
+pub const SKIP_DESCRIPTION: &str = "Have a saved schedule not run at its next time, and run as usual after it: { id, scheduled_at, \
+     undo? } -> { schedule, durable }. scheduled_at is that time, epoch ms: the schedule's \
+     next_at. Then its skipped_at is that time and its next_at the one after. One time at a \
+     time; undo: true runs it after all. INVALID_SKIP when it is not the next time or the \
+     schedule is paused, TOO_LATE once it has come.";
+
 pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: { id } -> { deleted: true, id }. A run in progress \
      goes on.";
 
@@ -60,20 +67,20 @@ pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it i
 
 pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
-     'interrupted' | 'skipped' | 'missed', with error when it did not go well; its id is its \
-     trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
+     'interrupted' | 'skipped' | 'missed', with error when it did not go well, and skipped_by \
+     when somebody asked to skip it; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
      one in code or from a chat, runs are the ticks sent since the worker started (status \
      'sent'): they do not say how it went.";
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
-     status, scheduled_at?, started_at?, took_ms?, late?, count?, until? } }. One without \
+     status, scheduled_at?, started_at?, took_ms?, late?, count?, until?, on_request? } }. One without \
      scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
      schedule's name, why a run failed or the chat it went to: read those with \
      cron::schedules::get and cron::runs::list. Only the cron worker calls it.";
 
 pub const ON_SCHEDULE_CHANGED_DESCRIPTION: &str = "A schedule was made, changed or deleted: { change: 'created' | 'updated' | 'paused' | \
-     'resumed' | 'deleted', id, revision?, enabled?, next_at? }, or { change: 'ready' } once the \
-     saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
+     'resumed' | 'skipped' | 'unskipped' | 'deleted', id, revision?, enabled?, next_at?, \
+     skipped_at? }, or { change: 'ready' } once the saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
      cron::schedules::get. Only the cron worker calls it.";
 
 const DEFAULT_RUNS: usize = 50;
@@ -211,6 +218,19 @@ pub struct RunRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SkipRequest {
+    /// The schedule's id.
+    pub id: String,
+    /// The time not to run at, epoch ms: the schedule's `next_at`.
+    pub scheduled_at: i64,
+    /// Runs it after all.
+    #[serde(default)]
+    pub undo: bool,
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ResumeRequest {
     /// The schedule's id.
     pub id: String,
@@ -327,6 +347,20 @@ fn calling_agent() -> Result<Option<String>, Error> {
     checked_agent(metadata.as_ref())
 }
 
+/// Whose call this is, for a person to read: an agent of a chat, or the
+/// worker that calls.
+fn asker(session: Option<&Value>) -> Asker {
+    let session_id = session.and_then(Value::as_str).map(str::to_string);
+    let name = match session_id {
+        Some(_) => Some("agent".to_string()),
+        None => caller(),
+    };
+    Asker {
+        name: name.unwrap_or_else(|| "unknown".to_string()),
+        session_id,
+    }
+}
+
 /// Runs `runs[start..]`, at most `limit`, and where the next page starts.
 fn page(runs: Vec<Run>, before: Option<&str>, limit: usize) -> (Vec<Run>, Option<String>) {
     let start = match before {
@@ -408,6 +442,19 @@ impl Manager {
             .keeper
             .update(&request.id, request.revision, wanted)
             .await?;
+        self.answer(written, request.viewer_timezone.as_deref())
+    }
+
+    /// Like a pause it changes nothing of what is called, so an agent's call
+    /// needs no check of the harness.
+    async fn skip(&self, request: SkipRequest) -> Result<ScheduleResponse, Error> {
+        let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
+        let ask = Ask {
+            at: request.scheduled_at,
+            undo: request.undo,
+            by: asker(metadata.as_ref().map(|metadata| &metadata[SESSION_STAMP])),
+        };
+        let written = self.keeper.skip(&request.id, &ask).await?;
         self.answer(written, request.viewer_timezone.as_deref())
     }
 
@@ -514,6 +561,11 @@ pub fn register(
                 let written = manager.keeper.resume(&request.id, request.revision).await?;
                 manager.answer(written, request.viewer_timezone.as_deref())
             }
+        ),
+        serve!(
+            SKIP_FN,
+            SKIP_DESCRIPTION,
+            |manager, request: SkipRequest| manager.skip(request).await
         ),
         serve!(
             DELETE_FN,

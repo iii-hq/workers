@@ -106,8 +106,13 @@ Reach for it when:
 You may schedule only what you may call without asking: the target is checked
 when you save it and again at each run. A target that needs approval is refused,
 since nobody is there to approve it at 3 am. To be woken yourself, use
-`harness::observe` on `cron::on-tick`. `update`, `pause`, `resume` and `delete`
-change a schedule that may be a person's, so the person is asked.
+`harness::observe` on `cron::on-tick`. `update`, `pause`, `resume`, `skip` and
+`delete` change a schedule that may be a person's, so the person is asked.
+
+"Not tonight" is `cron::schedules::skip { id, scheduled_at }` with the
+schedule's `next_at`: that one time does not run and the ones after it do.
+`undo: true` takes it back until the time comes. A pause would stop all of them
+until somebody resumes it.
 
 `cron::schedules::run { id }` runs one now; `cron::runs::list { id }` says how
 its runs went: `failed` and `blocked` carry the reason in `error`, and

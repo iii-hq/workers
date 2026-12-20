@@ -91,6 +91,10 @@ pub fn build_manifest() -> ModuleManifest {
                 manage::RESUME_FN,
                 manage::RESUME_DESCRIPTION,
             ),
+            function::<manage::SkipRequest, manage::ScheduleResponse>(
+                manage::SKIP_FN,
+                manage::SKIP_DESCRIPTION,
+            ),
             function::<manage::IdRequest, manage::DeleteResponse>(
                 manage::DELETE_FN,
                 manage::DELETE_DESCRIPTION,
@@ -154,6 +158,10 @@ mod tests {
             ),
             ("cron::schedules::update", serde_json::json!(["id"])),
             ("cron::schedules::resume", serde_json::json!(["id"])),
+            (
+                "cron::schedules::skip",
+                serde_json::json!(["id", "scheduled_at"]),
+            ),
             ("cron::schedules::delete", serde_json::json!(["id"])),
             ("cron::schedules::options", serde_json::json!(null)),
             ("cron::runs::list", serde_json::json!(["id"])),

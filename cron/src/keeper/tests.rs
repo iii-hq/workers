@@ -12,6 +12,8 @@ use super::*;
 use crate::bus::Answer;
 use crate::definition::{FunctionWork, Work};
 
+mod skip;
+
 #[derive(Clone, Copy, PartialEq)]
 enum StateIs {
     Up,
@@ -28,6 +30,8 @@ struct World {
     stored: Mutex<HashMap<(String, String), Value>>,
     /// What State adds to the answer of a durable write.
     says: Mutex<Value>,
+    /// An older State: a deleted key stays, with a `null`.
+    keeps_nulls: AtomicBool,
     connected: AtomicBool,
     targets: Mutex<HashMap<String, Target>>,
     calls: Mutex<Vec<Outgoing>>,
@@ -48,6 +52,7 @@ impl World {
             state: Mutex::new(StateIs::Up),
             stored: Mutex::default(),
             says: Mutex::new(json!({ "durable": true })),
+            keeps_nulls: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             targets: Mutex::default(),
             calls: Mutex::default(),
@@ -121,7 +126,10 @@ impl World {
                 let expected = payload.get("expected").cloned().unwrap_or(Value::Null);
                 let swapped = current == expected;
                 let mut answer = json!({ "swapped": swapped });
-                if swapped {
+                let deletes = payload["value"].is_null();
+                if swapped && deletes && !self.keeps_nulls.load(Ordering::SeqCst) {
+                    stored.remove(&key);
+                } else if swapped {
                     stored.insert(key, payload["value"].clone());
                 } else {
                     answer["current"] = current;
@@ -1028,22 +1036,29 @@ async fn the_events_say_ids_times_and_states_and_nothing_else() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_schedule_leaves_nothing_and_stops() {
-    let world = World::new();
-    world.serves(SYNC, Duration::from_millis(500), Ok(Value::Null));
-    let keeper = start(&world).await;
-    let id = create(&keeper, wanted(EVERY_SECOND)).await;
-    until("a run is in progress", || {
-        !log(&keeper, &id).active.is_empty()
-    })
-    .await;
-    keeper.delete(&id).await.unwrap();
-    let called = world.calls_of(SYNC).len();
-    assert_eq!(code(keeper.get(&id)), codes::SCHEDULE_NOT_FOUND);
-    assert_eq!(code(keeper.delete(&id).await), codes::SCHEDULE_NOT_FOUND);
-    tokio::time::sleep(Duration::from_millis(2200)).await;
-    assert_eq!(world.calls_of(SYNC).len(), called);
-    assert!(world.record(SCHEDULES, &id).is_null() && world.record(RUNS, &id).is_null());
-    keeper.shutdown();
+    for keeps_nulls in [false, true] {
+        let world = World::new();
+        world.keeps_nulls.store(keeps_nulls, Ordering::SeqCst);
+        world.serves(SYNC, Duration::from_millis(500), Ok(Value::Null));
+        let keeper = start(&world).await;
+        let id = create(&keeper, wanted(EVERY_SECOND)).await;
+        until("a run is in progress", || {
+            !log(&keeper, &id).active.is_empty()
+        })
+        .await;
+        keeper.delete(&id).await.unwrap();
+        let called = world.calls_of(SYNC).len();
+        assert_eq!(code(keeper.get(&id)), codes::SCHEDULE_NOT_FOUND);
+        assert_eq!(code(keeper.delete(&id).await), codes::SCHEDULE_NOT_FOUND);
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert_eq!(world.calls_of(SYNC).len(), called);
+        assert!(world.record(SCHEDULES, &id).is_null() && world.record(RUNS, &id).is_null());
+        keeper.kill();
+        // Nor does it come back with a restart.
+        let again = start(&world).await;
+        assert!(again.all().is_empty() && again.broken().is_empty());
+        again.shutdown();
+    }
 }
 
 /// Changes what State has behind the worker's back.

@@ -12,6 +12,7 @@
 //! is missed after that; when State is back, every schedule makes up for the
 //! time it was away as it does at boot ([`Keeper::make_up`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -28,7 +29,7 @@ use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
 use crate::definition::{Authority, Definition, Missed, Overlap, Refusal, Wanted};
 use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
-use crate::log::{Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus};
+use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip};
 use crate::records::{RUNS, Records, SCHEDULES, Unavailable};
 use crate::schedules::Store;
 
@@ -47,7 +48,8 @@ pub struct RunEvent {
 /// [`ON_SCHEDULE_CHANGED_FN`]'s event, under the same rule.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ChangeEvent {
-    /// `created`, `updated`, `paused`, `resumed`, `deleted`, or `ready`.
+    /// `created`, `updated`, `paused`, `resumed`, `skipped`, `unskipped`,
+    /// `deleted`, or `ready`.
     pub change: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -57,9 +59,13 @@ pub struct ChangeEvent {
     /// A saved one's, while there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Its next fire, epoch ms. Absent when there is none to come.
+    /// The next fire that will run, epoch ms. Absent when there is none to
+    /// come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_at: Option<i64>,
+    /// The fire to come that will not, if somebody asked to skip one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_at: Option<i64>,
 }
 
 /// The longest sleep between two looks at the wall clock: a computer that
@@ -81,6 +87,10 @@ pub mod codes {
     pub const TOO_MANY_SCHEDULES: &str = "TOO_MANY_SCHEDULES";
     /// What State has for it is not a schedule this worker can run.
     pub const BROKEN_SCHEDULE: &str = "BROKEN_SCHEDULE";
+    /// Not a fire that can be skipped, or whose skip can be undone.
+    pub const INVALID_SKIP: &str = "INVALID_SKIP";
+    /// The time of that fire has come.
+    pub const TOO_LATE: &str = "TOO_LATE";
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -141,6 +151,29 @@ impl Default for Patience {
 pub struct Kept {
     pub definition: Arc<Definition>,
     pub log: Arc<Log>,
+}
+
+impl Kept {
+    /// The fire after `now` that somebody asked to skip, and who did.
+    pub fn skip(&self, now: DateTime<Utc>) -> Option<Skip> {
+        let log = current(&self.definition, &self.log);
+        let skip = log.skip.as_ref()?;
+        let ahead = skip.at > now.timestamp_millis() && expects(&self.definition, &log, skip.at);
+        ahead.then(|| skip.clone())
+    }
+
+    pub fn skipped_at(&self, now: DateTime<Utc>) -> Option<i64> {
+        self.skip(now).map(|skip| skip.at)
+    }
+}
+
+/// What somebody asks of one fire.
+#[derive(Debug, Clone)]
+pub struct Ask {
+    pub at: i64,
+    /// Runs it after all.
+    pub undo: bool,
+    pub by: Asker,
 }
 
 /// A stored record this worker cannot run: something else wrote it, or a
@@ -257,22 +290,54 @@ impl Entry {
         self.deleted.load(Ordering::SeqCst)
     }
 
-    /// Whether a fire at `at` still belongs to the schedule: it is enabled,
-    /// and its times were the ones that named it.
+    /// Whether a fire at `at` still belongs to the schedule.
     fn expects(&self, definition: &Definition, log: &Log, at: i64) -> bool {
-        !self.is_deleted()
-            && definition.enabled
-            && at > definition.armed_at
-            && definition.expires_at.is_none_or(|expires| at < expires)
-            && definition.max_fires.is_none_or(|max| log.fired < max)
+        !self.is_deleted() && expects(definition, log, at)
     }
 
-    /// Its next fire, if it has one to come.
-    fn next_at(&self) -> Option<i64> {
-        let definition = self.definition();
-        let next = definition.cadence().ok()?.next(Utc::now())?;
-        let at = next.timestamp_millis();
-        self.expects(&definition, &self.log(), at).then_some(at)
+    /// The next fire that will run, and the one that somebody asked to skip.
+    fn ahead(&self, now: DateTime<Utc>) -> (Option<i64>, Option<i64>) {
+        let kept = self.kept();
+        if self.is_deleted() {
+            return (None, None);
+        }
+        let skipped = kept.skipped_at(now);
+        let next = kept.definition.cadence().ok().and_then(|cadence| {
+            let next = cadence.next(now)?;
+            match Some(next.timestamp_millis()) == skipped {
+                true => cadence.next(next),
+                false => Some(next),
+            }
+        });
+        let next = next
+            .map(|next| next.timestamp_millis())
+            .filter(|at| self.expects(&kept.definition, &kept.log, *at));
+        (next, skipped)
+    }
+}
+
+/// Whether a fire at `at` belongs to the schedule: it is enabled, its times
+/// were the ones that named it, and it has not ended.
+fn expects(definition: &Definition, log: &Log, at: i64) -> bool {
+    definition.enabled
+        && at > definition.armed_at
+        && definition.expires_at.is_none_or(|expires| at < expires)
+        && definition.max_fires.is_none_or(|max| log.fired < max)
+}
+
+/// The log without a skip that counts for nothing any more: the schedule was
+/// given other times, or that one passed while it was paused.
+fn current<'a>(definition: &Definition, log: &'a Log) -> Cow<'a, Log> {
+    match &log.skip {
+        Some(skip)
+            if skip.times_revision != definition.times_revision
+                || skip.at <= definition.armed_at =>
+        {
+            let mut log = log.clone();
+            log.skip = None;
+            Cow::Owned(log)
+        }
+        _ => Cow::Borrowed(log),
     }
 }
 
@@ -297,8 +362,9 @@ impl Drop for Due<'_> {
 
 /// How a try to take a fire ended.
 enum Claim {
-    Taken(Run),
-    /// Somebody dealt with that time already, or the schedule changed.
+    Taken(Box<Run>),
+    /// Somebody dealt with that time already, or asked to skip it, or the
+    /// schedule changed.
     NotOurs,
     /// State did not answer in time: nothing ran.
     Missed,
@@ -656,7 +722,9 @@ impl Keeper {
             }
             let (log, stored) =
                 Entry::read(&entry.log, |held| (held.value.clone(), held.stored.clone()));
-            let Some(next) = change(&entry.definition(), &log) else {
+            let definition = entry.definition();
+            let log = current(&definition, &log);
+            let Some(next) = change(&definition, &log) else {
                 return Ok(false);
             };
             let value = serde_json::to_value(&next).unwrap_or(Value::Null);
@@ -669,14 +737,22 @@ impl Keeper {
                 self.note_durable(swap.durable);
             }
             if swap.stored(&value) {
+                // The time somebody asked to skip went by.
+                let passed = log
+                    .skip
+                    .as_ref()
+                    .and_then(|skip| next.runs.iter().find(|run| run.id == skip.id))
+                    .cloned();
                 Entry::write(&entry.log, next, value);
+                if let Some(run) = passed {
+                    self.ran(entry, &run);
+                }
                 return Ok(true);
             }
             if swap.current.is_null() && !stored.is_null() {
                 // State lost it (it keeps everything in memory, and
                 // restarted). What ran still ran: write all of it again.
-                let log = Log::clone(&log);
-                Entry::write(&entry.log, log, Value::Null);
+                Entry::write(&entry.log, log.into_owned(), Value::Null);
                 continue;
             }
             // Not what this process last wrote: an answer that was lost, or
@@ -751,7 +827,7 @@ impl Keeper {
             Overlap::Skip => match entry.turn.try_lock() {
                 Ok(turn) => (turn, give_up),
                 Err(_) => {
-                    self.skip(entry, at).await;
+                    self.pass_busy(entry, at).await;
                     return;
                 }
             },
@@ -770,7 +846,7 @@ impl Keeper {
     }
 
     /// A fire came while a run was in progress.
-    async fn skip(&self, entry: &Entry, at: i64) {
+    async fn pass_busy(&self, entry: &Entry, at: i64) {
         let (id, gap_id) = (new_id(), new_id());
         let durable = claims_on_disk(&entry.definition());
         let written = self
@@ -786,7 +862,10 @@ impl Keeper {
                 })?
             })
             .await;
-        if let Ok(true) = written {
+        let asked_for = |run: &Run| run.at() == at && run.skipped_by.is_some();
+        if let Ok(true) = written
+            && !entry.log().runs.iter().any(asked_for)
+        {
             self.ran(entry, &Run::new(id, RunStatus::Skipped, Some(at)));
         }
     }
@@ -803,13 +882,14 @@ impl Keeper {
     /// nobody waits for any more was interrupted, and the fires that passed
     /// were missed, or run once.
     async fn make_up(self: &Arc<Self>, entry: &Arc<Entry>, now: DateTime<Utc>) {
-        let interrupted = self
+        let caught_up = self
             .write_log(entry, true, |definition, log| {
                 let alive = lock(&entry.alive);
-                log.interrupted(|id| alive.contains(id), one_by_one(definition))
+                let settled = log.interrupted(|id| alive.contains(id), one_by_one(definition));
+                past_skip(definition, settled.as_ref().unwrap_or(log), now).or(settled)
             })
             .await;
-        if interrupted.is_err() {
+        if caught_up.is_err() {
             return;
         }
         let definition = entry.definition();
@@ -860,7 +940,7 @@ impl Keeper {
     /// Takes the fire, makes the call, and writes down how it went.
     async fn run(self: &Arc<Self>, entry: &Arc<Entry>, cause: Cause, give_up: DateTime<Utc>) {
         if let Claim::Taken(run) = self.claim(entry, &cause, give_up).await {
-            self.carry_out(entry, cause, run).await;
+            self.carry_out(entry, cause, *run).await;
         }
     }
 
@@ -893,15 +973,19 @@ impl Keeper {
                     }
                     // The fires between the last one dealt with and this one.
                     let missed = gap(definition, log, instant(at - 1));
+                    if log.skips(at) {
+                        return log.passed_over(missed.map(|gap| (gap, gap_id.as_str())));
+                    }
                     log.claimed(&run, missed, &gap_id)
                 })
                 .await;
             match written {
-                Ok(true) => {
-                    let claimed = entry.log().active.iter().find(|r| r.id == run.id).cloned();
-                    return Claim::Taken(claimed.unwrap_or(run));
-                }
-                Ok(false) => {
+                Ok(written) => {
+                    let log = entry.log();
+                    let claimed = log.active.iter().find(|active| active.id == run.id);
+                    if let Some(claimed) = claimed.filter(|_| written) {
+                        return Claim::Taken(Box::new(claimed.clone()));
+                    }
                     lock(&entry.alive).remove(&run.id);
                     return Claim::NotOurs;
                 }
@@ -1182,6 +1266,38 @@ impl Keeper {
         .await
     }
 
+    /// Has one fire not run, or run after all. The schedule stays at its
+    /// revision: a change somebody is making to it is still over what they
+    /// read.
+    pub async fn skip(&self, id: &str, ask: &Ask) -> Outcomes<Written> {
+        let entry = self.entry(id)?;
+        if self.store() != Store::Ready {
+            return Err(self.unavailable());
+        }
+        let run_id = new_id();
+        let decide =
+            |definition: &Definition, log: &Log| asked(definition, log, ask, &run_id, Utc::now());
+        let written = self
+            .write_log(&entry, true, |definition, log| {
+                decide(definition, log).ok().flatten()
+            })
+            .await
+            .map_err(|_| self.uncertain())?;
+        if written {
+            self.changed(if ask.undo { "unskipped" } else { "skipped" }, &entry);
+        } else if entry.is_deleted() {
+            return not_found(id);
+        } else {
+            // Refused, or as it was asked already.
+            let definition = entry.definition();
+            decide(&definition, &current(&definition, &entry.log()))?;
+        }
+        Ok(Written {
+            kept: entry.kept(),
+            durable: self.durable() == Some(true),
+        })
+    }
+
     pub async fn delete(self: &Arc<Self>, id: &str) -> Outcomes<()> {
         let broken = lock(&self.broken).get(id).cloned();
         if let Some(broken) = broken {
@@ -1299,8 +1415,8 @@ impl Keeper {
             };
             match keeper.claim(&entry, &cause, Utc::now()).await {
                 Claim::Taken(run) => {
-                    let _ = told.send(Ok(run.clone()));
-                    keeper.carry_out(&entry, cause, run).await;
+                    let _ = told.send(Ok(Run::clone(&run)));
+                    keeper.carry_out(&entry, cause, *run).await;
                 }
                 Claim::NotOurs | Claim::Missed => {
                     let _ = told.send(Err(keeper.unavailable()));
@@ -1360,12 +1476,14 @@ impl Keeper {
 
     fn changed(&self, change: &str, entry: &Entry) {
         let definition = entry.definition();
+        let (next_at, skipped_at) = entry.ahead(Utc::now());
         self.tell(ChangeEvent {
             change: change.to_string(),
             id: Some(entry.id.clone()),
             revision: Some(definition.revision),
             enabled: (!entry.is_deleted()).then_some(definition.enabled),
-            next_at: entry.next_at(),
+            next_at,
+            skipped_at,
         });
     }
 
@@ -1399,7 +1517,83 @@ fn claims_on_disk(definition: &Definition) -> bool {
     one_by_one(definition) || definition.missed == Missed::RunOnce
 }
 
-/// The fires of `definition` up to `now` that `log` has not dealt with.
+/// The log with the skip that `ask` asks for, or without it. `Ok(None)` when
+/// it is so already.
+fn asked(
+    definition: &Definition,
+    log: &Log,
+    ask: &Ask,
+    run_id: &str,
+    now: DateTime<Utc>,
+) -> Outcomes<Option<Log>> {
+    let on_its_clock = |at: i64| {
+        let at = instant(at).with_timezone(&definition.timezone());
+        at.format("%Y-%m-%d %H:%M:%S %Z").to_string()
+    };
+    if ask.at <= log.last_scheduled_at.unwrap_or(i64::MIN) || ask.at <= now.timestamp_millis() {
+        return refuse(
+            codes::TOO_LATE,
+            format!("the time {} has come already", on_its_clock(ask.at)),
+        );
+    }
+    if let Some(skip) = log.skip.as_ref().filter(|skip| skip.at != ask.at) {
+        return refuse(
+            codes::INVALID_SKIP,
+            format!(
+                "one time is skipped at a time, and it is {}",
+                on_its_clock(skip.at)
+            ),
+        );
+    }
+    if log.skips(ask.at) != ask.undo {
+        return Ok(None);
+    }
+    let mut next = log.clone();
+    if ask.undo {
+        next.skip = None;
+        return Ok(Some(next));
+    }
+    if !definition.enabled {
+        return refuse(codes::INVALID_SKIP, "the schedule is paused: nothing runs");
+    }
+    let coming = definition
+        .cadence()?
+        .next(now)
+        .map(|next| next.timestamp_millis())
+        .filter(|at| expects(definition, log, *at));
+    if coming != Some(ask.at) {
+        let message = coming.map_or_else(
+            || "the schedule has no run to come".to_string(),
+            |at| {
+                format!(
+                    "only the next time can be skipped, which is {at}, {}",
+                    on_its_clock(at)
+                )
+            },
+        );
+        return refuse(codes::INVALID_SKIP, message);
+    }
+    next.skip = Some(Skip {
+        at: ask.at,
+        id: run_id.to_string(),
+        times_revision: definition.times_revision,
+        by: ask.by.clone(),
+    });
+    Ok(Some(next))
+}
+
+/// The log once the fire somebody asked to skip went by. `None` when it has
+/// not, or there are fires before it still to deal with.
+fn past_skip(definition: &Definition, log: &Log, now: DateTime<Utc>) -> Option<Log> {
+    let at = instant(log.skip.as_ref()?.at);
+    let next_to_deal_with = definition.enabled
+        && at <= now
+        && gap(definition, log, at - TimeDelta::seconds(1)).is_none();
+    log.passed_over(None).filter(|_| next_to_deal_with)
+}
+
+/// The fires of `definition` up to `now` that `log` has not dealt with, but
+/// for the one somebody asked to skip.
 fn gap(definition: &Definition, log: &Log, now: DateTime<Utc>) -> Option<Gap> {
     let cadence = definition.cadence().ok()?;
     let since = log
@@ -1409,18 +1603,35 @@ fn gap(definition: &Definition, log: &Log, now: DateTime<Utc>) -> Option<Gap> {
     let until = definition
         .expires_at
         .map_or(now, |expires| now.min(instant(expires - 1)));
-    missed_between(&cadence, instant(since), until)
+    let skipped = log.skip.as_ref().map(|skip| instant(skip.at));
+    missed_between(&cadence, instant(since), until, skipped)
 }
 
-fn missed_between(cadence: &Cadence, since: DateTime<Utc>, until: DateTime<Utc>) -> Option<Gap> {
-    let first = cadence.next(since).filter(|first| *first <= until)?;
+fn missed_between(
+    cadence: &Cadence,
+    since: DateTime<Utc>,
+    until: DateTime<Utc>,
+    skipped: Option<DateTime<Utc>>,
+) -> Option<Gap> {
+    let from = cadence.next(since)?;
+    let mut first = from;
+    if Some(first) == skipped {
+        first = cadence.next(first)?;
+    }
+    if first > until {
+        return None;
+    }
+    let mut last = cadence.last_in(since, until).unwrap_or(first);
+    if Some(last) == skipped {
+        last = cadence
+            .last_in(since, last - TimeDelta::seconds(1))
+            .unwrap_or(first);
+    }
+    let passed_over = u64::from(skipped.is_some_and(|at| from <= at && at <= until));
     Some(Gap {
         first: first.timestamp_millis(),
-        last: cadence
-            .last_in(since, until)
-            .unwrap_or(first)
-            .timestamp_millis(),
-        count: cadence.count(first, until + TimeDelta::milliseconds(1)),
+        last: last.timestamp_millis(),
+        count: cadence.count(from, until + TimeDelta::milliseconds(1)) - passed_over,
     })
 }
 

@@ -231,6 +231,41 @@ async fn a_saved_schedule_runs_and_says_how_it_went() {
     call(&acme, "cron::schedules::resume", read)
         .await
         .expect("resume");
+
+    // The next time is skipped, and then it is not.
+    let next_at = updated["schedule"]["next_at"].clone();
+    let skip = json!({ "id": id, "scheduled_at": next_at });
+    let skipped = call(&acme, "cron::schedules::skip", skip.clone())
+        .await
+        .expect("skip");
+    let row = &skipped["schedule"];
+    assert_eq!(
+        (&row["skipped_at"], &skipped["durable"]),
+        (&next_at, &json!(true))
+    );
+    let day = 86_400_000;
+    let after = next_at.as_i64().unwrap() + day;
+    assert_eq!(row["next_at"], json!(after));
+    let window = json!({ "from": next_at, "to": after + 1, "ids": [id] });
+    let fires = call(&acme, "cron::schedules::fires", window)
+        .await
+        .expect("fires");
+    assert_eq!(fires["schedules"][0]["fires"], json!([after]));
+    let later = json!({ "id": id, "scheduled_at": after });
+    refused_with(
+        call(&acme, "cron::schedules::skip", later).await,
+        "INVALID_SKIP",
+    );
+    let mut undo = skip;
+    undo["undo"] = json!(true);
+    let undone = call(&acme, "cron::schedules::skip", undo)
+        .await
+        .expect("undo");
+    assert_eq!(undone["schedule"]["next_at"], next_at);
+    assert!(undone["schedule"].get("skipped_at").is_none());
+    let past = json!({ "id": id, "scheduled_at": 1 });
+    refused_with(call(&acme, "cron::schedules::skip", past).await, "TOO_LATE");
+
     let deleted = call(&acme, "cron::schedules::delete", json!({ "id": id })).await;
     assert_eq!(
         deleted.expect("delete"),
@@ -246,7 +281,7 @@ async fn a_saved_schedule_runs_and_says_how_it_went() {
         refused_with(gone, "SCHEDULE_NOT_FOUND");
     }
 
-    live.until("every change was told", || async { count(&changes) >= 6 })
+    live.until("every change was told", || async { count(&changes) >= 8 })
         .await;
     let mut told: Vec<String> = changes
         .lock()
@@ -263,7 +298,14 @@ async fn a_saved_schedule_runs_and_says_how_it_went() {
     assert_eq!(
         told,
         [
-            "created", "deleted", "paused", "resumed", "updated", "updated"
+            "created",
+            "deleted",
+            "paused",
+            "resumed",
+            "skipped",
+            "unskipped",
+            "updated",
+            "updated"
         ]
     );
     live.until("both ends of the run were told", || async {
@@ -433,6 +475,24 @@ async fn what_was_answered_as_saved_survives_everything_dying_at_once() {
     let mut late = schedule(&once_in(4));
     late["missed"] = json!("run_once");
     let late = create(&acme, late).await;
+    let mut skipped = schedule(&once_in(4));
+    skipped["missed"] = json!("run_once");
+    let skipped = create(&acme, skipped).await;
+    let next_at = call(&acme, "cron::schedules::get", json!({ "id": skipped }))
+        .await
+        .expect("get")["schedule"]["next_at"]
+        .clone();
+    // By an agent, of a harness that checks no schedule: it is like a pause.
+    let asked = call_stamped(
+        &acme,
+        "cron::schedules::skip",
+        json!({ "id": skipped, "scheduled_at": next_at }),
+        json!({ "__harness_session": "s-1" }),
+    )
+    .await
+    .expect("skip");
+    assert_eq!(asked["schedule"]["skipped_at"], next_at);
+    assert!(asked["schedule"].get("next_at").is_none());
     let missed = create(&acme, schedule(&once_in(4))).await;
     let paused = create(&acme, schedule("* * * * * *")).await;
     call(&acme, "cron::schedules::pause", json!({ "id": paused }))
@@ -452,6 +512,16 @@ async fn what_was_answered_as_saved_survives_everything_dying_at_once() {
     })
     .await;
     assert_eq!(runs(&acme, &late).await["runs"][0]["late"], true);
+    let history = runs(&acme, &skipped).await;
+    let run = &history["runs"][0];
+    assert_eq!(
+        run["skipped_by"],
+        json!({ "name": "agent", "session_id": "s-1" })
+    );
+    assert_eq!(
+        (&run["status"], &run["scheduled_at"]),
+        (&json!("skipped"), &next_at)
+    );
     assert_eq!(count(&calls), 1);
     let got = call(&acme, "cron::schedules::get", json!({ "id": paused }))
         .await

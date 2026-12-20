@@ -173,6 +173,7 @@ iii call cron::schedules::create --json '{
 | `cron::schedules::create { … }` | `{ schedule, durable }` |
 | `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. With `revision`, refused if the schedule changed since it was read. |
 | `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. |
+| `cron::schedules::skip { id, scheduled_at, undo? }` | `{ schedule, durable }`. The next fire, the one at `scheduled_at`, [does not run](#saved-schedules); with `undo`, it does after all. |
 | `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on. |
 | `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not. |
 | `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input`, which `list` leaves out. |
@@ -184,6 +185,8 @@ iii call cron::schedules::create --json '{
 | `SCHEDULE_NOT_FOUND` | No saved schedule has that id. |
 | `REVISION_CONFLICT` | It changed since `revision`. |
 | `ALREADY_RUNNING` | `run`, while a run is in progress. |
+| `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
+| `TOO_LATE` | The time to skip, or to run after all, has come. |
 | `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
 | `INVALID_SCHEDULE` | Another field is missing, unknown, too large (64 KB in all) or out of range. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
@@ -199,7 +202,7 @@ iii call cron::schedules::create --json '{
 | `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
-| `skipped` | The fire came while the run before it was in progress. |
+| `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name, session_id? }`. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
 
 **Records.** What State has is checked as a new schedule is when it is read: a
@@ -219,6 +222,14 @@ after a restart it only runs times still to come). A crash after that leaves an
 `interrupted` run, not a second one. A target whose work must be done at least
 once says so by its own means, or is run again by hand.
 
+**Skipping a run.** `skip` takes the next fire of a schedule, one at a time, and
+leaves the schedule as it is, its `revision` too. It is kept with the runs: the
+skip and the claim of a fire are one compare-and-set, so a time is run or
+skipped, never both, and a restart forgets neither. At that time the history
+gets a `skipped` run, nothing is called, `max_fires` does not count it and
+`missed: 'run_once'` does not bring it back. Another `expression` or `timezone`
+drops the skip; a pause keeps it. Asking for the same again changes nothing.
+
 **What stops, and what happens:**
 
 | What stops | What happens |
@@ -236,13 +247,13 @@ could say so is taken for a durable one when it accepts a durable write.
 
 | Event | When | What it carries |
 |---|---|---|
-| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, late?, count?, until? } }`. One without `scheduled_at` was asked for by hand. |
-| `cron::on-schedule-changed` | A schedule is made, changed or deleted, an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at? }` |
+| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, late?, count?, until?, on_request? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules). |
+| `cron::on-schedule-changed` | A schedule is made, changed or deleted, its next fire is `skipped` or `unskipped`, an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at?, skipped_at? }` |
 
 Anybody may observe them, an agent too ("tell me when the backup fails"), so
 they carry ids, times and states only. Details are read, not pushed: the name
 and the target with `cron::schedules::get`, why a run failed and the chat it
-went to with `cron::runs::list`. Filter them to hear of less:
+went to, and who skipped one, with `cron::runs::list`. Filter them to hear of less:
 `{ 'input.schedule_id': { $eq: id }, 'input.run.status': { $eq: 'failed' } }`.
 
 **Agents.** A schedule fires long after whoever made it left. One an agent makes
@@ -251,7 +262,7 @@ writes, and its fires go through `harness::schedules::fire`, which checks the
 agent's permissions again and makes the call. The authority follows the target: a
 change to anything else keeps it, whoever makes the change; another target
 brings its own, or none; `authority: null` drops it. `run` takes one for that
-run alone, and `pause`, `resume` and `delete` ignore one. A grant is released
+run alone, and `pause`, `resume`, `skip` and `delete` ignore one. A grant is released
 when no schedule carries it. Answers say `{ via }` and never the grant, and the
 `owner` is `{ kind: 'agent', session_id }`, the chat the call was made for. Only
 a schedule without an authority can start an agent.
@@ -293,8 +304,10 @@ schedules, durable? }`, the next to fire first:
 | `filtered` | Its filters leave some fires out. `next_at` and listed fires leave them out too; a band does not. |
 | `broken` | Why a saved one cannot run. Absent for any other. |
 
-A saved one also has `last?` (its latest run), `running`, `revision`, `missed`,
-`overlap`, `timeout_ms`, `max_fires?`, `expires_at?`, `authority?`,
+A saved one also has `last?` (its latest run), `running`, `skipped_at?` (the
+time `skip` keeps from running: `next_at` is the one after it), `skipped_by?`
+(who asked, `{ name, session_id? }`, an agent's with its chat), `revision`,
+`missed`, `overlap`, `timeout_ms`, `max_fires?`, `expires_at?`, `authority?`,
 `created_by`, `created_at` and `updated_at`.
 
 `store` says whether schedules can be saved: `ready`, `starting` while the state
@@ -305,8 +318,9 @@ answers `{ clock, schedules: [{ id, fires }] }`, for a window of up to 400
 days. A schedule with more than `max_per_schedule` fires in it (default 200, at
 most 2000) comes as `band: { every_ms, count, spans: [{ from, to }] }`, the
 stretches they fill, worked out without computing each one. No fire is listed
-from before `since`. Behind now, a saved schedule's are the runs it made, and
-`runs: [{ id, at, status, count?, until? }]` has those of any status but `ok`.
+from before `since`, nor one that `skip` keeps from running (a band counts it).
+Behind now, a saved schedule's are the runs it made, and `runs: [{ id, at,
+status, count?, until?, skipped_by? }]` has those of any status but `ok`.
 
 `cron::schedules::preview { expression, timezone?, count?, except?,
 viewer_timezone? }` answers `{ clock, fires, description, per_day, clashes }`:
@@ -370,13 +384,13 @@ bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
 binary. It needs catalogue 5 of the app's components; an older iii app says
 it needs a newer one.
 
-- **What runs next**: a countdown to the next run, the rest of today and
-  tomorrow in order, and the runs that failed on top until someone opens
-  them. On a wide window, every schedule on one time axis (6 hours, a day or
+- **What runs next**: a countdown to the next run, with a button to skip it
+  and one to run it after all, the rest of today and tomorrow in order, and
+  the runs that failed on top until someone opens them. On a wide window, every schedule on one time axis (6 hours, a day or
   a week), the load under it, and the schedule picked beside it.
 - **A schedule**: its times in words, its last runs as bars with how each
-  went, the next three, and what it runs. Run it now, pause, resume, edit,
-  delete. One set in a worker's code or asked for by a chat can only be read.
+  went, the next three, and what it runs. Run it now, skip the next run,
+  pause, resume, edit, delete. One set in a worker's code or asked for by a chat can only be read.
 - **The week by hour**: how much starts in each hour, where two schedules
   start in the same second (and a button to move one), and the longest quiet
   stretch.

@@ -31,7 +31,8 @@ pub enum RunStatus {
     /// The worker, or the engine, stopped before the answer. The target may
     /// have done its work or not; it is not called again for this fire.
     Interrupted,
-    /// The fire came while the run before it was still in progress.
+    /// The fire came while the run before it was still in progress, or
+    /// somebody asked for it not to run ([`Run::skipped_by`]).
     Skipped,
     /// Nothing could run it: the computer, the engine or this worker was off,
     /// or State did not answer.
@@ -50,6 +51,30 @@ impl RunStatus {
     pub fn went_wrong(self) -> bool {
         matches!(self, Self::Failed | Self::Blocked | Self::Interrupted)
     }
+}
+
+/// Who asked for a fire not to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Asker {
+    /// The calling worker's name, or `agent`.
+    pub name: String,
+    /// The chat of the agent that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// A fire to come that somebody asked to skip. It is kept with the runs, not
+/// with the schedule: the compare-and-set that takes a fire to run it and the
+/// one that skips it are over the same record, so only one of them is made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skip {
+    pub at: i64,
+    /// Of the run that will say it was skipped.
+    pub id: String,
+    /// The schedule's `times_revision`: a fire of other times is another.
+    pub times_revision: u64,
+    pub by: Asker,
 }
 
 /// One fire, or a stretch of fires nothing ran.
@@ -82,6 +107,10 @@ pub struct Run {
     /// The last of them, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// Who asked for it not to run. Absent for one skipped because the run
+    /// before it was still in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_by: Option<Asker>,
 }
 
 /// A run as its event tells it, to whoever observes: when it was, and how it
@@ -110,6 +139,9 @@ pub struct RunNews {
     /// The last of them, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// Somebody asked for it not to run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_request: bool,
 }
 
 impl From<&Run> for RunNews {
@@ -123,6 +155,7 @@ impl From<&Run> for RunNews {
             late: run.late,
             count: run.count,
             until: run.until,
+            on_request: run.skipped_by.is_some(),
         }
     }
 }
@@ -140,6 +173,7 @@ impl Run {
             late: false,
             count: None,
             until: None,
+            skipped_by: None,
         }
     }
 
@@ -201,6 +235,10 @@ pub struct Log {
     /// Nothing scheduled at it or before it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scheduled_at: Option<i64>,
+    /// A fire after it that will not run. Whatever moves the cursor past it
+    /// writes it down as skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<Skip>,
     /// Scheduled fires that ran, against the schedule's `max_fires`.
     #[serde(default)]
     pub fired: u64,
@@ -234,8 +272,37 @@ impl Log {
         }
     }
 
+    /// Moves the cursor to `at`.
+    fn pass(&mut self, at: i64) {
+        self.last_scheduled_at = Some(at);
+        if let Some(skip) = self.skip.take_if(|skip| skip.at <= at) {
+            self.totals.skipped += 1;
+            self.push(Run {
+                skipped_by: Some(skip.by),
+                ..Run::new(skip.id, RunStatus::Skipped, Some(skip.at))
+            });
+        }
+    }
+
+    /// Whether the fire at `at` is one somebody asked to skip.
+    pub fn skips(&self, at: i64) -> bool {
+        self.skip.as_ref().is_some_and(|skip| skip.at == at)
+    }
+
+    /// Passes over the fire somebody asked to skip, with the fires missed
+    /// before it.
+    pub fn passed_over(&self, missed: Option<(Gap, &str)>) -> Option<Self> {
+        let at = self.skip.as_ref()?.at;
+        let mut next = self.clone();
+        if let Some((gap, gap_id)) = missed {
+            next.write_off(gap, gap_id);
+        }
+        next.pass(at);
+        Some(next)
+    }
+
     /// Takes a scheduled time for `run`, with the fires missed before it.
-    /// `None` when that time was already dealt with.
+    /// `None` when that time was already dealt with, or is to be skipped.
     pub fn claimed(&self, run: &Run, missed: Option<Gap>, gap_id: &str) -> Option<Self> {
         if self.holds(&run.id) {
             // The answer to an earlier try was lost: it is ours.
@@ -243,10 +310,10 @@ impl Log {
         }
         let mut next = self.clone();
         if let Some(at) = run.scheduled_at {
-            if self.last_scheduled_at.is_some_and(|last| at <= last) {
+            if self.last_scheduled_at.is_some_and(|last| at <= last) || self.skips(at) {
                 return None;
             }
-            next.last_scheduled_at = Some(at);
+            next.pass(at);
             next.fired += 1;
         }
         if let Some(gap) = missed {
@@ -278,11 +345,14 @@ impl Log {
         if self.last_scheduled_at.is_some_and(|last| at <= last) {
             return None;
         }
+        if self.skips(at) {
+            return self.passed_over(missed);
+        }
         let mut next = self.clone();
+        next.pass(at);
         if let Some((gap, gap_id)) = missed {
             next.write_off(gap, gap_id);
         }
-        next.last_scheduled_at = Some(at);
         next.totals.skipped += 1;
         if one_by_one {
             next.push(Run::new(id.to_string(), RunStatus::Skipped, Some(at)));
@@ -298,7 +368,7 @@ impl Log {
             return None;
         }
         let mut next = self.clone();
-        next.last_scheduled_at = Some(gap.last);
+        next.pass(gap.last);
         next.write_off(gap, id);
         Some(next)
     }
@@ -445,6 +515,46 @@ mod tests {
         let asked = settled.claimed(&by_hand, None, "gap").unwrap();
         assert_eq!((asked.last_scheduled_at, asked.fired), (Some(1000), 1));
         assert!(asked.claimed(&run("e", 2000), None, "gap").is_some());
+    }
+
+    #[test]
+    fn a_skipped_time_is_written_down_by_whatever_goes_past_it() {
+        let by = Asker {
+            name: "laptop".to_string(),
+            session_id: None,
+        };
+        let log = Log {
+            skip: Some(Skip {
+                at: 2000,
+                id: "s".to_string(),
+                times_revision: 1,
+                by: by.clone(),
+            }),
+            ..Log::of("s1")
+        };
+        let gap = Gap {
+            first: 3000,
+            last: 5000,
+            count: 3,
+        };
+        assert_eq!(log.claimed(&run("a", 2000), None, "g"), None);
+        let before = log.claimed(&run("a", 1000), None, "g").unwrap();
+        assert!(before.skips(2000) && before.totals.skipped == 0);
+        for (what, next, others) in [
+            ("itself", log.passed_over(None), 0),
+            ("a busy one", log.skipped(2000, "x", None, true), 0),
+            ("a later claim", log.claimed(&run("a", 3000), None, "g"), 0),
+            ("a later skip", log.skipped(3000, "x", None, true), 1),
+            ("what was missed", log.missed(gap, "g"), 0),
+        ] {
+            let next = next.unwrap();
+            let rows: Vec<_> = next.runs.iter().filter(|run| run.id == "s").collect();
+            assert_eq!(rows.len(), 1, "{what}");
+            assert_eq!(rows[0].skipped_by.as_ref(), Some(&by), "{what}");
+            assert_eq!(next.totals.skipped, 1 + others, "{what}");
+            assert_eq!(next.skip, None, "{what}");
+            assert!(next.last_scheduled_at >= Some(2000), "{what}");
+        }
     }
 
     #[test]

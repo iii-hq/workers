@@ -30,7 +30,7 @@ use crate::definition::{Authority, Definition, Missed, Overlap, Work};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
-use crate::log::{MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
+use crate::log::{Asker, MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
 use crate::scheduler::{Scheduler, Sent};
 use crate::zone::{self, Clock};
@@ -44,6 +44,8 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
      timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
      filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
+     skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
+     skipped_by? ({ name, session_id? }), \
      running, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
@@ -54,7 +56,8 @@ pub const FIRES_DESCRIPTION: &str = "When each schedule fires in [from, to) (epo
      schedules: [{ id, fires: [ms], runs? }] }, or { id, band: { every_ms, count, spans: [{ from, \
      to }] }, runs? } for one with more than max_per_schedule (default 200). Past fires start \
      where this worker began to run the schedule. runs: what happened to a saved one in the \
-     window and did not simply go well, [{ id, at, status, count?, until? }].";
+     window and did not simply go well, [{ id, at, status, count?, until?, skipped_by? }]. A time \
+     somebody asked to skip is not one of fires.";
 
 pub const PREVIEW_DESCRIPTION: &str = "What an expression would do, read in a timezone (default \
      UTC): { clock, fires: [ms], description, per_day, clashes: [{ id, origin, name?, owner, at \
@@ -246,11 +249,19 @@ pub struct SavedRow {
     pub last: Option<Run>,
     /// Runs in progress.
     pub running: u64,
+    /// The next time, when somebody asked to skip it
+    /// (`cron::schedules::skip`). `next_at` is after it. Epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_at: Option<i64>,
+    /// Who asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_by: Option<Asker>,
 }
 
 impl SavedRow {
-    fn of(kept: &Kept) -> Self {
+    fn of(kept: &Kept, now: DateTime<Utc>) -> Self {
         let Kept { definition, log } = kept;
+        let (skipped_at, skipped_by) = kept.skip(now).map(|skip| (skip.at, skip.by)).unzip();
         Self {
             revision: definition.revision,
             missed: definition.missed,
@@ -266,6 +277,8 @@ impl SavedRow {
             updated_at: definition.updated_at,
             last: log.latest.clone(),
             running: log.active.len() as u64,
+            skipped_at,
+            skipped_by,
         }
     }
 }
@@ -294,8 +307,8 @@ pub struct ScheduleRow {
     /// Whether its fires run. `false` while it is paused, or its worker is
     /// away.
     pub enabled: bool,
-    /// The next fire, epoch ms. Absent when there is none to come, or not
-    /// enabled.
+    /// The next fire that will run, epoch ms. Absent when there is none to
+    /// come, or not enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_at: Option<i64>,
     /// When this worker began to run it, or it was saved, epoch ms: nothing
@@ -311,8 +324,8 @@ pub struct ScheduleRow {
     pub failed: u64,
     /// Fires that started no run: skipped or missed, for a saved one.
     pub dropped: u64,
-    /// Whether it skips some of the expression's fires. `next_at` and listed
-    /// fires leave those out; a band does not.
+    /// Whether its filters skip some of the expression's fires. `next_at` and
+    /// listed fires leave those out; a band does not.
     pub filtered: bool,
     /// Why a saved one cannot run: what is stored for it is not a schedule
     /// this worker can read. It can only be deleted.
@@ -378,6 +391,10 @@ pub struct Mark {
     /// The last of them, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// Who asked to skip it. Absent for one skipped because the run before it
+    /// was still in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_by: Option<Asker>,
 }
 
 /// More fires than asked for, as the stretches they fill.
@@ -585,6 +602,8 @@ struct Planned {
     cadence: Cadence,
     /// The observer's filters, when they leave some ticks out.
     filter: Option<Filter>,
+    /// The fire to come that somebody asked to skip.
+    skipped: Option<DateTime<Utc>>,
     enabled: bool,
     since: DateTime<Utc>,
     /// Nothing fires from here on.
@@ -627,6 +646,7 @@ impl Planned {
             expression: definition.expression.clone(),
             cadence,
             filter: None,
+            skipped: kept.skipped_at(now).and_then(instant),
             enabled: definition.enabled,
             since: instant(definition.created_at)?,
             ends: definition.expires_at.and_then(instant),
@@ -687,6 +707,7 @@ impl Planned {
             filter: Filter::from_normalized(&observer.filters)
                 .ok()
                 .filter(|filter| !filter.is_match_all()),
+            skipped: None,
             enabled: observer.state == "active",
             since: created_at.max(retained_at),
             ends: observer
@@ -719,9 +740,13 @@ impl Planned {
         self.ends = Some(last + Duration::seconds(1));
     }
 
-    /// Whether the observer's filters accept the tick of `fire`. Only the
-    /// tick is known here: a filter on anything else is taken to accept.
+    /// Whether `fire` runs: nobody asked to skip it, and the observer's
+    /// filters accept its tick. Only the tick is known here: a filter on
+    /// anything else is taken to accept.
     fn accepts(&self, fire: DateTime<Utc>) -> bool {
+        if self.skipped == Some(fire) {
+            return false;
+        }
         let Some(filter) = &self.filter else {
             return true;
         };
@@ -840,7 +865,11 @@ impl Planned {
             if to <= from {
                 return Fires::Each(Vec::new());
             }
-            self.cadence.fires(from, to, max)
+            let mut fires = self.cadence.fires(from, to, max);
+            if let Fires::Each(each) = &mut fires {
+                each.retain(|fire| self.accepts(*fire));
+            }
+            fires
         };
         let before = stretch(from.max(armed), to.min(known_from).min(now));
         let ahead = if self.enabled {
@@ -875,6 +904,7 @@ impl Planned {
                 status: run.status,
                 count: run.count,
                 until: run.until,
+                skipped_by: run.skipped_by.clone(),
             })
             .collect();
         marks.sort_by_key(|mark| mark.at);
@@ -901,7 +931,7 @@ impl Planned {
             dropped: self.dropped,
             filtered: self.filter.is_some(),
             broken: None,
-            saved: self.kept.as_ref().map(SavedRow::of),
+            saved: self.kept.as_ref().map(|kept| SavedRow::of(kept, now)),
         }
     }
 
@@ -1638,6 +1668,65 @@ mod tests {
             [at(19, 6)]
         );
         assert_eq!(paused.next_run(now()), None);
+    }
+
+    #[test]
+    fn a_time_somebody_asked_to_skip_is_said_apart_from_the_ones_that_run() {
+        let at = |day, hour| ms(utc(2026, 12, day, hour, 0, 0));
+        let skip = |at: i64, times_revision: u64| {
+            json!({ "skip": {
+                "at": at, "id": "r9", "times_revision": times_revision, "by": { "name": "laptop" },
+            } })
+        };
+        let four_a_day = json!({ "timezone": "UTC", "times_revision": 3 });
+        let of = |log: Value, more: &Value| saved(definition("0 0 */6 * * *", more.clone()), log);
+        let planned = of(skip(at(20, 18), 3), &four_a_day);
+        let row = planned.row(&Viewer::new(Tz::UTC, now()), now());
+        assert_eq!(row.next_at, Some(at(21, 0)), "the next that runs");
+        let row = serde_json::to_value(row).unwrap();
+        assert_eq!(row["skipped_at"], at(20, 18));
+        assert_eq!(row["skipped_by"], json!({ "name": "laptop" }));
+        assert_eq!(row["filtered"], false);
+        let (from, to) = (utc(2026, 12, 20, 14, 0, 0), utc(2026, 12, 21, 12, 0, 0));
+        let fires = |planned: &Planned| fires_row(planned, from, to, now(), 200).fires.unwrap();
+        assert_eq!(fires(&planned), [at(21, 0), at(21, 6)]);
+        // Nothing starts together with what does not start.
+        let request = json!({ "expression": "0 0 18 * * *", "count": 1 });
+        let previewed = Previewed::of(&serde_json::from_value(request).unwrap(), now()).unwrap();
+        let clashes = |planned: Planned| previewed.against(&[planned], None, now()).clashes.len();
+        assert_eq!(clashes(of(json!({}), &four_a_day)), 1);
+        assert_eq!(clashes(planned), 0);
+        // It ends after as many runs, one later.
+        let mut limited = four_a_day.clone();
+        limited["max_fires"] = json!(1);
+        assert_eq!(fires(&of(skip(at(20, 18), 3), &limited)), [at(21, 0)]);
+
+        // One that is past, of other times, or of a paused schedule, is none.
+        let mut paused = four_a_day.clone();
+        paused["enabled"] = json!(false);
+        for (log, more) in [
+            (skip(at(20, 12), 3), &four_a_day),
+            (skip(at(20, 18), 2), &four_a_day),
+            (skip(at(20, 18), 3), &paused),
+        ] {
+            let row = of(log, more).row(&Viewer::new(Tz::UTC, now()), now());
+            assert_eq!(row.saved.unwrap().skipped_at, None);
+        }
+        let marks = of(
+            json!({ "runs": [
+                { "id": "r9", "status": "skipped", "scheduled_at": at(20, 12),
+                  "skipped_by": { "name": "laptop" } },
+            ] }),
+            &four_a_day,
+        )
+        .marks(utc(2026, 12, 20, 0, 0, 0), to);
+        assert_eq!(
+            serde_json::to_value(marks).unwrap(),
+            json!([
+                { "id": "r9", "at": at(20, 12), "status": "skipped",
+                  "skipped_by": { "name": "laptop" } },
+            ])
+        );
     }
 
     #[test]
