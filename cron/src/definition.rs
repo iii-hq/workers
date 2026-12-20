@@ -20,8 +20,8 @@ const MAX_NAME: usize = 120;
 /// State writes every schedule each time one changes.
 const MAX_BYTES: usize = 64 * 1024;
 
-/// The functions that make a target run later. As a schedule's target they
-/// would get around the check the harness makes of an agent's call.
+/// The functions that decide what a schedule calls. None of them is a target:
+/// what a fire calls is what was checked, when it was saved and as it fires.
 const NOT_TARGETS: [&str; 4] = [
     "cron::schedules::create",
     "cron::schedules::update",

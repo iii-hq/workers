@@ -205,10 +205,9 @@ iii call cron::schedules::create --json '{
 | `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name, session_id? }`. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
 
-**Records.** What State has is checked as a new schedule is when it is read: a
-record written past this worker, or by a newer version of it, that fails never
-runs. It is listed with `broken`, the reason, and stays as it is until somebody
-deletes it.
+**Records.** What State has is checked as a new schedule is, each time it is
+read. One that fails, a newer version's for instance, never runs: it is listed
+with `broken`, the reason, and stays as it is until somebody deletes it.
 
 `runs` keeps the last 200. A schedule that fires more than once a minute keeps
 its failures there and counts the rest in `hours`, for a week. For a schedule in
@@ -269,10 +268,23 @@ a schedule without an authority can start an agent.
 
 The harness marks the calls it makes for an agent with `__harness_session` in
 their metadata, and the ones it checked with `__harness_schedule_checked: true`
-too; an agent can write neither. `create`, `update`, `resume` and `run` refuse
-the first without the second (`HARNESS_OUTDATED`): the schedule would run with
-this worker's own access. Calls without the mark, from an app, the CLI or
-another worker, are nobody's to check.
+too. For a call with the first, `create`, `update`, `resume` and `run` need the
+second, or answer `HARNESS_OUTDATED` and change nothing. An app, the CLI or
+another worker calls without either.
+
+**What an agent reads.** With `__harness_session`, every answer about a schedule
+whose `owner.session_id` is not that chat has `redacted: true` and only these
+fields, changes included, which answer with the schedule:
+
+| Of | What stays |
+|---|---|
+| A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`; of a `broken` one only that it is |
+| A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `late`, `count`, `until` |
+
+So the input or the prompt, who made it, why a run failed, the chat it went to
+and who skipped one are for the agent's own schedules, and for everybody who
+calls without the mark, the harness itself included. A field that is missing
+from a redacted answer says nothing: there may be one.
 
 For those schedules the cron worker must be in the harness's namespace: the
 harness answers only the connection that serves `cron::schedules::create` there,
@@ -366,11 +378,10 @@ runs the first time.
 `iii-permissions.yaml` allows the functions that read: `cron::schedules::list`,
 `get`, `fires`, `preview` and `cron::runs::list`. It has no rule for the ones
 that write, so a person is asked, except where the harness checks the target
-itself (`create` and `run`, in its own rules). It denies `cron::state::*`, the
-records behind them: State serves those to any worker that calls. It denies
-`cron::native-ui` and `cron::schedules::options` too, which only the iii app
-needs. `cron::on-tick`
-is private to the worker; an agent observes it with `harness::observe`.
+itself (`create` and `run`, in its own rules). It denies `cron::state::*`, this
+worker's own records, and `cron::native-ui` and `cron::schedules::options`,
+which only the iii app needs. `cron::on-tick` is private to the worker; an agent
+observes it with `harness::observe`.
 
 ## Configuration
 

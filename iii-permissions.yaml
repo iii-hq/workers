@@ -652,7 +652,7 @@ rules:
   - system::disks
   - system::sensors
   # cron: the saved schedules and their runs as the state worker keeps them
-  # are cron's own. A write there would skip every check it makes.
+  # are cron's own: cron::schedules::* and cron::runs::list speak of them.
   - '!cron::state::*'
   # cron::on-run and cron::on-schedule-changed have no rule: a deny would keep
   # agents from observing them too, and they carry nothing to hide. A call,

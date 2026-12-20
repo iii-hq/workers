@@ -1071,19 +1071,18 @@ fn tamper(world: &World, scope: &str, id: &str, change: impl Fn(&mut Value)) {
     );
 }
 
-/// What was written past this worker, or by another version of it, is
-/// checked as a new schedule is.
+/// A stored record is checked as a new schedule is.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_that_is_no_schedule_is_broken_and_left_as_it_is() {
     let world = with_harness("ok", None);
     let left = || left_behind(&world, wanted(EVERY_SECOND), TimeDelta::hours(1), None);
-    let (newer, odd, sneaky, timeless) = (left(), left(), left(), left());
+    let (newer, odd, looping, timeless) = (left(), left(), left(), left());
     let good = left_behind(&world, wanted(HOURLY), TimeDelta::zero(), None);
     tamper(&world, SCHEDULES, &newer, |it| it["colour"] = json!("red"));
     tamper(&world, RUNS, &newer, |it| it["colour"] = json!("red"));
     // Its cursor is unknown: it could run a time again.
     tamper(&world, RUNS, &odd, |it| it["cursor"] = json!(5));
-    tamper(&world, SCHEDULES, &sneaky, |it| {
+    tamper(&world, SCHEDULES, &looping, |it| {
         it["target"]["function_id"] = json!("cron::schedules::run");
         it["authority"] = json!({ "via": "harness", "grant": "made" });
     });
@@ -1112,7 +1111,7 @@ async fn a_record_that_is_no_schedule_is_broken_and_left_as_it_is() {
     assert_eq!(why.len(), 4, "{why:?}");
     assert!(why[&newer].contains("colour"), "{why:?}");
     assert!(why[&odd].contains("its runs"), "{why:?}");
-    assert!(why[&sneaky].contains("cron::schedules::run"), "{why:?}");
+    assert!(why[&looping].contains("cron::schedules::run"), "{why:?}");
     assert!(why[&timeless].contains("Mars/Olympus"), "{why:?}");
 
     for id in why.keys() {

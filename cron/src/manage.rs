@@ -17,6 +17,7 @@ use crate::keeper::{
     Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Written,
 };
 use crate::log::{Asker, Hour, Run, RunStatus, Totals};
+use crate::reader::{self, SESSION_STAMP};
 use crate::schedules::{Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
 
 pub const GET_FN: &str = "cron::schedules::get";
@@ -30,7 +31,8 @@ pub const RUN_FN: &str = "cron::schedules::run";
 pub const RUNS_LIST_FN: &str = "cron::runs::list";
 
 pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it, with the input its target is called with: \
-     { schedule, durable? }.";
+     { schedule, durable? }. An agent's call gets no input of a schedule that is not its chat's \
+     (redacted: true).";
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
      { name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, model?, \
@@ -259,6 +261,12 @@ pub struct DeleteResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RunResponse {
     pub run: Run,
+    /// As in `cron::schedules::list`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+    /// The chat whose the schedule is, for who may read what.
+    #[serde(skip)]
+    pub(crate) session: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -291,6 +299,9 @@ pub struct RunsResponse {
     /// Where the next page starts. Absent on the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// As in `cron::schedules::list`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
 }
 
 impl From<Refusal> for Error {
@@ -314,17 +325,15 @@ fn without_pid(name: &str) -> &str {
     }
 }
 
-/// What the harness writes in the metadata of a call it makes for an agent's
-/// chat, and of one whose schedule it checked. Agents can write neither.
-const SESSION_STAMP: &str = "__harness_session";
+/// What the harness writes in the metadata of an agent's call whose schedule it
+/// checked. Agents cannot write it.
 const CHECKED_STAMP: &str = "__harness_schedule_checked";
 
 /// The chat of the agent whose call this is. `None` for anybody else: the
 /// apps, the CLI, another worker.
 ///
-/// An agent's call that the harness did not check is refused. An older
-/// harness passes it on as it does any other, and the schedule would run with
-/// this worker's own access, out of reach of what the agent may call.
+/// An agent's schedule runs only what the harness checked, so its call counts
+/// only with the harness's word that it did.
 fn checked_agent(metadata: Option<&Value>) -> Result<Option<String>, Error> {
     let stamp = |name: &str| metadata.map_or(&Value::Null, |metadata| &metadata[name]);
     let session = stamp(SESSION_STAMP);
@@ -483,6 +492,7 @@ impl Manager {
                 hours: Vec::new(),
                 runs,
                 before,
+                redacted: false,
             });
         }
         let Kept { definition, log } = self.keeper.get(&request.id)?;
@@ -500,6 +510,7 @@ impl Manager {
             },
             runs,
             before: next,
+            redacted: false,
         })
     }
 }
@@ -514,14 +525,10 @@ pub fn register(
     macro_rules! serve {
         ($id:expr, $description:expr, |$manager:ident, $request:ident: $kind:ty| $answer:expr) => {{
             let manager = manager.clone();
-            iii.register_function(
-                $id,
-                RegisterFunction::new_async(move |$request: $kind| {
-                    let $manager = manager.clone();
-                    async move { $answer }
-                })
-                .description($description),
-            )
+            reader::serve(iii, $id, $description, move |$request: $kind| {
+                let $manager = manager.clone();
+                async move { $answer }
+            })
         }};
     }
     vec![
@@ -584,7 +591,13 @@ pub fn register(
                 .keeper
                 .run_now(&request.id, request.authority)
                 .await?;
-            Ok::<_, Error>(RunResponse { run })
+            let kept = manager.keeper.get(&request.id).ok();
+            let authority = kept.and_then(|kept| kept.definition.authority.clone());
+            Ok::<_, Error>(RunResponse {
+                run,
+                redacted: false,
+                session: owner_of(authority.as_ref()).session_id,
+            })
         }),
         serve!(
             RUNS_LIST_FN,

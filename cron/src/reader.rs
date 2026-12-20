@@ -1,0 +1,693 @@
+//! Who asks, and what of an answer they may see.
+//!
+//! The harness marks the calls it makes for an agent with the agent's chat
+//! (`__harness_session`). Such a call reads its own chat's schedules whole. Of
+//! any other it gets what is named here, and `redacted: true`: when it runs,
+//! the function it calls and how it went, and nothing anybody wrote into it or
+//! got out of it. Calls without the mark, from an app, the CLI or a worker, the
+//! harness's own included, are answered whole.
+//!
+//! Every answer of this worker goes out through [`serve`], whatever the
+//! function does: a change answers with the schedule too.
+
+use std::future::Future;
+
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::keeper::codes::BROKEN_SCHEDULE;
+use crate::log::Run;
+use crate::manage::{DeleteResponse, RunResponse, RunsResponse, ScheduleResponse};
+use crate::schedules::{
+    AgentRow, Clash, FiresResponse, ListResponse, Mark, OptionsResponse, Origin, Owner,
+    PreviewResponse, RowTarget, SavedRow, ScheduleFires, ScheduleRow, Target, refused,
+};
+
+/// What the harness writes in the metadata of a call it makes for an agent's
+/// chat. Agents cannot write it.
+pub const SESSION_STAMP: &str = "__harness_session";
+
+/// What a broken record is, for who may not read what is in it.
+const BROKEN: &str = "what is stored for it is not a schedule this worker can run";
+
+/// Whose call this is, as far as what they may read goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reader {
+    /// A person's app, the CLI or a worker.
+    Anybody,
+    /// An agent, in this chat. `None` when the mark names none: it has no
+    /// schedule of its own.
+    Agent(Option<String>),
+}
+
+impl Reader {
+    pub fn of(metadata: Option<&Value>) -> Self {
+        match metadata.map_or(&Value::Null, |metadata| &metadata[SESSION_STAMP]) {
+            Value::Null => Self::Anybody,
+            session => Self::Agent(session.as_str().map(str::to_string)),
+        }
+    }
+
+    /// Of the call being served.
+    fn calling() -> Self {
+        let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
+        Self::of(metadata.as_ref())
+    }
+
+    /// Whether all of a schedule of `session` is theirs to read.
+    fn owns(&self, session: Option<&str>) -> bool {
+        match self {
+            Self::Anybody => true,
+            Self::Agent(own) => own.is_some() && own.as_deref() == session,
+        }
+    }
+
+    /// The answer as they may see it. A refusal may quote a stored record.
+    pub fn tell<Answer: Told>(&self, answer: Result<Answer, Error>) -> Result<Answer, Error> {
+        match (self, answer) {
+            (Self::Anybody, answer) => answer,
+            (_, Ok(answer)) => Ok(answer.told_to(self)),
+            (_, Err(Error::Remote { code, .. })) if code == BROKEN_SCHEDULE => {
+                let message = format!("this schedule cannot run: {BROKEN}. It can be deleted");
+                Err(refused(BROKEN_SCHEDULE, message))
+            }
+            (_, refusal) => refusal,
+        }
+    }
+}
+
+/// An answer that knows whose schedules it speaks of.
+pub trait Told: Sized {
+    fn told_to(self, reader: &Reader) -> Self;
+}
+
+/// Registers a function. Its answers are told to whoever calls as they may
+/// see them.
+pub fn serve<Request, Answer, Work>(
+    iii: &IIIClient,
+    function_id: &'static str,
+    description: &'static str,
+    work: impl Fn(Request) -> Work + Send + Sync + 'static,
+) -> FunctionRef
+where
+    Request: DeserializeOwned + JsonSchema + Send + 'static,
+    Answer: Told + Serialize + JsonSchema + Send + 'static,
+    Work: Future<Output = Result<Answer, Error>> + Send + 'static,
+{
+    iii.register_function(
+        function_id,
+        RegisterFunction::new_async(move |request: Request| {
+            let reader = Reader::calling();
+            let answer = work(request);
+            async move { reader.tell(answer.await) }
+        })
+        .description(description),
+    )
+}
+
+// What stays is named, field by field. The patterns have no `..`: a field that
+// is added does not compile until somebody decides here who sees it.
+
+fn run_of_others(run: Run) -> Run {
+    let Run {
+        id,
+        status,
+        scheduled_at,
+        started_at,
+        took_ms,
+        error: _,
+        session_id: _,
+        late,
+        count,
+        until,
+        skipped_by: _,
+    } = run;
+    Run {
+        id,
+        status,
+        scheduled_at,
+        started_at,
+        took_ms,
+        error: None,
+        session_id: None,
+        late,
+        count,
+        until,
+        skipped_by: None,
+    }
+}
+
+fn mark_of_others(mark: Mark) -> Mark {
+    let Mark {
+        id,
+        at,
+        status,
+        count,
+        until,
+        skipped_by: _,
+    } = mark;
+    Mark {
+        id,
+        at,
+        status,
+        count,
+        until,
+        skipped_by: None,
+    }
+}
+
+fn owner_of_others(owner: Owner) -> Owner {
+    let Owner {
+        kind,
+        name: _,
+        session_id: _,
+    } = owner;
+    Owner {
+        kind,
+        name: None,
+        session_id: None,
+    }
+}
+
+fn target_of_others(target: RowTarget) -> RowTarget {
+    match target {
+        RowTarget::Function(Target {
+            function_id,
+            namespace,
+            input: _,
+        }) => RowTarget::Function(Target {
+            function_id,
+            namespace,
+            input: None,
+        }),
+        RowTarget::Agent { agent: _ } => RowTarget::Agent {
+            agent: AgentRow::default(),
+        },
+    }
+}
+
+/// What a person calls a schedule by is known to an agent they ask to pause
+/// it. A chat's is the title of the chat.
+fn name_of_others(origin: Origin, name: Option<String>) -> Option<String> {
+    name.filter(|_| match origin {
+        Origin::Saved | Origin::Code => true,
+        Origin::Chat => false,
+    })
+}
+
+fn saved_of_others(saved: SavedRow) -> SavedRow {
+    let SavedRow {
+        revision,
+        missed,
+        overlap,
+        timeout_ms,
+        max_fires: _,
+        expires_at: _,
+        authority: _,
+        created_by: _,
+        created_at: _,
+        updated_at: _,
+        last,
+        running,
+        skipped_at,
+        skipped_by: _,
+    } = saved;
+    SavedRow {
+        revision,
+        missed,
+        overlap,
+        timeout_ms,
+        max_fires: None,
+        expires_at: None,
+        authority: None,
+        created_by: None,
+        created_at: None,
+        updated_at: None,
+        last: last.map(run_of_others),
+        running,
+        skipped_at,
+        skipped_by: None,
+    }
+}
+
+fn row_of_others(row: ScheduleRow) -> ScheduleRow {
+    let ScheduleRow {
+        id,
+        origin,
+        name,
+        owner,
+        target,
+        expression,
+        timezone,
+        description,
+        per_day,
+        enabled,
+        next_at,
+        since,
+        ends_at,
+        fires,
+        failed,
+        dropped,
+        filtered,
+        broken,
+        redacted: _,
+        saved,
+    } = row;
+    // Of a broken one these are whatever its record says they are.
+    let (expression, timezone) = match broken {
+        Some(_) => (String::new(), "UTC".to_string()),
+        None => (expression, timezone),
+    };
+    ScheduleRow {
+        id,
+        origin,
+        name: name_of_others(origin, name),
+        owner: owner_of_others(owner),
+        target: target.map(target_of_others),
+        expression,
+        timezone,
+        description,
+        per_day,
+        enabled,
+        next_at,
+        since,
+        ends_at,
+        fires,
+        failed,
+        dropped,
+        filtered,
+        broken: broken.map(|_| BROKEN.to_string()),
+        redacted: true,
+        saved: saved.map(saved_of_others),
+    }
+}
+
+impl Told for ScheduleRow {
+    fn told_to(self, reader: &Reader) -> Self {
+        match reader.owns(self.owner.session_id.as_deref()) {
+            true => self,
+            false => row_of_others(self),
+        }
+    }
+}
+
+impl Told for ScheduleResponse {
+    fn told_to(self, reader: &Reader) -> Self {
+        let Self { schedule, durable } = self;
+        Self {
+            schedule: schedule.told_to(reader),
+            durable,
+        }
+    }
+}
+
+impl Told for ListResponse {
+    fn told_to(self, reader: &Reader) -> Self {
+        let Self {
+            store,
+            durable,
+            clock,
+            schedules,
+        } = self;
+        Self {
+            store,
+            durable,
+            clock,
+            schedules: schedules
+                .into_iter()
+                .map(|row| row.told_to(reader))
+                .collect(),
+        }
+    }
+}
+
+impl Told for FiresResponse {
+    fn told_to(self, reader: &Reader) -> Self {
+        let Self { clock, schedules } = self;
+        let told = |row: ScheduleFires| {
+            if reader.owns(row.session.as_deref()) {
+                return row;
+            }
+            let ScheduleFires {
+                id,
+                fires,
+                band,
+                runs,
+                redacted: _,
+                session: _,
+            } = row;
+            ScheduleFires {
+                id,
+                fires,
+                band,
+                runs: runs.into_iter().map(mark_of_others).collect(),
+                redacted: true,
+                session: None,
+            }
+        };
+        Self {
+            clock,
+            schedules: schedules.into_iter().map(told).collect(),
+        }
+    }
+}
+
+impl Told for PreviewResponse {
+    fn told_to(self, reader: &Reader) -> Self {
+        let Self {
+            clock,
+            fires,
+            description,
+            per_day,
+            clashes,
+        } = self;
+        let told = |clash: Clash| {
+            if reader.owns(clash.owner.session_id.as_deref()) {
+                return clash;
+            }
+            let Clash {
+                id,
+                origin,
+                name,
+                owner,
+                at,
+                redacted: _,
+            } = clash;
+            Clash {
+                id,
+                origin,
+                name: name_of_others(origin, name),
+                owner: owner_of_others(owner),
+                at,
+                redacted: true,
+            }
+        };
+        Self {
+            clock,
+            fires,
+            description,
+            per_day,
+            clashes: clashes.into_iter().map(told).collect(),
+        }
+    }
+}
+
+impl Told for RunsResponse {
+    fn told_to(self, reader: &Reader) -> Self {
+        if reader.owns(self.owner.session_id.as_deref()) {
+            return self;
+        }
+        let Self {
+            id,
+            origin,
+            owner,
+            totals,
+            hours,
+            runs,
+            before,
+            redacted: _,
+        } = self;
+        Self {
+            id,
+            origin,
+            owner: owner_of_others(owner),
+            totals,
+            hours,
+            runs: runs.into_iter().map(run_of_others).collect(),
+            before,
+            redacted: true,
+        }
+    }
+}
+
+impl Told for RunResponse {
+    fn told_to(self, reader: &Reader) -> Self {
+        if reader.owns(self.session.as_deref()) {
+            return self;
+        }
+        Self {
+            run: run_of_others(self.run),
+            redacted: true,
+            session: None,
+        }
+    }
+}
+
+impl Told for DeleteResponse {
+    fn told_to(self, _: &Reader) -> Self {
+        self
+    }
+}
+
+/// Names, expressions and timezones.
+impl Told for OptionsResponse {
+    fn told_to(self, _: &Reader) -> Self {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::definition::{Missed, Overlap};
+    use crate::describe::Description;
+    use crate::log::{Asker, RunStatus};
+    use crate::schedules::{AuthorityRow, OwnerKind};
+
+    const SECRET: &str = "secret";
+
+    /// Every field has something in it, `secret` wherever somebody's text goes.
+    fn run() -> Run {
+        Run {
+            id: "r-1".into(),
+            status: RunStatus::Failed,
+            scheduled_at: Some(1),
+            started_at: Some(2),
+            took_ms: Some(3),
+            error: Some(SECRET.into()),
+            session_id: Some(SECRET.into()),
+            late: true,
+            count: Some(4),
+            until: Some(5),
+            skipped_by: Some(asker()),
+        }
+    }
+
+    fn asker() -> Asker {
+        Asker {
+            name: SECRET.into(),
+            session_id: Some(SECRET.into()),
+        }
+    }
+
+    fn owner(session: &str) -> Owner {
+        Owner {
+            kind: OwnerKind::Agent,
+            name: Some(SECRET.into()),
+            session_id: Some(session.into()),
+        }
+    }
+
+    fn function() -> RowTarget {
+        RowTarget::Function(Target {
+            function_id: "acme::pay".into(),
+            namespace: Some("shop".into()),
+            input: Some(json!({ "account": SECRET })),
+        })
+    }
+
+    fn row(session: &str) -> ScheduleRow {
+        ScheduleRow {
+            id: "s-1".into(),
+            origin: Origin::Saved,
+            name: Some("Nightly report".into()),
+            owner: owner(session),
+            target: Some(function()),
+            expression: "0 0 9 * * *".into(),
+            timezone: "America/Sao_Paulo".into(),
+            description: Description::Custom,
+            per_day: 1,
+            enabled: true,
+            next_at: Some(6),
+            since: 7,
+            ends_at: Some(8),
+            fires: 9,
+            failed: 10,
+            dropped: 11,
+            filtered: true,
+            broken: Some(format!("unknown field `{SECRET}`")),
+            redacted: true,
+            saved: Some(SavedRow {
+                revision: 12,
+                missed: Missed::RunOnce,
+                overlap: Overlap::Queue,
+                timeout_ms: 13,
+                max_fires: Some(14),
+                expires_at: Some(15),
+                authority: Some(AuthorityRow { via: SECRET.into() }),
+                created_by: Some(SECRET.into()),
+                created_at: Some(16),
+                updated_at: Some(17),
+                last: Some(run()),
+                running: 18,
+                skipped_at: Some(19),
+                skipped_by: Some(asker()),
+            }),
+        }
+    }
+
+    fn other() -> Reader {
+        Reader::Agent(Some("s-other".into()))
+    }
+
+    fn fields(value: &impl Serialize) -> BTreeSet<String> {
+        let value = serde_json::to_value(value).unwrap();
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    fn declared<T: JsonSchema>() -> BTreeSet<String> {
+        let schema = schemars::schema_for!(T).schema;
+        let object = schema.object.expect("an object");
+        object.properties.keys().cloned().collect()
+    }
+
+    fn named(names: &str) -> BTreeSet<String> {
+        names.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// `stays` and `hidden` name every field `whole` can have, and `told` has
+    /// the first only.
+    fn classified<T: Serialize + JsonSchema>(whole: &T, told: &T, stays: &str, hidden: &str) {
+        let what = std::any::type_name::<T>();
+        let (stays, hidden) = (named(stays), named(hidden));
+        assert_eq!(
+            fields(whole),
+            declared::<T>(),
+            "{what}: the test fills every field"
+        );
+        assert_eq!(
+            &stays | &hidden,
+            declared::<T>(),
+            "{what}: a field nobody classified"
+        );
+        assert_eq!(fields(told), stays, "{what}");
+    }
+
+    #[test]
+    fn what_an_agent_reads_of_another_chat_is_named_field_by_field() {
+        let told = row("s-1").told_to(&other());
+        classified(
+            &row("s-1"),
+            &told,
+            "id origin name owner target expression timezone description per_day enabled next_at \
+             since ends_at fires failed dropped filtered broken redacted revision missed overlap \
+             timeout_ms last running skipped_at",
+            "max_fires expires_at authority created_by created_at updated_at skipped_by",
+        );
+        classified(
+            &run(),
+            &run_of_others(run()),
+            "id status scheduled_at started_at took_ms late count until",
+            "error session_id skipped_by",
+        );
+        let mark = Mark {
+            id: "r-1".into(),
+            at: 1,
+            status: RunStatus::Skipped,
+            count: Some(2),
+            until: Some(3),
+            skipped_by: Some(asker()),
+        };
+        classified(
+            &mark,
+            &mark_of_others(mark.clone()),
+            "id at status count until",
+            "skipped_by",
+        );
+        classified(
+            &owner("s-1"),
+            &owner_of_others(owner("s-1")),
+            "kind",
+            "name session_id",
+        );
+        let target = serde_json::to_value(target_of_others(function())).unwrap();
+        let callee = json!({ "function_id": "acme::pay", "namespace": "shop" });
+        assert_eq!(target, callee);
+        let agent = RowTarget::Agent {
+            agent: AgentRow {
+                prompt: Some(SECRET.into()),
+                session_id: Some(SECRET.into()),
+                profile: Some(SECRET.into()),
+                model: Some(SECRET.into()),
+            },
+        };
+        let agent = serde_json::to_value(target_of_others(agent)).unwrap();
+        assert_eq!(agent, json!({ "agent": {} }));
+        assert!(!json!(told).to_string().contains(SECRET), "{told:?}");
+    }
+
+    #[test]
+    fn its_own_chat_s_and_a_call_nobody_marked_are_whole() {
+        let whole = json!(row("s-1"));
+        for reader in [Reader::Anybody, Reader::Agent(Some("s-1".into()))] {
+            assert_eq!(json!(row("s-1").told_to(&reader)), whole, "{reader:?}");
+        }
+        let mut persons = row("s-1");
+        persons.owner.session_id = None;
+        // A mark that names no chat owns nothing, a person's included.
+        for reader in [other(), Reader::Agent(None)] {
+            let told = json!(persons.clone().told_to(&reader));
+            assert_eq!(told["redacted"], json!(true), "{reader:?}");
+            assert!(!told.to_string().contains(SECRET), "{reader:?}");
+        }
+    }
+
+    #[test]
+    fn the_mark_says_who_reads() {
+        let of = |metadata: Value| Reader::of(Some(&metadata));
+        assert_eq!(Reader::of(None), Reader::Anybody);
+        assert_eq!(of(json!({ "trace": 1 })), Reader::Anybody);
+        assert_eq!(of(json!({ SESSION_STAMP: null })), Reader::Anybody);
+        let chat = Reader::Agent(Some("s-1".into()));
+        assert_eq!(of(json!({ SESSION_STAMP: "s-1" })), chat);
+        assert_eq!(of(json!({ SESSION_STAMP: 1 })), Reader::Agent(None));
+    }
+
+    #[test]
+    fn a_chats_title_is_not_a_name_for_others() {
+        let named = |origin: Origin| {
+            let mut row = row("s-1");
+            row.origin = origin;
+            row.told_to(&other()).name
+        };
+        assert_eq!(named(Origin::Saved).as_deref(), Some("Nightly report"));
+        assert_eq!(named(Origin::Code).as_deref(), Some("Nightly report"));
+        assert_eq!(named(Origin::Chat), None);
+    }
+
+    #[test]
+    fn a_broken_one_is_only_said_to_be_broken() {
+        let told = row("s-1").told_to(&other());
+        assert_eq!(told.broken.as_deref(), Some(BROKEN));
+        assert_eq!(
+            (told.expression.as_str(), told.timezone.as_str()),
+            ("", "UTC")
+        );
+        let refusal = || -> Result<ScheduleRow, Error> {
+            Err(refused(BROKEN_SCHEDULE, format!("cannot run: {SECRET}")))
+        };
+        let said = |reader: Reader| reader.tell(refusal()).unwrap_err().to_string();
+        assert!(said(Reader::Anybody).contains(SECRET));
+        assert!(!said(other()).contains(SECRET));
+        assert!(said(other()).contains(BROKEN_SCHEDULE));
+    }
+}

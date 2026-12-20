@@ -20,7 +20,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Tz;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
-use iii_sdk::{CallRequest, Doc, Filter, IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, Doc, Filter, IIIClient};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,7 @@ use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
 use crate::log::{Asker, MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
+use crate::reader::serve;
 use crate::scheduler::{Scheduler, Sent};
 use crate::zone::{self, Clock};
 
@@ -50,7 +51,8 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
      'weekdays' | 'weekly' | 'once' | 'custom', … }), on the clock of viewer_timezone (an IANA \
-     name, default UTC) when that says the same thing.";
+     name, default UTC) when that says the same thing. An agent's call gets less of a schedule \
+     that is not its chat's, with redacted: true.";
 
 pub const FIRES_DESCRIPTION: &str = "When each schedule fires in [from, to) (epoch ms): { clock, \
      schedules: [{ id, fires: [ms], runs? }] }, or { id, band: { every_ms, count, spans: [{ from, \
@@ -202,14 +204,15 @@ pub struct Target {
     pub input: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentRow {
     /// Only in `cron::schedules::get`'s answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// The chat that gets the message: the schedule's own by default, which
     /// exists from its first run on.
-    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,11 +242,14 @@ pub struct SavedRow {
     pub expires_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<AuthorityRow>,
-    pub created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
     /// Epoch ms.
-    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
     /// Epoch ms.
-    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
     /// The latest run that ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<Run>,
@@ -272,9 +278,9 @@ impl SavedRow {
             authority: definition.authority.as_ref().map(|_| AuthorityRow {
                 via: "harness".to_string(),
             }),
-            created_by: definition.created_by.clone(),
-            created_at: definition.created_at,
-            updated_at: definition.updated_at,
+            created_by: Some(definition.created_by.clone()),
+            created_at: Some(definition.created_at),
+            updated_at: Some(definition.updated_at),
             last: log.latest.clone(),
             running: log.active.len() as u64,
             skipped_at,
@@ -331,6 +337,10 @@ pub struct ScheduleRow {
     /// this worker can read. It can only be deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broken: Option<String>,
+    /// An agent reads it from another chat than its owner's: what it runs is
+    /// called with, who made it and why a run failed are left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
     #[serde(flatten)]
     pub saved: Option<SavedRow>,
 }
@@ -374,6 +384,12 @@ pub struct ScheduleFires {
     /// well, in order: anything but `ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<Mark>,
+    /// As in `cron::schedules::list`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+    /// The chat whose it is, for who may read what.
+    #[serde(skip)]
+    pub(crate) session: Option<String>,
 }
 
 /// A run worth a mark of its own.
@@ -460,6 +476,9 @@ pub struct Clash {
     pub owner: Owner,
     /// Epoch ms.
     pub at: i64,
+    /// As in `cron::schedules::list`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -931,6 +950,7 @@ impl Planned {
             dropped: self.dropped,
             filtered: self.filter.is_some(),
             broken: None,
+            redacted: false,
             saved: self.kept.as_ref().map(|kept| SavedRow::of(kept, now)),
         }
     }
@@ -962,6 +982,7 @@ fn broken_row(broken: &Broken) -> ScheduleRow {
         dropped: 0,
         filtered: false,
         broken: Some(broken.why.clone()),
+        redacted: false,
         saved: None,
     }
 }
@@ -977,7 +998,7 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
         Work::Agent { agent } => RowTarget::Agent {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
-                session_id: chat_of(definition).unwrap_or_default(),
+                session_id: chat_of(definition),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
             },
@@ -1246,6 +1267,8 @@ fn fires_row(
         fires,
         band,
         runs: schedule.marks(from, to),
+        redacted: false,
+        session: schedule.owner.session_id.clone(),
     }
 }
 
@@ -1302,6 +1325,7 @@ impl Previewed {
                     name: other.name.clone(),
                     owner: other.owner.clone(),
                     at: at.timestamp_millis(),
+                    redacted: false,
                 })
             })
             .collect();
@@ -1322,34 +1346,23 @@ pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<Function
     let (list, fires, preview) = (schedules.clone(), schedules.clone(), schedules.clone());
     let options = schedules;
     vec![
-        iii.register_function(
-            LIST_FN,
-            RegisterFunction::new_async(move |request: ListRequest| {
-                let schedules = list.clone();
-                async move { schedules.list(request).await }
-            })
-            .description(LIST_DESCRIPTION),
-        ),
-        iii.register_function(
-            FIRES_FN,
-            RegisterFunction::new_async(move |request: FiresRequest| {
-                let schedules = fires.clone();
-                async move { schedules.fires(request).await }
-            })
-            .description(FIRES_DESCRIPTION),
-        ),
-        iii.register_function(
-            PREVIEW_FN,
-            RegisterFunction::new_async(move |request: PreviewRequest| {
-                let schedules = preview.clone();
-                async move { schedules.preview(request).await }
-            })
-            .description(PREVIEW_DESCRIPTION),
-        ),
-        iii.register_function(
+        serve(iii, LIST_FN, LIST_DESCRIPTION, move |request| {
+            let schedules = list.clone();
+            async move { schedules.list(request).await }
+        }),
+        serve(iii, FIRES_FN, FIRES_DESCRIPTION, move |request| {
+            let schedules = fires.clone();
+            async move { schedules.fires(request).await }
+        }),
+        serve(iii, PREVIEW_FN, PREVIEW_DESCRIPTION, move |request| {
+            let schedules = preview.clone();
+            async move { schedules.preview(request).await }
+        }),
+        serve(
+            iii,
             OPTIONS_FN,
-            RegisterFunction::new(move |_: OptionsRequest| Ok::<_, Error>(options.options()))
-                .description(OPTIONS_DESCRIPTION),
+            OPTIONS_DESCRIPTION,
+            move |_: OptionsRequest| std::future::ready(Ok(options.options())),
         ),
     ]
 }

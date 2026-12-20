@@ -800,11 +800,11 @@ async fn an_agents_schedule_never_runs_without_the_harness() {
     assert_eq!(count(&calls), 1);
 }
 
-/// An older harness passes an agent's call on without checking it: cron
-/// would run the schedule with its own access.
+/// What an agent asks for counts with the harness's word that it checked it,
+/// and changes nothing without.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
-async fn an_agents_call_that_nobody_checked_changes_nothing() {
+async fn an_agents_change_needs_the_harnesss_check() {
     let Some(mut live) = Live::new() else { return };
     live.start().await;
     let harness = live.connect("harness").await;
@@ -855,11 +855,81 @@ async fn an_agents_call_that_nobody_checked_changes_nothing() {
     assert_eq!(runs(&harness, &theirs).await["owner"], person);
 }
 
-/// Anybody may call State's `cron::state::*`: what is written there past
-/// this worker never runs.
+/// Every answer to an agent's call, about a schedule of another chat's or a
+/// person's, leaves out what somebody wrote into it and what came out of it.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
-async fn a_record_written_past_this_worker_is_shown_broken_and_never_runs() {
+async fn an_agent_reads_of_others_when_and_how_it_went_only() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let harness = live.connect("harness").await;
+    ready(&live, &harness).await;
+    let fail = |_: Value| async { Err::<Value, _>(Error::Runtime("account hush-1".into())) };
+    harness.register_function(SYNC, RegisterFunction::new_async(fail));
+    let mut theirs = schedule("0 0 9 * * *");
+    theirs["name"] = json!("Pay the rent");
+    theirs["target"]["input"] = json!({ "account": "hush-2" });
+    theirs["created_by"] = json!("hush-3");
+    let id = create(&harness, theirs).await;
+    call(&harness, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("it failed", || async {
+        total(&harness, &id, "failed").await == 1
+    })
+    .await;
+    let next = call(&harness, "cron::schedules::get", json!({ "id": id }))
+        .await
+        .expect("get")["schedule"]["next_at"]
+        .clone();
+    let window = json!({ "from": next.as_i64().unwrap() - 86_400_000 * 2, "to": next });
+    let stamps = json!({ "__harness_session": "s-1", "__harness_schedule_checked": true });
+    let asked = [
+        ("schedules::get", json!({ "id": id })),
+        ("schedules::list", json!({})),
+        ("schedules::fires", window),
+        ("schedules::preview", json!({ "expression": "0 0 9 * * *" })),
+        ("runs::list", json!({ "id": id })),
+        ("schedules::update", json!({ "id": id, "max_fires": 9 })),
+        ("schedules::skip", json!({ "id": id, "scheduled_at": next })),
+        ("schedules::pause", json!({ "id": id })),
+        ("schedules::resume", json!({ "id": id })),
+        ("schedules::run", json!({ "id": id })),
+    ];
+    for (what, payload) in asked {
+        let function_id = format!("cron::{what}");
+        let answer = call_stamped(&harness, &function_id, payload.clone(), stamps.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        let text = answer.to_string();
+        assert!(!text.contains("hush"), "{what}: {text}");
+        assert!(text.contains("\"redacted\":true"), "{what}: {text}");
+        // The harness reads the target it is about to check by itself.
+        if what == "schedules::get" {
+            assert_eq!(answer["schedule"]["name"], "Pay the rent");
+            assert_eq!(answer["schedule"]["target"], json!({ "function_id": SYNC }));
+            let whole = call(&harness, &function_id, payload).await.expect("get");
+            assert_eq!(whole["schedule"].get("redacted"), None);
+            assert_eq!(
+                whole["schedule"]["target"]["input"],
+                json!({ "account": "hush-2" })
+            );
+        }
+    }
+    let mut own = schedule("0 0 9 * * *");
+    own["authority"] = json!({ "via": "harness", "grant": "g-1" });
+    let made = call_stamped(&harness, "cron::schedules::create", own, stamps)
+        .await
+        .expect("create");
+    assert_eq!(made["schedule"].get("redacted"), None);
+    assert_eq!(made["schedule"]["target"]["input"], json!({ "full": true }));
+}
+
+/// A stored record that fails the checks of a new schedule is listed with the
+/// reason, never runs, and can be deleted.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_stored_record_that_fails_the_checks_never_runs() {
     let Some(mut live) = Live::new() else { return };
     live.start().await;
     let acme = live.connect("acme-orders").await;
@@ -867,12 +937,12 @@ async fn a_record_written_past_this_worker_is_shown_broken_and_never_runs() {
     let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
     let now = Utc::now().timestamp_millis();
     let record = json!({
-        "id": "forged", "name": "Every second", "revision": 1, "expression": "* * * * * *",
+        "id": "unreadable", "name": "Every second", "revision": 1, "expression": "* * * * * *",
         "timezone": "UTC", "target": { "function_id": SYNC, "input": {} }, "enabled": true,
-        "missed": "run_once", "overlap": "skip", "timeout_ms": 1, "created_by": "nobody",
+        "missed": "run_once", "overlap": "skip", "timeout_ms": 1, "created_by": "Acme",
         "created_at": now, "updated_at": now, "armed_at": now,
     });
-    let write = json!({ "scope": "cron_schedules", "key": "forged", "value": record });
+    let write = json!({ "scope": "cron_schedules", "key": "unreadable", "value": record });
     let written = call(&acme, "cron::state::compare-and-set", write)
         .await
         .expect("write");
@@ -884,7 +954,7 @@ async fn a_record_written_past_this_worker_is_shown_broken_and_never_runs() {
         listed.is_ok_and(|listed| listed["schedules"][0]["broken"].is_string())
     })
     .await;
-    let got = call(&acme, "cron::schedules::get", json!({ "id": "forged" }))
+    let got = call(&acme, "cron::schedules::get", json!({ "id": "unreadable" }))
         .await
         .expect("get");
     let row = &got["schedule"];
@@ -894,14 +964,18 @@ async fn a_record_written_past_this_worker_is_shown_broken_and_never_runs() {
         (&json!(false), &Value::Null)
     );
     refused_with(
-        call(&acme, "cron::schedules::run", json!({ "id": "forged" })).await,
+        call(&acme, "cron::schedules::run", json!({ "id": "unreadable" })).await,
         "BROKEN_SCHEDULE",
     );
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(count(&calls), 0);
-    call(&acme, "cron::schedules::delete", json!({ "id": "forged" }))
-        .await
-        .expect("delete");
+    call(
+        &acme,
+        "cron::schedules::delete",
+        json!({ "id": "unreadable" }),
+    )
+    .await
+    .expect("delete");
     let listed = call(&acme, "cron::schedules::list", json!({}))
         .await
         .expect("list");

@@ -117,7 +117,9 @@ until somebody resumes it.
 `cron::schedules::run { id }` runs one now; `cron::runs::list { id }` says how
 its runs went: `failed` and `blocked` carry the reason in `error`, and
 `interrupted` means nobody knows whether the target did its work: look before
-running it again.
+running it again. A schedule you did not make comes with `redacted: true`: when
+it runs and how it went, without its input or why it failed. Ask the person for
+those.
 
 To be told when one fails, observe `cron::on-run` with the filters
 `{ "input.schedule_id": { "$eq": "<id>" }, "input.run.status": { "$eq": "failed" } }`.
