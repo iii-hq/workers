@@ -80,6 +80,7 @@ export function VoicePage({
   const [notice, setNotice] = useState<Notice>(null)
   const [configuring, setConfiguring] = useState(false)
   const [focusTranscribe, setFocusTranscribe] = useState(0)
+  const [refreshSignal, setRefreshSignal] = useState(0)
   const [autoDictate, setAutoDictate] = useState(0)
   const appliedContextRef = useRef(0)
   const { state: dictation } = useDictation(controller)
@@ -239,7 +240,7 @@ export function VoicePage({
       case 'speak':
         return <ReadAloudSection host={host} report={report} />
       case 'voices':
-        return <VoicesSection host={host} onNotice={setNotice} />
+        return <VoicesSection host={host} onNotice={setNotice} refreshSignal={refreshSignal} />
       default:
         return null
     }
@@ -252,7 +253,15 @@ export function VoicePage({
         title="Voice"
         description={description}
         actions={
-          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={() => void refresh()}>
+          <IconButton
+            label="Refresh"
+            variant="ghost"
+            disabled={refreshing}
+            onClick={() => {
+              setRefreshSignal((n) => n + 1)
+              void refresh()
+            }}
+          >
             <RefreshCw className={refreshing ? host.uiClasses.spin : undefined} />
           </IconButton>
         }

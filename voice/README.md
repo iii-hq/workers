@@ -511,8 +511,10 @@ speech:
 - **The Voices page.** The voice page's Voices section lists the presets with
   a Preview that reads a sample in this browser, edits a preset's voices
   (models from `router::models::list`, voices from `router::voices::list`
-  when the router offers it, typed otherwise), its fallback and tag, assigns
-  each language its preset, and sets the default speed.
+  when the router offers one for the model, typed otherwise), its fallback
+  and tag, adds and removes languages and assigns each its preset, picks the
+  language for unclear text, and sets the default speed. It follows
+  `voice::on-settings-changed`, so a change made elsewhere shows at once.
 - **Changes are live and announced.** `voice::settings::set` replaces the
   record and `voice::presets::set` / `remove` edit one preset; a write that
   changes something raises `version`, takes effect on the next call with no

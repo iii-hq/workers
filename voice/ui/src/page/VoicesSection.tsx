@@ -7,15 +7,17 @@
  * made elsewhere meanwhile is refused instead of overwritten.
  */
 
-import { ConfirmDialog, type Host, ShadcnButton, ShadcnInput, StatusPanel } from '@iii-dev/console-ui'
+import { ConfirmDialog, type Host, IconButton, ShadcnButton, ShadcnInput, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Pencil, Plus, Square, Trash2, Volume2 } from '@iii-workers/icons'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { speak } from '../lib/client'
 import { useBrowserPlayback } from '../lib/playback'
 import { useRouterSpeechModels } from '../lib/router'
+import { useSettingsChanged } from '../lib/settings-events'
 import {
   chainSummary,
+  existingLanguage,
   isLanguageTag,
   languageName,
   languagesUsing,
@@ -36,6 +38,7 @@ import {
   withLanguagePreset,
   withoutLanguage,
 } from '../lib/speech-settings'
+import type { SpeakResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
 import { OptionSelect } from '../ui/option-select'
 import type { Notice } from './Overview'
@@ -46,52 +49,78 @@ const SAMPLE = 'The build finished. Three tests failed in the billing module; th
 
 type Editing = { id: string | null; preset: Preset } | null
 
-export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notice: Notice) => void }) {
+export function VoicesSection({
+  host,
+  onNotice,
+  refreshSignal,
+}: {
+  host: Host
+  onNotice: (notice: Notice) => void
+  /** Changes when the page's Refresh is pressed. */
+  refreshSignal: number
+}) {
   const [settings, setSettings] = useState<SpeechSettings | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [voices, setVoices] = useState<RouterVoice[] | null>(null)
+  // `undefined` while loading, `null` when the router lists no voices.
+  const [voices, setVoices] = useState<RouterVoice[] | null | undefined>(undefined)
   const [editing, setEditing] = useState<Editing>(null)
   const [removing, setRemoving] = useState<string | null>(null)
+  const [removingLanguage, setRemovingLanguage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [sample, setSample] = useState(SAMPLE)
   const [previewing, setPreviewing] = useState<string | null>(null)
+  const [heard, setHeard] = useState<Record<string, SpeakResponse>>({})
   const [newLanguage, setNewLanguage] = useState('')
   const [speed, setSpeed] = useState('')
+  const speedDirty = useRef(false)
   const { models } = useRouterSpeechModels(host.iii, 'tts', true)
   const playback = useBrowserPlayback()
 
+  /** Read the record again; `false` (with the reason in `loadError`) when that failed. */
   const load = useCallback(async () => {
     try {
       const next = await speechSettings(host.iii)
       setSettings(next)
-      setSpeed(String(next.speed))
+      if (!speedDirty.current) setSpeed(String(next.speed))
       setLoadError(null)
+      return true
     } catch (err) {
       setLoadError(errorMessage(err))
+      return false
     }
   }, [host])
 
   useEffect(() => {
     void load()
+  }, [load, refreshSignal])
+
+  useEffect(() => {
     void routerVoices(host.iii).then(setVoices)
-  }, [host, load])
+  }, [host])
+
+  // A change made anywhere else (Settings, another tab, a device) shows here.
+  useSettingsChanged(host, () => {
+    void load()
+  })
 
   // Every write reads the record again, also after a refused write, so the
-  // page never edits a stale copy.
+  // page never edits a stale copy; the controls wait for that read.
   const write = async (work: Promise<unknown>, done: string) => {
     setBusy(true)
     onNotice(null)
+    let ok = false
     try {
       await work
-      onNotice({ kind: 'success', text: done })
-      return true
+      ok = true
     } catch (err) {
       onNotice({ kind: 'error', text: errorMessage(err) })
-      return false
-    } finally {
-      setBusy(false)
-      await load()
     }
+    const reloaded = await load()
+    if (ok) onNotice({ kind: 'success', text: done })
+    if (!reloaded)
+      onNotice({ kind: 'error', text: 'Saved, but reading the speech settings again failed; refresh the page.' })
+    setBusy(false)
+    return ok
   }
 
   if (!settings) {
@@ -117,7 +146,11 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
       return
     }
     setPreviewing(id)
-    void playback.play(() => speak(host.iii, { text: sample, text_format: 'plain', preset: id }))
+    void playback.play(async () => {
+      const reply = await speak(host.iii, { text: sample, text_format: 'plain', preset: id })
+      setHeard((all) => ({ ...all, [id]: reply }))
+      return reply
+    })
   }
 
   const saveRecord = (next: SpeechSettings, done: string) => write(saveSpeechSettings(host.iii, next), done)
@@ -191,6 +224,13 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
                         <span className="voice-mono">{id}</span>
                         {preset.tags ? ` · ${preset.tags.tag} before each ${preset.tags.placement}` : ''}
                       </span>
+                      {heard[id]?.model ? (
+                        <span className="voice-row-hint" role="status">
+                          Preview read by {heard[id].model}
+                          {heard[id].voice ? ` · ${heard[id].voice}` : ''}
+                          {heard[id].fell_back ? ', after an earlier voice failed' : ''}
+                        </span>
+                      ) : null}
                       {previewing === id && playback.state.phase === 'error' ? (
                         <span className="voice-row-hint" role="alert">
                           {playback.state.message}
@@ -202,7 +242,7 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
                         size="sm"
                         variant="secondary"
                         aria-label={`${playing ? 'Stop' : 'Preview'} ${presetName(id, preset)}`}
-                        disabled={!sample.trim()}
+                        disabled={!playing && !sample.trim()}
                         onClick={() => preview(id)}
                       >
                         {playing ? <Square /> : <Volume2 />}
@@ -272,18 +312,16 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
                         )
                       }
                     />
-                    <ShadcnButton
-                      size="icon-sm"
+                    <IconButton
+                      size="sm"
                       variant="ghost"
                       className="voice-model-remove"
-                      aria-label={`Remove ${languageName(tag)}`}
+                      label={`Remove ${languageName(tag)}`}
                       disabled={busy}
-                      onClick={() =>
-                        void saveRecord(withoutLanguage(settings, tag), `${languageName(tag)} is removed.`)
-                      }
+                      onClick={() => setRemovingLanguage(tag)}
                     >
                       <Trash2 />
-                    </ShadcnButton>
+                    </IconButton>
                   </span>
                 </Fact>
               )
@@ -297,7 +335,7 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
               onSubmit={(event) => {
                 event.preventDefault()
                 const tag = newLanguage.trim()
-                if (!isLanguageTag(tag) || settings.languages[tag]) return
+                if (!isLanguageTag(tag) || existingLanguage(settings, tag)) return
                 void saveRecord(withLanguage(settings, tag), `${languageName(tag)} is added.`).then((saved) => {
                   if (saved) setNewLanguage('')
                 })
@@ -315,7 +353,9 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
               <ShadcnButton
                 type="submit"
                 variant="secondary"
-                disabled={busy || !isLanguageTag(newLanguage.trim()) || Boolean(settings.languages[newLanguage.trim()])}
+                disabled={
+                  busy || !isLanguageTag(newLanguage.trim()) || Boolean(existingLanguage(settings, newLanguage))
+                }
               >
                 <Plus /> Add
               </ShadcnButton>
@@ -351,8 +391,10 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
               className="voice-inline-actions"
               onSubmit={(event) => {
                 event.preventDefault()
-                if (speedValue !== null && speedValue !== settings.speed)
+                if (speedValue !== null && speedValue !== settings.speed) {
+                  speedDirty.current = false
                   void saveRecord({ ...settings, speed: speedValue }, `Voices read at ${speedValue}×.`)
+                }
               }}
             >
               <ShadcnInput
@@ -365,7 +407,10 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
                 step={0.05}
                 value={speed}
                 aria-invalid={speedValue === null || undefined}
-                onChange={(event) => setSpeed(event.target.value)}
+                onChange={(event) => {
+                  speedDirty.current = true
+                  setSpeed(event.target.value)
+                }}
               />
               <ShadcnButton
                 type="submit"
@@ -402,12 +447,35 @@ export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notic
         }
         description="Callers that name this preset will get an error. This cannot be undone."
         confirmLabel="Remove"
+        busyLabel="Removing…"
         tone="danger"
         onConfirm={async () => {
           if (!removing) return
-          const id = removing
-          const ok = await write(removePreset(host.iii, id, settings.version), 'The preset is removed.')
-          if (ok) setRemoving(null)
+          const ok = await write(removePreset(host.iii, removing, settings.version), 'The preset is removed.')
+          if (!ok) throw new Error('The preset was not removed; see the notice above.')
+          setRemoving(null)
+        }}
+      />
+      <ConfirmDialog
+        open={removingLanguage !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemovingLanguage(null)
+        }}
+        title={removingLanguage ? `Remove ${languageName(removingLanguage)}?` : 'Remove language?'}
+        description={
+          removingLanguage && settings.languages[removingLanguage]?.transcribe
+            ? 'Its preset assignment and its transcription models go with it; this page cannot set those models again.'
+            : 'Its preset assignment goes with it.'
+        }
+        confirmLabel="Remove"
+        busyLabel="Removing…"
+        tone="danger"
+        onConfirm={async () => {
+          if (!removingLanguage) return
+          const tag = removingLanguage
+          const ok = await saveRecord(withoutLanguage(settings, tag), `${languageName(tag)} is removed.`)
+          if (!ok) throw new Error('The language was not removed; see the notice above.')
+          setRemovingLanguage(null)
         }}
       />
     </>

@@ -5,7 +5,9 @@ import {
   cleanPreset,
   isLanguageTag,
   languagesUsing,
-  moveEntry,
+  existingLanguage,
+  moveItem,
+  providerOf,
   parseSpeed,
   presetIdFrom,
   presetProblem,
@@ -55,6 +57,9 @@ describe('speech settings edits', () => {
   it('adds and removes languages, and the default goes with its language', () => {
     expect(withLanguage(settings, 'fr').languages.fr).toEqual({})
     expect(withLanguage(settings, 'en')).toBe(settings)
+    expect(withLanguage(settings, 'EN')).toBe(settings)
+    expect(existingLanguage(settings, 'De')).toBe('de')
+    expect(existingLanguage(settings, 'fr')).toBeUndefined()
     const without = withoutLanguage(settings, 'de')
     expect(Object.keys(without.languages)).toEqual(['en'])
     expect(without.default_language).toBeUndefined()
@@ -89,14 +94,19 @@ describe('presets', () => {
     expect(presetIdFrom('!!!', [])).toBe('preset')
   })
 
+  it('names the provider of a model', () => {
+    expect(providerOf('elevenlabs::eleven_v3')).toBe('elevenlabs')
+    expect(providerOf('say')).toBe('')
+  })
+
   it('summarises a chain', () => {
     expect(chainSummary(settings.presets.english)).toBe('edge::edge · Andrew → say (device)')
   })
 
   it('moves entries within the chain only', () => {
     const chain = settings.presets.english.chain
-    expect(moveEntry(chain, 1, -1).map((e) => e.model)).toEqual(['say', 'edge::edge'])
-    expect(moveEntry(chain, 0, -1).map((e) => e.model)).toEqual(['edge::edge', 'say'])
+    expect(moveItem(chain, 1, -1).map((e) => e.model)).toEqual(['say', 'edge::edge'])
+    expect(moveItem(chain, 0, -1).map((e) => e.model)).toEqual(['edge::edge', 'say'])
   })
 
   it('saves trimmed presets and keeps provider settings', () => {
@@ -114,6 +124,9 @@ describe('presets', () => {
     expect(presetProblem('has space', { chain: [{ model: 'm' }] })).toContain('id')
     expect(presetProblem('ok', { chain: [] })).toContain('at least one')
     expect(presetProblem('ok', { chain: [{ model: ' ' }] })).toContain('model')
+    expect(presetProblem('ok', { chain: [{ model: 'm' }], tags: { tag: ' ', placement: 'clause' } })).toContain(
+      'No tag',
+    )
   })
 
   it('writes a preset against the version it read', async () => {

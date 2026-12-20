@@ -168,7 +168,7 @@ export function withLanguagePreset(settings: SpeechSettings, tag: string, preset
 }
 
 export function withLanguage(settings: SpeechSettings, tag: string): SpeechSettings {
-  if (settings.languages[tag]) return settings
+  if (existingLanguage(settings, tag)) return settings
   return { ...settings, languages: { ...settings.languages, [tag]: {} } }
 }
 
@@ -194,13 +194,25 @@ export function parseSpeed(raw: string): number | null {
   return Number.isFinite(value) && value >= SPEED_MIN && value <= SPEED_MAX ? value : null
 }
 
-/** Move one chain entry up (`-1`) or down (`1`); out of range leaves the chain as it is. */
-export function moveEntry(chain: readonly ChainEntry[], index: number, delta: -1 | 1): ChainEntry[] {
+/** Move one item up (`-1`) or down (`1`); out of range leaves the list as it is. */
+export function moveItem<T>(items: readonly T[], index: number, delta: -1 | 1): T[] {
   const target = index + delta
-  if (target < 0 || target >= chain.length) return [...chain]
-  const next = [...chain]
+  if (target < 0 || target >= items.length) return [...items]
+  const next = [...items]
   ;[next[index], next[target]] = [next[target], next[index]]
   return next
+}
+
+/** The provider part of a router model id (`elevenlabs` of `elevenlabs::eleven_v3`), or `''`. */
+export function providerOf(model: string): string {
+  const at = model.indexOf('::')
+  return at > 0 ? model.slice(0, at).trim() : ''
+}
+
+/** The configured language key equal to `tag` ignoring case, if any. */
+export function existingLanguage(settings: SpeechSettings, tag: string): string | undefined {
+  const wanted = tag.trim().toLowerCase()
+  return Object.keys(settings.languages).find((key) => key.toLowerCase() === wanted)
 }
 
 /** A preset as it is saved: trimmed text, empty optional fields left out. */
@@ -223,5 +235,6 @@ export function presetProblem(id: string, preset: Preset): string | null {
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) return 'The id takes 1 to 64 letters, digits, -, _ or .'
   if (preset.chain.length === 0) return 'Add at least one voice.'
   if (preset.chain.some((entry) => !entry.model.trim())) return 'Every voice needs a model.'
+  if (preset.tags && !preset.tags.tag.trim()) return 'Type the tag, or choose No tag.'
   return null
 }

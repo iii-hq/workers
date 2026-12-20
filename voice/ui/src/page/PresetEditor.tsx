@@ -1,23 +1,26 @@
 /**
  * One preset's editor: its name, the voices it tries in order (each a
  * router model and one of its voices, or a device-only entry), what a
- * failure means, and an optional direction tag. Models come from the
- * router's text-to-speech list and voices from `router::voices::list`;
- * without a voice list the voice is typed. Provider settings an entry
- * already carries are kept as they are.
+ * failure means, and an optional direction tag. The model is typed, with the
+ * router's text-to-speech models offered as suggestions, so a model the
+ * router resolves but does not list, or one only a device has, still fits.
+ * A voice is picked from `router::voices::list` when it lists voices for the
+ * model, and typed otherwise. Provider settings an entry already carries are
+ * kept while its provider stays the same.
  */
 
-import { ShadcnButton, ShadcnInput } from '@iii-dev/console-ui'
+import { IconButton, ShadcnButton, ShadcnInput } from '@iii-dev/console-ui'
 import { ArrowDown, ArrowUp, Plus, X } from '@iii-workers/icons'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { routerModelOptions } from '../lib/router'
 import {
   type ChainEntry,
   cleanPreset,
-  moveEntry,
+  moveItem,
   type Preset,
   presetIdFrom,
   presetProblem,
+  providerOf,
   type RouterVoice,
   voiceOptions,
 } from '../lib/speech-settings'
@@ -27,6 +30,7 @@ import { Fact, Facts, SectionCard } from './shared'
 
 const PLACES = [
   { value: '', label: 'Engine or device', description: 'Rendered wherever the model runs' },
+  { value: 'engine', label: 'Engine only', description: 'Always rendered through the router' },
   { value: 'device', label: 'Device only', description: 'Only a client with the model renders it' },
 ]
 
@@ -40,6 +44,12 @@ const PLACEMENTS = [
   { value: 'sentence', label: 'Before each sentence' },
   { value: 'clause', label: 'Before each clause' },
 ]
+
+/** A chain entry with a key that follows it when it moves. */
+interface Row {
+  key: number
+  entry: ChainEntry
+}
 
 export function PresetEditor({
   id: initialId,
@@ -56,19 +66,28 @@ export function PresetEditor({
   preset: Preset
   takenIds: readonly string[]
   models: RouterSpeechModel[] | null
-  voices: RouterVoice[] | null
+  /** `undefined` while loading, `null` when the router lists no voices. */
+  voices: RouterVoice[] | null | undefined
   busy: boolean
   onSave: (id: string, preset: Preset) => void
   onCancel: () => void
 }) {
   const formId = useId()
-  const [draft, setDraft] = useState<Preset>(initial)
+  const nextKey = useRef(initial.chain.length)
+  const [rows, setRows] = useState<Row[]>(() => initial.chain.map((entry, key) => ({ key, entry })))
+  const [rest, setRest] = useState<Omit<Preset, 'chain'>>(() => ({
+    label: initial.label,
+    fallback: initial.fallback,
+    tags: initial.tags,
+  }))
   const [newId, setNewId] = useState<string | null>(null)
+  const draft: Preset = { ...rest, chain: rows.map((row) => row.entry) }
   const id = initialId ?? newId ?? presetIdFrom(draft.label ?? '', takenIds)
   const problem = presetProblem(id, draft) ?? (initialId === null && takenIds.includes(id) ? 'That id is taken.' : null)
+  const modelSuggestions = routerModelOptions(models, '').filter((option) => option.value !== '')
 
-  const setEntry = (index: number, change: Partial<ChainEntry>) =>
-    setDraft((d) => ({ ...d, chain: d.chain.map((e, i) => (i === index ? { ...e, ...change } : e)) }))
+  const setEntry = (key: number, change: (entry: ChainEntry) => ChainEntry) =>
+    setRows((all) => all.map((row) => (row.key === key ? { ...row, entry: change(row.entry) } : row)))
 
   return (
     <SectionCard
@@ -94,8 +113,8 @@ export function PresetEditor({
           <ShadcnInput
             className="voice-language-input"
             aria-label="Preset name"
-            value={draft.label ?? ''}
-            onChange={(event) => setDraft((d) => ({ ...d, label: event.target.value }))}
+            value={rest.label ?? ''}
+            onChange={(event) => setRest((r) => ({ ...r, label: event.target.value }))}
             placeholder="English"
             autoComplete="off"
           />
@@ -121,69 +140,93 @@ export function PresetEditor({
         </Fact>
         <Fact label="Voices" hint="Tried from the top." stack>
           <div className="voice-chain-editor">
+            <datalist id={`${formId}-models`}>
+              {modelSuggestions.map((option) => (
+                <option key={option.value} value={option.value} label={option.label} />
+              ))}
+            </datalist>
             <ol className="voice-chain" aria-label="Voices, in order">
-              {draft.chain.map((entry, index) => {
+              {rows.map(({ key, entry }, index) => {
                 const settingsCount = Object.keys(entry.settings ?? {}).length
                 const label = `voice ${index + 1}`
+                const listed = Array.isArray(voices) ? voiceOptions(voices, entry.model, entry.voice ?? '') : []
+                const pickable = listed.length > 1 && entry.where !== 'device'
                 return (
-                  <li key={index} className="voice-chain-entry">
-                    <OptionSelect
+                  <li key={key} className="voice-chain-entry">
+                    <ShadcnInput
                       aria-label={`Model for ${label}`}
+                      list={`${formId}-models`}
                       value={entry.model}
-                      options={routerModelOptions(models, entry.model).filter((o) => o.value !== '')}
-                      onChange={(model) => setEntry(index, { model, voice: undefined })}
+                      onChange={(event) => {
+                        const model = event.target.value
+                        setEntry(key, (e) => ({
+                          ...e,
+                          model,
+                          voice: undefined,
+                          // Settings belong to one provider.
+                          settings: providerOf(model) === providerOf(e.model) ? e.settings : undefined,
+                        }))
+                      }}
+                      placeholder="provider::model"
+                      autoComplete="off"
+                      spellCheck={false}
                     />
-                    {voices === null ? (
-                      <ShadcnInput
-                        aria-label={`Voice for ${label}`}
-                        value={entry.voice ?? ''}
-                        onChange={(event) => setEntry(index, { voice: event.target.value })}
-                        placeholder="Voice id (provider default when empty)"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    ) : (
+                    {pickable ? (
                       <OptionSelect
                         aria-label={`Voice for ${label}`}
                         value={entry.voice ?? ''}
-                        options={voiceOptions(voices, entry.model, entry.voice ?? '')}
-                        onChange={(voice) => setEntry(index, { voice: voice || undefined })}
+                        options={listed}
+                        onChange={(voice) => setEntry(key, (e) => ({ ...e, voice: voice || undefined }))}
+                      />
+                    ) : (
+                      <ShadcnInput
+                        aria-label={`Voice for ${label}`}
+                        value={entry.voice ?? ''}
+                        onChange={(event) => setEntry(key, (e) => ({ ...e, voice: event.target.value }))}
+                        placeholder="Voice id (provider default when empty)"
+                        autoComplete="off"
+                        spellCheck={false}
                       />
                     )}
                     <OptionSelect
                       aria-label={`Where ${label} renders`}
                       value={entry.where ?? ''}
                       options={PLACES}
-                      onChange={(where) => setEntry(index, { where: where === 'device' ? 'device' : undefined })}
+                      onChange={(where) =>
+                        setEntry(key, (e) => ({
+                          ...e,
+                          where: where === 'device' || where === 'engine' ? where : undefined,
+                        }))
+                      }
                     />
                     <span className="voice-model-actions">
-                      <ShadcnButton
-                        size="icon-sm"
+                      <IconButton
+                        size="sm"
                         variant="ghost"
-                        aria-label={`Move ${label} up`}
+                        label={`Move ${label} up`}
                         disabled={index === 0}
-                        onClick={() => setDraft((d) => ({ ...d, chain: moveEntry(d.chain, index, -1) }))}
+                        onClick={() => setRows((all) => moveItem(all, index, -1))}
                       >
                         <ArrowUp />
-                      </ShadcnButton>
-                      <ShadcnButton
-                        size="icon-sm"
+                      </IconButton>
+                      <IconButton
+                        size="sm"
                         variant="ghost"
-                        aria-label={`Move ${label} down`}
-                        disabled={index === draft.chain.length - 1}
-                        onClick={() => setDraft((d) => ({ ...d, chain: moveEntry(d.chain, index, 1) }))}
+                        label={`Move ${label} down`}
+                        disabled={index === rows.length - 1}
+                        onClick={() => setRows((all) => moveItem(all, index, 1))}
                       >
                         <ArrowDown />
-                      </ShadcnButton>
-                      <ShadcnButton
-                        size="icon-sm"
+                      </IconButton>
+                      <IconButton
+                        size="sm"
                         variant="ghost"
                         className="voice-model-remove"
-                        aria-label={`Remove ${label}`}
-                        onClick={() => setDraft((d) => ({ ...d, chain: d.chain.filter((_, i) => i !== index) }))}
+                        label={`Remove ${label}`}
+                        onClick={() => setRows((all) => all.filter((row) => row.key !== key))}
                       >
                         <X />
-                      </ShadcnButton>
+                      </IconButton>
                     </span>
                     {settingsCount > 0 ? (
                       <span className="voice-row-hint voice-chain-note">
@@ -199,7 +242,10 @@ export function PresetEditor({
               <ShadcnButton
                 variant="secondary"
                 size="sm"
-                onClick={() => setDraft((d) => ({ ...d, chain: [...d.chain, { model: '' }] }))}
+                onClick={() => {
+                  const key = nextKey.current++
+                  setRows((all) => [...all, { key, entry: { model: '' } }])
+                }}
               >
                 <Plus /> Add voice
               </ShadcnButton>
@@ -212,34 +258,37 @@ export function PresetEditor({
         <Fact label="When a voice fails">
           <OptionSelect
             aria-label="When a voice fails"
-            value={draft.fallback ?? 'chain'}
+            value={rest.fallback ?? 'chain'}
             options={FALLBACKS}
-            onChange={(fallback) => setDraft((d) => ({ ...d, fallback: fallback === 'fail' ? 'fail' : 'chain' }))}
+            onChange={(fallback) => setRest((r) => ({ ...r, fallback: fallback === 'fail' ? 'fail' : 'chain' }))}
           />
         </Fact>
-        <Fact label="Direction tag" hint="A tag the provider reads as a direction, such as [calm].">
+        <Fact
+          label="Direction tag"
+          hint="A tag the first voice reads as a direction, such as [calm]; a fallback voice gets none."
+        >
           <span className="voice-inline-actions">
             <OptionSelect
               aria-label="Where the tag goes"
-              value={draft.tags?.placement ?? ''}
+              value={rest.tags?.placement ?? ''}
               options={PLACEMENTS}
               onChange={(placement) =>
-                setDraft((d) => ({
-                  ...d,
+                setRest((r) => ({
+                  ...r,
                   tags:
                     placement === 'clause' || placement === 'sentence'
-                      ? { tag: d.tags?.tag ?? '', placement }
+                      ? { tag: r.tags?.tag ?? '', placement }
                       : undefined,
                 }))
               }
             />
-            {draft.tags ? (
+            {rest.tags ? (
               <ShadcnInput
                 className="voice-tag-input"
                 aria-label="Tag"
-                value={draft.tags.tag}
+                value={rest.tags.tag}
                 onChange={(event) =>
-                  setDraft((d) => ({ ...d, tags: d.tags ? { ...d.tags, tag: event.target.value } : undefined }))
+                  setRest((r) => ({ ...r, tags: r.tags ? { ...r.tags, tag: event.target.value } : undefined }))
                 }
                 placeholder="[calm]"
                 autoComplete="off"
