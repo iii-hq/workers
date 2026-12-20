@@ -10,6 +10,8 @@ export interface Env {
   theme: 'dark' | 'light'
   locale: string
   online: boolean
+  /** Catalogue 5: sent in `init` by a host of catalogue 5 or later. */
+  timeZone: string
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>
@@ -31,7 +33,7 @@ export interface NodeView {
   id: number
   props?: Record<string, unknown>
   slots?: Record<string, NodeView[]>
-  /** A List's items as the host holds them. */
+  /** A List's items, or a DataGrid's rows (`{key, cells}`), as the host holds them. */
   items?: Json[]
 }
 
@@ -91,7 +93,11 @@ export interface TestHostOptions {
     openUrl?: (url: string, host: TestHost) => boolean | Promise<boolean>
   }
   storage?: Record<string, Json>
-  /** The fake clock's start in ms (default 0). */
+  /**
+   * The fake clock's start in ms (default 0). Given, `Date` in the VM tells
+   * the fake clock too (`Date.now()`, `new Date()`), as a Countdown does;
+   * not given, `Date` is this machine's.
+   */
   now?: number
   /**
    * Exposes `globalThis.__iiiui_request(method, args)` in the VM: a request
@@ -174,6 +180,7 @@ export interface TestHost {
    * `when` holds (a `when` naming a hidden parameter does not). Hidden parameters keep their values.
    */
   widgetForm(id: string, size: 'S' | 'M' | 'L' | 'XL', params?: Json): string[]
+  /** Moves the fake clock: timers run, and each Countdown that gets to zero sends its `end`. */
   tick(ms?: number): Promise<void>
   deliver(entries: unknown[][]): Promise<void>
   respond(reqId: number, value: Json): Promise<void>
@@ -196,10 +203,25 @@ export interface TestHost {
   /**
    * A Segmented's option, or a Lanes' lane (one per page): shown at once,
    * then `select [index]`. A Chart's or a Stat's point, a Steps' step, a
-   * CodeView's line (numbered from startLine) or a Waveform's fraction
-   * (0..1): `select [value]`.
+   * CodeView's line (numbered from startLine), a Waveform's fraction
+   * (0..1), a Meter's segment, a Sentence's slot, a DataGrid's key, a
+   * Dial's mark, a Treemap's tile or a Flow's node: `select [value]`. A
+   * HeatGrid's row and column, a Timeline's track and mark (none: null):
+   * `select [a, b]`.
    */
-  select(target: Target, index: number): Promise<void>
+  select(target: Target, value: number | string, second?: number | string | null): Promise<void>
+  /** A Slider's thumb or a Dial's hand dragged over `values`, then let go: `change` for each, `commit` with the last. */
+  slide(target: Target, values: number | number[]): Promise<void>
+  /** A TimePicker settled on `value`, in its kind's form (`09:30`): shown at once, then `change`. */
+  pick(target: Target, value: string): Promise<void>
+  /** A field of an editable ValueView given a new value (of its JSON type): shown at once, then `edit [path, value]`. */
+  edit(target: Target, path: (string | number)[], value: Json): Promise<void>
+  /** The title of a DataGrid's column tapped, in a wide window: `sort [column]`. */
+  sort(target: Target, column: string): Promise<void>
+  /** A part of a DataGrid column's summary tapped, in a wide window: `filter [column, value]`. */
+  filter(target: Target, column: string, value: Json): Promise<void>
+  /** A tile of a Treemap opened: `open [id]`. */
+  open(target: Target, id: string): Promise<void>
   /** A tap on a link of a Markdown: `link [href]` (`href` must be in its text, before limits.maxMarkdownChars). */
   link(target: Target, href: string): Promise<void>
   /**
@@ -208,9 +230,9 @@ export interface TestHost {
    * index, source id]` on the target. Both Lists need the same `dragGroup`, and the target `onDrop`.
    */
   drop(target: Target, key: string | number, index: number, source?: Target): Promise<void>
-  /** A List's items as the host holds them. */
+  /** A List's items, or a DataGrid's rows (`{key, cells}`), as the host holds them. */
   items(target: Target): Json[]
-  /** The keys of a List's items, in order. */
+  /** The keys of a List's items, or of a DataGrid's rows, in order. */
   keys(target: Target): (string | number)[]
   /** A Lanes as the host has it: titles, counts (null for none), the selected lane and the lanes' nodes. */
   lanes(target: Target): { titles: string[]; counts: (string | null)[]; selected: number; lanes: NodeView[] }

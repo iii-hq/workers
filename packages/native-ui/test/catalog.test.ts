@@ -20,10 +20,12 @@ describe('the generated catalog', () => {
     for (const r of catalog.protocol.requests) expect(ts).toContain(`  ${r.name}: ${r.method},`)
     expect(ts).toContain(`maxMessageBytes: ${catalog.limits.maxMessageBytes},`)
     const props = files['src/generated/props.ts']
-    for (const type of catalog.types)
-      expect(props).toMatch(new RegExp(`export interface ${type.name === 'List' ? 'ListBase' : type.name}Props`))
+    // List and DataGrid have props of their own over the generated ones (list.ts).
+    const base = (name: string) => (['List', 'DataGrid'].includes(name) ? `${name}Base` : name)
+    for (const type of catalog.types) expect(props).toContain(`export interface ${base(type.name)}Props `)
     expect(props).toContain('onLongPress?: (x: number, y: number) => void')
     expect(props).toContain('onChange?: (checked: boolean) => void')
+    expect(props).toContain('onEdit?: (path: ValuePath, value: JsonValue) => void')
   })
 
   it('keeps tags unique and in their groups', () => {

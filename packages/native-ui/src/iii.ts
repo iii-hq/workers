@@ -29,6 +29,13 @@ export interface Env {
   locale: string
   /** The engine session is connected. */
   online: boolean
+  /**
+   * The device's time zone, an IANA name (`America/Sao_Paulo`): pass it to
+   * the worker to find what "today" or "Friday 09:00" is, never to write a
+   * time (the host does that). Catalogue 5: an older iii app does not send
+   * it, and this stays `UTC`.
+   */
+  timeZone: string
 }
 
 export interface CallOptions {
@@ -186,6 +193,7 @@ const ENV_DEFAULTS: Env = {
   theme: 'dark',
   locale: 'en-US',
   online: true,
+  timeZone: 'UTC',
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
