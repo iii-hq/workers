@@ -47,8 +47,9 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 /// Registers this worker's function ([`on_tick::ON_TICK_FN`]) over a fresh
 /// scheduler, and its console UI.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
-    let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
     let activities = crate::activities::register(&iii);
+    let caller = OnTickCaller::new(iii.clone(), activities.clone());
+    let scheduler = Arc::new(Scheduler::new(Arc::new(caller)));
     let on_tick = on_tick::register(&iii, scheduler.clone(), activities);
 
     crate::ui::register(&iii);

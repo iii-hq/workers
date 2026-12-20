@@ -84,6 +84,7 @@ async fn usage_and_capabilities_answer_through_the_engine_and_stop_obeys_the_con
     assert!(sample["rss_bytes"].as_u64().unwrap() > 0);
     assert_eq!(sample["pids"][0], identity.pid);
     assert!(usage["machine"]["memory_total"].as_u64().unwrap() > 0);
+    assert!(usage["machine"]["cpu_count"].as_u64().unwrap() >= 1);
     assert!(usage["sampled_at"].as_i64().unwrap() > 0);
     assert!(usage["listeners"].is_array() || !cfg!(target_os = "linux"));
 

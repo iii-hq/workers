@@ -17,6 +17,7 @@
 pub mod admission;
 pub mod attention;
 pub mod context;
+pub mod conversation;
 pub mod record;
 pub mod start;
 
@@ -376,6 +377,20 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         move |request| {
             let deps = deps.clone();
             async move { start::start(&deps, request).await }
+        }
+    })
+    .message({
+        let deps = deps.clone();
+        move |request| {
+            let deps = deps.clone();
+            async move { conversation::message(&deps, request).await }
+        }
+    })
+    .transcript({
+        let deps = deps.clone();
+        move |request| {
+            let deps = deps.clone();
+            async move { conversation::transcript(&deps, request).await }
         }
     })
     .respond({

@@ -359,13 +359,33 @@ pub fn start_body(
     Ok(serde_json::Value::Object(body))
 }
 
-/// The context of work sent from iii cloud: a root in the project the order
-/// names, so the run, its nodes and the jobs they start carry the project.
-pub fn order_context(project_id: &str) -> ExecutionContext {
+/// The context of work an order starts: a root in the project the order
+/// names, so the run, its nodes and the jobs they start carry the project,
+/// and the origin the control plane put in the baggage of the call (`current`).
+pub fn order_context(project_id: &str, current: &ExecutionContext) -> ExecutionContext {
     ExecutionContext {
         project_id: Some(project_id.to_owned()),
+        started_from: current.started_from.clone(),
+        started_from_ref: current.started_from_ref.clone(),
         ..Default::default()
     }
+}
+
+/// What an order must name before anything else: a kind this worker starts
+/// and the project whose folder the run works in. A conversation about the
+/// whole machine has no project and so no run.
+fn order_project(
+    req: &iii_activity::StartRequest,
+) -> Result<&iii_activity::StartProject, iii_activity::Error> {
+    if req.kind != KIND_RUN {
+        return Err(invalid(format!(
+            "this worker does not start `{}`",
+            req.kind
+        )));
+    }
+    req.project
+        .as_ref()
+        .ok_or_else(|| invalid("`project` is required: a run works in a project's folder"))
 }
 
 /// `workflow::activities::start`: a new run for the person, in the project's
@@ -375,19 +395,9 @@ pub async fn start(
     gate: &crate::functions::StartGate,
     req: iii_activity::StartRequest,
 ) -> Result<iii_activity::StartResponse, iii_activity::Error> {
-    if req.kind != KIND_RUN {
-        return Err(invalid(format!(
-            "this worker does not start `{}`",
-            req.kind
-        )));
-    }
+    let project = order_project(&req)?;
     gate.check("workflow::start")
         .map_err(iii_activity::Error::Handler)?;
-    let Some(project) = req.project.as_ref() else {
-        return Err(invalid(
-            "`project` is required: a run works in a project's folder",
-        ));
-    };
     let body = start_body(
         &req.input,
         project.folders.first().map(String::as_str),
@@ -410,7 +420,7 @@ pub async fn start(
     }
     // The run is the person's: no parent, so none of the caller's context is stored.
     let started = iii_activity::with_context(
-        &order_context(&project.id),
+        &order_context(&project.id, &ExecutionContext::current()),
         crate::functions::start::handle_order(deps, request, default),
     )
     .await
@@ -651,6 +661,81 @@ mod tests {
             assert!(start_body(&bad, Some("/p"), "o").is_err(), "{bad}");
         }
         assert!(start_body(&input, None, "o").is_err());
+    }
+
+    fn order(kind: &str, project: Option<&str>) -> iii_activity::StartRequest {
+        iii_activity::StartRequest {
+            kind: kind.into(),
+            project: project.map(|id| iii_activity::StartProject {
+                id: id.into(),
+                folders: vec!["/p".into()],
+            }),
+            external_id: None,
+            input: serde_json::json!({}),
+            order_id: "ord_1".into(),
+            by: iii_activity::Authority::local_user(),
+        }
+    }
+
+    #[test]
+    fn an_order_without_a_project_is_refused_as_invalid_input() {
+        let refused = order_project(&order(KIND_RUN, None)).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("invalid_input: `project` is required"),
+            "{refused}"
+        );
+        assert_eq!(
+            order_project(&order(KIND_RUN, Some("prj_1"))).unwrap().id,
+            "prj_1"
+        );
+        assert!(order_project(&order("shell.job", Some("prj_1"))).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_origin_of_an_order_is_stored_with_the_run_and_its_nodes() {
+        let baggage = ExecutionContext {
+            activity_id: Some("default:control-plane:work:1".into()),
+            started_from: Some("console".into()),
+            ..Default::default()
+        };
+        // `start` stores the context it runs under; the order's is a root with the origin.
+        let root = order_context("prj_1", &baggage);
+        assert_eq!(root.activity_id, None, "the control plane is no parent");
+        let stored = iii_activity::with_context(&root, async { stored_context() }).await;
+        let mut r = record();
+        r.activity_context = stored;
+        let run = run_record("default", &r);
+        assert_eq!(run.context.started_from.as_deref(), Some("console"));
+        assert_eq!(run.context.project_id.as_deref(), Some("prj_1"));
+        assert_eq!(run.parent_id, None);
+        let node = node_record("default", &r, "build", &cp(NodeState::Running));
+        assert_eq!(node.context.started_from.as_deref(), Some("console"));
+        // And the calls the node makes carry it, so the jobs below inherit it.
+        let ctx = node_context(&r, "build");
+        assert_eq!(ctx.started_from.as_deref(), Some("console"));
+    }
+
+    #[tokio::test]
+    async fn a_run_started_inside_a_session_keeps_the_origin_in_the_baggage() {
+        let caller = ExecutionContext {
+            activity_id: Some("default:harness:agent.session:s_9".into()),
+            started_from: Some("slack".into()),
+            started_from_ref: Some("9f86d081884c7d65".into()),
+            ..Default::default()
+        };
+        let stored = iii_activity::with_context(&caller, async { stored_context() }).await;
+        let mut r = record();
+        r.activity_context = stored;
+        let back: WorkflowRunRecord =
+            serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+        let ctx = node_context(&back, "build");
+        let seen = iii_activity::with_context(&ctx, async { ExecutionContext::current() }).await;
+        assert_eq!(seen.started_from.as_deref(), Some("slack"));
+        assert_eq!(seen.started_from_ref.as_deref(), Some("9f86d081884c7d65"));
+        let run = run_record("default", &back);
+        assert_eq!(run.context.started_from.as_deref(), Some("slack"));
     }
 
     #[test]

@@ -106,7 +106,7 @@ three; only the control plane may call `system::processes::stop`):
 
 | Function | Request | Response |
 |---|---|---|
-| `system::processes::usage` | `{ targets: [{ key, pid, start_time }], ports?: bool }` | `{ sampled_at, machine: { cpu_percent, memory_used, memory_total, pressure }, samples: [{ key, alive, same_process, cpu_percent, rss_bytes, process_count, pids }], listeners?: [{ protocol, address, port, pid, start_time }] }` |
+| `system::processes::usage` | `{ targets: [{ key, pid, start_time }], ports?: bool }` | `{ sampled_at, machine: { cpu_percent, cpu_count, memory_used, memory_total, pressure }, samples: [{ key, alive, same_process, cpu_percent, rss_bytes, process_count, pids }], listeners?: [{ protocol, address, port, pid, start_time }] }` |
 | `system::ports::list` | `{}` | `{ supported, listeners: [{ protocol, address, port, pid, start_time }] }` |
 | `system::capabilities` | `{}` | `{ cpu_monitoring, memory_monitoring, per_process, descendants, ports, gpu, cpu_hard_limit, memory_hard_limit, process_grouping, admission_control }` |
 | `system::processes::stop` | `{ pid, start_time, signal?: "term" \| "kill" }` | `{ stopped, reason? }` |

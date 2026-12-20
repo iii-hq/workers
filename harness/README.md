@@ -2674,6 +2674,26 @@ repeat returns the same session. The reply is `{ external_id }`, the session
 id. The project's folders choose where the session works and are in no record,
 attribute or event.
 
+From the person on this machine (`by.origin = local`) `start_input` also takes
+`agent`, an id of `directory::agents::list`; from iii cloud it is refused with
+`invalid_input: agent`. `StartRequest.external_id`, when given, is the new
+session's id, and `StartRequest.project` may be absent (a conversation about
+the whole machine: no project, no folder).
+
+**Where a session came from.** A root session stores `iii.started_from` (and
+`.ref`) from the baggage of the call that created it, in
+`metadata.activity_context`, and its record carries both. With none in the
+baggage, a root a person's client creates through `harness::send` (same test as
+a person's answer, minus the existing session) gets `chat`, or `terminal` when
+the caller is `harness-tui`. A sub-agent never gets one.
+
+**Messages and transcripts.** Root sessions that are not stopped carry the
+capability `message`. `harness::activities::message` (control plane only) sends
+`harness::send` with `require_existing_session` and answers `completed` or
+`refused` (`not_found`, `stopped`). `harness::activities::transcript` returns
+the text of the person's and the agent's messages and the ids of the functions
+called: never arguments, results, thoughts or system text.
+
 **Sub-agents.** Before `harness::spawn` creates a sub-agent it asks the control
 plane for admission (class `agent`). A held spawn (`admission_queued`,
 `admission_denied`, `admission_requires_approval`) is refused with the reason;
