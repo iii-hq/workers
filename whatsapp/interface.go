@@ -35,6 +35,9 @@ func registerWorkerInterface(ctx context.Context, client *iii.Client, manager *M
 	if err := registerCloudFlowEndpoint(client, manager, engineURL); err != nil {
 		return err
 	}
+	if err := registerAttention(client, manager); err != nil {
+		return err
+	}
 	if err := registerDevelopmentTunnel(ctx, client, manager); err != nil {
 		return err
 	}

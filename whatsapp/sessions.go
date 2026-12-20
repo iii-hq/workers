@@ -73,6 +73,8 @@ type Manager struct {
 	EventQueue         chan Event
 	CloudEventQueue    chan CloudEvent
 	cloudEpoch         uint64
+	// attention carries "needs you" to the person; nil in interface collection.
+	attention *attentionService
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)

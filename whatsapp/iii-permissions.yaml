@@ -4,5 +4,7 @@ version: 1
 rules:
   - '!whatsapp::on-config-change'
   - '!whatsapp::config-status'
+  - '!whatsapp::attention::deliver'
+  - '!whatsapp::attention::withdraw'
   - whatsapp::sessions::list
   - whatsapp::sessions::get

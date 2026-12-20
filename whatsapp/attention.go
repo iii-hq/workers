@@ -1,0 +1,947 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	iii "github.com/iii-hq/iii/sdk/packages/go/iii"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
+)
+
+// WhatsApp as an attention channel (company view §1.7): what needs the person
+// goes to their number, and their answer comes back through the platform's own
+// authenticated entry.
+//
+// The control plane decides when to deliver, what goes (a closed item) and who
+// may answer. This worker only carries it, and says who answered the way the
+// platform proved it:
+//
+//   - Cloud API: an interactive message (buttons, or a list for more than three
+//     options) whose button ids carry the item_ref and the action. The webhook's
+//     HMAC is checked before anything is read; the sender is the message's wa_id.
+//   - Native (whatsmeow): text with numbered options; the person answers with a
+//     number quoting the message. The sender is the sender's JID.
+//   - Pairing: a message to the number with the code. The label is a masked number.
+//
+// Every function here answers only the control plane.
+
+const (
+	attentionChannel   = "whatsapp"
+	attentionPairFn    = "control-plane::channels::pair"
+	attentionReplyFn   = "control-plane::channels::reply"
+	attentionReference = "control-plane::status"
+	attentionRemembers = 256
+	attentionCallLimit = 15 * time.Second
+	attentionButtonTag = "iii:"
+)
+
+// Wire shapes of the channel contract (crates/activity/src/channel.rs).
+
+type attentionAction struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+type attentionQuestion struct {
+	Text     string   `json:"text"`
+	Options  []string `json:"options"`
+	Multiple bool     `json:"multiple"`
+}
+type attentionItem struct {
+	Contract   int                `json:"contract"`
+	ItemRef    string             `json:"item_ref"`
+	Machine    string             `json:"machine"`
+	Project    *string            `json:"project"`
+	Kind       string             `json:"kind"`
+	Severity   string             `json:"severity"`
+	Who        string             `json:"who"`
+	FunctionID string             `json:"function_id,omitempty"`
+	Question   *attentionQuestion `json:"question,omitempty"`
+	Actions    []attentionAction  `json:"actions"`
+	CreatedAt  int64              `json:"created_at"`
+}
+type attentionDeliverRequest struct {
+	Item attentionItem `json:"item"`
+	To   struct {
+		SenderID string `json:"sender_id"`
+	} `json:"to"`
+}
+type attentionDeliverResponse struct {
+	Delivered bool   `json:"delivered"`
+	Reason    string `json:"reason,omitempty"`
+}
+type attentionWithdrawRequest struct {
+	ItemRef string `json:"item_ref"`
+	Outcome string `json:"outcome"`
+	Where   string `json:"where"`
+}
+type attentionWithdrawResponse struct{}
+type attentionSender struct {
+	ID    string  `json:"id"`
+	Label *string `json:"label,omitempty"`
+}
+type attentionPairRequest struct {
+	Channel string          `json:"channel"`
+	Code    string          `json:"code"`
+	Sender  attentionSender `json:"sender"`
+}
+type attentionPairResponse struct {
+	Paired      bool   `json:"paired"`
+	MachineName string `json:"machine_name,omitempty"`
+}
+type attentionReplyInput struct {
+	Option *string `json:"option,omitempty"`
+	Text   *string `json:"text,omitempty"`
+}
+type attentionReplySender struct {
+	ID       string `json:"id"`
+	Verified bool   `json:"verified"`
+}
+type attentionReplyRequest struct {
+	Channel  string               `json:"channel"`
+	ItemRef  string               `json:"item_ref"`
+	ActionID string               `json:"action_id"`
+	Input    *attentionReplyInput `json:"input,omitempty"`
+	Sender   attentionReplySender `json:"sender"`
+}
+type attentionReplyResponse struct {
+	Result string `json:"result"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// attentionManifest is what the control plane finds in the metadata of
+// whatsapp::attention::deliver.
+func attentionMetadata() json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{
+		"internal": true,
+		"iii.attention_channel": map[string]any{
+			"contract": 1, "channel": attentionChannel, "label": "WhatsApp",
+			"deliver":  "whatsapp::attention::deliver",
+			"withdraw": "whatsapp::attention::withdraw",
+			"pairing":  "message",
+		},
+	})
+	return raw
+}
+
+// controlPlaneGate accepts only the worker that registers control-plane::status:
+// the engine stamps the caller's worker id and name, the gate asks
+// engine::workers::info for that name in this worker's namespace, and accepts
+// when it is the same connection and it registers the reference. A name alone
+// proves nothing, and an observer's activation is never the worker's own call.
+type controlPlaneGate struct {
+	namespace string
+	lookup    func(ctx context.Context, payload any) (json.RawMessage, error)
+	mu        sync.Mutex
+	trusted   map[string]bool
+}
+
+func newControlPlaneGate(client *iii.Client) *controlPlaneGate {
+	return &controlPlaneGate{
+		namespace: Namespace(),
+		lookup: func(ctx context.Context, payload any) (json.RawMessage, error) {
+			return controlCall(ctx, client, "engine::workers::info", payload)
+		},
+		trusted: map[string]bool{},
+	}
+}
+
+func (g *controlPlaneGate) require(ctx context.Context) error {
+	invocation, ok := iii.InvocationFromContext(ctx)
+	if g.allowed(ctx, invocation, ok) {
+		return nil
+	}
+	return &iii.InvocationError{Code: "FORBIDDEN", Message: "only the worker that registers " + attentionReference + " may call this"}
+}
+
+func (g *controlPlaneGate) allowed(ctx context.Context, invocation iii.Invocation, ok bool) bool {
+	if !ok || invocation.Activation != nil || invocation.Caller == nil {
+		return false
+	}
+	id, name := invocation.Caller.WorkerID, invocation.Caller.WorkerName
+	if id == "" || name == "" {
+		return false
+	}
+	g.mu.Lock()
+	known := g.trusted[id]
+	g.mu.Unlock()
+	if known {
+		return true
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	info, err := g.lookup(lookupCtx, map[string]any{"name": name, "namespace": g.namespace})
+	if err != nil || !registersReference(info, id, g.namespace, attentionReference) {
+		return false
+	}
+	g.mu.Lock()
+	if len(g.trusted) >= 64 {
+		g.trusted = map[string]bool{}
+	}
+	g.trusted[id] = true
+	g.mu.Unlock()
+	return true
+}
+
+// registersReference reports whether an engine::workers::info answer is the
+// connection workerID and it registers reference in namespace.
+func registersReference(info json.RawMessage, workerID, namespace, reference string) bool {
+	var answer struct {
+		Worker struct {
+			ID string `json:"id"`
+		} `json:"worker"`
+		Functions []struct {
+			FunctionID string  `json:"function_id"`
+			Namespace  *string `json:"namespace"`
+		} `json:"functions"`
+	}
+	if json.Unmarshal(info, &answer) != nil || answer.Worker.ID != workerID {
+		return false
+	}
+	for _, function := range answer.Functions {
+		if function.FunctionID == reference && (function.Namespace == nil || *function.Namespace == namespace) {
+			return true
+		}
+	}
+	return false
+}
+
+// attentionLink is the control plane, from the channel's side.
+type attentionLink interface {
+	Pair(ctx context.Context, request attentionPairRequest) (attentionPairResponse, error)
+	Reply(ctx context.Context, request attentionReplyRequest) (attentionReplyResponse, error)
+}
+
+type engineLink struct{ client *iii.Client }
+
+func (l engineLink) call(ctx context.Context, function string, request any, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, attentionCallLimit)
+	defer cancel()
+	raw, err := controlCall(ctx, l.client, function, request)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+func (l engineLink) Pair(ctx context.Context, request attentionPairRequest) (response attentionPairResponse, err error) {
+	err = l.call(ctx, attentionPairFn, request, &response)
+	return
+}
+func (l engineLink) Reply(ctx context.Context, request attentionReplyRequest) (response attentionReplyResponse, err error) {
+	err = l.call(ctx, attentionReplyFn, request, &response)
+	return
+}
+
+// attentionChoice is one answer an item offers.
+type attentionChoice struct {
+	Title  string
+	Action string // approve, deny or answer
+	Option string // the option's text, for an answer
+}
+
+// attentionEntry is what the worker keeps of a delivery, keyed by the id of the
+// message it sent, to read the answer.
+type attentionEntry struct {
+	ItemRef string
+	Kind    string
+	To      string
+	Choices []attentionChoice
+	Session string // native only: the session that sent it
+}
+
+type attentionLedger[T any] struct {
+	order []string
+	items map[string]T
+}
+
+func (l *attentionLedger[T]) put(key string, value T) {
+	if l.items == nil {
+		l.items = map[string]T{}
+	}
+	if _, exists := l.items[key]; !exists {
+		l.order = append(l.order, key)
+	}
+	l.items[key] = value
+	for len(l.order) > attentionRemembers {
+		delete(l.items, l.order[0])
+		l.order = l.order[1:]
+	}
+}
+func (l *attentionLedger[T]) get(key string) (T, bool) {
+	value, ok := l.items[key]
+	return value, ok
+}
+
+// cloudOutbound is a message the Cloud API sends.
+type cloudOutbound struct {
+	Text    string
+	Buttons []CloudReplyButton
+	List    []CloudListRow
+	ReplyTo string
+}
+
+// attentionService is the channel's state and its two transports.
+type attentionService struct {
+	link attentionLink
+	// config is the worker's current configuration.
+	config func(ctx context.Context) (Config, error)
+	// cloudSend sends through the Cloud API and returns the message id.
+	cloudSend func(ctx context.Context, config Config, to string, message cloudOutbound) (string, error)
+	// nativeSessions lists the ids of the sessions that are connected, sorted.
+	nativeSessions func() []string
+	// nativeSend sends text from a native session.
+	nativeSend func(ctx context.Context, session string, to types.JID, text string) (string, error)
+
+	mu         sync.Mutex
+	deliveries attentionLedger[attentionEntry]
+	resolved   attentionLedger[string]
+}
+
+func newAttentionService(client *iii.Client, manager *Manager) *attentionService {
+	cloud := newCloudClient()
+	return &attentionService{
+		link:   engineLink{client},
+		config: manager.ConfigContext,
+		cloudSend: func(ctx context.Context, config Config, to string, message cloudOutbound) (string, error) {
+			body, err := cloudOutboundPayload(to, message)
+			if err != nil {
+				return "", err
+			}
+			sent, err := cloud.send(ctx, config, to, body)
+			return sent.MessageID, err
+		},
+		nativeSessions: func() []string {
+			manager.mu.RLock()
+			ids := make([]string, 0, len(manager.sessions))
+			for id := range manager.sessions {
+				ids = append(ids, id)
+			}
+			manager.mu.RUnlock()
+			sort.Strings(ids)
+			return ids
+		},
+		nativeSend: func(ctx context.Context, session string, to types.JID, text string) (string, error) {
+			native, err := manager.ClientContext(ctx, session)
+			if err != nil {
+				return "", err
+			}
+			return sendNativeText(ctx, native, to, text)
+		},
+	}
+}
+
+func sendNativeText(ctx context.Context, native *whatsmeow.Client, to types.JID, text string) (string, error) {
+	response, err := native.SendMessage(ctx, to, &waE2E.Message{Conversation: proto.String(text)})
+	return response.ID, err
+}
+
+func cloudOutboundPayload(to string, message cloudOutbound) (map[string]any, error) {
+	base := CloudInteractiveBase{ChatID: to, Text: message.Text, ReplyToMessageID: message.ReplyTo}
+	switch {
+	case len(message.Buttons) > 0:
+		buttons, err := cloudButtonsPayload(message.Buttons, "reply")
+		if err != nil {
+			return nil, err
+		}
+		return cloudInteractivePayload(base, "button", 1024, map[string]any{"buttons": buttons})
+	case len(message.List) > 0:
+		return cloudListPayload(CloudListRequest{CloudInteractiveBase: base, Button: "Choose", Sections: []CloudListSection{{Title: "Options", Rows: message.List}}})
+	}
+	return cloudTextPayload(CloudTextRequest{ChatID: to, Text: message.Text, ReplyToMessageID: message.ReplyTo})
+}
+
+// registerAttention registers the channel's two functions. Both answer only
+// the control plane.
+func registerAttention(client *iii.Client, manager *Manager) error {
+	gate := newControlPlaneGate(client)
+	var service *attentionService
+	if !manager.interfaceOnly {
+		service = newAttentionService(client, manager)
+		manager.attention = service
+	}
+	deliver := iii.RegisterFunctionOptions{Metadata: attentionMetadata(), Description: "Delivers an item that needs the person to their paired WhatsApp number; only the control plane may call it."}
+	if _, err := iii.RegisterFunctionTyped(client, "whatsapp::attention::deliver", func(ctx context.Context, request attentionDeliverRequest) (attentionDeliverResponse, error) {
+		if err := gate.require(ctx); err != nil {
+			return attentionDeliverResponse{}, err
+		}
+		if service == nil {
+			return attentionDeliverResponse{Reason: "unavailable"}, nil
+		}
+		return service.deliver(ctx, request), nil
+	}, deliver); err != nil {
+		return err
+	}
+	withdraw := iii.RegisterFunctionOptions{Metadata: json.RawMessage(`{"internal":true}`), Description: "Marks a delivered item as resolved elsewhere; only the control plane may call it."}
+	_, err := iii.RegisterFunctionTyped(client, "whatsapp::attention::withdraw", func(ctx context.Context, request attentionWithdrawRequest) (attentionWithdrawResponse, error) {
+		if err := gate.require(ctx); err != nil {
+			return attentionWithdrawResponse{}, err
+		}
+		if service != nil {
+			service.withdraw(request)
+		}
+		return attentionWithdrawResponse{}, nil
+	}, withdraw)
+	return err
+}
+
+func notDelivered(reason string) attentionDeliverResponse {
+	return attentionDeliverResponse{Reason: reason}
+}
+
+// isToken reports whether text is a safe item reference: it rides in a button
+// id and a map key.
+func isToken(text string) bool {
+	if text == "" || len(text) > 64 {
+		return false
+	}
+	for _, c := range text {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *attentionService) deliver(ctx context.Context, request attentionDeliverRequest) attentionDeliverResponse {
+	item := request.Item
+	to := strings.TrimSpace(request.To.SenderID)
+	if !isToken(item.ItemRef) {
+		return notDelivered("bad_item")
+	}
+	config, err := s.config(ctx)
+	if err != nil {
+		return notDelivered("unavailable")
+	}
+	text, choices := attentionText(item)
+	entry := attentionEntry{ItemRef: item.ItemRef, Kind: item.Kind, To: to, Choices: choices}
+	var messageID string
+	if strings.Contains(to, "@") {
+		jid, err := parseJID(to)
+		if err != nil || !nativePerson(jid) {
+			return notDelivered("bad_address")
+		}
+		session := s.nativeSession("")
+		if session == "" {
+			return notDelivered("no_session")
+		}
+		entry.Session = session
+		messageID, err = s.nativeSend(ctx, session, jid, attentionNativeText(text, item, choices))
+		if err != nil {
+			log.Print("WhatsApp attention delivery failed")
+			return notDelivered("send_failed")
+		}
+	} else {
+		if !config.Cloud.Enabled {
+			return notDelivered("no_account")
+		}
+		if _, err := normalizeCloudChatID(to); err != nil {
+			return notDelivered("bad_address")
+		}
+		messageID, err = s.cloudSend(ctx, config, to, attentionCloudMessage(item, text, choices))
+		if err != nil {
+			log.Print("WhatsApp attention delivery failed")
+			return notDelivered("send_failed")
+		}
+	}
+	if messageID != "" {
+		s.mu.Lock()
+		s.deliveries.put(messageID, entry)
+		s.mu.Unlock()
+	}
+	return attentionDeliverResponse{Delivered: true}
+}
+
+// withdraw: a message cannot be taken back, so nothing is sent; a later answer
+// is told where the item was resolved.
+func (s *attentionService) withdraw(request attentionWithdrawRequest) {
+	s.mu.Lock()
+	s.resolved.put(request.ItemRef, request.Where)
+	s.mu.Unlock()
+}
+
+// nativeSession picks the session that sends: the one that already talks to
+// this person, else the first connected one.
+func (s *attentionService) nativeSession(prefer string) string {
+	ids := s.nativeSessions()
+	for _, id := range ids {
+		if id == prefer {
+			return id
+		}
+	}
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+func attentionPhrase(kind string) string {
+	switch kind {
+	case "approval":
+		return "asks for your approval"
+	case "question":
+		return "has a question"
+	case "action_required":
+		return "needs your action"
+	case "failure":
+		return "failed"
+	case "orphan":
+		return "stopped reporting"
+	}
+	return "needs you"
+}
+
+// attentionLine is one line of printable text: control characters and line
+// breaks become spaces.
+func attentionLine(text string, limit int) string {
+	flat := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, text)
+	return attentionClip(strings.Join(strings.Fields(flat), " "), limit)
+}
+
+func attentionClip(text string, limit int) string {
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	return string(runes[:limit])
+}
+
+// attentionText is the body every transport shows, and the answers the item
+// offers.
+func attentionText(item attentionItem) (string, []attentionChoice) {
+	lines := []string{attentionLine(item.Who, 80) + " " + attentionPhrase(item.Kind) + "."}
+	place := attentionLine(item.Machine, 80)
+	if item.Project != nil {
+		place += " / " + attentionLine(*item.Project, 80)
+	}
+	lines = append(lines, place)
+	if item.FunctionID != "" {
+		lines = append(lines, "Function: "+attentionLine(item.FunctionID, 120))
+	}
+	can := func(id string) bool {
+		for _, action := range item.Actions {
+			if action.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	var choices []attentionChoice
+	switch {
+	case item.Kind == "approval" && can("approve"):
+		choices = []attentionChoice{{Title: "Approve", Action: "approve"}, {Title: "Deny", Action: "deny"}}
+	case item.Kind == "question" && can("answer") && item.Question != nil:
+		lines = append(lines, "Question: "+attentionClip(strings.TrimSpace(item.Question.Text), 800))
+		for _, option := range item.Question.Options {
+			option = attentionLine(option, 200)
+			if option != "" {
+				choices = append(choices, attentionChoice{Title: option, Action: "answer", Option: option})
+			}
+		}
+	case item.Kind == "question" && can("answer"):
+		lines = append(lines, "Open iii on that machine to answer.")
+	default:
+		lines = append(lines, "There is nothing to answer here. Open iii on that machine to see it.")
+	}
+	return strings.Join(lines, "\n"), choices
+}
+
+// attentionNativeText adds the numbered options and how to answer.
+func attentionNativeText(text string, item attentionItem, choices []attentionChoice) string {
+	lines := []string{text}
+	if len(choices) > 0 {
+		lines = append(lines, "")
+		for n, choice := range choices {
+			lines = append(lines, fmt.Sprintf("%d. %s", n+1, choice.Title))
+		}
+		lines = append(lines, "")
+		if item.Kind == "question" {
+			lines = append(lines, "Answer by replying to this message with a number, or with your own answer.")
+		} else {
+			lines = append(lines, "Answer by replying to this message with a number.")
+		}
+	} else if item.Kind == "question" && item.Question != nil {
+		lines = append(lines, "", "Answer by replying to this message with your answer.")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// attentionCloudMessage chooses buttons (up to three, short titles), a list
+// (up to ten rows) or plain text.
+func attentionCloudMessage(item attentionItem, text string, choices []attentionChoice) cloudOutbound {
+	message := cloudOutbound{Text: attentionClip(text, 1024)}
+	ids := make([]string, len(choices))
+	for n, choice := range choices {
+		if choice.Action == "answer" {
+			ids[n] = fmt.Sprintf("%s%s:answer:%d", attentionButtonTag, item.ItemRef, n)
+		} else {
+			ids[n] = attentionButtonTag + item.ItemRef + ":" + choice.Action
+		}
+	}
+	fitsButtons := len(choices) >= 1 && len(choices) <= 3
+	titles := map[string]bool{}
+	for _, choice := range choices {
+		if utf8.RuneCountInString(choice.Title) > 20 || titles[choice.Title] {
+			fitsButtons = false
+		}
+		titles[choice.Title] = true
+	}
+	switch {
+	case fitsButtons:
+		for n, choice := range choices {
+			message.Buttons = append(message.Buttons, CloudReplyButton{ID: ids[n], Title: choice.Title})
+		}
+	case len(choices) >= 1 && len(choices) <= 10:
+		message.Text = attentionClip(text, 4096)
+		seen := map[string]bool{}
+		for n, choice := range choices {
+			title := attentionClip(choice.Title, 24)
+			for seen[title] {
+				title = attentionClip(fmt.Sprintf("%s %d", attentionClip(choice.Title, 20), n+1), 24)
+			}
+			seen[title] = true
+			row := CloudListRow{ID: ids[n], Title: title}
+			if utf8.RuneCountInString(choice.Title) > 24 {
+				row.Description = attentionClip(choice.Title, 72)
+			}
+			message.List = append(message.List, row)
+		}
+	default:
+		if item.Kind == "question" && item.Question != nil {
+			message.Text = attentionClip(text+"\n\nAnswer by replying to this message with your answer.", 4096)
+		}
+	}
+	return message
+}
+
+// attentionInbound is one message the person sent, as the platform proved it.
+type attentionInbound struct {
+	Transport string // cloud or native
+	Sender    string // wa_id, or the sender's JID
+	Chat      types.JID
+	Session   string
+	Text      string
+	QuotedID  string // the id of the message it replies to
+	ButtonID  string // Cloud: interactive.button_reply.id or list_reply.id
+	ButtonRow string // Cloud: the title of the button or row pressed
+}
+
+// attentionMask is a number with only its last four digits: "***1234".
+func attentionMask(id string) string {
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, id)
+	if len(digits) < 4 {
+		return "***"
+	}
+	return "***" + digits[len(digits)-4:]
+}
+
+// attentionPairingCode finds the first iii-XXXX-XXXX in a message, normalized.
+func attentionPairingCode(text string) string {
+	words := strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("`\"'<>*", r)
+	})
+	for _, word := range words {
+		word = strings.Trim(word, ".,;:!?")
+		if len(word) != 13 || !strings.EqualFold(word[:4], "iii-") || word[8] != '-' {
+			continue
+		}
+		valid := true
+		for _, c := range word[4:8] + word[9:] {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+				valid = false
+			}
+		}
+		if valid {
+			return "iii-" + strings.ToUpper(word[4:])
+		}
+	}
+	return ""
+}
+
+func attentionPlaceName(place string) string {
+	switch place {
+	case "console":
+		return "the Console"
+	case "iii_cloud":
+		return "iii cloud"
+	}
+	clean := attentionLine(place, 32)
+	for _, c := range clean {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ' ' || c == '_') {
+			return "another place"
+		}
+	}
+	return strings.ReplaceAll(clean, "_", " ")
+}
+
+// answerFromText reads a text answer to a delivery: a number picks a choice,
+// the words approve/deny answer an approval, and anything else on a question
+// is the person's own answer.
+func answerFromText(text string, entry attentionEntry) (string, *attentionReplyInput, bool) {
+	line := strings.TrimSpace(text)
+	if line == "" {
+		return "", nil, false
+	}
+	word := strings.ToLower(strings.TrimRight(line, ".!"))
+	var number int
+	if _, err := fmt.Sscanf(word, "%d", &number); err == nil && fmt.Sprint(number) == word && number >= 1 && number <= len(entry.Choices) {
+		return choiceAnswer(entry.Choices[number-1])
+	}
+	for _, choice := range entry.Choices {
+		if choice.Action != "answer" && strings.EqualFold(word, choice.Action) {
+			return choiceAnswer(choice)
+		}
+		if choice.Action == "answer" && strings.EqualFold(line, choice.Option) {
+			return choiceAnswer(choice)
+		}
+	}
+	if entry.Kind == "question" {
+		return "answer", &attentionReplyInput{Text: &line}, true
+	}
+	return "", nil, false
+}
+
+func choiceAnswer(choice attentionChoice) (string, *attentionReplyInput, bool) {
+	if choice.Action == "answer" {
+		option := choice.Option
+		return "answer", &attentionReplyInput{Option: &option}, true
+	}
+	return choice.Action, nil, true
+}
+
+// onInbound handles one message the person sent. Nothing here ever names an
+// item in a message sent back to someone.
+func (s *attentionService) onInbound(ctx context.Context, in attentionInbound) {
+	if strings.HasPrefix(in.ButtonID, attentionButtonTag) {
+		s.onButton(ctx, in)
+		return
+	}
+	if in.QuotedID != "" {
+		s.mu.Lock()
+		entry, known := s.deliveries.get(in.QuotedID)
+		s.mu.Unlock()
+		if known {
+			s.onQuoted(ctx, in, entry)
+			return
+		}
+	}
+	if code := attentionPairingCode(in.Text); code != "" {
+		s.onPairing(ctx, in, code)
+	}
+}
+
+func (s *attentionService) say(ctx context.Context, in attentionInbound, text string) {
+	var err error
+	if in.Transport == "cloud" {
+		var config Config
+		if config, err = s.config(ctx); err == nil {
+			_, err = s.cloudSend(ctx, config, in.Sender, cloudOutbound{Text: text})
+		}
+	} else {
+		_, err = s.nativeSend(ctx, in.Session, in.Chat, text)
+	}
+	if err != nil {
+		log.Print("WhatsApp attention answer was not sent")
+	}
+}
+
+const (
+	attentionApplied = "Your answer was applied."
+	attentionRefused = "That answer could not be applied."
+)
+
+func (s *attentionService) onPairing(ctx context.Context, in attentionInbound, code string) {
+	label := attentionMask(in.Sender)
+	response, err := s.link.Pair(ctx, attentionPairRequest{Channel: attentionChannel, Code: code, Sender: attentionSender{ID: in.Sender, Label: &label}})
+	switch {
+	case err != nil || !response.Paired:
+		s.say(ctx, in, "That code did not work. Ask for a new one.")
+	case response.MachineName != "":
+		s.say(ctx, in, "This number is now paired with "+attentionLine(response.MachineName, 80)+". Answer its messages here.")
+	default:
+		s.say(ctx, in, "This number is now paired. Answer its messages here.")
+	}
+}
+
+// onButton: a Cloud button or list row, whose id carries the item and the action.
+func (s *attentionService) onButton(ctx context.Context, in attentionInbound) {
+	parts := strings.SplitN(strings.TrimPrefix(in.ButtonID, attentionButtonTag), ":", 3)
+	if len(parts) < 2 || !isToken(parts[0]) {
+		return
+	}
+	itemRef, action := parts[0], parts[1]
+	s.mu.Lock()
+	place, resolved := s.resolved.get(itemRef)
+	entry, known := s.deliveries.get(in.QuotedID)
+	s.mu.Unlock()
+	if resolved {
+		s.say(ctx, in, "This was already resolved in "+attentionPlaceName(place)+".")
+		return
+	}
+	if known && (entry.ItemRef != itemRef || entry.To != in.Sender) {
+		s.say(ctx, in, attentionRefused)
+		return
+	}
+	request := attentionReplyRequest{Channel: attentionChannel, ItemRef: itemRef, Sender: attentionReplySender{ID: in.Sender, Verified: true}}
+	switch action {
+	case "approve", "deny":
+		request.ActionID = action
+	case "answer":
+		request.ActionID = "answer"
+		option := in.ButtonRow
+		if known && len(parts) == 3 {
+			var n int
+			if _, err := fmt.Sscanf(parts[2], "%d", &n); err == nil && n >= 0 && n < len(entry.Choices) {
+				option = entry.Choices[n].Option
+			}
+		}
+		request.Input = &attentionReplyInput{Text: &option}
+		if known {
+			request.Input = &attentionReplyInput{Option: &option}
+		}
+	default:
+		return
+	}
+	s.finishReply(ctx, in, request)
+}
+
+// onQuoted: a text that quotes one of our messages.
+func (s *attentionService) onQuoted(ctx context.Context, in attentionInbound, entry attentionEntry) {
+	s.mu.Lock()
+	place, resolved := s.resolved.get(entry.ItemRef)
+	s.mu.Unlock()
+	if in.Sender != entry.To {
+		s.say(ctx, in, attentionRefused)
+		return
+	}
+	if resolved {
+		s.say(ctx, in, "This was already resolved in "+attentionPlaceName(place)+".")
+		return
+	}
+	action, input, ok := answerFromText(in.Text, entry)
+	if !ok {
+		s.say(ctx, in, "Reply with one of the numbers, or with your own answer when the message asks for one.")
+		return
+	}
+	s.finishReply(ctx, in, attentionReplyRequest{Channel: attentionChannel, ItemRef: entry.ItemRef, ActionID: action, Input: input, Sender: attentionReplySender{ID: in.Sender, Verified: true}})
+}
+
+func (s *attentionService) finishReply(ctx context.Context, in attentionInbound, request attentionReplyRequest) {
+	response, err := s.link.Reply(ctx, request)
+	if err != nil || response.Result != "applied" {
+		s.say(ctx, in, attentionRefused)
+		return
+	}
+	s.say(ctx, in, attentionApplied)
+}
+
+// onCloudDelivery reads the messages of a webhook delivery whose HMAC was
+// already verified and whose business account and number were already
+// matched, and hands each to onInbound.
+func (s *attentionService) onCloudDelivery(ctx context.Context, config CloudConfig, raw []byte) {
+	for _, in := range parseCloudAttention(config, raw) {
+		s.onInbound(ctx, in)
+	}
+}
+
+// parseCloudAttention reads, from a verified delivery, who wrote what: the
+// sender's wa_id, the text, the message it quotes and the id of a button or
+// list row pressed.
+func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
+	var body struct {
+		Entry []struct {
+			ID      string `json:"id"`
+			Changes []struct {
+				Field string `json:"field"`
+				Value struct {
+					Metadata struct {
+						PhoneNumberID string `json:"phone_number_id"`
+					} `json:"metadata"`
+					Messages []struct {
+						From        string                `json:"from"`
+						FromUserID  string                `json:"from_user_id"`
+						GroupID     string                `json:"group_id"`
+						Type        string                `json:"type"`
+						Text        struct{ Body string } `json:"text"`
+						Context     struct{ ID string }   `json:"context"`
+						Interactive struct {
+							ButtonReply struct{ ID, Title string } `json:"button_reply"`
+							ListReply   struct{ ID, Title string } `json:"list_reply"`
+						} `json:"interactive"`
+					} `json:"messages"`
+				} `json:"value"`
+			} `json:"changes"`
+		} `json:"entry"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return nil
+	}
+	var inbound []attentionInbound
+	for _, entry := range body.Entry {
+		if entry.ID != config.BusinessAccountID {
+			continue
+		}
+		for _, change := range entry.Changes {
+			if change.Field != "messages" || change.Value.Metadata.PhoneNumberID != config.PhoneNumberID {
+				continue
+			}
+			for _, message := range change.Value.Messages {
+				sender := message.From
+				if sender == "" {
+					sender = message.FromUserID
+				}
+				if sender == "" || message.GroupID != "" {
+					continue
+				}
+				in := attentionInbound{Transport: "cloud", Sender: sender, QuotedID: message.Context.ID}
+				switch message.Type {
+				case "text":
+					in.Text = message.Text.Body
+				case "interactive":
+					reply := message.Interactive.ButtonReply
+					if reply.ID == "" {
+						reply = message.Interactive.ListReply
+					}
+					in.ButtonID, in.ButtonRow = reply.ID, reply.Title
+				default:
+					continue
+				}
+				inbound = append(inbound, in)
+			}
+		}
+	}
+	return inbound
+}
+
+// onNative handles a message a native session received. A message from the
+// session's own account, from a group or without text is not an answer.
+func (s *attentionService) onNative(ctx context.Context, session string, chat, sender types.JID, fromMe bool, text, quotedID string) {
+	if fromMe || !nativePerson(chat) || text == "" {
+		return
+	}
+	s.onInbound(ctx, attentionInbound{Transport: "native", Sender: sender.ToNonAD().String(), Chat: chat.ToNonAD(), Session: session, Text: text, QuotedID: quotedID})
+}
+
+// attentionContext bounds the work done for one inbound message.
+func attentionContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 45*time.Second)
+}
