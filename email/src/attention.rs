@@ -26,7 +26,7 @@ use async_trait::async_trait;
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
     DeliverResponse, PairRequest, PairResponse, PairSender, ReplyInput, ReplyResponse, ReplySender,
-    WithdrawRequest, WithdrawResponse,
+    StatusRequest, StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::{IIIClient, errors::Error};
 use lettre::message::Mailbox;
@@ -110,6 +110,8 @@ pub struct ChannelAccount {
     pub name: String,
     /// The domain of the account's `from` address, lower-cased.
     pub domain: String,
+    /// The address mail is sent from.
+    pub address: String,
 }
 
 pub fn channel_account(cfg: &WorkerConfig) -> Option<ChannelAccount> {
@@ -121,6 +123,7 @@ pub fn channel_account(cfg: &WorkerConfig) -> Option<ChannelAccount> {
         Some(ChannelAccount {
             name: name.clone(),
             domain: domain_of(mailbox.email.as_ref())?,
+            address: mailbox.email.to_string(),
         })
     })
 }
@@ -129,7 +132,10 @@ pub fn channel_account(cfg: &WorkerConfig) -> Option<ChannelAccount> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Delivery {
     kind: String,
-    options: Vec<String>,
+    /// How many lettered options the mail lists.
+    options: usize,
+    /// The machine's name, for the answer to a refused text.
+    machine: String,
 }
 
 /// A bounded map that forgets the oldest entry first.
@@ -181,7 +187,8 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) -> Arc<Attention> {
         cell.clone(),
         Arc::new(EngineTransport::new(iii.clone(), cell.clone())),
     ));
-    let manifest = ChannelManifest::new(CHANNEL, "E-mail", "email");
+    let mut manifest = ChannelManifest::new(CHANNEL, "E-mail", "email");
+    manifest.status = Some("email::attention::status".into());
     let (for_deliver, for_withdraw) = (attention.clone(), attention.clone());
     channel::register(
         iii,
@@ -195,6 +202,11 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) -> Arc<Attention> {
             async move { attention.withdraw(request) }
         },
     );
+    let for_status = attention.clone();
+    channel::register_status(iii, &manifest, move |request| {
+        let attention = for_status.clone();
+        async move { attention.status(request).await }
+    });
     attention
 }
 
@@ -212,6 +224,17 @@ impl Attention {
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `email::attention::status`: ready when an account can both send and read.
+    pub async fn status(&self, _request: StatusRequest) -> Result<StatusResponse, Error> {
+        let cfg = self.cell.read().await.clone();
+        let account = channel_account(&cfg);
+        Ok(StatusResponse {
+            ready: account.is_some(),
+            account: account.map(|a| a.address),
+            window: None,
+        })
     }
 
     /// `email::attention::deliver`.
@@ -232,11 +255,8 @@ impl Attention {
             item.item_ref.clone(),
             Delivery {
                 kind: item.kind.clone(),
-                options: item
-                    .question
-                    .as_ref()
-                    .map(|q| q.options.clone())
-                    .unwrap_or_default(),
+                options: item.question.as_ref().map_or(0, |q| q.options.len()),
+                machine: item.machine.clone(),
             },
         );
         let mail = OutMail {
@@ -258,8 +278,10 @@ impl Attention {
         }
     }
 
-    /// `email::attention::withdraw`: an e-mail cannot be taken back, so nothing
-    /// is sent; a later reply is told where the item was resolved.
+    /// `email::attention::withdraw`: an e-mail cannot be taken back and a closing
+    /// mail would be noise, so nothing is sent (a person who answered by mail
+    /// already got "Your answer was applied."). A later reply is told where the
+    /// item was resolved.
     pub fn withdraw(&self, request: WithdrawRequest) -> Result<WithdrawResponse, Error> {
         self.state()
             .resolved
@@ -317,6 +339,9 @@ impl Attention {
             return;
         }
         let line = first_line(&event.body_head);
+        let machine = delivery
+            .as_ref()
+            .map_or_else(|| "the machine".to_owned(), |d| d.machine.clone());
         let Some((action_id, input)) = parse_answer(&line, delivery.as_ref()) else {
             if proven {
                 let text = "Write approve or deny, or your answer, on the first line of the reply.";
@@ -334,19 +359,28 @@ impl Attention {
                 verified: proven,
             },
         };
+        let asked_to_answer = reply.action_id == "answer";
         let result = self.transport.reply(reply).await;
         if !proven {
             return;
         }
         let text = match result {
-            Ok(answer) if answer.result == "applied" => "Your answer was applied.",
-            Ok(_) => "That answer could not be applied.",
+            Ok(answer) if answer.result == "applied" => "Your answer was applied.".to_owned(),
+            Ok(answer) => {
+                let level = answer.reason.as_deref() == Some("level")
+                    || (asked_to_answer && answer.reason.as_deref() == Some("action_not_allowed"));
+                if level {
+                    level_off_text(&machine)
+                } else {
+                    REFUSED.to_owned()
+                }
+            }
             Err(error) => {
                 tracing::warn!(error = %error, "channels::reply failed");
-                "That answer could not be applied."
+                REFUSED.to_owned()
             }
         };
-        self.tell(account, event, from, text).await;
+        self.tell(account, event, from, &text).await;
     }
 
     async fn pairing(&self, account: &ChannelAccount, event: &Event, from: &str, code: String) {
@@ -399,6 +433,16 @@ impl Attention {
             tracing::warn!(error = %error, "email attention answer was not sent");
         }
     }
+}
+
+/// Every refusal reads the same, whatever the reason.
+const REFUSED: &str = "Only the owner of this machine can answer. Nothing was approved.";
+
+fn level_off_text(machine: &str) -> String {
+    format!(
+        "Turn on answers for this channel on {}: Activity › Sharing › Channels.",
+        printable(machine, 80)
+    )
 }
 
 fn not_delivered(reason: &str) -> DeliverResponse {
@@ -490,8 +534,14 @@ fn phrase(kind: &str) -> &'static str {
         "action_required" => "needs your action",
         "failure" => "failed",
         "orphan" => "stopped reporting",
+        "terminal_wait" => "is waiting for you",
+        "test" => "sent a test",
         _ => "needs you",
     }
+}
+
+fn letter(n: usize) -> char {
+    (b'A' + (n % 26) as u8) as char
 }
 
 fn subject_of(item: &ChannelItem) -> String {
@@ -529,18 +579,30 @@ fn body_of(item: &ChannelItem) -> String {
             Some(question) => {
                 let text: String = question.text.chars().take(QUESTION_CHARS).collect();
                 lines.push(format!("Question: {text}"));
-                for option in &question.options {
-                    lines.push(format!("  - {}", printable(option, 200)));
+                for (n, option) in question.options.iter().enumerate().take(26) {
+                    lines.push(format!("  {}. {}", letter(n), printable(option, 200)));
                 }
                 lines.push(String::new());
                 lines.push(if question.options.is_empty() {
                     "To answer, reply to this message and write your answer on the first line.".into()
                 } else {
-                    "To answer, reply to this message and write one of the options, or your own answer, on the first line.".into()
+                    "To answer, reply to this message and write the letter of an option, or your own answer, on the first line.".into()
                 });
             }
-            None => lines.push("Open iii on that machine to answer.".into()),
+            None => {
+                let who = printable(&item.who, 80);
+                let place = match &item.project {
+                    Some(project) => format!("{who} in {}", printable(project, 80)),
+                    None => who,
+                };
+                lines.push(format!(
+                    "{place} asks you something. Answer it on {} or in iii cloud.",
+                    printable(&item.machine, 80)
+                ));
+            }
         }
+    } else if item.kind == "test" {
+        lines.push("This is a test from iii. There is nothing to answer.".into());
     } else {
         lines.push("There is nothing to answer here. Open iii on that machine to see it.".into());
     }
@@ -557,7 +619,8 @@ pub fn first_line(body: &str) -> String {
 }
 
 /// The action and input a reply's first line stands for, or `None` when it
-/// stands for nothing the item accepts.
+/// stands for nothing the item accepts. A letter ("A", "B", ...) is the place of
+/// an option (`option_index`); the control plane maps it to the option.
 fn parse_answer(line: &str, delivery: Option<&Delivery>) -> Option<(String, Option<ReplyInput>)> {
     let word = line
         .trim()
@@ -576,23 +639,30 @@ fn parse_answer(line: &str, delivery: Option<&Delivery>) -> Option<(String, Opti
     if word == "dismiss" {
         return Some(("dismiss".into(), None));
     }
-    let option = delivery.and_then(|d| {
-        d.options
-            .iter()
-            .find(|o| o.trim().eq_ignore_ascii_case(line.trim()))
-            .cloned()
-    });
-    let input = match option {
-        Some(option) => ReplyInput {
-            option: Some(option),
-            text: None,
-        },
-        None => ReplyInput {
+    let bare = word.trim_end_matches([')', ':']);
+    if let [letter] = bare.as_bytes()
+        && letter.is_ascii_lowercase()
+    {
+        let index = (letter - b'a') as usize;
+        if delivery.is_none_or(|d| index < d.options) {
+            return Some((
+                "answer".into(),
+                Some(ReplyInput {
+                    option: None,
+                    text: None,
+                    option_index: Some(index as u32),
+                }),
+            ));
+        }
+    }
+    Some((
+        "answer".into(),
+        Some(ReplyInput {
             option: None,
             text: Some(line.trim().to_owned()),
-        },
-    };
-    Some(("answer".into(), Some(input)))
+            option_index: None,
+        }),
+    ))
 }
 
 #[cfg(test)]
@@ -610,6 +680,7 @@ mod tests {
         replies: Mutex<Vec<ChannelReply>>,
         applied: bool,
         paired: bool,
+        reason: Mutex<Option<String>>,
     }
 
     #[async_trait]
@@ -629,7 +700,7 @@ mod tests {
             self.replies.lock().unwrap().push(request);
             Ok(ReplyResponse {
                 result: if self.applied { "applied" } else { "refused" }.into(),
-                reason: None,
+                reason: self.reason.lock().unwrap().clone(),
             })
         }
     }
@@ -854,26 +925,73 @@ mod tests {
         let event = reply_mail(DELIVERY, "ana@example.org", "deny", pass("example.org"));
         attention.on_mail(&event).await;
         let sent = fake.sent.lock().unwrap();
-        assert_eq!(sent[0].1.text, "That answer could not be applied.");
+        assert_eq!(sent[0].1.text, REFUSED);
         assert!(!sent[0].1.text.contains("r_abc123"));
         assert!(!sent[0].1.subject.contains("r_abc123"));
     }
 
-    #[tokio::test]
-    async fn a_question_is_answered_with_an_option_or_with_text() {
-        let (attention, fake) = setup(true, true);
-        let mut item = approval("r_q1");
+    fn question_item(item_ref: &str, options: &[&str]) -> ChannelItem {
+        let mut item = approval(item_ref);
         item.kind = "question".into();
         item.function_id = None;
         item.question = Some(ChannelQuestion {
             text: "Which branch?".into(),
-            options: vec!["main".into(), "staging".into()],
+            options: options.iter().map(|o| o.to_string()).collect(),
             multiple: false,
         });
         item.actions = vec![ChannelAction {
             id: "answer".into(),
             label: "Answer".into(),
         }];
+        item
+    }
+
+    #[tokio::test]
+    async fn a_question_is_answered_with_a_letter_or_with_text() {
+        let (attention, fake) = setup(true, true);
+        attention
+            .deliver(DeliverRequest {
+                item: question_item("r_q1", &["main", "staging"]),
+                to: to("ana@example.org"),
+            })
+            .await
+            .unwrap();
+        assert!(fake.sent.lock().unwrap()[0].1.text.contains("  B. staging"));
+        let id = "r_q1.iii@mail.example.com";
+        for body in ["b", "release/2", "approve", "C"] {
+            attention
+                .on_mail(&reply_mail(
+                    id,
+                    "ana@example.org",
+                    body,
+                    pass("example.org"),
+                ))
+                .await;
+        }
+        let replies = fake.replies.lock().unwrap();
+        assert_eq!(replies.len(), 4);
+        let input = |n: usize| replies[n].input.clone().unwrap();
+        assert_eq!(replies[0].action_id, "answer");
+        assert_eq!(input(0).option_index, Some(1));
+        assert!(
+            input(0).option.is_none() && input(0).text.is_none(),
+            "the option text is not sent when a letter was given"
+        );
+        assert_eq!(input(1).text.as_deref(), Some("release/2"));
+        assert_eq!(input(2).text.as_deref(), Some("approve"));
+        assert_eq!(
+            input(3).text.as_deref(),
+            Some("C"),
+            "a letter past the options is the person's own text"
+        );
+    }
+
+    #[tokio::test]
+    async fn at_the_notify_level_a_question_has_no_text_and_a_refused_text_says_where_to_turn_answers_on()
+     {
+        let (attention, fake) = setup(false, true);
+        let mut item = question_item("r_q2", &[]);
+        item.question = None;
         attention
             .deliver(DeliverRequest {
                 item,
@@ -881,51 +999,94 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(fake.sent.lock().unwrap()[0].1.text.contains("  - staging"));
-        let id = "r_q1.iii@mail.example.com";
+        {
+            let sent = fake.sent.lock().unwrap();
+            assert!(sent[0].1.text.contains(
+                "Agent session in my-app asks you something. Answer it on Work laptop or in iii cloud."
+            ));
+            assert!(!sent[0].1.text.contains("Which branch"));
+        }
+        *fake.reason.lock().unwrap() = Some("level".into());
         attention
             .on_mail(&reply_mail(
-                id,
+                "r_q2.iii@mail.example.com",
                 "ana@example.org",
-                "Staging",
+                "main",
                 pass("example.org"),
             ))
             .await;
+        let sent = fake.sent.lock().unwrap();
+        assert_eq!(
+            sent[1].1.text,
+            "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels."
+        );
+    }
+
+    #[tokio::test]
+    async fn every_other_refusal_reads_the_same() {
+        let (attention, fake) = setup(false, true);
+        *fake.reason.lock().unwrap() = Some("wrong_sender".into());
         attention
             .on_mail(&reply_mail(
-                id,
+                DELIVERY,
                 "ana@example.org",
-                "release/2",
+                "deny",
                 pass("example.org"),
             ))
             .await;
+        assert_eq!(
+            fake.sent.lock().unwrap()[0].1.text,
+            "Only the owner of this machine can answer. Nothing was approved."
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_wait_and_test_items_are_drawn_without_an_answer() {
+        let (attention, fake) = setup(true, true);
+        for (kind, who, phrase) in [
+            ("terminal_wait", "Claude Code", "is waiting for you"),
+            ("test", "iii", "sent a test"),
+        ] {
+            let mut item = approval("r_t1");
+            item.kind = kind.into();
+            item.who = who.into();
+            item.function_id = None;
+            item.actions.clear();
+            attention
+                .deliver(DeliverRequest {
+                    item,
+                    to: to("ana@example.org"),
+                })
+                .await
+                .unwrap();
+            let sent = fake.sent.lock().unwrap();
+            let mail = &sent.last().unwrap().1;
+            assert!(mail.subject.contains(phrase), "{}", mail.subject);
+            assert!(!mail.text.contains("reply to this message"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_status_names_the_sending_address_and_withdrawing_sends_no_mail() {
+        let (attention, fake) = setup(true, true);
+        let status = attention.status(StatusRequest {}).await.unwrap();
+        assert!(status.ready && status.window.is_none());
+        assert_eq!(status.account.as_deref(), Some("iii@mail.example.com"));
         attention
-            .on_mail(&reply_mail(
-                id,
-                "ana@example.org",
-                "approve",
-                pass("example.org"),
-            ))
-            .await;
-        let replies = fake.replies.lock().unwrap();
-        assert_eq!(replies[0].action_id, "answer");
-        assert_eq!(
-            replies[0].input.as_ref().unwrap().option.as_deref(),
-            Some("staging")
+            .withdraw(WithdrawRequest {
+                item_ref: "r_abc123".into(),
+                outcome: "answered".into(),
+                resolved_in: "slack".into(),
+                answer: Some("Ship it".into()),
+            })
+            .unwrap();
+        assert!(fake.sent.lock().unwrap().is_empty());
+        let empty = Attention::new(
+            Arc::new(RwLock::new(Arc::new(WorkerConfig::default()))),
+            fake,
         );
-        assert_eq!(
-            replies[1].input.as_ref().unwrap().text.as_deref(),
-            Some("release/2")
-        );
-        assert_eq!(replies.len(), 3);
-        assert_eq!(
-            (
-                replies[2].action_id.as_str(),
-                replies[2].input.as_ref().unwrap().text.as_deref()
-            ),
-            ("answer", Some("approve")),
-            "on a question every word is the person's own answer"
-        );
+        let status = empty.status(StatusRequest {}).await.unwrap();
+        assert!(!status.ready && status.account.is_none());
     }
 
     #[tokio::test]
@@ -936,6 +1097,7 @@ mod tests {
                 item_ref: "r_abc123".into(),
                 outcome: "approved".into(),
                 resolved_in: "console".into(),
+                answer: None,
             })
             .unwrap();
         attention
@@ -1055,7 +1217,8 @@ mod tests {
             channel_account(&cfg),
             Some(ChannelAccount {
                 name: "notify".into(),
-                domain: "mail.example.com".into()
+                domain: "mail.example.com".into(),
+                address: "iii@mail.example.com".into()
             })
         );
         assert_eq!(channel_account(&WorkerConfig::default()), None);
