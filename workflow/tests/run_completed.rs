@@ -1249,6 +1249,72 @@ async fn a_start_from_an_ended_run_stores_its_reused_results_before_the_run() {
 }
 
 // ---------------------------------------------------------------------------
+// Work sent from iii cloud runs on the machine's default model
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_workflow_sent_from_iii_cloud_runs_its_nodes_on_the_machines_default_model() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (state, _store, log) = kv_state(&engine.url, Arc::default()).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let gate = functions::StartGate::default();
+    gate.open();
+    let order = |id: &str, nodes: Value| iii_activity::StartRequest {
+        kind: "workflow.run".into(),
+        project: iii_activity::StartProject {
+            id: "prj_1".into(),
+            folders: vec!["/tmp/prj_1".into()],
+        },
+        input: json!({ "definition": { "nodes": nodes } }),
+        order_id: id.into(),
+        by: iii_activity::Authority::local_user(),
+    };
+    let plain =
+        || json!({ "a": { "task": "t" }, "b": { "task": "t", "model": "m", "reads": "a" } });
+
+    // No harness, so no default model: the order says what is missing.
+    let err = workflow::activities::start(&deps, &gate, order("ord_1", plain()))
+        .await
+        .expect_err("no model to run `a` on");
+    assert!(err.to_string().contains("no_default_model:"), "{err}");
+
+    // The machine's default model is the harness's Chat settings one.
+    let harness = register_worker(&engine.url, named("workflow-test-harness"));
+    harness.register_function(
+        "harness::chat-settings::get",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({
+                "default_model": { "model": "anthropic::claude-sonnet-5-5", "thinking_level": null }
+            }))
+        }),
+    );
+    wait_registered(&harness, "harness::chat-settings::get").await;
+    // No queue worker runs here: the run is stored before its first tick is enqueued.
+    let _ = workflow::activities::start(&deps, &gate, order("ord_2", plain())).await;
+    let run_id = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|l| l.strip_prefix(&format!("set {}/", workflow::state::SCOPE_RUN)))
+        .map(str::to_string)
+        .expect("the run is stored");
+    let def = workflow::state::get_def(&host, &run_id)
+        .await
+        .expect("the definition read")
+        .expect("a stored definition");
+    let agent = |id: &str| def.nodes[id].agent.clone();
+    assert_eq!(agent("a").model, "claude-sonnet-5-5");
+    assert_eq!(agent("a").provider.as_deref(), Some("anthropic"));
+    assert_eq!(agent("b").model, "m", "a written model stays");
+
+    harness.shutdown_async().await;
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+// ---------------------------------------------------------------------------
 // A run stops at its budget (MOT-6023)
 // ---------------------------------------------------------------------------
 

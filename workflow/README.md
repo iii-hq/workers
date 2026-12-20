@@ -1191,6 +1191,10 @@ body), input?: object, title?, budget?: {max_total_tokens?, max_cost_usd?, objec
 Only the control plane may call it. It runs `workflow::start` with `caller_fs_root` = the project's
 first folder and `idempotency_key` = the order id (a repeat returns the same run); `caller_session_id`,
 `notify`, `from_run` and `caller_fs_root` are refused, also inside `definition`. The run has no parent.
+An order has no caller session, so a node that omits `model` (and `provider`) runs on the machine's
+default model, the one the harness's Chat settings hold (`harness::chat-settings::get`), as an agent
+sent from iii cloud does. With no default model set, an order with such a node (one without `profile`)
+is refused `no_default_model`.
 
 ## Limits
 

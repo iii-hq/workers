@@ -282,6 +282,45 @@ fn invalid(why: impl std::fmt::Display) -> iii_activity::Error {
     iii_activity::Error::Handler(format!("invalid_input: {why}"))
 }
 
+/// A refusal the control plane reads as `no_default_model`: nothing in the
+/// order is wrong, the machine has no model to run its nodes on.
+fn no_default_model() -> iii_activity::Error {
+    iii_activity::Error::Handler(
+        "no_default_model: this machine has no default model: pick one in the chat settings, \
+         or set `model` on each node, then send the order again"
+            .into(),
+    )
+}
+
+/// The machine's default model, as the harness's Chat settings hold it
+/// (`<provider>::<id>`); `None` when unset or unreadable.
+async fn machine_default_model(deps: &Deps) -> Option<crate::functions::start::CallerModel> {
+    let settings = deps
+        .iii
+        .call(iii_sdk::CallRequest {
+            function_id: "harness::chat-settings::get".into(),
+            payload: serde_json::json!({}),
+            action: None,
+            timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
+        })
+        .await
+        .ok()?;
+    default_model_of(&settings)
+}
+
+/// `harness::chat-settings::get` → its `default_model` as a caller model. Pure.
+fn default_model_of(settings: &serde_json::Value) -> Option<crate::functions::start::CallerModel> {
+    let key = settings["default_model"]["model"].as_str()?.trim();
+    let (provider, model) = match key.split_once("::") {
+        Some((provider, model)) => (Some(provider.to_owned()), model),
+        None => (None, key),
+    };
+    (!model.is_empty()).then(|| crate::functions::start::CallerModel::Known {
+        model: model.to_owned(),
+        provider,
+    })
+}
+
 /// The `workflow::start` body for work from iii cloud: the definition, plus what
 /// the person sent beside it, plus what the machine fills (`caller_fs_root` = the
 /// project's first folder, `idempotency_key` = the order id). Pure.
@@ -352,10 +391,22 @@ pub async fn start(
     .map_err(invalid)?;
     let request: crate::functions::start::StartRequest =
         serde_json::from_value(body).map_err(invalid)?;
+    // An order has no session to inherit a model from: a node without one runs on
+    // the machine's default model, as an agent sent from iii cloud does.
+    let nodes = || request.definition.nodes.values();
+    let inherits = |n| crate::functions::start::inherits_model(n);
+    let default = match nodes().any(inherits) {
+        true => machine_default_model(deps).await,
+        false => None,
+    };
+    // A profile node runs on the profile's model when there is none to inherit.
+    if default.is_none() && nodes().any(|n| inherits(n) && n.agent.profile.is_none()) {
+        return Err(no_default_model());
+    }
     // The run is the person's: no parent, so none of the caller's context is stored.
     let started = iii_activity::with_context(
         &order_context(&req.project.id),
-        crate::functions::start::handle(deps, request),
+        crate::functions::start::handle_order(deps, request, default),
     )
     .await
     .map_err(|e| match e {
