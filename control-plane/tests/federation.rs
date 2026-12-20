@@ -502,6 +502,47 @@ async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provi
     assert_eq!(all_off["sharing"], false, "{all_off}");
     assert_eq!(all_off["remote_commands"], "off");
     assert_eq!(all_off["fleet_budgets"], false);
+    // Two changes at once keep each other's: a person switches one grant while
+    // the last one is still being saved.
+    w.share(json!({})).await;
+    for round in 0..3 {
+        let (budgets, history) = tokio::join!(
+            call(
+                &w.person,
+                "control-plane::federation::set",
+                json!({ "fleet_budgets": true })
+            ),
+            call(
+                &w.person,
+                "control-plane::federation::set",
+                json!({ "history_sync": true })
+            ),
+        );
+        budgets.unwrap();
+        history.unwrap();
+        let both = call(&w.person, "control-plane::federation::get", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&both["fleet_budgets"], &both["history_sync"]),
+            (&json!(true), &json!(true)),
+            "round {round}: {both}"
+        );
+        call(
+            &w.person,
+            "control-plane::federation::set",
+            json!({ "fleet_budgets": false, "history_sync": false }),
+        )
+        .await
+        .unwrap();
+    }
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": false }),
+    )
+    .await
+    .unwrap();
     // A grant switched on still needs sharing.
     let err = call(
         &w.person,

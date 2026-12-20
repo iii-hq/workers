@@ -60,6 +60,9 @@ pub struct State {
     /// Wakes the announcer: something that may be in the view changed.
     pub kick: Notify,
     announced: Mutex<Announced>,
+    /// One `set` at a time: each reads, changes and writes the whole
+    /// configuration, so two at once would each drop the other's change.
+    setting: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -418,6 +421,7 @@ fn person_only() -> Result<(), Error> {
 /// Changes what is shared, and what iii cloud may do. People only.
 pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationResponse, Error> {
     person_only()?;
+    let _one_at_a_time = ctx.federation.setting.lock().await;
     let mut config = config::current(&ctx.policy);
     let before = grants(&config);
     let turning_on = req.sharing.unwrap_or(config.federation.sharing);
