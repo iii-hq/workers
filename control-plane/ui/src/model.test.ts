@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  activityWord,
+  kindWord,
+  blastGroups,
+  nothingToDoText,
+  resolverText,
   previewOf,
   buildTree,
   fromCloud,
@@ -20,6 +25,7 @@ import {
   toneOf,
   workViewState,
 } from './model'
+import { FEDERATION_EVENTS, LIVE_EVENTS } from './api'
 import type { ActivitySummary, AttentionItem, Preview, ProjectRow } from './types'
 
 function activity(id: string, over: Partial<ActivitySummary> = {}): ActivitySummary {
@@ -317,5 +323,60 @@ describe('attention actions that need a preview', () => {
     expect(previewOf(item('resource_warning', null), act('pause_background'))).toEqual({ action: 'pause', target: { selector: 'background' } })
     expect(previewOf(item('orphan'), act('keep'))).toBeNull()
     expect(previewOf(item('failure'), act('dismiss'))).toBeNull()
+  })
+})
+
+describe('the stop preview', () => {
+  it('titles a group by the project name, not its id', () => {
+    const p = preview({ will_apply: [{ activity_id: 'a', name: 'A' }] })
+    const groups = blastGroups(p, new Map([['a', activity('a', { project_id: 'prj_1' })]]), [
+      { id: 'prj_1', name: 'Billing', active_count: 1, attention_count: 0 },
+    ])
+    expect(groups.map((g) => g.title)).toEqual(['Billing'])
+  })
+
+  it('says shared work is what is left, not that there is nothing to stop', () => {
+    const shared = previewView(preview({ kept_shared: [{ activity_id: 'k', name: 'K', used_by: ['z'] }] }))
+    expect(nothingToDoText('stop', shared)).toEqual({
+      headline: 'Only shared work is left',
+      detail: '1 item is kept because other work uses it. Tick Include shared work to stop it too.',
+    })
+    const two = previewView(preview({ kept_shared: [{ activity_id: 'k', name: 'K' }, { activity_id: 'l', name: 'L' }] }))
+    expect(nothingToDoText('stop', two).detail).toMatch(/^2 items are kept because other work uses them\./)
+    expect(nothingToDoText('stop', previewView(preview())).headline).toBe('Nothing to stop')
+  })
+})
+
+describe('who closed an attention item', () => {
+  it('says the control plane closed its own', () => {
+    const by = { origin: 'local', actor: { type: 'system', id: 'control-plane' } }
+    expect(resolverText(by)).toBe('closed on its own')
+    expect(resolverText({ origin: 'local', actor: { type: 'user' } })).toBe('by you · here')
+    expect(resolverText({ origin: 'cloud', actor: { type: 'cloud' } })).toBe('by iii cloud · cloud')
+    expect(resolverText(null)).toBe('resolved')
+  })
+})
+
+describe('the activity word of an attention item', () => {
+  it('prefers the live label, then the stored one, then a word for the kind, never the raw kind', () => {
+    const it = item('i', { activity_kind: 'agent.session', activity_label: 'Refactor' })
+    expect(activityWord(it, activity('a', { label: 'Live' }))).toBe('Live')
+    expect(activityWord(it, undefined)).toBe('Refactor')
+    expect(activityWord({ ...it, activity_label: null }, undefined)).toBe('Agent session')
+    expect(activityWord(item('j', { activity_kind: 'weird.thing' }), undefined)).toBe('Activity')
+    expect(activityWord(item('k'), undefined)).toBeNull()
+  })
+
+  it('names the kinds of the limits and rules in words, never by their id', () => {
+    expect(kindWord('agent.session')).toBe('Agent session')
+    expect(kindWord('workflow.run')).toBe('Workflow run')
+    expect(kindWord('shell.command')).toBe('Job')
+    expect(kindWord('weird.thing')).toBe('Activity')
+  })
+})
+
+describe('what the Sharing read follows', () => {
+  it('follows iii cloud as well as the control plane, which learns of a removed machine there', () => {
+    expect(FEDERATION_EVENTS).toEqual(expect.arrayContaining([...LIVE_EVENTS, 'iii-cloud::on-change']))
   })
 })

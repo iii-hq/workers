@@ -21,7 +21,7 @@ import {
 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { respond } from './api'
-import { attentionKindWord, type QueueEntry } from './model'
+import { activityWord, attentionKindWord, type QueueEntry } from './model'
 import { PinMark } from './ui'
 import { previewOf } from './model'
 import type { AttentionAction, AttentionItem, PreviewRequest } from './types'
@@ -130,7 +130,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
   const [busy, setBusy] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [asking, setAsking] = useState<AttentionAction | null>(null)
-  const label = activity?.label ?? item.activity_kind ?? null
+  const label = activityWord(item, activity)
   const name = item.title ?? activity?.name ?? 'Needs you'
   const mono = item.subject?.type === 'function_id'
   const run = async (action: AttentionAction) => {

@@ -260,6 +260,40 @@ export function sortQueue(items: AttentionItem[]): AttentionItem[] {
   )
 }
 
+const GLYPH_WORDS: Record<GlyphName, string> = {
+  agent: 'Agent session',
+  workflow: 'Workflow run',
+  shell: 'Job',
+  browser: 'Browser session',
+  worker: 'Worker',
+  schedule: 'Scheduled task',
+  port: 'Process',
+  other: 'Activity',
+}
+
+/** A kind of activity in words (`agent.session` is "Agent session"): the interface never shows a kind's id. */
+export function kindWord(kind: string): string {
+  return GLYPH_WORDS[glyphOf(kind)]
+}
+
+/** The activity an attention item is about: its live label, the label stored with the item, or a word for its kind. */
+export function activityWord(item: Pick<AttentionItem, 'activity_kind' | 'activity_label'>, activity: Pick<ActivitySummary, 'label'> | null | undefined): string | null {
+  if (activity?.label) return activity.label
+  if (item.activity_label) return item.activity_label
+  return item.activity_kind ? kindWord(item.activity_kind) : null
+}
+
+const RESOLVER_WORD: Record<string, string> = { user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
+
+/** Who closed an attention item; the control plane's own closures carry no origin suffix. */
+export function resolverText(by: AttentionItem['resolved_by']): string {
+  if (!by) return 'resolved'
+  const type = by.actor?.type ?? ''
+  if (type === 'system') return 'closed on its own'
+  const who = RESOLVER_WORD[type] ?? (type || 'someone')
+  return by.origin && by.origin !== 'local' ? `by ${who} · ${by.origin}` : `by ${who} · here`
+}
+
 const KIND_WORDS: Record<string, string> = {
   approval: 'Approval',
   question: 'Question',
@@ -432,6 +466,62 @@ export function previewView(preview: Preview): PreviewView {
     hasShared: preview.kept_shared.length > 0,
     needsApproval: preview.requires_approval,
     nothingToDo: preview.will_apply.length === 0,
+  }
+}
+
+function stubActivity(item: PreviewItem, project: string | null): ActivitySummary {
+  return {
+    id: item.activity_id,
+    kind: 'other',
+    label: item.label ?? 'Activity',
+    name: item.name,
+    provider: '',
+    project_id: project,
+    parent_id: null,
+    root_id: null,
+    owner: null,
+    management: 'managed',
+    desired_state: 'running',
+    observed_state: 'running',
+    health: 'healthy',
+    reason: null,
+    capabilities: [],
+    started_at: null,
+    finished_at: null,
+    cpu_percent: null,
+    rss_bytes: null,
+    ports: null,
+    attention_count: 0,
+    cp_rev: 0,
+  }
+}
+
+/** The touched activities on a small map of their own, what the preview colours. */
+function blastActivities(preview: Preview, known: Map<string, ActivitySummary>): ActivitySummary[] {
+  const items = [...preview.will_apply, ...preview.kept_shared, ...preview.impacted, ...preview.skipped]
+  const seen = new Set<string>()
+  const out: ActivitySummary[] = []
+  for (const item of items) {
+    if (seen.has(item.activity_id)) continue
+    seen.add(item.activity_id)
+    out.push(known.get(item.activity_id) ?? stubActivity(item, null))
+  }
+  return out
+}
+
+/** The touched work grouped like the Work view, titled by project name. */
+export function blastGroups(preview: Preview, known: Map<string, ActivitySummary>, projects: ProjectRow[]): WorkGroup[] {
+  return groupWork(blastActivities(preview, known), [], projects)
+}
+
+/** What the stop preview says when nothing will apply: shared work kept back is not "nothing". */
+export function nothingToDoText(action: string, view: PreviewView): { headline: string; detail: string } {
+  const kept = view.counts.keep
+  if (kept === 0) return { headline: `Nothing to ${action}`, detail: 'Everything in this selection is finished or not managed by iii.' }
+  const [n, them] = kept === 1 ? ['1 item is', 'it'] : [`${kept} items are`, 'them']
+  return {
+    headline: 'Only shared work is left',
+    detail: `${n} kept because other work uses ${them}. Tick Include shared work to stop ${them} too.`,
   }
 }
 

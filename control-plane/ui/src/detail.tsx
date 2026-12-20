@@ -19,7 +19,7 @@ import {
 import { formatBytes, formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { Activity, ArrowLeft, ChevronDown, ChevronRight, Cloud, Link, RefreshCw, ShieldCheck, TriangleAlert, Unplug, X } from '@iii-workers/icons'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { type DetailSnapshot } from './api'
 import { glyphIcon, TILE_GLYPH } from './glyphs'
 import { type PathLayout, pathLayout } from './layout'
@@ -38,7 +38,7 @@ import {
   toneOf,
 } from './model'
 import { PreviewHost } from './preview'
-import type { ActivityDetail, ActivitySummary, HistoryEntry, PreviewRequest, UsagePoint } from './types'
+import type { ActivityDetail, ActivitySummary, HistoryEntry, PreviewRequest, ProjectRow, UsagePoint } from './types'
 import { CountTile, FactList, NodeChip, Sparkline } from './ui'
 import { ToneDot } from './work'
 
@@ -424,6 +424,14 @@ export function ActivityDetailPage({
   const Icon = activity ? glyphIcon(glyphOf(activity.kind)) : Activity
   const actions = activity ? rowActions(activity) : []
   const known = useMemo(() => new Map(activity ? [[activity.id, activity as ActivitySummary]] : []), [activity])
+  // The stop preview titles its groups by project name.
+  const [projects, setProjects] = useState<ProjectRow[]>([])
+  useEffect(() => {
+    host.iii
+      .call<{ projects: ProjectRow[] }>('control-plane::projects::list', {})
+      .then((r) => setProjects(r.projects ?? []))
+      .catch(() => {})
+  }, [host])
   const gone = live.error != null && NOT_FOUND.test(live.error)
 
   const header = (
@@ -507,6 +515,7 @@ export function ActivityDetailPage({
         host={host}
         request={request}
         known={known}
+        projects={projects}
         onClose={() => setRequest(null)}
         onSettled={live.refresh}
         onOpenHistory={() => onNavigate('history')}

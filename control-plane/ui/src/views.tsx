@@ -28,7 +28,7 @@ import { buildTimeline, type LaneBy } from './charts'
 import { ArcGauge, GuaranteeMarks, type Mark, NestedGauge, PortGraph, QueueTokens, queueLanes, Treemap, Trend } from './drawings'
 import { useRead } from './live'
 import { useIsPhone } from './media'
-import { actionWord, glyphOf } from './model'
+import { actionWord, attentionKindWord, glyphOf, kindWord, resolverText } from './model'
 import { MarkerCard, TimelineChart } from './timeline'
 import type { ActivitySummary, AttentionItem, Capabilities, HistoryEntry, ProjectRow } from './types'
 
@@ -59,15 +59,6 @@ const nameOf = (id: string | null, known: Map<string, ActivitySummary>) => (id ?
 
 // --- Attention: recently resolved -------------------------------------------------
 
-const RESOLVER_WORD: Record<string, string> = { user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
-
-function resolver(by: AttentionItem['resolved_by']): string {
-  if (!by) return 'resolved'
-  const type = by.actor?.type ?? ''
-  const who = RESOLVER_WORD[type] ?? (type || 'someone')
-  return by.origin && by.origin !== 'local' ? `by ${who} · ${by.origin}` : `by ${who} · here`
-}
-
 /** What was resolved, the result and who answered. */
 export function RecentlyResolved({ host }: { host: Host }) {
   const read = useCallback(() => fetchResolved(host.iii), [host])
@@ -81,9 +72,9 @@ export function RecentlyResolved({ host }: { host: Host }) {
         {items.map((item) => (
           <span key={item.id} className="cp-ui-token">
             <Check size={16} />
-            <b>{item.title ?? item.kind}</b>
+            <b>{item.title ?? attentionKindWord(item.kind)}</b>
             <span className="cp-ui-faint">
-              {resolver(item.resolved_by)}
+              {resolverText(item.resolved_by)}
               {item.resolved_at ? ` · ${formatRelative(item.resolved_at)}` : ''}
             </span>
           </span>
@@ -520,8 +511,8 @@ export function PoliciesView({ host, projects }: { host: Host; projects: Project
         ) : (
           <ul className="cp-ui-pnl-b cp-ui-rules">
             {effective.policies.map((r, i) => {
-              const when = `${WHEN_WORD[r.when] ?? r.when}${r.kinds.length > 0 ? ` · ${r.kinds.join(', ')}` : ''}${r.level ? ` · ${r.level}` : ''}`
-              const waits = inactive.filter((x) => x.when === r.when && x.action === r.do).map((x) => x.kind)
+              const when = `${WHEN_WORD[r.when] ?? r.when}${r.kinds.length > 0 ? ` · ${r.kinds.map(kindWord).join(', ')}` : ''}${r.level ? ` · ${r.level}` : ''}`
+              const waits = inactive.filter((x) => x.when === r.when && x.action === r.do).map((x) => kindWord(x.kind))
               return (
                 <li key={`${r.when}-${i}`} className={`cp-ui-rule${waits.length > 0 ? ' is-idle' : ''}`} aria-label={`When it ${when.toLowerCase()}, ${(DO_WORD[r.do] ?? r.do).toLowerCase()}${waits.length > 0 ? '. Waits for a limit.' : ''}`}>
                   <span className="cp-ui-dchip is-when">{when}</span>

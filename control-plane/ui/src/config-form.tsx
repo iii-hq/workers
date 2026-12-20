@@ -1,5 +1,6 @@
 import type { ConfigFormProps } from '@iii-dev/console-ui'
 import { Eyebrow, Input, SegmentedControl } from '@iii-dev/console-ui'
+import { kindWord } from './model'
 
 type Json = Record<string, unknown>
 const obj = (v: unknown): Json => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {})
@@ -69,7 +70,7 @@ export function PoliciesForm({ value, onChange }: ConfigFormProps) {
         <div key={`${String(rule.when)}-${index}`} className="cp-ui-col">
           <span className="cp-ui-weight">
             {WHEN[String(rule.when)] ?? String(rule.when)}
-            {Array.isArray(rule.kinds) && rule.kinds.length > 0 ? ` · ${(rule.kinds as string[]).join(', ')}` : ''}
+            {Array.isArray(rule.kinds) && rule.kinds.length > 0 ? ` · ${(rule.kinds as string[]).map(kindWord).join(', ')}` : ''}
           </span>
           <SegmentedControl<string>
             aria-label={`What to do when ${WHEN[String(rule.when)] ?? String(rule.when)}`}

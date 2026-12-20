@@ -32,14 +32,15 @@ import { ActivityMapSvg } from './map'
 import {
   actionWord,
   failedResults,
-  groupWork,
+  nothingToDoText,
+  blastGroups,
   previewReducer,
   type PreviewState,
   previewView,
   refusalText,
   skipReason,
 } from './model'
-import type { ActivitySummary, Preview, PreviewItem, PreviewRequest } from './types'
+import type { ActivitySummary, PreviewItem, PreviewRequest, ProjectRow } from './types'
 import { CountTile, MapDrawing } from './ui'
 
 export interface PreviewControls {
@@ -94,46 +95,6 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
   return { state, includeShared, setIncludeShared, confirm, again: () => setRound((r) => r + 1) }
 }
 
-function stubActivity(item: PreviewItem, project: string | null): ActivitySummary {
-  return {
-    id: item.activity_id,
-    kind: 'other',
-    label: item.label ?? 'Activity',
-    name: item.name,
-    provider: '',
-    project_id: project,
-    parent_id: null,
-    root_id: null,
-    owner: null,
-    management: 'managed',
-    desired_state: 'running',
-    observed_state: 'running',
-    health: 'healthy',
-    reason: null,
-    capabilities: [],
-    started_at: null,
-    finished_at: null,
-    cpu_percent: null,
-    rss_bytes: null,
-    ports: null,
-    attention_count: 0,
-    cp_rev: 0,
-  }
-}
-
-/** The touched activities on a small map of their own, what the preview colours. */
-export function blastActivities(preview: Preview, known: Map<string, ActivitySummary>): ActivitySummary[] {
-  const items = [...preview.will_apply, ...preview.kept_shared, ...preview.impacted, ...preview.skipped]
-  const seen = new Set<string>()
-  const out: ActivitySummary[] = []
-  for (const item of items) {
-    if (seen.has(item.activity_id)) continue
-    seen.add(item.activity_id)
-    out.push(known.get(item.activity_id) ?? stubActivity(item, null))
-  }
-  return out
-}
-
 const ACTION_ICON = { stop: CircleStop, close: CircleStop, pause: Pause, resume: Play } as const
 
 function ItemList({ title, items, note }: { title: string; items: PreviewItem[]; note: (item: PreviewItem) => string | null }) {
@@ -159,6 +120,7 @@ export function PreviewPanel({
   request,
   controls,
   known,
+  projects,
   onClose,
   onOpenHistory,
   onOpenPolicies,
@@ -167,6 +129,7 @@ export function PreviewPanel({
   request: PreviewRequest
   controls: PreviewControls
   known: Map<string, ActivitySummary>
+  projects: ProjectRow[]
   onClose: () => void
   onOpenHistory: () => void
   onOpenPolicies: () => void
@@ -177,8 +140,8 @@ export function PreviewPanel({
   const preview = 'preview' in state ? state.preview : null
   const view = useMemo(() => (preview ? previewView(preview) : null), [preview])
   const layout = useMemo(
-    () => (preview ? layoutMap(groupWork(blastActivities(preview, known), [], [])) : null),
-    [preview, known],
+    () => (preview ? layoutMap(blastGroups(preview, known, projects)) : null),
+    [preview, known, projects],
   )
   const Icon = ACTION_ICON[request.action as keyof typeof ACTION_ICON] ?? Ban
   const word = actionWord(request.action)
@@ -339,7 +302,7 @@ export function PreviewPanel({
           )}
 
           {state.phase !== 'done' && view.nothingToDo ? (
-            <StatusPanel variant="info" headline={`Nothing to ${request.action}`} detail="Everything in this selection is finished or not managed by iii." />
+            <StatusPanel variant="info" {...nothingToDoText(request.action, view)} />
           ) : null}
 
           <div className="cp-ui-cts" role="group" aria-label="What this does">
@@ -401,6 +364,7 @@ export function PreviewHost({
   host,
   request,
   known,
+  projects,
   onClose,
   onSettled,
   onOpenHistory,
@@ -410,6 +374,7 @@ export function PreviewHost({
   host: Host
   request: PreviewRequest | null
   known: Map<string, ActivitySummary>
+  projects: ProjectRow[]
   onClose: () => void
   onSettled: () => void
   onOpenHistory: () => void
@@ -424,6 +389,7 @@ export function PreviewHost({
       request={request}
       controls={controls}
       known={known}
+      projects={projects}
       onClose={onClose}
       onOpenHistory={() => {
         onClose()

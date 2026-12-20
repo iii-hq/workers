@@ -44,12 +44,15 @@ fn relation_rows(conn: &Connection, sql: &str, id: &str) -> rusqlite::Result<Vec
 /// One activity: its row, its relations (both directions) and its open attention.
 pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Value>> {
     store.with_conn(|conn| {
-        let Some(row) = rows::activity_json(conn, id)? else {
+        let Some(mut row) = rows::activity_json(conn, id)? else {
             return Ok(None);
         };
         if !allowed(scope, &row) {
             return Ok(None);
         }
+        // What the map shows of it, under the names its summary uses.
+        row["cpu_percent"] = json!(row["cpu_permille"].as_f64().map(|p| p / 10.0));
+        row["ports"] = row["listening_ports"].clone();
         let outgoing = relation_rows(
             conn,
             "SELECT source_id, target_id, relation, origin, created_at FROM relations WHERE source_id = ?1",
@@ -251,11 +254,13 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "created_at": r.get::<_, Option<i64>>(10)?, "resolved_at": r.get::<_, Option<i64>>(11)?,
         "resolved_by": parse(r.get(12)?), "cp_rev": r.get::<_, Option<i64>>(13)?,
         "project_id": r.get::<_, Option<String>>(14)?, "activity_kind": r.get::<_, Option<String>>(15)?,
+        "activity_label": r.get::<_, Option<String>>(16)?,
     }))
 }
 
 const ATTENTION_SELECT: &str = "SELECT t.id, t.activity_id, t.source, t.kind, t.severity, t.title, t.description,
-    t.subject, t.actions, t.state, t.created_at, t.resolved_at, t.resolved_by, t.cp_rev, a.project_id, a.kind
+    t.subject, t.actions, t.state, t.created_at, t.resolved_at, t.resolved_by, t.cp_rev, a.project_id, a.kind,
+    a.label
     FROM attention t LEFT JOIN activities a ON a.id = t.activity_id";
 
 pub fn attention_list(
@@ -581,6 +586,35 @@ mod tests {
                 .map(|_| ())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn get_has_the_cpu_and_the_ports_the_map_shows() {
+        let store = Store::open_in_memory().unwrap();
+        put(&store, "web", "Dev server", None, "running", "[]", "{}");
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE activities SET cpu_permille = 125, listening_ports = '[18101]' WHERE id = 'web'",
+                    [],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+        let got = get(&store, "web", None).unwrap().unwrap();
+        assert_eq!(got["activity"]["cpu_percent"], 12.5, "{got}");
+        assert_eq!(got["activity"]["ports"], json!([18101]), "{got}");
+        let summary = store
+            .with_conn(|c| {
+                c.query_row(
+                    &format!("SELECT {} FROM activities WHERE id = 'web'", crate::store::SUMMARY_COLUMNS),
+                    [],
+                    crate::store::summary_row,
+                )
+            })
+            .unwrap();
+        assert_eq!(summary.cpu_percent, Some(12.5));
+        assert_eq!(summary.ports, Some(vec![18101]));
     }
 
     #[test]

@@ -34,6 +34,9 @@ export const LIVE_EVENTS = [
   'control-plane::on-federation-changed',
 ] as const
 
+/** The Sharing read also follows iii cloud: it removes a machine on its own. */
+export const FEDERATION_EVENTS = [...LIVE_EVENTS, 'iii-cloud::on-change'] as const
+
 export const SAMPLE_EVENTS = ['control-plane::on-resources-sampled', 'control-plane::on-resource-pressure'] as const
 
 export interface WorkSnapshot {

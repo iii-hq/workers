@@ -25,6 +25,7 @@ import {
   fetchCloudRequests,
   fetchFederation,
   fetchSharedView,
+  FEDERATION_EVENTS,
   LIVE_EVENTS,
   type SharedViewAnswer,
   setFederation,
@@ -713,7 +714,7 @@ function SharingOn({ host, f, apply, active, onOpen }: { host: Host; f: Federati
 
 export function SharingView({ host, active }: { host: Host; active: ActivitySummary[] }) {
   const read = useCallback(() => fetchFederation(host.iii), [host])
-  const live = useRead(host, 'federation', read, LIVE_EVENTS)
+  const live = useRead(host, 'federation', read, FEDERATION_EVENTS)
   const apply = useApply(host, live.refresh)
   // Choosing projects comes after signing in: the worker's own answer, not the link's.
   const cloud = useRead(host, 'cloud-connection', useCallback(() => cloudConnection(host.iii), [host]), ['iii-cloud::on-change'])

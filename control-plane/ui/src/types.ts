@@ -72,6 +72,8 @@ export interface AttentionItem {
   state: string
   created_at: number | null
   activity_kind?: string | null
+  /** The label stored with the activity, for when it is no longer in the snapshot. */
+  activity_label?: string | null
   resolved_at?: number | null
   resolved_by?: { actor?: { id?: string; type?: string }; origin?: string } | null
 }

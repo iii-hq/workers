@@ -269,6 +269,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         host={host}
         request={request}
         known={known}
+        projects={snapshot?.projects ?? []}
         onClose={() => setRequest(null)}
         onSettled={work.refresh}
         onOpenHistory={() => setView('history')}
