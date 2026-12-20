@@ -95,6 +95,28 @@ pub async fn handle(
         ));
     }
 
+    // The hooks below may ask the person: not about a call that cannot be
+    // made, as in a turn.
+    if let Some(rec) = &record
+        && let Some(data) = Box::pin(crate::schedules::agent::refused_before_asking(
+            deps,
+            &policy,
+            rec.options.functions.as_ref(),
+            &req.call.function_id,
+            None,
+            &req.call.arguments,
+            &req.session_id,
+        ))
+        .await
+    {
+        return Ok(result_response(
+            &req.call.id,
+            &req.call.function_id,
+            data,
+            elapsed(started),
+        ));
+    }
+
     // Stamp the turn's filesystem scope onto scoped shell/coder args BEFORE the
     // hook chain (an approver must see the fs_scope the call will run under)
     // and re-apply it before invocation so neither a direct caller nor a hook

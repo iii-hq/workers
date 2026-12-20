@@ -630,6 +630,12 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
              skip that"
         ));
     }
+    if crate::schedules::is_schedule_call(target) {
+        return Err(format!(
+            "`{target}` answers by the conversation that calls it, which a delivered call does \
+             not carry"
+        ));
+    }
     if crate::schedules::is_private(target) {
         return Err(format!("`{target}` is not available to agents"));
     }
@@ -1742,7 +1748,19 @@ mod tests {
             assert!(err.contains("from its turn"), "{id}: {err}");
         }
         assert!(call_allowed(&b, "cron::state::compare-and-set").is_err());
-        assert!(call_allowed(&b, "cron::schedules::list").is_ok());
+        for id in [
+            "cron::schedules::list",
+            "cron::schedules::pause",
+            "cron::runs::list",
+            "laptop::cron::schedules::get",
+        ] {
+            let err = call_allowed(&b, id).unwrap_err();
+            assert!(
+                err.contains("the conversation that calls it"),
+                "{id}: {err}"
+            );
+        }
+        assert!(call_allowed(&b, "jobs::sync").is_ok());
     }
 
     /// Prevents: a stored binding firing workflow::start without the pre-call

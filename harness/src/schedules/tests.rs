@@ -56,6 +56,8 @@ struct World {
     denied: BTreeSet<String>,
     /// cron's store.
     schedules: BTreeMap<String, Value>,
+    /// Cron has not found State yet.
+    store_starting: bool,
     /// The `run`s cron took, with the authority each came with.
     runs: Vec<(String, Value)>,
     released: Vec<String>,
@@ -190,7 +192,20 @@ impl World {
             "engine::workers::register" => Ok(json!({ "success": true })),
             "engine::workers::list" => Ok(json!({ "workers": [] })),
             CREATE_ID => {
-                let id = format!("sch_{}", self.schedules.len() + 1);
+                let id = match p["id"].as_str() {
+                    Some(id) => id.to_string(),
+                    None => format!("sch_{}", self.schedules.len() + 1),
+                };
+                // Asked again: the one there is, if it asks for the same.
+                if let Some(there) = self.schedules.get(&id) {
+                    if there["target"] != p["target"] {
+                        return Err("ALREADY_EXISTS".into());
+                    }
+                    if let Some(grant) = p["authority"]["grant"].as_str() {
+                        self.released.push(grant.into());
+                    }
+                    return Ok(self.answer(&id, stamp));
+                }
                 let mut schedule = p.clone();
                 schedule["id"] = json!(id);
                 schedule["revision"] = json!(1);
@@ -234,7 +249,12 @@ impl World {
             LIST_ID => {
                 let rows = self.schedules.keys();
                 let rows = rows.map(|id| self.answer(id, stamp)["schedule"].clone());
-                Ok(json!({ "store": "ready", "schedules": rows.collect::<Vec<_>>() }))
+                let store = if self.store_starting {
+                    "starting"
+                } else {
+                    "ready"
+                };
+                Ok(json!({ "store": store, "schedules": rows.collect::<Vec<_>>() }))
             }
             PREVIEW_ID | FIRES_ID | RUNS_ID | DELETE_ID => Ok(json!({ "id": id })),
             f if f.starts_with("jobs::") || f.starts_with("shell::") || f == "fp::get" => {
@@ -617,7 +637,10 @@ async fn a_create_is_checked_granted_and_forwarded_with_the_harness_authority() 
     assert_eq!(grants.len(), 1);
     let grant = &grants[0];
     assert_eq!(grant.session_id, "s");
-    assert_eq!(grant.schedule_id.as_deref(), Some("sch_1"));
+    let sent = &stack.calls(CREATE_ID)[0];
+    assert_eq!(grant.schedule_id.as_deref(), sent["id"].as_str());
+    assert_eq!(made.details["schedule"]["id"], sent["id"]);
+    assert_eq!(sent["id"].as_str().unwrap().len(), 32);
     assert_eq!(grant.target.function_id, "jobs::sync");
     assert_eq!(grant.target.input, json!({ "full": true }));
     assert_eq!(grant.policy.allow, ["jobs::*", "shell::*", "cron::*"]);
@@ -898,17 +921,18 @@ async fn creates_at_once_do_not_pass_the_bound() {
     }
 }
 
-/// A `create` cron never answered may have made its schedule: its grant fires,
-/// and holds a place for an hour, or once a fire names the schedule.
+/// A `create` cron never answered may have made its schedule: its grant
+/// stays, and holds a place until cron is seen without it an hour later.
 #[tokio::test]
-async fn a_grant_no_schedule_claimed_stops_counting() {
+async fn a_grant_whose_schedule_never_was_is_swept() {
     let stack = Stack::new().await;
     let down = [(CREATE_ID.to_string(), NO_REPLY.to_string())];
     stack.world().fail.extend(down);
     assert!(stack.agent(CREATE_ID, create(sync())).await.is_error);
     stack.world().fail.clear();
     let grant = stack.grants().remove(0);
-    assert_eq!(grant.schedule_id, None);
+    let sent = stack.calls(CREATE_ID).pop().unwrap();
+    assert_eq!(grant.schedule_id.as_deref(), sent["id"].as_str());
 
     stack.keeps(grant::MAX_PER_SESSION - 1);
     let full = async || {
@@ -916,21 +940,98 @@ async fn a_grant_no_schedule_claimed_stops_counting() {
         asked.is_error && why(&asked).contains("already keeps 64")
     };
     assert!(full().await);
-    let long_ago = Grant {
-        created_at: grant.created_at - 3_700_000,
-        ..grant.clone()
+    let aged = |grant: &Grant| {
+        let long_ago = Grant {
+            created_at: grant.created_at - 3_700_000,
+            ..grant.clone()
+        };
+        let row = serde_json::to_value(&long_ago).unwrap();
+        stack.world().put(grant::SCOPE, &grant.id, row);
     };
-    let row = serde_json::to_value(&long_ago).unwrap();
-    stack.world().put(grant::SCOPE, &grant.id, row);
-    let last = stack.made(sync()).await;
-
-    // Cron had made it after all.
-    let theirs = stack.a_persons(sync());
-    let fired = stack.fire_as(stack.request(&theirs, &grant.id)).await;
-    assert_eq!(fired.status, FireStatus::Ok);
-    let grant_of_last = stack.grant_of(&last);
-    stack.world().put(grant::SCOPE, &grant_of_last, Value::Null);
+    aged(&grant);
+    // Nor while cron's store is not ready.
+    stack.world().store_starting = true;
     assert!(full().await);
+    stack.world().store_starting = false;
+    let last = stack.made(sync()).await;
+    assert!(stack.grants().iter().all(|held| held.id != grant.id));
+    assert!(full().await);
+
+    // One whose schedule cron has stays, however old.
+    aged(
+        &stack
+            .grants()
+            .into_iter()
+            .find(|g| g.schedule_id.as_deref() == Some(&last))
+            .unwrap(),
+    );
+    assert!(full().await);
+    assert!(!stack.grant_of(&last).is_empty());
+    assert!(
+        stack
+            .grants()
+            .iter()
+            .any(|held| held.id == stack.grant_of(&last))
+    );
+}
+
+/// A grant whose schedule a person took over, or another conversation's
+/// agent, or that calls another function now, is swept once old: its release
+/// never came.
+#[tokio::test]
+async fn a_grant_its_schedule_no_longer_carries_is_swept() {
+    for change in ["person", "other session", "other function", "none"] {
+        let stack = Stack::new().await;
+        let id = stack.made(sync()).await;
+        let grant = stack.grants().remove(0);
+        {
+            let mut world = stack.world();
+            let row = world.schedules.get_mut(&id).unwrap();
+            match change {
+                "person" => row["owner"] = json!({ "kind": "person" }),
+                "other session" => row["owner"]["session_id"] = json!("s_other"),
+                "other function" => row["target"]["function_id"] = json!("jobs::other"),
+                _ => {}
+            }
+            let long_ago = Grant {
+                created_at: grant.created_at - 3_700_000,
+                ..grant.clone()
+            };
+            world.put(
+                grant::SCOPE,
+                &grant.id,
+                serde_json::to_value(&long_ago).unwrap(),
+            );
+        }
+        stack.made(sync()).await;
+        let kept = stack.grants().iter().any(|held| held.id == grant.id);
+        assert_eq!(kept, change == "none", "{change}");
+    }
+}
+
+/// A `run` grant nothing fired is gone once its hour has passed.
+#[tokio::test]
+async fn a_run_grant_past_its_hour_is_swept() {
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    stack
+        .world()
+        .fail
+        .insert(RUN_ID.into(), "ALREADY_RUNNING".into());
+    stack.agent(RUN_ID, json!({ "id": id })).await;
+    stack.world().fail.clear();
+    let run = Grant {
+        id: "grt_run".into(),
+        once: true,
+        expires_at: Some(crate::types::message::AgentMessage::now_ms() - 1),
+        ..stack.grants().remove(0)
+    };
+    stack
+        .world()
+        .put(grant::SCOPE, &run.id, serde_json::to_value(&run).unwrap());
+    assert_eq!(stack.grants().len(), 2);
+    stack.made(sync()).await;
+    assert!(stack.grants().iter().all(|held| held.id != run.id));
 }
 
 // ---- Who holds a schedule's authority --------------------------------------
@@ -1053,6 +1154,7 @@ async fn a_refusal_comes_before_the_person_is_asked_and_after() {
                 compiled,
                 Some(frozen),
                 function,
+                None,
                 &arguments,
                 "s",
             )
@@ -1063,6 +1165,22 @@ async fn a_refusal_comes_before_the_person_is_asked_and_after() {
         let refused = before(function, json!({ "id": id })).await.unwrap();
         assert!(why(&refused).contains("not a call"));
     }
+    // A call in another namespace, or in a carrier, is refused before as well.
+    let elsewhere = agent::refused_before_asking(
+        &stack.deps,
+        &compiled,
+        Some(&frozen),
+        PAUSE_ID,
+        Some("laptop"),
+        &json!({ "id": id }),
+        "s",
+    )
+    .await
+    .unwrap();
+    assert!(why(&elsewhere).contains("this machine's cron"));
+    let carried = json!({ "function_id": PAUSE_ID, "data": { "id": id } });
+    let carried = before("engine::queue::enqueue", carried).await.unwrap();
+    assert_eq!(carried.details["error"]["code"], "carried_call_refused");
     // It writes and calls nothing by itself, and says nothing of the others.
     let fine = stack.a_persons(sync());
     let moved = json!({ "id": fine, "target": sync() });
@@ -1088,11 +1206,18 @@ async fn a_call_cron_refuses_leaves_no_grant() {
     for (function, arguments, code) in [
         (CREATE_ID, create(sync()), "INVALID_SCHEDULE"),
         (CREATE_ID, create(sync()), "STORE_UNAVAILABLE"),
+        (CREATE_ID, create(sync()), "NO_FUTURE_FIRE"),
+        (CREATE_ID, create(sync()), "ALREADY_EXISTS"),
         (CREATE_ID, create(sync()), "function_not_found"),
         (
             UPDATE_ID,
             json!({ "id": id, "target": other }),
             "REVISION_CONFLICT",
+        ),
+        (
+            UPDATE_ID,
+            json!({ "id": id, "target": other }),
+            "STORE_UNAVAILABLE",
         ),
         (RUN_ID, json!({ "id": id }), "ALREADY_RUNNING"),
     ] {
@@ -1107,7 +1232,12 @@ async fn a_call_cron_refuses_leaves_no_grant() {
 /// nobody said that nothing was saved.
 #[tokio::test]
 async fn an_update_that_may_have_been_made_keeps_its_grant() {
-    for answer in ["OUTCOME_UNKNOWN", "invocation_failed", NO_REPLY] {
+    for answer in [
+        "OUTCOME_UNKNOWN",
+        "invocation_failed",
+        "A_CODE_NOT_KNOWN_YET",
+        NO_REPLY,
+    ] {
         let stack = Stack::new().await;
         let id = stack.made(sync()).await;
         let stored = stack.grant_of(&id);
@@ -1137,13 +1267,22 @@ async fn an_unanswered_create_keeps_its_grant_and_an_unanswered_run_does_not() {
     }
     let stack = Stack::new().await;
     stack.world().fail.insert(CREATE_ID.into(), NO_REPLY.into());
-    assert!(stack.agent(CREATE_ID, create(sync())).await.is_error);
+    let lost = stack.agent(CREATE_ID, create(sync())).await;
+    assert!(lost.is_error);
     let grants = stack.grants();
     assert_eq!(grants.len(), 1, "cron may have saved it");
-    assert_eq!(grants[0].schedule_id, None);
+    let sent = stack.calls(CREATE_ID).pop().unwrap();
+    let id = sent["id"].as_str().unwrap().to_string();
+    assert_eq!(grants[0].schedule_id.as_deref(), Some(id.as_str()));
+    // The agent is told which, to look before it asks again.
+    let told = serde_json::to_string(&lost.content).unwrap();
+    assert!(told.contains(&id), "{told}");
 
-    // Cron did: the first fire says which schedule it is, for good.
-    let id = stack.a_persons(sync());
+    // Cron did: its fires run, and no other schedule's.
+    let mut saved = sent.clone();
+    saved["revision"] = json!(1);
+    saved["owner"] = json!({ "kind": "agent", "session_id": "s" });
+    stack.world().schedules.insert(id.clone(), saved);
     let fired = stack.fire_as(stack.request(&id, &grants[0].id)).await;
     assert_eq!(fired.status, FireStatus::Ok);
     let other = stack.a_persons(sync());
@@ -1153,6 +1292,38 @@ async fn an_unanswered_create_keeps_its_grant_and_an_unanswered_run_does_not() {
     stack.world().fail.insert(RUN_ID.into(), NO_REPLY.into());
     assert!(stack.agent(RUN_ID, json!({ "id": id })).await.is_error);
     assert_eq!(stack.grants().len(), 1);
+}
+
+/// Asked again with the id it was told, a create makes no second schedule.
+#[tokio::test]
+async fn a_create_asked_again_by_its_id_makes_no_second_schedule() {
+    let stack = Stack::new().await;
+    let first = stack.made(sync()).await;
+    let mut again = create(sync());
+    again["id"] = json!(first);
+    let answered = stack.agent(CREATE_ID, again).await;
+    assert_eq!(answered.details["schedule"]["id"], json!(first));
+    assert_eq!(stack.world().schedules.len(), 1);
+    // Both grants name it: it counts once.
+    let grants = stack.grants();
+    assert!(
+        grants
+            .iter()
+            .all(|g| g.schedule_id.as_deref() == Some(first.as_str()))
+    );
+
+    // One whose id is another schedule's, asking for another call, is not
+    // made, and leaves no grant.
+    let theirs = stack.a_persons(json!({ "function_id": "jobs::other", "input": {} }));
+    let mut clash = create(sync());
+    clash["id"] = json!(theirs);
+    let before = stack.grants().len();
+    assert!(stack.agent(CREATE_ID, clash).await.is_error);
+    assert_eq!(stack.grants().len(), before);
+
+    let mut odd = create(sync());
+    odd["id"] = json!(7);
+    assert!(why(&stack.agent(CREATE_ID, odd).await).contains("`id` must be a string"));
 }
 
 // ---- The fire ----------------------------------------------------------------
@@ -1764,8 +1935,19 @@ async fn handing_one_of_the_four_to_a_function_that_calls_it_is_refused() {
         "laptop::engine::queue::enqueue",
     ] {
         let arguments = json!({ "function_id": CREATE_ID, "data": create(sync()) });
-        let refused = why(&stack.agent(carrier, arguments.clone()).await);
+        let refused = stack.agent(carrier, arguments.clone()).await;
+        assert_eq!(refused.details["error"]["code"], "carried_call_refused");
+        let refused = why(&refused);
         assert!(refused.contains("Call it from the turn"), "{carrier}");
+        assert!(!refused.contains("Not scheduled"), "{carrier}: {refused}");
+        // A call that is not about schedules is refused as what it is.
+        let private = json!({ "function_id": "cron::state::get", "data": a_record() });
+        let refused = stack.agent(carrier, private).await;
+        assert_eq!(refused.details["error"]["code"], "carried_call_refused");
+        assert!(
+            why(&refused).contains("is not available to agents"),
+            "{carrier}"
+        );
         assert!(stack.calls(carrier).is_empty());
         // Nor later.
         let target = json!({ "function_id": carrier, "input": arguments });
@@ -1775,6 +1957,179 @@ async fn handing_one_of_the_four_to_a_function_that_calls_it_is_refused() {
     // Reading about one is not calling it.
     let read = json!({ "function_id": CREATE_ID });
     assert_eq!(carried_refusal("engine::functions::info", &read), None);
+}
+
+/// Cron answers its calls about schedules by the conversation that calls,
+/// which no observer, condition or schedule carries.
+#[tokio::test]
+async fn no_call_about_schedules_is_called_later() {
+    let stack = Stack::new().await;
+    stack.session("s", policy(&["*"])).await;
+    let everything = CompiledPolicy::from(Some(&policy(&["*"])));
+    let calls = [
+        CREATE_ID, UPDATE_ID, RESUME_ID, RUN_ID, GET_ID, LIST_ID, PREVIEW_ID, FIRES_ID, RUNS_ID,
+        PAUSE_ID, SKIP_ID, DELETE_ID,
+    ];
+    for function in calls {
+        for (id, namespace) in [
+            (function.to_string(), None),
+            (format!("laptop::{function}"), None),
+            (function.to_string(), Some("laptop")),
+        ] {
+            let mut target = json!({ "function_id": id, "input": { "id": "sch_x" } });
+            if let Some(namespace) = namespace {
+                target["namespace"] = json!(namespace);
+            }
+            let refused = why(&stack.agent(CREATE_ID, create(target)).await);
+            assert!(
+                refused.contains("from the turn"),
+                "{id} {namespace:?}: {refused}"
+            );
+            let named = unattended::Target {
+                function_id: &id,
+                namespace,
+            };
+            for by in [Unattended::Observer, Unattended::Schedule] {
+                let refused = unattended::validate_target(by, named, &everything);
+                assert!(refused.is_err(), "{by} {id} {namespace:?}");
+            }
+        }
+    }
+    assert_eq!(stack.world().schedules.len(), 0);
+
+    // Nor one a grant holds from before: it is checked again at each fire.
+    let id = stack.made(sync()).await;
+    let grant_id = stack.grant_of(&id);
+    let pause = json!({ "function_id": PAUSE_ID, "input": { "id": id } });
+    let mut grant = stack.grants().remove(0);
+    grant.target = serde_json::from_value(pause.clone()).unwrap();
+    stack.world().put(
+        grant::SCOPE,
+        &grant_id,
+        serde_json::to_value(&grant).unwrap(),
+    );
+    stack.world().schedules.get_mut(&id).unwrap()["target"] = pause;
+    assert!(blocked(&stack.fire(&id).await).contains("from the turn"));
+    assert!(stack.calls(PAUSE_ID).is_empty());
+}
+
+/// What a carrier in a schedule hands on is checked as the schedule's own
+/// target: by the approval gate, for its input, at the create and at each fire.
+#[tokio::test]
+async fn a_carried_call_is_checked_as_the_schedules_own_target() {
+    for carrier in [
+        "engine::queue::enqueue",
+        "bridge.invoke",
+        "gantry::middleware",
+    ] {
+        let stack = Stack::new().await;
+        stack.session("s", policy(&["*"])).await;
+        let field = if carrier == "gantry::middleware" {
+            "payload"
+        } else {
+            "data"
+        };
+        let carry = |function: &str, input: Value| json!({ "function_id": carrier, "input": { "function_id": function, field: input } });
+        for (function, input) in [
+            ("jobs::risky", json!({})),
+            ("jobs::sync", json!({ "danger": true })),
+        ] {
+            let target = carry(function, input);
+            let refused = why(&stack.agent(CREATE_ID, create(target)).await);
+            assert!(refused.contains("asks by policy"), "{carrier}: {refused}");
+        }
+        let id = stack
+            .made(carry("jobs::sync", json!({ "danger": false })))
+            .await;
+        stack.world().denied.insert("jobs::sync".into());
+        let fired = stack.fire(&id).await;
+        assert!(blocked(&fired).contains("denied by policy"), "{carrier}");
+        assert!(stack.calls(carrier).is_empty(), "{carrier}");
+    }
+}
+
+/// The folder a carried call runs in is stamped on what the carrier hands on,
+/// as on the schedule's own target.
+#[tokio::test]
+async fn a_carried_call_runs_in_the_sessions_folder() {
+    let stack = Stack::new().await;
+    stack.session("s", policy(&["*"])).await;
+    let target = json!({ "function_id": "bridge.invoke", "input": {
+        "function_id": "shell::exec", "data": { "command": "ls" }
+    } });
+    let id = stack.made(target).await;
+    stack.fire(&id).await;
+    let sent = stack.calls("bridge.invoke").pop().unwrap();
+    assert_eq!(sent["function_id"], "shell::exec");
+    assert_eq!(sent["data"]["command"], "ls");
+    assert_eq!(sent["data"]["fs_scope"]["root"], "/work");
+}
+
+/// A stop of the turn does not cut one of the four short.
+#[test]
+fn the_four_run_to_their_end() {
+    for id in CHECKED {
+        assert!(
+            observe::is_locally_intercepted(id, &json!({}), "s", true),
+            "{id}"
+        );
+    }
+}
+
+/// `harness::function::call` refuses before its hooks ask anything, as a turn
+/// does.
+#[tokio::test]
+async fn a_direct_call_is_refused_before_its_hooks_run() {
+    use crate::functions::function_call::{
+        CallInput, FunctionCallRequest, FunctionCallResponse, handle,
+    };
+    let hook = |target: &str| {
+        json!({ "id": target, "target": target, "args": {
+            "functions": ["*"], "on_error": "fail_open"
+        } })
+    };
+    let stack = Stack::with_hooks(vec![hook("approval::gate"), hook("jobs::ask")]).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !stack.deps.hooks.approval_gate_bound() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stack.session("s", policy(&["*"])).await;
+    let theirs = stack.a_persons(json!({ "function_id": "jobs::risky", "input": {} }));
+    for (function, arguments, says) in [
+        (UPDATE_ID, json!({ "id": theirs }), "not a call"),
+        (RESUME_ID, json!({ "id": theirs }), "not a call"),
+        (
+            "laptop::cron::schedules::pause",
+            json!({ "id": theirs }),
+            "this machine's cron",
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": CREATE_ID, "data": create(sync()) }),
+            "Call it from the turn",
+        ),
+    ] {
+        let request = FunctionCallRequest {
+            session_id: "s".into(),
+            call: CallInput {
+                id: "call_1".into(),
+                function_id: function.into(),
+                arguments,
+            },
+        };
+        let FunctionCallResponse::Result(answer) = handle(&stack.deps, request).await.unwrap()
+        else {
+            panic!("{function}: held for a person");
+        };
+        assert!(answer.is_error, "{function}");
+        let message = answer.details["error"]["message"].as_str().unwrap();
+        assert!(message.contains(says), "{function}: {message}");
+        assert!(stack.calls("jobs::ask").is_empty(), "{function}");
+        assert!(stack.calls("approval::gate").is_empty(), "{function}");
+    }
 }
 
 /// `*` but `shell::*`.
@@ -1955,11 +2310,6 @@ async fn an_authority_an_agent_wrote_goes_nowhere() {
             (&json!(id), &Value::Null)
         );
     }
-    // Nor does one in a schedule's input, when it fires.
-    let pause = json!({ "function_id": PAUSE_ID, "input": its });
-    let pauses = stack.made(pause).await;
-    assert_eq!(stack.fire(&pauses).await.status, FireStatus::Ok);
-    assert_eq!(stack.calls(PAUSE_ID).pop().unwrap(), json!({ "id": id }));
 }
 
 /// An observer's call as the delivery hop is about to make it.

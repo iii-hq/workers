@@ -13,18 +13,19 @@
 //! tries to lock cron's record. The fire compares the call with the grant
 //! instead ([`super::fire`]), so the worst a race leaves is a run refused.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
 use super::grant::{FrozenScope, Grant, GrantStore, MAX_PER_SESSION, Target};
-use super::{CREATE_ID, GET_ID, RESUME_ID, RUN_ID, UPDATE_ID, check, check_function};
+use super::{CREATE_ID, GET_ID, LIST_ID, RESUME_ID, RUN_ID, UPDATE_ID, check, check_function};
 use crate::call::{self, ResultData};
 use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::functions::unattended::{Approval, Refusal, Scope};
 use crate::policy::CompiledPolicy;
 use crate::state;
+use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::FunctionPolicy;
 
@@ -61,7 +62,6 @@ impl Op {
 /// call may still have run, as `call::invoke_target_classified` does.
 pub(crate) async fn call(
     deps: &Deps,
-    engine: &EngineClient,
     policy: &CompiledPolicy,
     frozen: Option<&FunctionPolicy>,
     function_id: &str,
@@ -75,18 +75,15 @@ pub(crate) async fn call(
         Ok(prepared) => prepared,
         Err(refusal) => return (refusal, false),
     };
-    // A `run` may last as long as its target.
-    let engine = match op {
-        Op::Run => engine.clone(),
-        _ => cron(deps).await.for_session(session_id),
-    };
+    // Cron answers a `run` once it has started, not when its target ends.
+    let engine = cron(deps).await.for_session(session_id);
     let store = grants(deps).await;
     if let Some(grant) = &grant {
         if let Err(error) = store.insert(grant).await {
             let why = format!("the schedule's grant could not be kept ({error})");
             return (refused(why), false);
         }
-        if let Err(refusal) = still_room(&store, grant, session_id).await {
+        if let Err(refusal) = still_room(deps, &store, grant, session_id).await {
             drop_grant(&store, &grant.id).await;
             return (refusal, false);
         }
@@ -102,37 +99,57 @@ pub(crate) async fn call(
     let Some(grant) = grant else {
         return (result, outcome_unknown);
     };
-    if result.is_error {
-        // Cron may have saved the schedule with this grant: it stays, or the
-        // schedule would exist and never run. One nobody names stops counting
-        // ([`Grant::is_unclaimed`]).
-        if op == Op::Run || (!outcome_unknown && changed_nothing(&result)) {
-            drop_grant(&store, &grant.id).await;
+    if !result.is_error {
+        if let Some(id) = result.details["schedule"]["id"].as_str()
+            && grant.schedule_id.as_deref() != Some(id)
+            && let Err(error) = rename(&store, &grant, id).await
+        {
+            tracing::warn!(grant = %grant.id, %error, "schedule id not written on its grant");
         }
-    } else if grant.schedule_id.is_none()
-        && let Some(id) = result.details["schedule"]["id"].as_str()
-        // Not reached: the first fire names the schedule instead.
-        && let Err(error) = attach(&store, &grant, id).await
+        return (result, outcome_unknown);
+    }
+    // One fire, whatever became of it.
+    if op == Op::Run || (!outcome_unknown && changed_nothing(&result)) {
+        drop_grant(&store, &grant.id).await;
+        return (result, outcome_unknown);
+    }
+    // Cron may have saved the change with this grant: it stays, or the
+    // schedule would exist and never run. One whose schedule never was is
+    // swept later ([`held`]).
+    let mut result = result;
+    if op == Op::Create
+        && let Some(id) = &grant.schedule_id
     {
-        tracing::warn!(grant = %grant.id, %error, "schedule id not written on its grant");
+        result.content.push(ContentBlock::text(format!(
+            "Cron may have saved it as schedule `{id}`: read it with cron::schedules::get {{ id }} \
+             before asking again. A create with the same `id` makes no second schedule."
+        )));
     }
     (result, outcome_unknown)
 }
 
-/// What says that a `create` or an `update` was not made: cron's refusals, and
-/// an engine with no cron to call. After any other error it may have been,
-/// `OUTCOME_UNKNOWN` (cron's own, when State did not answer it) included.
-const NOT_MADE: [&str; 11] = [
+/// What says that a `create` or an `update` was not made: every refusal of
+/// cron's, which it answers only when it changed nothing, and an engine with
+/// no cron to call. After any other error it may have been: `OUTCOME_UNKNOWN`,
+/// cron's answer when State did not answer its write, a call that timed out
+/// or lost its connection, and a code this list does not know.
+const NOT_MADE: [&str; 17] = [
     "INVALID_SCHEDULE",
     "INVALID_TARGET",
     "INVALID_CRON_EXPRESSION",
     "INVALID_TIMEZONE",
+    "INVALID_WINDOW",
+    "NO_FUTURE_FIRE",
     "TOO_MANY_SCHEDULES",
+    "ALREADY_EXISTS",
     "SCHEDULE_NOT_FOUND",
     "REVISION_CONFLICT",
     "BROKEN_SCHEDULE",
     "STORE_UNAVAILABLE",
     "HARNESS_OUTDATED",
+    "ALREADY_RUNNING",
+    "INVALID_SKIP",
+    "TOO_LATE",
     "function_not_found",
 ];
 
@@ -142,18 +159,28 @@ fn changed_nothing(error: &ResultData) -> bool {
         .is_some_and(|code| NOT_MADE.contains(&code))
 }
 
-/// Why an `update` or a `resume` would be refused, for the turn loop to say
-/// before its hooks ask the person about a call that cannot be made. `None`
-/// for a call that may go on, which [`call`] checks again: the person may take
-/// long to answer.
+/// Why a call would be refused whatever a person answered, for the turn loop
+/// and `harness::function::call` to say before their hooks ask about it: a
+/// call about schedules in another namespace, a call a carrier may not hand
+/// on, an `update` or a `resume` that cannot be made. `None` for a call that
+/// may go on, which [`super::super::functions::observe::invoke`] checks again:
+/// the person may take long to answer.
 pub(crate) async fn refused_before_asking(
     deps: &Deps,
     policy: &CompiledPolicy,
     frozen: Option<&FunctionPolicy>,
     function_id: &str,
+    namespace: Option<&str>,
     arguments: &Value,
     session_id: &str,
 ) -> Option<ResultData> {
+    let implicit = crate::clients::engine::resolve_namespace(function_id, None);
+    if let Some(why) = super::elsewhere_refusal(function_id, namespace, &implicit) {
+        return Some(super::elsewhere_refused(why));
+    }
+    if let Some(why) = super::carried_refusal(function_id, arguments) {
+        return Some(super::carried_refused(why));
+    }
     let op = Op::of(function_id).filter(|op| matches!(op, Op::Update | Op::Resume))?;
     prepare(deps, policy, frozen, op, arguments, session_id)
         .await
@@ -215,7 +242,13 @@ async fn prepare(
         (_, None) => None,
     };
     let schedule_id = match op {
-        Op::Create => None,
+        // Chosen here, so that the grant names its schedule from the start and
+        // a create asked again makes no second one. An agent may choose it.
+        Op::Create => Some(match sent.get("id") {
+            None | Some(Value::Null) => uuid::Uuid::new_v4().simple().to_string(),
+            Some(Value::String(id)) => id.clone(),
+            Some(_) => return Err(refused("`id` must be a string".into())),
+        }),
         _ => Some(
             sent.get("id")
                 .and_then(Value::as_str)
@@ -275,12 +308,9 @@ async fn prepare(
 
     let now = AgentMessage::now_ms();
     let store = grants(deps).await;
-    let held = held(&store, session_id).await?;
-    for grant in held.iter().filter(|grant| grant.is_expired(now)) {
-        drop_grant(&store, &grant.id).await;
-    }
+    let held = held(deps, &store, session_id).await?;
     if op != Op::Run {
-        has_room(&held, schedule_id.as_deref(), now, MAX_PER_SESSION - 1)?;
+        has_room(&held, schedule_id.as_deref(), MAX_PER_SESSION - 1)?;
     }
     let grant = Grant {
         id: format!("grt_{}", uuid::Uuid::new_v4().simple()),
@@ -298,6 +328,9 @@ async fn prepare(
     // Cron is sent the target as it was read here, not the agent's spelling.
     if op != Op::Run {
         sent.insert("target".into(), json!(grant.target));
+    }
+    if let (Op::Create, Some(id)) = (op, &grant.schedule_id) {
+        sent.insert("id".into(), json!(id));
     }
     sent.insert("authority".into(), grant.authority());
     Ok((Some(grant), Value::Object(sent)))
@@ -409,24 +442,78 @@ pub(super) fn input_of(input: Option<&Value>) -> Value {
     }
 }
 
-async fn held(store: &GrantStore, session_id: &str) -> Result<Vec<Grant>, ResultData> {
-    store
+/// How long a grant may wait for cron to show its schedule: a create or an
+/// update on its way, or one whose answer was lost and that cron reads back
+/// from State when it finds it again.
+const SETTLING_MS: i64 = 3_600_000;
+
+/// The session's grants that may still be claimed. The others are deleted on
+/// the way: a `run`'s that nothing fired in its hour, and, once cron's store is
+/// ready, one that has waited [`SETTLING_MS`] for a schedule that cron does not
+/// have, or has as another's or as calling another function (a write replaced
+/// the grant, and its release never came).
+async fn held(deps: &Deps, store: &GrantStore, session_id: &str) -> Result<Vec<Grant>, ResultData> {
+    let held = store
         .of_session(session_id)
         .await
-        .map_err(|e| refused(format!("the session's schedules could not be read ({e})")))
+        .map_err(|e| refused(format!("the session's schedules could not be read ({e})")))?;
+    let now = AgentMessage::now_ms();
+    let settled = |grant: &Grant| !grant.once && now.saturating_sub(grant.created_at) > SETTLING_MS;
+    let listed = match held.iter().any(settled) {
+        true => listed(deps).await,
+        false => None,
+    };
+    let mut kept = Vec::with_capacity(held.len());
+    for grant in held {
+        let gone = grant.is_expired(now)
+            || (settled(&grant) && listed.as_ref().is_some_and(|rows| unclaimed(&grant, rows)));
+        match gone {
+            true => drop_grant(store, &grant.id).await,
+            false => kept.push(grant),
+        }
+    }
+    Ok(kept)
+}
+
+/// Cron's schedules, by id, read whole. `None` while its store is not ready,
+/// or when it cannot be asked: no grant is swept then.
+async fn listed(deps: &Deps) -> Option<HashMap<String, Value>> {
+    let mut reply = cron(deps)
+        .await
+        .dispatch(LIST_ID, None, json!({}))
+        .await
+        .ok()?;
+    if reply["store"] != "ready" {
+        return None;
+    }
+    let Value::Array(rows) = reply["schedules"].take() else {
+        return None;
+    };
+    Some(
+        rows.into_iter()
+            .filter_map(|row| Some((row["id"].as_str()?.to_string(), row)))
+            .collect(),
+    )
+}
+
+/// Whether no schedule of cron's is `grant`'s: none with its id, or one an
+/// agent of another session or nobody's agent chose, or one that calls another
+/// function.
+fn unclaimed(grant: &Grant, listed: &HashMap<String, Value>) -> bool {
+    let Some(row) = grant.schedule_id.as_ref().and_then(|id| listed.get(id)) else {
+        return true;
+    };
+    row["owner"]["kind"] != "agent"
+        || row["owner"]["session_id"].as_str() != Some(grant.session_id.as_str())
+        || row["target"]["function_id"].as_str() != Some(grant.target.function_id.as_str())
 }
 
 /// Refuse when the session keeps more than `most` schedules. `schedule_id`,
 /// the one a call changes, is not a new one.
-fn has_room(
-    held: &[Grant],
-    schedule_id: Option<&str>,
-    now_ms: i64,
-    most: usize,
-) -> Result<(), ResultData> {
+fn has_room(held: &[Grant], schedule_id: Option<&str>, most: usize) -> Result<(), ResultData> {
     let kept: HashSet<&str> = held
         .iter()
-        .filter(|grant| !grant.once && !grant.is_unclaimed(now_ms))
+        .filter(|grant| !grant.once)
         // While an update lands a schedule has two grants; it counts once.
         .map(|grant| grant.schedule_id.as_deref().unwrap_or(&grant.id))
         .filter(|id| Some(*id) != schedule_id)
@@ -441,14 +528,31 @@ fn has_room(
 }
 
 /// Count again once `grant` is kept. Of several calls at once each sees the
-/// others', so the last one to write finds too many and gives way.
-async fn still_room(store: &GrantStore, grant: &Grant, session_id: &str) -> Result<(), ResultData> {
+/// others', so whichever writes when there are too many gives way: near the
+/// bound, calls at once may all be refused, though one alone would have passed.
+async fn still_room(
+    deps: &Deps,
+    store: &GrantStore,
+    grant: &Grant,
+    session_id: &str,
+) -> Result<(), ResultData> {
     if grant.once {
         return Ok(());
     }
-    let held = held(store, session_id).await?;
-    let now = AgentMessage::now_ms();
-    has_room(&held, None, now, MAX_PER_SESSION)
+    let held = held(deps, store, session_id).await?;
+    has_room(&held, None, MAX_PER_SESSION)
+}
+
+/// Name on `grant` the schedule cron made with it, when cron chose another id
+/// than the one it was sent.
+async fn rename(store: &GrantStore, grant: &Grant, schedule_id: &str) -> Result<(), String> {
+    let mut next = grant.clone();
+    next.schedule_id = Some(schedule_id.to_string());
+    match store.replace(grant, &next).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("it changed meanwhile".into()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Fix the schedule a grant belongs to. `Ok(false)` when it names another.

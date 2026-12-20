@@ -106,6 +106,12 @@ pub(crate) fn validate_target(
              may call itself; {by} would skip that. Call it from the turn."
         ));
     }
+    if crate::schedules::is_schedule_call(id) {
+        return Err(format!(
+            "`{id}` answers by the conversation that calls it, which {by} does not carry. Call \
+             it from the turn."
+        ));
+    }
     if agent_call_forbidden(id) {
         let through = match by {
             Unattended::Observer => "bindings",

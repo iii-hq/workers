@@ -434,10 +434,10 @@ pub async fn invoke(
     // harness before each fire, and tell whose conversation calls
     // (`crate::schedules`).
     if let Some(refusal) = crate::schedules::elsewhere_refusal(function_id, namespace, &implicit) {
-        return schedules::refused(refusal);
+        return crate::schedules::elsewhere_refused(refusal);
     }
     if let Some(refusal) = crate::schedules::carried_refusal(function_id, arguments) {
-        return schedules::refused(refusal);
+        return crate::schedules::carried_refused(refusal);
     }
     let without_authority = crate::schedules::without_authority(function_id, arguments);
     let arguments = without_authority.as_ref().unwrap_or(arguments);
@@ -500,16 +500,7 @@ pub async fn invoke(
             | crate::schedules::RESUME_ID
             | crate::schedules::RUN_ID => {
                 let frozen = caller.and_then(|caller| caller.functions);
-                schedules::call(
-                    deps,
-                    engine,
-                    policy,
-                    frozen,
-                    function_id,
-                    arguments,
-                    session_id,
-                )
-                .await
+                schedules::call(deps, policy, frozen, function_id, arguments, session_id).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
@@ -568,6 +559,7 @@ pub fn is_locally_intercepted(
                 | crate::schedules::CREATE_ID
                 | crate::schedules::UPDATE_ID
                 | crate::schedules::RESUME_ID
+                | crate::schedules::RUN_ID
         )
 }
 

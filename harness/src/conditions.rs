@@ -180,6 +180,13 @@ fn condition_allowed(policy: &CompiledPolicy, target: &str) -> Result<(), String
     if crate::schedules::is_checked_in_turn(target) {
         return Err("schedules are made from a turn, never by a condition".into());
     }
+    if crate::schedules::is_schedule_call(target) {
+        return Err(
+            "cron's calls about schedules answer by the conversation that calls them, which a \
+             condition does not carry"
+                .into(),
+        );
+    }
     if crate::schedules::is_private(target) {
         return Err("a worker's private records are not available to agents".into());
     }
@@ -253,11 +260,20 @@ mod tests {
         assert!(condition_allowed(&policy, "state::delete").is_err());
         assert!(condition_allowed(&policy, "shell::run").is_err());
         assert!(condition_allowed(&policy, "harness::state::set").is_err());
-        // Checked in a turn, against what the schedule calls.
-        assert!(condition_allowed(&policy, "cron::schedules::list").is_ok());
+        // Made from a turn, where cron sees whose conversation calls.
         for id in crate::schedules::CHECKED {
             assert!(condition_allowed(&policy, id).is_err(), "{id}");
         }
+        for id in [
+            "cron::schedules::list",
+            "cron::schedules::get",
+            "cron::schedules::delete",
+            "cron::runs::list",
+            "laptop::cron::schedules::fires",
+        ] {
+            assert!(condition_allowed(&policy, id).is_err(), "{id}");
+        }
+        assert!(condition_allowed(&policy, "cron::on-tick").is_ok());
         assert!(condition_allowed(&policy, "cron::state::compare-and-set").is_err());
     }
 }

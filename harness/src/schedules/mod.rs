@@ -32,6 +32,7 @@ pub const UPDATE_ID: &str = "cron::schedules::update";
 pub const RESUME_ID: &str = "cron::schedules::resume";
 pub const RUN_ID: &str = "cron::schedules::run";
 pub const GET_ID: &str = "cron::schedules::get";
+pub const LIST_ID: &str = "cron::schedules::list";
 const DELETE_ID: &str = "cron::schedules::delete";
 
 /// The functions that make a target run later, or now in cron's name: an
@@ -79,9 +80,19 @@ pub(crate) fn elsewhere_refusal(
         return None;
     }
     Some(format!(
-        "an agent makes and reads schedules only in this machine's cron worker, in namespace \
-         {implicit}"
+        "`{function_id}` is refused to agents: they make and read schedules only in this \
+         machine's cron worker, in namespace {implicit}."
     ))
+}
+
+/// A refusal of [`elsewhere_refusal`].
+pub(crate) fn elsewhere_refused(why: String) -> crate::call::ResultData {
+    crate::call::invocation_error_result(Some("schedule_refused".into()), why)
+}
+
+/// A refusal of [`carried_refusal`]: a call in a call, whatever it is about.
+pub(crate) fn carried_refused(why: String) -> crate::call::ResultData {
+    crate::call::invocation_error_result(Some("carried_call_refused".into()), why)
 }
 
 /// `arguments` without the `authority` an agent wrote on a call of cron's: the
@@ -170,11 +181,38 @@ async fn check(
     scope: Scope<'_>,
 ) -> Result<(Value, Approval), Refusal> {
     check_function(deps, policy, target, session_id)?;
-    // What a carrier is asked to call, the schedule calls.
-    if let Some(carried) = carried(&target.function_id, &target.input) {
-        let carried = unattended::Target::implicit(carried);
-        unattended::validate_target(Unattended::Schedule, carried, policy)?;
+    let mut input = target.input.clone();
+    // What a carrier is asked to call, the schedule calls: it is checked as
+    // the schedule's own target, and handed on as it was checked.
+    if let Some((carried, field)) = carried_target(&target.function_id, &target.input) {
+        check_function(deps, policy, &carried, session_id)?;
+        let boundary = deps.filesystem_boundary(&carried.function_id).await;
+        let scope = Scope {
+            boundary: stricter(scope.boundary, boundary),
+            ..scope
+        };
+        let checked = authorized(deps, &carried, session_id, scope).await?.0;
+        if checked != carried.input
+            && let Some(fields) = input.as_object_mut()
+        {
+            fields.insert(field.into(), checked);
+        }
     }
+    let target = grant::Target {
+        input,
+        ..target.clone()
+    };
+    authorized(deps, &target, session_id, scope).await
+}
+
+/// [`unattended::authorize`] for a schedule: the payload `target` runs with,
+/// and an approval gate that answers `allow` for it.
+async fn authorized(
+    deps: &Deps,
+    target: &grant::Target,
+    session_id: &str,
+    scope: Scope<'_>,
+) -> Result<(Value, Approval), Refusal> {
     let (payload, approval) = unattended::authorize(
         deps,
         Unattended::Schedule,
@@ -195,6 +233,27 @@ async fn check(
         )));
     }
     Ok((payload, approval))
+}
+
+/// The call a carrier in a schedule is asked to make, and the field of the
+/// carrier's input that holds what it hands on. The queue names the namespace
+/// it calls in; the others call in the function's own.
+fn carried_target(function_id: &str, input: &Value) -> Option<(grant::Target, &'static str)> {
+    let carried = carried(function_id, input)?;
+    let field = match is_or_prefixes(function_id, "gantry::middleware") {
+        true => "payload",
+        false => "data",
+    };
+    let namespace = input["namespace"]
+        .as_str()
+        .filter(|_| is_or_prefixes(function_id, "engine::queue::enqueue"))
+        .map(str::to_string);
+    let target = grant::Target {
+        function_id: carried.to_string(),
+        namespace,
+        input: agent::input_of(input.get(field)),
+    };
+    Some((target, field))
 }
 
 /// The part of [`check`] that looks at the function alone, not at its input.

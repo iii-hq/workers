@@ -2776,15 +2776,16 @@ async fn finish_step(
                         data
                     }
                 };
-            // The hooks below ask the person before an agent changes a
-            // schedule: not about a change that cannot be made.
+            // The hooks below may ask the person: not about a call that
+            // cannot be made.
             let refusal = match refusal {
-                None if namespace == implicit => {
+                None => {
                     Box::pin(crate::schedules::agent::refused_before_asking(
                         deps,
                         &policy,
                         record.options.functions.as_ref(),
                         &call.function_id,
+                        Some(&namespace),
                         call_args,
                         &record.session_id,
                     ))
