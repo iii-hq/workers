@@ -81,13 +81,15 @@ pub(crate) async fn call(
         _ => cron(deps, session_id).await,
     };
     let store = grants(deps).await;
-    if let Some(grant) = &grant
-        && let Err(error) = store.insert(grant).await
-    {
-        return (
-            refused(format!("the schedule's grant could not be kept ({error})")),
-            false,
-        );
+    if let Some(grant) = &grant {
+        if let Err(error) = store.insert(grant).await {
+            let why = format!("the schedule's grant could not be kept ({error})");
+            return (refused(why), false);
+        }
+        if let Err(refusal) = still_room(&store, grant, session_id).await {
+            drop_grant(&store, &grant.id).await;
+            return (refusal, false);
+        }
     }
     let (result, outcome_unknown) = call::invoke_target_classified(
         &engine.schedule_checked(),
@@ -105,8 +107,8 @@ pub(crate) async fn call(
     };
     if outcome_unknown && op != Op::Run {
         // Cron may have saved the schedule with this grant: keep it, or the
-        // schedule would exist and never run.
-        // shortcut: a grant cron never took stays; ask cron which ones it holds if they ever pile up.
+        // schedule would exist and never run. One nobody names stops counting
+        // ([`Grant::is_unclaimed`]).
         return (result, true);
     }
     if result.is_error {
@@ -169,7 +171,7 @@ async fn prepare(
         .map_err(|e| refused(format!("the session's turn could not be read ({e})")))?
         .ok_or_else(|| refused("this session has no turn".into()))?;
     let has_parent = turn.parent.is_some() || turn.display_parent_session_id.is_some();
-    if op != Op::Run && crate::policy::is_leaf(policy, has_parent) {
+    if op != Op::Run && has_parent {
         return Err(refused(
             "a sub-agent cannot keep a schedule: it would outlive the sub-agent, which could \
              not remove it. Report what should be scheduled, and the conversation that started \
@@ -213,7 +215,7 @@ async fn prepare(
                 .await
                 .map_err(|e| call::invocation_error_result(e.code, e.message))?;
             let schedule = &reply["schedule"];
-            if op == Op::Update {
+            if op != Op::Run {
                 hold_revision(&mut sent, &schedule["revision"])?;
             }
             stored_target(schedule)?
@@ -245,7 +247,14 @@ async fn prepare(
     }
 
     let now = AgentMessage::now_ms();
-    make_room(deps, session_id, op, schedule_id.as_deref(), now).await?;
+    let store = grants(deps).await;
+    let held = held(&store, session_id).await?;
+    for grant in held.iter().filter(|grant| grant.is_expired(now)) {
+        drop_grant(&store, &grant.id).await;
+    }
+    if op != Op::Run {
+        has_room(&held, schedule_id.as_deref(), now, MAX_PER_SESSION - 1)?;
+    }
     let grant = Grant {
         id: format!("grt_{}", uuid::Uuid::new_v4().simple()),
         session_id: session_id.to_string(),
@@ -288,7 +297,7 @@ fn requested_target(target: &Value) -> Result<Target, ResultData> {
     parse_target(fields).map_err(refused)
 }
 
-/// Tie an update that keeps its schedule's target to the revision whose target
+/// Tie a write that keeps its schedule's target to the revision whose target
 /// was checked: cron refuses it once someone has given the schedule another.
 fn hold_revision(sent: &mut Map<String, Value>, read: &Value) -> Result<(), ResultData> {
     match sent.get("revision") {
@@ -342,39 +351,46 @@ pub(super) fn input_of(input: Option<&Value>) -> Value {
     }
 }
 
-/// Refuse a schedule past the session's cap, dropping the one-run grants
-/// nothing spent on the way. `schedule_id`, the one a call changes, is not a
-/// new one.
-async fn make_room(
-    deps: &Deps,
-    session_id: &str,
-    op: Op,
-    schedule_id: Option<&str>,
-    now_ms: i64,
-) -> Result<(), ResultData> {
-    let store = grants(deps).await;
-    let held = store
+async fn held(store: &GrantStore, session_id: &str) -> Result<Vec<Grant>, ResultData> {
+    store
         .of_session(session_id)
         .await
-        .map_err(|e| refused(format!("the session's schedules could not be read ({e})")))?;
-    let mut kept = HashSet::new();
-    for grant in &held {
-        if grant.is_expired(now_ms) {
-            drop_grant(&store, &grant.id).await;
-        } else if !grant.once
-            && (schedule_id.is_none() || grant.schedule_id.as_deref() != schedule_id)
-        {
-            // While an update lands a schedule has two grants; it counts once.
-            kept.insert(grant.schedule_id.as_deref().unwrap_or(&grant.id));
-        }
+        .map_err(|e| refused(format!("the session's schedules could not be read ({e})")))
+}
+
+/// Refuse when the session keeps more than `most` schedules. `schedule_id`,
+/// the one a call changes, is not a new one.
+fn has_room(
+    held: &[Grant],
+    schedule_id: Option<&str>,
+    now_ms: i64,
+    most: usize,
+) -> Result<(), ResultData> {
+    let kept: HashSet<&str> = held
+        .iter()
+        .filter(|grant| !grant.once && !grant.is_unclaimed(now_ms))
+        // While an update lands a schedule has two grants; it counts once.
+        .map(|grant| grant.schedule_id.as_deref().unwrap_or(&grant.id))
+        .filter(|id| Some(*id) != schedule_id)
+        .collect();
+    if kept.len() <= most {
+        return Ok(());
     }
-    if op != Op::Run && kept.len() >= MAX_PER_SESSION {
-        return Err(refused(format!(
-            "this conversation already keeps {MAX_PER_SESSION} schedules, the most one may. \
-             Delete one first (cron::schedules::delete)"
-        )));
+    Err(refused(format!(
+        "this conversation already keeps {MAX_PER_SESSION} schedules, the most one may. Delete \
+         one first (cron::schedules::delete)"
+    )))
+}
+
+/// Count again once `grant` is kept. Of several calls at once each sees the
+/// others', so the last one to write finds too many and gives way.
+async fn still_room(store: &GrantStore, grant: &Grant, session_id: &str) -> Result<(), ResultData> {
+    if grant.once {
+        return Ok(());
     }
-    Ok(())
+    let held = held(store, session_id).await?;
+    let now = AgentMessage::now_ms();
+    has_room(&held, None, now, MAX_PER_SESSION)
 }
 
 /// Fix the schedule a grant belongs to. `Ok(false)` when it names another.

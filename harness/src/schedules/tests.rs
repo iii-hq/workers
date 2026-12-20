@@ -193,10 +193,7 @@ impl World {
             GET_ID => Ok(self.answer(id)),
             UPDATE_ID | RESUME_ID => {
                 let stored = self.schedules.get_mut(id).ok_or("no such schedule")?;
-                if function == UPDATE_ID
-                    && !p["revision"].is_null()
-                    && p["revision"] != stored["revision"]
-                {
+                if !p["revision"].is_null() && p["revision"] != stored["revision"] {
                     return Err("REVISION_CONFLICT".into());
                 }
                 let before = stored["authority"]["grant"].as_str().map(String::from);
@@ -464,6 +461,20 @@ impl Stack {
             "owner": { "kind": "person" } });
         self.world().schedules.insert(id.clone(), schedule);
         id
+    }
+
+    /// `s` already keeps `count` schedules more, like its first one.
+    fn keeps(&self, count: usize) {
+        let template = self.grants().remove(0);
+        for n in 0..count {
+            let grant = Grant {
+                id: format!("grt_{n}"),
+                schedule_id: Some(format!("other_{n}")),
+                ..template.clone()
+            };
+            let row = serde_json::to_value(&grant).unwrap();
+            self.world().put(grant::SCOPE, &grant.id, row);
+        }
     }
 
     fn grant_of(&self, schedule: &str) -> String {
@@ -790,45 +801,40 @@ async fn a_hook_that_must_run_before_the_target_keeps_it_out_of_schedules() {
     assert!(refused.contains("is not running"), "{refused}");
 }
 
+/// Also one that keeps the control plane, as an orchestrating child does.
 #[tokio::test]
 async fn a_sub_agent_keeps_no_schedule_and_may_run_one() {
-    let stack = Stack::new().await;
-    stack
-        .turn("child", policy(&["jobs::*", "cron::*"]), |record| {
-            record.display_parent_session_id = Some("s".into());
-        })
-        .await;
-    let theirs = stack.a_persons(sync());
-    for (function, arguments) in [
-        (CREATE_ID, create(sync())),
-        (UPDATE_ID, json!({ "id": theirs, "name": "x" })),
-        (RESUME_ID, json!({ "id": theirs })),
+    for allowed in [
+        &["jobs::*", "cron::*"][..],
+        &["jobs::*", "cron::*", "harness::spawn"],
     ] {
-        let refused = why(&stack.agent_in("child", None, function, arguments).await);
-        assert!(refused.contains("sub-agent"), "{function}: {refused}");
+        let stack = Stack::new().await;
+        stack
+            .turn("child", policy(allowed), |record| {
+                record.display_parent_session_id = Some("s".into());
+            })
+            .await;
+        let theirs = stack.a_persons(sync());
+        for (function, arguments) in [
+            (CREATE_ID, create(sync())),
+            (UPDATE_ID, json!({ "id": theirs, "name": "x" })),
+            (RESUME_ID, json!({ "id": theirs })),
+        ] {
+            let refused = why(&stack.agent_in("child", None, function, arguments).await);
+            assert!(refused.contains("sub-agent"), "{function}: {refused}");
+        }
+        let its = json!({ "id": theirs });
+        let ran = stack.agent_in("child", None, RUN_ID, its).await;
+        assert!(!ran.is_error, "{:?}", ran.details);
+        assert_eq!(stack.fire_run().await.status, FireStatus::Ok);
     }
-    let ran = stack
-        .agent_in("child", None, RUN_ID, json!({ "id": theirs }))
-        .await;
-    assert!(!ran.is_error, "{:?}", ran.details);
-    assert_eq!(stack.fire_run().await.status, FireStatus::Ok);
 }
 
 #[tokio::test]
 async fn one_conversation_keeps_a_bounded_number_of_schedules() {
     let stack = Stack::new().await;
     let first = stack.made(sync()).await;
-    let template = stack.grants().remove(0);
-    for n in 1..grant::MAX_PER_SESSION {
-        let mut grant = template.clone();
-        grant.id = format!("grt_{n}");
-        grant.schedule_id = Some(format!("other_{n}"));
-        stack.world().put(
-            grant::SCOPE,
-            &grant.id,
-            serde_json::to_value(&grant).unwrap(),
-        );
-    }
+    stack.keeps(grant::MAX_PER_SESSION - 1);
     let refused = why(&stack.agent(CREATE_ID, create(sync())).await);
     assert!(refused.contains("already keeps 64"), "{refused}");
     // One it already has may change, and may run.
@@ -840,6 +846,60 @@ async fn one_conversation_keeps_a_bounded_number_of_schedules() {
         let done = stack.agent(function, arguments).await;
         assert!(!done.is_error, "{function}: {:?}", done.details);
     }
+}
+
+/// Each reads the others before any of them is written: the count after the
+/// write is the one that holds.
+#[tokio::test]
+async fn creates_at_once_do_not_pass_the_bound() {
+    let stack = Stack::new().await;
+    stack.made(sync()).await;
+    stack.keeps(grant::MAX_PER_SESSION - 2);
+    let creates = (0..3).map(|_| stack.agent(CREATE_ID, create(sync())));
+    let done = futures_util::future::join_all(creates).await;
+    let made = done.iter().filter(|done| !done.is_error).count();
+    assert!(made <= 1, "{made} made");
+    assert_eq!(stack.grants().len(), grant::MAX_PER_SESSION - 1 + made);
+    assert_eq!(stack.world().schedules.len(), 1 + made);
+    // One that gave way left its place.
+    if made == 0 {
+        stack.made(sync()).await;
+    }
+}
+
+/// A `create` cron never answered may have made its schedule: its grant fires,
+/// and holds a place for an hour, or once a fire names the schedule.
+#[tokio::test]
+async fn a_grant_no_schedule_claimed_stops_counting() {
+    let stack = Stack::new().await;
+    let down = [(CREATE_ID.to_string(), NO_REPLY.to_string())];
+    stack.world().fail.extend(down);
+    assert!(stack.agent(CREATE_ID, create(sync())).await.is_error);
+    stack.world().fail.clear();
+    let grant = stack.grants().remove(0);
+    assert_eq!(grant.schedule_id, None);
+
+    stack.keeps(grant::MAX_PER_SESSION - 1);
+    let full = async || {
+        let asked = stack.agent(CREATE_ID, create(sync())).await;
+        asked.is_error && why(&asked).contains("already keeps 64")
+    };
+    assert!(full().await);
+    let long_ago = Grant {
+        created_at: grant.created_at - 3_700_000,
+        ..grant.clone()
+    };
+    let row = serde_json::to_value(&long_ago).unwrap();
+    stack.world().put(grant::SCOPE, &grant.id, row);
+    let last = stack.made(sync()).await;
+
+    // Cron had made it after all.
+    let theirs = stack.a_persons(sync());
+    let fired = stack.fire_as(stack.request(&theirs, &grant.id)).await;
+    assert_eq!(fired.status, FireStatus::Ok);
+    let grant_of_last = stack.grant_of(&last);
+    stack.world().put(grant::SCOPE, &grant_of_last, Value::Null);
+    assert!(full().await);
 }
 
 // ---- Who holds a schedule's authority --------------------------------------
@@ -873,32 +933,37 @@ async fn moving_its_own_schedule_to_another_hour_frees_it_from_nothing() {
 }
 
 #[tokio::test]
-async fn an_update_reaches_only_the_target_it_was_checked_on() {
-    let stack = Stack::new().await;
-    let id = stack.a_persons(sync());
-    // The person gives it another target between the check and the write.
-    let theirs = id.clone();
-    stack.world().during.insert(
-        UPDATE_ID.into(),
-        Box::new(move |world| {
-            let schedule = world.schedules.get_mut(&theirs).unwrap();
-            schedule["target"] = json!({ "function_id": "jobs::risky", "input": {} });
-            schedule["revision"] = json!(2);
-        }),
-    );
-    let sooner = json!({ "id": id, "expression": "0 * * * * *" });
-    let done = stack.agent(UPDATE_ID, sooner).await;
-    assert!(done.is_error, "{:?}", done.details);
-    assert_eq!(stack.calls(UPDATE_ID)[0]["revision"], 1);
-    assert_eq!(stack.world().schedules[&id]["revision"], 2);
+async fn a_write_reaches_only_the_target_it_was_checked_on() {
+    for function in [UPDATE_ID, RESUME_ID] {
+        let stack = Stack::new().await;
+        let id = stack.a_persons(sync());
+        // The person gives it another target between the check and the write.
+        let theirs = id.clone();
+        stack.world().during.insert(
+            function.into(),
+            Box::new(move |world| {
+                let schedule = world.schedules.get_mut(&theirs).unwrap();
+                schedule["target"] = json!({ "function_id": "jobs::risky", "input": {} });
+                schedule["revision"] = json!(2);
+            }),
+        );
+        let done = stack.agent(function, json!({ "id": id })).await;
+        assert!(done.is_error, "{function}: {:?}", done.details);
+        assert_eq!(stack.calls(function)[0]["revision"], 1, "{function}");
+        let stored = stack.world().schedules[&id].clone();
+        assert_eq!(
+            (&stored["revision"], &stored["enabled"]),
+            (&json!(2), &json!(false))
+        );
 
-    // Nor does naming a revision ahead of time wait for one.
-    let fine = stack.a_persons(sync());
-    let ahead = json!({ "id": fine, "expression": "0 * * * * *", "revision": 2 });
-    let refused = why(&stack.agent(UPDATE_ID, ahead).await);
-    assert!(refused.contains("at revision 1, not 2"), "{refused}");
-    let read = json!({ "id": fine, "expression": "0 * * * * *", "revision": 1 });
-    assert!(!stack.agent(UPDATE_ID, read).await.is_error);
+        // Nor does naming a revision ahead of time wait for one.
+        let fine = stack.a_persons(sync());
+        let ahead = json!({ "id": fine, "revision": 2 });
+        let refused = why(&stack.agent(function, ahead).await);
+        assert!(refused.contains("at revision 1, not 2"), "{refused}");
+        let read = json!({ "id": fine, "revision": 1 });
+        assert!(!stack.agent(function, read).await.is_error);
+    }
 }
 
 #[tokio::test]

@@ -22,6 +22,9 @@ pub const SCOPE: &str = "harness_schedule_grant";
 /// runaway loop becomes an error the model can read.
 pub const MAX_PER_SESSION: usize = 64;
 
+/// How long a grant whose schedule nobody named counts as one.
+const UNCLAIMED_MS: i64 = 3_600_000;
+
 /// The call a schedule makes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Target {
@@ -152,6 +155,13 @@ pub struct Grant {
 impl Grant {
     pub fn is_expired(&self, now_ms: i64) -> bool {
         self.expires_at.is_some_and(|at| at <= now_ms)
+    }
+
+    /// Whether cron never answered the `create` this was made for, and no fire
+    /// named its schedule since. It may be a schedule's, so it stays valid,
+    /// and it may be nobody's, so it holds no place among the session's.
+    pub fn is_unclaimed(&self, now_ms: i64) -> bool {
+        self.schedule_id.is_none() && now_ms.saturating_sub(self.created_at) > UNCLAIMED_MS
     }
 
     /// What cron stores on the schedule, and hands back with each fire.
