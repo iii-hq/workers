@@ -607,7 +607,10 @@ mod tests {
         let summary = store
             .with_conn(|c| {
                 c.query_row(
-                    &format!("SELECT {} FROM activities WHERE id = 'web'", crate::store::SUMMARY_COLUMNS),
+                    &format!(
+                        "SELECT {} FROM activities WHERE id = 'web'",
+                        crate::store::SUMMARY_COLUMNS
+                    ),
                     [],
                     crate::store::summary_row,
                 )

@@ -293,7 +293,13 @@ pub async fn reconcile(ctx: &Arc<Ctx>) {
 /// Tells the pages that the link changed state, so the Sharing view follows
 /// without a reload.
 fn tell(ctx: &Ctx, summary: &str) {
-    ctx.emit(EventKind::Machine, "current", true, summary.to_owned(), &status(ctx));
+    ctx.emit(
+        EventKind::Machine,
+        "current",
+        true,
+        summary.to_owned(),
+        &status(ctx),
+    );
 }
 
 /// What a failure means for the state of the link.

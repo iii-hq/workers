@@ -52,7 +52,12 @@ async fn machine_label(ctx: &Ctx) -> String {
         .call(crate::fleet::GET_FN, json!({}))
         .await
         .ok()
-        .and_then(|get| get["machine_name"].as_str().map(str::trim).map(str::to_owned))
+        .and_then(|get| {
+            get["machine_name"]
+                .as_str()
+                .map(str::trim)
+                .map(str::to_owned)
+        })
         .filter(|name| !name.is_empty())
         .unwrap_or_else(hostname)
 }

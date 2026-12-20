@@ -192,7 +192,9 @@ fn ended_orphans(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
            AND t.source = 'control-plane' AND t.state = 'open'
            AND (a.id IS NULL OR a.observed_state IN ('stopped','completed','failed'))",
     )?;
-    statement.query_map([POLICY_PREFIX], |r| r.get(0))?.collect()
+    statement
+        .query_map([POLICY_PREFIX], |r| r.get(0))?
+        .collect()
 }
 
 /// Closes the orphan items and limit warnings whose activity ended (§4.7),

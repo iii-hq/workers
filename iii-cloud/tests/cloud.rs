@@ -404,9 +404,15 @@ async fn a_removed_device_reads_as_signed_out_when_someone_looks() {
         .mount(&server)
         .await;
     let read = || iii_cloud::status::status(&h.ctx, StatusRequest::default());
-    assert_eq!(read().await.unwrap().connection.status, ConnStatus::Connected);
+    assert_eq!(
+        read().await.unwrap().connection.status,
+        ConnStatus::Connected
+    );
     // Asked again at once: no second question.
-    assert_eq!(read().await.unwrap().connection.status, ConnStatus::Connected);
+    assert_eq!(
+        read().await.unwrap().connection.status,
+        ConnStatus::Connected
+    );
     server.verify().await;
     // The person removes the device in iii cloud; a keep-alive later, a look finds it.
     Mock::given(method("GET"))
@@ -433,7 +439,9 @@ async fn the_device_is_named_after_the_machine() {
     let h = harness(&server.uri(), fake);
     Mock::given(method("POST"))
         .and(path("/api/v1/auth/device"))
-        .and(body_json(json!({"name": "iii-cloud worker on Máquina A", "platform": "worker"})))
+        .and(body_json(
+            json!({"name": "iii-cloud worker on Máquina A", "platform": "worker"}),
+        ))
         .respond_with(device_start())
         .expect(1)
         .mount(&server)

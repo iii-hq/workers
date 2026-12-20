@@ -27,9 +27,13 @@ fn session(external: &str, key: &str, ancestors: &str) -> ActivityRecord {
 /// Who closed the item `id`: the control plane closing what ended on its own
 /// is `system`, never the person.
 async fn closed_by(caller: &iii_sdk::IIIClient, id: &Value) -> Value {
-    let all = call(caller, "control-plane::attention::list", json!({ "state": "all" }))
-        .await
-        .unwrap();
+    let all = call(
+        caller,
+        "control-plane::attention::list",
+        json!({ "state": "all" }),
+    )
+    .await
+    .unwrap();
     all["items"]
         .as_array()
         .unwrap()

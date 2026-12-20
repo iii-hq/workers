@@ -263,7 +263,10 @@ impl Ctx {
             Method::ApiKey => {
                 let cfg = self.config().await;
                 let k = self.connection(&cfg).api_key?;
-                Some(format!("/teams/{}/environments/{}", k.team_id, k.environment_id))
+                Some(format!(
+                    "/teams/{}/environments/{}",
+                    k.team_id, k.environment_id
+                ))
             }
         }
     }

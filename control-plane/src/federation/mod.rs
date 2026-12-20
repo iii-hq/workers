@@ -423,11 +423,13 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
     let turning_on = req.sharing.unwrap_or(config.federation.sharing);
     // Only a grant switched on needs sharing: switching one off along with
     // sharing is what turning sharing off does anyway.
-    let grant_asked = req.remote_commands.as_deref().is_some_and(|mode| mode != "off")
-        || req
-            .accept_work
-            .as_ref()
-            .is_some_and(|work| work.enabled == Some(true) || work.kinds.as_ref().is_some_and(|k| !k.is_empty()))
+    let grant_asked = req
+        .remote_commands
+        .as_deref()
+        .is_some_and(|mode| mode != "off")
+        || req.accept_work.as_ref().is_some_and(|work| {
+            work.enabled == Some(true) || work.kinds.as_ref().is_some_and(|k| !k.is_empty())
+        })
         || req.fleet_budgets == Some(true)
         || req.history_sync == Some(true);
     if grant_asked && !turning_on {
