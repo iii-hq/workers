@@ -2621,7 +2621,7 @@ metadata, beside `__harness_session`; cron refuses an agent's call without it
 that is not its conversation's an agent sees the id, the name, the times, the
 function and the state, with `left_out` naming the rest. It reaches neither
 `cron::state::*` nor, inside `engine::queue::enqueue`, `bridge.invoke`,
-`bridge.invoke_async` or `gantry::middleware`, any function it may not call.
+`bridge.invoke_async` or `gantry::middleware`, any function no agent may call.
 [architecture/schedule-grants.md](architecture/schedule-grants.md) has the
 design, with what applies once the conversation is deleted.
 

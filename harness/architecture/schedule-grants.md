@@ -14,9 +14,8 @@ policy, its approval settings and its folder. One rule covers it: **an agent may
 do to a schedule what it may do to the function the schedule calls.** An agent
 must not make a function run later that it could not call now.
 
-A call without `authority` (the apps, the CLI, another worker) is not the
-harness's business: it runs as cron does, and its caller could already call the
-target.
+A schedule without `authority` is a person's or another worker's, whose caller
+could already call the target.
 
 ## When the agent asks
 
@@ -48,9 +47,9 @@ The target passes the checks an observer's target passes
    refusal. A bus with no gate is open, as it is for a direct call; one whose
    gate is away while its hook is still bound is not.
 
-Plus one of its own: a target that a fail-closed `harness::hook::on-pre-call`
-observer other than `approval::gate` applies to is refused. That hook stamps the
-calling session or may deny the call, and it runs in turns only.
+A target that a fail-closed `harness::hook::on-pre-call` observer other than
+`approval::gate` applies to is refused: that hook stamps the calling session, or
+may deny the call, as a turn makes it.
 
 A call that chooses a target then writes a **grant**, and goes on to cron with
 `authority: { via: "harness", grant }`. Any other call of cron's loses the
@@ -88,9 +87,9 @@ a fire names its schedule. It stays valid throughout.
 
 ### What an agent sees of the others
 
-Cron answers everybody with every schedule. Every `cron::schedules::*` and
-`cron::runs::*` call an agent makes comes back without what is not its
-conversation's (`agent::hide_others`), one cron gains later included.
+Every `cron::schedules::*` and `cron::runs::*` call an agent makes comes back
+without what is not its conversation's (`agent::hide_others`), one cron gains
+later included.
 `owner.session_id` says whose a schedule is; any other is hidden, whatever its
 owner's kind. What stays is the id, the name, the times, the function and the
 state (`SCHEDULE_FIELDS`, `RUN_FIELDS`; a field cron gains later stays out until
@@ -156,8 +155,7 @@ two boundaries.
 The call leaves no dispatch witness: a deletion waits for what its session is
 running, and this call is the schedule's. For the same reason a
 `shell::exec_bg` job it starts belongs to no session, whatever `session_id` its
-input names: `harness::stop` of the conversation does not end it. An observer's
-payload may still name one.
+input names: `harness::stop` of the conversation does not end it.
 
 ## After the session is gone
 
@@ -203,33 +201,17 @@ are refused cron's other schedule calls too, but `delete`: nothing there takes
 out what is another conversation's.
 
 **Carriers.** `engine::queue::enqueue`, `bridge.invoke`, `bridge.invoke_async`
-and `gantry::middleware` call the function their arguments name, with a worker's
-authority. From a turn, an observer, a schedule or a guest, a carrier is refused
-when it carries a `cron::schedules::*` or `cron::runs::*` call (a guest's may
-carry `delete`), anything no agent may call, or another carrier, so
-nothing is hidden one level further down. `fp` takes none of them as a step. An
-observer's is refused when the observer is made if its
-payload says what it carries, and at each delivery. A scheduled carrier's
-function must also be one the session could schedule.
+and `gantry::middleware` call the function their arguments name. From a turn, an
+observer, a schedule or a guest, a carrier is refused when it carries a
+`cron::schedules::*` or `cron::runs::*` call (a guest's may carry `delete`),
+anything no agent may call, or another carrier, so nothing is hidden one level
+further down. `fp` takes none of them as a step. An observer's is refused when
+the observer is made if its payload says what it carries, and at each delivery.
+What a scheduled carrier calls is checked as the schedule's own target.
 
 **Cron's own records.** `cron::state::*` is cron's private namespace in the state
-worker, whose accessors do not ask who calls. A schedule written there carries no
-authority, and cron runs it as a person's: no agent calls, observes, targets or
-carries it, nor `harness::state::*`, under a machine prefix either
-(`schedules::is_private`).
-
-### Gaps
-
-Known, and older than schedules:
-
-- What can open its own connection to the engine is past the harness: a process
-  started by `shell::exec`, a `sandbox-code-runner` guest. They are the approval
-  gate's to hold, as for every other function.
-- A carrier runs a function the session's dispatch policy does not allow, if that
-  function is not refused to every agent: the policy and the gate judge the
-  carrier, with its arguments. Only a schedule's is held to the policy.
-- A project-wide Compose call (`compose::restart` with no `worker`, say), which a
-  turn's dispatch refuses, is not refused to an observer.
+worker. No agent calls, observes, targets or carries it, nor `harness::state::*`,
+under a machine prefix either (`schedules::is_private`).
 
 ## The grant
 

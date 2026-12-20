@@ -178,7 +178,7 @@ fp::batch { calls: [
   spend nothing and are allowed), `harness::*`/`run::*` (turn
   control), `workflow::start` (the harness hook stamps the caller's session
   and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, `bridge.invoke`,
-  `bridge.invoke_async` and `gantry::middleware`, which call any function), `cron::schedules::create`/`update`/`resume`/`run` (the harness checks what the
+  `bridge.invoke_async` and `gantry::middleware`, which call the function they are given), `cron::schedules::create`/`update`/`resume`/`run` (the harness checks what the
   schedule calls when the turn itself calls them), every other `cron::schedules::*` and `cron::runs::*` but
   `cron::schedules::delete` (their answers hold other conversations' schedules, which the harness takes out for the turn),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), event hooks

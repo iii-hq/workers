@@ -31,8 +31,7 @@ const SCHEDULE_CALLS: [&str; 4] = [
 /// with the id alone.
 const SCHEDULE_DELETE: [&str; 1] = ["cron::schedules::delete"];
 
-/// They call the `function_id` in their payload, with their worker's
-/// authority.
+/// They call the `function_id` in their payload.
 const CARRIERS: [&str; 4] = [
     "engine::queue::enqueue",
     "bridge.invoke",
@@ -131,7 +130,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             function_id,
             &[
                 "harness::state::",
-                // The schedules cron keeps: one written there runs with no check.
+                // The cron worker's own records.
                 "cron::state::",
                 // The cron worker's side of a schedule an agent made.
                 "harness::schedules::",

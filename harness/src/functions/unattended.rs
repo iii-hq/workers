@@ -194,7 +194,7 @@ pub(crate) async fn authorize(
     let namespace = resolve_namespace(id, target.namespace);
     // `session_id` makes `harness::stop` of that session end the job, and the
     // harness alone says whose a job is: a schedule's is no session's, since
-    // it outlives the one that made it. An observer's payload may name one.
+    // it outlives the one that made it.
     let payload = match payload {
         Value::Object(mut fields) if by == Unattended::Schedule && id == "shell::exec_bg" => {
             fields.remove("session_id");
@@ -230,8 +230,7 @@ async fn judge(
     if let Some(refusal) = crate::schedules::carried_refusal(id, payload) {
         return Err(Refusal::Refused(refusal));
     }
-    // A turn's dispatch refuses one of these, and an observer never did
-    // (`architecture/schedule-grants.md`, Gaps).
+    // Refused to a schedule as to a turn.
     if by == Unattended::Schedule
         && let Some(refusal) = call::project_wide_compose_refusal(id, payload)
     {

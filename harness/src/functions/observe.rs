@@ -3125,7 +3125,7 @@ pub(crate) mod tests {
         "harness::schedules::release",
         "laptop::harness::schedules::fire",
         "laptop::harness::state::compare-and-set",
-        // The schedules cron keeps: a write there is a schedule nobody checked.
+        // The cron worker's own records.
         "cron::state::get",
         "cron::state::list",
         "cron::state::compare-and-set",

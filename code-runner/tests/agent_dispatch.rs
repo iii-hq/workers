@@ -407,8 +407,8 @@ async fn what_the_harness_answers_for_a_session_is_refused_to_guests() {
     validate_observer_call("cron::schedules::delete").expect("not one of them");
 }
 
-/// The carriers call what their payload names with another worker's authority:
-/// nothing a guest may not call goes in one, a second carrier included.
+/// The carriers call what their payload names: nothing a guest may not call goes
+/// in one, a second carrier included.
 #[tokio::test]
 async fn a_carrier_takes_nothing_a_guest_may_not_call() {
     const CARRIERS: [&str; 4] = [

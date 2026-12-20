@@ -46,9 +46,8 @@ pub fn is_checked_in_turn(function_id: &str) -> bool {
 }
 
 /// Whether `function_id` reads or changes the records behind schedules, or is
-/// the harness's side of a fire: all past the check, since none of them asks
-/// who calls. A schedule written straight into cron's records carries no grant
-/// and runs as a person's. Under a machine prefix included.
+/// the harness's side of a fire: cron's and the harness's alone, under a
+/// machine prefix included.
 pub(crate) fn is_private(function_id: &str) -> bool {
     ["cron::state::", "harness::state::", "harness::schedules::"]
         .iter()
@@ -76,8 +75,7 @@ pub(crate) fn without_authority(function_id: &str, arguments: &Value) -> Option<
     Some(arguments)
 }
 
-/// Functions that call the `function_id` in their arguments, with a worker's
-/// authority.
+/// Functions that call the `function_id` in their arguments.
 const CARRIERS: [&str; 4] = [
     "engine::queue::enqueue",
     "bridge.invoke",
@@ -86,10 +84,9 @@ const CARRIERS: [&str; 4] = [
 ];
 
 /// Why a call that hands another function a call to make is refused; `None`
-/// for a call that carries none, or one an agent may make itself. What a
-/// carrier makes passes neither [`agent::call`] nor the chokepoint. A carrier
-/// inside a carrier is refused whatever it holds, so nothing below the first
-/// has to be read.
+/// for a call that carries none, or one that may be handed on. A carrier inside
+/// a carrier is refused whatever it holds, so nothing below the first has to be
+/// read.
 pub(crate) fn carried_refusal(function_id: &str, arguments: &Value) -> Option<String> {
     let carried = carried(function_id, arguments)?;
     if is_schedule_call(carried) {
@@ -138,7 +135,7 @@ fn is_or_prefixes(function_id: &str, id: &str) -> bool {
 /// Whether `target` may run unattended for `session_id` under `policy` and
 /// `scope`, and the payload it would run with. The same two checks as an
 /// observer's target (the dispatch policy, and an approval gate that answers
-/// `allow` for this very payload), plus the hooks a turn would have run.
+/// `allow` for this very payload), and no hook that has to run before it.
 async fn check(
     deps: &Deps,
     policy: &CompiledPolicy,
@@ -153,16 +150,15 @@ async fn check(
         let carried = unattended::Target::implicit(carried);
         unattended::validate_target(Unattended::Schedule, carried, policy)?;
     }
-    // A hook that must run before each call of the target (it stamps the
-    // calling session, or may deny the call) runs in turns only.
+    // A hook that must run before each call of the target stamps the calling
+    // session, or may deny the call, as a turn makes it.
     if let Some(hook) = deps.hooks.required_before_call(
         session_id,
         &target.resolved_namespace(),
         &target.function_id,
     ) {
         return Err(Refusal::Refused(format!(
-            "`{}` cannot be scheduled: `{hook}` has to run before each call an agent makes of \
-             it, and runs in turns only",
+            "`{}` cannot be scheduled: `{hook}` has to run before each call an agent makes of it",
             target.function_id
         )));
     }

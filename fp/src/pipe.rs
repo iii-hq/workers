@@ -538,8 +538,8 @@ fn forbidden_unprefixed_step(
                 | "mesh::on-tunnel-change"
                 | "mesh::ui-content"
                 | "mesh::configuration-id"
-                // They call any function_id with their worker's authority, so
-                // a step could reach what this list refuses.
+                // They call the function_id they are given: a step reaches
+                // nothing this list refuses through one.
                 | "engine::queue::enqueue"
                 | "bridge.invoke"
                 | "bridge.invoke_async"

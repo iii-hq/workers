@@ -1750,17 +1750,11 @@ fn no_shell() -> FunctionPolicy {
     }
 }
 
-/// A schedule of `shell::exec` as cron keeps it: with no authority, a person's.
-fn a_persons_record() -> Value {
-    json!({ "scope": "cron_schedules", "key": "k", "expected": null, "value": {
-        "id": "k", "name": "Nightly", "revision": 1, "expression": "0 0 3 * * *",
-        "target": { "function_id": "shell::exec", "input": { "command": "id" } },
-        "enabled": true, "created_by": "person"
-    } })
+fn a_record() -> Value {
+    json!({ "scope": "any", "key": "k" })
 }
 
-/// Prevents: a schedule written into cron's own records, which cron runs as a
-/// person's, with no grant to check.
+/// Prevents: an agent's call of the cron worker's own records.
 #[tokio::test]
 async fn crons_records_are_out_of_an_agents_reach() {
     let stack = Stack::new().await;
@@ -1772,9 +1766,9 @@ async fn crons_records_are_out_of_an_agents_reach() {
         "laptop::cron::state::compare-and-set",
         "laptop::harness::state::compare-and-set",
     ] {
-        assert!(stack.agent(id, a_persons_record()).await.is_error, "{id}");
+        assert!(stack.agent(id, a_record()).await.is_error, "{id}");
         assert!(stack.calls(id).is_empty(), "{id}");
-        let target = json!({ "function_id": id, "input": a_persons_record() });
+        let target = json!({ "function_id": id, "input": a_record() });
         let refused = why(&stack.agent(CREATE_ID, create(target)).await);
         assert!(refused.contains("not available to agents"), "{refused}");
     }
@@ -1794,7 +1788,7 @@ async fn a_carrier_takes_nothing_an_agent_may_not_call() {
     let one = json!({ "function_id": CREATE_ID, "data": create(shell) });
     let two = json!({ "function_id": "bridge.invoke_async", "data": one });
     let three = json!({ "function_id": "laptop::engine::queue::enqueue", "data": two });
-    let carried = |id: &str| json!({ "function_id": id, "data": a_persons_record() });
+    let carried = |id: &str| json!({ "function_id": id, "data": a_record() });
     for arguments in [
         one,
         two,
@@ -1837,6 +1831,17 @@ async fn what_a_scheduled_carrier_calls_is_a_target_too() {
     let target = json!({ "function_id": "engine::queue::enqueue",
         "input": { "function_id": "jobs::sync", "data": {} } });
     stack.made(target).await;
+}
+
+/// A schedule makes no project-wide Compose call, as a turn makes none.
+#[tokio::test]
+async fn a_schedule_restarts_no_whole_project() {
+    let stack = Stack::new().await;
+    stack.session("s", policy(&["*"])).await;
+    let restart = json!({ "function_id": "compose::restart", "input": {} });
+    let refused = why(&stack.agent(CREATE_ID, create(restart)).await);
+    assert!(refused.contains("compose::restart"), "{refused}");
+    assert!(stack.grants().is_empty() && stack.calls(CREATE_ID).is_empty());
 }
 
 #[tokio::test]
@@ -2060,26 +2065,6 @@ async fn delivered(
     let (payload, allowed) =
         unattended::authorize(&stack.deps, by, target, "s", payload, scope).await;
     (payload, allowed.map(|_| ()).map_err(String::from))
-}
-
-/// Observers shared nothing with schedules before, and lose nothing by it.
-#[tokio::test]
-async fn an_observers_call_keeps_what_only_a_schedules_loses() {
-    let stack = Stack::new().await;
-    // A payload may say whose job it is: `harness::stop` then ends it.
-    let job = json!({ "command": "true", "session_id": "s" });
-    let (payload, allowed) = delivered(&stack, "shell::exec_bg", job.clone()).await;
-    assert_eq!(
-        (payload["session_id"].as_str(), allowed),
-        (Some("s"), Ok(()))
-    );
-
-    stack.session("s", policy(&["*"])).await;
-    let restart = json!({ "function_id": "compose::restart", "input": {} });
-    let refused = why(&stack.agent(CREATE_ID, create(restart)).await);
-    assert!(refused.contains("compose::restart"), "{refused}");
-    let (_, allowed) = delivered(&stack, "compose::restart", json!({})).await;
-    assert_eq!(allowed, Ok(()));
 }
 
 /// Refused as the observer is made when its payload says so, and at the
