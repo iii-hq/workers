@@ -532,6 +532,8 @@ rules:
   - configuration::schema
   - state::get
   - state::list
+  - state::entries
+  - state::scopes
   - router::models::list
   - router::models::get
   - router::models::budget

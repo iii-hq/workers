@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::structs::StateValue;
+use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
+use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use async_trait::async_trait;
 use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
 use redis::{AsyncCommands, Client, RedisError, RedisResult, aio::ConnectionManager};
@@ -79,6 +80,10 @@ pub trait StateAdapter: Send + Sync + 'static {
     async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>>;
     async fn list_keys(&self, scope: &str) -> anyhow::Result<Vec<String>>;
     async fn list_groups(&self) -> anyhow::Result<Vec<String>>;
+    /// One page of `scope`, in byte order of the keys (see [`crate::entries`]).
+    async fn entries(&self, scope: &str, page: &EntriesPage) -> anyhow::Result<StateEntriesResult>;
+    /// Every scope that holds a key and how many it holds, in any order.
+    async fn scopes(&self) -> anyhow::Result<Vec<StateScope>>;
     /// Only `save_interval_ms` is hot-tunable (kv file_based); default no-op.
     async fn reconfigure(&self, _config: &Value) -> anyhow::Result<()> {
         Ok(())
@@ -170,6 +175,12 @@ impl StateAdapter for KvStoreAdapter {
     }
     async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
         Ok(self.storage.list_groups().await)
+    }
+    async fn entries(&self, scope: &str, page: &EntriesPage) -> anyhow::Result<StateEntriesResult> {
+        self.storage.entries(scope, page).await
+    }
+    async fn scopes(&self) -> anyhow::Result<Vec<StateScope>> {
+        Ok(self.storage.scopes().await)
     }
     async fn reconfigure(&self, config: &Value) -> anyhow::Result<()> {
         self.storage.reconfigure(config);
@@ -730,6 +741,31 @@ async fn ready(conn: &mut ConnectionManager) -> anyhow::Result<()> {
     }
 }
 
+/// The name of every `state:<scope>` hash, repeated when `SCAN` repeats it.
+async fn scan_scopes(conn: &mut ConnectionManager) -> RedisResult<Vec<String>> {
+    let mut cursor = 0u64;
+    let mut scopes = Vec::new();
+    loop {
+        let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg("state:*")
+            .arg("COUNT")
+            .arg(100)
+            .query_async(&mut *conn)
+            .await?;
+        scopes.extend(
+            keys.iter()
+                .filter_map(|key| key.strip_prefix("state:"))
+                .map(str::to_owned),
+        );
+        cursor = next;
+        if cursor == 0 {
+            return Ok(scopes);
+        }
+    }
+}
+
 impl RedisAdapter {
     pub async fn new(redis_url: String) -> anyhow::Result<Self> {
         let client = Client::open(redis_url.as_str())?;
@@ -1010,39 +1046,122 @@ impl StateAdapter for RedisAdapter {
     async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
         let mut conn = self.publisher.lock().await;
         // A retry restarts the scan from cursor 0.
-        let groups: RedisResult<Vec<String>> = retry_once!(
-            dropped,
-            async {
-                let mut cursor = 0u64;
-                let mut groups = Vec::new();
+        Ok(retry_once!(dropped, scan_scopes(&mut conn).await)?)
+    }
 
-                loop {
-                    let (new_cursor, keys): (u64, Vec<String>) = redis::cmd("SCAN")
-                        .arg(cursor)
-                        .arg("MATCH")
-                        .arg("state:*")
-                        .arg("COUNT")
-                        .arg(100)
-                        .query_async(&mut *conn)
-                        .await?;
+    /// The keys, then the size of each value on the page, then only the values
+    /// that fit: a page never brings more from Redis than it sends.
+    async fn entries(&self, scope: &str, page: &EntriesPage) -> anyhow::Result<StateEntriesResult> {
+        let scope_key = format!("state:{}", scope);
+        let mut conn = self.publisher.lock().await;
 
-                    for key in keys {
-                        if let Some(scope) = key.strip_prefix("state:") {
-                            groups.push(scope.to_string());
-                        }
-                    }
+        let keys = retry_once!(dropped, conn.hkeys::<_, Vec<String>>(&scope_key).await)
+            .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))?;
+        let Selection {
+            picked,
+            mut more,
+            total,
+        } = page.select(keys.iter().map(|key| (key.as_str(), ())));
+        if picked.is_empty() {
+            return Ok(StateEntriesResult {
+                entries: Vec::new(),
+                next_cursor: None,
+                total: total as u64,
+            });
+        }
 
-                    cursor = new_cursor;
-                    if cursor == 0 {
-                        break;
-                    }
+        let mut lengths = redis::pipe();
+        for (key, ()) in &picked {
+            lengths.cmd("HSTRLEN").arg(&scope_key).arg(key);
+        }
+        let lengths: Vec<usize> = retry_once!(dropped, lengths.query_async(&mut *conn).await)
+            .map_err(|e| anyhow::anyhow!("Failed to measure values in Redis: {}", e))?;
+
+        let mut budget = PageBudget::default();
+        let mut wanted = Vec::with_capacity(picked.len());
+        for ((key, ()), bytes) in picked.into_iter().zip(lengths) {
+            match budget.fit(key, bytes) {
+                Fit::Send => wanted.push((key, None)),
+                Fit::Omit => wanted.push((key, Some(bytes as u64))),
+                Fit::Cut => {
+                    more = true;
+                    break;
                 }
-                Ok(groups)
             }
-            .await
-        );
+        }
+        // The last key read, even if it is deleted before its value is: the
+        // next page still starts after it.
+        let next_cursor = wanted
+            .last()
+            .filter(|_| more)
+            .map(|(key, _)| (*key).to_owned());
 
-        Ok(groups?)
+        let mut values = redis::pipe();
+        for (key, _) in wanted.iter().filter(|(_, omitted)| omitted.is_none()) {
+            values.cmd("HGET").arg(&scope_key).arg(key);
+        }
+        let values: Vec<Option<String>> = if values.is_empty() {
+            Vec::new()
+        } else {
+            retry_once!(dropped, values.query_async(&mut *conn).await)
+                .map_err(|e| anyhow::anyhow!("Failed to get values from Redis: {}", e))?
+        };
+
+        let mut values = values.into_iter();
+        let mut entries = Vec::with_capacity(wanted.len());
+        for (key, omitted_bytes) in wanted {
+            let value = if omitted_bytes.is_some() {
+                Value::Null
+            } else {
+                // Deleted since its size was read: it is no longer there.
+                let Some(encoded) = values.next().flatten() else {
+                    continue;
+                };
+                serde_json::from_str(&encoded).map_err(|e| {
+                    anyhow::anyhow!("Failed to deserialize the value of `{key}`: {e}")
+                })?
+            };
+            entries.push(StateEntry {
+                key: key.to_owned(),
+                value: StateValue::from(value),
+                omitted_bytes,
+            });
+        }
+        Ok(StateEntriesResult {
+            entries,
+            next_cursor,
+            total: total as u64,
+        })
+    }
+
+    async fn scopes(&self) -> anyhow::Result<Vec<StateScope>> {
+        let mut conn = self.publisher.lock().await;
+        let mut names = retry_once!(dropped, scan_scopes(&mut conn).await)?;
+        // SCAN may return a key more than once.
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut lengths = redis::pipe();
+        for name in &names {
+            lengths.cmd("HLEN").arg(format!("state:{name}"));
+        }
+        // A `state:` key that is no hash is not a scope of this worker, and
+        // must not fail the others.
+        lengths.ignore_errors();
+        let lengths: Vec<RedisResult<u64>> =
+            retry_once!(dropped, lengths.query_async(&mut *conn).await)
+                .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
+        Ok(names
+            .into_iter()
+            .zip(lengths)
+            .filter_map(|(name, keys)| {
+                // 0: its last key went after the scan.
+                let keys = keys.ok().filter(|keys| *keys > 0)?;
+                Some(StateScope { name, keys })
+            })
+            .collect())
     }
 
     async fn destroy(&self) -> anyhow::Result<()> {

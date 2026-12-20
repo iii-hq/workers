@@ -11,7 +11,8 @@ use std::{
 use indexmap::IndexMap;
 
 use crate::disk_format;
-use crate::structs::StateValue;
+use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
+use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use anyhow::Context as _;
 use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
 use serde_json::Value;
@@ -777,6 +778,71 @@ impl KvStore {
     pub async fn list_groups(&self) -> Vec<String> {
         let store = self.store.read().await;
         store.keys().cloned().collect()
+    }
+
+    /// One page of a scope, in byte order of the keys. The lock is held only
+    /// to pick the page; its values are measured from their shared versions.
+    pub async fn entries(
+        &self,
+        index: &str,
+        page: &EntriesPage,
+    ) -> anyhow::Result<StateEntriesResult> {
+        let (picked, mut more, total) = {
+            let store = self.store.read().await;
+            let keys = store
+                .get(index)
+                .into_iter()
+                .flat_map(|scope| scope.iter().map(|(key, value)| (key.as_str(), value)));
+            let Selection {
+                picked,
+                more,
+                total,
+            } = page.select(keys);
+            let picked: Vec<(String, StateValue)> = picked
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), StateValue(Arc::clone(value))))
+                .collect();
+            (picked, more, total)
+        };
+
+        let mut budget = PageBudget::default();
+        let mut entries = Vec::with_capacity(picked.len());
+        for (key, value) in picked {
+            let bytes = crate::json_budget::size_within(&value, usize::MAX)?.unwrap_or(usize::MAX);
+            let (value, omitted_bytes) = match budget.fit(&key, bytes) {
+                Fit::Send => (value, None),
+                Fit::Omit => (StateValue::from(Value::Null), Some(bytes as u64)),
+                Fit::Cut => {
+                    more = true;
+                    break;
+                }
+            };
+            entries.push(StateEntry {
+                key,
+                value,
+                omitted_bytes,
+            });
+        }
+        Ok(StateEntriesResult {
+            next_cursor: entries
+                .last()
+                .filter(|_| more)
+                .map(|entry| entry.key.clone()),
+            entries,
+            total: total as u64,
+        })
+    }
+
+    pub async fn scopes(&self) -> Vec<StateScope> {
+        let store = self.store.read().await;
+        store
+            .iter()
+            .filter(|(_, scope)| !scope.is_empty())
+            .map(|(name, scope)| StateScope {
+                name: name.clone(),
+                keys: scope.len() as u64,
+            })
+            .collect()
     }
 }
 

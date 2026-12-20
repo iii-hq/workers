@@ -48,6 +48,8 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::list` | `{ scope }` | flat array of every value in the scope | — |
 | `state::list_keys` | `{ scope }` | `{ keys }` — the keys stored in the scope, adapter order (additive; no builtin counterpart — added for the console state UI, whose per-item navigation `state::list`'s values-only shape cannot drive) | — |
 | `state::list_groups` | `{}` | `{ groups }` — sorted, deduplicated scope names | — |
+| `state::entries` | `{ scope, cursor?, limit?, prefix? }` — `cursor` is the previous page's `next_cursor`; `limit` defaults to 100, at most 500; `prefix` selects the keys that start with it | `{ entries: [{ key, value }], next_cursor?, total }` — one page in byte order of the keys (see [Reading a scope](#reading-a-scope)) | — |
+| `state::scopes` | `{}` | `{ scopes: [{ name, keys }] }` — every scope with its number of keys, sorted by name | — |
 | `state::ui-content` | `{ path }` | `{ content, content_type }` — content function for the injected console UI (internal; see [Console UI](#console-ui)) | — |
 | `state::on-changed` | the change event (see [Observing changes](#observing-changes)) | the same event | — (observe it; private: only this worker calls it) |
 | `state::on-config-change` | the `configuration:updated` event of the worker's entry (ignored) | `{ ok: true }` — internal: the target of the worker's observer of `configuration::on-updated`; it re-reads the entry and applies it (see [Configuration](#configuration)) | — |
@@ -55,6 +57,22 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 The `harness_binding` and `harness_binding_owner` scopes are reserved
 control-plane state: public functions reject direct access, omit them from
 group listings, and never emit their bookkeeping writes as state events.
+
+### Reading a scope
+
+`state::list` returns the values without their keys, all in one reply.
+`state::entries` returns both, in pages:
+
+- The order is the keys' byte order, and a page starts after the key its
+  cursor names. A key that stays in the scope the whole time comes exactly
+  once, whatever is written or deleted between two pages.
+- A page ends at `limit` entries or at about 1 MB of JSON, never inside a
+  value. A value larger than that comes alone, whole.
+- A value over 8 MB is not sent, because a reply over the engine's 16 MiB
+  frame closes the worker's connection. Its entry is
+  `{ key, value: null, omitted_bytes }`.
+- `next_cursor` is absent on the last page. `total` counts the scope's keys
+  now, or those that match `prefix`.
 
 ## Console UI
 

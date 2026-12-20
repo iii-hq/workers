@@ -1,45 +1,19 @@
 //! Redis adapter integration: the `WATCH`/`MULTI` compare-and-set path that
 //! unit tests cannot reach without a server.
 //!
-//! Connect-or-skip like the engine e2e suite: unreachable Redis skips the
-//! test (CI and redis-less boxes stay green); set `III_REDIS_REQUIRE` to any
-//! value to fail loudly instead. Point at a server with `III_REDIS_URL`
-//! (default `redis://localhost:6379`).
+//! Connect-or-skip like the engine e2e suite (see `common::redis`).
 
-use std::sync::Arc;
+mod common;
+
 use std::time::Duration;
 
+use common::redis::{connect, redis_url};
 use iii_helpers::stream::UpdateOp;
-use iii_state::adapters::{CompareAndSetOutcome, StateAdapter, build_adapter};
-use iii_state::config::StateConfig;
+use iii_state::adapters::CompareAndSetOutcome;
+use iii_state::entries::EntriesPage;
 use serde_json::json;
 use serial_test::serial;
 use uuid::Uuid;
-
-fn redis_url() -> String {
-    std::env::var("III_REDIS_URL").unwrap_or_else(|_| "redis://localhost:6379".to_string())
-}
-
-async fn connect() -> Option<Arc<dyn StateAdapter>> {
-    let url = redis_url();
-    let config: StateConfig = serde_json::from_value(json!({
-        "adapter": {"name": "redis", "config": {"redis_url": url}},
-    }))
-    .expect("redis state config");
-    match build_adapter(&config).await {
-        Ok(adapter) => Some(adapter),
-        Err(error) => {
-            if std::env::var("III_REDIS_REQUIRE").is_ok() {
-                panic!("III_REDIS_REQUIRE is set but Redis is unreachable at {url}: {error}");
-            }
-            eprintln!(
-                "[skip] no Redis reachable at {url} — skipping (set III_REDIS_REQUIRE=1 to fail \
-                 instead)"
-            );
-            None
-        }
-    }
-}
 
 // Serial: the dropped-connection test kills every client connection.
 #[tokio::test]
@@ -192,6 +166,22 @@ async fn redis_commands_survive_a_dropped_connection() {
     drop_connections().await;
     let groups = adapter.list_groups().await.expect("list_groups after drop");
     assert!(groups.contains(&scope));
+
+    drop_connections().await;
+    let page = EntriesPage {
+        limit: 10,
+        ..EntriesPage::default()
+    };
+    let page = adapter
+        .entries(&scope, &page)
+        .await
+        .expect("entries after drop");
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].key, "k");
+
+    drop_connections().await;
+    let scopes = adapter.scopes().await.expect("scopes after drop");
+    assert!(scopes.iter().any(|s| s.name == scope && s.keys == 1));
 
     drop_connections().await;
     adapter

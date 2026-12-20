@@ -1,7 +1,8 @@
-//! The six `state::*` service functions, SDK-registered. Ids, inputs, outputs,
-//! and descriptions are byte-parity with the builtin's `#[function]` macros
-//! (state.rs:569-761). Error codes become message prefixes (SDK handlers carry
-//! a message, not a coded body) — documented in the README parity table.
+//! The `state::*` service functions, SDK-registered. The ids, inputs, outputs
+//! and descriptions of the six the builtin had are byte-parity with its
+//! `#[function]` macros (state.rs:569-761). Error codes become message
+//! prefixes (SDK handlers carry a message, not a coded body) — documented in
+//! the README parity table.
 
 use std::sync::Arc;
 
@@ -14,11 +15,12 @@ use tokio::sync::RwLock;
 
 use crate::adapters::{CompareAndSetOutcome, StateAdapter};
 use crate::config::StateConfig;
+use crate::entries;
 use crate::on_changed::{ChangeEmitter, emit_lazy};
 use crate::structs::{
-    StateDeleteInput, StateEventData, StateEventType, StateGetGroupInput, StateGetInput,
-    StateListGroupsInput, StateListGroupsResult, StateListKeysResult, StateSetInput,
-    StateUpdateInput,
+    StateDeleteInput, StateEntriesInput, StateEventData, StateEventType, StateGetGroupInput,
+    StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult,
+    StateScopesInput, StateScopesResult, StateSetInput, StateUpdateInput,
 };
 
 pub type ConfigCell = Arc<RwLock<Arc<StateConfig>>>;
@@ -711,6 +713,57 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             .description("List all state scopes (groups) that hold values"),
         );
     }
+
+    // state::entries: keys with their values, paged. `state::list` has no keys
+    // and `state::list_keys` no values, and neither stops before the engine's
+    // frame limit.
+    {
+        let ctx = ctx.clone();
+        iii.register_function(
+            "state::entries",
+            RegisterFunction::new_async(move |input: StateEntriesInput| {
+                let ctx = ctx.clone();
+                async move {
+                    reject_reserved_scope(&ctx.private, &input.scope)?;
+                    let limit = input.limit.map_or(entries::DEFAULT_LIMIT, |n| n as usize);
+                    let page = entries::EntriesPage {
+                        after: input.cursor,
+                        prefix: input.prefix,
+                        limit: limit.clamp(1, entries::MAX_LIMIT),
+                    };
+                    ctx.adapter.entries(&input.scope, &page).await.map_err(|e| {
+                        Error::Handler(format!("ENTRIES_ERROR: Failed to read entries: {e}"))
+                    })
+                }
+            })
+            .description(
+                "Read the keys of a state scope with their values, one page at a time in key \
+                 order. Pass `next_cursor` back as `cursor` until it is absent: a key that stays \
+                 in the scope comes exactly once, whatever is written meanwhile. A page also \
+                 ends at about 1 MB; `prefix` selects keys by how they start.",
+            ),
+        );
+    }
+
+    // state::scopes: what list_groups plus one list_keys per scope would tell.
+    {
+        let ctx = ctx.clone();
+        iii.register_function(
+            "state::scopes",
+            RegisterFunction::new_async(move |_input: StateScopesInput| {
+                let ctx = ctx.clone();
+                async move {
+                    let mut scopes = ctx.adapter.scopes().await.map_err(|e| {
+                        Error::Handler(format!("SCOPES_ERROR: Failed to list scopes: {e}"))
+                    })?;
+                    scopes.retain(|scope| !ctx.private.is_reserved(&scope.name));
+                    scopes.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                    Ok(StateScopesResult { scopes })
+                }
+            })
+            .description("List every state scope with how many keys it holds, in one call"),
+        );
+    }
 }
 
 /// Input for [`CLAIM_NAMESPACE_ID`]. The handler resolves the caller (see
@@ -1222,6 +1275,16 @@ mod private_namespace_tests {
             unreachable!()
         }
         async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
+            unreachable!()
+        }
+        async fn entries(
+            &self,
+            _: &str,
+            _: &entries::EntriesPage,
+        ) -> anyhow::Result<crate::structs::StateEntriesResult> {
+            unreachable!()
+        }
+        async fn scopes(&self) -> anyhow::Result<Vec<crate::structs::StateScope>> {
             unreachable!()
         }
         async fn destroy(&self) -> anyhow::Result<()> {

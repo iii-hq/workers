@@ -101,6 +101,61 @@ pub struct StateListKeysResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StateEntriesInput {
+    /// Namespace whose entries to read.
+    pub scope: String,
+    /// The previous page's `next_cursor`, passed back as it came. Omit it for
+    /// the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Entries per page: 100 when omitted, at most 500 (more is read as 500).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Read only the keys that start with this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+}
+
+/// One key of a scope with its value.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct StateEntry {
+    pub key: String,
+    /// The stored value, whole.
+    pub value: StateValue,
+    /// Set only when the value is too large to send (over 8 MB): its size in
+    /// bytes of JSON. `value` is `null` then, and is not what is stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateEntriesResult {
+    /// The page, in byte order of the keys.
+    pub entries: Vec<StateEntry>,
+    /// Pass it as `cursor` for the next page. Absent on the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// Keys in the scope now, or those that match `prefix`, on every page.
+    pub total: u64,
+}
+
+/// A scope and how many keys it holds.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct StateScope {
+    pub name: String,
+    pub keys: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StateScopesInput {}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateScopesResult {
+    /// Sorted by name. Private scopes are left out.
+    pub scopes: Vec<StateScope>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub enum StateEventType {
     #[serde(rename = "state:created")]
     Created,

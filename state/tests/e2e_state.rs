@@ -369,6 +369,83 @@ async fn list_and_list_groups() {
 
 #[tokio::test]
 #[serial]
+async fn entries_page_a_scope_and_scopes_count_it() {
+    let Some(iii) = engine::connect_fresh().await else {
+        return;
+    };
+    let boot = iii_state::boot::start(iii.clone(), in_memory_config())
+        .await
+        .expect("state worker should boot");
+
+    let scope = unique("entries");
+    let other = unique("other");
+    for (scope, key, value) in [
+        (&scope, "order/2", json!({"total": 2})),
+        (&scope, "order/1", json!({"total": 1})),
+        (&scope, "note", Value::Null),
+        (&other, "only", json!(true)),
+    ] {
+        call(
+            &iii,
+            "state::set",
+            json!({"scope": scope, "key": key, "value": value}),
+        )
+        .await
+        .expect("seed");
+    }
+
+    let first = call(&iii, "state::entries", json!({"scope": scope, "limit": 2}))
+        .await
+        .expect("first page");
+    assert_eq!(
+        first,
+        json!({
+            "entries": [
+                {"key": "note", "value": null},
+                {"key": "order/1", "value": {"total": 1}},
+            ],
+            "next_cursor": "order/1",
+            "total": 3,
+        })
+    );
+    let last = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "limit": 2, "cursor": first["next_cursor"]}),
+    )
+    .await
+    .expect("last page");
+    assert_eq!(
+        last,
+        json!({"entries": [{"key": "order/2", "value": {"total": 2}}], "total": 3})
+    );
+    let by_prefix = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "prefix": "order/", "limit": 0}),
+    )
+    .await
+    .expect("a page has at least one entry");
+    assert_eq!(by_prefix["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(by_prefix["total"], 2);
+
+    let scopes = call(&iii, "state::scopes", json!({}))
+        .await
+        .expect("scopes");
+    assert_eq!(
+        scopes,
+        json!({"scopes": [{"name": scope, "keys": 3}, {"name": other, "keys": 1}]}),
+        "sorted by name"
+    );
+    let ledger = iii_state::functions::CLAIMS_SCOPE;
+    expect_reserved(&iii, "state::entries", json!({"scope": ledger})).await;
+
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
 async fn observers_receive_each_change_event() {
     let Some(iii) = engine::connect_fresh().await else {
         return;
@@ -960,6 +1037,7 @@ async fn claim_namespace_lifecycle() {
     )
     .await;
     expect_reserved(&iii, "state::list", json!({"scope": private_scope})).await;
+    expect_reserved(&iii, "state::entries", json!({"scope": private_scope})).await;
     expect_reserved(
         &iii,
         "state::compare-and-set",
@@ -977,6 +1055,19 @@ async fn claim_namespace_lifecycle() {
     .await
     .expect("accessor set-if-absent");
     assert_eq!(swap["swapped"], json!(true));
+
+    // It holds a key now, and the public counts still leave it out.
+    let scopes = call(&iii, "state::scopes", json!({}))
+        .await
+        .expect("scopes");
+    assert!(
+        !scopes["scopes"]
+            .as_array()
+            .expect("scopes array")
+            .iter()
+            .any(|scope| scope["name"] == json!(private_scope)),
+        "{scopes}"
+    );
 
     let miss = call(
         &iii,
