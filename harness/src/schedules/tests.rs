@@ -1727,6 +1727,70 @@ async fn an_authority_an_agent_wrote_goes_nowhere() {
     assert_eq!(stack.calls(PAUSE_ID).pop().unwrap(), json!({ "id": id }));
 }
 
+/// An observer's call as the delivery hop is about to make it.
+async fn delivered(
+    stack: &Stack,
+    function_id: &str,
+    payload: Value,
+) -> (Value, Result<(), String>) {
+    let target = unattended::Target::implicit(function_id);
+    let scope = Scope {
+        root: None,
+        grants: &[],
+        boundary: FilesystemBoundary::Workspace,
+    };
+    let by = Unattended::Observer;
+    let (payload, allowed) =
+        unattended::authorize(&stack.deps, by, target, "s", payload, scope).await;
+    (payload, allowed.map(|_| ()))
+}
+
+/// Observers shared nothing with schedules before, and lose nothing by it.
+#[tokio::test]
+async fn an_observers_call_keeps_what_only_a_schedules_loses() {
+    let stack = Stack::new().await;
+    // Their job is their session's: `harness::stop` ends it.
+    let job = json!({ "command": "true", "session_id": "s" });
+    let (payload, allowed) = delivered(&stack, "shell::exec_bg", job.clone()).await;
+    assert_eq!(
+        (payload["session_id"].as_str(), allowed),
+        (Some("s"), Ok(()))
+    );
+
+    stack.session("s", policy(&["*"])).await;
+    let restart = json!({ "function_id": "compose::restart", "input": {} });
+    let refused = why(&stack.agent(CREATE_ID, create(restart)).await);
+    assert!(refused.contains("compose::restart"), "{refused}");
+    let (_, allowed) = delivered(&stack, "compose::restart", json!({})).await;
+    assert_eq!(allowed, Ok(()));
+}
+
+/// Refused as the observer is made when its payload says so, and at the
+/// delivery, where an event may have filled it in.
+#[tokio::test]
+async fn an_observers_carrier_takes_nothing_an_agent_may_not_call() {
+    let stack = Stack::new().await;
+    stack.session("s", policy(&["*"])).await;
+    for carried in [
+        CREATE_ID,
+        "bridge.invoke",
+        "cron::state::compare-and-set",
+        GET_ID,
+    ] {
+        let payload = json!({ "function_id": carried, "data": {} });
+        let observed = json!({ "function_id": "state::on-changed",
+            "target": { "function_id": "engine::queue::enqueue", "payload": payload } });
+        let refused = stack.agent(observe::OBSERVE_ID, observed).await;
+        let error = refused.details["error"].as_str().unwrap_or_default();
+        assert!(error.contains(carried), "{carried}: {error}");
+        let (_, allowed) = delivered(&stack, "engine::queue::enqueue", payload).await;
+        assert!(allowed.unwrap_err().contains(carried));
+    }
+    let plain = json!({ "function_id": "jobs::sync", "data": {} });
+    let (_, allowed) = delivered(&stack, "engine::queue::enqueue", plain).await;
+    assert_eq!(allowed, Ok(()));
+}
+
 /// Nor does the harness's own list: the function's form across sessions is
 /// for callers outside a turn.
 #[tokio::test]

@@ -1623,6 +1623,12 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
+            // Checked again at each delivery, where the payload is whole.
+            if let Some(refusal) =
+                crate::schedules::carried_refusal(&target.function_id, &arguments)
+            {
+                return Err(HarnessError::InvalidRequest(refusal));
+            }
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments)
                 .await
                 .map_err(HarnessError::InvalidRequest)?;
