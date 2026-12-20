@@ -26,7 +26,7 @@ const MAX_GONE = 4 * MAX_ENTRIES
 
 export interface ScopeData {
   readonly scope: string
-  /** In the worker's order of keys. */
+  /** In the worker's order of keys, the greatest first: of keys that grow, the newest. */
   readonly entries: () => readonly Entry[]
   /** Keys in the scope. */
   readonly total: () => number
@@ -119,11 +119,12 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   const room = (keys: number, spent: number) =>
     Math.floor(Math.min(MAX_ENTRIES - keys, keys ? ((MAX_FIELDS - spent) * keys) / spent : FIRST))
 
+  /** Where `key` goes among the names, read the greatest first. */
   const place = (key: string): number => {
     let [low, high] = [0, names.length]
     while (low < high) {
       const middle = (low + high) >> 1
-      if (byteOrder(names[middle], key) < 0) low = middle + 1
+      if (byteOrder(names[middle], key) > 0) low = middle + 1
       else high = middle
     }
     return low
@@ -252,7 +253,7 @@ export function createScope(channel: Channel, scope: string): ScopeData {
       let first: number | null = null
       do {
         const limit = Math.max(1, Math.min(NEXT, all ? want - found.length : NEXT, held ? room(held, spent) : NEXT))
-        page = await state.entries(scope, { cursor: at, limit })
+        page = await state.entries(scope, { cursor: at, limit, reverse: true })
         if (mine !== run) return
         for (const entry of page.entries.map(kept)) {
           found.push({ entry, order: page.order })

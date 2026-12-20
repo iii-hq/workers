@@ -136,10 +136,10 @@ export function LivePage() {
             }
           >
             <Row align="end" gap={8} weight={1}>
-              <Text testTag="live-rate" role="display">
+              <Text testTag="live-rate" role="display" maxLines={1}>
                 {rate().value}
               </Text>
-              <Text role="body" tone="secondary">
+              <Text role="body" tone="secondary" weight={1} maxLines={1}>
                 {rate().unit}
               </Text>
             </Row>

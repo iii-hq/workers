@@ -188,14 +188,18 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   name doesn't say it (`enabled`, `on` and `active` do). Any other record is
   shown, not switched: an order is not refunded by a tap.
   Scopes a machine names (`session-<uuid>`) are one row with a count. In a wide
-  window the scopes, the keys and the value stand side by side.
+  window the scopes, the keys and the value stand side by side; the value says
+  the last writes seen, and who listens.
 - **Live**: every write as it happens: the field that changed, before and after,
   and the function that wrote it, in the order the store made them, of one
   scope or all, of one kind of change or all. A pause holds the list and counts
   what arrives. The app has no history: it says when it began to watch.
 - **A scope**: a table with a summary per column when at least 80 % of its
-  values are objects that share their fields, else a list. It reads up to 2,000
-  keys and says how many of the scope that is. A search looks at the keys and at
+  values are objects that share their fields, else a list. Both open with the
+  greatest keys first, the newest of keys that grow (`order-4822`, a time), read
+  with `reverse`; in the list the keys heard changing go to the top with when.
+  In a wide window the table opens with its first row beside it. It reads up to
+  2,000 keys and says how many of the scope that is. A search looks at the keys and at
   every text and number in their values; past the 2,000 it also asks for the
   keys that begin with the text, and it says what it did not look at.
 - **A key**: the value by its types, and its JSON. A key has one edit, wherever

@@ -314,7 +314,11 @@ describe('a wide window', () => {
     const orders = (host.items('scopes') as Row[]).find((r) => r.title === 'orders')
     await host.itemPress('scopes', orders?.key)
     expect(host.prop('keys-total', 'text')).toBe('30 keys')
-    expect((host.items('keys') as Row[])[1]).toMatchObject({ title: '4801', preview: 'paid · 57.5 · Customer 1' })
+    // The greatest keys first, the newest of keys that grow (board S6).
+    expect((host.items('keys') as Row[]).slice(0, 2).map((r) => r.title)).toEqual(['4829', '4828'])
+    expect((host.items('keys') as Row[]).find((r) => r.title === '4801')).toMatchObject({
+      preview: 'paid · 57.5 · Customer 1',
+    })
     await host.itemPress('keys', '4801')
     expect(host.prop('panel-title', 'text')).toBe('4801')
     expect(host.findAll('who-listens')).toHaveLength(1)
@@ -325,7 +329,8 @@ describe('a wide window', () => {
     expect((fake.get('orders', '4801') as Row).status).toBe('shipped')
     await fake.write('orders', '4801', { gone: true }, 'shop::clean')
     await host.tick(1000)
-    expect((host.items('keys') as Row[])[1]).toMatchObject({ preview: 'gone: yes', at: NOW + 1000 })
+    // Heard changing, it goes to the top with when.
+    expect((host.items('keys') as Row[])[0]).toMatchObject({ title: '4801', preview: 'gone: yes', at: NOW + 1000 })
     expect(words(host)).toContain('by shop::clean')
   })
 

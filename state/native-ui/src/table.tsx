@@ -62,19 +62,20 @@ export interface TableState {
 export function useTable(data: ScopeData): TableState {
   const [text, setText] = createSignal('')
   const [filter, setFilter] = createSignal<Filter | null>(null)
-  const [sort, setSort] = createSignal<GridSort>({ id: KEY_COLUMN, dir: 'asc' })
+  // As the worker reads them: the greatest keys first, the newest of keys that grow.
+  const [sort, setSort] = createSignal<GridSort>({ id: KEY_COLUMN, dir: 'desc' })
   const table = createMemo(() => tableOf(data.entries(), data.shape(), data.neighbours(), filter(), data.complete()))
   const search = useSearch(data, text)
   const rows = createMemo(() => {
     const by = filter()
     const found = by ? search.found().filter((entry) => passes(entry, by)) : search.found()
     const { id, dir } = sort()
-    // The worker's order is by key already.
-    return id === KEY_COLUMN && dir !== 'desc' ? found : sortRows(found, id, dir ?? 'asc')
+    // The worker's order is by key already, the greatest first.
+    return id === KEY_COLUMN && dir === 'desc' ? found : sortRows(found, id, dir ?? 'asc')
   })
   // An order or a filter over part of the keys would say something false of the rest.
   createEffect(() => {
-    if (filter() || sort().id !== KEY_COLUMN || sort().dir === 'desc') data.all()
+    if (filter() || sort().id !== KEY_COLUMN || sort().dir !== 'desc') data.all()
   })
   return {
     data,
@@ -124,8 +125,8 @@ export function TableView(props: { state: TableState; picked: string | null; pic
     const read = data.entries().length
     const of = data.complete() ? plural(read, 'key') : `the first ${count(read)} of ${plural(data.total(), 'key')}`
     if (state.search.further()) return `${count(found)} found`
-    // In a compact window the page's subtitle says it already.
-    if (found === read) return wide() ? (data.complete() ? of : `The${of.slice(3)}`) : ''
+    // The page's subtitle says it already.
+    if (found === read) return ''
     return `${count(found)} of ${of}`
   }
   const hiddenLine = () => {

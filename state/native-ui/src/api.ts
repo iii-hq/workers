@@ -51,12 +51,17 @@ export const state = {
     )
   },
 
-  entries(scope: string, page: { cursor?: string | null; limit: number; prefix?: string }): Promise<PageRead> {
+  /** `reverse`: the greatest keys first, the newest of keys that grow (`order-4822`, a time). */
+  entries(
+    scope: string,
+    page: { cursor?: string | null; limit: number; prefix?: string; reverse?: boolean },
+  ): Promise<PageRead> {
     return read({
       scope,
       limit: page.limit,
       ...(page.cursor != null ? { cursor: page.cursor } : {}),
       ...(page.prefix ? { prefix: page.prefix } : {}),
+      ...(page.reverse ? { reverse: true } : {}),
     })
   },
 

@@ -81,19 +81,20 @@ describe.each(MODES)('changes made together, heard in any order %s', (_, ordered
       })
       const asked = fake.reads().length
       const row = (key: string) => (host.items('table') as Any[]).find((item) => item.key === key)?.cells[0]
-      await burst(fake, 'runs', 'k10003', ['a', undefined, 'b'], as)
-      await burst(fake, 'runs', 'k10004', [undefined, 'a', undefined], as)
+      // The page has the greatest keys.
+      await burst(fake, 'runs', 'k10896', ['a', undefined, 'b'], as)
+      await burst(fake, 'runs', 'k10897', [undefined, 'a', undefined], as)
       // One not read yet.
-      await burst(fake, 'runs', 'k10899', [undefined, 'a', undefined], as)
+      await burst(fake, 'runs', 'k10003', [undefined, 'a', undefined], as)
       await host.tick(3000)
-      expect([row('k10003'), row('k10004')]).toEqual(['k10003 · b', undefined])
+      expect([row('k10896'), row('k10897')]).toEqual(['k10896 · b', undefined])
       expect(subtitle(host)).toBe('The first 99 of 898 keys')
       // Gone, written, gone: heard out of order, a key that comes back to what it was is read (see late.test.ts).
       const read = fake
         .reads()
         .slice(asked)
         .flatMap((p) => p.keys)
-      if (ordered) expect(read).not.toContain('k10003')
+      if (ordered) expect(read).not.toContain('k10896')
     }
   })
 
@@ -415,10 +416,10 @@ describe('what it costs the store', () => {
     fake.ordered = false
     fake.sent = 2
     const { host } = await start({ fake, page: 'scope', params: { scope: 's' }, env: WIDE })
-    for (let i = 0; i < 5; i++) await burst(fake, 's', `k1000${i}`, [{ n: 1 }, { n: 500 + i }], [1, 0])
+    for (let i = 0; i < 5; i++) await burst(fake, 's', `k1019${i}`, [{ n: 1 }, { n: 500 + i }], [1, 0])
     await host.tick(10_000)
-    const rows = host.items('table') as Any[]
-    expect([0, 1, 2, 3, 4].map((i) => JSON.stringify(rows[i].cells).includes(`${500 + i}`))).toEqual(
+    const row = (key: string) => (host.items('table') as Any[]).find((item) => item.key === key)
+    expect([0, 1, 2, 3, 4].map((i) => JSON.stringify(row(`k1019${i}`)?.cells).includes(`${500 + i}`))).toEqual(
       Array.from({ length: 5 }, () => true),
     )
   })

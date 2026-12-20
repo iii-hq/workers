@@ -353,7 +353,7 @@ export function WrittenBy(props: { editor: Editor }) {
             <Text role="small" tone="secondary">
               {last().row.type === 'deleted' ? 'Deleted' : 'Written'}
             </Text>
-            <Timestamp at={last().row.at} style="relative" role="small" tone="secondary" />
+            <Timestamp at={last().row.at} style="relative" role="small" tone="secondary" weight={1} />
           </Row>
           <Show when={last().by}>
             <Text role="small" tone="secondary" maxLines={1} overflow="middle">
@@ -372,11 +372,16 @@ export function WrittenBy(props: { editor: Editor }) {
  */
 export function LastWrites(props: { editor: Editor; inset: number }) {
   return (
-    <Show when={props.editor.writes().length}>
+    <Show when={props.editor.held().status !== 'loading'}>
       <Column testTag="last-writes">
         <Text role="micro" tone="muted" padding={[0, props.inset, 4, props.inset]}>
           LAST WRITES SEEN HERE
         </Text>
+        <Show when={!props.editor.writes().length}>
+          <Text testTag="no-writes" role="small" tone="secondary" padding={[8, props.inset]}>
+            None since the app began to watch. Each write shows here as it happens, with who made it.
+          </Text>
+        </Show>
         <For each={props.editor.writes().slice(0, 5)}>
           {(row) => (
             <ListRow

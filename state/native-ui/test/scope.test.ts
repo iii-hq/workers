@@ -24,8 +24,10 @@ describe('a scope whose values look alike', () => {
     expect(column(host, 'status').summary.kind).toBe('split')
     expect(column(host, 'total')).toMatchObject({ detail: 'number', decimals: 1, summary: { kind: 'bars' } })
     expect(column(host, 'paid_at').type).toBe('time')
-    expect((host.items('table') as Any[])[0]).toMatchObject({
-      key: '4800',
+    // The greatest key first, and it opens beside the table (board S7).
+    expect(host.keys('table')[0]).toBe('4829')
+    expect(host.prop('panel-title', 'text')).toBe('4829')
+    expect((host.items('table') as Any[]).find((row) => row.key === '4800')).toMatchObject({
       cells: ['4800', 'paid', 20.5, true, null, expect.any(String), 1],
     })
   })
@@ -62,6 +64,10 @@ describe('a scope whose values look alike', () => {
     await host.select('table', '4801')
     expect(host.prop('panel-title', 'text')).toBe('4801')
     expect(host.prop('value', 'editable')).not.toBe(true)
+    // Its last writes, even before one is seen.
+    expect(words(host, 'no-writes')).toEqual([
+      'None since the app began to watch. Each write shows here as it happens, with who made it.',
+    ])
     await host.select('table', '4801')
     expect(host.findAll('panel')).toHaveLength(0)
   })
@@ -71,8 +77,9 @@ describe('a scope whose values look alike', () => {
       's',
       Object.fromEntries([10, 10, 10, 10, 60].map((total, i) => [`k${i}`, { total, name: `n${i}` }])),
     )
+    // The first row, the greatest key, opens beside the table (board S7).
     const { host } = await open('s', { fake, env: WIDE })
-    await host.select('table', 'k4')
+    expect(host.prop('panel-title', 'text')).toBe('k4')
     expect(words(host)).toContain('total is 3 times the average of 20. None is larger.')
   })
 
@@ -114,24 +121,40 @@ describe('a larger scope', () => {
   it('says how much it read, and reads on at the end', async () => {
     const { host, fake } = await open('orders', { fake: large(700), env: WIDE })
     expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('The first 100 of 700 keys')
-    expect(host.prop('table-line', 'text')).toBe('The first 100 of 700 keys')
+    // Said once, by the page: the table does not say it again.
+    expect(words(host).filter((w) => w === 'The first 100 of 700 keys')).toHaveLength(1)
     await host.emit('table', 'endReached')
     await host.tick(500)
     expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('The first 600 of 700 keys')
-    expect(fake.calls('entries').map((p) => p.limit)).toEqual([100, 500])
+    // Pages; the row open beside the table reads its key by name.
+    expect(fake.calls('entries').flatMap((p) => (p.keys ? [] : [p.limit]))).toEqual([100, 500])
   })
 
   it('an order or a search reads them all first, up to a limit it tells', async () => {
     const { host } = await open('orders', { fake: large(700), env: WIDE })
     await host.sort('table', 'field:total')
     await host.tick(500)
-    expect(host.prop('table-line', 'text')).toBe('700 keys')
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toMatch(/^700 keys, /)
 
     const more = await open('orders', { fake: large(3000), env: WIDE })
     await more.host.type('table-search', 'k1')
     await more.host.tick(500)
-    expect(more.host.prop('table-line', 'text')).toBe('The first 2,000 of 3,000 keys')
+    expect(more.host.prop({ type: 'Page' }, 'subtitle')).toBe('The first 2,000 of 3,000 keys')
     expect(words(more.host, 'rest')[0]).toMatch(/^Only the first 2,000 of 3,000 keys were searched/)
+  })
+
+  it('opens with the greatest keys first, and the other way reads them all', async () => {
+    const { host, fake } = await open('orders', { fake: large(700), env: WIDE })
+    expect(host.prop('table', 'sort')).toEqual({ id: 'key', dir: 'desc' })
+    expect(host.keys('table').slice(0, 2)).toEqual(['k10699', 'k10698'])
+    expect(fake.calls('entries')[0]).toMatchObject({ limit: 100, reverse: true })
+    // Of the keys read: the page's subtitle says of how many.
+    expect(column(host, 'gift').summary.text).toMatch(/^\d+% yes$/)
+    await host.sort('table', 'key')
+    await host.tick(500)
+    expect(host.prop('table', 'sort')).toEqual({ id: 'key', dir: 'asc' })
+    expect(host.keys('table').slice(0, 2)).toEqual(['k10000', 'k10001'])
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toMatch(/^700 keys, /)
   })
 
   it('rows of many fields count for more: it reads fewer of them', async () => {
@@ -143,7 +166,7 @@ describe('a larger scope', () => {
     const { host } = await open('metrics', { fake, env: WIDE })
     await host.sort('table', 'field:f1')
     await host.tick(500)
-    const [line] = words(host, 'table-line')
+    const line = String(host.prop({ type: 'Page' }, 'subtitle'))
     const read = Number(/The first (\d+) of 900 keys/.exec(line)?.[1])
     expect(read).toBeGreaterThanOrEqual(100)
     expect(read).toBeLessThan(200)
@@ -155,7 +178,7 @@ describe('a larger scope', () => {
     const { host, fake } = await open('orders', { fake: large(1990), env: WIDE })
     await host.type('table-search', 'k')
     await host.tick(500)
-    expect(host.prop('table-line', 'text')).toBe('1,990 keys')
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toMatch(/^1,990 keys, /)
     for (let i = 0; i < 30; i++) await fake.write('orders', `a${100 + i}`, 1)
     await host.tick(1500)
     expect(host.prop('table-line', 'text')).toMatch(/of the first 2,000 of 2,020 keys$|^The first 2,000 of 2,020 keys$/)
@@ -182,9 +205,10 @@ describe('what is written while it is open', () => {
     await fake.write('orders', '4801b', order(1))
     await fake.write('orders', '4800', undefined)
     await host.tick(500)
-    expect(host.keys('table').slice(0, 3)).toEqual(['4801', '4801b', '4802'])
-    expect((host.items('table') as Any[])[0].cells[2]).toBe(999)
-    expect(host.prop('table-line', 'text')).toBe('30 keys')
+    // The greatest key first: the least ones end the table.
+    expect(host.keys('table').slice(-3)).toEqual(['4802', '4801b', '4801'])
+    expect((host.items('table') as Any[]).at(-1)?.cells[2]).toBe(999)
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toMatch(/^30 keys, /)
   })
 
   it('a change heard while a page was out wins over the page', async () => {
@@ -217,21 +241,26 @@ describe('what is written while it is open', () => {
 describe('a scope of different things', () => {
   it('is a list that says what each key holds', async () => {
     const { host, fake } = await open('sessions')
+    // The greatest key first; a key heard changing goes to the top, with when (board S6).
     expect((host.items('keys') as Any[]).map((r) => [r.title, r.preview])).toEqual([
-      ['n', '7'],
-      ['note', 'free text'],
       ['u_19be', `ana · ${NOW + 3_600_000}`],
+      ['note', 'free text'],
+      ['n', '7'],
     ])
     await fake.write('sessions', 'n', 8)
     await host.tick(500)
-    expect((host.items('keys') as Any[])[0]).toMatchObject({ preview: '8', at: NOW + 1000 })
+    expect((host.items('keys') as Any[])[0]).toMatchObject({ title: 'n', preview: '8', at: NOW + 1000 })
+    expect((host.items('keys') as Any[]).slice(1).map((r) => [r.title, r.at ?? null])).toEqual([
+      ['u_19be', null],
+      ['note', null],
+    ])
   })
 
   it('a value too large is named, not fetched', async () => {
     const fake = acme()
     fake.put('sessions', { huge: 'x'.repeat(300_000) })
     const { host } = await open('sessions', { fake })
-    expect((host.items('keys') as Any[])[0].preview).toBe('Over 300 KB: shown on its page')
+    expect((host.items('keys') as Any[]).find((r) => r.key === 'huge')?.preview).toBe('Over 300 KB: shown on its page')
   })
 })
 
@@ -247,6 +276,7 @@ it('exports the rows on screen as JSON, and says what is missing', async () => {
   const saved = JSON.parse(Buffer.from(file.data, 'base64').toString('utf8'))
   expect(file).toMatchObject({ mime: 'application/json', filename: 'orders.json' })
   expect(Object.keys(saved)).toHaveLength(100)
-  expect(saved['4801']).toEqual(fake.get('orders', '4801'))
+  // The greatest keys are the ones read.
+  expect(saved['4900']).toEqual(fake.get('orders', '4900'))
   expect(host.toasts.at(-1)?.text).toMatch(/, only the keys read so far$/)
 })

@@ -93,7 +93,7 @@ describe('the fields of a value, by what they tell', () => {
     const fake = shop()
     fake.put('mixed', { a: abc({ note: 'x', status: 'paid', total: 189.9 }), b: 7 })
     const list = await start({ fake, page: 'scope', params: { scope: 'mixed' } })
-    expect((list.host.items('keys') as Any[])[0].preview).toBe('189.9 · x · paid')
+    expect((list.host.items('keys') as Any[]).find((r) => r.key === 'a')?.preview).toBe('189.9 · x · paid')
   })
 
   it('a pinned record says its figures before its texts', async () => {
@@ -149,7 +149,8 @@ describe('amounts', () => {
     const fake = shop()
     fake.put('few', { a: abc({ note: 'x', total: 189.9 }), b: abc({ note: 'y', total: 41.95 }), c: 3 })
     const list = await start({ fake, page: 'scope', params: { scope: 'few' } })
-    expect((list.host.items('keys') as Any[]).map((r) => r.preview)).toEqual(['189.90 · x', '41.95 · y', '3'])
+    // The greatest key first.
+    expect((list.host.items('keys') as Any[]).map((r) => r.preview)).toEqual(['3', '41.95 · y', '189.90 · x'])
   })
 })
 
@@ -238,7 +239,8 @@ describe('a scope in a compact window (S7)', () => {
       await host.press('order')
       return said()
     }
-    expect(await look()).toEqual([{ label: 'key', checked: true, hint: 'A to Z' }])
+    // As the worker reads them: the greatest keys first.
+    expect(await look()).toEqual([{ label: 'key', checked: true, hint: 'Z to A' }])
     expect((menus.at(-1) as Any).actions.find((a: Any) => a.label === 'status')).toEqual({ label: 'status' })
     for (const [field, ways] of [
       ['total', ['Lowest first', 'Highest first']],

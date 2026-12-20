@@ -3,6 +3,7 @@
 import {
   Button,
   Column,
+  createEffect,
   createSignal,
   Divider,
   IconButton,
@@ -44,6 +45,15 @@ export function ScopePage() {
     if (wide()) setPicked(key)
     else if (key !== null) go('key', { scope, key })
   }
+  // Wide, a table opens with its first row beside it (board S7); closed, it stays closed.
+  let opened = false
+  createEffect(() => {
+    if (opened || !wide() || !data.loaded() || !asTable()) return
+    const first = table.rows()[0]
+    if (!first) return
+    opened = true
+    if (picked() === null) setPicked(first.key)
+  })
   const turn = () => {
     setView(scope, { as: asTable() ? 'list' : 'table' })
   }

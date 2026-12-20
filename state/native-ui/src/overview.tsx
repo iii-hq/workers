@@ -141,10 +141,10 @@ export function Activity() {
         <Column padding={[0, 16, 20, 16]}>
           <Card testTag="activity" gap={12} onPress={() => go('live')}>
             <Row align="center" justify="spaceBetween" gap={12}>
-              <Text testTag="rate" role="strong">
+              <Text testTag="rate" role="strong" maxLines={1}>
                 {rate()}
               </Text>
-              <Text role="small" tone="secondary">
+              <Text role="small" tone="secondary" weight={1} align="end" maxLines={1}>
                 Open the live feed
               </Text>
             </Row>

@@ -370,10 +370,11 @@ describe('a search says what it did not look at', () => {
 it('the rest is the keys read, when there are more', async () => {
   const fake = new FakeState().put(
     'orders',
-    many(1000, (i) => ({ status: 'paid', total: i === 7 ? 900 : 100 })),
+    many(1000, (i) => ({ status: 'paid', total: i === 997 ? 900 : 100 })),
   )
   const { host } = await start({ fake, page: 'scope', params: { scope: 'orders' }, env: WIDE })
-  await host.select('table', 'k10007')
+  // The page has the greatest keys.
+  await host.select('table', 'k10997')
   await host.tick(500)
   expect(words(host)).toContain(
     'total is 8.3 times the average of 108 in the 100 keys read so far. None of the 100 keys read so far is larger.',
@@ -479,7 +480,8 @@ it('an object goes by its name, in the table and in the list', async () => {
   const at = columns.findIndex((column) => column.id === 'field:customer')
   expect(columns[at]).toMatchObject({ detail: 'name', summary: { kind: 'text', text: '30 different' } })
   const names = () => (host.items('table') as Any[]).map((row) => row.cells[at])
-  expect(names()[0]).toBe('Customer 0')
+  // The greatest key first: 4829.
+  expect(names()[0]).toBe('Customer 29')
   await host.sort('table', 'field:customer')
   await host.sort('table', 'field:customer')
   expect(names()[0]).toBe('Customer 9')
@@ -563,12 +565,13 @@ describe('changes made together are heard in any order', () => {
         params: { scope: 'runs' },
       })
       const row = (key: string) => (host.items('table') as Any[]).find((item) => item.key === key)?.cells[0]
-      await burst(fake, 'runs', 'k10003', ['a', undefined, 'b'], as)
-      await burst(fake, 'runs', 'k10004', [undefined, 'a', undefined], as)
+      // The page has the greatest keys.
+      await burst(fake, 'runs', 'k10896', ['a', undefined, 'b'], as)
+      await burst(fake, 'runs', 'k10897', [undefined, 'a', undefined], as)
       // One not read yet.
-      await burst(fake, 'runs', 'k10899', [undefined, 'a', undefined], as)
+      await burst(fake, 'runs', 'k10003', [undefined, 'a', undefined], as)
       await host.tick(2000)
-      expect([row('k10003'), row('k10004')]).toEqual(['k10003 · b', undefined])
+      expect([row('k10896'), row('k10897')]).toEqual(['k10896 · b', undefined])
       expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('The first 99 of 898 keys')
     }
   })

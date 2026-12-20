@@ -150,9 +150,10 @@ export class FakeState {
       case 'entries': {
         const all = [...(this.scopes.get(p.scope) ?? [])]
           .filter(([key]) => p.keys || key.startsWith(p.prefix ?? ''))
-          .sort((a, b) => byteOrder(a[0], b[0]))
+          .sort((a, b) => byteOrder(a[0], b[0]) * (p.reverse ? -1 : 1))
         const some = p.keys ? all.filter(([key]) => p.keys.includes(key)) : all
-        const rest = p.cursor === undefined ? some : some.filter(([key]) => byteOrder(key, p.cursor) > 0)
+        const beyond = (key: string) => byteOrder(key, p.cursor) * (p.reverse ? -1 : 1) > 0
+        const rest = p.cursor === undefined ? some : some.filter(([key]) => beyond(key))
         const page = rest.slice(0, p.keys ? this.sent : (p.limit ?? 100))
         return {
           entries: page.map(([key, value]) => {

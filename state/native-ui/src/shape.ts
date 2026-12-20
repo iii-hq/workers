@@ -155,7 +155,8 @@ export function tableOf(
 ): Table {
   // The fields most values have, in the order a key's page shows them.
   const shown = fieldOrder(shape.fields.slice(0, MAX_FIELD_COLUMNS), neighbours, [])
-  const say = (text: string) => ({ kind: 'text' as const, text: complete ? text : `${text} so far` })
+  // Of the keys read: the page's subtitle says how many of how many those are.
+  const say = (text: string) => ({ kind: 'text' as const, text })
   const columns = shown.map((field): Column => {
     const facts = neighbours.get([field])
     const value = reader(field)
@@ -235,10 +236,10 @@ export function tableOf(
     return { field, grid: { ...base, detail, sortable: detail !== 'object' }, bars: [] }
   })
   const key: GridColumn<Entry> = { id: KEY_COLUMN, title: 'key', value: keyCell }
-  const first = entries[0]?.key
-  const last = entries[entries.length - 1]?.key
-  // The worker sends keys in order, so the ends are the scope's once all are here.
-  if (complete && entries.length > 1) key.summary = { kind: 'text', text: `${first} to ${last}` }
+  const greatest = entries[0]?.key
+  const least = entries[entries.length - 1]?.key
+  // The worker sends keys in order, the greatest first, so the ends are the scope's once all are here.
+  if (complete && entries.length > 1) key.summary = { kind: 'text', text: `${least} to ${greatest}` }
   return { columns: [{ field: '', grid: key, bars: [] }, ...columns], hidden: shape.fields.length - shown.length }
 }
 

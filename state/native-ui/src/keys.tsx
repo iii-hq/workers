@@ -42,13 +42,22 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
     for (const row of feed.recent(props.data.scope)) if (!at.has(row.key)) at.set(row.key, row.at)
     return at
   })
+  /** The keys heard changing first, the latest first, then the others in the worker's order. */
+  const ordered = createMemo(() => {
+    const at = seen()
+    const list = found()
+    if (!at.size) return list
+    const heard = list.filter((entry) => at.has(entry.key))
+    heard.sort((a, b) => (at.get(b.key) ?? 0) - (at.get(a.key) ?? 0))
+    return [...heard, ...list.filter((entry) => !at.has(entry.key))]
+  })
   createEffect(() =>
     rows.set(
-      keyRows(found().slice(0, shown()), (key) => seen().get(key) ?? null, props.picked, props.data.neighbours()),
+      keyRows(ordered().slice(0, shown()), (key) => seen().get(key) ?? null, props.picked, props.data.neighbours()),
     ),
   )
   const more = () => {
-    if (shown() < found().length) setShown((n) => n + PAGE)
+    if (shown() < ordered().length) setShown((n) => n + PAGE)
     else props.data.more()
   }
   const type = (next: string) => {

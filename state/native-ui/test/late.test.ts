@@ -199,7 +199,7 @@ describe('a scope whose keys come and go', () => {
     await pair()
     await fake.tell(late)
     await host.tick(5000)
-    expect(rows(host)).toEqual(['keep', 'late'])
+    expect(rows(host)).toEqual(['late', 'keep'])
     expect(fake.reads()).toHaveLength(0)
   }, 300_000)
 
@@ -213,7 +213,7 @@ describe('a scope whose keys come and go', () => {
     await pair()
     await fake.tell(late)
     await host.tick(5000)
-    expect(rows(host)).toEqual(['keep', 'late'])
+    expect(rows(host)).toEqual(['late', 'keep'])
     expect(fake.reads()).toHaveLength(0)
   }, 300_000)
 
@@ -230,7 +230,7 @@ describe('a scope whose keys come and go', () => {
     }
     await fake.tell(late)
     await host.tick(5000)
-    expect(rows(host)).toEqual(['keep', 'late'])
+    expect(rows(host)).toEqual(['late', 'keep'])
   }, 300_000)
 })
 

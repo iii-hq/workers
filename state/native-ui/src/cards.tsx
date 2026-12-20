@@ -160,6 +160,8 @@ export function PinNumber(props: { pin: Pin; pinned: Pinned; open?: () => void }
           tone={line().delta?.startsWith('+') ? 'success' : 'secondary'}
           visible={line().delta !== null}
           padding={[0, 0, 6, 0]}
+          weight={1}
+          maxLines={1}
         >
           {line().delta ?? ''}
         </Text>
