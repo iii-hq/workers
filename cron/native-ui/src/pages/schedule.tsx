@@ -36,7 +36,7 @@ import { canDelete, canSkip, pause, remove, resume, runNow } from '../actions'
 import { type Preview, type Run, readPreview, readSchedule, type Schedule } from '../model/api'
 import { momentOf, nextOf, skipOf } from '../model/fires'
 import { keyOf } from '../model/hues'
-import { barsOf, lateText, storyOf } from '../model/runs'
+import { barsOf, hoursOf, lastRunsText, lateText, slotsOf, storyOf } from '../model/runs'
 import { dateText, daysAway, dayText, grouped, MINUTE, tookText, whenText } from '../model/time'
 import {
   cadenceOf,
@@ -346,6 +346,10 @@ function History(props: { schedule: Schedule; run: string | null; compact?: bool
     return b.runs.length - 1
   })
   const running = () => runs()?.runs.find((r) => r.status === 'running')
+  const slots = createMemo(() => {
+    const b = bars()
+    return b && slotsOf(b, shown())
+  })
 
   // Seen once it is opened by hand: the departures stop showing it on top.
   createEffect(() => {
@@ -358,7 +362,7 @@ function History(props: { schedule: Schedule; run: string | null; compact?: bool
 
   return (
     <Section
-      title={`LAST ${bars()?.runs.length || ''} RUNS`.replace('  ', ' ')}
+      title={lastRunsText(bars()?.runs.length ?? 0)}
       aside={bars()?.runs.length ? bars()?.passed : null}
       testTag="history"
     >
@@ -393,15 +397,16 @@ function History(props: { schedule: Schedule; run: string | null; compact?: bool
             testTag="bars"
             kind="bar"
             height={props.compact ? 64 : 120}
-            series={bars()?.seconds ?? []}
-            tones={bars()?.tones ?? []}
-            labels={bars()?.labels ?? []}
+            series={slots()?.series ?? []}
+            tones={slots()?.tones ?? []}
+            labels={slots()?.labels ?? []}
+            axes
             hues={[barHue(hues().get(props.schedule.id))]}
             min={0}
             max={bars()?.max}
             unit=" s"
-            selected={index()}
-            onSelect={(i: number) => setPicked(bars()?.runs[i]?.id ?? null)}
+            selected={index() + (slots()?.offset ?? 0)}
+            onSelect={(i: number) => setPicked(bars()?.runs[i - (slots()?.offset ?? 0)]?.id ?? null)}
           />
           <Show when={props.compact}>
             <Row>
@@ -470,7 +475,8 @@ function RunCard(props: { schedule: Schedule; bars: ReturnType<typeof barsOf>; i
 /** One that fires more than once a minute keeps its hours, and the runs that went wrong. */
 function ByHour(props: { schedule: Schedule }) {
   const { runs, error } = useRuns(() => props.schedule.id, 20)
-  const hours = () => [...(runs()?.hours ?? [])].slice(0, 24).reverse()
+  /** From the oldest hour kept, at most a day ago, to this one; an hour with no count is a gap. */
+  const hours = createMemo(() => hoursOf(runs()?.hours ?? [], now(), 24))
   const failures = () => (runs()?.runs ?? []).filter((r) => isBad(r.status))
   /** The last one whose reason is known, while a later one's is being read. */
   const bad = () => failures().find((r) => !isUntold(r)) ?? failures()[0]
@@ -481,7 +487,7 @@ function ByHour(props: { schedule: Schedule }) {
   const failed = () => hours().reduce((n, h) => n + h.failed, 0)
   return (
     <Section
-      title={`LAST ${hours().length || ''} HOURS`.replace('  ', ' ')}
+      title={hours().length === 1 ? 'LAST HOUR' : `LAST ${hours().length || ''} HOURS`.replace('  ', ' ')}
       aside={`${grouped(failed())} failed`}
       testTag="by-hour"
     >
@@ -497,7 +503,7 @@ function ByHour(props: { schedule: Schedule }) {
           testTag="hours"
           kind="bar"
           height={96}
-          series={hours().map((h) => h.ok + h.failed)}
+          series={hours().map((h) => (h.counted ? h.ok + h.failed : null))}
           tones={hours().map((h) => (h.failed ? 'danger' : null))}
           labels={hours().map((h) => whenText(clock(), h.from, now()))}
           hues={[barHue(hues().get(props.schedule.id))]}

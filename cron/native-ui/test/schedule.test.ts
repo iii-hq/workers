@@ -198,6 +198,36 @@ describe('an agent’s', () => {
   })
 })
 
+describe('its runs as bars', () => {
+  const few = (n: number) => ({
+    runs: { inventory: { runs: (INVENTORY_RUNS.runs as object[]).slice(0, n) } },
+  })
+
+  it('as many slots for one run as for many, the title saying how many ran', async () => {
+    await schedule({ id: 'inventory' }, cron(few(1)))
+    expect(read(host, 'history')[0]).toBe('LAST RUN')
+    const series = host.prop('bars', 'series') as (number | null)[]
+    expect(series).toHaveLength(48)
+    expect(series.slice(0, 47).every((v) => v === null)).toBe(true)
+    expect(host.prop('bars', 'selected')).toBe(47)
+    host.dispose()
+    await schedule({ id: 'inventory' }, cron(few(3)))
+    expect(read(host, 'history')[0]).toBe('LAST 3 RUNS')
+    expect(host.prop('bars', 'series')).toHaveLength(48)
+  })
+
+  it('their times under them', async () => {
+    await schedule({ id: 'inventory' })
+    expect(host.prop('bars', 'axes')).toBe(true)
+    const labels = host.prop('bars', 'labels') as string[]
+    expect(labels.at(-1)).toBe('14:15')
+    expect(labels.every((l) => /^(\d\d:\d\d)?$/.test(l))).toBe(true)
+    await host.select('bars', 47)
+    expect(host.prop('bars', 'selected')).toBe(47)
+    expect(read(host, 'run-card')[0]).toBe('Passed')
+  })
+})
+
 describe('one that fires more than once a minute', () => {
   it('shows its hours, and the last that failed', async () => {
     const world = cron({
@@ -226,6 +256,27 @@ describe('one that fires more than once a minute', () => {
     expect(host.prop('hours', 'series')).toEqual([358, 361, 360])
     expect(host.prop('hours', 'tones')).toEqual([null, 'danger', null])
     expect(host.storage.get('seen')).toEqual({ backup: at(0, 13, 12) })
+  })
+
+  it('its hours are the ones since the oldest kept, the ones with no count left blank', async () => {
+    const world = cron({
+      over: {
+        backup: {
+          per_day: 8640,
+          expression: '*/10 * * * * *',
+          description: { kind: 'every', every_ms: 10 * SECOND, phase_ms: 0 },
+        },
+      },
+      runs: {
+        backup: {
+          hours: [0, 5, 7].map((h) => ({ from: at(0, 14 - h), ok: 360, failed: 0, skipped: 0, took_ms: 50 })),
+          runs: [],
+        },
+      },
+    })
+    await schedule({ id: 'backup' }, world)
+    expect(read(host, 'by-hour')[0]).toBe('LAST 8 HOURS')
+    expect(host.prop('hours', 'series')).toEqual([360, null, 360, null, null, null, null, 360])
   })
 })
 

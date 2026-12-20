@@ -38,7 +38,7 @@ describe('the approved bars', () => {
     ])
     // 30 s would make the others a line: the top is five times the usual.
     expect([bars.seconds[36], bars.max]).toEqual([30, 6])
-    expect([bars.labels[0], bars.labels[36]]).toEqual(['02:30', '11:30, failed'])
+    expect([bars.labels[0], bars.labels[36]]).toEqual(['02:30', '11:30'])
     expect(lateText(bars.late)).toBe('Starts about 60 ms late')
   })
 

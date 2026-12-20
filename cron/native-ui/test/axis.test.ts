@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { readFires, readListing } from '../src/model/api'
 import { huesOf } from '../src/model/hues'
 import { HOUR, MINUTE } from '../src/model/time'
-import { leftToday, togetherText, tracks, type Zoom, zoomWindow } from '../src/model/tracks'
+import { dialMarks, leftToday, togetherText, tracks, type Zoom, zoomWindow } from '../src/model/tracks'
 import { cellOf, offAtFirst, quietStretch, week, weekWindow } from '../src/model/week'
 import { ALL, at, clockOf, listing, NOW, rows, windowOf } from './data'
 
@@ -134,6 +134,51 @@ describe('tracks', () => {
     expect(t.tracks.find((x) => x.id === 'backup')?.marks).toHaveLength(4)
   })
 
+  it('a stripe is drawn over the stretch it runs in now, or the next one, never over the gap between', () => {
+    const w = zoomWindow(1, l.clock, NOW)
+    const band = (spans: [number, number][]) => ({
+      clock: clockOf(),
+      schedules: [
+        ...ALL.filter((id) => id !== 'poll').map((id) => ({ id, fires: [] })),
+        { id: 'poll', band: { every_ms: 10_000, count: 1, spans: spans.map(([from, to]) => ({ from, to })) } },
+      ],
+    })
+    const lane = (spans: [number, number][]) =>
+      tracks(l, readFires(band(spans), w.from, w.to), hues, 1, NOW).tracks.find((x) => x.id === 'poll')?.band
+    expect(
+      lane([
+        [at(0, 9), at(0, 12)],
+        [at(0, 13), at(0, 17)],
+        [at(0, 19), at(0, 20)],
+      ]),
+    ).toEqual({ every: 10_000, from: at(0, 13), to: at(0, 17) })
+    expect(
+      lane([
+        [at(0, 9), at(0, 12)],
+        [at(0, 19), at(0, 20)],
+      ]),
+    ).toEqual({ every: 10_000, from: at(0, 19), to: at(0, 20) })
+    expect(lane([[at(0, 9), at(0, 12)]])).toEqual({ every: 10_000, from: at(0, 9), to: at(0, 12) })
+  })
+
+  it('more runs today than the dial has marks for: each time still shows, the close ones as one', () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...rows(['backup'])[0], id: `s${i}`, name: `S${i}` }))
+    const big = readListing({ store: 'ready', clock: clockOf(), schedules: many })
+    const w = zoomWindow(1, big.clock, NOW)
+    const answer = {
+      clock: clockOf(),
+      schedules: many.map((s, i) => ({ id: s.id, fires: [3, 9, 15, 21].map((h) => at(0, h, i)) })),
+    }
+    const marks = dialMarks(big, readFires(answer, w.from, w.to), new Map(), NOW)
+    expect(marks.length).toBeLessThanOrEqual(96)
+    expect(marks.at(-1)?.minute).toBeGreaterThanOrEqual(21 * 60)
+    expect(new Set(marks.map((m) => Math.floor(m.minute / 60)))).toEqual(new Set([3, 9, 15, 21]))
+    const late = marks.filter((m) => m.minute >= 21 * 60)
+    expect(late.map((m) => m.label).join(' ')).toContain('21:29')
+    const runs = marks.reduce((n, m) => n + Number(/, (\d+) runs from/.exec(m.label ?? '')?.[1] ?? 1), 0)
+    expect(runs).toBe(120)
+  })
+
   it('what is left of today, for the widget', () => {
     const w = zoomWindow(1, l.clock, NOW)
     expect(leftToday(l, windowOf(w.from, w.to), NOW)).toEqual({ left: 38 + 5, failed: 0 })
@@ -180,6 +225,17 @@ describe('the week by hour', () => {
     expect(all.hours[30].find((x) => x.schedule.id === 'inventory')).toMatchObject({ at: at(1, 6), runs: 4 })
     const none = week(listing([]), windowOf(w.from, w.to, 200, []), hues, new Set(), NOW)
     expect(none.quietText).toBe('Nothing starts in these seven days')
+    const often = listing(['poll', 'inventory'])
+    const turnedOff = week(
+      often,
+      windowOf(w.from, w.to, 200, ['poll', 'inventory']),
+      hues,
+      new Set(['poll', 'inventory']),
+      NOW,
+    )
+    expect(turnedOff.quietText).toBe('Only the 2 turned off start in these seven days')
+    const one = week(often, windowOf(w.from, w.to, 200, ['poll', 'inventory']), hues, new Set(['poll']), NOW)
+    expect(one.quietText).not.toMatch(/^Nothing|^Only/)
   })
 
   it('never counts the hours gone by', () => {

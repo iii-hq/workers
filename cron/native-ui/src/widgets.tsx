@@ -34,9 +34,9 @@ import type { Schedule } from './model/api'
 import { boardWindow, comingUp, type Departures, departures, failures, type Next, withText } from './model/departures'
 import { momentOf } from './model/fires'
 import { barsOf, storyOf } from './model/runs'
-import { count, tookText, whenText } from './model/time'
+import { count, listText, tookText, whenText } from './model/time'
 import { dialMarks, leftToday, tracks, zoomWindow } from './model/tracks'
-import { cadenceOf, detailOf, isBad, nameOf, stateOf, toneOf, wentText } from './model/words'
+import { cadenceOf, detailOf, isBad, isFrequent, nameOf, stateOf, toneOf, wentText } from './model/words'
 import {
   canSave,
   clock,
@@ -209,12 +209,25 @@ function DayView() {
             onSelect={(mark: string) => setPicked(mark)}
           />
           <Text testTag="dial-said" role="small" tone="muted" maxLines={1} visible={w.size() === 'L'}>
-            {said() ?? (marks().length ? count(marks().length, 'run') : 'Nothing runs today')}
+            {said() ??
+              dayText(
+                marks().length,
+                (listing()?.schedules ?? []).filter((s) => s.enabled && isFrequent(s)),
+              )}
           </Text>
         </Column>
       </Ready>
     </Widget>
   )
+}
+
+/** Under the dial: how many runs are on it, and the ones that run all day, which are not. */
+function dayText(marks: number, often: readonly Schedule[]): string {
+  if (!often.length) return marks ? count(marks, 'run') : 'Nothing runs today'
+  if (marks) return `${count(marks, 'run')}, besides ${often.length} all day`
+  return often.length > 2
+    ? `${often.length} schedules run all day`
+    : `${listText(often.map(nameOf))} run${often.length === 1 ? 's' : ''} all day`
 }
 
 // ── Today ───────────────────────────────────────────────────────────────────

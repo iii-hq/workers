@@ -187,8 +187,17 @@ describe('around the clock', () => {
     const marks = host.prop('dial', 'marks') as { id: string; minute: number; label: string }[]
     expect(marks.map((m) => m.minute)).toEqual([180, 180, 540, 540, 900, 960, 1050, 1260, 1260])
     await host.resizeWidget(inst, CELLS.L)
-    expect(read(host, 'dial-said')).toEqual(['9 runs'])
+    expect(read(host, 'dial-said')).toEqual(['9 runs, besides 2 all day'])
     await host.select('dial', marks[4].id)
     expect(read(host, 'dial-said')).toEqual([marks[4].label])
+  })
+
+  it('the ones that run all day are not drawn, and it says so', async () => {
+    await home('day', 'L', {}, cron({ ids: ['poll', 'inventory', 'backup'] }))
+    expect(read(host, 'dial-said')).toEqual(['4 runs, besides 2 all day'])
+    host.dispose()
+    await home('day', 'L', {}, cron({ ids: ['poll', 'inventory'] }))
+    expect(host.prop('dial', 'marks') ?? []).toEqual([])
+    expect(read(host, 'dial-said')).toEqual(['payments::poll and Sync inventory run all day'])
   })
 })

@@ -3,7 +3,7 @@
 import type { Tone } from '@iii-dev/native-ui'
 import type { Run, Runs, Schedule, Window } from './api'
 import { countIn } from './fires'
-import { type Clock, MINUTE, SECOND, tookText } from './time'
+import { type Clock, HOUR, MINUTE, SECOND, tookText } from './time'
 import { isBad, noteOf, stamp, wentText } from './words'
 
 /** A bar is this many times the usual one at most: one run that hung must not flatten the others. */
@@ -68,16 +68,50 @@ export function barsOf(answer: Runs, n: number, clock: Clock, now: number): Bars
           : null,
     ),
     tones: runs.map((r) => (isBad(r.status) ? 'danger' : isSlow(r, usual) ? 'warning' : null)),
-    labels: runs.map((r) => {
-      const time = stamp(clock, r.scheduledAt ?? r.startedAt ?? 0, now)
-      return r.status === 'ok' ? time : `${time}, ${wentText(r).toLowerCase()}`
-    }),
+    // The times under the bars: how each went is in its tone, and in the card under them.
+    labels: runs.map((r) => stamp(clock, r.scheduledAt ?? r.startedAt ?? 0, now)),
     max,
     usual,
     late,
     passed: `${ok.length} of ${ran.length} passed`,
   }
 }
+
+/**
+ * The bars in `n` slots, the empty ones first: one run is drawn as narrow as
+ * one of many, where the next ones will come. `offset` is the slot of run 0.
+ */
+export function slotsOf(bars: Bars, n: number) {
+  const offset = Math.max(0, n - bars.runs.length)
+  const empty = <T>(v: T): T[] => Array.from({ length: offset }, () => v)
+  return {
+    offset,
+    series: [...empty(null), ...bars.seconds],
+    tones: [...empty(null), ...bars.tones],
+    labels: [...empty(''), ...bars.labels],
+  }
+}
+
+/**
+ * A dense schedule's hours, oldest first: each hour from the oldest counted
+ * (at most `n` back) to the one `now` is in, `counted` false for an hour the
+ * log has no count of.
+ */
+export function hoursOf(hours: Runs['hours'], now: number, n: number) {
+  const current = Math.floor(now / HOUR) * HOUR
+  const by = new Map(hours.map((h) => [h.from, h]))
+  const oldest = Math.max(current - (n - 1) * HOUR, Math.min(current, ...hours.map((h) => h.from)))
+  if (!hours.length) return []
+  const out = []
+  for (let from = oldest; from <= current; from += HOUR) {
+    const h = by.get(from)
+    out.push({ from, counted: !!h, ok: h?.ok ?? 0, failed: h?.failed ?? 0 })
+  }
+  return out
+}
+
+/** The title over the bars: how many ran. */
+export const lastRunsText = (n: number): string => (n === 1 ? 'LAST RUN' : n ? `LAST ${n} RUNS` : 'LAST RUNS')
 
 /** How many runs in a row, right before `index`, each took longer than the last: a wall it was coming to. */
 export function slowing(bars: Bars, index: number): number {

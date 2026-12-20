@@ -70,6 +70,18 @@ export function quietStretch(busy: readonly boolean[], nowHour: number): Quiet |
   return best.hours > 1 ? best : null
 }
 
+const startsIn = (window: Window, id: string) => {
+  const f = window.fires.get(id)
+  return !!f && (f.at.length > 0 || f.band !== null)
+}
+
+/** Nothing on the grid starts in the week: unless what is turned off does. */
+function onlyOffText(off: readonly Schedule[]): string {
+  if (!off.length) return 'Nothing starts in these seven days'
+  if (off.length === 1) return `Only ${nameOf(off[0])}, turned off, starts in these seven days`
+  return `Only the ${off.length} turned off start in these seven days`
+}
+
 /** `today 22:00`, `Mon 04:00`. */
 const hourName = (days: readonly { name: string }[], h: number) => {
   const day = Math.floor(h / 24)
@@ -169,7 +181,7 @@ export function week(
     quietText: !quiet
       ? 'No quiet stretch with these schedules'
       : quiet.from === nowHour && quiet.from + quiet.hours === hours.length
-        ? 'Nothing starts in these seven days'
+        ? onlyOffText(listing.schedules.filter((s) => s.enabled && off.has(s.id) && startsIn(window, s.id)))
         : `Longest quiet stretch, ${quiet.hours} h from ${hourName(days, quiet.from)}`,
   }
 }

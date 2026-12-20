@@ -69,6 +69,27 @@ const order = (a: Schedule, b: Schedule) =>
   (nameOf(a) < nameOf(b) ? -1 : 1)
 
 /** The marks of a schedule: each fire, with the state of the runs that did not simply go well. */
+/**
+ * The stretch of a stripe a lane draws: the one it runs in now, else the next,
+ * else the last. A Timeline lane has one band, and one over the gaps between
+ * stretches would say it runs where it does not.
+ */
+function stretchAt(spans: readonly { from: number; to: number }[], now: number): { from: number; to: number } {
+  const span = spans.find((s) => s.to >= now) ?? spans[spans.length - 1]
+  return { from: span.from, to: span.to }
+}
+
+/** Fires one `every` apart as stretches: a longer wait starts another. */
+function stretchesOf(at: readonly number[], every: number): { from: number; to: number }[] {
+  const out = [{ from: at[0], to: at[0] }]
+  for (const t of at.slice(1)) {
+    const last = out[out.length - 1]
+    if (t - last.to <= every) last.to = t
+    else out.push({ from: t, to: t })
+  }
+  return out
+}
+
 function marksOf(f: Fires): TimelineMark[] {
   const special = new Map(f.marks.map((m) => [m.at, m]))
   const marks = f.at.filter((at) => !special.has(at)).map((at): TimelineMark => ({ id: String(at), at }))
@@ -151,12 +172,12 @@ export function tracks(
     if (skip) bad.push(skipMark(skip.at))
     const spans = f.band?.spans
     if (spans?.length) {
-      lane.band = { every: f.band?.everyMs ?? 0, from: spans[0].from, to: spans[spans.length - 1].to }
+      lane.band = { every: f.band?.everyMs ?? 0, ...stretchAt(spans, now) }
       lane.marks = bad
     } else if (marks > MAX_MARKS && f.at.length > 1) {
-      const last = f.at[f.at.length - 1]
       marks -= f.at.length
-      lane.band = { every: (last - f.at[0]) / (f.at.length - 1), from: f.at[0], to: last }
+      const every = Math.min(...f.at.slice(1).map((at, i) => at - f.at[i]))
+      lane.band = { every, ...stretchAt(stretchesOf(f.at, every), now) }
       lane.marks = bad
     } else {
       lane.marks = marksOf(f)
@@ -202,7 +223,7 @@ export function tracks(
 export function dialMarks(listing: Listing, window: Window, hues: ReadonlyMap<string, Hue>, now: number): DialMark[] {
   const { clock } = listing
   const [from, to] = [midnight(clock, now), midnight(clock, now, 1)]
-  const out: (DialMark & { minute: number })[] = []
+  const out: Dot[] = []
   for (const s of listing.schedules) {
     const f = window.fires.get(s.id)
     if (!f || isFrequent(s)) continue
@@ -214,11 +235,60 @@ export function dialMarks(listing: Listing, window: Window, hues: ReadonlyMap<st
       const { hour, minute } = parts(clock, at)
       const by = onRequest.get(at)
       const label = `${nameOf(s)}, ${clockTime(clock, at)}${by === undefined ? '' : `, ${skippedText(by).toLowerCase()}`}`
-      out.push({ id: `${s.id}@${id}`, minute: hour * 60 + minute, hue: hues.get(s.id) ?? 'none', state, label })
+      out.push({
+        id: `${s.id}@${id}`,
+        minute: hour * 60 + minute,
+        hue: hues.get(s.id) ?? 'none',
+        state,
+        label,
+        name: nameOf(s),
+        schedule: s.id,
+      })
     }
   }
-  return out.sort((a, b) => a.minute - b.minute).slice(0, MAX_DIAL_MARKS)
+  return fitDial(out.sort((a, b) => a.minute - b.minute))
 }
+
+type Dot = DialMark & { minute: number; name: string; schedule: string }
+
+/** The worst first: a dot that stands for several runs is as bad as the worst of them. */
+const WORST: readonly (DialMark['state'] | undefined)[] = ['failed', 'missed', 'running', 'ok', undefined]
+
+/**
+ * At most the dial's marks, with every run in one: past them, a schedule's
+ * runs a few minutes apart become one dot, then those of all the schedules.
+ */
+function fitDial(dots: readonly Dot[]): DialMark[] {
+  const plain = ({ name: _, schedule: __, ...mark }: Dot): DialMark => mark
+  if (dots.length <= MAX_DIAL_MARKS) return dots.map(plain)
+  for (const together of [false, true]) {
+    for (const step of together ? [1, 5, 15, 30, 60, 180] : [5, 15, 30, 60, 180]) {
+      const groups = new Map<string, Dot[]>()
+      for (const d of dots) {
+        const key = `${together ? '' : d.schedule}@${Math.floor(d.minute / step)}`
+        groups.set(key, [...(groups.get(key) ?? []), d])
+      }
+      if (groups.size > MAX_DIAL_MARKS && !(together && step === 180)) continue
+      return [...groups.values()]
+        .map((all): DialMark => {
+          if (all.length === 1) return plain(all[0])
+          const [first] = all
+          const last = all[all.length - 1]
+          const names = [...new Set(all.map((d) => d.name))]
+          const hue = new Set(all.map((d) => d.hue)).size === 1 ? first.hue : 'none'
+          const state = WORST.find((w) => all.some((d) => d.state === w))
+          const span = `${two(Math.floor(first.minute / 60))}:${two(first.minute % 60)} to ${two(Math.floor(last.minute / 60))}:${two(last.minute % 60)}`
+          const who =
+            names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : listText(names)
+          return { id: first.id, minute: first.minute, hue, state, label: `${who}, ${all.length} runs from ${span}` }
+        })
+        .sort((a, b) => a.minute - b.minute)
+    }
+  }
+  return dots.slice(0, MAX_DIAL_MARKS).map(plain)
+}
+
+const two = (n: number) => String(n).padStart(2, '0')
 
 /** The runs still to come today, and the ones that went wrong: the tracks widget's badge. */
 export function leftToday(listing: Listing, window: Window, now: number): { left: number; failed: number } {

@@ -149,7 +149,7 @@ describe('the schedule', () => {
       'Skipped on request',
       'iii app asked for it not to run. Nothing was called.',
     ])
-    expect(host.prop('bars', 'tones')).toEqual([null])
+    expect((host.prop('bars', 'tones') as unknown[]).at(-1)).toBeNull()
   })
 
   it('one the run before it was still going at is told apart', async () => {
