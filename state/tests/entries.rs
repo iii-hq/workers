@@ -36,6 +36,7 @@ fn page(after: Option<String>, limit: usize) -> EntriesPage {
         prefix: None,
         keys: None,
         limit,
+        reverse: false,
     }
 }
 
@@ -110,6 +111,45 @@ async fn pages_hold_every_lasting_key_once_while_others_come_and_go() {
 }
 
 #[tokio::test]
+async fn reverse_pages_hold_every_key_once_the_greatest_first() {
+    for (name, adapter) in adapters().await {
+        let scope = unique("reverse");
+        for n in 0..23 {
+            adapter
+                .set(&scope, &format!("k{n:02}"), json!(n))
+                .await
+                .unwrap();
+        }
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let read = adapter
+                .entries(
+                    &scope,
+                    &EntriesPage {
+                        reverse: true,
+                        ..page(cursor, 5)
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(read.total, 23, "{name}");
+            seen.extend(read.entries.iter().map(|entry| entry.key.clone()));
+            let Some(next) = read.next_cursor else { break };
+            assert_eq!(
+                Some(&next),
+                seen.last(),
+                "{name}: the cursor is the last key given"
+            );
+            cursor = Some(next);
+        }
+        let expected: Vec<String> = (0..23).rev().map(|n| format!("k{n:02}")).collect();
+        assert_eq!(seen, expected, "{name}");
+        clear(&adapter, &scope).await;
+    }
+}
+
+#[tokio::test]
 async fn a_prefix_selects_keys_and_total_counts_them() {
     for (name, adapter) in adapters().await {
         let scope = unique("prefix");
@@ -121,6 +161,7 @@ async fn a_prefix_selects_keys_and_total_counts_them() {
             prefix: Some(prefix.to_owned()),
             keys: None,
             limit,
+            reverse: false,
         };
         let first = adapter
             .entries(&scope, &read("order/", None, 2))
@@ -165,6 +206,7 @@ async fn named_keys_are_read_without_the_others() {
             prefix: None,
             keys: Some(keys.iter().map(|key| key.to_string()).collect()),
             limit: keys.len().max(1),
+            reverse: false,
         };
         let read = |page: EntriesPage| {
             let (adapter, scope) = (adapter.clone(), scope.clone());

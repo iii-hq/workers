@@ -56,7 +56,7 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::list` | `{ scope }` | flat array of every value in the scope | — |
 | `state::list_keys` | `{ scope }` | `{ keys }` — the keys stored in the scope, adapter order (additive; no builtin counterpart — added for the console state UI, whose per-item navigation `state::list`'s values-only shape cannot drive) | — |
 | `state::list_groups` | `{}` | `{ groups }` — sorted, deduplicated scope names | — |
-| `state::entries` | `{ scope, cursor?, limit?, prefix?, keys? }` — `cursor` is the previous page's `next_cursor`; `limit` defaults to 100, at most 500; `prefix` selects the keys that start with it; `keys` names them, at most 500 | `{ entries: [{ key, value }], next_cursor?, total, order? }` — one page in byte order of the keys (see [Reading a scope](#reading-a-scope)) | — |
+| `state::entries` | `{ scope, cursor?, limit?, prefix?, keys?, reverse? }` — `cursor` is the previous page's `next_cursor`; `limit` defaults to 100, at most 500; `prefix` selects the keys that start with it; `keys` names them, at most 500; `reverse` gives the greatest keys first | `{ entries: [{ key, value }], next_cursor?, total, order? }` — one page in byte order of the keys, or the reverse (see [Reading a scope](#reading-a-scope)) | — |
 | `state::scopes` | `{}` | `{ scopes: [{ name, keys }] }` — every scope with its number of keys, sorted by name | — |
 | `state::watchers` | `{ scope, key? }` — without `key`, whoever listens to any key of the scope | `{ watchers: [{ target, worker?, label?, exact }], total }` — the functions a write would reach, at most 100 (see [Who reacts to a key](#who-reacts-to-a-key)) | — |
 | `state::scope-options` | `{}` | `{ options: [{ value, label, detail }] }` — the 64 scopes with the most keys, as the options of a widget's parameter (internal; see [Native app](#native-app)) | — |
@@ -75,7 +75,8 @@ group listings, and never emit their bookkeeping writes as state events.
 `state::entries` returns both, in pages:
 
 - The order is the keys' byte order, and a page starts after the key its
-  cursor names. A key that stays in the scope the whole time comes exactly
+  cursor names; with `reverse`, the greatest keys first, and a page starts
+  below that key. A key that stays in the scope the whole time comes exactly
   once, whatever is written or deleted between two pages.
 - A page ends at `limit` entries or at about 1 MB of JSON, never inside a
   value. A value larger than that comes alone, whole.

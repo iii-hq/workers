@@ -1188,6 +1188,7 @@ mod test {
             prefix: None,
             keys: None,
             limit: 10,
+            reverse: false,
         };
         let read = again.entries("s", &page).await.unwrap().order.unwrap();
         assert_eq!(read, ahead, "everything before it is in the page");

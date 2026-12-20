@@ -118,6 +118,9 @@ pub struct StateEntriesInput {
     /// ones that are not there are left out; `prefix` and `limit` do not count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<String>>,
+    /// The greatest keys first; the cursor goes on below the last key given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
 }
 
 /// One key of a scope with its value.
@@ -134,7 +137,7 @@ pub struct StateEntry {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct StateEntriesResult {
-    /// The page, in byte order of the keys.
+    /// The page, in byte order of the keys, or the reverse with `reverse`.
     pub entries: Vec<StateEntry>,
     /// Pass it as `cursor` for the next page. Absent on the last one.
     #[serde(skip_serializing_if = "Option::is_none")]

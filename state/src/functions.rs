@@ -769,6 +769,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         prefix: input.prefix.filter(|_| named.is_none()),
                         keys: input.keys.map(|keys| keys.into_iter().collect()),
                         limit: named.unwrap_or(limit).clamp(1, entries::MAX_LIMIT),
+                        reverse: input.reverse,
                     };
                     ctx.adapter.entries(&input.scope, &page).await.map_err(|e| {
                         Error::Handler(format!("ENTRIES_ERROR: Failed to read entries: {e}"))
@@ -779,8 +780,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 "Read the keys of a state scope with their values, one page at a time in key \
                  order. Pass `next_cursor` back as `cursor` until it is absent: a key that stays \
                  in the scope comes exactly once, whatever is written meanwhile. A page also \
-                 ends at about 1 MB; `prefix` selects keys by how they start, and `keys` reads \
-                 only the ones it names.",
+                 ends at about 1 MB; `prefix` selects keys by how they start, `keys` reads \
+                 only the ones it names, and `reverse` gives the greatest keys first.",
             ),
         );
     }

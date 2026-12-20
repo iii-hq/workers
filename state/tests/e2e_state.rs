@@ -427,6 +427,37 @@ async fn entries_page_a_scope_and_scopes_count_it() {
         last,
         json!({"entries": [{"key": "order/2", "value": {"total": 2}}], "total": 3})
     );
+    let newest = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "limit": 2, "reverse": true}),
+    )
+    .await
+    .map(timeless)
+    .expect("the greatest keys first");
+    assert_eq!(
+        newest,
+        json!({
+            "entries": [
+                {"key": "order/2", "value": {"total": 2}},
+                {"key": "order/1", "value": {"total": 1}},
+            ],
+            "next_cursor": "order/1",
+            "total": 3,
+        })
+    );
+    let oldest = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "reverse": true, "cursor": newest["next_cursor"]}),
+    )
+    .await
+    .map(timeless)
+    .expect("the page below");
+    assert_eq!(
+        oldest,
+        json!({"entries": [{"key": "note", "value": null}], "total": 3})
+    );
     let by_prefix = call(
         &iii,
         "state::entries",

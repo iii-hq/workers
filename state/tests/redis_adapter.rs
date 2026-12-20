@@ -270,6 +270,7 @@ async fn places_grow_on_every_worker_whatever_the_servers_clock_does() {
         prefix: None,
         keys: None,
         limit: 10,
+        reverse: false,
     };
     assert_eq!(two.entries(&scope, &page).await.unwrap().order, Some(ahead));
     let set = two.set(&scope, "k", json!(2)).await.unwrap();
@@ -332,6 +333,7 @@ async fn a_redis_user_without_the_order_key_still_writes() {
         prefix: None,
         keys: None,
         limit: 10,
+        reverse: false,
     };
     assert_eq!(adapter.entries(&scope, &page).await.unwrap().order, None);
     adapter.delete(&scope, "k").await.unwrap();
@@ -394,6 +396,7 @@ async fn a_redis_user_without_the_clock_still_writes() {
         prefix: None,
         keys: None,
         limit: 10,
+        reverse: false,
     };
     let read = adapter.entries(&scope, &page).await.unwrap();
     assert_eq!((read.total, read.order), (1, None));

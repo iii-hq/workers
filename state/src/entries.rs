@@ -1,9 +1,10 @@
 //! One page of a scope for `state::entries`: which keys it holds and how many
 //! of them fit. Shared by the adapters, so both page the same way.
 //!
-//! A page is a range of keys in byte order, and the cursor is the last key it
-//! covered. Keys written or deleted between two pages therefore never move the
-//! others: a key that is there the whole time comes exactly once.
+//! A page is a range of keys in byte order, or in the reverse order, and the
+//! cursor is the last key it covered. Keys written or deleted between two pages
+//! therefore never move the others: a key that is there the whole time comes
+//! exactly once.
 
 use std::collections::BTreeSet;
 
@@ -28,17 +29,20 @@ const ENTRY_OVERHEAD: usize = 18;
 /// What to read: keys after `after` that start with `prefix`, at most `limit`.
 #[derive(Debug, Clone, Default)]
 pub struct EntriesPage {
+    /// The cursor: the last key of the page before, in the page's order.
     pub after: Option<String>,
     pub prefix: Option<String>,
     /// Only these, found without going over the scope's other keys.
     pub keys: Option<BTreeSet<String>>,
     pub limit: usize,
+    /// The greatest keys first, and `after` is a key the page goes below.
+    pub reverse: bool,
 }
 
 /// The keys of one page, before any value is measured.
 #[derive(Debug, PartialEq)]
 pub struct Selection<'a, T> {
-    /// In byte order of the keys.
+    /// In byte order of the keys, or the reverse.
     pub picked: Vec<(&'a str, T)>,
     /// Whether matching keys follow the last one picked.
     pub more: bool,
@@ -57,16 +61,30 @@ impl EntriesPage {
                 continue;
             }
             total += 1;
-            if self.after.as_deref().is_none_or(|after| key > after) {
+            let beyond = |after: &str| {
+                if self.reverse {
+                    key < after
+                } else {
+                    key > after
+                }
+            };
+            if self.after.as_deref().is_none_or(beyond) {
                 picked.push((key, item));
             }
         }
+        let order = |a: &(&str, T), b: &(&str, T)| {
+            if self.reverse {
+                b.0.cmp(a.0)
+            } else {
+                a.0.cmp(b.0)
+            }
+        };
         let more = picked.len() > self.limit;
         if more {
-            picked.select_nth_unstable_by(self.limit, |a, b| a.0.cmp(b.0));
+            picked.select_nth_unstable_by(self.limit, order);
             picked.truncate(self.limit);
         }
-        picked.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        picked.sort_unstable_by(order);
         Selection {
             picked,
             more,
@@ -117,6 +135,7 @@ mod tests {
             prefix: prefix.map(str::to_owned),
             keys: None,
             limit,
+            reverse: false,
         }
     }
 
@@ -143,6 +162,34 @@ mod tests {
         assert_eq!(keys(&matching), ["a/1", "a/2", "a/3"]);
         assert!(!matching.more, "exactly a full page has nothing after it");
         assert_eq!(matching.total, 3, "with a prefix, total counts its matches");
+    }
+
+    #[test]
+    fn a_reverse_page_is_the_greatest_keys_first_below_the_cursor() {
+        let stored = ["b", "a/2", "c", "a/1", "a/3", "é", "B"];
+        let all = || stored.iter().map(|key| (*key, ()));
+        let back = |after: Option<&str>, prefix: Option<&str>, limit| EntriesPage {
+            reverse: true,
+            ..page(after, prefix, limit)
+        };
+
+        let first = back(None, None, 3).select(all());
+        assert_eq!(keys(&first), ["é", "c", "b"]);
+        assert!(first.more);
+        assert_eq!(first.total, 7);
+
+        let rest = back(Some("b"), None, 10).select(all());
+        assert_eq!(keys(&rest), ["a/3", "a/2", "a/1", "B"]);
+        assert!(!rest.more);
+
+        let matching = back(Some("a/3"), Some("a/"), 1).select(all());
+        assert_eq!(keys(&matching), ["a/2"]);
+        assert!(matching.more);
+        assert_eq!(matching.total, 3);
+        assert_eq!(
+            keys(&back(Some(""), None, 9).select(all())),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]
