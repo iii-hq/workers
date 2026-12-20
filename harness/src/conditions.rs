@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn stored_conditions_stay_inside_the_frozen_capability() {
         let policy = CompiledPolicy::from(Some(&FunctionPolicy {
-            allow: vec!["state::*".into(), "harness::*".into()],
+            allow: vec!["state::*".into(), "harness::*".into(), "cron::*".into()],
             deny: vec!["state::delete".into()],
             expose: Default::default(),
         }));
@@ -250,5 +250,10 @@ mod tests {
         assert!(condition_allowed(&policy, "state::delete").is_err());
         assert!(condition_allowed(&policy, "shell::run").is_err());
         assert!(condition_allowed(&policy, "harness::state::set").is_err());
+        // Checked in a turn, against what the schedule calls.
+        assert!(condition_allowed(&policy, "cron::schedules::list").is_ok());
+        for id in crate::schedules::CHECKED {
+            assert!(condition_allowed(&policy, id).is_err(), "{id}");
+        }
     }
 }

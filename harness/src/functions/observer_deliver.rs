@@ -1723,6 +1723,24 @@ mod tests {
         );
     }
 
+    /// Prevents: a binding stored before the harness checked schedules making
+    /// one that nothing checks, even inside its frozen capability.
+    #[test]
+    fn a_stored_binding_makes_no_schedule() {
+        use crate::types::turn::FunctionPolicy;
+        let mut b = wake_binding("state::on-changed");
+        b.capability = Some(FunctionPolicy {
+            allow: vec!["*".into()],
+            deny: vec![],
+            expose: Default::default(),
+        });
+        for id in crate::schedules::CHECKED {
+            let err = call_allowed(&b, id).unwrap_err();
+            assert!(err.contains("from its turn"), "{id}: {err}");
+        }
+        assert!(call_allowed(&b, "cron::schedules::list").is_ok());
+    }
+
     /// Prevents: a stored binding firing workflow::start without the pre-call
     /// hook that stamps the caller's folder, even inside its frozen capability.
     #[test]
