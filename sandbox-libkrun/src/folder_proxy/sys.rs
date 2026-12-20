@@ -13,7 +13,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(super) use macos::{O_PATH, open, stat};
+pub(super) use macos::{O_PATH, no_inherited_acl, open, stat};
 
 /// The object itself, not its data. Linux: `O_PATH`. macOS has none: see
 /// `macos::O_PATH`.

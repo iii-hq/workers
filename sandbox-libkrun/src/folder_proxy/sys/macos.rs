@@ -187,6 +187,68 @@ pub(in crate::folder_proxy) fn open(
     held.ok_or(libc::EXDEV)
 }
 
+#[allow(non_camel_case_types)]
+type acl_t = *mut libc::c_void;
+/// `<sys/acl.h>`.
+const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+const ACL_FIRST_ENTRY: libc::c_int = 0;
+
+// libSystem (`acl(3)`); the `libc` crate has no bindings for them.
+unsafe extern "C" {
+    fn acl_init(count: libc::c_int) -> acl_t;
+    fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> acl_t;
+    fn acl_set_fd_np(fd: libc::c_int, acl: acl_t, kind: libc::c_int) -> libc::c_int;
+    fn acl_get_entry(
+        acl: acl_t,
+        entry_id: libc::c_int,
+        entry: *mut *mut libc::c_void,
+    ) -> libc::c_int;
+    fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+}
+
+/// Whether `fd` has an entry in its extended access control list. No name
+/// lookup (the proxy has no IPC): only whether an entry is there.
+fn has_acl(fd: BorrowedFd<'_>) -> Result<bool, Errno> {
+    // SAFETY: a live descriptor; the result is checked before use.
+    let acl = unsafe { acl_get_fd_np(fd.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return match errno() {
+            libc::ENOENT | libc::ENOTSUP | libc::EOPNOTSUPP => Ok(false),
+            e => Err(e),
+        };
+    }
+    let mut entry = std::ptr::null_mut();
+    // SAFETY: a live list and a writable entry pointer.
+    let found = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+    // SAFETY: the list `acl_get_fd_np` returned, freed once.
+    unsafe { acl_free(acl) };
+    Ok(found)
+}
+
+/// Review G6 L8: what the proxy makes takes no access control entry from
+/// its folder. An inherited entry (`file_inherit`, `directory_inherit` on a
+/// folder of the grant) could let another user write it; the mode is the
+/// only rule. The list is cleared, then read again. Fail closed: `EACCES`.
+pub(in crate::folder_proxy) fn no_inherited_acl(fd: BorrowedFd<'_>) -> Result<(), Errno> {
+    if !has_acl(fd)? {
+        return Ok(());
+    }
+    // SAFETY: a new empty list, freed below.
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return Err(errno());
+    }
+    // SAFETY: a live descriptor and a live list.
+    let set = unsafe { acl_set_fd_np(fd.as_raw_fd(), empty, ACL_TYPE_EXTENDED) };
+    let set = if set == 0 { Ok(()) } else { Err(errno()) };
+    // SAFETY: the list `acl_init` returned, freed once.
+    unsafe { acl_free(empty) };
+    match set.and_then(|()| has_acl(fd)) {
+        Ok(false) => Ok(()),
+        _ => Err(libc::EACCES),
+    }
+}
+
 /// `fstat(fd)`: never follows a link (the fd is the object).
 pub(in crate::folder_proxy) fn stat(fd: BorrowedFd<'_>) -> Result<Stat, Errno> {
     let st = fstat(fd)?;

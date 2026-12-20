@@ -302,6 +302,37 @@ pub(super) fn recorded(stage: &File, name: &str) -> Result<Option<Option<Identit
     Ok(Some(serde_json::from_slice(&data).ok()))
 }
 
+/// Whether every helper recorded in the staging folder `stage` is gone.
+/// No VMM record (Linux, or a run that spawned no VMM: the boot owner
+/// makes the record before the spawn) passes as no proxy record does.
+fn helpers_ended(stage: &File) -> Result<(), Held> {
+    for name in [PROXY, BOOT, VMM] {
+        let helper = match recorded(stage, name)? {
+            None => continue,
+            Some(None) => return Err(Held::Unproved("a helper of its run was not recorded")),
+            Some(Some(helper)) => helper,
+        };
+        match helper.life() {
+            Life::Rebooted | Life::Gone => (),
+            Life::Alive => return Err(Held::Helper(helper.pid)),
+            Life::Unknown => return Err(Held::Unproved("a helper of its run cannot be checked")),
+        }
+    }
+    Ok(())
+}
+
+/// macOS (P48): whether the folder proxy, boot owner and VMM recorded in
+/// the run's staging folder `stage` are all gone, the drain proof of a run
+/// with no cgroup. The adapter's stop checks it before it releases the
+/// run's claim.
+#[cfg(sealed_hvf)]
+pub(in crate::worker_vm) fn helpers_gone(stage: &Path) -> bool {
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    nix::fcntl::open(stage, flags, Mode::empty())
+        .map(File::from)
+        .is_ok_and(|stage| helpers_ended(&stage).is_ok())
+}
+
 /// Whether the run of the claim of `generation` for VM `vm` is over: its
 /// staging folder, if the claim is released, else why it is kept.
 pub(super) fn run_over(base: &Path, vm: &str, generation: Uuid) -> Result<PathBuf, Held> {
@@ -332,20 +363,7 @@ pub(super) fn run_over(base: &Path, vm: &str, generation: Uuid) -> Result<PathBu
         Life::Alive => return Err(Held::Owner(owner.pid)),
         Life::Unknown => return Err(Held::Unproved("its adapter process cannot be checked")),
     }
-    // No VMM record (Linux, or a run that spawned no VMM: the boot owner
-    // makes the record before the spawn) passes as no proxy record does.
-    for name in [PROXY, BOOT, VMM] {
-        let helper = match recorded(&stage, name)? {
-            None => continue,
-            Some(None) => return Err(Held::Unproved("a helper of its run was not recorded")),
-            Some(Some(helper)) => helper,
-        };
-        match helper.life() {
-            Life::Rebooted | Life::Gone => (),
-            Life::Alive => return Err(Held::Helper(helper.pid)),
-            Life::Unknown => return Err(Held::Unproved("a helper of its run cannot be checked")),
-        }
-    }
+    helpers_ended(&stage)?;
     // The boot owner is gone: its witnesses are final. macOS: no cgroup and
     // no jail; the VMM cannot fork, so its record above is the drain proof.
     #[cfg(target_os = "linux")]

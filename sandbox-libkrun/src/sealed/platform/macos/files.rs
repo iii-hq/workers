@@ -8,7 +8,7 @@
 use crate::sealed::mounts::ObjectIdentity;
 use std::ffi::{CStr, OsStr};
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -239,10 +239,20 @@ enum Access {
 /// A grant that holds a protected folder of the account (a grant of the
 /// home, for example) probes that folder too: the folder proxy reads in it
 /// later, and must never meet a prompt there.
+///
+/// A path the admission refuses anyway (not absolute, a `.`, `..` or `.iii`
+/// part, under `/dev` or on `devfs`) is never probed: an open of
+/// `/dev/fd/N` would act on this process's own descriptor.
 pub(in crate::sealed::platform) fn privacy_refusal(path: &Path) -> io::Result<Option<String>> {
+    if !probe_allowed(path)? {
+        return Ok(None);
+    }
     let mut paths = vec![path.to_path_buf()];
     if let Some(home) = account_home() {
-        paths.extend(protected_below(path, &home));
+        match protected_below(path, &resolved_home(&home)) {
+            Ok(below) => paths.extend(below),
+            Err(folder) => return Ok(Some(app_data_text(&folder))),
+        }
     }
     for path in paths {
         let text = match probe(path.clone(), PRIVACY_PROBE, touch)? {
@@ -260,21 +270,146 @@ pub(in crate::sealed::platform) fn privacy_refusal(path: &Path) -> io::Result<Op
     Ok(None)
 }
 
-/// The protected folders of the account at or under `path` (they exist;
-/// their own metadata needs no privacy right). Absolute paths compare as
-/// written: the probe of `path` itself covers any other spelling.
-fn protected_below(path: &Path, home: &Path) -> Vec<PathBuf> {
-    [
-        "Desktop",
-        "Documents",
-        "Downloads",
-        "Library/Mobile Documents",
-        "Library/CloudStorage",
-    ]
-    .into_iter()
-    .map(|p| home.join(p))
-    .filter(|p| p.starts_with(path) && p != path && std::fs::symlink_metadata(p).is_ok())
-    .collect()
+/// The admission's own path rule (`plain_names`), before any probe: an
+/// absolute path of plain names, no `.iii` part, not under `/dev`, and its
+/// folder on no `devfs` or `fdesc` (a link to `/dev` on the way). A folder
+/// that is not there needs no probe (admission refuses it); any other
+/// `statfs` error is the check's error, never a pass.
+fn probe_allowed(path: &Path) -> io::Result<bool> {
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return Ok(false);
+    }
+    let mut names = 0;
+    for part in parts {
+        match part {
+            Component::Normal(name) if !iii_name(name.as_bytes()) => names += 1,
+            _ => return Ok(false),
+        }
+        if names == 1 && part.as_os_str() == "dev" {
+            return Ok(false);
+        }
+    }
+    let Some(folder) = path.parent().filter(|_| names > 0) else {
+        return Ok(false);
+    };
+    let Ok(folder) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+        return Ok(false);
+    };
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: a C string and a writable statfs buffer read only on success.
+    if unsafe { libc::statfs(folder.as_ptr(), fs.as_mut_ptr()) } != 0 {
+        let err = io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTDIR) => Ok(false),
+            _ => Err(err),
+        };
+    }
+    // SAFETY: statfs succeeded; the kernel ends the name with a NUL.
+    let kind = unsafe { CStr::from_ptr(fs.assume_init_ref().f_fstypename.as_ptr()) };
+    Ok(!matches!(kind.to_bytes(), b"devfs" | b"fdesc"))
+}
+
+/// Where a protected folder of the account is, under its home.
+const PROTECTED: [&str; 12] = [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library/Mobile Documents",
+    "Library/CloudStorage",
+    // Full Disk Access class: `EPERM` at once, no prompt.
+    "Library/Mail",
+    "Library/Messages",
+    "Library/Safari",
+    "Library/Calendars",
+    "Library/Application Support/AddressBook",
+    "Library/Application Support/com.apple.TCC",
+    "Pictures/Photos Library.photoslibrary",
+];
+/// Folders whose own listing is open, but whose children (one per app or
+/// app group) macOS guards as other apps' data (macOS 14+), each with its
+/// own prompt: no probe can stand for all of them, so a grant that holds one
+/// is refused. A grant inside one is probed itself.
+const APP_DATA: [&str; 2] = ["Library/Containers", "Library/Group Containers"];
+
+/// The protected folders of the account at or under `path`, by identity:
+/// `/users/x` and `/System/Volumes/Data/Users/x` hold `~/Documents` as
+/// `/Users/x` does. A folder is held when `path` is it or a folder on its
+/// `..` chain; a chain that cannot be read counts as held. Only existing
+/// folders count; their own metadata, and their parent's (never a protected
+/// folder), need no privacy right. `Err` names an `APP_DATA` folder the
+/// grant holds. A grant under a protected folder is the probe of the grant
+/// itself: macOS guards the object, whatever its spelling.
+fn protected_below(path: &Path, home: &Path) -> Result<Vec<PathBuf>, PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(grant) = std::fs::symlink_metadata(path) else {
+        return Ok(Vec::new());
+    };
+    if !grant.is_dir() {
+        return Ok(Vec::new());
+    }
+    let grant = (grant.dev(), grant.ino());
+    let mut found = Vec::new();
+    for rel in PROTECTED.iter().chain(&APP_DATA).copied() {
+        let folder = home.join(rel);
+        let Ok(meta) = std::fs::symlink_metadata(&folder) else {
+            continue;
+        };
+        let id = (meta.dev(), meta.ino());
+        let held = id == grant
+            || folder
+                .parent()
+                .is_some_and(|up| lineage(up).map_or(true, |chain| chain.contains(&grant)));
+        if !meta.is_dir() || !held {
+            continue;
+        }
+        if APP_DATA.contains(&rel) {
+            return Err(folder);
+        }
+        if id != grant {
+            // The grant itself: its own probe covers it.
+            found.push(folder);
+        }
+    }
+    Ok(found)
+}
+
+/// `home` with its links resolved (a home may be `/Users/x ->
+/// /Volumes/Homes/x`), so the `..` walk of its folders, which never
+/// follows a link, can run; as given when it cannot be resolved.
+fn resolved_home(home: &Path) -> PathBuf {
+    home.canonicalize().unwrap_or_else(|_| home.to_path_buf())
+}
+
+/// The refusal of a grant that holds other apps' data.
+fn app_data_text(folder: &Path) -> String {
+    format!(
+        "the grant holds {}, where macOS protects (TCC) the data of each other app with its \
+         own privacy prompt: grant a folder that does not hold it",
+        folder.display()
+    )
+}
+
+/// `dir` and every folder on its `..` chain to `/`, by identity. Opened
+/// for search only, never through a link.
+fn lineage(dir: &Path) -> io::Result<Vec<ObjectIdentity>> {
+    use nix::fcntl::{OFlag, open, openat};
+    use nix::sys::stat::Mode;
+    let flags = OFlag::from_bits_retain(libc::O_SEARCH | libc::O_NOFOLLOW_ANY) | OFlag::O_CLOEXEC;
+    let mut here = open(dir, flags, Mode::empty())?;
+    let id = |fd: &std::os::fd::OwnedFd| fstat(fd.as_fd()).map(|st| (st.st_dev as u64, st.st_ino));
+    let mut chain = vec![id(&here)?];
+    // A path holds at most PATH_MAX / 2 parts.
+    for _ in 0..libc::PATH_MAX / 2 {
+        let up = openat(&here, "..", flags, Mode::empty())?;
+        let up_id = id(&up)?;
+        if chain.last() == Some(&up_id) {
+            return Ok(chain);
+        }
+        chain.push(up_id);
+        here = up;
+    }
+    Err(io::Error::other("no top folder above the folder"))
 }
 
 /// `access` on a thread of its own; `NoAnswer` when it does not end in
@@ -307,7 +442,7 @@ fn probe(path: PathBuf, deadline: Duration, access: fn(&Path) -> Access) -> io::
 
 /// What macOS privacy guards: the metadata, a folder's listing, a file's
 /// bytes. Only a folder or a regular file is read; never a special file (an
-/// open could block or act), and never through a final link.
+/// open could block or act), and never through a link (`O_NOFOLLOW_ANY`).
 fn touch(path: &Path) -> Access {
     use std::os::unix::fs::OpenOptionsExt;
     let found = |r: io::Result<()>| match r {
@@ -319,16 +454,19 @@ fn touch(path: &Path) -> Access {
         Ok(meta) => meta,
         Err(e) => return found(Err(e)),
     };
+    let open = |flags: libc::c_int| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY)
+            .open(path)
+    };
     if meta.is_dir() {
-        found(std::fs::read_dir(path).and_then(|mut d| d.next().transpose().map(drop)))
+        found(open(libc::O_DIRECTORY).and_then(|dir| {
+            let mut dir = nix::dir::Dir::from_fd(dir.into()).map_err(io::Error::from)?;
+            dir.iter().next().transpose().map(drop).map_err(Into::into)
+        }))
     } else if meta.is_file() {
-        found(
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-                .open(path)
-                .and_then(|f| std::io::Read::read(&mut &f, &mut [0u8; 1]).map(drop)),
-        )
+        found(open(0).and_then(|f| std::io::Read::read(&mut &f, &mut [0u8; 1]).map(drop)))
     } else {
         Access::Other
     }
@@ -399,6 +537,27 @@ fn protected_class(path: &Path, home: &Path) -> Option<&'static str> {
         (&["downloads"][..], "Downloads"),
         (&["library", "mobile documents"][..], "iCloud Drive"),
         (&["library", "cloudstorage"][..], "a cloud storage folder"),
+        (&["library", "containers"][..], "the data of other apps"),
+        (
+            &["library", "group containers"][..],
+            "the data of other apps",
+        ),
+        (&["library", "mail"][..], "Mail data"),
+        (&["library", "messages"][..], "Messages data"),
+        (&["library", "safari"][..], "Safari data"),
+        (&["library", "calendars"][..], "Calendar data"),
+        (
+            &["library", "application support", "addressbook"][..],
+            "Contacts data",
+        ),
+        (
+            &["library", "application support", "com.apple.tcc"][..],
+            "the privacy settings",
+        ),
+        (
+            &["pictures", "photos library.photoslibrary"][..],
+            "the Photos library",
+        ),
     ]
     .into_iter()
     .find(|(names, _)| first(names))

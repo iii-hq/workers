@@ -30,7 +30,7 @@
 //! kqueue `NOTE_EXIT` watch in place of the pidfd (`proxy/child.rs`).
 
 #[cfg(target_os = "macos")]
-mod child;
+pub(super) mod child;
 
 use super::folder::AdmittedFolder;
 #[cfg(target_os = "linux")]

@@ -319,6 +319,7 @@ fn a_clean_spawn_runs_this_build_and_is_reaped_once() {
         args: &args,
         keep: &[(w.as_fd(), 7)],
         new_group: true,
+        env: &[],
     })
     .unwrap();
     drop(w);
@@ -341,6 +342,7 @@ fn a_clean_spawn_refuses_a_bad_keep_list_before_the_fork() {
             args: &[],
             keep,
             new_group: false,
+            env: &[],
         })
         .map(|_| ())
         .unwrap_err()

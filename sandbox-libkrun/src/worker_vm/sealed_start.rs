@@ -24,6 +24,8 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, timeout_at};
 
 // Folder and exact-file admission (R10), macOS too (R8, agent C1).
+#[cfg(sealed_hvf)]
+mod boot_child;
 #[cfg(any(target_os = "linux", sealed_hvf))]
 mod folder;
 #[cfg(all(
@@ -38,6 +40,16 @@ mod platform_tests;
 mod process;
 #[cfg(any(target_os = "linux", sealed_hvf))]
 mod proxy;
+#[cfg(sealed_hvf)]
+pub(super) use boot_child::{BootChild, CleanLaunch, spawn as spawn_boot};
+
+/// What starts the boot owner. macOS: a clean spawn of this build, resumed
+/// only when its cdhash equals the daemon's (`boot_child`, M1). Elsewhere
+/// a `Command`.
+#[cfg(sealed_hvf)]
+pub(super) type BootLaunch = CleanLaunch;
+#[cfg(not(sealed_hvf))]
+pub(super) type BootLaunch = Command;
 pub(super) use process::Process;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -344,7 +356,7 @@ fn split(readiness: Result<Backend, Vec<String>>) -> (Option<Vec<String>>, Optio
     }
 }
 
-fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
+fn boot_command(ends: handoff::BootEndpoints) -> io::Result<BootLaunch> {
     #[cfg(target_os = "linux")]
     let dev_key = crate::sealed::door::dev_key_env();
     #[cfg(not(target_os = "linux"))]
@@ -352,7 +364,26 @@ fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
     boot_command_with(ends, dev_key)
 }
 
+/// macOS: a clean spawn of this build with an empty environment; in test
+/// and dev builds the P42 watchdog knob passes on.
+#[cfg(sealed_hvf)]
+fn boot_command_with(
+    ends: handoff::BootEndpoints,
+    dev_key: Option<(&'static str, std::ffi::OsString)>,
+) -> io::Result<BootLaunch> {
+    let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = dev_key
+        .into_iter()
+        .map(|(key, value)| (key.into(), value))
+        .collect();
+    #[cfg(debug_assertions)]
+    if let Some(mib) = std::env::var_os(crate::sealed::limits::OVERHEAD_ENV) {
+        env.push((crate::sealed::limits::OVERHEAD_ENV.into(), mib));
+    }
+    Ok(CleanLaunch { ends, env })
+}
+
 /// [`boot_command`] with the dev key variable to pass (`None`: none).
+#[cfg(not(sealed_hvf))]
 fn boot_command_with(
     ends: handoff::BootEndpoints,
     dev_key: Option<(&'static str, std::ffi::OsString)>,
@@ -370,12 +401,6 @@ fn boot_command_with(
     crate::sealed::door::attach_vmm_image(cmd.as_std_mut());
     if let Some((key, value)) = dev_key {
         cmd.env(key, value);
-    }
-    // P42 test knob (macOS, test and dev builds only): the boot owner runs
-    // the watchdog and has a clean environment.
-    #[cfg(all(debug_assertions, sealed_hvf))]
-    if let Some(mib) = std::env::var_os(crate::sealed::limits::OVERHEAD_ENV) {
-        cmd.env(crate::sealed::limits::OVERHEAD_ENV, mib);
     }
     Ok(cmd)
 }
@@ -616,7 +641,7 @@ impl WorkerVms {
         &self,
         req: WorkerStartSealedRequest,
         select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
-        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
+        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<BootLaunch> + Send + 'static,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
         let receipt = self.tracked_start(req, select, command).1.await?;
         // The route's caller can die, whatever its token: a run nothing follows
@@ -649,7 +674,7 @@ impl WorkerVms {
     )
     where
         S: FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
-        C: FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
+        C: FnOnce(handoff::BootEndpoints) -> io::Result<BootLaunch> + Send + 'static,
     {
         let (process, waiter) = Process::new();
         let manager = WorkerVms {
@@ -682,7 +707,7 @@ impl WorkerVms {
         &self,
         req: WorkerStartSealedRequest,
         select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
-        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
+        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<BootLaunch> + Send + 'static,
         process: Arc<Process>,
         waiter: process::Waiter,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
@@ -700,7 +725,7 @@ impl WorkerVms {
         &self,
         req: WorkerStartSealedRequest,
         select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
-        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
+        command: impl FnOnce(handoff::BootEndpoints) -> io::Result<BootLaunch> + Send + 'static,
         process: Arc<Process>,
         waiter: process::Waiter,
         unallocated: &mut Option<watch::Sender<process::Completion>>,
@@ -967,8 +992,13 @@ impl WorkerVms {
             };
             let input = plan.encode_frame().map_err(boot_error)?;
             let (parent, ends) = handoff::private_pair().map_err(boot_error)?;
+            #[cfg_attr(sealed_hvf, allow(unused_mut))]
             let mut cmd = command(ends).map_err(boot_error)?;
+            // macOS: a clean child is never killed on drop either.
+            #[cfg(not(sealed_hvf))]
             cmd.kill_on_drop(process::BOOT_KILL_ON_DROP);
+            #[cfg(sealed_hvf)]
+            const _: () = assert!(!process::BOOT_KILL_ON_DROP);
             // Bounded packets on a fresh empty socket, in the plan's order. Queue them
             // before spawn, never let a child pick a label/fd, and keep the admission
             // evidence until reap.

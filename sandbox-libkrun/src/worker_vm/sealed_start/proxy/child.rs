@@ -31,11 +31,12 @@ pub(super) fn spawn(control: UnixStream, tree: UnixStream) -> io::Result<CleanCh
         args: &[],
         keep: &keep,
         new_group: true,
+        env: &[],
     })
 }
 
 /// The exit watch of one unreaped child: readable once it exits.
-pub(super) struct Watch {
+pub(in crate::worker_vm::sealed_start) struct Watch {
     kq: OwnedFd,
     /// The pid until its reap starts: `peek_exit` never names a reused pid.
     pid: Arc<Mutex<Option<libc::pid_t>>>,
@@ -43,7 +44,7 @@ pub(super) struct Watch {
 
 impl Watch {
     /// The watch of `child`, an unreaped child of this process.
-    pub(super) fn of(child: &CleanChild) -> io::Result<Self> {
+    pub(in crate::worker_vm::sealed_start) fn of(child: &CleanChild) -> io::Result<Self> {
         let pid = libc::pid_t::try_from(child.id()).map_err(|_| io::ErrorKind::InvalidInput)?;
         // SAFETY: kqueue takes no arguments; the descriptor is ours.
         let raw = unsafe { libc::kqueue() };
@@ -179,10 +180,10 @@ pub(super) fn peek_exit(watch: &Watch) -> Option<(i32, i32)> {
 }
 
 /// The lease's exit watch (the Linux `Health` over the pidfd).
-pub(super) struct Exited(AsyncFd<OwnedFd>);
+pub(in crate::worker_vm::sealed_start) struct Exited(AsyncFd<OwnedFd>);
 
 impl Exited {
-    pub(super) fn watching(watch: &Watch) -> io::Result<Self> {
+    pub(in crate::worker_vm::sealed_start) fn watching(watch: &Watch) -> io::Result<Self> {
         let kq = watch.kq.try_clone()?;
         // SAFETY: the AsyncFd owns this duplicate until it drops.
         let fd = unsafe { AsyncFd::register_with_interest(kq, tokio::io::Interest::READABLE) }
@@ -196,7 +197,7 @@ impl Exited {
     }
 
     /// Ready once the proxy exited.
-    pub(super) async fn lost(&self) {
+    pub(in crate::worker_vm::sealed_start) async fn lost(&self) {
         // An error of the reactor is a loss too: fail closed.
         let _ = self.0.readable().await;
     }

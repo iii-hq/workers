@@ -77,7 +77,13 @@ pub(crate) fn unavailable() -> Option<String> {
     {
         linux::door_unavailable()
     }
-    #[cfg(not(sealed_vmm_abi))]
+    // macOS: design 3.5 checks 5 (both Seatbelt profiles compile) and 6
+    // (the adapter state folder rules).
+    #[cfg(sealed_hvf)]
+    {
+        macos::start_checks()
+    }
+    #[cfg(not(any(sealed_vmm_abi, sealed_hvf)))]
     None
 }
 
@@ -179,7 +185,16 @@ pub(crate) fn undumpable_first() {
 
 #[cfg(sealed_hvf)]
 pub(crate) fn try_vmm_early() -> Option<i32> {
-    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(VMM_MODE)) {
+    let mode = std::env::args_os().nth(1);
+    // The short child of design 3.5 check 5 (`macos::start_checks`).
+    if mode.as_deref() == Some(std::ffi::OsStr::new(macos::PROFILE_CHECK_MODE)) {
+        // One argument only: any more is no profile (refused).
+        let kind = std::env::args_os()
+            .nth(2)
+            .filter(|_| std::env::args_os().nth(3).is_none());
+        return Some(macos::profile_child(kind.as_deref()));
+    }
+    if mode.as_deref() != Some(std::ffi::OsStr::new(VMM_MODE)) {
         return None;
     }
     // Never print the private plan, arguments, paths, environment or errors.

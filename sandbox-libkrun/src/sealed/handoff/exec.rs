@@ -5,8 +5,11 @@ use super::*;
 use nix::fcntl::FdFlag;
 #[cfg(any(target_os = "linux", sealed_hvf))]
 use std::os::fd::OwnedFd;
+#[cfg(not(sealed_hvf))]
 use tokio::process::Command;
 
+// macOS: the boot owner is a clean spawn (`into_parts` below).
+#[cfg(not(sealed_hvf))]
 impl BootEndpoints {
     /// Attach ONLY the child ends to a fresh, single-use trusted boot command. Pass the
     /// returned (control, mounts) numbers in trusted boot arguments, never worker env or
@@ -31,6 +34,21 @@ impl BootEndpoints {
             });
         }
         Ok(numbers)
+    }
+}
+
+/// macOS: the boot owner is a clean spawn (`platform::spawn_clean`), which
+/// places the two child ends at fixed numbers itself.
+#[cfg(sealed_hvf)]
+impl BootEndpoints {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixDatagram,
+    ) {
+        let Endpoints { control, mounts } = self.0;
+        (control, mounts)
     }
 }
 

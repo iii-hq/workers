@@ -118,6 +118,24 @@ pub struct Lifeline {
     _read: std::os::fd::OwnedFd,
 }
 
+/// macOS clean spawns (`platform::spawn_clean`): a lifeline whose read end
+/// the caller places in the child itself, by number ([`Lifeline::read_end`]).
+#[cfg(target_os = "macos")]
+impl Lifeline {
+    pub fn new() -> std::io::Result<Self> {
+        let (read, write) = new_cloexec_pipe()?;
+        Ok(Self {
+            _write: write,
+            _read: read,
+        })
+    }
+
+    /// The read end, for the child's descriptor list.
+    pub fn read_end(&self) -> std::os::fd::BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self._read)
+    }
+}
+
 /// Create a lifeline pipe and wire `cmd` so the child inherits the read end:
 /// both ends are CLOEXEC in this process (no leak into other children); a
 /// `pre_exec` hook clears CLOEXEC on the read end for THIS child only, and
@@ -161,13 +179,9 @@ fn new_cloexec_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::Own
     }
     // macOS: `platform::pipe` makes both ends under the descriptor lock
     // (P40), closing the window for every spawn that takes that lock too.
-    // Until that body lands (`Unsupported`), pipe then fcntl.
     #[cfg(target_os = "macos")]
-    match crate::sealed::platform::pipe() {
-        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => (),
-        made => return made,
-    }
-    #[cfg(not(target_os = "linux"))]
+    return crate::sealed::platform::pipe();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let (r, w) = nix::unistd::pipe()?;
         set_cloexec(std::os::fd::AsRawFd::as_raw_fd(&r))?;

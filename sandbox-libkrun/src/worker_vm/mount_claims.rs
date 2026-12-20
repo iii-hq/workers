@@ -430,13 +430,13 @@ impl SealedWriteReservation<'_> {
     /// Consume, rather than look up, the slot and its write-generation evidence.
     pub(super) fn spawn_sealed(
         &self,
-        cmd: Command,
+        cmd: impl Into<Launch>,
         process: Arc<sealed_start::Process>,
     ) -> Result<SpawnedVm, SandboxError> {
         let Self { pending, marker } = self;
         pending.owner.spawn_instance(
             &pending.key,
-            cmd,
+            cmd.into(),
             Some(pending.start),
             Some(marker),
             Some(process),

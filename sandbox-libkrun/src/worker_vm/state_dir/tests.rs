@@ -1287,3 +1287,50 @@ fn an_acl_for_others_on_an_adapter_folder_is_refused() {
         "{m}"
     );
 }
+
+/// Review G6 L3: an ACL entry that lets another user write `~/.iii` or a
+/// folder above it refuses the state, as a lax mode does.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_acl_that_lets_others_write_a_host_folder_refuses_it() {
+    let t = private_tempdir();
+    let home = t.path().canonicalize().unwrap().join("home");
+    let iii = home.join(".iii");
+    private_dirs(&iii).unwrap();
+    let acl = |args: &[&str], path: &Path| {
+        let out = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let walk = || {
+        host_walk(&iii, "`~/.iii`", "a folder above `~/.iii`", true)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    };
+    walk().unwrap();
+    for (folder, name) in [(&iii, "`~/.iii`"), (&home, "a folder above `~/.iii`")] {
+        acl(
+            &["+a", "everyone allow add_subdirectory,delete_child"],
+            folder,
+        );
+        let refused = walk();
+        acl(&["-N"], folder);
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains(&format!(
+                "{name} has an access control list (ACL) that lets another user write it"
+            )),
+            "{refused}"
+        );
+    }
+    // Deny entries pass (macOS sets one on every home).
+    acl(&["+a", "everyone deny delete"], &home);
+    walk().unwrap();
+}

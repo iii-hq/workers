@@ -166,8 +166,8 @@ pub(crate) fn fd_lock() -> FdLock {
 // Clean spawn (P36, P37)
 // ---------------------------------------------------------------------------
 
-/// A spawn of this build in one of its hidden modes, with an empty
-/// environment and only the listed descriptors.
+/// A spawn of this build in one of its hidden modes, with only the listed
+/// environment variables and descriptors.
 pub(crate) struct Spawn<'a> {
     /// `argv[1]`: the hidden mode (`__sealed-boot`, `__folder-proxy`,
     /// `__sealed-vmm`).
@@ -184,6 +184,8 @@ pub(crate) struct Spawn<'a> {
     pub(crate) keep: &'a [(BorrowedFd<'a>, RawFd)],
     /// The child leads a new process group (`killpg` ends it all).
     pub(crate) new_group: bool,
+    /// The child's whole environment (`NAME`, value); usually empty.
+    pub(crate) env: &'a [(&'a OsStr, &'a OsStr)],
 }
 
 /// Spawns this exact build (never a path a user can swap in between):

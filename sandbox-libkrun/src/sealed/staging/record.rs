@@ -16,9 +16,8 @@
 //! removes the empty record then ([`VmmRecord::forget`]). Both calls sync
 //! the disk: callers on an async runtime run them in `spawn_blocking`. The spawn also tells the memory watchdog (P42)
 //! which process to sample ([`spawned_vmm`]).
-// R8: the caller is the macOS VMM spawn (agent B1); the integration (gate G3
-// in r8-interfaces.md) removes this line.
-#![allow(dead_code)]
+// Only the macOS VMM spawn uses it: dead code there is an error.
+#![cfg_attr(not(sealed_hvf), allow(dead_code))]
 
 use crate::sealed::platform;
 use nix::fcntl::{OFlag, openat};

@@ -399,7 +399,21 @@ fn spawn_image(
     let mut argv_ptrs: Vec<*mut libc::c_char> =
         argv.iter().map(|a| a.as_ptr().cast_mut()).collect();
     argv_ptrs.push(std::ptr::null_mut());
-    let envp = [std::ptr::null_mut::<libc::c_char>()];
+    let env = spawn
+        .env
+        .iter()
+        .map(|(name, value)| {
+            if name.is_empty() || name.as_bytes().contains(&b'=') {
+                return Err(invalid("an environment name is empty or holds `=`"));
+            }
+            let mut pair = name.as_bytes().to_vec();
+            pair.push(b'=');
+            pair.extend_from_slice(value.as_bytes());
+            CString::new(pair).map_err(|_| invalid("an environment value holds a NUL byte"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut envp: Vec<*mut libc::c_char> = env.iter().map(|e| e.as_ptr().cast_mut()).collect();
+    envp.push(std::ptr::null_mut());
 
     let pid = {
         let _lock = fd_lock();
@@ -492,10 +506,13 @@ fn spawn_image(
     let mut child = match CleanChild::from_pid(pid as u32) {
         Ok(child) => child,
         Err(e) => {
-            // SAFETY: scalar calls on our own unreaped child, if any.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            // Never a pid of 0 or less: `kill` would signal a group.
+            if pid > 0 {
+                // SAFETY: scalar calls on our own unreaped child.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    libc::waitpid(pid, std::ptr::null_mut(), 0);
+                }
             }
             return Err(e);
         }
@@ -777,6 +794,7 @@ mod tests {
             args: &args,
             keep: &[(w.as_fd(), 7)],
             new_group: true,
+            env: &[],
         })
         .unwrap();
         drop(w);
@@ -805,6 +823,7 @@ mod tests {
             args: &args,
             keep,
             new_group: true,
+            env: &[],
         })
         .unwrap()
     }
@@ -869,6 +888,7 @@ mod tests {
                 args: &[],
                 keep,
                 new_group: false,
+                env: &[],
             })
             .unwrap_err()
             .kind()
@@ -976,6 +996,7 @@ mod tests {
                 args: &args,
                 keep: &[(w.as_fd(), 7)],
                 new_group: true,
+                env: &[],
             },
         )
         .unwrap_err();

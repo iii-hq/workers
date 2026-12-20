@@ -456,7 +456,7 @@ pub(super) fn supervise_child(
     waiter: Waiter,
     mut grants: LaunchGrants,
     mut scratch: RemoveOnDrop,
-) -> (Option<tokio::process::ChildStdin>, StopAndReap) {
+) -> (Option<VmStdin>, StopAndReap) {
     let SpawnedVm {
         vm,
         mut child,
@@ -468,7 +468,7 @@ pub(super) fn supervise_child(
         .as_ref()
         .expect("sealed spawn owns a process controller");
     let shutdown = Arc::downgrade(process);
-    let stdin = child.stdin.take();
+    let stdin = child.take_stdin();
     let marker = marker.spawned();
     // On runtime shutdown or an ambiguous wait, retain on-disk state for reconciliation.
     // No live descriptors, leaked allocations or detached cleanup futures are needed.
@@ -564,8 +564,17 @@ pub(super) fn supervise_child(
                 return;
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (escalated, issuer_failed); // No Linux issuer or resource witness on this target.
+        // P48/P49 (macOS, no cgroup): drained only when the recorded proxy,
+        // boot owner and VMM are gone. A proxy that did not drain or a boot
+        // owner that was killed is no proof alone.
+        #[cfg(sealed_hvf)]
+        if let Some(code) = undrained(&staging, issuer_failed, escalated, HELPERS_GONE).await {
+            process.retain(grants);
+            finished.send_replace(Some(Err(code)));
+            return;
+        }
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
+        let _ = (escalated, issuer_failed); // No sealed run on this target.
         drop(grants);
         if remove_entry(&staging).is_err() {
             finished.send_replace(Some(Err("sealed-stop/staging-retire")));
@@ -688,10 +697,75 @@ fn end_order(
         .map_or(Reaped::Lost, Reaped::Exited)
 }
 
+/// How long the macOS stop waits for the run's recorded helpers to be gone
+/// (a killed proxy's reap, an orphaned VMM's parent watch) before it keeps
+/// the claim.
+#[cfg(sealed_hvf)]
+const HELPERS_GONE: Duration = Duration::from_secs(5);
+
+/// macOS (P48, P49): `None` when the issuer drained and the folder proxy,
+/// boot owner and VMM recorded in `staging` are gone within `limit`,
+/// whatever the reap said; else the stop's code, and the claim stays. As on
+/// Linux, an issuer that did not drain keeps the claim even when the
+/// helpers are gone.
+#[cfg(sealed_hvf)]
+async fn undrained(
+    staging: &Path,
+    issuer_failed: bool,
+    escalated: bool,
+    limit: Duration,
+) -> Option<&'static str> {
+    if issuer_failed {
+        return Some("sealed-stop/issuer-drain");
+    }
+    let deadline = Instant::now() + limit;
+    loop {
+        let stage = staging.to_owned();
+        let gone = tokio::task::spawn_blocking(move || {
+            crate::worker_vm::mount_claims::ended::helpers_gone(&stage)
+        })
+        .await
+        .unwrap_or(false);
+        if gone {
+            return None;
+        }
+        if Instant::now() >= deadline {
+            return Some(if escalated {
+                "sealed-stop/vmm-witness-after-escalation"
+            } else {
+                "sealed-stop/vmm-witness"
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A boot owner's process, as the stop reaps it.
+pub(super) trait BootProcess {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send;
+    fn start_kill(&mut self) -> io::Result<()>;
+}
+impl BootProcess for tokio::process::Child {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send {
+        tokio::process::Child::wait(self)
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        tokio::process::Child::start_kill(self)
+    }
+}
+impl BootProcess for VmChild {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send {
+        VmChild::wait(self)
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        VmChild::start_kill(self)
+    }
+}
+
 /// `ordered`: `invalidate` runs only on escalation, after the kill; the
 /// caller's drain then ends each grant in order. Otherwise it runs at once.
 async fn reap_boot(
-    child: &mut tokio::process::Child,
+    child: &mut impl BootProcess,
     lifeline: Lifeline,
     exited: Option<io::Result<std::process::ExitStatus>>,
     grace: Duration,
@@ -721,6 +795,100 @@ async fn reap_boot(
         invalidate();
     }
     result
+}
+
+#[cfg(all(test, sealed_hvf))]
+mod mac_tests {
+    use super::*;
+    use crate::worker_vm::mount_claims::ended;
+    use std::os::unix::fs::DirBuilderExt;
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    fn new_stage() -> (tempfile::TempDir, PathBuf) {
+        let base = tempfile::tempdir().unwrap();
+        let stage = base.path().canonicalize().unwrap().join("stage");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stage)
+            .unwrap();
+        (base, stage)
+    }
+
+    /// H1 (P48, P49): a recorded VMM that still runs keeps the claim,
+    /// whatever the drain and the reap said; once it is gone the stop
+    /// releases it. One that ends within the bound is waited for.
+    #[tokio::test]
+    async fn a_recorded_vmm_that_runs_keeps_the_claim() {
+        let (_base, stage) = new_stage();
+        assert_eq!(undrained(&stage, false, false, SHORT).await, None);
+        let mut vmm = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        ended::Helper::expect(&stage, ended::VMM)
+            .unwrap()
+            .spawned(vmm.id());
+        for (issuer_failed, escalated, code) in [
+            (true, false, "sealed-stop/issuer-drain"),
+            (true, true, "sealed-stop/issuer-drain"),
+            (false, true, "sealed-stop/vmm-witness-after-escalation"),
+            (false, false, "sealed-stop/vmm-witness"),
+        ] {
+            assert_eq!(
+                undrained(&stage, issuer_failed, escalated, SHORT).await,
+                Some(code)
+            );
+        }
+        vmm.kill().unwrap();
+        vmm.wait().unwrap();
+        assert_eq!(undrained(&stage, false, true, SHORT).await, None);
+
+        let (_base, stage) = new_stage();
+        let mut vmm = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
+        ended::Helper::expect(&stage, ended::VMM)
+            .unwrap()
+            .spawned(vmm.id());
+        assert_eq!(
+            undrained(&stage, false, false, Duration::from_secs(20)).await,
+            None
+        );
+        vmm.wait().unwrap();
+    }
+
+    /// A live proxy keeps the claim; an issuer that did not drain keeps it
+    /// even when its proxy is gone (as on Linux); a helper recorded before
+    /// its spawn and never written proves nothing.
+    #[tokio::test]
+    async fn a_live_or_unrecorded_proxy_keeps_the_claim() {
+        let (_base, stage) = new_stage();
+        let mut proxy = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        ended::Helper::expect(&stage, ended::PROXY)
+            .unwrap()
+            .spawned(proxy.id());
+        assert_eq!(
+            undrained(&stage, false, false, SHORT).await,
+            Some("sealed-stop/vmm-witness")
+        );
+        proxy.kill().unwrap();
+        proxy.wait().unwrap();
+        assert_eq!(
+            undrained(&stage, true, false, SHORT).await,
+            Some("sealed-stop/issuer-drain")
+        );
+        assert_eq!(undrained(&stage, false, false, SHORT).await, None);
+        let _boot = ended::Helper::expect(&stage, ended::BOOT).unwrap();
+        assert_eq!(
+            undrained(&stage, false, false, SHORT).await,
+            Some("sealed-stop/vmm-witness")
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

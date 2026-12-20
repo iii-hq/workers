@@ -30,6 +30,8 @@
 mod confine; // C
 #[cfg(target_os = "macos")]
 mod confine_macos; // C2 (R8)
+#[cfg(sealed_hvf)]
+pub(crate) use confine_macos::apply_for_check as apply_profile_for_check;
 mod read; // C
 mod serve; // C
 mod start; // C

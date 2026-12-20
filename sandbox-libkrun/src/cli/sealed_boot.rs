@@ -28,9 +28,26 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
             control,
             mounts,
             image,
+            lifeline,
         } = endpoints::parse(args)?;
         // SAFETY: same fresh-exec precondition as this entry; take validates both sockets.
         let ends = unsafe { endpoints::take(control, mounts) }?;
+        // macOS: the lifeline by number (a clean spawn has no environment).
+        #[cfg(sealed_hvf)]
+        let lifeline = Some(unsafe {
+            // SAFETY: the same fresh-exec precondition; it validates the pipe.
+            endpoints::take_lifeline(lifeline.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid private boot endpoints",
+                )
+            })?)
+        }?);
+        #[cfg(not(sealed_hvf))]
+        let lifeline = {
+            let _ = lifeline;
+            crate::daemon_exit::take_early_lifeline()
+        };
         // The daemon's one `vmm` image for the signed door, or none: a boot
         // owner never makes its own.
         // SAFETY: the same fresh-exec precondition; adopt validates the memfd.
@@ -47,7 +64,7 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(run(ends))
+            .block_on(run(ends, lifeline))
     })());
     #[cfg(not(any(target_os = "linux", sealed_hvf)))]
     Some(Err(io::Error::new(
@@ -64,12 +81,16 @@ pub fn exit_code(error: &io::Error) -> Option<i32> {
     use crate::sealed::control::Error;
     match error.get_ref()?.downcast_ref::<Error>()? {
         Error::Ended(Some(code)) => Some(code.get().into()),
+        Error::MemoryOver(_) => Some(crate::sealed::control::MEMORY_OVER_EXIT.into()),
         _ => None,
     }
 }
 
 #[cfg(any(target_os = "linux", sealed_hvf))]
-async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
+async fn run(
+    ends: crate::sealed::handoff::Endpoints,
+    lifeline: Option<std::os::fd::OwnedFd>,
+) -> io::Result<()> {
     use std::future::pending;
     use std::os::fd::AsFd;
     use std::time::Duration;
@@ -89,9 +110,7 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
     let input = Receiver::from_owned_fd(stdin.as_fd().try_clone_to_owned()?)?;
     ends.control.set_nonblocking(true)?;
     let control = UnixStream::from_std(ends.control)?;
-    let lifeline = crate::daemon_exit::take_early_lifeline()
-        .map(Receiver::from_owned_fd)
-        .transpose()?;
+    let lifeline = lifeline.map(Receiver::from_owned_fd).transpose()?;
     let parent_gone = async move {
         let Some(mut pipe) = lifeline else {
             return pending::<()>().await;
@@ -109,10 +128,40 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
         let run = (&plan.run)
             .try_into()
             .map_err(|_| io::Error::other(StartupFailure::Preparation))?;
+        // P42 (macOS, no cgroup): the memory watchdog on the VMM, from the
+        // start. Over the limit, the run ends (`supervise_limited`): before
+        // the release with no end record, after it with a typed end record.
+        // The VMM is killed, and this process exits 1 with the `MemoryOver`
+        // text on stderr (the run's console log). A VMM that cannot be
+        // sampled ends the run here, with no end record.
         #[cfg(sealed_hvf)]
-        let memory_mib = plan.workload.memory_mib;
-        let supervised =
-            lifecycle::supervise(control, run, plan.selected, move |journal| async move {
+        let (over, unsampled) = {
+            let memory_mib = plan.workload.memory_mib;
+            let (failed, unsampled) = tokio::sync::oneshot::channel();
+            let over = async move {
+                let e = crate::sealed::limits::watch_vmm(memory_mib).await;
+                let typed = e
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<crate::sealed::limits::MemoryOver>())
+                    .copied();
+                match typed {
+                    Some(over) => over,
+                    None => {
+                        let _ = failed.send(e);
+                        pending().await
+                    }
+                }
+            };
+            (over, unsampled)
+        };
+        #[cfg(not(sealed_hvf))]
+        let over = pending();
+        let supervised = lifecycle::supervise_limited(
+            control,
+            run,
+            plan.selected,
+            over,
+            move |journal| async move {
                 // Bounded SCM_RIGHTS packets in the plan's order (FRV3, EFM1, or
                 // MFD1 alone), each checked against the plan and the run. No
                 // backend resource is created in this blocking task.
@@ -145,18 +194,14 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
                     )),
                 }
                 .map_err(backend_failure)
-            });
-        // P42 (macOS, no cgroup): the memory watchdog on the VMM. Its end
-        // drops the run: the backend kills and reaps the VMM, and this
-        // process exits 1 with the `MemoryOver` text on stderr (the run's
-        // console log). No end record: the run did not end by itself.
+            },
+        );
         #[cfg(sealed_hvf)]
         {
-            let watchdog = crate::sealed::limits::watch_vmm(memory_mib);
             tokio::select! {
                 biased;
                 result = supervised => result.map_err(io::Error::other),
-                over = watchdog => Err(over),
+                Ok(e) = unsampled => Err(e),
             }
         }
         #[cfg(not(sealed_hvf))]

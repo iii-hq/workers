@@ -123,6 +123,14 @@ pub(super) fn confine(roots: &[(PathBuf, bool)]) -> io::Result<()> {
     )))
 }
 
+/// Design 3.5 check 5: [`confine`] with one read-only root applies here.
+/// Only for the adapter's short `__seatbelt-check` child: the profile holds
+/// for the rest of its life.
+#[cfg(sealed_hvf)]
+pub(crate) fn apply_for_check() -> io::Result<()> {
+    confine(&[(PathBuf::from("/var/empty"), true)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

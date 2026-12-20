@@ -106,7 +106,7 @@ pub struct VmCommand {
 /// pipe. `__vm-boot` reads the frame before anything else, so this returns
 /// as soon as the frame is in the pipe.
 pub async fn feed_env_stdin(
-    stdin: Option<tokio::process::ChildStdin>,
+    stdin: Option<impl tokio::io::AsyncWrite + Unpin>,
     frame: &[u8],
 ) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -489,7 +489,11 @@ mod tests {
 
     #[tokio::test]
     async fn feed_env_stdin_without_a_pipe_is_an_error() {
-        assert!(feed_env_stdin(None, b"").await.is_err());
+        assert!(
+            feed_env_stdin(None::<tokio::process::ChildStdin>, b"")
+                .await
+                .is_err()
+        );
     }
 
     #[test]

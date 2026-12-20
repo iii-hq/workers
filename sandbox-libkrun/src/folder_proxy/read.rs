@@ -302,10 +302,8 @@ fn listed(
         // No search or read permission for the probe: not listed.
         #[cfg(target_os = "macos")]
         Err(libc::EACCES) => return Ok(None),
-        // Seatbelt: the root's path rule missed (a host rename of the
-        // root). Fail closed, as stale.
         #[cfg(target_os = "macos")]
-        Err(libc::EPERM) => return Err(errno::STALE),
+        Err(libc::EPERM) => return refused_entry(dir),
         Err(e) => return Err(e),
     };
     Ok(Some(DirEntry {
@@ -314,6 +312,21 @@ fn listed(
         kind,
         name,
     }))
+}
+
+/// macOS: `EPERM` on one entry. Privacy (TCC) or Full Disk Access keeps
+/// that entry while its folder still passes Seatbelt: the entry is not
+/// listed (its LOOKUP fails too). When the folder itself no longer passes
+/// (a host rename of the root moved it out of its path rule), the listing
+/// fails closed, as stale.
+#[cfg(target_os = "macos")]
+fn refused_entry(dir: &OwnedFd) -> Result<Option<DirEntry>, Errno> {
+    match sys::open(dir.as_fd(), b".", libc::O_RDONLY | libc::O_DIRECTORY, 0) {
+        Ok(_) => Ok(None),
+        // A Seatbelt miss on the folder itself; any other error is its own.
+        Err(libc::EPERM | libc::EACCES) => Err(errno::STALE),
+        Err(e) => Err(e),
+    }
 }
 
 pub(super) fn releasedir(t: &Tree, handle: u64) -> Result<Reply, Errno> {

@@ -151,6 +151,7 @@ pub(super) fn spawn_clean(spawn: Spawn<'_>) -> io::Result<super::CleanChild> {
     cmd.arg(spawn.mode)
         .args(spawn.args)
         .env_clear()
+        .envs(spawn.env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

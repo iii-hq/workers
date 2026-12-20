@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import stat
@@ -31,6 +32,23 @@ INTERFACE_MEMBER = "interface.json"
 RELEASE_BUILD_ENV = "III_RELEASE_BUILD"
 # CS_RUNTIME: the hardened runtime flag of a macOS code directory (`codesign -d` "flags=0x...").
 CS_RUNTIME = 0x10000
+
+
+def same_entitlements(signed: str, wanted: bytes) -> bool:
+    """Whether the plist in `codesign -d --entitlements - --xml` output `signed` holds exactly the entries of
+    the plist file `wanted`: each key with the same value and type (`<true/>` is not `<integer>1</integer>`).
+    No plist, a second one, or one that does not parse is `False`."""
+    found = re.findall(rb"<plist\b.*?</plist>", signed.encode(), re.DOTALL)
+    if len(found) != 1:
+        return False
+    try:
+        got, want = plistlib.loads(found[0]), plistlib.loads(wanted)
+    except Exception:
+        return False
+    if not isinstance(got, dict) or not isinstance(want, dict):
+        return False
+    # Canonical bytes: dict equality would take True == 1.
+    return plistlib.dumps(got, sort_keys=True) == plistlib.dumps(want, sort_keys=True)
 
 def run(*command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command))
@@ -662,10 +680,10 @@ def build(args: argparse.Namespace) -> int:
                 flags = re.search(r"^CodeDirectory .*\bflags=0x([0-9a-fA-F]+)", signed, re.MULTILINE)
                 if not flags or not int(flags.group(1), 16) & CS_RUNTIME:
                     raise SystemExit(f"{binary_path} was signed without the hardened runtime")
-                # Exactly the file's entitlements: an extra one (allow-dyld-environment-variables,
-                # disable-library-validation) would undo the runtime.
-                wanted = re.findall(r"<key>([^<]+)</key>", (source_dir / str(entitlements)).read_text())
-                if re.findall(r"<key>([^<]+)</key>", signed) != wanted:
+                # Exactly the file's entitlements, keys and values: an extra one (allow-dyld-environment-variables,
+                # disable-library-validation) would undo the runtime, and a `<false/>` hypervisor value would
+                # pass here but fail the adapter's own run-time check.
+                if not same_entitlements(signed, (source_dir / str(entitlements)).read_bytes()):
                     raise SystemExit(f"{binary_path} was not signed with exactly the entitlements of {entitlements}")
             # Runtime-loaded companions ship beside the executable.
             entries = [(binary_path, binary_filename)]
