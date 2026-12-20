@@ -285,10 +285,14 @@ function fitDial(dots: readonly Dot[]): DialMark[] {
           const names = [...new Set(all.map((d) => d.name))]
           const hue = new Set(all.map((d) => d.hue)).size === 1 ? first.hue : 'none'
           const state = WORST.find((w) => all.some((d) => d.state === w))
-          const span = `${two(Math.floor(first.minute / 60))}:${two(first.minute % 60)} to ${two(Math.floor(last.minute / 60))}:${two(last.minute % 60)}`
+          const hhmm = (m: number) => `${two(Math.floor(m / 60))}:${two(m % 60)}`
+          const span =
+            first.minute === last.minute
+              ? `at ${hhmm(first.minute)}`
+              : `from ${hhmm(first.minute)} to ${hhmm(last.minute)}`
           const who =
             names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : listText(names)
-          return { id: first.id, minute: first.minute, hue, state, label: `${who}, ${all.length} runs from ${span}` }
+          return { id: first.id, minute: first.minute, hue, state, label: `${who}, ${all.length} runs ${span}` }
         })
         .sort((a, b) => a.minute - b.minute)
     }

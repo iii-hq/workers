@@ -175,7 +175,7 @@ describe('tracks', () => {
     expect(new Set(marks.map((m) => Math.floor(m.minute / 60)))).toEqual(new Set([3, 9, 15, 21]))
     const late = marks.filter((m) => m.minute >= 21 * 60)
     expect(late.map((m) => m.label).join(' ')).toContain('21:29')
-    const runs = marks.reduce((n, m) => n + Number(/, (\d+) runs from/.exec(m.label ?? '')?.[1] ?? 1), 0)
+    const runs = marks.reduce((n, m) => n + Number(/, (\d+) runs (from|at)/.exec(m.label ?? '')?.[1] ?? 1), 0)
     expect(runs).toBe(120)
   })
 

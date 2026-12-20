@@ -321,8 +321,11 @@ function SoonView() {
     const [f, ...others] = failed()
     if (!f) return ''
     if (others.length) return `${others.length + 1} schedules failed since you looked`
-    const at = whenText(clock(), f.at, now()).replace(/^Today at /, '')
-    return `${nameOf(f.schedule)} failed ${f.times > 1 ? `${f.times} times, last` : 'once,'} at ${at}`
+    const when = whenText(clock(), f.at, now())
+    const at = /^(Today|Yesterday) /.test(when)
+      ? when.replace(/^Today /, '').replace(/^Yesterday/, 'yesterday')
+      : `on ${when}`
+    return `${nameOf(f.schedule)} failed ${f.times > 1 ? `${f.times} times, last` : 'once,'} ${at}`
   }
   return (
     <Widget testTag="soon">

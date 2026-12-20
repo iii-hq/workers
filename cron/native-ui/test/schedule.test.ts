@@ -345,6 +345,14 @@ describe('the tracks, and the column beside them', () => {
     expect(buttons.filter((t) => ['run', 'pause', 'edit'].includes(String(t)))).toEqual(['run', 'pause', 'edit'])
   })
 
+  it('beside the tracks, the first line says whose it is: a worker by its name, a saved one made by hand', async () => {
+    await wide()
+    await host.select('tracks', 'invoices', null)
+    expect(read(host, 'beside')[0]).toBe('billing worker · Active')
+    await host.select('tracks', 'backup', null)
+    expect(read(host, 'beside')[0]).toBe('Made by hand · Active')
+  })
+
   it('looking is not opening: the failure stays until its schedule is picked', async () => {
     await wide()
     expect(host.storage.has('seen')).toBe(false)

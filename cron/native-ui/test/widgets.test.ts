@@ -135,6 +135,13 @@ describe('coming up', () => {
     expect(read(host, 'soon-failed')).toEqual(['Sync inventory failed once, at 11:30'])
   })
 
+  it('a failure of yesterday says so in the sentence', async () => {
+    const marks = { cleanup: [{ id: 'f'.padEnd(32, '0'), at: at(-1, 3), status: 'failed' }] }
+    host = await app(cron({ ids: ['cleanup'], marks }), { now: at(0, 2, 59) } as never)
+    await host.mountWidget('soon', {}, CELLS.L)
+    expect(read(host, 'soon-failed')).toEqual(['Nightly cleanup failed once, yesterday at 03:00'])
+  })
+
   it('says the day of one that is not today', async () => {
     await home('soon', 'M', {}, cron({ ids: ['cleanup'], marks: {} }))
     expect(read(host, `soon:cleanup@${at(1, 3)}`)).toEqual(['Nightly cleanup', 'Tomorrow · Every day · cleanup::run'])
