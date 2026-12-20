@@ -93,9 +93,32 @@ pub struct FrozenScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sealed {
     pub at: i64,
-    /// Why the session could not have made the call any more.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<String>,
+    #[serde(flatten)]
+    pub answer: LastCheck,
+}
+
+/// What the last check found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum LastCheck {
+    /// The session could still have made the call.
+    Allowed,
+    /// Nobody could say whether it could.
+    Unchecked { why: String },
+    /// It could not any more.
+    Refused { why: String },
+}
+
+impl LastCheck {
+    /// A later answer never loosens an earlier one.
+    pub fn is_stricter_than(&self, other: &Self) -> bool {
+        let strictness = |check: &Self| match check {
+            Self::Allowed => 0,
+            Self::Unchecked { .. } => 1,
+            Self::Refused { .. } => 2,
+        };
+        strictness(self) > strictness(other)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

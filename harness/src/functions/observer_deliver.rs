@@ -694,7 +694,7 @@ async fn call_target(
     )
     .await;
     if let Err(e) = allowed {
-        return (payload, Err(e));
+        return (payload, Err(e.into()));
     }
     // AWAITED, not fire-and-forget. A void dispatch reports success the moment
     // the engine accepts it, so a target that then fails — a bad statement, a

@@ -151,6 +151,30 @@ pub(crate) fn validate_target(
     Ok(())
 }
 
+/// Why an unattended call does not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// It may not: a rule, the session's policy or the approval gate says so.
+    Refused(String),
+    /// Nobody could say whether it may. It does not run either, but the next
+    /// time the answer may be another.
+    Unchecked(String),
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Refused(why) | Refusal::Unchecked(why) => why,
+        }
+    }
+}
+
 /// The payload as the call will run it, and whether it may run: the trusted
 /// stamps a turn's dispatch puts on it, then the refusals a turn's dispatch
 /// makes by its arguments, then the approval gate, which must answer `allow`
@@ -164,7 +188,7 @@ pub(crate) async fn authorize(
     session_id: &str,
     payload: Value,
     scope: Scope<'_>,
-) -> (Value, Result<Approval, String>) {
+) -> (Value, Result<Approval, Refusal>) {
     let id = target.function_id;
     let implicit = resolve_namespace(id, None);
     let namespace = resolve_namespace(id, target.namespace);
@@ -201,17 +225,17 @@ async fn judge(
     payload: &Value,
     namespace: &str,
     implicit: &str,
-) -> Result<Approval, String> {
+) -> Result<Approval, Refusal> {
     let id = target.function_id;
     if let Some(refusal) = crate::schedules::carried_refusal(id, payload) {
-        return Err(refusal);
+        return Err(Refusal::Refused(refusal));
     }
     // A turn's dispatch refuses one of these, and an observer never did
     // (`architecture/schedule-grants.md`, Gaps).
     if by == Unattended::Schedule
         && let Some(refusal) = call::project_wide_compose_refusal(id, payload)
     {
-        return Err(refusal);
+        return Err(Refusal::Refused(refusal));
     }
     let elsewhere = namespace != implicit;
     if elsewhere && deps.hooks.approval_gate_bound() {
@@ -219,10 +243,13 @@ async fn judge(
         if let Some(refusal) =
             call::old_gate_refusal(id, namespace, implicit, Some(shows_namespaces))
         {
-            return Err(refusal.details["error"]["message"]
-                .as_str()
-                .unwrap_or("the approval gate is too old")
-                .to_string());
+            // A list that failed reads as an old gate too.
+            return Err(Refusal::Unchecked(
+                refusal.details["error"]["message"]
+                    .as_str()
+                    .unwrap_or("the approval gate is too old")
+                    .to_string(),
+            ));
         }
     }
     // Argument-constrained approval rules must see the payload that will
@@ -231,9 +258,9 @@ async fn judge(
     // A starting scaffold runs compose::add inside the ide, unseen by approval.
     if call::scaffold_starts(id, payload) {
         if elsewhere {
-            return Err(format!(
+            return Err(Refusal::Refused(format!(
                 "`{id}` named in another namespace cannot start its worker from this session"
-            ));
+            )));
         }
         ask_gate(
             deps,
@@ -286,6 +313,7 @@ pub(crate) async fn approval_allows_unattended(
     )
     .await
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// [`approval_allows_unattended`] for any unattended call, saying whether a
@@ -296,12 +324,12 @@ async fn ask_gate(
     target: Target<'_>,
     session_id: &str,
     arguments: &Value,
-) -> Result<Approval, String> {
+) -> Result<Approval, Refusal> {
     let id = target.function_id;
     match approval_verdict(deps, target, session_id, arguments).await {
         Ok(Verdict::Allow) => Ok(Approval::Allowed),
         Ok(Verdict::NoGate) => Ok(Approval::NoGate),
-        Ok(Verdict::Withheld { verdict, reason }) => Err(match by {
+        Ok(Verdict::Withheld { verdict, reason }) => Err(Refusal::Refused(match by {
             Unattended::Observer => format!(
                 "`{id}` is `{verdict}` for this session: {reason}. A call an observer delivers \
                  runs outside any turn and cannot ask for approval, so it cannot be bound. Call it \
@@ -311,10 +339,10 @@ async fn ask_gate(
                 "`{id}` is `{verdict}` for this session: {reason}. Nobody is there to approve a \
                  scheduled call."
             ),
-        }),
+        })),
         Err(problem) => {
             tracing::warn!(target = id, error = %problem, "approval probe failed; refusing the unattended call");
-            Err(match by {
+            Err(Refusal::Unchecked(match by {
                 Unattended::Observer => format!(
                     "could not check whether `{id}` needs approval ({problem}); refusing to \
                      bind a reaction that would run unattended"
@@ -323,7 +351,7 @@ async fn ask_gate(
                     "could not check whether `{id}` needs approval ({problem}); a scheduled call \
                      never runs unchecked"
                 ),
-            })
+            }))
         }
     }
 }

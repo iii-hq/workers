@@ -23,7 +23,7 @@ pub mod grant;
 use crate::deps::Deps;
 use crate::filesystem_scope::FilesystemBoundary;
 use crate::functions::observe::agent_call_denied;
-use crate::functions::unattended::{self, Approval, Scope, Unattended};
+use crate::functions::unattended::{self, Approval, Refusal, Scope, Unattended};
 use crate::policy::CompiledPolicy;
 use serde_json::Value;
 
@@ -162,7 +162,7 @@ async fn check(
     target: &grant::Target,
     session_id: &str,
     scope: Scope<'_>,
-) -> Result<(Value, Approval), String> {
+) -> Result<(Value, Approval), Refusal> {
     let named = target.named();
     unattended::validate_target(Unattended::Schedule, named, policy)?;
     // What a carrier is asked to call, the schedule calls.
@@ -177,11 +177,11 @@ async fn check(
         &target.resolved_namespace(),
         &target.function_id,
     ) {
-        return Err(format!(
+        return Err(Refusal::Refused(format!(
             "`{}` cannot be scheduled: `{hook}` has to run before each call an agent makes of \
              it, and runs in turns only",
             target.function_id
-        ));
+        )));
     }
     let (payload, approval) = unattended::authorize(
         deps,
@@ -196,11 +196,11 @@ async fn check(
     // Open only on a bus that runs no gate: one whose hook is still here is
     // away for a moment.
     if approval == Approval::NoGate && deps.hooks.approval_gate_bound() {
-        return Err(format!(
+        return Err(Refusal::Unchecked(format!(
             "the approval gate that judges `{}` is not running; a scheduled call never runs \
              unchecked",
             target.function_id
-        ));
+        )));
     }
     Ok((payload, approval))
 }

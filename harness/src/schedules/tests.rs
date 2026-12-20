@@ -38,6 +38,8 @@ struct World {
     no_gate: bool,
     /// The gate answers an error.
     gate_down: bool,
+    /// The gate answers an error this many times more.
+    gate_misses: usize,
     /// "Always allow" in a session: (session, function).
     always: BTreeSet<(String, String)>,
     /// What a session's settings ask about though the deployment allows it.
@@ -136,6 +138,10 @@ impl World {
             })),
             "approval::evaluate" if self.no_gate => Err("function_not_found".into()),
             "approval::evaluate" if self.gate_down => Err("state unavailable".into()),
+            "approval::evaluate" if self.gate_misses > 0 => {
+                self.gate_misses -= 1;
+                Err("state unavailable".into())
+            }
             "approval::evaluate" => {
                 let target = p["function_id"].as_str().unwrap().to_string();
                 let asks = ASKS.contains(&target.as_str())
@@ -524,6 +530,12 @@ impl Stack {
 
     /// Delete the session as the app does, its approval settings included.
     async fn delete(&self, session_id: &str) {
+        assert_eq!(self.try_to_delete(session_id).await, None);
+        assert!(!self.world().sessions.contains_key(session_id));
+    }
+
+    /// One try of a deletion, and why it did not end.
+    async fn try_to_delete(&self, session_id: &str) -> Option<String> {
         let asked = deletion::handle(
             &self.deps,
             serde_json::from_value(json!({ "session_id": session_id })).unwrap(),
@@ -537,8 +549,7 @@ impl Stack {
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(done.error, None);
-        assert!(!self.world().sessions.contains_key(session_id));
+        done.error
     }
 }
 
@@ -1309,7 +1320,7 @@ async fn a_schedule_outlives_its_conversation() {
     let id = stack.made(sync()).await;
     stack.delete("s").await;
     let sealed = stack.grants().remove(0).sealed.unwrap();
-    assert_eq!(sealed.refusal, None);
+    assert_eq!(sealed.answer, grant::LastCheck::Allowed);
     assert_eq!(stack.fire(&id).await.status, FireStatus::Ok);
 
     stack.world().denied.insert("jobs::sync".into());
@@ -1343,6 +1354,105 @@ async fn deleting_a_conversation_gives_its_schedules_nothing_back() {
     assert!(stack.world().asks.is_empty(), "its settings are purged");
     let fired = stack.fire(&id).await;
     assert!(blocked(&fired).contains("when its conversation was deleted"));
+}
+
+/// A gate away for a moment of the deletion is asked again: it did not say no.
+#[tokio::test]
+async fn a_gate_that_misses_the_last_check_is_asked_again() {
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    stack.world().gate_misses = 1;
+    stack.delete("s").await;
+    assert_eq!(stack.world().gate_misses, 0);
+    assert_eq!(stack.fire(&id).await.status, FireStatus::Ok);
+}
+
+/// One that stays away does not stop the deletion, which is the person's. The
+/// schedule stops, and says why and what a person can do.
+#[tokio::test]
+async fn a_schedule_nobody_could_check_at_the_deletion_waits_for_a_person() {
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    stack.world().gate_down = true;
+    stack.delete("s").await;
+    stack.world().gate_down = false;
+    let fired = stack.fire(&id).await;
+    let why = blocked(&fired);
+    assert!(
+        why.contains("could not be checked") && why.contains("take the schedule over"),
+        "{why}"
+    );
+    assert!(stack.calls("jobs::sync").is_empty());
+}
+
+#[tokio::test]
+async fn a_gate_that_never_answers_holds_a_deletion_only_so_long() {
+    let stack = Stack::new().await;
+    for _ in 0..3 {
+        stack.made(sync()).await;
+    }
+    stack
+        .world()
+        .fail
+        .insert("approval::evaluate".into(), NO_REPLY.into());
+    let sealing = fire::seal_session_within(&stack.deps, "s", Duration::from_millis(200));
+    // Each probe alone waits a second.
+    let sealed = tokio::time::timeout(Duration::from_millis(900), sealing).await;
+    sealed.expect("within its limit").unwrap();
+    for grant in stack.grants() {
+        let answer = grant.sealed.unwrap().answer;
+        assert!(
+            matches!(answer, grant::LastCheck::Unchecked { .. }),
+            "{answer:?}"
+        );
+    }
+}
+
+/// A deletion that failed is tried again, and what each try finds counts: a
+/// schedule ends with the strictest answer.
+#[tokio::test]
+async fn a_deletion_tried_again_checks_again_and_never_loosens() {
+    let seal_of = |stack: &Stack| stack.grants().remove(0).sealed.unwrap().answer;
+    let asks = || ("s".to_string(), "jobs::sync".to_string());
+    let failing = |stack: &Stack| {
+        let down = ("session::delete".to_string(), "unavailable".to_string());
+        stack.world().fail.extend([down]);
+    };
+
+    // The person takes it back between two tries.
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    failing(&stack);
+    assert!(stack.try_to_delete("s").await.is_some());
+    assert_eq!(seal_of(&stack), grant::LastCheck::Allowed);
+    stack.world().fail.clear();
+    stack.world().asks.insert(asks());
+    stack.delete("s").await;
+    assert!(blocked(&stack.fire(&id).await).contains("needs_approval"));
+
+    // The first try purges what it read: the second sees only the defaults.
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    stack.world().asks.insert(asks());
+    failing(&stack);
+    assert!(stack.try_to_delete("s").await.is_some());
+    assert!(stack.world().asks.is_empty(), "its settings are purged");
+    let first = seal_of(&stack);
+    stack.world().fail.clear();
+    stack.delete("s").await;
+    assert_eq!(seal_of(&stack), first);
+    assert!(blocked(&stack.fire(&id).await).contains("needs_approval"));
+
+    // Nor does a first try nobody could answer become an answer.
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    stack.world().gate_down = true;
+    failing(&stack);
+    assert!(stack.try_to_delete("s").await.is_some());
+    stack.world().gate_down = false;
+    stack.world().fail.clear();
+    stack.delete("s").await;
+    assert!(blocked(&stack.fire(&id).await).contains("could not be checked"));
 }
 
 #[tokio::test]
@@ -1781,7 +1891,7 @@ async fn delivered(
     let by = Unattended::Observer;
     let (payload, allowed) =
         unattended::authorize(&stack.deps, by, target, "s", payload, scope).await;
-    (payload, allowed.map(|_| ()))
+    (payload, allowed.map(|_| ()).map_err(String::from))
 }
 
 /// Observers shared nothing with schedules before, and lose nothing by it.

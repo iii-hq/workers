@@ -25,18 +25,20 @@
 
 use std::time::Duration;
 
+use futures_util::{TryStreamExt, stream};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use super::agent::{attach, grants, input_of};
-use super::grant::{FrozenScope, Grant, Sealed, Target};
+use super::grant::{FrozenScope, Grant, GrantStore, LastCheck, Sealed, Target};
 use super::{CREATE_ID, check, stricter};
 use crate::ask_store::RelayCaller;
 use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::unattended::{Approval, Scope};
+use crate::functions::unattended::{Approval, Refusal, Scope};
 use crate::policy::CompiledPolicy;
 use crate::types::message::AgentMessage;
 
@@ -267,7 +269,7 @@ async fn admit(deps: &Deps, req: &FireRequest) -> Result<(Grant, Value), String>
     if standing == Standing::Gone {
         ended_well(&grant)?;
     }
-    let payload = check_now(deps, &grant, standing).await?;
+    let (payload, _) = check_now(deps, &grant, standing).await?;
     // The gate answered for the session it found. A session deleted meanwhile
     // has lost its settings, so that answer may have been the defaults'; a
     // session's tombstone and its absence both come before that loss.
@@ -277,10 +279,16 @@ async fn admit(deps: &Deps, req: &FireRequest) -> Result<(Grant, Value), String>
     Ok((grant, payload))
 }
 
-/// The check of [`super::check`] for `grant` as things stand now, and the
-/// payload to send.
-async fn check_now(deps: &Deps, grant: &Grant, standing: Standing) -> Result<Value, String> {
-    let scope = scope_now(deps, grant, standing).await?;
+/// The check of [`super::check`] for `grant` as things stand now: the payload
+/// to send, and the scope it was checked in.
+async fn check_now(
+    deps: &Deps,
+    grant: &Grant,
+    standing: Standing,
+) -> Result<(Value, FrozenScope), Refusal> {
+    let scope = scope_now(deps, grant, standing)
+        .await
+        .map_err(Refusal::Unchecked)?;
     let view = Scope {
         root: scope.root.as_deref(),
         grants: &scope.grants,
@@ -289,13 +297,13 @@ async fn check_now(deps: &Deps, grant: &Grant, standing: Standing) -> Result<Val
     let policy = CompiledPolicy::from(Some(&grant.policy));
     let (payload, approval) = check(deps, &policy, &grant.target, &grant.session_id, view).await?;
     if grant.gated && approval == Approval::NoGate {
-        return Err(format!(
+        return Err(Refusal::Unchecked(format!(
             "the approval gate that allowed `{}` is not running; a scheduled call never runs \
              unchecked",
             grant.target.function_id
-        ));
+        )));
     }
-    Ok(payload)
+    Ok((payload, scope))
 }
 
 /// The session's scope as it was checked, less what it has lost since: never
@@ -354,70 +362,113 @@ async fn standing(deps: &Deps, grant: &Grant) -> Result<Standing, String> {
 
 /// Whether the session could still have made the call when it ended.
 fn ended_well(grant: &Grant) -> Result<(), String> {
-    match &grant.sealed {
-        Some(Sealed { refusal: None, .. }) => Ok(()),
-        Some(Sealed {
-            refusal: Some(why), ..
-        }) => Err(format!("when its conversation was deleted: {why}")),
+    match grant.sealed.as_ref().map(|sealed| &sealed.answer) {
+        Some(LastCheck::Allowed) => Ok(()),
+        Some(LastCheck::Refused { why }) => {
+            Err(format!("when its conversation was deleted: {why}"))
+        }
+        Some(LastCheck::Unchecked { why }) => Err(format!(
+            "its permissions could not be checked when its conversation was deleted ({why}). A \
+             person can take the schedule over to run it"
+        )),
         None => Err(
-            "its conversation was deleted before what it allowed was kept. Save the schedule \
-             again to run it"
+            "its conversation was deleted before what it allowed was kept. A person can take the \
+             schedule over to run it"
                 .into(),
         ),
     }
 }
 
+/// How long the last checks of a session may take in all, and the waits
+/// before one is made again when nobody could answer it. The deletion is the
+/// person's and goes on either way.
+const SEAL_LIMIT: Duration = Duration::from_secs(10);
+const SEAL_RETRIES: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
+const SEALED_AT_ONCE: usize = 8;
+
 /// Check the session's grants a last time, with its own approval settings,
-/// before its deletion purges them. A refusal here holds for good: deleting a
+/// before its deletion purges them. The answer holds for good: deleting a
 /// conversation must not give a schedule back what the person had taken.
 pub(crate) async fn seal_session(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    let store = grants(deps).await;
-    for grant in store.of_session(session_id).await? {
-        if grant.once {
-            store.delete(&grant.id).await?;
-            continue;
-        }
-        // A deletion tried again comes after the purge: the first answer is
-        // the session's own.
-        if grant.sealed.is_some() {
-            continue;
-        }
-        let refusal = check_now(deps, &grant, Standing::Live).await.err();
-        let scope = scope_now(deps, &grant, Standing::Live)
-            .await
-            .unwrap_or_else(|_| grant.scope.clone());
-        seal(deps, &grant, scope, refusal).await?;
-    }
-    Ok(())
+    seal_session_within(deps, session_id, SEAL_LIMIT).await
 }
 
-async fn seal(
+pub(super) async fn seal_session_within(
     deps: &Deps,
-    grant: &Grant,
+    session_id: &str,
+    limit: Duration,
+) -> Result<(), HarnessError> {
+    let store = grants(deps).await;
+    let deadline = Instant::now() + limit;
+    let held = store.of_session(session_id).await?;
+    stream::iter(held.into_iter().map(Ok))
+        .try_for_each_concurrent(SEALED_AT_ONCE, |grant| {
+            let store = &store;
+            async move {
+                if grant.once {
+                    return store.delete(&grant.id).await.map(|_| ());
+                }
+                let (answer, scope) = last_check(deps, &grant, deadline).await;
+                seal(store, grant, scope, answer).await
+            }
+        })
+        .await
+}
+
+/// The last check of `grant`, and the scope it was made in. One that nobody
+/// could answer is made again, and then says so.
+async fn last_check(deps: &Deps, grant: &Grant, deadline: Instant) -> (LastCheck, FrozenScope) {
+    let mut waits = SEAL_RETRIES.into_iter();
+    loop {
+        let check = check_now(deps, grant, Standing::Live);
+        let why = match tokio::time::timeout_at(deadline, check).await {
+            Ok(Ok((_, scope))) => return (LastCheck::Allowed, scope),
+            Ok(Err(Refusal::Refused(why))) => {
+                return (LastCheck::Refused { why }, grant.scope.clone());
+            }
+            Ok(Err(Refusal::Unchecked(why))) => why,
+            Err(_) => "no answer in time".to_string(),
+        };
+        match waits.next() {
+            Some(wait) if Instant::now() + wait < deadline => tokio::time::sleep(wait).await,
+            _ => return (LastCheck::Unchecked { why }, grant.scope.clone()),
+        }
+    }
+}
+
+/// Keep `answer`, unless a try of the same deletion before this one left a
+/// stricter: by now that try may have purged the settings it read.
+async fn seal(
+    store: &GrantStore,
+    grant: Grant,
     scope: FrozenScope,
-    refusal: Option<String>,
+    answer: LastCheck,
 ) -> Result<(), HarnessError> {
     const ATTEMPTS: usize = 8;
-    let store = grants(deps).await;
-    let mut current = grant.clone();
+    let id = grant.id.clone();
+    let mut current = grant;
     for _ in 0..ATTEMPTS {
+        if let Some(sealed) = &current.sealed
+            && !answer.is_stricter_than(&sealed.answer)
+        {
+            return Ok(());
+        }
         let mut next = current.clone();
         next.scope = scope.clone();
         next.sealed = Some(Sealed {
             at: AgentMessage::now_ms(),
-            refusal: refusal.clone(),
+            answer: answer.clone(),
         });
         if store.replace(&current, &next).await? {
             return Ok(());
         }
         // A first fire may have named the schedule meanwhile, or cron released it.
-        match store.get(&grant.id).await? {
+        match store.get(&id).await? {
             Some(moved) => current = moved,
             None => return Ok(()),
         }
     }
     Err(HarnessError::State(format!(
-        "schedule grant {} moved during {ATTEMPTS} attempts",
-        grant.id
+        "schedule grant {id} moved during {ATTEMPTS} attempts"
     )))
 }

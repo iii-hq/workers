@@ -239,7 +239,7 @@ async fn prepare(
     // moving the schedule, never what the schedule calls.
     let (_, approval) = check(deps, policy, &target, session_id, view)
         .await
-        .map_err(refused)?;
+        .map_err(|refusal| refused(refusal.into()))?;
     if !chooses {
         return Ok((None, Value::Object(sent)));
     }
