@@ -95,8 +95,8 @@ pub struct RouterSpeakRequest {
     /// when omitted.
     #[serde(default)]
     pub voice: Option<String>,
-    /// Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus`.
-    /// Providers answer with what they can and say so in `mime`.
+    /// Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus`
+    /// (Ogg Opus). Providers answer with what they can and say so in `mime`.
     #[serde(default)]
     pub format: Option<String>,
     /// BCP-47 language hint for multilingual voices.
@@ -105,6 +105,21 @@ pub struct RouterSpeakRequest {
     /// Speaking-rate multiplier; 1.0 is the voice's own pace.
     #[serde(default)]
     pub speed: Option<f64>,
+    /// Ask for word timings; returned as `words` when the provider has them.
+    #[serde(default)]
+    pub words: Option<bool>,
+}
+
+/// When one word of the input text is spoken, in seconds from the start of
+/// the returned audio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpokenWord {
+    /// The word as it appears in the input text.
+    pub text: String,
+    /// Seconds from the start of the audio to where the word begins.
+    pub start: f64,
+    /// Seconds from the start of the audio to where the word ends.
+    pub end: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -122,6 +137,14 @@ pub struct RouterSpeakResponse {
     /// (WAV, Ogg Opus/Vorbis, MP3, PCM with a `rate` in `mime`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<f64>,
+    /// Word timings, when asked for with `words` and the provider has them:
+    /// the input text split on whitespace, markup tags left out, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<SpokenWord>>,
+    /// Characters the provider billed for this call, when it reports them.
+    /// Absent means unknown, not zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub characters_billed: Option<u64>,
 }
 
 /// What `provider::<id>::transcribe` answers; `provider` is stamped on by
@@ -150,6 +173,12 @@ struct ProviderSpeakReply {
     voice: Option<String>,
     #[serde(default)]
     duration_secs: Option<f64>,
+    /// Read loosely: a provider that already sent fields by these names in
+    /// another shape keeps working; what does not parse is dropped.
+    #[serde(default)]
+    words: Option<Value>,
+    #[serde(default)]
+    characters_billed: Option<Value>,
 }
 
 fn surface_name(modality: SpeechModality) -> &'static str {
@@ -389,32 +418,40 @@ pub fn make_speak(
                 &models,
             )?;
             let format = req.format.unwrap_or_else(|| "mp3".to_string());
+            let mut payload = json!({
+                "model": model,
+                "text": req.text,
+                "voice": req.voice,
+                "format": format,
+                "language": req.language,
+                "speed": req.speed,
+            });
+            // Sent only when asked, so a provider that rejects unknown
+            // fields keeps working for every caller that does not ask.
+            let words = req.words.unwrap_or(false);
+            if words {
+                payload["words"] = json!(true);
+            }
             let reply = forward(
                 &iii,
                 &provider,
                 SpeechModality::Tts,
-                json!({
-                    "model": model,
-                    "text": req.text,
-                    "voice": req.voice,
-                    "format": format,
-                    "language": req.language,
-                    "speed": req.speed,
-                }),
+                payload,
                 SPEAK_TIMEOUT_MS,
             )
             .await?;
-            speak_response(provider, &format, reply)
+            speak_response(provider, &format, words, reply)
         })
     }
 }
 
 /// The caller's reply from a provider's: validated, with the MIME type
-/// defaulted from the requested `format` and the duration measured from the
-/// audio when the provider gave none.
+/// defaulted from the requested `format`, the duration measured from the
+/// audio when the provider gave none, and word timings only when asked for.
 fn speak_response(
     provider: String,
     format: &str,
+    words: bool,
     reply: Value,
 ) -> Result<RouterSpeakResponse, Error> {
     let reply: ProviderSpeakReply = serde_json::from_value(reply).map_err(|e| {
@@ -453,6 +490,20 @@ fn speak_response(
         mime,
         voice: reply.voice,
         duration_secs,
+        words: reply
+            .words
+            .filter(|_| words)
+            .and_then(|w| serde_json::from_value(w).ok()),
+        characters_billed: reply.characters_billed.as_ref().and_then(whole_count),
+    })
+}
+
+/// A non-negative whole number, written as an integer or as a float.
+fn whole_count(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| {
+        v.as_f64()
+            .filter(|f| *f >= 0.0 && f.fract() == 0.0 && *f < u64::MAX as f64)
+            .map(|f| f as u64)
     })
 }
 
@@ -528,6 +579,7 @@ mod tests {
         let said = speak_response(
             "p".into(),
             "wav",
+            true,
             json!({ "model": "m", "audio_base64": wav_base64(1.25) }),
         )
         .unwrap();
@@ -548,6 +600,7 @@ mod tests {
             let said = speak_response(
                 "p".into(),
                 "wav",
+                true,
                 json!({ "model": "m", "audio_base64": audio }),
             )
             .unwrap();
@@ -559,12 +612,84 @@ mod tests {
     fn the_providers_duration_wins_unless_it_is_unusable() {
         let audio = wav_base64(1.25);
         let reply = |d: Value| json!({ "model": "m", "audio_base64": audio, "duration_secs": d });
-        let said = speak_response("p".into(), "wav", reply(json!(2.0))).unwrap();
+        let said = speak_response("p".into(), "wav", true, reply(json!(2.0))).unwrap();
         assert_eq!(said.duration_secs, Some(2.0));
         for unusable in [json!(-1.0), json!(0.0)] {
-            let said = speak_response("p".into(), "wav", reply(unusable)).unwrap();
+            let said = speak_response("p".into(), "wav", true, reply(unusable)).unwrap();
             assert_eq!(said.duration_secs, Some(1.25));
         }
+    }
+
+    #[test]
+    fn word_timings_and_billed_characters_pass_through() {
+        let said = speak_response(
+            "p".into(),
+            "mp3",
+            true,
+            json!({
+                "model": "m",
+                "audio_base64": wav_base64(1.0),
+                "words": [
+                    { "text": "Hello,", "start": 0.0, "end": 0.4 },
+                    { "text": "world.", "start": 0.45, "end": 0.9 }
+                ],
+                "characters_billed": 13
+            }),
+        )
+        .unwrap();
+        let words = said.words.as_deref().unwrap();
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[1].text, "world.");
+        assert_eq!(words[1].start, 0.45);
+        assert_eq!(said.characters_billed, Some(13));
+
+        // Words nobody asked for are not passed on.
+        let unasked = speak_response(
+            "p".into(),
+            "mp3",
+            false,
+            json!({ "model": "m", "audio_base64": "AAAA", "words": [] }),
+        )
+        .unwrap();
+        assert_eq!(unasked.words, None);
+
+        // Neither is invented when the provider leaves them out.
+        let said = speak_response(
+            "p".into(),
+            "wav",
+            true,
+            json!({ "model": "m", "audio_base64": wav_base64(1.0) }),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(&said).unwrap();
+        assert!(wire.get("words").is_none());
+        assert!(wire.get("characters_billed").is_none());
+    }
+
+    #[test]
+    fn fields_in_another_shape_are_dropped_not_fatal() {
+        let said = speak_response(
+            "p".into(),
+            "mp3",
+            true,
+            json!({
+                "model": "m", "audio_base64": "AAAA",
+                "words": [{ "text": "hi", "start_secs": 0.0, "end_secs": 0.3 }],
+                "characters_billed": "13"
+            }),
+        )
+        .unwrap();
+        assert_eq!(said.words, None);
+        assert_eq!(said.characters_billed, None);
+        let said = speak_response(
+            "p".into(),
+            "mp3",
+            false,
+            json!({ "model": "m", "audio_base64": "AAAA", "words": ["hi"], "characters_billed": 12.0 }),
+        )
+        .unwrap();
+        assert_eq!(said.words, None);
+        assert_eq!(said.characters_billed, Some(12));
     }
 
     #[test]
@@ -572,6 +697,7 @@ mod tests {
         let said = speak_response(
             "p".into(),
             "mp3",
+            true,
             json!({ "model": "m", "audio_base64": "not base64!" }),
         )
         .unwrap();
@@ -580,6 +706,7 @@ mod tests {
         let err = speak_response(
             "p".into(),
             "mp3",
+            true,
             json!({ "model": "m", "audio_base64": "" }),
         )
         .unwrap_err();

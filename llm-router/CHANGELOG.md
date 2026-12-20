@@ -11,6 +11,13 @@
   frame at the very start trimmed), and raw PCM whose `mime` carries
   `rate`. A provider's own figure still wins. Audio the router cannot read
   is returned unchanged with no duration, as before.
+- **Word timings on `router::speak`.** `words: true` is passed to the
+  provider (and sent only then), and its `words: [{text, start, end}]`
+  come back to a caller that asked: the input text's words split on
+  whitespace, markup tags left out, seconds from the start of the audio. A
+  `words` or `characters_billed` in another shape is dropped, not fatal.
+- **`characters_billed` on `router::speak`**, passed through when the
+  provider reports what its upstream charged; absent means unknown.
 
 ## 1.7.0
 

@@ -65,9 +65,10 @@ pub const TRANSCRIBE_DESC: &str = "Speech to text through provider::<id>::transc
      catalog's stt models when none is named.";
 
 pub const SPEAK_ID: &str = "router::speak";
-pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?} \
-     to {provider, model, audio_base64, mime}. Resolves the provider from the catalog's tts \
-     models when none is named.";
+pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, \
+     language?, speed?, words?} to {provider, model, audio_base64, mime, voice?, duration_secs?, \
+     words?, characters_billed?}. Resolves the provider from the catalog's tts models when none \
+     is named.";
 
 pub const COUNT_TOKENS_ID: &str = "router::count_tokens";
 pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, \

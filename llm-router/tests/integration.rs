@@ -3310,6 +3310,26 @@ async fn complete_fails_fast_when_the_provider_worker_is_gone() {
     router_iii.shutdown();
 }
 
+/// A 16 kHz mono 16-bit WAV of `samples` zero samples, base64.
+fn silent_wav_base64(samples: u32) -> String {
+    use base64::Engine as _;
+    let data_len = samples * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 0);
+    base64::engine::general_purpose::STANDARD.encode(wav)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list() {
     let engine = engine_or_skip!();
@@ -3336,13 +3356,28 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     provider.register_function(
         "provider::speech::speak",
         RegisterFunction::new_async(|input: Value| async move {
+            // Old callers' requests reach the provider unchanged: `words`
+            // appears only when a caller asked for timings.
+            if input.get("words").is_some_and(|w| w != &json!(true)) {
+                return Err(Error::Handler(format!(
+                    "unexpected words: {}",
+                    input["words"]
+                )));
+            }
             let model = input["model"].as_str().unwrap_or("say-1");
-            Ok::<Value, Error>(json!({
+            // Half a second of 16 kHz mono silence, with no duration_secs:
+            // the router measures it. Word timings only when asked.
+            let mut reply = json!({
                 "model": model,
-                "audio_base64": "AAAA",
+                "audio_base64": silent_wav_base64(8_000),
                 "mime": if input["format"] == json!("wav") { "audio/wav" } else { "audio/mpeg" },
                 "voice": input["voice"],
-            }))
+                "characters_billed": input["text"].as_str().map(str::len),
+            });
+            if input["words"] == json!(true) {
+                reply["words"] = json!([{ "text": "hello", "start": 0.05, "end": 0.45 }]);
+            }
+            Ok::<Value, Error>(reply)
         }),
     );
     let declared = call(
@@ -3419,6 +3454,30 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     assert_eq!(said["model"], json!("say-1"));
     assert_eq!(said["mime"], json!("audio/wav"));
     assert_eq!(said["voice"], json!("v1"));
+    assert_eq!(said["duration_secs"], json!(0.5));
+    assert_eq!(said["characters_billed"], json!(5));
+    assert!(said.get("words").is_none(), "no words unless asked: {said}");
+    let declined = call(
+        &router_iii,
+        "router::speak",
+        json!({ "provider": "speech", "text": "hello", "words": false }),
+    )
+    .await
+    .expect("words: false is not sent on");
+    assert!(declined.get("words").is_none(), "{declined}");
+
+    // words: true reaches the provider and its timings reach the caller.
+    let timed = call(
+        &router_iii,
+        "router::speak",
+        json!({ "provider": "speech", "text": "hello", "format": "wav", "words": true }),
+    )
+    .await
+    .expect("speak with words");
+    assert_eq!(
+        timed["words"],
+        json!([{ "text": "hello", "start": 0.05, "end": 0.45 }])
+    );
 
     // The wrong family and an absent surface are typed errors, not silence.
     let wrong = call(
