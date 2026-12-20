@@ -30,11 +30,17 @@ import {
   WrittenBy,
 } from './value'
 
+/**
+ * `width`: the panel's in dp when it is known. `back`: it is drawn over the
+ * keys it was picked from, and closing it goes back to them.
+ */
 export function KeyPanel(props: {
   data: ScopeData
   name: string
   close: () => void
   compared?: string | null
+  width?: number
+  back?: boolean
 }): JSX.Element {
   const editor = useEditor(props.data.scope, props.name)
   const unread = () => editor.textError() !== null
@@ -48,6 +54,9 @@ export function KeyPanel(props: {
         <Column gap={16} padding={[0, 0, 20, 0]}>
           <Column gap={16} padding={[20, 20, 0, 20]}>
             <Row gap={12} align="start">
+              <Show when={props.back}>
+                <IconButton testTag="back-to-keys" icon="arrow-left" label="Back to the keys" onPress={props.close} />
+              </Show>
               <Column weight={1} gap={2}>
                 <Text role="small" tone="muted" maxLines={1}>
                   {props.data.scope}
@@ -56,7 +65,9 @@ export function KeyPanel(props: {
                   {props.name || '(no name)'}
                 </Text>
               </Column>
-              <IconButton testTag="close" icon="x" label="Close" onPress={props.close} />
+              <Show when={!props.back}>
+                <IconButton testTag="close" icon="x" label="Close" onPress={props.close} />
+              </Show>
             </Row>
             <Row gap={8} wrap align="center">
               <Button
@@ -107,7 +118,7 @@ export function KeyPanel(props: {
           <WhoListens editor={editor} inset={20} />
         </Column>
       </Scroll>
-      <SaveBar editor={editor} />
+      <SaveBar editor={editor} width={props.width} />
     </Column>
   )
 }

@@ -350,6 +350,39 @@ describe('a wide window', () => {
     expect(words(host)).toContain('by shop::clean')
   })
 
+  it('narrows the keys where the value would not have 400 dp, then opens the key over them (the Fold)', async () => {
+    const open = async (width: number) => {
+      const { host } = await start({ env: { ...WIDE, width } })
+      const orders = (host.items('scopes') as Row[]).find((r) => r.title === 'orders')
+      await host.itemPress('scopes', orders?.key)
+      return host
+    }
+    // 1280 dp: 360 of scopes, 320 of keys, and the value has the rest.
+    let host = await open(1280)
+    expect(host.prop('keys-column', 'width')).toBe(320)
+    // 1050 dp: the keys narrow so the value keeps 400.
+    host = await open(1050)
+    expect(host.prop('keys-column', 'width')).toBe(240)
+    await host.itemPress('keys', '4801')
+    expect(host.prop('panel-title', 'text')).toBe('4801')
+    expect(host.findAll('keys')).toHaveLength(1)
+    expect(host.findAll('back-to-keys')).toHaveLength(0)
+    // Unfolded to a box of 900 dp, the key is over the keys, with a way back to them.
+    await host.env({ width: 900 })
+    expect(host.findAll('keys')).toHaveLength(0)
+    expect(host.prop('panel-title', 'text')).toBe('4801')
+    expect(host.findAll('close')).toHaveLength(0)
+    await host.press('back-to-keys')
+    expect(host.findAll('panel-title')).toHaveLength(0)
+    expect(host.findAll('keys')).toHaveLength(1)
+    expect(host.prop('keys-column', 'width')).toBeUndefined()
+    await host.itemPress('keys', '4802')
+    expect(host.prop('panel-title', 'text')).toBe('4802')
+    // An older host says no width: as before.
+    host = await open(0)
+    expect(host.prop('keys-column', 'width')).toBe(320)
+  })
+
   it('a scope and a key with no name open too', async () => {
     const fake = new FakeState().put('', { '': 1, a: 2 })
     const { host } = await start({ fake, env: WIDE })

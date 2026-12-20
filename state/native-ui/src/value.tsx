@@ -217,8 +217,16 @@ export function Notices(props: { editor: Editor }) {
 }
 
 /** `2 changes`, the diff, and what to do with them. */
-export function SaveBar(props: { editor: Editor }) {
+/** Below this many dp the count goes above the buttons, not beside them. */
+const BAR_ROW = 320
+
+/** `width`: the bar's, in dp, when it is known; 0 or none: the page's. */
+export function SaveBar(props: { editor: Editor; width?: number }) {
   const ed = props.editor
+  const narrow = () => {
+    const width = props.width || iii.env.width
+    return width > 0 && width < BAR_ROW
+  }
   const [looking, setLooking] = createSignal(false)
   /** The key may be open on the page under this one too: the question shows where Save was pressed. */
   const [asked, setAsked] = createSignal(false)
@@ -227,35 +235,55 @@ export function SaveBar(props: { editor: Editor }) {
     await how()
     if (!ed.question()) setAsked(false)
   }
+  const said = () => (
+    <>
+      <Text testTag="changes-count" role="strong" maxLines={1}>
+        {ed.textError()?.split(':')[0] ?? plural(ed.changes(), 'change')}
+      </Text>
+      <Show when={ed.textError() === null}>
+        <Text testTag="see-diff" role="small" tone="secondary" maxLines={1} onPress={() => setLooking(true)}>
+          See the diff
+        </Text>
+      </Show>
+    </>
+  )
+  const buttons = () => (
+    <>
+      <Button testTag="discard" kind="ghost" enabled={!ed.saving()} onPress={ed.discard}>
+        Discard
+      </Button>
+      <Button
+        testTag="save"
+        kind="primary"
+        loading={ed.saving()}
+        enabled={iii.env.online && ed.dirty() && ed.textError() === null && ed.held().status !== 'gone'}
+        onPress={() => void save(ed.save)}
+      >
+        Save
+      </Button>
+    </>
+  )
   return (
     <>
       <Show when={ed.dirty() || ed.textError() !== null}>
         <Column testTag="save-bar">
           <Divider />
-          <Row align="center" gap={8} padding={[12, 16]}>
-            <Column weight={1}>
-              <Text testTag="changes-count" role="strong">
-                {ed.textError()?.split(':')[0] ?? plural(ed.changes(), 'change')}
-              </Text>
-              <Show when={ed.textError() === null}>
-                <Text testTag="see-diff" role="small" tone="secondary" onPress={() => setLooking(true)}>
-                  See the diff
-                </Text>
-              </Show>
+          <Show
+            when={narrow()}
+            fallback={
+              <Row align="center" gap={8} padding={[12, 16]}>
+                <Column weight={1}>{said()}</Column>
+                {buttons()}
+              </Row>
+            }
+          >
+            <Column gap={10} padding={[12, 16]}>
+              <Column>{said()}</Column>
+              <Row testTag="save-buttons" align="center" gap={8} justify="end">
+                {buttons()}
+              </Row>
             </Column>
-            <Button testTag="discard" kind="ghost" enabled={!ed.saving()} onPress={ed.discard}>
-              Discard
-            </Button>
-            <Button
-              testTag="save"
-              kind="primary"
-              loading={ed.saving()}
-              enabled={iii.env.online && ed.dirty() && ed.textError() === null && ed.held().status !== 'gone'}
-              onPress={() => void save(ed.save)}
-            >
-              Save
-            </Button>
-          </Row>
+          </Show>
         </Column>
       </Show>
       <Sheet open={looking() && ed.dirty()} title={plural(ed.changes(), 'change')} onDismiss={() => setLooking(false)}>

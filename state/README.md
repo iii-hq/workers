@@ -191,7 +191,11 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   shown, not switched: an order is not refunded by a tap.
   Scopes a machine names (`session-<uuid>`) are one row with a count. In a wide
   window the scopes, the keys and the value stand side by side; the value says
-  the last writes seen, and who listens.
+  the last writes seen, and who listens. Where the value would have less than
+  400 dp (the host's `iii.env.width`), the keys narrow to 240 dp, and past that
+  a key opens over the keys with a way back to them; a host that doesn't say
+  its width keeps the three side by side. The save bar puts its buttons under
+  the count where they would not fit beside it.
 - **Live**: every write as it happens: the field that changed, before and after,
   and the function that wrote it, in the order the store made them, of one
   scope or all, of one kind of change or all. A pause holds the list and counts

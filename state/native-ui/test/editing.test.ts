@@ -308,3 +308,19 @@ describe('a value of more fields than are edited here', () => {
     expect(host.prop('save', 'enabled')).toBe(false)
   })
 })
+
+describe('the save bar', () => {
+  it('puts the count above the buttons where they would not fit beside it (Android B5)', async () => {
+    const { host } = await open({ env: { width: 300 } })
+    await host.edit('value', ['status'], 'shipped')
+    expect(words(host, 'changes-count')).toEqual(['1 change'])
+    expect(host.findAll('save-buttons')).toHaveLength(1)
+    // Turned to a wider box, the buttons go beside the count again.
+    await host.env({ width: 400 })
+    expect(host.findAll('save-buttons')).toHaveLength(0)
+    expect(host.findAll('save')).toHaveLength(1)
+    // An older host says no width: beside it, as before.
+    await host.env({ width: 0 })
+    expect(host.findAll('save-buttons')).toHaveLength(0)
+  })
+})

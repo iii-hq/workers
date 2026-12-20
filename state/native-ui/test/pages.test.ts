@@ -148,6 +148,8 @@ describe('a new key', () => {
   it('is written only when there is none by that name', async () => {
     const { host, fake } = await start({ page: 'new', params: { scope: 'counters' } })
     expect(host.prop('create', 'enabled')).toBe(false)
+    // The width of the form, as the board has it (Android B6).
+    expect(host.prop('create', 'width')).toBe(-1)
     await host.type('new-key', 'signups-today')
     await host.select('new-kind', 1)
     await host.type('new-value', '12.5')

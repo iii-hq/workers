@@ -292,39 +292,89 @@ function WideHome() {
   )
 }
 
-/** A scope's keys, and the value of the one picked. */
+/** The list beside the detail (ListDetail, wide), the keys' column, and the least the value needs, in dp. */
+const LIST = 360
+const KEYS = 320
+const NARROW_KEYS = 240
+const VALUE = 400
+
+/**
+ * The keys' column beside the value: as wide as it can be while the value has
+ * VALUE, null when it cannot be (the key then opens over the keys).
+ */
+function keysWidth(detail: number): number | null {
+  // An older host does not say its width: as it was.
+  if (detail <= 0) return KEYS
+  if (detail - KEYS - 1 >= VALUE) return KEYS
+  if (detail - NARROW_KEYS - 1 >= VALUE) return NARROW_KEYS
+  return null
+}
+
+/** A scope's keys, and the value of the one picked: side by side, or one over the other when they do not fit. */
 function ScopeColumns(props: { scope: string }) {
   const data = useScope(props.scope)
   const [picked, setPicked] = createSignal<string | null>(null)
+  const detail = () => (iii.env.width > 0 ? iii.env.width - LIST - 1 : 0)
+  const keys = () => keysWidth(detail())
+  const valueWidth = () => {
+    const column = keys()
+    return detail() <= 0 ? 0 : column === null ? detail() : detail() - column - 1
+  }
+  const panel = (name: string, over: boolean) => (
+    <KeyPanel data={data} name={name} close={() => setPicked(null)} width={valueWidth()} back={over} />
+  )
   return (
-    <Row weight={1}>
-      <Column width={320}>
-        <Row align="center" gap={8} padding={[8, 8, 8, 16]}>
-          <Text role="strong" weight={1} maxLines={1} overflow="middle">
-            {props.scope || '(no name)'}
-          </Text>
-          <Text testTag="keys-total" role="small" tone="muted">
-            {data.loaded() ? plural(data.total(), 'key') : ''}
-          </Text>
-          <IconButton
-            testTag="open-scope"
-            icon={data.table() ? 'table-2' : 'maximize-2'}
-            label={data.table() ? 'Open as a table' : 'Open the scope'}
-            onPress={() => go('scope', { scope: props.scope })}
-          />
-        </Row>
-        <Divider />
-        <KeysList data={data} picked={picked()} open={setPicked} />
-      </Column>
-      <Divider vertical />
-      <Column weight={1}>
-        <Named
-          name={picked()}
-          fallback={<Nothing icon="braces" title="Pick a key" description="Its value shows here." />}
-        >
-          {(name) => <KeyPanel data={data} name={name} close={() => setPicked(null)} />}
+    <Show
+      when={keys() !== null}
+      fallback={
+        <Named name={picked()} fallback={<KeysColumn scope={props.scope} data={data} picked={null} pick={setPicked} />}>
+          {(name) => panel(name, true)}
         </Named>
-      </Column>
-    </Row>
+      }
+    >
+      <Row weight={1}>
+        <KeysColumn scope={props.scope} data={data} picked={picked()} pick={setPicked} width={keys() ?? KEYS} />
+        <Divider vertical />
+        <Column weight={1}>
+          <Named
+            name={picked()}
+            fallback={<Nothing icon="braces" title="Pick a key" description="Its value shows here." />}
+          >
+            {(name) => panel(name, false)}
+          </Named>
+        </Column>
+      </Row>
+    </Show>
+  )
+}
+
+/** The scope's name, its count and its keys. `width`: beside the value; none: the whole detail. */
+function KeysColumn(props: {
+  scope: string
+  data: ReturnType<typeof useScope>
+  picked: string | null
+  pick: (key: string) => void
+  width?: number
+}) {
+  const data = props.data
+  return (
+    <Column testTag="keys-column" width={props.width} weight={props.width === undefined ? 1 : 0}>
+      <Row align="center" gap={8} padding={[8, 8, 8, 16]}>
+        <Text role="strong" weight={1} maxLines={1} overflow="middle">
+          {props.scope || '(no name)'}
+        </Text>
+        <Text testTag="keys-total" role="small" tone="muted">
+          {data.loaded() ? plural(data.total(), 'key') : ''}
+        </Text>
+        <IconButton
+          testTag="open-scope"
+          icon={data.table() ? 'table-2' : 'maximize-2'}
+          label={data.table() ? 'Open as a table' : 'Open the scope'}
+          onPress={() => go('scope', { scope: props.scope })}
+        />
+      </Row>
+      <Divider />
+      <KeysList data={data} picked={props.picked} open={props.pick} />
+    </Column>
   )
 }

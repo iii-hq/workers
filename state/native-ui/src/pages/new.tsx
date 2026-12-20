@@ -87,7 +87,14 @@ export function NewPage() {
       title="New key"
       bottom={
         <Column padding={16}>
-          <Button testTag="create" kind="primary" enabled={ready()} loading={busy()} onPress={() => void create()}>
+          <Button
+            testTag="create"
+            kind="primary"
+            width={-1}
+            enabled={ready()}
+            loading={busy()}
+            onPress={() => void create()}
+          >
             Create
           </Button>
         </Column>

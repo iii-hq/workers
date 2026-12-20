@@ -279,7 +279,7 @@ export function words(host: TestHost, target?: Parameters<TestHost['findAll']>[0
   )
 }
 
-export const WIDE: Partial<Env> = { windowClass: 'wide' }
+export const WIDE: Partial<Env> = { windowClass: 'wide', width: 1280, height: 800 }
 
 /** The line under a pinned switch's name; undefined when it says nothing. */
 export function flagLine(host: TestHost): string | undefined {
