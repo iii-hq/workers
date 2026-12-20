@@ -976,7 +976,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 11] = [
+const PRIVATE_SCOPES: [&str; 12] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -994,6 +994,9 @@ const PRIVATE_SCOPES: [&str; 11] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // What a schedule an agent made may call: a public state write would
+    // widen it.
+    crate::schedules::grant::SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -1843,6 +1846,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::schedules::grant::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

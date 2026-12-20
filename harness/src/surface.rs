@@ -35,6 +35,7 @@ use crate::functions::{
     stop::{StopRequest, StopResponse},
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
 };
+use crate::schedules::fire;
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
 pub struct FunctionSpec {
@@ -90,6 +91,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::ask_store::LIST_ID,
         ),
         spec::<crate::ask_store::RelayRequest, crate::ask_store::Entry>(crate::ask_store::RELAY_ID),
+        spec::<fire::FireRequest, fire::FireResponse>(fire::FIRE_ID),
+        spec::<fire::ReleaseRequest, fire::ReleaseResponse>(fire::RELEASE_ID),
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,
         ),

@@ -1,0 +1,99 @@
+{
+  "function_id": "harness::schedules::fire",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "function_id": {
+        "description": "The target as the schedule has it. Compared with the grant's, never called by itself.",
+        "type": "string"
+      },
+      "grant": {
+        "description": "The grant in the schedule's `authority`.",
+        "type": "string"
+      },
+      "input": {
+        "default": null
+      },
+      "namespace": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "schedule_id": {
+        "type": "string"
+      },
+      "scheduled_at": {
+        "description": "The fire's scheduled time, epoch ms.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "timeout_ms": {
+        "description": "How long to wait for the target.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "function_id",
+      "grant",
+      "schedule_id",
+      "scheduled_at",
+      "timeout_ms"
+    ],
+    "title": "FireRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FireStatus": {
+        "oneOf": [
+          {
+            "description": "The target answered.",
+            "enum": [
+              "ok"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The target was called and failed, or did not answer in time.",
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The target was not called.",
+            "enum": [
+              "blocked"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "error": {
+        "description": "Why it failed or was blocked.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "result": {
+        "description": "What the target answered."
+      },
+      "status": {
+        "$ref": "#/definitions/FireStatus"
+      }
+    },
+    "required": [
+      "status"
+    ],
+    "title": "FireResponse",
+    "type": "object"
+  }
+}

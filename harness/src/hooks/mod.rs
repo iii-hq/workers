@@ -448,6 +448,24 @@ pub(crate) fn pre_generate_calls_memory(bindings: &[HookBinding], session_id: &s
     })
 }
 
+/// [`HookRegistry::required_before_call`] over `bindings`.
+fn required_before_call(
+    bindings: Vec<HookBinding>,
+    session_id: &str,
+    namespace: &str,
+    function_id: &str,
+) -> Option<String> {
+    bindings
+        .into_iter()
+        .find(|binding| {
+            binding.fail_closed
+                && binding.target != APPROVAL_GATE_ID
+                && runner::sessions_match(binding, session_id)
+                && runner::functions_match(binding, namespace, function_id)
+        })
+        .map(|binding| binding.target)
+}
+
 /// Whether any of `bindings` targets `target_function_id` and consults on
 /// calls of `function_id`.
 pub fn has_function_binding(
@@ -539,6 +557,24 @@ impl HookRegistry {
         self.bindings(HookPoint::PreCall)
             .iter()
             .any(|b| b.target == APPROVAL_GATE_ID)
+    }
+
+    /// The pre-call hook a call of `function_id` cannot go without: one that
+    /// fails closed and applies to it in `session_id`, `approval::gate`
+    /// aside, which a call with no turn asks by itself
+    /// (`functions::unattended`).
+    pub(crate) fn required_before_call(
+        &self,
+        session_id: &str,
+        namespace: &str,
+        function_id: &str,
+    ) -> Option<String> {
+        required_before_call(
+            self.bindings(HookPoint::PreCall),
+            session_id,
+            namespace,
+            function_id,
+        )
     }
 
     /// The `on-pre-generate` observers with a static `inject_prompt` that

@@ -1,6 +1,6 @@
 //! A call that runs later, with nobody there to approve it: what an observer
 //! delivers to its target or asks of a condition, and what a schedule an
-//! agent made in the cron worker runs.
+//! agent made in the cron worker runs ([`crate::schedules`]).
 //!
 //! Such a call leaves with the harness worker's authority, outside any turn,
 //! so it passes neither the dispatch policy nor `approval::gate` by itself.
@@ -100,6 +100,12 @@ pub(crate) fn validate_target(
             ),
         });
     }
+    if crate::schedules::is_checked_in_turn(id) {
+        return Err(format!(
+            "`{id}` is checked when an agent calls it from its turn, against what the session \
+             may call itself; {by} would skip that. Call it from the turn."
+        ));
+    }
     if agent_call_forbidden(id) {
         let through = match by {
             Unattended::Observer => "bindings",
@@ -195,7 +201,9 @@ async fn judge(
     implicit: &str,
 ) -> Result<Approval, String> {
     let id = target.function_id;
-    if let Some(refusal) = call::project_wide_compose_refusal(id, payload) {
+    if let Some(refusal) = crate::schedules::carried_refusal(id, payload)
+        .or_else(|| call::project_wide_compose_refusal(id, payload))
+    {
         return Err(refusal);
     }
     let elsewhere = namespace != implicit;

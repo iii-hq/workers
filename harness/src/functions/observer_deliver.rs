@@ -624,6 +624,12 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
     if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
         return Err(e);
     }
+    if crate::schedules::is_checked_in_turn(target) {
+        return Err(format!(
+            "`{target}` is checked when an agent calls it from its turn; a delivered call would \
+             skip that"
+        ));
+    }
     if !CompiledPolicy::from(binding.capability.as_ref()).allows(target) {
         return Err(format!(
             "`{target}` is outside the policy this binding was created with"

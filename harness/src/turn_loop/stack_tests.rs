@@ -1311,6 +1311,39 @@ async fn a_replayed_native_call_runs_where_its_generation_named_it() {
     assert_eq!(sent_namespace(&calls, "test::hold"), "zz_a");
 }
 
+/// A change of a schedule asks the person, unless it cannot be made: an agent
+/// may not resume a schedule whose target it may not call, whatever they say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_is_asked_about_a_schedule_the_agent_may_not_resume() {
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": "cron::schedules::resume", "payload": {"id": "sch_1"}});
+    for (target, asked) in [("harness::send", false), ("test::sync", true)] {
+        let (_, calls, turn) = generate_observed(
+            reply.clone(),
+            json!({
+                "harness::hook::on-pre-call": {"decision": "hold",
+                    "held_by": "approval::gate", "target": "approval::gate"},
+                "approval::evaluate": {"verdict": "allow"},
+                "cron::schedules::get": {"schedule": {"id": "sch_1", "revision": 1,
+                    "target": {"function_id": target, "input": {}}}},
+            }),
+        )
+        .await;
+        let hooked = calls
+            .iter()
+            .any(|(function, _)| function == "harness::hook::on-pre-call");
+        assert_eq!(hooked, asked, "{target}: {calls:?}");
+        let refused = calls.iter().any(|(function, data)| {
+            function == "session::append" && data.to_string().contains("Not scheduled")
+        });
+        assert_eq!(refused, !asked, "{target}: {calls:?}");
+        let state = if asked { "pending" } else { "done" };
+        assert_eq!(turn["calls"]["call_hold"]["state"], state, "{turn}");
+        assert!(!calls.iter().any(|(f, _)| f == "cron::schedules::resume"));
+    }
+}
+
 /// A deny qualified with the namespace the model named stops the call there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_denied_in_the_namespace_it_named_is_not_dispatched() {

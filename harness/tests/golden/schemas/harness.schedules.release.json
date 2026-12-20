@@ -1,0 +1,30 @@
+{
+  "function_id": "harness::schedules::release",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "grant": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "grant"
+    ],
+    "title": "ReleaseRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "released": {
+        "description": "False when there was no such grant.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "released"
+    ],
+    "title": "ReleaseResponse",
+    "type": "object"
+  }
+}

@@ -395,6 +395,28 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             crate::ask_store::relay(&d, r, caller).await
         },
     );
+    // The cron worker's side of a schedule an agent made; the caller is
+    // checked in the handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        crate::schedules::fire::FIRE_ID,
+        crate::schedules::fire::FIRE_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::schedules::fire::handle(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::schedules::fire::RELEASE_ID,
+        crate::schedules::fire::RELEASE_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::schedules::fire::release(&d, r, caller).await
+        },
+    );
     register_internal(
         iii,
         deps,
@@ -989,6 +1011,8 @@ mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "harness::ask::relay",
+            "harness::schedules::fire",
+            "harness::schedules::release",
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",

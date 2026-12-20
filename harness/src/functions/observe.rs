@@ -42,6 +42,7 @@ use crate::functions::unattended::{
     validate_target,
 };
 use crate::policy::CompiledPolicy;
+use crate::schedules::agent as schedules;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
@@ -429,6 +430,18 @@ pub async fn invoke(
              {function_id} was called in namespace {ns}"
         ));
     }
+    // Likewise a schedule: only this namespace's cron worker can ask this
+    // harness before each fire (`crate::schedules`).
+    if crate::schedules::is_checked_in_turn(function_id)
+        && (schedules::Op::of(function_id).is_none() || namespace.is_some_and(|ns| ns != implicit))
+    {
+        return schedules::refused(format!(
+            "an agent makes schedules only in this machine's cron worker, in namespace {implicit}"
+        ));
+    }
+    if let Some(refusal) = crate::schedules::carried_refusal(function_id, arguments) {
+        return schedules::refused(refusal);
+    }
     if function_id == crate::functions::SEND_ID
         && let Some(refusal) = agent_send_refusal(deps, arguments, session_id).await
     {
@@ -483,6 +496,25 @@ pub async fn invoke(
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
+            crate::schedules::CREATE_ID
+            | crate::schedules::UPDATE_ID
+            | crate::schedules::RESUME_ID
+            | crate::schedules::RUN_ID => {
+                let frozen = caller.and_then(|caller| caller.functions);
+                schedules::call(
+                    deps,
+                    engine,
+                    policy,
+                    frozen,
+                    function_id,
+                    arguments,
+                    session_id,
+                )
+                .await
+            }
+            crate::schedules::LIST_ID => {
+                schedules::list(engine, policy, namespace, arguments, session_id).await
+            }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
             "shell::exec_bg" => {
@@ -514,7 +546,8 @@ pub async fn invoke(
 
 /// Whether [`invoke`] would settle this call inside the harness — a
 /// control-plane interception with its own multi-step writes (`harness::send`
-/// into the running turn, an observe = durable record + observer) — rather
+/// into the running turn, an observe = durable record + observer, a schedule =
+/// grant + cron's record) — rather
 /// than dispatch it to the engine. Interceptions are short and NOT safe to
 /// drop midway, so the stop race in the turn loop skips them: only an engine
 /// dispatch, the long-running case, is interruptible. Mirrors the match in
@@ -532,7 +565,14 @@ pub fn is_locally_intercepted(
         caller_holds_session_lock,
     )
     .is_some()
-        || matches!(function_id, OBSERVE_ID | UNOBSERVE_ID)
+        || matches!(
+            function_id,
+            OBSERVE_ID
+                | UNOBSERVE_ID
+                | crate::schedules::CREATE_ID
+                | crate::schedules::UPDATE_ID
+                | crate::schedules::RESUME_ID
+        )
 }
 
 /// The controls this harness answers itself, in its own namespace, instead
@@ -614,6 +654,8 @@ pub(crate) fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // The cron worker's side of a schedule an agent made.
+            "harness::schedules::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
@@ -3058,6 +3100,8 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::schedules::fire",
+        "harness::schedules::release",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",

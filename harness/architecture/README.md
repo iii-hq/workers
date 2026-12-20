@@ -15,6 +15,7 @@ prose explains how to use them.
 |---|---|---|
 | [reactive-observers.md](reactive-observers.md) | Anyone wiring an event to an agent | An agent observes a function with `harness::observe`. Covers the full payload, args and filters, conditions, lifecycle, the timer, and why the harness intercepts the call. |
 | [observer-bindings.md](observer-bindings.md) | Anyone changing the delivery path | You are touching `functions/observe.rs`, `functions/observer_deliver.rs`, `bindings/*`, or the spawn/send seam — the binding record, the delivery order, restarts and stored records. |
+| [schedule-grants.md](schedule-grants.md) | Anyone changing what an agent may schedule | You are touching `schedules/*`, `functions/unattended.rs` or session deletion: how a schedule an agent saves in the cron worker is checked when made and at each fire, and what applies once its session is gone. |
 
 The worker [README](../README.md) is the operator how-to (install, config,
 quickstart). The spec

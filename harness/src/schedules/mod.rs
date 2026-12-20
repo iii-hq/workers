@@ -1,0 +1,137 @@
+//! Schedules agents make in the cron worker (`architecture/schedule-grants.md`).
+//!
+//! A schedule fires with the cron worker's authority, long after whoever made
+//! it left, and cron cannot tell what a session may do. So the harness checks
+//! it: an agent may do to a schedule what it may do to the function the
+//! schedule calls.
+//!
+//! - [`agent`]: `cron::schedules::create|update|resume|run` from a turn, at
+//!   the dispatch chokepoint ([`crate::functions::observe::invoke`]). The
+//!   target passes the checks an observer's target passes. A call that chooses
+//!   one gets a [`grant::Grant`] and goes on with `authority` naming it.
+//! - [`fire`]: cron runs a schedule that carries a grant by calling
+//!   `harness::schedules::fire`, which checks again and calls the target the
+//!   GRANT names. `harness::schedules::release` drops a grant no schedule
+//!   carries any more.
+//! - [`check`]: the one check both make, and the deletion of a session makes a
+//!   last time ([`fire::seal_session`]), since a grant outlives its session.
+
+pub mod agent;
+pub mod fire;
+pub mod grant;
+
+use crate::deps::Deps;
+use crate::filesystem_scope::FilesystemBoundary;
+use crate::functions::unattended::{self, Approval, Scope, Unattended};
+use crate::policy::CompiledPolicy;
+use serde_json::Value;
+
+pub const CREATE_ID: &str = "cron::schedules::create";
+pub const UPDATE_ID: &str = "cron::schedules::update";
+pub const RESUME_ID: &str = "cron::schedules::resume";
+pub const RUN_ID: &str = "cron::schedules::run";
+pub const GET_ID: &str = "cron::schedules::get";
+pub const LIST_ID: &str = "cron::schedules::list";
+
+/// The functions that make a target run later, or now in cron's name: an
+/// agent's call of one is checked against that target, at [`agent::call`].
+pub const CHECKED: [&str; 4] = [CREATE_ID, UPDATE_ID, RESUME_ID, RUN_ID];
+
+/// Whether `function_id` is one of [`CHECKED`], under a machine prefix
+/// (`laptop::cron::schedules::create`) included. Nothing but a turn may call
+/// one for an agent: an observer, another schedule, an `fp` step and a
+/// `code-runner` guest would skip the check.
+pub fn is_checked_in_turn(function_id: &str) -> bool {
+    CHECKED.iter().any(|id| is_or_prefixes(function_id, id))
+}
+
+/// Functions that call the `function_id` in their arguments, with a worker's
+/// authority: one of [`CHECKED`] inside one of them would skip the check.
+const CARRIERS: [&str; 4] = [
+    "engine::queue::enqueue",
+    "bridge.invoke",
+    "bridge.invoke_async",
+    "gantry::middleware",
+];
+
+/// Why a call that hands one of [`CHECKED`] to another function to make is
+/// refused; `None` for any other call.
+pub(crate) fn carried_refusal(function_id: &str, arguments: &Value) -> Option<String> {
+    let carried = arguments["function_id"].as_str()?;
+    (CARRIERS.iter().any(|id| is_or_prefixes(function_id, id)) && is_checked_in_turn(carried)).then(
+        || {
+            format!(
+                "`{carried}` is checked when an agent calls it from its turn, against what the \
+                 session may call itself; through `{function_id}` it would skip that. Call it \
+                 from the turn."
+            )
+        },
+    )
+}
+
+/// Whether `function_id` is `id`, bare or under a machine prefix.
+fn is_or_prefixes(function_id: &str, id: &str) -> bool {
+    function_id
+        .strip_suffix(id)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("::"))
+}
+
+/// Whether `target` may run unattended for `session_id` under `policy` and
+/// `scope`, and the payload it would run with. The same two checks as an
+/// observer's target (the dispatch policy, and an approval gate that answers
+/// `allow` for this very payload), plus the hooks a turn would have run.
+async fn check(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    target: &grant::Target,
+    session_id: &str,
+    scope: Scope<'_>,
+) -> Result<(Value, Approval), String> {
+    let named = target.named();
+    unattended::validate_target(Unattended::Schedule, named, policy)?;
+    // A hook that must run before each call of the target (it stamps the
+    // calling session, or may deny the call) runs in turns only.
+    if let Some(hook) = deps.hooks.required_before_call(
+        session_id,
+        &target.resolved_namespace(),
+        &target.function_id,
+    ) {
+        return Err(format!(
+            "`{}` cannot be scheduled: `{hook}` has to run before each call an agent makes of \
+             it, and runs in turns only",
+            target.function_id
+        ));
+    }
+    let (payload, approval) = unattended::authorize(
+        deps,
+        Unattended::Schedule,
+        named,
+        session_id,
+        target.input.clone(),
+        scope,
+    )
+    .await;
+    let approval = approval?;
+    // Open only on a bus that runs no gate: one whose hook is still here is
+    // away for a moment.
+    if approval == Approval::NoGate && deps.hooks.approval_gate_bound() {
+        return Err(format!(
+            "the approval gate that judges `{}` is not running; a scheduled call never runs \
+             unchecked",
+            target.function_id
+        ));
+    }
+    Ok((payload, approval))
+}
+
+/// The stricter of two boundaries.
+fn stricter(a: FilesystemBoundary, b: FilesystemBoundary) -> FilesystemBoundary {
+    if a == FilesystemBoundary::Workspace {
+        a
+    } else {
+        b
+    }
+}
+
+#[cfg(test)]
+mod tests;

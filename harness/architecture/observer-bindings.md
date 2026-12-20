@@ -250,6 +250,13 @@ before 0.26 carry the same record as `trigger_fired`, which readers accept.
 `harness::on-observers-changed` rings whenever a session's observers or their
 fire counts change; consumers then read `harness::observers::list`.
 
+`harness::observers::list { function_id }` without a `session_id` lists every
+session's observers of one function, each row with its `session_id`, the
+session's `title` and the `engine_observer_id` the engine lists it under (an app
+shows the chats' schedules this way, with `cron::on-tick`). It is for callers
+outside a turn: an agent's call always carries its own session, and
+`code-runner` guests are refused the function.
+
 Entry ids are distinct by construction: `e_fire_<id>_<n>` (the wake message),
 `e_obsfired_<id>_<n>` (its record), `e_obsskip_*`, `e_obsexpired_<id>`,
 `e_expire_<id>`, `e_condfail_<id>`, `e_claimfail_<id>`. session-manager is
@@ -360,6 +367,7 @@ still recovers its wake from Compose's persisted terminal event.
 |---|---|
 | `functions/observe.rs` | the `harness::observe` / `harness::unobserve` intercept and the dispatch chokepoint |
 | `functions/observer_deliver.rs` | `harness::observer::deliver`, the one delivery hop |
+| `functions/unattended.rs` | the policy and approval checks of a target and a delivered call, shared with [schedule grants](schedule-grants.md) |
 | `functions/observers_list.rs` | `harness::observers::list` / `harness::observers::dispose` |
 | `bindings/mod.rs` | the record, observer creation and disposal, armed wakes |
 | `bindings/store.rs` | CAS storage, the per-owner capacity index |

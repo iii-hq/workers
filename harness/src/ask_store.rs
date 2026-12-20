@@ -921,15 +921,15 @@ async fn connected_worker(
     }
 }
 
-/// Whether `caller` is the connection that registered `answer_fn` in this
+/// Whether `caller` is the connection that registered `function_id` in this
 /// harness's namespace: the worker the engine knows by the caller's name
 /// there must be the caller's own connection (same id), and must register
-/// `answer_fn`. A name alone is no proof: names are unique per namespace
+/// `function_id`. A name alone is no proof: names are unique per namespace
 /// only, and another namespace's worker may carry the same one.
-async fn is_registrant(
+pub(crate) async fn is_registrant(
     deps: &Deps,
     caller: &RelayCaller,
-    answer_fn: &str,
+    function_id: &str,
 ) -> Result<bool, HarnessError> {
     let (Some(id), Some(name), false) = (
         caller.worker_id.as_deref(),
@@ -941,7 +941,7 @@ async fn is_registrant(
     Ok(connected_worker(deps, name)
         .await?
         .is_some_and(|(worker, functions)| {
-            worker == id && functions.iter().any(|f| f == answer_fn)
+            worker == id && functions.iter().any(|f| f == function_id)
         }))
 }
 

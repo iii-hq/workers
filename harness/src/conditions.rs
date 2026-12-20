@@ -177,6 +177,9 @@ fn condition_allowed(policy: &CompiledPolicy, target: &str) -> Result<(), String
     if target.starts_with("harness::") {
         return Err("internal harness functions cannot be conditions".into());
     }
+    if crate::schedules::is_checked_in_turn(target) {
+        return Err("schedules are made from a turn, never by a condition".into());
+    }
     if !policy.allows(target) {
         return Err("outside the policy this binding was registered with".into());
     }

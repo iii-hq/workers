@@ -162,8 +162,9 @@ pub(crate) async fn guard_owner(
 
 /// Check the durable ancestry, so a not-yet-enumerated descendant is already
 /// barred by its root's tombstone. Metadata errors fail closed. Deletion's own
-/// conflict and parent checks call this authoritative walk directly.
-async fn guard_owner_uncached(
+/// conflict and parent checks call this authoritative walk directly, and so
+/// does a schedule's fire (`schedules::fire`).
+pub(crate) async fn guard_owner_uncached(
     deps: &Deps,
     session_id: &str,
 ) -> Result<Option<String>, HarnessError> {
@@ -693,6 +694,8 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
 }
 
 async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
+    // First: it reads the approval settings and the folders purged below.
+    crate::schedules::fire::seal_session(deps, id).await?;
     deps.hooks.dispose_session(id).await;
     let timeout = deps.cfg().await.session_timeout_ms;
     let store = deps.bindings().await;

@@ -103,6 +103,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::withdraw",
             "harness::ask::list",
             "harness::ask::relay",
+            "harness::schedules::fire",
+            "harness::schedules::release",
             "harness::needs-you::list",
             "harness::link-card",
             "harness::observe",
