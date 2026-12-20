@@ -19,9 +19,14 @@ import type {
   ChipProps,
   CodeViewProps,
   ColumnProps,
+  CountdownProps,
+  DialProps,
+  DiffProps,
   DividerProps,
   EmptyStateProps,
+  FlowProps,
   GaugeProps,
+  HeatGridProps,
   IconButtonProps,
   IconProps,
   ImageProps,
@@ -36,7 +41,9 @@ import type {
   RowProps,
   ScrollProps,
   SegmentedProps,
+  SentenceProps,
   SheetProps,
+  SliderProps,
   SpacerProps,
   SpinnerProps,
   StatProps,
@@ -46,12 +53,18 @@ import type {
   SwitchProps,
   TextFieldProps,
   TextProps,
+  TimelineProps,
+  TimePickerProps,
   TimestampProps,
+  TreemapProps,
+  ValueViewProps,
   WaveformProps,
   WidgetProps,
 } from './generated/props'
 import { insert } from './renderer'
+import { sameJson } from './runtime/diff'
 import {
+  checkSince,
   createNode,
   ElementNode,
   isBinding,
@@ -64,8 +77,13 @@ import {
   slotContainer,
   warnOnce,
 } from './runtime/tree'
+import type { JsonValue, ValuePath } from './types'
+import { valueAt } from './value'
 
 type AnyProps = Record<string, unknown>
+
+/** The `value` prop's tag, on every control that has one. */
+const VALUE = 16
 
 /** Keeps every plain prop and handler of `props` on `node`; `skip` names the ones the component owns. */
 export function applyProps(node: ElementNode, props: AnyProps, skip?: ReadonlySet<string>): void {
@@ -90,6 +108,7 @@ export function applySlots(node: ElementNode, props: AnyProps): void {
       else if (named) insert(node, () => props[name] as JSX.Element)
       else if (kids) insert(node, () => props.children as JSX.Element)
     } else if (name in props) {
+      checkSince(`${node.typeName}.${name}`)
       insert(slotContainer(node, slot), () => props[name] as JSX.Element)
     }
   }
@@ -164,6 +183,36 @@ function resyncAfter(node: ElementNode, event: number, prop: number, encode: (ar
   }
 }
 
+const COMMIT_OWN = new Set(['onCommit'])
+
+/**
+ * A control the finger drags (Slider, Dial): the host moves it by itself and
+ * ignores `value` meanwhile, so the value is checked once, at `commit`: the
+ * node subscribes to it whenever the app listens to either event.
+ */
+function dragged<P>(typeName: string): (props: P) => JSX.Element {
+  const component = (props: P) => {
+    const p = props as AnyProps
+    const node = createNode(typeName)
+    applyProps(node, p, COMMIT_OWN)
+    if ('onCommit' in p || 'onChange' in p) {
+      createRenderEffect(() => {
+        const onCommit = p.onCommit
+        const listens = typeof onCommit === 'function'
+        setHandler(
+          node,
+          EVENTS.commit,
+          listens ? (onCommit as (value: number) => void) : typeof p.onChange === 'function' ? () => {} : undefined,
+        )
+      })
+    }
+    resyncAfter(node, EVENTS.commit, VALUE, (v) => v)
+    return node as unknown as JSX.Element
+  }
+  Object.defineProperty(component, 'name', { value: typeName })
+  return component
+}
+
 function defaultOf(node: ElementNode, tag: number): unknown {
   for (const spec of Object.values(node.spec.props)) if (spec[0] === tag) return spec[3]
   return undefined
@@ -227,7 +276,6 @@ export const IconButton = make<IconButtonProps>('IconButton')
 export const Chip = makeText<ChipProps>('Chip')
 
 const TEXT_FIELD_OWN = new Set(['value', 'onChange'])
-const VALUE = 16
 
 /**
  * An uncontrolled text field (design §5.6): the text belongs to the host.
@@ -310,7 +358,35 @@ export function Segmented(props: SegmentedProps): JSX.Element {
   return node as unknown as JSX.Element
 }
 
-// ── Collections (List lives in list.ts) ─────────────────────────────────────
+/**
+ * A track with a thumb (catalogue 5): `onChange(value)` while it moves,
+ * `onCommit(value)` when the person lets go. The host moves the thumb by
+ * itself; keep `value` in a signal one of the two updates, or the thumb goes
+ * back. Do the slow work (a save, a call) in `onCommit`.
+ */
+export const Slider = dragged<SliderProps>('Slider')
+
+/**
+ * The platform's time, date or date-and-time picker, open in the page
+ * (catalogue 5). Its value is what a clock shows, as text (`09:30`,
+ * `2026-12-18`, `2026-12-18T09:30`), without a zone: pass it on with the
+ * zone's name and let the worker find the instant.
+ */
+export function TimePicker(props: TimePickerProps): JSX.Element {
+  const node = createNode('TimePicker')
+  applyProps(node, props as AnyProps)
+  resyncAfter(node, EVENTS.change, VALUE, (v) => v)
+  return node as unknown as JSX.Element
+}
+
+/**
+ * A sentence with gaps the person fills (catalogue 5): `onSelect(slot)` says
+ * which was tapped; show its editor (a TimePicker, chips) under it and put
+ * the answer in the slot's `text`.
+ */
+export const Sentence = make<SentenceProps>('Sentence')
+
+// ── Collections (List and DataGrid live in list.ts) ─────────────────────────────────────
 
 export const ListRow = make<ListRowProps>('ListRow')
 export const Card = make<CardProps>('Card')
@@ -357,6 +433,57 @@ export const Steps = make<StepsProps>('Steps')
 
 /** The bars of a recording's loudness (`peaks`), with the played part and markers; `onSelect(fraction)` gets a seek. */
 export const Waveform = make<WaveformProps>('Waveform')
+
+/**
+ * The time left until `until`, counted by the host (catalogue 5): digits, a
+ * ring, words or a bar. No timer in the script; `onEnd` comes once, when it
+ * reaches zero.
+ */
+export const Countdown = make<CountdownProps>('Countdown')
+
+/**
+ * Lanes over one axis of time, with what ran and what will (catalogue 5):
+ * marks are solid up to now and hollow after it, by the host's clock.
+ * `onSelect(track, mark)` gets the lane, and the mark when one was hit.
+ */
+export const Timeline = make<TimelineProps>('Timeline')
+
+/**
+ * A day on a 24 hour face (catalogue 5), with a hand the person turns:
+ * `onChange(minute)` while it moves, `onCommit(minute)` when they let go.
+ * Keep `value` in a signal, as Slider's.
+ */
+export const Dial = dragged<DialProps>('Dial')
+
+/** Rows by columns of small cells, days by hours (catalogue 5): dots, a level or a tone each; `onSelect(row, column)`. */
+export const HeatGrid = make<HeatGridProps>('HeatGrid')
+
+/**
+ * Any JSON value drawn by its types (catalogue 5); `editable` gives each
+ * field its control and `onEdit(path, value)` each change: put it in the
+ * value with `withValueAt`, or the field goes back. `base` marks what
+ * changed since. `hints` say what the JSON does not (a choice, a time).
+ */
+export function ValueView(props: ValueViewProps): JSX.Element {
+  const node = createNode('ValueView')
+  applyProps(node, props as AnyProps)
+  node.afterEvent = (event, [path, value]) => {
+    if (event !== EVENTS.edit || !Array.isArray(path)) return
+    const box = node.props.get(VALUE)
+    const now = Array.isArray(box) ? valueAt(box[0] as JsonValue, path as ValuePath) : undefined
+    if (!sameJson(now, value)) resendProp(node, VALUE)
+  }
+  return node as unknown as JSX.Element
+}
+
+/** What changed between two JSON values, worked out by the host (catalogue 5): in one line each, or old over new. */
+export const Diff = make<DiffProps>('Diff')
+
+/** Shares of a whole as tiles (catalogue 5): `onSelect(id)` on a tap, `onOpen(id)` to go inside. */
+export const Treemap = make<TreemapProps>('Treemap')
+
+/** What goes from where to where (catalogue 5): two or three columns of nodes joined by ribbons. */
+export const Flow = make<FlowProps>('Flow')
 
 // ── Page chrome, overlays, high level ───────────────────────────────────────
 
