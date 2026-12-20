@@ -100,6 +100,13 @@ pub async fn handle_addressed(
         };
 
     kv::set_thread_session(deps, team, channel, thread_ts, &resp.session_id, user_id).await?;
+    crate::channel::remember_origin(
+        deps,
+        &origin_ref(team, channel, thread_ts),
+        channel,
+        thread_ts,
+    )
+    .await;
 
     // Best-effort "thinking" indicator (valid only in assistant threads).
     let _ = slack::call(

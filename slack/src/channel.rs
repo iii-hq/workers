@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
-    DeliverResponse, PairRequest, PairSender, ReplyInput, ReplySender, WithdrawRequest,
-    WithdrawResponse,
+    DeliverResponse, LinkRequest, LinkResponse, PairRequest, PairSender, ReplyInput, ReplySender,
+    StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -35,10 +35,8 @@ const LABEL_LIMIT: usize = 70;
 
 const PAIR_FAILED: &str = "That code did not work. A code works once and lasts ten minutes: \
 get a new one in the Console under Activity > Sharing > Channels.";
-const NOT_YOU: &str = "That did not go through. Only the person this Slack is paired with can answer, \
-and only while the request is open.";
-const NOT_PAIRED_BUTTONS: &str =
-    "Only the person this Slack is paired with can answer approvals in this workspace.";
+/// Every refusal of someone else (or of an answer that does not count).
+pub const OWNER_ONLY: &str = "Only the owner of this machine can answer. Nothing was approved.";
 
 /// What is kept of a delivered item: where it is, and what to edit it to.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -47,14 +45,23 @@ struct Delivered {
     ts: String,
     /// The first line of the message, kept when the buttons go away.
     title: String,
-    /// The options a question offered, by button index.
+    /// The machine's name, for what the person is told to do there.
     #[serde(default)]
-    options: Vec<String>,
+    machine: String,
+}
+
+/// What a session's `started_from_ref` stands for: the thread to link to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Origin {
+    pub channel: String,
+    pub thread_ts: String,
 }
 
 /// Registers `slack::attention::deliver` and `withdraw`.
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    let manifest = ChannelManifest::new(CHANNEL, "Slack", "dm");
+    let mut manifest = ChannelManifest::new(CHANNEL, "Slack", "dm");
+    manifest.status = Some("slack::attention::status".to_string());
+    manifest.link = Some("slack::origin::link".to_string());
     let (for_deliver, for_withdraw) = (deps.clone(), deps.clone());
     channel::register(
         iii,
@@ -68,6 +75,78 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             async move { withdraw(&deps, req).await }
         },
     );
+    let for_status = deps.clone();
+    channel::register_status(iii, &manifest, move |_| {
+        let deps = for_status.clone();
+        async move { Ok(status(&deps).await) }
+    });
+    let for_link = deps.clone();
+    channel::register_link(iii, &manifest, move |req| {
+        let deps = for_link.clone();
+        async move { Ok(link(&deps, req).await) }
+    });
+}
+
+/// `slack::attention::status`: ready with a bot token; the account is the workspace's name.
+pub async fn status(deps: &Deps) -> StatusResponse {
+    let ready = deps.cfg().await.has_bot();
+    let account = deps
+        .identity
+        .read()
+        .await
+        .as_ref()
+        .and_then(|identity| identity.team.clone());
+    StatusResponse {
+        ready,
+        account,
+        window: None,
+    }
+}
+
+fn origin_key(origin_ref: &str) -> String {
+    format!("origin:{origin_ref}")
+}
+
+/// Remembers what a `started_from_ref` stands for, so its thread can be linked.
+pub async fn remember_origin(deps: &Deps, origin_ref: &str, channel: &str, thread_ts: &str) {
+    let timeout = deps.cfg().await.timeout_ms;
+    let origin = Origin {
+        channel: channel.to_string(),
+        thread_ts: thread_ts.to_string(),
+    };
+    let _ = state::set(
+        &deps.iii,
+        STATE_SCOPE,
+        &origin_key(origin_ref),
+        serde_json::to_value(origin).unwrap_or(Value::Null),
+        timeout,
+    )
+    .await;
+}
+
+/// `slack::origin::link`: the permalink of the thread; no url for an unknown ref.
+pub async fn link(deps: &Deps, req: LinkRequest) -> LinkResponse {
+    let timeout = deps.cfg().await.timeout_ms;
+    let origin = state::get_value(
+        &deps.iii,
+        STATE_SCOPE,
+        &origin_key(&req.origin_ref),
+        timeout,
+    )
+    .await
+    .and_then(|v| serde_json::from_value::<Origin>(v).ok());
+    let Some(origin) = origin else {
+        return LinkResponse { url: None };
+    };
+    let url = slack::call(
+        deps,
+        "chat.getPermalink",
+        json!({ "channel": origin.channel, "message_ts": origin.thread_ts }),
+    )
+    .await
+    .ok()
+    .and_then(|v| v["permalink"].as_str().map(str::to_string));
+    LinkResponse { url }
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +198,7 @@ pub async fn thread_button_allowed(deps: &Deps, payload: &InteractionPayload) ->
 
 /// Tells the person, without anyone else seeing it, that their click did not count.
 pub async fn tell_not_paired(deps: &Deps, payload: &InteractionPayload) {
-    ephemeral(deps, payload, NOT_PAIRED_BUTTONS).await;
+    ephemeral(deps, payload, OWNER_ONLY).await;
 }
 
 async fn ephemeral(deps: &Deps, payload: &InteractionPayload, text: &str) {
@@ -171,29 +250,43 @@ fn button(text: &str, action_id: &str, value: &str, style: Option<&str>) -> Valu
 /// fallback text and the blocks. Only what the `ChannelItem` carries is shown.
 fn compose(item: &ChannelItem) -> (String, String, Vec<Value>) {
     let who = escape(&item.who);
+    let machine = escape(&item.machine);
+    let project = item.project.as_deref().unwrap_or("Other work");
+    // A question whose text this channel may not carry (level `notify`).
+    let hidden_question = item.kind == "question" && item.question.is_none();
     let title = match item.kind.as_str() {
         "approval" => match &item.function_id {
             Some(function) => format!("*Approval needed* from {who}: `{}`", escape(function)),
             None => format!("*Approval needed* from {who}"),
         },
+        "question" if hidden_question => format!(
+            "*{who}* in {} asks you something. Answer it on {machine} or in iii cloud.",
+            escape(project)
+        ),
         "question" => format!("*{who} has a question*"),
         "failure" => format!("*{who} failed*"),
         "orphan" => format!("*{who} lost its process*"),
+        "terminal_wait" => format!("*{who}* waits for you in a terminal on {machine}."),
+        "test" => format!("*A test from {machine}.* Answers you send here come back to it."),
         _ => format!("*{who} needs you*"),
     };
-    let project = item.project.as_deref().unwrap_or("Other work");
-    let context = format!("{} · {}", escape(&item.machine), escape(project));
+    let context = format!("{machine} · {}", escape(project));
+    // These only inform: no buttons, whatever the item lists.
+    let informs = hidden_question || matches!(item.kind.as_str(), "terminal_wait" | "test");
 
     let mut blocks = vec![json!({ "type": "section",
         "text": { "type": "mrkdwn", "text": title } })];
     let mut options = Vec::new();
+    if informs {
+        blocks.push(
+            json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": context }] }),
+        );
+        return (title.clone(), title.replace('*', ""), blocks);
+    }
     if let Some(question) = &item.question {
         blocks.push(json!({ "type": "section",
             "text": { "type": "mrkdwn", "text": cut(&escape(&question.text), TEXT_LIMIT) } }));
         options = question.options.clone();
-    } else if item.kind == "question" {
-        blocks.push(json!({ "type": "section",
-            "text": { "type": "mrkdwn", "text": "Open the Console to read and answer it." } }));
     }
     blocks.push(json!({ "type": "context",
         "elements": [{ "type": "mrkdwn", "text": context }] }));
@@ -287,7 +380,7 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
         channel: dm.to_string(),
         ts: ts.to_string(),
         title,
-        options: req.item.question.map(|q| q.options).unwrap_or_default(),
+        machine: req.item.machine.clone(),
     };
     let timeout = deps.cfg().await.timeout_ms;
     let stored = state::set(
@@ -319,14 +412,24 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     }
 }
 
-fn outcome_text(outcome: &str) -> &'static str {
-    match outcome {
+/// How the message ends: "Approved by you" where the person answered, "You
+/// answered <answer>" when the channel was told the answer, else "<Outcome> on <where>".
+fn resolved_line(req: &WithdrawRequest) -> String {
+    let here = req.resolved_in == CHANNEL;
+    if let Some(answer) = req.answer.as_deref().filter(|_| here) {
+        return format!("You answered {}", escape(answer));
+    }
+    let outcome = match req.outcome.as_str() {
         "approved" => "Approved",
         "denied" => "Denied",
         "answered" => "Answered",
         "dismissed" => "Dismissed",
         _ => "Closed",
+    };
+    if here && matches!(req.outcome.as_str(), "approved" | "denied") {
+        return format!("{outcome} by you");
     }
+    format!("{outcome} on {}", place_text(&req.resolved_in))
 }
 
 fn place_text(place: &str) -> String {
@@ -356,11 +459,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespo
     let Ok(record) = serde_json::from_value::<Delivered>(value) else {
         return Ok(WithdrawResponse {});
     };
-    let resolved = format!(
-        "{} in {}.",
-        outcome_text(&req.outcome),
-        place_text(&req.resolved_in)
-    );
+    let resolved = format!("{}.", resolved_line(&req));
     let updated = slack::call(
         deps,
         "chat.update",
@@ -454,6 +553,7 @@ pub async fn on_direct_message(
         action_id: "answer".to_string(),
         input: Some(ReplyInput {
             option: None,
+            option_index: None,
             text: Some(text.trim().to_string()),
         }),
         sender: ReplySender {
@@ -461,8 +561,8 @@ pub async fn on_direct_message(
             verified: true,
         },
     };
-    if !applied(deps, &reply).await {
-        say(deps, channel, Some(thread), NOT_YOU).await;
+    if let Some(refusal) = refusal(deps, &reply).await {
+        say(deps, channel, Some(thread), &refusal).await;
     }
     true
 }
@@ -493,13 +593,32 @@ async fn pair(deps: &Deps, team: &str, user: &str, channel: &str, code: &str) {
     }
 }
 
-/// Calls `channels::reply`; true when the control plane applied the answer.
-async fn applied(deps: &Deps, reply: &ChannelReply) -> bool {
+/// Calls `channels::reply`. `None` when the control plane applied the answer,
+/// else what to tell the person: it never names the item.
+async fn refusal(deps: &Deps, reply: &ChannelReply) -> Option<String> {
     match channel::reply(&deps.iii, reply).await {
-        Ok(answer) => answer.result == "applied",
+        Ok(answer) if answer.result == "applied" => None,
+        Ok(answer) if answer.reason.as_deref() == Some("level") => {
+            let timeout = deps.cfg().await.timeout_ms;
+            let machine = state::get_value(
+                &deps.iii,
+                STATE_SCOPE,
+                &format!("channel:item:{}", reply.item_ref),
+                timeout,
+            )
+            .await
+            .and_then(|v| serde_json::from_value::<Delivered>(v).ok())
+            .map(|r| r.machine)
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "your machine".to_string());
+            Some(format!(
+                "Turn on answers for this channel on {machine}: Activity › Sharing › Channels."
+            ))
+        }
+        Ok(_) => Some(OWNER_ONLY.to_string()),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            false
+            Some(OWNER_ONLY.to_string())
         }
     }
 }
@@ -524,25 +643,11 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
             None => return,
         },
     };
-    let mut input = None;
-    if let Some(index) = option_index {
-        let timeout = deps.cfg().await.timeout_ms;
-        let record = state::get_value(
-            &deps.iii,
-            STATE_SCOPE,
-            &format!("channel:item:{item_ref}"),
-            timeout,
-        )
-        .await
-        .and_then(|v| serde_json::from_value::<Delivered>(v).ok());
-        let Some(option) = record.and_then(|r| r.options.get(index).cloned()) else {
-            return;
-        };
-        input = Some(ReplyInput {
-            option: Some(option),
-            text: None,
-        });
-    }
+    let input = option_index.map(|index| ReplyInput {
+        option: None,
+        option_index: Some(index as u32),
+        text: None,
+    });
     let sender = click_sender(payload);
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),
@@ -554,8 +659,8 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
             id: sender.unwrap_or_default(),
         },
     };
-    if !applied(deps, &reply).await {
-        ephemeral(deps, payload, NOT_YOU).await;
+    if let Some(refusal) = refusal(deps, &reply).await {
+        ephemeral(deps, payload, &refusal).await;
     }
 }
 
@@ -617,7 +722,8 @@ mod tests {
         question.actions = vec![action("dismiss", "Dismiss")];
         let (_, _, blocks) = compose(&question);
         let shown = serde_json::to_string(&blocks).unwrap();
-        assert!(shown.contains("Open the Console"));
+        assert!(shown.contains("asks you something"));
+        assert!(shown.contains("Answer it on Work laptop or in iii cloud."));
         assert!(!shown.contains("Reply in this thread"));
     }
 
@@ -641,17 +747,45 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_wait_and_a_test_have_their_words_and_no_buttons() {
+        let mut wait = item("terminal_wait");
+        wait.who = "Claude Code".into();
+        wait.actions = vec![action("dismiss", "Dismiss")];
+        let (title, _, blocks) = compose(&wait);
+        assert!(
+            title.contains("Claude Code")
+                && title.contains("waits for you in a terminal on Work laptop")
+        );
+        assert!(blocks.iter().all(|b| b["type"] != "actions"));
+        let (title, _, blocks) = compose(&item("test"));
+        assert!(title.contains("A test from Work laptop.") && title.contains("come back to it"));
+        assert!(blocks.iter().all(|b| b["type"] != "actions"));
+    }
+
+    #[test]
     fn a_warning_with_no_actions_has_no_buttons() {
         let (_, _, blocks) = compose(&item("failure"));
         assert!(blocks.iter().all(|b| b["type"] != "actions"));
     }
 
+    fn withdraw_of(outcome: &str, place: &str, answer: Option<&str>) -> WithdrawRequest {
+        WithdrawRequest {
+            item_ref: "r_1".into(),
+            outcome: outcome.into(),
+            resolved_in: place.into(),
+            answer: answer.map(str::to_string),
+        }
+    }
+
     #[test]
-    fn the_resolved_line_names_the_outcome_and_the_place() {
-        assert_eq!(outcome_text("approved"), "Approved");
-        assert_eq!(place_text("console"), "the Console");
-        assert_eq!(place_text("iii_cloud"), "iii cloud");
-        assert_eq!(place_text("whatsapp"), "Whatsapp");
+    fn the_resolved_line_says_you_here_and_where_elsewhere() {
+        let line = |o, p, a| resolved_line(&withdraw_of(o, p, a));
+        assert_eq!(line("approved", "slack", None), "Approved by you");
+        assert_eq!(line("denied", "slack", None), "Denied by you");
+        assert_eq!(line("answered", "slack", Some("dev")), "You answered dev");
+        assert_eq!(line("answered", "console", None), "Answered on the Console");
+        assert_eq!(line("approved", "iii_cloud", None), "Approved on iii cloud");
+        assert_eq!(line("answered", "whatsapp", None), "Answered on Whatsapp");
     }
 
     #[test]
