@@ -2,13 +2,13 @@
 //! headers so a provider that reports no `duration_secs` still yields one.
 //! No decoding: WAV from its `fmt `/`data` chunks, raw PCM from the `rate`
 //! (and `channels`) parameters of its MIME type, Ogg Opus/Vorbis from each
-//! chained stream's last granule position, MP3 by walking the frame headers
+//! chained stream's granule positions, MP3 by walking the frame headers
 //! (index frames skipped, the LAME delay and padding of an index frame at
 //! the very start trimmed).
 //! Anything else, or anything malformed, is `None`: the caller then reports
 //! no duration rather than a wrong one.
 
-use std::collections::HashMap;
+mod ogg;
 
 /// Seconds of audio in `audio`, or `None` when the container is unknown or
 /// its headers do not add up. `mime` breaks ties and carries the sample rate
@@ -17,7 +17,7 @@ pub fn measure(audio: &[u8], mime: &str) -> Option<f64> {
     let secs = if audio.starts_with(b"RIFF") {
         wav(audio)
     } else if audio.starts_with(b"OggS") {
-        ogg(audio)
+        ogg::duration(audio)
     } else if is_pcm_mime(mime) {
         pcm16(audio, mime)
     } else if audio.starts_with(b"ID3") || mp3_frame(audio, 0).is_some() || is_mp3_mime(mime) {
@@ -113,119 +113,6 @@ fn pcm16(b: &[u8], mime: &str) -> Option<f64> {
     let rate = mime_param(mime, "rate").filter(|r| *r > 0)?;
     let channels = mime_param(mime, "channels").unwrap_or(1).max(1);
     Some(b.len() as f64 / (f64::from(rate) * f64::from(channels) * 2.0))
-}
-
-// ── Ogg (Opus, Vorbis) ────────────────────────────────────────────────────
-
-/// One Ogg page header: where its payload starts, how long it is, its
-/// stream serial and granule position, and whether it begins a stream.
-struct OggPage {
-    payload: usize,
-    payload_len: usize,
-    serial: u32,
-    granule: i64,
-    first_of_stream: bool,
-}
-
-fn ogg_page(b: &[u8], at: usize) -> Option<OggPage> {
-    if b.get(at..at + 4)? != b"OggS" || *b.get(at + 4)? != 0 {
-        return None;
-    }
-    let segments = usize::from(*b.get(at + 26)?);
-    let table = b.get(at + 27..at + 27 + segments)?;
-    let payload_len = table.iter().map(|l| usize::from(*l)).sum();
-    Some(OggPage {
-        payload: at + 27 + segments,
-        payload_len,
-        serial: u32_le(b, at + 14)?,
-        granule: i64_le(b, at + 6)?,
-        first_of_stream: *b.get(at + 5)? & 0x02 != 0,
-    })
-}
-
-/// One logical stream of a (possibly chained) Ogg file.
-struct OggStream {
-    rate: f64,
-    pre_skip: i64,
-    last_granule: Option<i64>,
-}
-
-/// The rate and pre-skip a stream's first packet declares. Opus granules
-/// count 48 kHz samples including the encoder's pre-skip (RFC 7845 §4);
-/// Vorbis granules count samples at the stream's own rate.
-fn ogg_codec(head: &[u8]) -> Option<(f64, i64)> {
-    if head.starts_with(b"OpusHead") {
-        Some((48_000.0, i64::from(u16_le(head, 10)?)))
-    } else if head.starts_with(b"\x01vorbis") {
-        Some((f64::from(u32_le(head, 12).filter(|r| *r > 0)?), 0))
-    } else {
-        None
-    }
-}
-
-/// Whether `rest` is the start of a well-formed page that the data ends
-/// inside of, as when audio is cut off; anything else is corruption.
-fn ogg_cut_short(rest: &[u8]) -> bool {
-    if rest.len() < 4 {
-        return b"OggS".starts_with(rest);
-    }
-    if !rest.starts_with(b"OggS") || rest.get(4).is_some_and(|v| *v != 0) {
-        return false;
-    }
-    let Some(&segments) = rest.get(26) else {
-        return true;
-    };
-    let header = 27 + usize::from(segments);
-    match rest.get(27..header) {
-        Some(table) => header + table.iter().map(|l| usize::from(*l)).sum::<usize>() > rest.len(),
-        None => true,
-    }
-}
-
-/// Chained streams (pieces joined end to end) play one after another, so
-/// their lengths add up. A stream in a codec this module does not read
-/// makes the whole file unknown.
-fn ogg(b: &[u8]) -> Option<f64> {
-    let mut streams: Vec<OggStream> = Vec::new();
-    // Serial to its latest stream, so hostile input with many streams stays
-    // linear.
-    let mut by_serial: HashMap<u32, usize> = HashMap::new();
-    let mut at = 0;
-    while let Some(page) = ogg_page(b, at) {
-        // A page whose payload is cut short has not been delivered whole: its
-        // granule overstates what plays.
-        if page.payload + page.payload_len > b.len() {
-            break;
-        }
-        if page.first_of_stream {
-            let head = b.get(page.payload..page.payload + page.payload_len)?;
-            let (rate, pre_skip) = ogg_codec(head)?;
-            by_serial.insert(page.serial, streams.len());
-            streams.push(OggStream {
-                rate,
-                pre_skip,
-                last_granule: None,
-            });
-        } else if let Some(&index) = by_serial.get(&page.serial)
-            // -1 marks a page on which no packet ends.
-            && page.granule >= 0
-        {
-            streams[index].last_granule = Some(page.granule);
-        }
-        at = page.payload + page.payload_len;
-    }
-    // The walk stops at the end, at a last page cut short, or at something
-    // that is not a page; then the pages after it were never read.
-    if streams.is_empty() || (at < b.len() && !ogg_cut_short(&b[at..])) {
-        return None;
-    }
-    let secs: f64 = streams
-        .iter()
-        .map(|s| (s.last_granule.unwrap_or(s.pre_skip) - s.pre_skip).max(0) as f64 / s.rate)
-        .sum();
-    // No codec here spends less than a byte on a second of audio: a larger
-    // figure comes from a corrupt granule.
-    (secs <= b.len() as f64).then_some(secs)
 }
 
 // ── MP3 ───────────────────────────────────────────────────────────────────
@@ -329,34 +216,63 @@ fn id3v2_len(b: &[u8]) -> usize {
     10 + size + footer
 }
 
-/// `Some(gapless samples)` when the frame at `at` is an index frame (Xing,
-/// Info or VBRI: metadata in a frame's clothing, no audio), with the encoder
-/// delay plus end padding its LAME-style tag records (0 without one).
-/// `None` for an audio frame.
-fn index_frame_gapless(b: &[u8], at: usize, frame: &Mp3Frame) -> Option<u32> {
-    let tag_at = |off: usize| b.get(at + off..at + off + 4);
+#[derive(Default)]
+struct Mp3Index {
+    frames: Option<u32>,
+    delay: u32,
+    padding: u32,
+}
+
+impl Mp3Index {
+    fn trim(&self, frames: u64) -> u64 {
+        // A cut stream still loses the decoder delay at the front. Normally
+        // those 529 samples are compensated by trimming less at the end.
+        let padding = if self.frames.is_some_and(|n| frames < u64::from(n)) {
+            self.padding.min(529)
+        } else {
+            self.padding
+        };
+        u64::from(self.delay + padding)
+    }
+}
+
+/// Xing, Info and VBRI are index frames, not audio. Read only within
+/// this frame so a short index cannot borrow a tag from the next one.
+fn mp3_index(b: &[u8], frame: &Mp3Frame) -> Option<Mp3Index> {
+    let tag_at = |off: usize| b.get(off..off + 4);
     if let Some(off) = frame.xing_at
         && tag_at(off).is_some_and(|t| t == b"Xing" || t == b"Info")
     {
-        let flags = u32_be(b, at + off + 4).unwrap_or(0);
+        let flags = u32_be(b, off + 4).unwrap_or(0);
+        let frames = if flags & 1 != 0 {
+            u32_be(b, off + 8).filter(|n| *n > 0)
+        } else {
+            None
+        };
         // Frame count, byte count, table of contents, quality: skipped to
         // reach the encoder tag that follows them.
-        let lame_at = at
-            + off
+        let lame_at = off
             + 8
             + [(1, 4), (2, 4), (4, 100), (8, 4)]
                 .iter()
                 .filter(|(bit, _)| flags & bit != 0)
                 .map(|(_, len)| len)
                 .sum::<usize>();
-        return Some(lame_gapless(b, lame_at).unwrap_or(0));
+        let (delay, padding) = lame_gapless(b, lame_at).unwrap_or_default();
+        return Some(Mp3Index {
+            frames,
+            delay,
+            padding,
+        });
     }
-    tag_at(36).is_some_and(|t| t == b"VBRI").then_some(0)
+    tag_at(36)
+        .is_some_and(|t| t == b"VBRI")
+        .then(Mp3Index::default)
 }
 
 /// Delay plus padding from the LAME tag at `at` (also written by ffmpeg),
 /// whose 9-byte encoder name starts with an alphanumeric vendor id.
-fn lame_gapless(b: &[u8], at: usize) -> Option<u32> {
+fn lame_gapless(b: &[u8], at: usize) -> Option<(u32, u32)> {
     let vendor = b.get(at..at + 4)?;
     if !vendor.iter().all(u8::is_ascii_alphanumeric) {
         return None;
@@ -364,7 +280,7 @@ fn lame_gapless(b: &[u8], at: usize) -> Option<u32> {
     let d = b.get(at + 21..at + 24)?;
     let delay = (u32::from(d[0]) << 4) | (u32::from(d[1]) >> 4);
     let padding = (u32::from(d[1] & 0x0F) << 8) | u32::from(d[2]);
-    Some(delay + padding)
+    Some((delay, padding))
 }
 
 /// Every whole audio frame is counted, so a truncated file or a stale index
@@ -384,17 +300,21 @@ fn mp3(b: &[u8]) -> Option<f64> {
     let audio_start = id3v2_len(b);
     let (start, first) = first_mp3_frame(b, audio_start)?;
     let mut at = start;
-    let (mut samples, mut covered, mut trim) = (0u64, 0usize, 0u64);
+    let (mut samples, mut covered, mut frames) = (0u64, 0usize, 0u64);
+    let mut index = Mp3Index::default();
     while at < b.len() {
         let whole = |f: &Mp3Frame| f.sample_rate == first.sample_rate && at + f.len <= b.len();
         match mp3_frame(b, at).filter(whole) {
             Some(frame) => {
-                match index_frame_gapless(b, at, &frame) {
+                match mp3_index(&b[at..at + frame.len], &frame) {
                     // The stream's start only: a later piece's index frame
                     // is the middle of the stream to a decoder.
-                    Some(gapless) if at == start => trim = u64::from(gapless),
+                    Some(tag) if at == start => index = tag,
                     Some(_) => {}
-                    None => samples += u64::from(frame.samples),
+                    None => {
+                        samples += u64::from(frame.samples);
+                        frames += 1;
+                    }
                 }
                 covered += frame.len;
                 at += frame.len;
@@ -409,7 +329,7 @@ fn mp3(b: &[u8]) -> Option<f64> {
     if samples == 0 || covered * 10 < payload * 9 {
         return None;
     }
-    let samples = samples.saturating_sub(trim);
+    let samples = samples.saturating_sub(index.trim(frames));
     Some(samples as f64 / f64::from(first.sample_rate))
 }
 
@@ -417,7 +337,7 @@ fn mp3(b: &[u8]) -> Option<f64> {
 mod tests {
     use super::*;
 
-    fn close(actual: Option<f64>, expected: f64) {
+    pub(super) fn close(actual: Option<f64>, expected: f64) {
         let actual = actual.expect("a duration");
         assert!(
             (actual - expected).abs() < 1e-6,
@@ -469,69 +389,6 @@ mod tests {
         close(measure(&pcm, "audio/pcm;rate=24000"), 1.0);
         close(measure(&pcm, "audio/L16; rate=24000; channels=2"), 0.5);
         assert_eq!(measure(&pcm, "audio/pcm"), None);
-    }
-
-    /// One Ogg page; `head` marks the first page of a stream.
-    fn ogg_page_bytes(head: bool, serial: u32, granule: i64, payload: &[u8]) -> Vec<u8> {
-        assert!(payload.len() < 255);
-        let mut out = b"OggS\0".to_vec();
-        out.push(if head { 0x02 } else { 0 });
-        out.extend_from_slice(&granule.to_le_bytes());
-        out.extend_from_slice(&serial.to_le_bytes());
-        out.extend_from_slice(&[0; 8]); // sequence + CRC (not checked)
-        out.push(1);
-        out.push(payload.len() as u8);
-        out.extend_from_slice(payload);
-        out
-    }
-
-    fn opus_head(pre_skip: u16) -> Vec<u8> {
-        let mut head = b"OpusHead\x01\x01".to_vec();
-        head.extend_from_slice(&pre_skip.to_le_bytes());
-        head.extend_from_slice(&48_000u32.to_le_bytes());
-        head.extend_from_slice(&[0, 0, 0]);
-        head
-    }
-
-    /// An Opus stream of `secs` (a whole number of 20 ms packets apart).
-    fn opus_stream(serial: u32, pre_skip: u16, secs: i64) -> Vec<u8> {
-        let pre = i64::from(pre_skip);
-        [
-            ogg_page_bytes(true, serial, 0, &opus_head(pre_skip)),
-            ogg_page_bytes(false, serial, 0, b"OpusTags"),
-            ogg_page_bytes(false, serial, pre + 24_000, &[0; 40]),
-            // A page on which no packet ends does not move the end.
-            ogg_page_bytes(false, serial, -1, &[0; 40]),
-            ogg_page_bytes(false, serial, pre + secs * 48_000, &[0; 40]),
-        ]
-        .concat()
-    }
-
-    #[test]
-    fn ogg_opus_duration_is_the_last_granule_less_pre_skip() {
-        close(measure(&opus_stream(7, 312, 2), "audio/ogg"), 2.0);
-    }
-
-    #[test]
-    fn chained_ogg_streams_add_up() {
-        let b = [opus_stream(7, 312, 2), opus_stream(8, 120, 3)].concat();
-        close(measure(&b, "audio/ogg"), 5.0);
-    }
-
-    #[test]
-    fn ogg_vorbis_uses_the_stream_rate_and_unknown_codecs_are_none() {
-        let mut head = b"\x01vorbis".to_vec();
-        head.extend_from_slice(&0u32.to_le_bytes());
-        head.push(1);
-        head.extend_from_slice(&22_050u32.to_le_bytes());
-        let b = [
-            ogg_page_bytes(true, 1, 0, &head),
-            ogg_page_bytes(false, 1, 44_100, &[0; 8]),
-        ]
-        .concat();
-        close(measure(&b, "audio/ogg"), 2.0);
-        let flac = ogg_page_bytes(true, 1, 0, b"\x7fFLAC");
-        assert_eq!(measure(&flac, "audio/ogg"), None);
     }
 
     /// MPEG-1 Layer III, 128 kbps, 44.1 kHz, stereo, no padding: 417 bytes.
@@ -617,6 +474,13 @@ mod tests {
     }
 
     #[test]
+    fn truncated_indexed_mp3_keeps_samples_before_the_missing_tail() {
+        // Two complete frames and the index. FFmpeg decodes 576 samples at 24 kHz.
+        let bytes = include_bytes!("../tests/fixtures/audio/vbr.mp3");
+        close(measure(&bytes[..597], "audio/mpeg"), 576.0 / 24_000.0);
+    }
+
+    #[test]
     fn a_cut_short_last_frame_is_not_counted() {
         let mut b = mp3_frames(10);
         b.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
@@ -650,37 +514,6 @@ mod tests {
         let mut b = noise(7, 64 * 1024);
         b.splice(1000..1000, mp3_frames(2));
         assert_eq!(measure(&b, "audio/mpeg"), None);
-    }
-
-    #[test]
-    fn ogg_with_junk_between_pages_or_an_absurd_granule_is_unknown() {
-        let b = [
-            opus_stream(7, 312, 2),
-            b"junkjunk".to_vec(),
-            opus_stream(8, 0, 3),
-        ]
-        .concat();
-        assert_eq!(measure(&b, "audio/ogg"), None);
-        // A whole page that is not version 0, mid-file, is corruption too.
-        let mut bad = ogg_page_bytes(false, 7, 0, &[0; 8]);
-        bad[4] = 1;
-        let b = [opus_stream(7, 312, 2), bad, opus_stream(8, 0, 3)].concat();
-        assert_eq!(measure(&b, "audio/ogg"), None);
-        let b = [
-            ogg_page_bytes(true, 1, 0, &opus_head(0)),
-            ogg_page_bytes(false, 1, i64::MAX, &[0; 8]),
-        ]
-        .concat();
-        assert_eq!(measure(&b, "audio/ogg"), None);
-        // A last page cut short is tolerated, and does not count: neither
-        // in its header nor in its payload.
-        let mut b = opus_stream(7, 312, 2);
-        b.extend_from_slice(b"OggS\0");
-        close(measure(&b, "audio/ogg"), 2.0);
-        let mut b = opus_stream(7, 312, 2);
-        let last = ogg_page_bytes(false, 7, 312 + 4 * 48_000, &[0; 200]);
-        b.extend_from_slice(&last[..last.len() - 100]);
-        close(measure(&b, "audio/ogg"), 2.0);
     }
 
     /// Real encoder output (ffmpeg 9.1, a 1.37 s tone). Each expected value is

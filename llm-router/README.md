@@ -537,12 +537,12 @@ chat providers.
 `duration_secs` is optional for a provider. When it is absent (or not a
 positive number) the router measures the audio it returns from the
 container headers, without decoding: WAV from its `fmt ` and `data` chunks;
-Ogg Opus and Ogg Vorbis from each chained stream's last granule position
-(less Opus pre-skip); MP3 by counting its whole audio frames (Xing, Info
-and VBRI index frames skipped), less the encoder delay and padding in a
-LAME tag on the very first frame, so a stale index count or a cut-short
-file measures what is there (pieces joined end to end are trimmed once, at
-the start); raw PCM only when `mime` carries the rate
+Ogg Vorbis from the last granule of each chained stream. For Opus the
+router also subtracts pre-skip and any initial granule offset, using the
+packet durations on the first audio page. For MP3 it counts whole audio
+frames, skips Xing, Info and VBRI index frames, and applies the first
+frame's LAME trim once. If the indexed tail is missing, only the leading
+delay applies. Raw PCM needs a rate in `mime`
 (`audio/pcm;rate=24000`, optionally `;channels=2`). Anything else, or
 anything malformed, gets no `duration_secs` rather than a guess; raw PCM
 without a rate is the common case, so a provider that answers `pcm16`
