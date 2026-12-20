@@ -95,7 +95,9 @@ export function withRun(schedule: Schedule, event: RunEvent): Schedule {
   if (!saved || schedule.id !== event.scheduleId) return schedule
   const { run } = event
   if (run.status === 'running') {
-    return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, running: saved.running + 1 } }
+    // A run by hand is not one of its fires.
+    const fired = saved.fired + (run.scheduledAt === null ? 0 : 1)
+    return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, fired, running: saved.running + 1 } }
   }
   const ran = run.startedAt !== null
   // One that fails every few seconds keeps the reason that was read until the next is.
@@ -108,17 +110,22 @@ export function withRun(schedule: Schedule, event: RunEvent): Schedule {
       ...saved,
       // The last one that ran: a fire that started nothing says nothing about how it goes.
       last: ran ? (error ? { ...run, error } : run) : saved.last,
+      lastFailed: isBad(run.status) ? (error ? { ...run, error } : run) : saved.lastFailed,
       skip: run.onRequest ? null : saved.skip,
       running: Math.max(0, saved.running - (ran ? 1 : 0)),
     },
   }
 }
 
-/** The schedule with what was read of its last run, unless a later one ended meanwhile. */
-export function withReason(schedule: Schedule, read: Run | null | undefined): Schedule {
+/** The schedule with what was read of its last run and its last failure, unless a later one ended meanwhile. */
+export function withReason(schedule: Schedule, read: Schedule['saved'] | undefined): Schedule {
   const { saved } = schedule
-  if (!saved?.last?.brief || !read || momentOf(read) < momentOf(saved.last)) return schedule
-  return { ...schedule, saved: { ...saved, last: read } }
+  if (!saved || !read) return schedule
+  const newer = (had: Run | null, got: Run | null) => (had?.brief && got && momentOf(got) >= momentOf(had) ? got : had)
+  const last = newer(saved.last, read.last)
+  const lastFailed = newer(saved.lastFailed, read.lastFailed)
+  if (last === saved.last && lastFailed === saved.lastFailed) return schedule
+  return { ...schedule, saved: { ...saved, last, lastFailed } }
 }
 
 /** The window after the event: a mark appears, changes, or goes when the run ended well. */

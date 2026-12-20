@@ -1,0 +1,127 @@
+/** What the pages and the widgets say is so: nothing they show is more than the worker knows. */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { DAY, MINUTE } from '../src/model/time'
+import { at, NOW } from './data'
+import { app, called, cron, read } from './fake'
+
+let host: TestHost
+afterEach(() => host?.dispose())
+const L = { size: 'L', w: 352, h: 300 } as const
+const S = { size: 'S', w: 170, h: 118 } as const
+const M = { size: 'M', w: 352, h: 118 } as const
+const failed = (id: string, when: number) => ({
+  id: id.padEnd(32, '0'),
+  status: 'failed',
+  scheduled_at: when,
+  started_at: when,
+  took_ms: 100,
+  error: 'no reply',
+})
+
+describe('an agent’s chat', () => {
+  it('that the schedule made for itself is never sent back as one somebody chose', async () => {
+    host = await app(cron())
+    await host.mount('new', { id: 'digest' })
+    await host.tick(250)
+    await host.type('prompt', 'Summarise open and stale PRs')
+    await host.press('save')
+    const [sent] = called(host, 'cron::schedules::update')
+    expect(sent.target).toEqual({ agent: { prompt: 'Summarise open and stale PRs' } })
+  })
+})
+
+describe('without the state worker', () => {
+  it('the saved ones are said to be stopped, and none has a next run', async () => {
+    host = await app(
+      cron({
+        ids: ['cleanup', 'inventory'],
+        store: 'none',
+        over: { cleanup: { next_at: undefined }, inventory: { next_at: undefined } },
+      }),
+    )
+    await host.mount('root', {})
+    await host.tick(250)
+    expect(read(host, 'notice')).toEqual([
+      'Saved schedules are stopped',
+      'This engine has no state worker, where they are kept: they run again when it is back.',
+    ])
+    expect(host.findAll('next-run')).toHaveLength(0)
+  })
+})
+
+describe('one that is not in the listing', () => {
+  it('is gone only once the saved ones are read', async () => {
+    host = await app(cron({ ids: ['poll'], store: 'starting' }))
+    await host.mount('schedule', { id: 'inventory' })
+    await host.tick(300)
+    expect(read(host).join(' | ')).not.toContain('gone')
+    expect(read(host).join(' | ')).toContain('The saved schedules are not here yet')
+    for (const [widget, cell] of [
+      ['next', S],
+      ['last', M],
+    ] as const) {
+      host.dispose()
+      host = await app(cron({ ids: ['poll'], store: 'starting' }))
+      await host.mountWidget(widget, { schedule: 'inventory' }, cell)
+      expect(read(host, 'widget-empty')).toEqual(['The saved schedules are not here yet'])
+    }
+  })
+})
+
+describe('a failure', () => {
+  // It failed 25 hours ago, and passed since.
+  const world = () =>
+    cron({
+      ids: ['cleanup'],
+      marks: { cleanup: [{ id: 'f'.padEnd(32, '0'), at: at(-1, 3), status: 'failed' }] },
+      over: {
+        cleanup: {
+          last: { id: 'g'.padEnd(32, '0'), status: 'ok', scheduled_at: at(0, 3), started_at: at(0, 3), took_ms: 100 },
+          last_failed: failed('f', at(-1, 3)),
+        },
+      },
+    })
+
+  it('stays until it is opened, a day later and after a run that passed', async () => {
+    host = await app(world(), { now: at(0, 3, 1) })
+    await host.mountWidget('soon', {}, L)
+    expect(host.findAll('soon-failed')).toHaveLength(1)
+    host.dispose()
+    host = await app(world(), { now: NOW + DAY })
+    await host.mount('root', {})
+    await host.tick(250)
+    expect(read(host, 'failures')).toEqual(['Nightly cleanup failed at 17 Dec at 03:00', 'no reply'])
+  })
+})
+
+describe('the end of a schedule', () => {
+  it('is when it expires, or after so many runs, counted as the worker counts them', async () => {
+    host = await app(
+      cron({
+        ids: ['cleanup'],
+        over: { cleanup: { max_fires: 3, fired: 1, fires: 5, ends_at: at(2, 3), expires_at: at(2, 3) } },
+      }),
+    )
+    await host.mount('schedule', { id: 'cleanup' })
+    await host.tick(250)
+    expect(read(host, 'ends')).toEqual(['Ends', 'Sun 03:00, or after 3 runs: 2 left'])
+    expect(read(host, 'next').length).toBeGreaterThan(1)
+    host.dispose()
+    host = await app(
+      cron({ ids: ['cleanup'], over: { cleanup: { max_fires: 3, fired: 3, fires: 3, next_at: undefined } } }),
+    )
+    await host.mount('schedule', { id: 'cleanup' })
+    await host.tick(250)
+    expect(read(host, 'ends')).toEqual(['Ended', 'After 3 runs'])
+    expect(read(host, 'next')).toEqual(['NEXT', 'Nothing left to run.'])
+  })
+
+  it('a run by hand does not count', async () => {
+    host = await app(cron({ ids: ['cleanup'], over: { cleanup: { max_fires: 1, fired: 0, fires: 1 } } }))
+    await host.mount('schedule', { id: 'cleanup' })
+    await host.tick(250)
+    expect(read(host, 'next')).not.toContain('Nothing left to run.')
+    void MINUTE
+  })
+})

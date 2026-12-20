@@ -53,7 +53,7 @@ import {
   why,
 } from '../model/words'
 import { canSave, clock, FN, hues, listing, markSeen, now, read, schedule, toast, useRuns } from '../store'
-import { barHue, Fact, originText, Section, SkipButton, Until, Waiting } from '../ui'
+import { barHue, Fact, notHereYet, originText, Section, SkipButton, Until, Waiting } from '../ui'
 
 const copy = (text: string, said: string) => {
   iii.clipboard.writeText(text).then(
@@ -125,12 +125,19 @@ export function SchedulePage(props: { params: JsonObject }) {
         when={found()}
         fallback={
           <Show when={listing()} fallback={<Waiting what="the schedule" />}>
-            <EmptyState
-              testTag="gone"
-              icon="clock"
-              title="This schedule is gone"
-              description="It was deleted, or the worker or the chat that made it went away."
-            />
+            <Show
+              when={notHereYet()}
+              fallback={
+                <EmptyState
+                  testTag="gone"
+                  icon="clock"
+                  title="This schedule is gone"
+                  description="It was deleted, or the worker or the chat that made it went away."
+                />
+              }
+            >
+              {(why: Accessor<string>) => <EmptyState testTag="not-yet" icon="clock" title={why()} />}
+            </Show>
           </Show>
         }
       >
@@ -537,8 +544,9 @@ function NextThree(props: { schedule: Schedule; compact?: boolean }) {
     const first = skip ? [skip.at] : []
     const at = nextOf(s(), undefined, now()) ?? s().nextAt
     if (at === null || !s().enabled) return first
-    const left = s().saved?.maxFires ? Math.max(0, (s().saved?.maxFires ?? 0) - s().fires) : 3
-    const end = s().endsAt
+    const saved = s().saved
+    const left = saved?.maxFires ? Math.max(0, saved.maxFires - saved.fired) : 3
+    const end = saved ? saved.expiresAt : s().endsAt
     const known = preview()?.fires.filter((t) => t >= at) ?? [at]
     const run = (known.length ? known : [at]).filter((t) => end === null || t < end).slice(0, left)
     return first.concat(run).slice(0, 3)
@@ -636,12 +644,17 @@ function What(props: { schedule: Schedule; compact?: boolean }) {
     const t = target()
     return t?.kind === 'agent' ? t.prompt : null
   }
-  const ends = () => {
+  /** When it stops: when it expires, or after so many runs that came at their time. */
+  const ends = (): { name: string; value: string } | null => {
+    const saved = s().saved
+    if (!saved) return null
+    const { maxFires: max, fired, expiresAt } = saved
+    const runs = (n: number) => `${grouped(n)} ${n === 1 ? 'run' : 'runs'}`
+    if (max && fired >= max) return { name: 'Ended', value: `After ${runs(max)}` }
     const out: string[] = []
-    if (s().endsAt !== null) out.push(whenText(clock(), s().endsAt as number, now()))
-    const max = s().saved?.maxFires
-    if (max) out.push(`after ${grouped(max)} ${max === 1 ? 'run' : 'runs'}`)
-    return out.join(', or ')
+    if (expiresAt !== null) out.push(whenText(clock(), expiresAt, now()))
+    if (max) out.push(`after ${runs(max)}: ${grouped(max - fired)} left`)
+    return out.length ? { name: 'Ends', value: out.join(', or ') } : null
   }
   const saved: Accessor<Schedule['saved']> = () => s().saved
   return (
@@ -683,7 +696,9 @@ function What(props: { schedule: Schedule; compact?: boolean }) {
           <Fact testTag="checked" name="Allowed" value="The harness checks each run: an agent chose what it calls" />
         </Show>
         <Show when={ends()}>
-          <Fact testTag="ends" name="Ends" value={ends()} />
+          {(end: Accessor<{ name: string; value: string }>) => (
+            <Fact testTag="ends" name={end().name} value={end().value} />
+          )}
         </Show>
       </Column>
     </Section>

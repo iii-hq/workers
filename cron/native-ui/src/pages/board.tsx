@@ -342,8 +342,8 @@ function Failures(props: { window: Window }) {
     return l ? failures(l, props.window, seen(), now()) : []
   })
   const reason = (f: Failure) => {
-    const last = f.schedule.saved?.last
-    return last?.id === f.runId ? last.error : null
+    const { last, lastFailed } = f.schedule.saved ?? {}
+    return [lastFailed, last].find((run) => run?.id === f.runId)?.error ?? null
   }
   const one = () => (list().length === 1 ? list()[0] : null)
   const press = async () => {

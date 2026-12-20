@@ -117,10 +117,10 @@ describe('a saved schedule', () => {
   })
 
   it('stops at its limits: no fire is promised past them', async () => {
-    const world = cron({ over: { inventory: { max_fires: 49, ends_at: at(0, 18) } } })
+    const world = cron({ over: { inventory: { max_fires: 49, ends_at: at(0, 18), expires_at: at(0, 18) } } })
     await schedule({ id: 'inventory' }, world)
     expect(host.findAll({ type: 'Timestamp' }, { within: host.find('next').id })).toHaveLength(1)
-    expect(read(host, 'ends')).toEqual(['Ends', 'Today at 18:00, or after 49 runs'])
+    expect(read(host, 'ends')).toEqual(['Ends', 'Today at 18:00, or after 49 runs: 1 left'])
   })
 
   it('pauses and resumes', async () => {

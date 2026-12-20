@@ -292,9 +292,11 @@ export function failures(
       out.push({ schedule, at: latest.at, runId: latest.id, times: marks.length })
       continue
     }
-    const { last } = schedule.saved
-    if (last && isBad(last.status) && momentOf(last) > unseen) {
-      out.push({ schedule, at: momentOf(last), runId: last.id, times: 1 })
+    // The last one that went wrong stays until it is opened, however old, and whatever ran after it.
+    const { last, lastFailed } = schedule.saved
+    const bad = lastFailed ?? (last && isBad(last.status) ? last : null)
+    if (bad && momentOf(bad) > unseen) {
+      out.push({ schedule, at: momentOf(bad), runId: bad.id, times: 1 })
     }
   }
   return out.sort((a, b) => b.at - a.at)

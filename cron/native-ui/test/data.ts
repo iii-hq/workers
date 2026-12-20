@@ -81,6 +81,7 @@ export const savedRow = (
   dropped: 0,
   filtered: false,
   revision: 3,
+  fired: 48,
   missed: 'skip',
   overlap: 'queue',
   timeout_ms: 10 * MINUTE,

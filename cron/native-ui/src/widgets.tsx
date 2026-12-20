@@ -51,7 +51,7 @@ import {
   useRuns,
   useWindow,
 } from './store'
-import { barHue } from './ui'
+import { barHue, notHereYet } from './ui'
 
 /** What the schedule parameter is when none was picked: whichever runs next, or ran last. */
 const ANY = 'any'
@@ -97,8 +97,10 @@ function useBoard(only: Accessor<string>) {
   return { window, error, view }
 }
 
-/** One that was picked and is gone: said, not replaced by another. */
+/** One that was picked and is not in the listing: said, not replaced by another. */
 const gone = (id: string) => id !== ANY && !!listing() && !schedule(id)
+/** Why it is not there: deleted, or the saved ones are not read yet. */
+const goneText = () => notHereYet() ?? 'This schedule was deleted'
 
 // ── Next run ────────────────────────────────────────────────────────────────
 
@@ -133,7 +135,7 @@ function NextView() {
             <Nothing
               text={
                 gone(id())
-                  ? 'This schedule was deleted'
+                  ? goneText()
                   : of()?.enabled
                     ? cadenceOf(of() as Schedule, clock(), now())
                     : of()
@@ -388,11 +390,7 @@ function LastView() {
         <Show
           when={run()}
           fallback={
-            <Nothing
-              text={
-                gone(id()) ? 'This schedule was deleted' : of() ? 'It has not run yet' : 'No saved schedule has run yet'
-              }
-            />
+            <Nothing text={gone(id()) ? goneText() : of() ? 'It has not run yet' : 'No saved schedule has run yet'} />
           }
         >
           <Column weight={1} gap={8}>

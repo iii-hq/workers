@@ -116,6 +116,12 @@ export function StoreNotice() {
     if (l.store === 'starting') {
       return { headline: 'The saved schedules are not here yet', detail: 'The state worker has not answered.' }
     }
+    if (l.store === 'none' && l.schedules.some((s) => s.saved)) {
+      return {
+        headline: 'Saved schedules are stopped',
+        detail: 'This engine has no state worker, where they are kept: they run again when it is back.',
+      }
+    }
     if (l.store === 'ready' && l.durable === false && l.schedules.some((s) => s.saved)) {
       return {
         headline: 'Saved in memory only',
@@ -131,6 +137,17 @@ export function StoreNotice() {
       )}
     </Show>
   )
+}
+
+/**
+ * Why one that was asked for is not in the listing: it is gone only when the
+ * saved ones were read. null: it is gone.
+ */
+export function notHereYet(): string | null {
+  const store = listing()?.store
+  if (store === 'starting') return 'The saved schedules are not here yet'
+  if (store === 'none') return 'Saved schedules are kept in the state worker, and this engine has none'
+  return null
 }
 
 /** Why a new schedule can't be saved now, or null. */

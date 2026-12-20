@@ -59,6 +59,7 @@ export async function runs(host: TestHost, world: Cron, id: string, run: Json): 
   const before = (world.runs[id]?.runs ?? []) as Json[]
   world.runs[id] = { ...world.runs[id], runs: [run, ...before.filter((r) => r.id !== run.id)] }
   if (run.status !== 'running') world.over[id] = { ...world.over[id], last: run }
+  if (['failed', 'blocked', 'interrupted'].includes(String(run.status))) world.over[id].last_failed = run
   const { error: _, session_id: __, ...news } = run
   await host.emitObserved('cron::on-run', { schedule_id: id, run: news } as never)
 }
@@ -91,7 +92,7 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
       const found = row(String(id), host.clock)
       const target = found.target as Json | undefined
       const full = target?.agent
-        ? { agent: { ...(target.agent as Json), session_id: 'cron-digest', prompt: 'Summarise open PRs' } }
+        ? { agent: { chat: 'cron-digest', prompt: 'Summarise open PRs', ...(target.agent as Json) } }
         : { ...target, input: { full: true } }
       return { schedule: { ...found, target: full }, durable: world.durable }
     },
@@ -144,7 +145,7 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
     },
     'cron::schedules::create': (fields, host) => {
       world.ids.push('digest')
-      world.over.digest = { ...(fields as Json), target: { agent: { session_id: 'cron-digest' } } }
+      world.over.digest = { ...(fields as Json), target: { agent: { chat: 'cron-digest' } } }
       return { schedule: row('digest', host.clock), durable: world.durable }
     },
     'cron::schedules::delete': ({ id }, host) => {

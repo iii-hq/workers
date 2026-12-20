@@ -362,12 +362,16 @@ export function useRuns(
 
 /** In a view that says why the latest runs went wrong: what their events left out, read for all of them at once. */
 export function useReasons(): void {
-  const untold = createMemo(() => listing()?.schedules.some((s) => s.saved?.last && isUntold(s.saved.last)) ?? false)
+  const untold = createMemo(
+    () =>
+      listing()?.schedules.some((s) => [s.saved?.last, s.saved?.lastFailed].some((run) => run && isUntold(run))) ??
+      false,
+  )
   const askWhy = useSoon(() => {
     void read(FN.list, {})
       .then(
         (raw) => {
-          const told = new Map(readListing(raw).schedules.map((s) => [s.id, s.saved?.last]))
+          const told = new Map(readListing(raw).schedules.map((s) => [s.id, s.saved ?? undefined]))
           setListing((l) => l && { ...l, schedules: l.schedules.map((s) => withReason(s, told.get(s.id))) })
         },
         // The failure is on screen without its reason meanwhile.

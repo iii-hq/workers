@@ -42,7 +42,10 @@ export interface FunctionTarget {
 export interface AgentTarget {
   kind: 'agent'
   prompt: string | null
+  /** The chat somebody chose for it; null: one of its own. */
   sessionId: string | null
+  /** The chat it sends to: the one chosen, or the one it made. Never sent back. */
+  chat: string | null
   profile: string | null
   model: string | null
 }
@@ -98,11 +101,15 @@ export interface Saved {
   overlap: Overlap
   timeoutMs: number
   maxFires: number | null
+  /** What `maxFires` counts: the fires that came, not the runs by hand. */
+  fired: number
   expiresAt: number | null
   /** An agent chose what it calls: the harness checks each run. */
   checked: boolean
   createdBy: string | null
   last: Run | null
+  /** The latest run that went wrong, kept until another one does. */
+  lastFailed: Run | null
   running: number
   /** Before `nextAt`, which is the next one that runs. */
   skip: Skip | null
@@ -189,6 +196,7 @@ export function readTarget(v: unknown): Target | null {
       kind: 'agent',
       prompt: str(agent.prompt),
       sessionId: str(agent.session_id),
+      chat: str(agent.chat) ?? str(agent.session_id),
       profile: str(agent.profile),
       model: str(agent.model),
     }
@@ -268,10 +276,12 @@ export function readSchedule(v: unknown): Schedule | null {
             overlap: among(o.overlap, ['skip', 'queue'] as const) ?? 'skip',
             timeoutMs: num(o.timeout_ms) ?? 0,
             maxFires: num(o.max_fires),
+            fired: num(o.fired) ?? 0,
             expiresAt: num(o.expires_at),
             checked: obj(o.authority) !== null,
             createdBy: str(o.created_by),
             last: readRun(o.last),
+            lastFailed: readRun(o.last_failed),
             running: num(o.running) ?? 0,
             skip: skippedAt === null ? null : { at: skippedAt, by: readAsker(o.skipped_by) },
           },
