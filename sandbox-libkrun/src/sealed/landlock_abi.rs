@@ -15,10 +15,12 @@ pub(crate) struct RulesetAttr {
 pub(crate) const KNOWN_ABI: u32 = 9;
 
 /// Every right Landlock ABI `abi` handles, and the attribute size it reads.
+/// ABI 0 does not exist: it gets every known right with no net or scope
+/// right, which no kernel accepts (the ruleset fails closed).
 pub(crate) fn ruleset(abi: u32) -> (RulesetAttr, usize) {
     let abi = abi.min(KNOWN_ABI);
     let fs_rights = match abi {
-        ..=1 => 13,  // EXECUTE .. MAKE_SYM
+        1 => 13,     // EXECUTE .. MAKE_SYM
         2 => 14,     // + REFER
         3 | 4 => 15, // + TRUNCATE
         5..=8 => 16, // + IOCTL_DEV
@@ -32,7 +34,7 @@ pub(crate) fn ruleset(abi: u32) -> (RulesetAttr, usize) {
         scoped: if abi >= 6 { 3 } else { 0 },
     };
     let size = match abi {
-        ..=3 => 8,
+        1..=3 => 8,
         4 | 5 => 16,
         _ => size_of::<RulesetAttr>(),
     };
@@ -59,6 +61,11 @@ mod tests {
         assert_eq!(rights(7), (0xffff, 3, 3, 24));
         assert_eq!(rights(8), (0xffff, 3, 3, 24));
         assert_eq!(rights(9), (0x1ffff, 3, 3, 24));
+    }
+
+    #[test]
+    fn abi_0_gets_a_ruleset_no_kernel_accepts() {
+        assert_eq!(rights(0), (0x1ffff, 0, 0, 24));
     }
 
     #[test]
