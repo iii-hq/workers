@@ -39,7 +39,7 @@ fn helper_failure(byte: u8) -> Option<VmStage> {
 /// Send the setup frame, then follow the progress bytes. The signed door
 /// can refuse and exit before the VMM reads the frame, so the write can fail
 /// with EPIPE: a failure byte, if any, still names the stage.
-pub(super) async fn deliver(
+pub(in crate::cli::sealed_vm) async fn deliver(
     mut input: impl AsyncWrite + Unpin,
     frame: &[u8],
     mut status: impl AsyncRead + Unpin,
@@ -64,7 +64,9 @@ pub(super) async fn deliver(
     }
 }
 
-pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Result<()> {
+pub(in crate::cli::sealed_vm) async fn checkpoints(
+    mut status: impl AsyncRead + Unpin,
+) -> io::Result<()> {
     for &(expected, stage) in CHECKPOINTS {
         attempting(stage);
         let byte = status.read_u8().await?;
@@ -72,6 +74,10 @@ pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Resul
             let detail = match expected {
                 entry::PLACED => entry::failure_stage(byte),
                 b'V' => helper_failure(byte),
+                // A failed build: the macOS VMM builds before this step
+                // (Seatbelt), so it writes a VMM byte here.
+                #[cfg(sealed_hvf)]
+                b'F' => entry::failure_stage(byte),
                 _ => None,
             };
             if let Some(detail) = detail {
@@ -120,6 +126,29 @@ mod tests {
         assert_eq!(
             reported(b"VNUMc").await,
             Some(StartupFailure::VmStage(VmStage::PrivateStageInputs))
+        );
+    }
+
+    /// macOS builds the VM before Seatbelt: a build failure's byte in the
+    /// `F` slot names the build's stage; a Seatbelt failure (no byte) stays
+    /// the `F` stage.
+    #[cfg(sealed_hvf)]
+    #[tokio::test]
+    async fn a_build_failure_in_the_seatbelt_slot_names_its_stage() {
+        let before_f = b"VNUMRTPKAQIWCLS";
+        for (byte, stage) in [(b'f', VmStage::VmmFirmware), (b'd', VmStage::VmmDevices)] {
+            let built = [&before_f[..], &[byte]].concat();
+            assert_eq!(reported(&built).await, Some(StartupFailure::VmStage(stage)));
+        }
+        assert_eq!(
+            reported(before_f).await,
+            Some(StartupFailure::VmStage(VmStage::Seccomp))
+        );
+        // Anywhere else it names nothing more.
+        let early = [&before_f[..3], b"f"].concat();
+        assert_eq!(
+            reported(&early).await,
+            Some(StartupFailure::VmStage(VmStage::IdentityMaps))
         );
     }
 
@@ -225,7 +254,10 @@ mod tests {
                     .map_err(Into::into)
                 });
                 let (result, reply) = tokio::join!(install, control::await_install(manager, run));
-                let reported = if stage == VmStage::VmmPlacement && tail == b"f" {
+                // macOS: a failed build's byte in the `F` slot too.
+                let failed_build = stage == VmStage::VmmPlacement
+                    || (cfg!(sealed_hvf) && stage == VmStage::Seccomp);
+                let reported = if failed_build && tail == b"f" {
                     VmStage::VmmFirmware
                 } else {
                     stage

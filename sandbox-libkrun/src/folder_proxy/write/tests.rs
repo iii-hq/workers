@@ -128,7 +128,7 @@ fn create_makes_a_regular_file_with_the_exact_mode_and_a_writable_handle() {
     let p = e.rw.join("new");
     // The proxy's umask (002 or 022) plays no part.
     assert_eq!(mode(&p), 0o666);
-    assert_eq!(a.mode, libc::S_IFREG | 0o666);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFREG | 0o666);
     assert_eq!((a.size, a.nlink), (0, 1));
     assert_eq!(e.t.recorded(), 1);
     assert_eq!(written(write(&e.t, h, 0, b"hello")), 5);
@@ -225,7 +225,7 @@ fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
     let e = env();
     let a = entry(mkdir(&e.t, RW, b"d", 0o777));
     assert_eq!(mode(&e.rw.join("d")), 0o777);
-    assert_eq!(a.mode, libc::S_IFDIR | 0o777);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFDIR | 0o777);
     // Sticky stays; the asked set-ID bits go.
     let sub = lookup(&e.t, RW, b"d").unwrap();
     entry(mkdir(&e.t, sub, b"s", 0o7777));
@@ -233,14 +233,19 @@ fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
     entry(mkdir(&e.t, sub, b"asked", 0o2755));
     assert_eq!(mode(&e.rw.join("d/asked")), 0o755);
     // A set-group-ID parent passes its bit on (host inheritance, rev 3.5d).
+    // macOS (BSD) passes the group on, never the bit.
+    #[cfg(target_os = "linux")]
+    let g = 0o2000;
+    #[cfg(target_os = "macos")]
+    let g = 0;
     fs::set_permissions(e.rw.join("d"), fs::Permissions::from_mode(0o2777)).unwrap();
     let a = entry(mkdir(&e.t, sub, b"g", 0o755));
-    assert_eq!(mode(&e.rw.join("d/g")), 0o2755);
-    assert_eq!(a.mode, libc::S_IFDIR | 0o2755);
-    // A mode with no owner bits still works (the fd is O_PATH); g+s is
-    // the parent's.
+    assert_eq!(mode(&e.rw.join("d/g")), g | 0o755);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFDIR | g | 0o755);
+    // A mode with no owner bits still works (Linux: the fd is O_PATH;
+    // macOS: made u+rwx, then the chmod); g+s is the parent's.
     entry(mkdir(&e.t, sub, b"none", 0));
-    assert_eq!(mode(&e.rw.join("d/none")), 0o2000);
+    assert_eq!(mode(&e.rw.join("d/none")), g);
     assert_eq!(err(mkdir(&e.t, RW, b"d", 0o755)), libc::EEXIST);
 }
 
@@ -362,13 +367,18 @@ fn setattr_sets_size_mode_and_times() {
         assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"0123");
     }
     let a = attr(chmod_node(&e.t, node, 0o777));
-    assert_eq!(a.mode, libc::S_IFREG | 0o777);
+    assert_eq!(a.mode, crate::folder_proxy::sys::mode::S_IFREG | 0o777);
     assert_eq!(mode(&e.rw.join("f")), 0o777);
     attr(chmod_node(&e.t, node, 0o755));
     assert_eq!(mode(&e.rw.join("f")), 0o755);
-    // A mode with no owner bits, then back: chmod needs no open.
-    attr(chmod_node(&e.t, node, 0));
-    assert_eq!(mode(&e.rw.join("f")), 0);
+    // A mode with no owner bits, then back: chmod needs no open. macOS:
+    // the probe needs read or execute (`sys/macos.rs`): x only, then back.
+    #[cfg(target_os = "linux")]
+    let bare = 0;
+    #[cfg(target_os = "macos")]
+    let bare = 0o100;
+    attr(chmod_node(&e.t, node, bare));
+    assert_eq!(mode(&e.rw.join("f")), bare);
     attr(chmod_node(&e.t, node, 0o644));
     let at = Time {
         sec: 1_000_000,
@@ -478,20 +488,26 @@ fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
 #[test]
 fn a_write_or_truncation_of_a_set_id_file_passes_and_keeps_set_group_id() {
     let e = env();
-    const KILLPRIV: u32 = libc::S_IFREG | 0o2745;
+    const KILLPRIV: u32 = crate::folder_proxy::sys::mode::S_IFREG | 0o2745;
     let p = e.rw.join("f");
     fs::write(&p, b"data").unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
     let f = lookup(&e.t, RW, b"f").unwrap();
     let h = open(&e.t, f, RDWR).unwrap();
     assert_eq!(attr(chmod_node(&e.t, f, KILLPRIV)).mode & 0o7777, 0o2745);
+    // A write clears set-user-ID; Linux keeps a set-group-ID without group
+    // execute, macOS clears it too.
+    #[cfg(target_os = "linux")]
+    let kept = 0o2745;
+    #[cfg(target_os = "macos")]
+    let kept = 0o745;
     assert_eq!(written(write(&e.t, h, 0, b"DATA")), 4);
     assert_eq!(fs::read(&p).unwrap(), b"DATA");
-    assert_eq!(mode(&p), 0o2745);
+    assert_eq!(mode(&p), kept);
     // A write alone: the host clears set-user-ID the same way.
     fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
     assert_eq!(written(write(&e.t, h, 4, b"!")), 1);
-    assert_eq!(mode(&p), 0o2745);
+    assert_eq!(mode(&p), kept);
 
     fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
     let both = set::MODE | set::SIZE;
@@ -501,6 +517,7 @@ fn a_write_or_truncation_of_a_set_id_file_passes_and_keeps_set_group_id() {
     assert_eq!(mode(&p), 0o2745);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn chmod_through_proc_acts_on_the_walked_object() {
     let e = env();
@@ -681,6 +698,23 @@ fn a_new_iii_name_is_eacces_at_any_depth() {
         .map(|d| d.unwrap().file_name())
         .collect();
     assert_eq!(names.len(), 3, "{names:?}");
+}
+
+/// A create or mkdir under any `.iii` spelling never removes or changes the
+/// `.iii` that is there (C1): only an object the op itself made is undone.
+#[test]
+fn a_create_over_an_existing_iii_never_removes_it() {
+    let e = env();
+    fs::write(e.rw.join(".iii"), b"state").unwrap();
+    let before = fs::metadata(e.rw.join(".iii")).unwrap().ino();
+    for name in [&b".iii"[..], b".III", b".Iii", b".iii.", b".III "] {
+        for flags in [WR, WR | libc::O_EXCL as u32, WR | TRUNC] {
+            assert_eq!(err(create(&e.t, RW, name, 0o644, flags)), libc::EACCES);
+        }
+        assert_eq!(err(mkdir(&e.t, RW, name, 0o755)), libc::EACCES);
+    }
+    assert_eq!(fs::read(e.rw.join(".iii")).unwrap(), b"state");
+    assert_eq!(fs::metadata(e.rw.join(".iii")).unwrap().ino(), before);
 }
 
 // ---- read-only folder ----
@@ -1026,18 +1060,20 @@ fn a_handle_keeps_its_file_after_a_rename_over_it() {
     assert_eq!(fs::read(e.rw.join("old")).unwrap(), b"src");
     // The moved source still walks, under its new name.
     assert_eq!(data(&e.t, s), b"src");
-    // A rmdir'd directory's listing handle reaches its fd too: Linux's own
-    // answer for a removed directory (ENOENT), not ESTALE.
+    // A rmdir'd directory's listing handle reaches its fd too: the host's
+    // own answer for a removed directory (Linux: ENOENT; APFS: empty),
+    // not ESTALE.
     let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
     let Ok(Reply::Handle(dh)) = super::super::read::opendir(&e.t, d) else {
         panic!()
     };
     rmdir(&e.t, RW, b"d").unwrap();
     let max = tree_proto::MAX_DIR_PAGE as u32;
-    assert_eq!(
-        super::super::read::readdir(&e.t, dh, 0, max),
-        Err(libc::ENOENT)
-    );
+    #[cfg(target_os = "linux")]
+    let removed = Err(libc::ENOENT);
+    #[cfg(target_os = "macos")]
+    let removed = Ok(Reply::Dir(Vec::new()));
+    assert_eq!(super::super::read::readdir(&e.t, dh, 0, max), removed);
 }
 
 #[test]
@@ -1113,4 +1149,159 @@ fn a_read_only_trunc_handle_is_never_used_to_truncate() {
     // The read side still works through it.
     assert_eq!(attr(super::super::read::getattr(&e.t, f)).size, 3);
     assert_eq!(data(&e.t, h), b"abc");
+}
+
+// ---- R8 escapes (both OSes; macOS: the walk of `sys/macos.rs`) ----
+
+#[test]
+fn a_host_link_to_a_file_outside_is_never_followed() {
+    let e = env();
+    let outside = e._dir.path().join("secret");
+    fs::write(&outside, b"secret").unwrap();
+    std::os::unix::fs::symlink(&outside, e.rw.join("pw")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", e.rw.join("passwd")).unwrap();
+    for name in [&b"pw"[..], b"passwd"] {
+        assert_eq!(lookup(&e.t, RW, name), Err(errno::HIDDEN));
+        // A create over the link neither follows nor replaces it.
+        let made = create(&e.t, RW, name, 0o644, WR | TRUNC);
+        assert!(made.is_err(), "{made:?}");
+        // A new name over a hidden object: EACCES, as for `.iii`.
+        assert_eq!(err(mkdir(&e.t, RW, name, 0o755)), errno::RESERVED);
+        assert_eq!(err(unlink(&e.t, RW, name)), errno::HIDDEN);
+    }
+    // A rename onto the link is refused; nothing outside changes.
+    let (f, _) = created(create(&e.t, RW, b"f", 0o644, WR));
+    assert!(rename(&e.t, (RW, b"f"), (RW, b"pw"), 0).is_err());
+    assert_eq!(fs::read(&outside).unwrap(), b"secret");
+    assert!(
+        fs::symlink_metadata(e.rw.join("pw"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(f.nlink, 1);
+}
+
+#[test]
+fn a_host_link_to_a_directory_outside_is_never_walked() {
+    let e = env();
+    let outside = e._dir.path().join("out");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("f"), b"out").unwrap();
+    std::os::unix::fs::symlink(&outside, e.rw.join("d")).unwrap();
+    std::os::unix::fs::symlink("/etc", e.rw.join("etc")).unwrap();
+    std::os::unix::fs::symlink("..", e.rw.join("up")).unwrap();
+    // (`.` and `..` never get here: the TreeFs codec refuses them.)
+    for name in [&b"d"[..], b"etc", b"up", b".."] {
+        assert_eq!(lookup(&e.t, RW, name), Err(errno::HIDDEN), "{name:?}");
+        assert!(create(&e.t, RW, name, 0o644, WR).is_err(), "{name:?}");
+    }
+    assert!(!outside.join("new").exists());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[test]
+fn a_directory_swapped_for_a_link_makes_its_nodes_stale() {
+    let e = env();
+    let outside = e._dir.path().join("out");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("f"), b"outside").unwrap();
+    let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
+    let (f, h) = created(create(&e.t, d, b"f", 0o644, RDWR));
+    fs::rename(e.rw.join("d"), e.rw.join("d.old")).unwrap();
+    std::os::unix::fs::symlink(&outside, e.rw.join("d")).unwrap();
+    // Every op on the old nodes is stale; none reaches `outside`.
+    assert_eq!(err(super::super::read::getattr(&e.t, f.node)), errno::STALE);
+    assert_eq!(err(create(&e.t, d, b"g", 0o644, WR)), errno::STALE);
+    assert_eq!(err(mkdir(&e.t, d, b"g", 0o755)), errno::STALE);
+    assert_eq!(err(unlink(&e.t, d, b"f")), errno::STALE);
+    assert_eq!(err(size(&e.t, f.node, 0)), errno::STALE);
+    assert_eq!(err(write(&e.t, h, 0, b"x")), errno::STALE);
+    assert_eq!(fs::read(outside.join("f")).unwrap(), b"outside");
+    assert!(!outside.join("g").exists());
+}
+
+#[test]
+fn a_hard_link_to_a_file_outside_is_never_written() {
+    let e = env();
+    let outside = e._dir.path().join("outside");
+    fs::write(&outside, b"keep").unwrap();
+    fs::hard_link(&outside, e.rw.join("h")).unwrap();
+    let h = lookup(&e.t, RW, b"h").unwrap();
+    assert_eq!(open(&e.t, h, WR), Err(errno::SHARED_FILE));
+    assert_eq!(err(size(&e.t, h, 0)), errno::SHARED_FILE);
+    let made = create(&e.t, RW, b"h", 0o644, WR | TRUNC);
+    assert!(made.is_err(), "{made:?}");
+    assert_eq!(fs::read(&outside).unwrap(), b"keep");
+}
+
+#[test]
+fn renames_racing_the_walk_never_leave_the_folder() {
+    let e = env();
+    let outside = e._dir.path().join("out");
+    fs::create_dir_all(outside.join("b")).unwrap();
+    fs::write(outside.join("b/f"), b"outside").unwrap();
+    let a = entry(mkdir(&e.t, RW, b"a", 0o755)).node;
+    let b = entry(mkdir(&e.t, a, b"b", 0o755)).node;
+    let (f, _) = created(create(&e.t, b, b"f", 0o644, WR));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let racer = {
+        let (rw, outside, stop) = (e.rw.clone(), outside.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                // `a` flips between the real directory and a link outside.
+                let _ = fs::rename(rw.join("a"), rw.join("a.real"));
+                let _ = std::os::unix::fs::symlink(&outside, rw.join("a"));
+                let _ = fs::remove_file(rw.join("a"));
+                let _ = fs::rename(rw.join("a.real"), rw.join("a"));
+            }
+        })
+    };
+    for _ in 0..2000 {
+        if let Ok(h) = open(&e.t, f.node, WR) {
+            let _ = write(&e.t, h, 0, b"in");
+            let _ = super::super::read::release(&e.t, h);
+        }
+        let _ = create(&e.t, b, b"g", 0o644, WR);
+        let _ = unlink(&e.t, b, b"g");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    racer.join().unwrap();
+    assert_eq!(fs::read(outside.join("b/f")).unwrap(), b"outside");
+    assert!(!outside.join("b/g").exists());
+}
+
+/// Review G6 L8: what the proxy makes takes no access control entry from
+/// its folder, which here lets everyone write what is made in it.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_the_proxy_makes_takes_no_inherited_acl() {
+    use std::os::fd::AsFd;
+    let e = env();
+    let shared = e.rw.join("shared");
+    fs::create_dir(&shared).unwrap();
+    let out = std::process::Command::new("/bin/chmod")
+        .args([
+            "+a",
+            "everyone allow add_file,add_subdirectory,delete_child,file_inherit,directory_inherit",
+        ])
+        .arg(&shared)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let others_write =
+        |p: &Path| crate::sealed::platform::others_may_write_acl(File::open(p).unwrap().as_fd());
+    // What the host makes there inherits the entry.
+    fs::write(shared.join("host"), b"").unwrap();
+    assert!(others_write(&shared.join("host")).unwrap());
+    let sub = lookup(&e.t, RW, b"shared").unwrap();
+    created(create(&e.t, sub, b"f", 0o644, RDWR));
+    entry(mkdir(&e.t, sub, b"g", 0o755));
+    for name in ["f", "g"] {
+        assert!(!others_write(&shared.join(name)).unwrap(), "{name}");
+    }
 }

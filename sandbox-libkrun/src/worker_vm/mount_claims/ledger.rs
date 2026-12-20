@@ -435,12 +435,19 @@ pub(in crate::worker_vm) fn spawn_build_child(
     // No adapter recorded beside the writer's record (not Linux, or its
     // identity unread): no later adapter releases it, so its process is not
     // recorded either.
+    let mut spawn = || {
+        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // creation and its FD_CLOEXEC.
+        #[cfg(target_os = "macos")]
+        let _fds = crate::sealed::platform::fd_lock();
+        cmd.spawn()
+    };
     if !marker.owned {
-        return cmd.spawn();
+        return spawn();
     }
     let name = child_name(marker.generation);
     let record = ended::Helper::expect(&marker.base, &name)?;
-    match cmd.spawn() {
+    match spawn() {
         Ok(child) => {
             if let Some(pid) = child.id()
                 && let Err(e) = record.record(pid)

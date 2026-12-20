@@ -35,12 +35,17 @@ fn test_kvm_available() {
 #[test]
 #[ignore] // Requires firmware in ~/.iii/lib/ or a system path
 fn test_libkrunfw_resolves() {
+    if cfg!(target_os = "macos") {
+        // macOS boots the guest kernel linked into the adapter: no libkrunfw file.
+        if sandbox_libkrun::cli::firmware::static_kernel::available() {
+            eprintln!("the guest kernel is linked into this build");
+        } else {
+            eprintln!("WARNING: no linked guest kernel (build with --features embed-libkrunfw)");
+        }
+        return;
+    }
     // Check known locations for the firmware file
-    let filename = if cfg!(target_os = "macos") {
-        "libkrunfw.5.dylib"
-    } else {
-        "libkrunfw.so.5.6.2"
-    };
+    let filename = "libkrunfw.so.5.6.2";
 
     let candidates: Vec<std::path::PathBuf> = [
         dirs::home_dir().map(|h| h.join(".iii").join("lib").join(filename)),
@@ -99,7 +104,13 @@ fn test_vm_boot_platform() {
     // The other prerequisites are checked here, not read back from the boot's
     // output: past this point every failure is a real boot failure. Only a
     // checked copy counts: `__vm-boot` loads libkrunfw by its full path.
-    if sandbox_libkrun::cli::vm_boot::resolve_krunfw_file_path().is_none() {
+    // macOS boots the kernel linked into the binary.
+    if cfg!(target_os = "macos") {
+        if !sandbox_libkrun::cli::firmware::static_kernel::available() {
+            eprintln!("Skipping: no linked guest kernel (build with --features embed-libkrunfw)");
+            return;
+        }
+    } else if sandbox_libkrun::cli::vm_boot::resolve_krunfw_file_path().is_none() {
         eprintln!(
             "Skipping: no checked libkrunfw (III_LIBKRUNFW_PATH, ~/.iii/lib or a system library folder)"
         );

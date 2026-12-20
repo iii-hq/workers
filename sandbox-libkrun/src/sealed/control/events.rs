@@ -37,6 +37,9 @@ pub(crate) enum Next {
     /// The boot owner's end record: the backend ended by itself with this
     /// code (0, or the workload's own). Every page before it was read.
     Ended(u8),
+    /// The boot owner's typed end record: the memory watchdog ended the run
+    /// (P42, macOS). Every page before it was read.
+    MemoryOver(crate::sealed::limits::MemoryOver),
 }
 
 impl<S: AsyncRead + Unpin> Parent<S> {
@@ -78,6 +81,16 @@ impl<S: AsyncRead + Unpin> Parent<S> {
                 self.ended = true;
                 Ok((self, Next::Ended(code)))
             }
+            Frame::MemoryOver {
+                run,
+                next,
+                footprint,
+                limit,
+            } if run == self.run && next == self.next => {
+                self.ended = true;
+                let over = crate::sealed::limits::MemoryOver { footprint, limit };
+                Ok((self, Next::MemoryOver(over)))
+            }
             _ => Err(Error::Protocol),
         }
     }
@@ -87,7 +100,7 @@ impl<S: AsyncRead + Unpin> Parent<S> {
     pub(crate) async fn next_page(self) -> Result<(Self, SealEventPage)> {
         match self.next().await? {
             (parent, Next::Page(page)) => Ok((parent, page)),
-            (_, Next::Ended(_)) => Err(Error::Protocol),
+            (_, Next::Ended(_) | Next::MemoryOver(_)) => Err(Error::Protocol),
         }
     }
 }
@@ -166,8 +179,9 @@ pub(super) async fn finish(
     ended: Result<()>,
 ) -> Result<()> {
     let code = match &ended {
-        Ok(()) => 0,
-        Err(Error::Ended(Some(code))) => code.get(),
+        Ok(()) => Some(0),
+        Err(Error::Ended(Some(code))) => Some(code.get()),
+        Err(Error::MemoryOver(_)) => None,
         Err(_) => return ended,
     };
     let recorded = async {
@@ -176,12 +190,25 @@ pub(super) async fn finish(
         if !journal.is_healthy() {
             return Err(Error::Journal);
         }
-        let record = Frame::Ended {
-            run: run.clone(),
-            code,
-            next,
+        let record = match (&ended, code) {
+            (Err(Error::MemoryOver(over)), _) => Frame::MemoryOver {
+                run: run.clone(),
+                next,
+                footprint: over.footprint,
+                limit: over.limit,
+            },
+            (_, code) => Frame::Ended {
+                run: run.clone(),
+                code: code.unwrap_or_default(),
+                next,
+            },
         };
         bounded(Instant::now() + FRAME_TIME, send(io, &record)).await
+    };
+    let Some(code) = code else {
+        // The watchdog's end stays its own, recorded or not.
+        let _ = recorded.await;
+        return ended;
     };
     match recorded.await {
         Ok(()) => ended,

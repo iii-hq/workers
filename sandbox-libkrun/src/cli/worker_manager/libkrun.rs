@@ -69,8 +69,12 @@ fn apply_vm_tuning_env(mut push: impl FnMut(&str, Option<&str>)) {
     }
 }
 
-/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw.
+/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw
+/// (macOS: for the kernel linked into the binary).
 pub fn libkrun_available() -> bool {
+    if cfg!(target_os = "macos") {
+        return crate::cli::firmware::static_kernel::available();
+    }
     crate::cli::firmware::resolve::resolve_libkrunfw_dir().is_some()
 }
 
@@ -102,7 +106,7 @@ pub struct VmCommand {
 /// pipe. `__vm-boot` reads the frame before anything else, so this returns
 /// as soon as the frame is in the pipe.
 pub async fn feed_env_stdin(
-    stdin: Option<tokio::process::ChildStdin>,
+    stdin: Option<impl tokio::io::AsyncWrite + Unpin>,
     frame: &[u8],
 ) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -150,15 +154,20 @@ pub fn build_vm_command(
 
     let self_exe = vm_boot_program()?;
 
+    // Fail closed: a VM process runs only with the hardened runtime and the
+    // hypervisor entitlement alone (`platform::ensure_macos_entitlements`).
+    // P40: its `codesign` runs as a child of the daemon, under FD_LOCK.
     #[cfg(target_os = "macos")]
     {
-        if let Err(e) = super::platform::ensure_macos_entitlements(&self_exe) {
-            eprintln!(
-                "warning: failed to codesign for Hypervisor entitlement: {}",
-                e
-            );
-        }
+        let _fds = crate::sealed::platform::fd_lock();
+        super::platform::ensure_macos_entitlements(&self_exe)
     }
+    .map_err(|e| {
+        format!(
+            "the adapter is not signed with the hardened runtime and the hypervisor \
+             entitlement, and could not sign itself: {e:#}"
+        )
+    })?;
 
     let env_pairs: Vec<(String, String)> = env.into_iter().collect();
     let env_stdin = iii_supervisor::env_channel::encode_frame(&env_pairs)
@@ -480,7 +489,11 @@ mod tests {
 
     #[tokio::test]
     async fn feed_env_stdin_without_a_pipe_is_an_error() {
-        assert!(feed_env_stdin(None, b"").await.is_err());
+        assert!(
+            feed_env_stdin(None::<tokio::process::ChildStdin>, b"")
+                .await
+                .is_err()
+        );
     }
 
     #[test]

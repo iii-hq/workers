@@ -61,7 +61,16 @@ fn fixture(gate_ack: bool, selected: SealBoundary) -> Fixture {
     fixture_of(Command::new("cat"), gate_ack, selected)
 }
 
-fn fixture_of(mut worker: Command, gate_ack: bool, selected: SealBoundary) -> Fixture {
+fn fixture_of(worker: Command, gate_ack: bool, selected: SealBoundary) -> Fixture {
+    fixture_limited(worker, gate_ack, selected, std::future::pending())
+}
+
+fn fixture_limited(
+    mut worker: Command,
+    gate_ack: bool,
+    selected: SealBoundary,
+    over: impl Future<Output = MemoryOver> + Send + 'static,
+) -> Fixture {
     let mut child = worker
         .env_clear()
         .stdin(Stdio::piped())
@@ -89,10 +98,16 @@ fn fixture_of(mut worker: Command, gate_ack: bool, selected: SealBoundary) -> Fi
         done: exit,
     };
     let (control, io) = tokio::io::duplex(4096);
-    let boot = tokio::spawn(supervise(io, run(), selected, |journal| async move {
-        journal.record_refusal("example.test", 443);
-        Ok(Box::new(backend) as Box<dyn InstalledBackend>)
-    }));
+    let boot = tokio::spawn(supervise_limited(
+        io,
+        run(),
+        selected,
+        over,
+        |journal| async move {
+            journal.record_refusal("example.test", 443);
+            Ok(Box::new(backend) as Box<dyn InstalledBackend>)
+        },
+    ));
     Fixture {
         boot,
         control,
@@ -107,6 +122,58 @@ async fn status(reaped: JoinHandle<ExitStatus>) -> ExitStatus {
         .await
         .expect("child teardown deadline")
         .unwrap()
+}
+
+/// P42: the memory watchdog ends a released run with a typed end record:
+/// the backend is stopped (killed) first, then the last page, then the
+/// record, then EOF. The boot owner's own result is the typed end.
+#[tokio::test]
+async fn a_memory_watchdog_end_is_a_typed_end_record() {
+    let over = MemoryOver {
+        footprint: 900 << 20,
+        limit: 768 << 20,
+    };
+    let (fire, fired) = oneshot::channel();
+    let f = fixture_limited(Command::new("cat"), true, SealBoundary::Jail, async move {
+        fired.await.unwrap()
+    });
+    let pending = control::await_install(f.control, run()).await.unwrap();
+    let parent = pending.release().await.unwrap();
+    let (parent, page) = parent.next_page().await.unwrap();
+    assert_eq!(page.next, 1);
+    fire.send(over).unwrap();
+    // The worker was stopped, not ended by itself.
+    assert!(!status(f.reaped).await.success());
+    let (parent, end) = parent.next().await.unwrap();
+    assert_eq!(end, control::Next::MemoryOver(over));
+    assert!(matches!(
+        parent.next().await,
+        Err(control::Error::Disconnected)
+    ));
+    assert_eq!(f.boot.await.unwrap(), Err(control::Error::MemoryOver(over)));
+    drop(f.input);
+}
+
+/// P42: the watchdog also runs before the release. Over the limit there,
+/// the installation is dropped (the worker is killed), it is never
+/// released, and no end record goes out.
+#[tokio::test]
+async fn a_memory_watchdog_end_before_the_release_ends_the_start() {
+    let over = MemoryOver {
+        footprint: 900 << 20,
+        limit: 768 << 20,
+    };
+    let (fire, fired) = oneshot::channel();
+    let f = fixture_limited(Command::new("cat"), true, SealBoundary::Jail, async move {
+        fired.await.unwrap()
+    });
+    let pending = control::await_install(f.control, run()).await.unwrap();
+    fire.send(over).unwrap();
+    assert_eq!(f.boot.await.unwrap(), Err(control::Error::MemoryOver(over)));
+    assert!(!status(f.reaped).await.success());
+    assert!(pending.release().await.is_err());
+    assert!(!f.opened.load(Ordering::SeqCst));
+    drop(f.input);
 }
 
 #[tokio::test]

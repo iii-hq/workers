@@ -1,8 +1,9 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! The boundaries a `sandbox::create` can ask for (contract 1.7): a microVM,
-//! or on Linux a jail of namespaces on the host's kernel.
+//! The boundaries a `sandbox::create` can ask for (contract 1.7): a microVM
+//! (KVM on Linux, Hypervisor.framework on Apple Silicon macOS), or on Linux a
+//! jail of namespaces on the host's kernel.
 
 use crate::sandbox_daemon::adapters::VmBootLauncher;
 use crate::sandbox_daemon::create::{BootHandle, BootParams, VmLauncher};
@@ -41,10 +42,37 @@ pub fn vm_usable() -> bool {
         .is_ok()
 }
 
-/// macOS: Hypervisor.framework, which `__vm-boot` checks at boot.
-#[cfg(not(target_os = "linux"))]
+/// macOS: Hypervisor.framework on Apple Silicon (this adapter's microVMs
+/// need it), when the kernel says it runs here.
+#[cfg(target_os = "macos")]
 pub fn vm_usable() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(target_arch = "aarch64") && hv_support()
+}
+
+/// `kern.hv_support` is 1: Hypervisor.framework runs on this Mac. It is 0,
+/// or absent, in a VM without nested virtualization.
+#[cfg(target_os = "macos")]
+pub(crate) fn hv_support() -> bool {
+    let mut value: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: a NUL-terminated name; `value` and `len` hold one c_int and its
+    // size for the whole call; no new value is set.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.hv_support".as_ptr(),
+            (&raw mut value).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    rc == 0 && len == std::mem::size_of::<libc::c_int>() && value == 1
+}
+
+/// No microVM of this adapter runs on another host.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn vm_usable() -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -101,5 +129,17 @@ mod tests {
         if !iii_filesystem::init::has_init() {
             assert!(!host_boundaries().contains(&BOUNDARY_VM));
         }
+    }
+
+    /// `hv_support` reads what `sysctl` prints.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_reads_kern_hv_support() {
+        let out = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "kern.hv_support"])
+            .output()
+            .unwrap();
+        let printed = out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1";
+        assert_eq!(hv_support(), printed);
     }
 }

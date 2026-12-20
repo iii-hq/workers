@@ -11,15 +11,18 @@ use super::boot_plan::Workload;
 use crate::sandbox_daemon::SandboxError;
 use crate::wire::{SealBoundary, WorkerStartSealedRequest};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 mod artifact;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 mod header;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 mod linux;
-#[cfg(target_os = "linux")]
-mod snapshot;
-#[cfg(all(test, target_os = "linux"))]
+// Linux runs its tests (the format of every reclaim record).
+#[cfg(any(sealed_hvf, all(test, target_os = "linux")))]
+pub(crate) mod record;
+#[cfg(any(target_os = "linux", sealed_hvf))]
+pub(crate) mod snapshot;
+#[cfg(all(test, any(target_os = "linux", sealed_hvf)))]
 mod tests;
 
 /// `home`: the home whose `.iii` is the adapter's own state
@@ -32,7 +35,9 @@ pub(crate) async fn prepare(
     selected: SealBoundary,
     home: Option<std::path::PathBuf>,
 ) -> Result<Workload, SandboxError> {
-    #[cfg(target_os = "linux")]
+    // `linux.rs` is the staging of both: macOS differs only in the file
+    // walk (`snapshot`) and the lower's clone (`artifact`).
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     {
         linux::prepare(
             request,
@@ -44,7 +49,7 @@ pub(crate) async fn prepare(
         )
         .await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", sealed_hvf)))]
     {
         let _ = (request, source_dir, admitted_build, scratch, selected, home);
         Err(SandboxError::BoundaryUnavailable(

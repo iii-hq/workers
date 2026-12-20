@@ -4,9 +4,8 @@
 //! Bootstrap metadata only. All file contents use the separate SDK byte lane.
 //! A digest correlates the ordered slots to a run; authority is the live host
 //! owner and the two private endpoints, never knowledge of this digest.
-use super::{invalid, packet};
+use super::{check_view_socket, invalid, packet};
 use crate::{
-    folder_host::service::check_view_socket,
     sealed::boot_plan::ExactSlot,
     wire::{SealRun, WorkerMount, validate_mounts},
 };
@@ -119,7 +118,8 @@ pub(crate) fn receive(
     })
 }
 
-#[cfg(test)]
+// macOS: receive is `platform::recv_fds` (agent B1); these run there once it lands.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::io::{Read, Write};

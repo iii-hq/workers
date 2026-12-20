@@ -25,6 +25,8 @@ path = "src/main.rs"
 
 [features]
 default = []
+# Linux: libkrunfw in the binary, extracted to ~/.iii/lib on first use.
+# macOS: the guest kernel, read from the pinned dylib, linked into the binary.
 embed-libkrunfw = []
 embed-init = ["iii-filesystem/embed-init"]
 # Test-only features — gate heavy integration tests (never in default)
@@ -89,6 +91,12 @@ thiserror = "2"
 schemars = "0.8"
 # sandbox::exec shlex-splits a shell-style `cmd` into argv.
 shlex = "2"
+
+# macOS: every VM boots the guest kernel linked into the adapter
+# (`src/cli/firmware/static_kernel.rs`): msb_krun loads no libkrunfw dylib, so
+# the adapter runs with the hardened runtime and no library-validation waiver.
+[target.'cfg(target_os = "macos")'.dependencies]
+msb_krun = { version = "=0.1.42", features = ["net", "blk", "static-krunfw"] }
 
 [build-dependencies]
 sha2 = "0.11"
