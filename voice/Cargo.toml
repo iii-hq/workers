@@ -49,6 +49,7 @@ tempfile = "3"
 which = "8"
 # CommonMark parsing for speech text; same parser used by telegram-bot.
 pulldown-cmark = { version = "0.13", default-features = false }
+whatlang = { version = "0.18.0", default-features = false }
 
 [target.'cfg(any(target_os = "linux", all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
 # Build the native Vulkan backend and inspect the ggml device registry.

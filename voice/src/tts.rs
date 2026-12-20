@@ -261,7 +261,7 @@ pub fn clip_text(text: &str, max_chars: usize) -> Result<String, String> {
 }
 
 /// What a speak call produced.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, serde::Serialize, schemars::JsonSchema)]
 pub struct Spoken {
     /// `host`, `piper`, `openai`, or `router`.
     pub backend: String,
@@ -275,6 +275,33 @@ pub struct Spoken {
     /// MIME type of `audio_base64`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
+    /// Router provider that rendered the audio (`router` backend and presets).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Model that rendered the audio, as the router names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Voice the provider used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Length of the audio in seconds, when the router reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    /// Word timings as the router returns them, when asked with `words`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<serde_json::Value>,
+    /// Characters the provider billed, when it reports them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub characters_billed: Option<u64>,
+    /// Preset that was read from the speech settings, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// With a preset: whether an entry failed before the one that answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fell_back: Option<bool>,
+    /// Language the preset was chosen for, given or detected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 pub struct Speaker;
@@ -313,6 +340,7 @@ impl Speaker {
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some("audio/wav".into()),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Piper => {
@@ -339,6 +367,7 @@ impl Speaker {
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some("audio/wav".into()),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Openai => {
@@ -349,6 +378,7 @@ impl Speaker {
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some(mime),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Router => {

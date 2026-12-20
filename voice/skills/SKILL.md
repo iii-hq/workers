@@ -31,7 +31,8 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::dictation::push` — feed one base64 PCM chunk (rising `seq`).
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it).
 - `voice::dictation::list` — open sessions.
-- `voice::speak` — read text aloud; returns a `speech_id`. On the `router` backend it passes `language` and `speed` to the provider.
+- `voice::speak` — read text aloud; returns a `speech_id`. Pass `preset` (from `voice::presets::list`) or `language` to read with the configured voice for it; without either, the language is detected among the configured ones. The reply names `preset` and `fell_back`. `language` and `speed` reach the router.
+- `voice::settings::get` / `voice::presets::list` / `voice::presets::get` — the speech settings record (presets, per-language voices and transcription models, default speed). `voice::settings::set`, `voice::presets::set` and `voice::presets::remove` change it for every caller and wait for a person's approval.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).

@@ -414,6 +414,69 @@ are shown rather than claiming playback succeeded. Piper loads its model per
 request and returns the completed WAV, so there is a generation delay. The
 configured `tts.max_speak_chars` still applies; select a shorter passage if needed.
 
+## Speech settings and presets
+
+One record in the voice configuration says which voice reads each language
+and which models transcribe it, so every caller of `voice::speak`, and every
+client that reads the record, follows the same choices. It lives under
+`speech` in the `voice` entry:
+
+```yaml
+speech:
+  version: 3                    # raised by every write through the functions below
+  speed: 1.0                    # default speaking rate, 0.25 to 4.0
+  default_language: en          # for text whose language cannot be told
+  languages:
+    en: { speak: english, transcribe: { final: openai::whisper-1 } }
+    de: { speak: deutsch, transcribe: { live: zipformer-en-20m, final: elevenlabs::scribe_v2 } }
+  presets:
+    english:
+      label: English
+      chain:                    # tried in order through router::speak
+        - { model: elevenlabs::eleven_v3, voice: <voice id> }
+        - { model: elevenlabs::eleven_flash_v2_5, voice: <voice id> }
+        - { model: say, voice: Samantha, where: device }
+      fallback: chain           # chain: try the next entry; fail: never another voice
+    deutsch:
+      chain: [ { model: elevenlabs::eleven_v3, voice: <voice id>, settings: { stability: 0.6 } } ]
+      fallback: fail
+      tags: { tag: "[calm]", placement: sentence }
+  cleanup: {}                   # clean-up profiles for clients; not applied by this worker yet
+  modes: []                     # dictation modes for clients; not applied by this worker yet
+```
+
+- **Which preset reads.** `voice::speak` uses `preset` when the call names
+  one. Otherwise, once any preset exists, it uses the preset of the call's
+  `language`; with no `language` it detects the text's language among the
+  configured languages that have a preset (character trigrams, no model
+  download), falling back to `default_language`. A call that names a `voice`
+  and no preset, or a record without presets, reads on `tts.backend` exactly as
+  before.
+- **The chain.** Each entry is a `router::speak` model and voice; `settings`
+  are passed on as provider voice settings. Entries marked `where: device` are
+  for clients that render the model themselves and are skipped by the worker.
+  With `fallback: chain` a failed entry hands over to the next; with `fail` the
+  first entry is the only one tried. The reply adds `preset`, `fell_back`,
+  `language`, and the router's `provider`, `model`, `voice`, `duration_secs`
+  and `words` (with `words: true`).
+- **Tags** go before every sentence (`sentence`) or clause (`clause`) of the
+  text, for providers that read bracketed directions.
+- **Transcription.** On the `router` backend, `voice::transcribe` uses the
+  language's `transcribe.final` model in place of `stt.router.model`, so those
+  ids must be router models there.
+- **Changes are live and announced.** `voice::settings::set` replaces the
+  record and `voice::presets::set` / `remove` edit one preset; each raises
+  `version`, takes effect on the next call with no restart, and emits
+  `voice::on-settings-changed { version }`. A change made in Settings is
+  announced too. Pass `if_version` to refuse a write when the record changed
+  since you read it. An agent reads the record freely; its writes wait for a
+  person (`iii-permissions.yaml`).
+
+```bash
+iii call voice::presets::set id=english 'preset={"chain":[{"model":"elevenlabs::eleven_v3","voice":"<voice id>"}]}'
+iii call voice::speak text="Guten Morgen, alles ist bereit."   # detected as German, read by its preset
+```
+
 ## Dictation over the bus
 
 A dictation session is a live recognizer stream. The caller names a function
@@ -470,6 +533,7 @@ endpointing change reloads the recognizer on next use.
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
+| `speech` | empty | The speech settings record: presets, each language's preset and transcription models, default speed. See [Speech settings and presets](#speech-settings-and-presets). |
 
 A local whisper server (whisper.cpp `server`, speaches, and similar) works as
 the `openai` backend with an empty `api_key`.
@@ -480,12 +544,14 @@ the `openai` backend with an empty `api_key`.
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
-| `voice::speak` | Generate audio for the requesting client to play. On the `router` backend, `language` (BCP-47) and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
+| `voice::speak` | Generate audio for the requesting client to play. With presets set, reads with the named or the language's preset. On the `router` backend and with presets, `language` (BCP-47) and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
+| `voice::settings::get` / `voice::settings::set` | Read or replace the speech settings record. |
+| `voice::presets::list` / `get` / `set` / `remove` | Read or edit one speech preset; `remove` is refused while a language reads with it. |
 
 ## What the traces keep
 
@@ -518,7 +584,7 @@ worker is older than the field, and its traces keep both.
 
 ## Events
 
-The worker provides five event functions. Each is private (only the voice
+The worker provides six event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event
 it is called with, so observers observe the event. The worker calls them only
 while something observes them. Select events with filters on the event's
@@ -531,6 +597,7 @@ fields.
 | `voice::on-session-stopped` | none | `input.session_id` | `SessionStoppedEvent { session_id, reason: stopped \| discarded \| idle \| shutdown, timestamp_ms }` |
 | `voice::on-model-progress` | none | `input.id`, `input.done` | `Progress { id, file, received_bytes, total_bytes, done, error? }` |
 | `voice::on-hotkey` | none | `input.action` | `HotkeyEvent { key: fn, action: down \| up \| chord, timestamp_ms }`; macOS only, with Input Monitoring for the app running iii (`voice::doctor` reports `fn_key`) |
+| `voice::on-settings-changed` | none | `input.version` | `SettingsChangedEvent { version, timestamp_ms }`: the speech settings record changed |
 
 Follow one dictation session's transcript:
 
