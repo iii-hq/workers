@@ -101,11 +101,9 @@ pub fn try_parse_json(text: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(text).map_err(|e| e.to_string())
 }
 
-/// Read a byte stream up to `cap`, marking truncation. A transport error
-/// before the cap is reached surfaces as `Err` — the caller maps it to a
-/// transport error rather than returning partial data as a success. Once the
-/// cap is reached the result is terminal: a subsequent stream error (e.g.
-/// reset on drop) is ignored — the cap is the contract.
+/// Stop at the first chunk that exceeds the cap. An exact fit needs
+/// another read to distinguish EOF from truncation. Any error we read
+/// is a transport error, even if the buffer is already full.
 pub async fn read_capped<S>(mut stream: S, cap: u64) -> Result<(Vec<u8>, bool), String>
 where
     S: futures::Stream<Item = reqwest::Result<bytes::Bytes>> + Unpin,
@@ -115,7 +113,7 @@ where
     while let Some(item) = stream.next().await {
         let chunk = match item {
             Ok(c) => c,
-            Err(e) => return Err(e.to_string()), // pre-cap transport error: surface to caller
+            Err(e) => return Err(e.to_string()),
         };
         if buf.len() + chunk.len() > cap {
             let remaining = cap.saturating_sub(buf.len());
@@ -284,8 +282,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         } else {
             max_bytes
         },
-        // An image is cut at `max_bytes` with or without `offset`, and read
-        // only that far, so a stream that fails later still answers its start.
+        // Images use the same streaming cap with or without `offset`.
         image: window.map_or(max_bytes, |(_, len)| len),
     };
     let policy = SsrfPolicy {
@@ -913,12 +910,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_capped_truncation_wins_over_later_error() {
-        // a chunk that overflows the cap, then an error that must be ignored
-        let chunks: Vec<reqwest::Result<bytes::Bytes>> =
-            vec![Ok(bytes::Bytes::from_static(b"aaaaaaaa"))];
-        let (bytes, truncated) = read_capped(futures::stream::iter(chunks), 4).await.unwrap();
-        assert_eq!(bytes, b"aaaa");
+    async fn read_capped_stops_only_after_overflow() {
+        let chunk = bytes::Bytes::from_static(b"abcd");
+        // Get a reqwest error without making a network request.
+        let failure = || reqwest::Client::new().get("invalid").build().unwrap_err();
+        let mut chunks = futures::stream::iter([Ok(chunk.clone()), Err(failure())]);
+        let (bytes, truncated) = read_capped(&mut chunks, 3).await.unwrap();
+        assert_eq!(bytes, b"abc");
         assert!(truncated);
+        assert!(chunks.next().await.unwrap().is_err());
+
+        let chunks = futures::stream::iter([Ok(chunk.clone()), Err(failure())]);
+        assert!(read_capped(chunks, 4).await.is_err());
+
+        let chunks = futures::stream::iter([Ok(chunk)]);
+        let (bytes, truncated) = read_capped(chunks, 4).await.unwrap();
+        assert_eq!(bytes, b"abcd");
+        assert!(!truncated);
     }
 }
