@@ -431,13 +431,10 @@ pub async fn invoke(
         ));
     }
     // Likewise a schedule: only this namespace's cron worker can ask this
-    // harness before each fire (`crate::schedules`).
-    if crate::schedules::is_checked_in_turn(function_id)
-        && (schedules::Op::of(function_id).is_none() || namespace.is_some_and(|ns| ns != implicit))
-    {
-        return schedules::refused(format!(
-            "an agent makes schedules only in this machine's cron worker, in namespace {implicit}"
-        ));
+    // harness before each fire, and tell whose conversation calls
+    // (`crate::schedules`).
+    if let Some(refusal) = crate::schedules::elsewhere_refusal(function_id, namespace, &implicit) {
+        return schedules::refused(refusal);
     }
     if let Some(refusal) = crate::schedules::carried_refusal(function_id, arguments) {
         return schedules::refused(refusal);
@@ -513,9 +510,6 @@ pub async fn invoke(
                     session_id,
                 )
                 .await
-            }
-            id if crate::schedules::is_schedule_call(id) => {
-                schedules::read(engine, policy, id, namespace, arguments, session_id).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`); the stamp overwrites a forged one.

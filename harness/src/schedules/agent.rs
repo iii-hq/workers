@@ -18,11 +18,11 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::grant::{FrozenScope, Grant, GrantStore, MAX_PER_SESSION, Target};
-use super::{CREATE_ID, GET_ID, RESUME_ID, RUN_ID, UPDATE_ID, check};
+use super::{CREATE_ID, GET_ID, RESUME_ID, RUN_ID, UPDATE_ID, check, check_function};
 use crate::call::{self, ResultData};
 use crate::clients::EngineClient;
 use crate::deps::Deps;
-use crate::functions::unattended::{Approval, Scope};
+use crate::functions::unattended::{Approval, Refusal, Scope};
 use crate::policy::CompiledPolicy;
 use crate::state;
 use crate::types::message::AgentMessage;
@@ -99,9 +99,6 @@ pub(crate) async fn call(
         &arguments,
     )
     .await;
-    // An `update` or a `resume` may be of a schedule that is not this
-    // conversation's.
-    let result = shown(result, session_id);
     let Some(grant) = grant else {
         return (result, outcome_unknown);
     };
@@ -228,8 +225,8 @@ async fn prepare(
         ),
     };
     let chooses = requested.is_some() || op == Op::Run;
-    let target = match (requested, &schedule_id) {
-        (Some(target), _) => target,
+    let (target, may_be_told) = match (requested, &schedule_id) {
+        (Some(target), _) => (target, true),
         (None, id) => {
             // For no session: cron leaves out of an agent's answer what is
             // another conversation's, and the check needs the whole target.
@@ -242,7 +239,8 @@ async fn prepare(
             if op != Op::Run {
                 hold_revision(&mut sent, &schedule["revision"])?;
             }
-            stored_target(schedule)?
+            let own = schedule["owner"]["session_id"] == session_id;
+            (stored_target(schedule)?, own)
         }
     };
 
@@ -265,7 +263,12 @@ async fn prepare(
     // moving the schedule, never what the schedule calls.
     let (_, approval) = check(deps, policy, &target, session_id, view)
         .await
-        .map_err(|refusal| refused(refusal.into()))?;
+        .map_err(|refusal| {
+            refused(match may_be_told {
+                true => refusal.into(),
+                false => untold(deps, policy, &target, session_id, &refusal),
+            })
+        })?;
     if !chooses {
         return Ok((None, Value::Object(sent)));
     }
@@ -349,6 +352,32 @@ fn stored_target(schedule: &Value) -> Result<Target, ResultData> {
         return Err(refused(AGENT_TARGET.into()));
     }
     parse_target(fields).map_err(refused)
+}
+
+/// Why the target of a schedule that is not this conversation's was refused,
+/// in words that say nothing of its input: cron tells the agent it is there
+/// and no more.
+fn untold(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    target: &Target,
+    session_id: &str,
+    refusal: &Refusal,
+) -> String {
+    if let Err(of_the_function) = check_function(deps, policy, target, session_id) {
+        return of_the_function;
+    }
+    let id = &target.function_id;
+    match refusal {
+        Refusal::Refused(_) => format!(
+            "with the input the schedule has, `{id}` is not a call this conversation may make \
+             unasked. The schedule is not this conversation's, so its input is not shown"
+        ),
+        Refusal::Unchecked(_) => format!(
+            "whether this conversation may call `{id}` with the input the schedule has could not \
+             be checked"
+        ),
+    }
 }
 
 const AGENT_TARGET: &str = "only a person's schedule starts an agent; an agent's calls a \
@@ -466,181 +495,4 @@ pub(crate) fn refused(why: String) -> ResultData {
         Some("schedule_refused".into()),
         format!("Not scheduled: {}.", why.trim_end_matches('.')),
     )
-}
-
-/// Any other of cron's calls about schedules ([`super::is_schedule_call`]),
-/// answered without what is not this conversation's to read.
-pub(crate) async fn read(
-    engine: &EngineClient,
-    policy: &CompiledPolicy,
-    function_id: &str,
-    namespace: Option<&str>,
-    arguments: &Value,
-    session_id: &str,
-) -> (ResultData, bool) {
-    let (result, outcome_unknown) =
-        call::invoke_target_classified(engine, policy, function_id, namespace, arguments).await;
-    (shown(result, session_id), outcome_unknown)
-}
-
-/// An answer of cron's as the agent of `session_id` may see it.
-fn shown(result: ResultData, session_id: &str) -> ResultData {
-    if result.is_error {
-        return result;
-    }
-    let mut answer = result.details;
-    hide_others(&mut answer, session_id);
-    call::normalized_result(answer)
-}
-
-/// What anybody may know of a schedule: what it is, when it runs, which
-/// function it calls and how it goes. A field cron gains later stays out until
-/// it is named here. `broken` is one that does: it may quote the record.
-const SCHEDULE_FIELDS: [&str; 32] = [
-    "id",
-    "origin",
-    "name",
-    "owner",
-    "target",
-    "authority",
-    "revision",
-    "enabled",
-    "expression",
-    "timezone",
-    "description",
-    "per_day",
-    "next_at",
-    "skipped_at",
-    "at",
-    "since",
-    "ends_at",
-    "expires_at",
-    "max_fires",
-    "missed",
-    "overlap",
-    "timeout_ms",
-    "filtered",
-    "fires",
-    "band",
-    "runs",
-    "failed",
-    "dropped",
-    "running",
-    "last",
-    "created_at",
-    "updated_at",
-];
-
-/// And of a run. Its error quotes what the function was called with.
-const RUN_FIELDS: [&str; 9] = [
-    "id",
-    "status",
-    "at",
-    "scheduled_at",
-    "started_at",
-    "took_ms",
-    "late",
-    "count",
-    "until",
-];
-
-/// Of a schedule that is not `session_id`'s, leave [`SCHEDULE_FIELDS`]. Gone
-/// are its input, the prompt, every session, the runs' errors and a chat's
-/// title; `left_out` names them.
-/// Whose a schedule is, its `owner.session_id` says. Anything else is
-/// another's: a person's, a worker's, an owner of a kind not known here.
-fn hide_others(answer: &mut Value, session_id: &str) {
-    let mine = |fields: &Map<String, Value>| {
-        fields
-            .get("owner")
-            .is_some_and(|owner| owner["session_id"] == session_id)
-    };
-    let Some(answer) = answer.as_object_mut() else {
-        return;
-    };
-    // `cron::runs::list` says whose its runs are once, beside them.
-    if !mine(answer) {
-        let mut left_out = Vec::new();
-        if let Some(Value::Object(owner)) = answer.get_mut("owner") {
-            keep(owner, &["kind"], "owner.", &mut left_out);
-        }
-        note(answer, left_out);
-        for key in ["run", "runs"] {
-            hide_runs(answer.get_mut(key));
-        }
-    }
-    for key in ["schedule", "schedules", "clashes"] {
-        for row in objects(answer.get_mut(key)) {
-            if !mine(row) {
-                hide_schedule(row);
-            }
-        }
-    }
-}
-
-fn hide_schedule(row: &mut Map<String, Value>) {
-    let mut left_out = Vec::new();
-    let kind = row.get("owner").and_then(|owner| owner["kind"].as_str());
-    // A saved schedule's name is what a person calls it, and a worker's the
-    // function it calls. A chat's is a label, or else the chat's title.
-    let named = matches!(kind, Some("person" | "agent" | "worker"));
-    let owner_fields: &[&str] = match kind {
-        Some("worker") => &["kind", "name"],
-        _ => &["kind"],
-    };
-    if !named && row.remove("name").is_some() {
-        left_out.push("name".to_string());
-    }
-    keep(row, &SCHEDULE_FIELDS, "", &mut left_out);
-    if let Some(Value::Object(owner)) = row.get_mut("owner") {
-        keep(owner, owner_fields, "owner.", &mut left_out);
-    }
-    if let Some(Value::Object(target)) = row.get_mut("target") {
-        let fields = ["function_id", "namespace", "agent"];
-        keep(target, &fields, "target.", &mut left_out);
-        if let Some(Value::Object(agent)) = target.get_mut("agent") {
-            let fields = ["profile", "model"];
-            keep(agent, &fields, "target.agent.", &mut left_out);
-        }
-    }
-    if let Some(Value::Object(last)) = row.get_mut("last") {
-        keep(last, &RUN_FIELDS, "last.", &mut left_out);
-    }
-    hide_runs(row.get_mut("runs"));
-    note(row, left_out);
-}
-
-/// One run, or each of a list of them.
-fn hide_runs(runs: Option<&mut Value>) {
-    for run in objects(runs) {
-        let mut left_out = Vec::new();
-        keep(run, &RUN_FIELDS, "", &mut left_out);
-        note(run, left_out);
-    }
-}
-
-/// Drop all but `fields` of `object`, adding what went to `left_out`.
-fn keep(object: &mut Map<String, Value>, fields: &[&str], path: &str, left_out: &mut Vec<String>) {
-    object.retain(|key, _| {
-        let kept = fields.contains(&key.as_str());
-        if !kept {
-            left_out.push(format!("{path}{key}"));
-        }
-        kept
-    });
-}
-
-fn note(object: &mut Map<String, Value>, left_out: Vec<String>) {
-    if !left_out.is_empty() {
-        object.insert("left_out".into(), json!(left_out));
-    }
-}
-
-/// One object, or each of a list of them.
-fn objects(value: Option<&mut Value>) -> Vec<&mut Map<String, Value>> {
-    match value {
-        Some(Value::Object(one)) => vec![one],
-        Some(Value::Array(many)) => many.iter_mut().filter_map(Value::as_object_mut).collect(),
-        _ => Vec::new(),
-    }
 }

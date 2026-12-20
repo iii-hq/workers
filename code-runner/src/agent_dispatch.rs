@@ -25,10 +25,9 @@ const SCHEDULE_CALLS: [&str; 4] = [
     "cron::schedules::run",
 ];
 
-/// The rest of the cron worker's calls about schedules answer with them,
-/// whoever they belong to: the harness takes out what is another
-/// conversation's where an agent calls them, from its turn. This one answers
-/// with the id alone.
+/// The rest of the cron worker's calls about schedules answer with them, and
+/// cron tells an agent what its conversation may read: a turn's call says whose
+/// it is, a guest's does not. This one answers with the id alone.
 const SCHEDULE_DELETE: [&str; 1] = ["cron::schedules::delete"];
 
 /// They call the `function_id` in their payload.

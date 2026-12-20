@@ -32,6 +32,7 @@ pub const UPDATE_ID: &str = "cron::schedules::update";
 pub const RESUME_ID: &str = "cron::schedules::resume";
 pub const RUN_ID: &str = "cron::schedules::run";
 pub const GET_ID: &str = "cron::schedules::get";
+const DELETE_ID: &str = "cron::schedules::delete";
 
 /// The functions that make a target run later, or now in cron's name: an
 /// agent's call of one is checked against that target, at [`agent::call`].
@@ -55,12 +56,32 @@ pub(crate) fn is_private(function_id: &str) -> bool {
 }
 
 /// Whether `function_id` is one of cron's calls about schedules. Most answer
-/// with schedules or their runs, whoever they belong to, so an agent gets any
-/// answer of theirs through [`agent::read`], which takes out what is not its
-/// conversation's, and observes none. Cron's events (`cron::on-run`,
-/// `cron::on-schedule-changed`) say only what happened.
+/// with schedules or their runs, and cron leaves out what is not the calling
+/// conversation's by the session a turn's dispatch puts on the call. So an
+/// agent makes them from its turn, hands none to a carrier and observes none.
+/// Cron's events (`cron::on-run`, `cron::on-schedule-changed`) say only what
+/// happened.
 pub(crate) fn is_schedule_call(function_id: &str) -> bool {
     is_under(function_id, "cron::schedules::") || is_under(function_id, "cron::runs::")
+}
+
+/// Why an agent's call about schedules is refused outside this harness's
+/// namespace, `implicit`; `None` for any other call. The cron worker of another
+/// machine or namespace cannot ask this harness before a fire, nor tell whose
+/// conversation calls. `delete` answers with the id alone.
+pub(crate) fn elsewhere_refusal(
+    function_id: &str,
+    namespace: Option<&str>,
+    implicit: &str,
+) -> Option<String> {
+    let here = !is_prefixed(function_id) && namespace.is_none_or(|ns| ns == implicit);
+    if here || !is_schedule_call(function_id) || is_or_prefixes(function_id, DELETE_ID) {
+        return None;
+    }
+    Some(format!(
+        "an agent makes and reads schedules only in this machine's cron worker, in namespace \
+         {implicit}"
+    ))
 }
 
 /// `arguments` without the `authority` an agent wrote on a call of cron's: the
@@ -92,8 +113,8 @@ pub(crate) fn carried_refusal(function_id: &str, arguments: &Value) -> Option<St
     if is_schedule_call(carried) {
         return Some(format!(
             "`{carried}` is for a turn to call, where the harness checks what a schedule calls \
-             and takes out what is other conversations'; through `{function_id}` it would skip \
-             that. Call it from the turn."
+             and cron sees whose conversation asks; through `{function_id}` it would skip that. \
+             Call it from the turn."
         ));
     }
     if is_carrier(carried) {
@@ -116,6 +137,11 @@ fn carried<'a>(function_id: &str, arguments: &'a Value) -> Option<&'a str> {
 
 fn is_carrier(function_id: &str) -> bool {
     CARRIERS.iter().any(|id| is_or_prefixes(function_id, id))
+}
+
+/// Whether one of cron's calls is under a machine prefix.
+fn is_prefixed(function_id: &str) -> bool {
+    !function_id.starts_with("cron::")
 }
 
 /// Whether `function_id` starts with `prefix`, bare or under a machine prefix.
@@ -143,29 +169,16 @@ async fn check(
     session_id: &str,
     scope: Scope<'_>,
 ) -> Result<(Value, Approval), Refusal> {
-    let named = target.named();
-    unattended::validate_target(Unattended::Schedule, named, policy)?;
+    check_function(deps, policy, target, session_id)?;
     // What a carrier is asked to call, the schedule calls.
     if let Some(carried) = carried(&target.function_id, &target.input) {
         let carried = unattended::Target::implicit(carried);
         unattended::validate_target(Unattended::Schedule, carried, policy)?;
     }
-    // A hook that must run before each call of the target stamps the calling
-    // session, or may deny the call, as a turn makes it.
-    if let Some(hook) = deps.hooks.required_before_call(
-        session_id,
-        &target.resolved_namespace(),
-        &target.function_id,
-    ) {
-        return Err(Refusal::Refused(format!(
-            "`{}` cannot be scheduled: `{hook}` has to run before each call an agent makes of it",
-            target.function_id
-        )));
-    }
     let (payload, approval) = unattended::authorize(
         deps,
         Unattended::Schedule,
-        named,
+        target.named(),
         session_id,
         target.input.clone(),
         scope,
@@ -182,6 +195,30 @@ async fn check(
         )));
     }
     Ok((payload, approval))
+}
+
+/// The part of [`check`] that looks at the function alone, not at its input.
+fn check_function(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    target: &grant::Target,
+    session_id: &str,
+) -> Result<(), String> {
+    unattended::validate_target(Unattended::Schedule, target.named(), policy)?;
+    // A hook that must run before each call of the target stamps the calling
+    // session, or may deny the call, as a turn makes it.
+    let hook = deps.hooks.required_before_call(
+        session_id,
+        &target.resolved_namespace(),
+        &target.function_id,
+    );
+    match hook {
+        Some(hook) => Err(format!(
+            "`{}` cannot be scheduled: `{hook}` has to run before each call an agent makes of it",
+            target.function_id
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The stricter of two boundaries.

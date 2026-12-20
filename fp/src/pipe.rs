@@ -347,9 +347,9 @@ fn forbidden_unprefixed_step(
              worker authority, which would bypass the agent-level deny on them",
         );
     }
-    // The rest answer with schedules, whoever they belong to: the harness takes
-    // out what is another conversation's where the turn calls them. `delete`
-    // answers with the id alone.
+    // The rest answer with schedules, and cron tells an agent what its
+    // conversation may read: a turn's call says whose it is, a step's does not.
+    // `delete` answers with the id alone.
     if (function_id.starts_with("cron::schedules::") || function_id.starts_with("cron::runs::"))
         && function_id != "cron::schedules::delete"
     {

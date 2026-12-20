@@ -2617,9 +2617,10 @@ and a conversation keeps at most 64.
 
 The four reach cron with `__harness_schedule_checked: true` in the call's
 metadata, beside `__harness_session`; cron refuses an agent's call without it
-(`HARNESS_OUTDATED`), so update the harness before cron or with it. Of a schedule
-that is not its conversation's an agent sees the id, the name, the times, the
-function and the state, with `left_out` naming the rest. It reaches neither
+(`HARNESS_OUTDATED`), so update the harness before cron or with it. An agent reads
+and changes schedules only in this machine's cron worker, which tells it all of
+its own conversation's and, of any other, when it runs, what it calls and how it
+went (`redacted: true`). It reaches neither
 `cron::state::*` nor, inside `engine::queue::enqueue`, `bridge.invoke`,
 `bridge.invoke_async` or `gantry::middleware`, any function no agent may call.
 [architecture/schedule-grants.md](architecture/schedule-grants.md) has the

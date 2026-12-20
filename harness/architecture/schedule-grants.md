@@ -30,7 +30,7 @@ could already call the target.
 | `cron::schedules::update` without it, `resume` | the stored one | no |
 
 The stored one is read for the harness itself, without the session's stamp: cron
-may leave out of an agent's answer what is another conversation's, and a target
+leaves out of an agent's answer what is another conversation's, and a target
 checked without its input is not checked. An answer that says `redacted` is
 refused.
 
@@ -76,9 +76,10 @@ say nothing was changed (`NOT_MADE` in `schedules/agent.rs`).
 
 Refused outright: a target `{ agent }` (only a person's schedule starts an
 agent); a sub-agent's `create`, `update` and `resume`, also when it may spawn
-(the schedule would outlive it, as its observers would); the four in another
-namespace or under a machine prefix, whose cron worker could not ask this
-harness; more than 64 schedules for one conversation.
+(the schedule would outlive it, as its observers would); the four, and any other
+call about schedules but `delete`, in another namespace or under a machine
+prefix, whose cron worker could not ask this harness nor tell whose call it is;
+more than 64 schedules for one conversation.
 
 The 64 are counted before the grant is written and again after, so calls at once
 do not pass them: each sees the others', and the last to write gives way. The
@@ -87,28 +88,18 @@ a fire names its schedule. It stays valid throughout.
 
 ### What an agent sees of the others
 
-Every `cron::schedules::*` and `cron::runs::*` call an agent makes comes back
-without what is not its conversation's (`agent::hide_others`), one cron gains
-later included.
-`owner.session_id` says whose a schedule is; any other is hidden, whatever its
-owner's kind. What stays is the id, the name, the times, the function and the
-state (`SCHEDULE_FIELDS`, `RUN_FIELDS`; a field cron gains later stays out until
-it is named there). The input, the prompt, every session, the runs' errors (they
-quote the input) and a chat's title go, and `left_out` on the row names them:
+Cron tells an agent all of its own conversation's schedules, and of any other
+when it runs, what function it calls and how it went, with `redacted: true`
+(`cron/README.md`, "What an agent reads"). It knows whose call it answers by the
+`__harness_session` a turn's dispatch puts on it, so an agent makes these calls
+from its turn and of this machine's cron worker alone, hands none to a carrier
+and observes none: `cron::on-run` and `cron::on-schedule-changed` say what
+happened.
 
-```jsonc
-{
-  "id": "…", "name": "Backup", "owner": { "kind": "person" },
-  "target": { "function_id": "storage::put" },
-  "last": { "status": "failed", "left_out": … },
-  "left_out": ["target.input", "last.error"]
-}
-```
-
-A name stays because it is what a person calls the schedule by when they ask an
-agent about it. No agent observes a `cron::schedules::*` or `cron::runs::*` call,
-which holds what anybody saves and reads; `cron::on-run` and
-`cron::on-schedule-changed` say only what happened.
+The harness keeps to that when it refuses a change of a schedule, or a run: if
+the schedule is another conversation's, the refusal says what is wrong with the
+function, and of its input only that it is not one the agent may call unasked
+(`agent::untold`).
 
 ### `update` and `resume` also ask the person
 
@@ -197,8 +188,8 @@ A schedule call that does not come from a turn would skip all of this, so the
 four are refused as the target, condition or validator of an observer, as the
 target of another schedule, as an `fp::pipe` or `fp::batch` step and to
 `code-runner` guests. The refusal says to call it from the turn. Steps and guests
-are refused cron's other schedule calls too, but `delete`: nothing there takes
-out what is another conversation's.
+are refused cron's other schedule calls too, but `delete`: cron answers a
+conversation's agent, and these calls name none.
 
 **Carriers.** `engine::queue::enqueue`, `bridge.invoke`, `bridge.invoke_async`
 and `gantry::middleware` call the function their arguments name. From a turn, an
@@ -242,7 +233,7 @@ carrying it: the schedule is deleted, or a write replaced its target.
 | File | Role |
 |---|---|
 | `schedules/mod.rs` | the ids, the check both sides make, the functions that carry another's id |
-| `schedules/agent.rs` | the four calls from a turn, and cron's answers without what is another conversation's |
+| `schedules/agent.rs` | the four calls from a turn |
 | `schedules/fire.rs` | `harness::schedules::fire` and `release`, the last check of a deleted session |
 | `schedules/grant.rs` | the record and its CAS store |
 | `functions/unattended.rs` | the policy and approval checks of any call with no one there to approve it |
