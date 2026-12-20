@@ -117,6 +117,18 @@ describe('pane focus', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
+  it('gives a late layout its own target wait', async () => {
+    vi.useFakeTimers()
+    restore(null)
+    vi.advanceTimersByTime(6000)
+    const shown = pane('one')
+    restore('one')
+    vi.advanceTimersByTime(4000)
+    const target = mount(shown)
+    await Promise.resolve()
+    expect(document.activeElement).toBe(target)
+  })
+
   it('stops when focus moves elsewhere, even if it returns to the body', async () => {
     const frame = pane('one')
     focusPane(frame)
@@ -169,8 +181,12 @@ describe('pane focus', () => {
     expect(takePaneFocusRequest(['workers'])).toBeNull()
   })
 
-  it('lets the palette return focus before the command takes it', () => {
-    const opener = pane('one')
+  it('honours a command after the palette restores its workspace tab', () => {
+    const opener = document.createElement('div')
+    opener.dataset.tabId = 'second'
+    opener.tabIndex = 0
+    document.body.append(opener)
+    opener.focus()
     const dialog = document.createElement('div')
     dialog.role = 'dialog'
     document.body.append(dialog)
@@ -209,8 +225,6 @@ describe('pane focus', () => {
     mount(frame)
     await Promise.resolve()
     expect(document.activeElement).toBe(tab('middle'))
-    requestPaneFocus('workers')
-    expect(takePaneFocusRequest(['workers'])).toBeNull()
     for (const [key, id] of [
       ['Home', 'first'],
       ['End', 'last'],

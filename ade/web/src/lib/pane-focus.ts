@@ -39,9 +39,9 @@ function beginRequest(stage: 'layout' | 'screen' | 'target'): AbortSignal {
       },
       options,
     )
+    const timer = window.setTimeout(clearPaneFocusRequest, 5000)
+    signal.addEventListener('abort', () => window.clearTimeout(timer))
   }
-  const timer = window.setTimeout(clearPaneFocusRequest, 5000)
-  signal.addEventListener('abort', () => window.clearTimeout(timer))
   return signal
 }
 
@@ -58,7 +58,7 @@ export function takePaneFocusRequest(
   if (!screens.includes(requested)) return null
   const screen = requested
   clearPaneFocusRequest()
-  return document.activeElement?.closest('[data-tab-id]') ? null : screen
+  return screen
 }
 
 export function clearPaneFocusRequest(): void {
