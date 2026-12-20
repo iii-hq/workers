@@ -98,11 +98,16 @@ export function voiceModel(voice: Pick<RouterVoice, 'provider' | 'model'>): stri
   return voice.model.includes('::') ? voice.model : `${voice.provider}::${voice.model}`
 }
 
+/** Whether `voice` belongs to `model`: the same `provider::model`, or the same bare model id. */
+export function voiceMatches(voice: RouterVoice, model: string): boolean {
+  const trimmed = model.trim()
+  return trimmed.includes('::') ? voiceModel(voice) === trimmed : voice.model === trimmed
+}
+
 /** The voices of one chain entry's model, its current voice kept, the provider's default first. */
 export function voiceOptions(voices: readonly RouterVoice[], model: string, current: string): Option[] {
-  const bare = model.includes('::') ? model.split('::').slice(1).join('::') : model
   const options: Option[] = voices
-    .filter((v) => voiceModel(v) === model || v.model === bare)
+    .filter((v) => voiceMatches(v, model))
     .map((v) => ({
       value: v.id,
       label: v.name || v.id,
@@ -148,7 +153,7 @@ export function languagesUsing(settings: SpeechSettings, presetId: string): stri
 
 /** A BCP-47-shaped tag such as `en` or `de-CH`. */
 export function isLanguageTag(tag: string): boolean {
-  return /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag)
+  return tag.length <= 35 && /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag)
 }
 
 export function languageName(tag: string): string {

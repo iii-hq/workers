@@ -6,7 +6,7 @@
  * router resolves but does not list, or one only a device has, still fits.
  * A voice is picked from `router::voices::list` when it lists voices for the
  * model, and typed otherwise. Provider settings an entry already carries are
- * kept while its provider stays the same.
+ * kept when it is saved with the same provider.
  */
 
 import { IconButton, ShadcnButton, ShadcnInput } from '@iii-dev/console-ui'
@@ -22,6 +22,7 @@ import {
   presetProblem,
   providerOf,
   type RouterVoice,
+  voiceMatches,
   voiceOptions,
 } from '../lib/speech-settings'
 import type { RouterSpeechModel } from '../lib/types'
@@ -45,10 +46,17 @@ const PLACEMENTS = [
   { value: 'clause', label: 'Before each clause' },
 ]
 
-/** A chain entry with a key that follows it when it moves. */
+/** A chain entry with a key that follows it when it moves, and the entry as it was opened. */
 interface Row {
   key: number
   entry: ChainEntry
+  original?: ChainEntry
+}
+
+/** The entry as it is saved: provider settings stay only while the provider does. */
+function settled({ entry, original }: Row): ChainEntry {
+  if (!entry.settings || !original || providerOf(entry.model) === providerOf(original.model)) return entry
+  return { ...entry, settings: undefined }
 }
 
 export function PresetEditor({
@@ -74,14 +82,14 @@ export function PresetEditor({
 }) {
   const formId = useId()
   const nextKey = useRef(initial.chain.length)
-  const [rows, setRows] = useState<Row[]>(() => initial.chain.map((entry, key) => ({ key, entry })))
+  const [rows, setRows] = useState<Row[]>(() => initial.chain.map((entry, key) => ({ key, entry, original: entry })))
   const [rest, setRest] = useState<Omit<Preset, 'chain'>>(() => ({
     label: initial.label,
     fallback: initial.fallback,
     tags: initial.tags,
   }))
   const [newId, setNewId] = useState<string | null>(null)
-  const draft: Preset = { ...rest, chain: rows.map((row) => row.entry) }
+  const draft: Preset = { ...rest, chain: rows.map(settled) }
   const id = initialId ?? newId ?? presetIdFrom(draft.label ?? '', takenIds)
   const problem = presetProblem(id, draft) ?? (initialId === null && takenIds.includes(id) ? 'That id is taken.' : null)
   const modelSuggestions = routerModelOptions(models, '').filter((option) => option.value !== '')
@@ -149,8 +157,10 @@ export function PresetEditor({
               {rows.map(({ key, entry }, index) => {
                 const settingsCount = Object.keys(entry.settings ?? {}).length
                 const label = `voice ${index + 1}`
-                const listed = Array.isArray(voices) ? voiceOptions(voices, entry.model, entry.voice ?? '') : []
-                const pickable = listed.length > 1 && entry.where !== 'device'
+                const known = Array.isArray(voices) && voices.some((v) => voiceMatches(v, entry.model))
+                const pickable = known && entry.where !== 'device'
+                const listed =
+                  pickable && Array.isArray(voices) ? voiceOptions(voices, entry.model, entry.voice ?? '') : []
                 return (
                   <li key={key} className="voice-chain-entry">
                     <ShadcnInput
@@ -159,13 +169,7 @@ export function PresetEditor({
                       value={entry.model}
                       onChange={(event) => {
                         const model = event.target.value
-                        setEntry(key, (e) => ({
-                          ...e,
-                          model,
-                          voice: undefined,
-                          // Settings belong to one provider.
-                          settings: providerOf(model) === providerOf(e.model) ? e.settings : undefined,
-                        }))
+                        setEntry(key, (e) => ({ ...e, model }))
                       }}
                       placeholder="provider::model"
                       autoComplete="off"

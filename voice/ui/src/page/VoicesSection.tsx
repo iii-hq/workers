@@ -47,7 +47,8 @@ import { PresetEditor } from './PresetEditor'
 
 const SAMPLE = 'The build finished. Three tests failed in the billing module; the rest passed.'
 
-type Editing = { id: string | null; preset: Preset } | null
+/** The preset being edited, and the record version it was opened at. */
+type Editing = { id: string | null; preset: Preset; version: number } | null
 
 export function VoicesSection({
   host,
@@ -96,7 +97,7 @@ export function VoicesSection({
 
   useEffect(() => {
     void routerVoices(host.iii).then(setVoices)
-  }, [host])
+  }, [host, refreshSignal])
 
   // A change made anywhere else (Settings, another tab, a device) shows here.
   useSettingsChanged(host, () => {
@@ -108,19 +109,23 @@ export function VoicesSection({
   const write = async (work: Promise<unknown>, done: string) => {
     setBusy(true)
     onNotice(null)
-    let ok = false
+    let failure: string | null = null
     try {
       await work
-      ok = true
     } catch (err) {
-      onNotice({ kind: 'error', text: errorMessage(err) })
+      failure = errorMessage(err)
     }
     const reloaded = await load()
-    if (ok) onNotice({ kind: 'success', text: done })
-    if (!reloaded)
+    if (failure === null && reloaded) onNotice({ kind: 'success', text: done })
+    else if (failure === null)
       onNotice({ kind: 'error', text: 'Saved, but reading the speech settings again failed; refresh the page.' })
+    else
+      onNotice({
+        kind: 'error',
+        text: reloaded ? failure : `${failure}; reading the speech settings again failed too.`,
+      })
     setBusy(false)
-    return ok
+    return failure === null
   }
 
   if (!settings) {
@@ -133,7 +138,7 @@ export function VoicesSection({
 
   const presetIds = Object.keys(settings.presets)
   const presetOptions = [
-    { value: '', label: 'No preset', description: 'Read on the configured read-aloud engine' },
+    { value: '', label: 'No preset', description: 'Read with the default language’s preset, if any' },
     ...presetIds.map((id) => ({ value: id, label: presetName(id, settings.presets[id]), description: id })),
   ]
   const languages = Object.keys(settings.languages)
@@ -147,6 +152,11 @@ export function VoicesSection({
     }
     setPreviewing(id)
     void playback.play(async () => {
+      setHeard((all) => {
+        const next = { ...all }
+        delete next[id]
+        return next
+      })
       const reply = await speak(host.iii, { text: sample, text_format: 'plain', preset: id })
       setHeard((all) => ({ ...all, [id]: reply }))
       return reply
@@ -166,7 +176,7 @@ export function VoicesSection({
         busy={busy}
         onCancel={() => setEditing(null)}
         onSave={(id, preset) =>
-          void write(savePreset(host.iii, id, preset, settings.version), `${presetName(id, preset)} is saved.`).then(
+          void write(savePreset(host.iii, id, preset, editing.version), `${presetName(id, preset)} is saved.`).then(
             (saved) => {
               if (saved) setEditing(null)
             },
@@ -182,7 +192,12 @@ export function VoicesSection({
         title="Presets"
         description="Named voices. Each tries its voices in order through the router."
         actions={
-          <ShadcnButton onClick={() => setEditing({ id: null, preset: { chain: [{ model: '' }], fallback: 'chain' } })}>
+          <ShadcnButton
+            onClick={() => {
+              playback.stop()
+              setEditing({ id: null, preset: { chain: [{ model: '' }], fallback: 'chain' }, version: settings.version })
+            }}
+          >
             <Plus /> New preset
           </ShadcnButton>
         }
@@ -253,7 +268,10 @@ export function VoicesSection({
                         variant="ghost"
                         aria-label={`Edit ${presetName(id, preset)}`}
                         disabled={busy}
-                        onClick={() => setEditing({ id, preset })}
+                        onClick={() => {
+                          playback.stop()
+                          setEditing({ id, preset, version: settings.version })
+                        }}
                       >
                         <Pencil /> Edit
                       </ShadcnButton>
@@ -366,14 +384,14 @@ export function VoicesSection({
               aria-label="Default language"
               value={settings.default_language ?? ''}
               options={[
-                { value: '', label: 'Use the configured engine' },
+                { value: '', label: 'Best guess', description: 'The language the text most likely is' },
                 ...languages.map((tag) => ({ value: tag, label: languageName(tag), description: tag })),
               ]}
               disabled={busy || languages.length === 0}
               onChange={(tag) =>
                 void saveRecord(
                   withDefaultLanguage(settings, tag),
-                  tag ? `Unclear text is read as ${languageName(tag)}.` : 'Unclear text uses the configured engine.',
+                  tag ? `Unclear text is read as ${languageName(tag)}.` : 'Unclear text is read as its best guess.',
                 )
               }
             />
@@ -404,7 +422,7 @@ export function VoicesSection({
                 inputMode="decimal"
                 min={SPEED_MIN}
                 max={SPEED_MAX}
-                step={0.05}
+                step="any"
                 value={speed}
                 aria-invalid={speedValue === null || undefined}
                 onChange={(event) => {

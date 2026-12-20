@@ -84,6 +84,7 @@ describe('speech settings edits', () => {
     expect(isLanguageTag('en')).toBe(true)
     expect(isLanguageTag('english!')).toBe(false)
     expect(isLanguageTag('')).toBe(false)
+    expect(isLanguageTag(`en-${'abcdefgh-'.repeat(4)}x`)).toBe(false)
   })
 })
 
@@ -144,6 +145,9 @@ describe('router voices', () => {
   it('offers the voices of the entry model, its current voice and the provider default', () => {
     expect(voiceOptions(voices, 'edge::edge', '').map((o) => o.value)).toEqual(['', 'Andrew', 'Katja'])
     expect(voiceOptions(voices, 'eleven_v3', 'custom').map((o) => o.value)).toEqual(['', 'v1', 'custom'])
+    // A named provider only gets its own voices, even when another provider has a model of that name.
+    const shared = [...voices, { provider: 'other', model: 'edge', id: 'X', name: 'X' }]
+    expect(voiceOptions(shared, 'edge::edge', '').map((o) => o.value)).toEqual(['', 'Andrew', 'Katja'])
     expect(voiceOptions(voices, 'edge::edge', '')[1].description).toBe('male · en-US')
   })
 
