@@ -264,6 +264,9 @@ The target receives the `Observed` envelope; its `output` is the event:
 - Delivery is asynchronous: targets run after the write completes, and a
   target's failure never rolls the write back. With nobody observing,
   nothing is built or called.
+- Writes of one key made within milliseconds of each other can be delivered in
+  any order. A target that keeps a copy of the value compares `old_value` with
+  it, and reads the key again when they differ.
 - The function is private: any call from another worker is refused with
   `FORBIDDEN`, so its observers see real changes only. The observer's
   metadata reaches the target as the call's metadata sidecar.

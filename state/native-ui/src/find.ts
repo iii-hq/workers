@@ -39,29 +39,24 @@ export function useSearch(data: ScopeData, text: () => string): Search {
     const prefix = wanted()
     setFurther(null)
     if (!prefix || !data.full()) return
-    let gone = false
-    const timer = setTimeout(async () => {
+    let run = 0
+    const ask = async () => {
+      timer = undefined
+      const mine = ++run
       try {
         const { entries, next } = await state.entries(data.scope, { prefix, limit: FURTHER })
-        if (!gone) setFurther({ entries: entries.map(kept), all: next === null })
+        if (mine === run) setFurther({ entries: entries.map(kept), all: next === null })
       } catch {
         // It says what was not searched.
       }
-    }, WAIT)
-    const off = pages.listen(({ scope, key, after }) => {
-      if (scope !== data.scope) return
-      setFurther(
-        (now) =>
-          now && {
-            ...now,
-            entries: now.entries.flatMap((entry) =>
-              entry.key !== key ? entry : after === undefined ? [] : kept({ key, value: after }),
-            ),
-          },
-      )
+    }
+    let timer: number | undefined = setTimeout(ask, WAIT)
+    // Asked again, at most twice a second: one of them changed, came or went.
+    const off = pages.listen(({ scope, key }) => {
+      if (scope === data.scope && key.startsWith(prefix)) timer ??= setTimeout(ask, 500)
     })
     onCleanup(() => {
-      gone = true
+      run++
       clearTimeout(timer)
       off()
     })

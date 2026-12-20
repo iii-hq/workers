@@ -221,6 +221,22 @@ describe('a key deleted between the check and the write', () => {
     expect(host.findAll('save')).toHaveLength(0)
   })
 
+  it('is told whatever order its events come in', async () => {
+    const { host, fake } = await open({ ui: { toast: () => false } })
+    const before = stored(fake)
+    await host.edit('value', ['status'], 'shipped')
+    let gone: Any = {}
+    fake.before = () => {
+      gone = fake.change('orders', '4801', undefined, null)
+    }
+    await host.press('save')
+    const made = { ...gone, event_type: 'state:created', old_value: null, new_value: { status: 'shipped' } }
+    for (const event of [made, gone]) await fake.tell(event)
+    await host.tick(500)
+    expect(host.prop('notice', 'headline')).toBe('It was deleted while it was being saved')
+    expect(value(host)).toEqual({ ...before, status: 'shipped' })
+  })
+
   it('by a switch of the board: its page opens on it', async () => {
     const { host, fake } = await start({ storage: pins(['feature-flags', 'checkout-v2']) })
     fake.before = () => fake.change('feature-flags', 'checkout-v2', undefined, null)
@@ -501,6 +517,71 @@ it('a widget keeps its key when another one is unpinned, and no pin gets a numbe
   ])
   await host.unmountWidget(inst)
   expect(host.storage.get('pins')).toEqual({ pins: [], last: 2 })
+})
+
+describe('changes made together are heard in any order', () => {
+  /** Writes each value (undefined: deletes), and tells them in the order given. */
+  const burst = async (fake: FakeState, scope: string, key: string, values: (Json | undefined)[], as: number[]) => {
+    const events = values.map((value) => fake.change(scope, key, value, 'shop::worker'))
+    for (const i of as) await fake.tell(events[i])
+  }
+  const ORDERS = [
+    [2, 1, 0],
+    [2, 0, 1],
+    [1, 2, 0],
+    [0, 2, 1],
+  ]
+
+  it('a key, and a figure of the board, end as the store', async () => {
+    for (const as of ORDERS) {
+      const { host, fake } = await open()
+      const now = { ...stored(fake), status: 'cancelled' }
+      await burst(fake, 'orders', '4801', [{ a: 1 }, undefined, now], as)
+      await host.tick(1000)
+      expect(value(host)).toEqual(now)
+
+      const board = await start({ storage: pins(['counters', 'signups-today']) })
+      await burst(board.fake, 'counters', 'signups-today', [129, 130, 131], as)
+      await board.host.tick(1000)
+      expect(board.host.prop('pin-number', 'value')).toBe('131')
+    }
+  })
+
+  it('a switch turned off and on by others in an instant stays as it is', async () => {
+    const { host, fake } = await start({ storage: pins(['feature-flags', 'checkout-v2']) })
+    const on = fake.get('feature-flags', 'checkout-v2') as Any
+    await burst(fake, 'feature-flags', 'checkout-v2', [{ ...on, enabled: false }, on], [1, 0])
+    await host.tick(1000)
+    expect(host.prop('pin-switch', 'checked')).toBe(true)
+  })
+
+  it('a list and its count end as the store', async () => {
+    for (const as of ORDERS) {
+      const { host, fake } = await start({
+        fake: new FakeState().put('runs', many(900, order)),
+        page: 'scope',
+        params: { scope: 'runs' },
+      })
+      const row = (key: string) => (host.items('table') as Any[]).find((item) => item.key === key)?.cells[0]
+      await burst(fake, 'runs', 'k10003', ['a', undefined, 'b'], as)
+      await burst(fake, 'runs', 'k10004', [undefined, 'a', undefined], as)
+      // One not read yet.
+      await burst(fake, 'runs', 'k10899', [undefined, 'a', undefined], as)
+      await host.tick(2000)
+      expect([row('k10003'), row('k10004')]).toEqual(['k10003 · b', undefined])
+      expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('The first 99 of 898 keys')
+    }
+  })
+
+  it('a steady stream asks the store for nothing', async () => {
+    const { host, fake } = await start({ page: 'scope', params: { scope: 'orders' } })
+    const before = fake.calls('entries').length
+    for (let i = 0; i < 20; i++) {
+      await fake.write('orders', `48${10 + (i % 5)}`, { n: i })
+      await host.tick(100)
+    }
+    expect(fake.calls('entries')).toHaveLength(before)
+  })
 })
 
 describe('besides', () => {
