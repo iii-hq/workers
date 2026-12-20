@@ -108,7 +108,7 @@ impl OggStream {
                 pos = end;
             }
             if decoded == 0 {
-                if orphan && !skip_tail && page.granule >= 0 && !page.last_of_stream {
+                if orphan && !skip_tail && page.granule >= self.origin && !page.last_of_stream {
                     // The orphan ended here. Keep its boundary for end
                     // trimming, but wait for a playable packet (RFC 7845 §4.4).
                     self.origin = page.granule;
@@ -377,6 +377,25 @@ mod tests {
         b[start + 6..start + 14].copy_from_slice(&48_800i64.to_le_bytes());
         close(duration(&b), 680.0 / 48_000.0);
         b[start + 6..start + 14].copy_from_slice(&47_999i64.to_le_bytes());
+        assert_eq!(duration(&b), None);
+    }
+
+    #[test]
+    fn an_orphaned_tail_cannot_move_the_opus_start_backwards() {
+        let mut tail = ogg_page_bytes(false, 1, 48_000, &[0x18]);
+        tail[5] = 0x01;
+        let mut earlier = ogg_page_bytes(false, 1, 47_000, &[0x18]);
+        earlier[5] = 0x01;
+        let mut last = ogg_page_bytes(false, 1, 47_960, &[0x08]);
+        last[5] = 0x04;
+        let b = [
+            ogg_page_bytes(true, 1, 0, &opus_head(0)),
+            ogg_page_bytes(false, 1, 0, b"OpusTags"),
+            tail,
+            earlier,
+            last,
+        ]
+        .concat();
         assert_eq!(duration(&b), None);
     }
 
