@@ -24,6 +24,21 @@ fn session(external: &str, key: &str, ancestors: &str) -> ActivityRecord {
     r
 }
 
+/// Who closed the item `id`: the control plane closing what ended on its own
+/// is `system`, never the person.
+async fn closed_by(caller: &iii_sdk::IIIClient, id: &Value) -> Value {
+    let all = call(caller, "control-plane::attention::list", json!({ "state": "all" }))
+        .await
+        .unwrap();
+    all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == *id)
+        .map(|i| i["resolved_by"]["actor"]["type"].clone())
+        .unwrap_or(Value::Null)
+}
+
 async fn items(caller: &iii_sdk::IIIClient, kind: &str) -> Vec<Value> {
     call(caller, "control-plane::attention::list", json!({}))
         .await
@@ -110,6 +125,11 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
     })
     .await
     .expect("the conflict closes");
+    assert_eq!(
+        closed_by(&caller, &conflict["id"]).await,
+        "system",
+        "a conflict that ended is closed by the control plane, not signed by the person"
+    );
     // Sessions in different places never conflict.
     put(session("c", "k9", "k8")).await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -151,6 +171,7 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
     })
     .await
     .expect("the failure closes when the run runs again");
+    assert_eq!(closed_by(&caller, &failure["id"]).await, "system");
 
     // Every failed run has its own item: a second one, and one after the first
     // was dismissed (§6.3: one item per activity and episode).

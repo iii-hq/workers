@@ -567,8 +567,9 @@ pub enum Origin {
     Cloud,
 }
 
-/// Who acts (§5.2). `kind` is `user`, `agent`, `cloud_user` or `policy`;
-/// the other fields are the ones that kind carries.
+/// Who acts (§5.2). `kind` is `user`, `agent`, `cloud_user`, `policy` or
+/// `system` (the control plane closing what ended on its own); the other
+/// fields are the ones that kind carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Actor {
     #[serde(rename = "type")]

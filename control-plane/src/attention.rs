@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use iii_activity::{
-    AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority, Origin,
+    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority, Origin,
     RespondRequest, RespondResponse, now_ms,
 };
 use iii_sdk::{CallRequest, Error};
@@ -166,23 +166,42 @@ pub async fn orphan(ctx: &Arc<Ctx>, activity_id: &str, why: &str) -> Result<(), 
     .await
 }
 
-/// The open orphan items whose activity ended or is gone: nothing runs any
-/// more for them to stop or keep.
+/// The control plane itself, as the author of what it closes because the
+/// work ended or the time ran out: nobody answered those.
+pub(crate) fn itself() -> Authority {
+    Authority {
+        origin: Origin::Local,
+        actor: Actor {
+            kind: "system".into(),
+            id: Some("control-plane".into()),
+            session_id: None,
+            activity_id: None,
+            person: None,
+            machine_grant: None,
+        },
+        via: None,
+    }
+}
+
+/// The open orphan items and limit warnings whose activity ended or is gone:
+/// nothing runs any more for them to stop, pause or keep.
 fn ended_orphans(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
     let mut statement = conn.prepare(
         "SELECT t.id FROM attention t LEFT JOIN activities a ON a.id = t.activity_id
-         WHERE t.kind = 'orphan' AND t.source = 'control-plane' AND t.state = 'open'
+         WHERE (t.kind = 'orphan' OR substr(t.id, 1, length(?1)) = ?1)
+           AND t.source = 'control-plane' AND t.state = 'open'
            AND (a.id IS NULL OR a.observed_state IN ('stopped','completed','failed'))",
     )?;
-    statement.query_map([], |r| r.get(0))?.collect()
+    statement.query_map([POLICY_PREFIX], |r| r.get(0))?.collect()
 }
 
-/// Closes the orphan items whose activity ended (§4.7), as a conflict that
-/// ended closes: the process exited, or something else stopped it.
+/// Closes the orphan items and limit warnings whose activity ended (§4.7),
+/// as a conflict that ended closes: the process exited, or something else
+/// stopped it.
 pub async fn close_ended_orphans(ctx: &Ctx) {
     let ended = ctx.store.with_conn(ended_orphans).unwrap_or_default();
     for id in ended {
-        close_and_tell(ctx, &id, &Authority::local_user(), "resolved").await;
+        close_and_tell(ctx, &id, &itself(), "resolved").await;
     }
 }
 
@@ -210,7 +229,7 @@ pub async fn resolve_prefix(ctx: &Ctx, prefix: &str, by: &Authority) {
 /// The machine's pressure changed level (§6.3): the item of the episode that
 /// ended closes, and `warning` or `critical` opens a new one.
 pub async fn pressure_changed(ctx: &Ctx, level: &str, at: i64) {
-    resolve_prefix(ctx, PRESSURE_PREFIX, &Authority::local_user()).await;
+    resolve_prefix(ctx, PRESSURE_PREFIX, &itself()).await;
     let severity = match level {
         "critical" => AttentionSeverity::Critical,
         "warning" => AttentionSeverity::Warning,
@@ -290,7 +309,7 @@ pub async fn scan(ctx: &Ctx, touched: &[String]) {
         }
         let prefix = format!("{FAILURE_PREFIX}{id}:failed:");
         if state != "failed" {
-            resolve_prefix(ctx, &prefix, &Authority::local_user()).await;
+            resolve_prefix(ctx, &prefix, &itself()).await;
             continue;
         }
         let capabilities: Vec<String> = serde_json::from_str(&capabilities).unwrap_or_default();
@@ -384,10 +403,13 @@ async fn conflicts(ctx: &Ctx) {
         .unwrap_or_default();
     for id in open {
         if !wanted.contains(&id) {
-            close_and_tell(ctx, &id, &Authority::local_user(), "resolved").await;
+            close_and_tell(ctx, &id, &itself(), "resolved").await;
         }
     }
 }
+
+/// Prefix of the ids of the limit warnings.
+const POLICY_PREFIX: &str = "control-plane:policy:";
 
 /// An activity went over a limit a rule watches: one item per rule and
 /// activity. `ask` offers to pause or stop it (a preview, as always).
@@ -399,7 +421,7 @@ pub async fn policy_item(ctx: &Ctx, when: &str, activity: &str, label: &str, why
     }
     actions.push(action("dismiss", "Dismiss", None));
     let record = item(
-        format!("control-plane:policy:{when}:{activity}"),
+        format!("{POLICY_PREFIX}{when}:{activity}"),
         Some(activity.to_owned()),
         "resource_warning",
         AttentionSeverity::Warning,
@@ -834,7 +856,7 @@ pub async fn expire_approvals(ctx: &Arc<Ctx>) {
             statement.query_map([cutoff], |r| r.get::<_, String>(0))?.collect()
         })
         .unwrap_or_default();
-    let system = Authority::local_user();
+    let system = itself();
     for id in stale {
         if let Some(lease) = id.strip_prefix(ADMISSION_PREFIX) {
             crate::admission::answer(ctx, lease, false).await;
@@ -872,6 +894,9 @@ mod tests {
                     ("control-plane:orphan:job:done", "job:done", "orphan"),
                     ("control-plane:orphan:job:forgotten", "job:forgotten", "orphan"),
                     ("control-plane:conflict:job:exited", "job:exited", "conflict"),
+                    ("control-plane:policy:cost:job:alive", "job:alive", "resource_warning"),
+                    ("control-plane:policy:cost:job:done", "job:done", "resource_warning"),
+                    ("control-plane:resource_warning:pressure:1", "job:done", "resource_warning"),
                 ] {
                     c.execute(
                         "INSERT INTO attention (id, activity_id, source, kind, state) VALUES (?1, ?2, 'control-plane', ?3, 'open')",
@@ -889,9 +914,18 @@ mod tests {
                 "control-plane:orphan:job:done",
                 "control-plane:orphan:job:exited",
                 "control-plane:orphan:job:forgotten",
+                "control-plane:policy:cost:job:done",
             ],
-            "the running orphan stays open, and only orphan items close this way"
+            "what still runs stays open, and only orphans and limit warnings close this way"
         );
+    }
+
+    #[test]
+    fn what_closes_on_its_own_is_not_signed_by_the_person() {
+        let by = serde_json::to_value(itself()).unwrap();
+        assert_eq!(by["origin"], "local");
+        assert_eq!(by["actor"]["type"], "system", "{by}");
+        assert_ne!(itself(), Authority::local_user());
     }
 
     fn session(id: &str, key: &str, ancestors: &str) -> (String, String, String, String) {
