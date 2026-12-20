@@ -6,11 +6,11 @@
 
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
-  audio's container headers: WAV, Ogg Opus and Vorbis (chained streams add
-  up), MP3 (audio frames counted, the LAME delay and padding of an index
-  frame at the very start trimmed), and raw PCM whose `mime` carries
-  `rate`. A provider's own figure still wins. Audio the router cannot read
-  is returned unchanged with no duration, as before.
+  audio's container headers for PCM or float WAV, single-track Ogg Opus
+  (chained streams add up), MP3 (whole audio frames with LAME trim), and
+  raw PCM whose `mime` carries `rate`. A positive numeric duration from
+  the provider still wins. When neither source gives a duration the
+  router returns the audio unchanged without one.
 - **Word timings on `router::speak`.** `words: true` is passed to the
   provider (and sent only then), and its `words: [{text, start, end}]`
   come back to a caller that asked: the input text's words split on

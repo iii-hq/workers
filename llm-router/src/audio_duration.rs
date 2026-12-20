@@ -1,7 +1,7 @@
 //! Playback length of the audio `router::speak` returns, read from container
 //! headers so a provider that reports no `duration_secs` still yields one.
 //! No decoding: WAV from its `fmt `/`data` chunks, raw PCM from the `rate`
-//! (and `channels`) parameters of its MIME type, Ogg Opus/Vorbis from each
+//! (and `channels`) parameters of its MIME type, Ogg Opus from each
 //! chained stream's granule positions, MP3 by walking the frame headers
 //! (index frames skipped, the LAME delay and padding of an index frame at
 //! the very start trimmed).
@@ -55,6 +55,28 @@ fn i64_le(b: &[u8], at: usize) -> Option<i64> {
 
 // ── WAV ───────────────────────────────────────────────────────────────────
 
+/// Only fixed-width samples make block alignment a per-sample size.
+/// Compressed WAV can store a whole codec frame in a block.
+fn wav_byte_rate(fmt: &[u8]) -> Option<u32> {
+    const SUBTYPE_SUFFIX: &[u8] = &[0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+    let tag = match u16_le(fmt, 0)? {
+        // WAVE_FORMAT_EXTENSIBLE stores the format in a subtype GUID.
+        0xfffe if u16_le(fmt, 16)? >= 22 && fmt.get(28..40)? == SUBTYPE_SUFFIX => u32_le(fmt, 24)?,
+        tag => u32::from(tag),
+    };
+    if !matches!(tag, 1 | 3) {
+        return None;
+    }
+    let channels = u16_le(fmt, 2)?;
+    let block = u16_le(fmt, 12)?;
+    let bits = u16_le(fmt, 14)?;
+    if block == 0 || channels.checked_mul(bits.div_ceil(8))? != block {
+        return None;
+    }
+    let rate = u32_le(fmt, 4)?.checked_mul(u32::from(block))?;
+    (rate > 0).then_some(rate)
+}
+
 fn wav(b: &[u8]) -> Option<f64> {
     if b.get(8..12)? != b"WAVE" {
         return None;
@@ -66,15 +88,8 @@ fn wav(b: &[u8]) -> Option<f64> {
         let size = u32_le(b, at + 4)? as usize;
         let body = at + 8;
         if id == b"fmt " {
-            let sample_rate = u32_le(b, body + 4)?;
-            let block_align = u16_le(b, body + 12)?;
-            let declared = u32_le(b, body + 8)?;
-            let rate = if declared > 0 {
-                declared
-            } else {
-                sample_rate.checked_mul(u32::from(block_align))?
-            };
-            byte_rate = Some(rate).filter(|r| *r > 0);
+            let fmt = b.get(body..body.checked_add(size)?)?;
+            byte_rate = Some(wav_byte_rate(fmt)?);
         } else if id == b"data" {
             let remaining = b.len() - body;
             // A streamed WAV leaves the size 0 (or 0xFFFFFFFF, which like
@@ -368,6 +383,36 @@ mod tests {
     fn wav_duration_comes_from_the_data_chunk_and_byte_rate() {
         close(measure(&wav_bytes(32_000, 16_000, 1), "audio/wav"), 1.0);
         close(measure(&wav_bytes(48_000, 24_000, 2), "audio/wav"), 0.5);
+    }
+
+    #[test]
+    fn wav_accepts_fixed_width_samples_but_never_guesses_a_compressed_rate() {
+        let mut b = wav_bytes(5760, 24_000, 1);
+        b[28..32].fill(0);
+        close(measure(&b, "audio/wav"), 0.12);
+        b[20..22].copy_from_slice(&3u16.to_le_bytes());
+        b[32..34].copy_from_slice(&4u16.to_le_bytes());
+        b[34..36].copy_from_slice(&32u16.to_le_bytes());
+        close(measure(&b, "audio/wav"), 0.06);
+        // An MP3-in-WAV header can give a block size of 576.
+        b[20..22].copy_from_slice(&0x55u16.to_le_bytes());
+        b[32..34].copy_from_slice(&576u16.to_le_bytes());
+        b[34..36].fill(0);
+        for rate in [0u32, 4000] {
+            b[28..32].copy_from_slice(&rate.to_le_bytes());
+            assert_eq!(measure(&b, "audio/wav"), None);
+        }
+    }
+
+    #[test]
+    fn extensible_wav_requires_a_known_subtype_guid() {
+        let mut fmt = wav_bytes(0, 24_000, 2)[20..36].to_vec();
+        fmt[..2].copy_from_slice(&0xfffeu16.to_le_bytes());
+        fmt.extend_from_slice(&[22, 0, 16, 0, 3, 0, 0, 0]);
+        fmt.extend_from_slice(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        assert_eq!(wav_byte_rate(&fmt), Some(96_000));
+        fmt[39] = 0;
+        assert_eq!(wav_byte_rate(&fmt), None);
     }
 
     #[test]

@@ -1,7 +1,6 @@
-//! Playback duration of chained Ogg Opus and Vorbis streams.
+//! Playback duration of chained Ogg Opus streams.
 
 use super::{i64_le, u16_le, u32_le};
-use std::collections::HashMap;
 
 /// One Ogg page header: where its payload starts, how long it is, its
 /// stream serial and granule position, and whether it begins a stream.
@@ -33,7 +32,7 @@ fn ogg_page(b: &[u8], at: usize) -> Option<OggPage> {
 
 /// One logical stream of a (possibly chained) Ogg file.
 struct OggStream {
-    rate: f64,
+    serial: u32,
     pre_skip: i64,
     last_granule: Option<i64>,
     origin: i64,
@@ -68,6 +67,11 @@ fn opus_samples(packet: &[u8]) -> Option<i64> {
 }
 
 impl OggStream {
+    fn seconds(&self) -> Option<f64> {
+        let samples = self.last_granule? - self.origin - self.pre_skip;
+        Some(samples.max(0) as f64 / 48_000.0)
+    }
+
     /// RFC 7845 §4.5. An excerpt can retain the original file's granules.
     /// Recover the offset from packets ending on the first audio page.
     fn observe(&mut self, b: &[u8], at: usize, page: &OggPage) -> Option<()> {
@@ -112,19 +116,6 @@ impl OggStream {
     }
 }
 
-/// The rate and pre-skip a stream's first packet declares. Opus granules
-/// count 48 kHz samples including the encoder's pre-skip (RFC 7845 §4);
-/// Vorbis granules count samples at the stream's own rate.
-fn ogg_codec(head: &[u8]) -> Option<(f64, i64)> {
-    if head.starts_with(b"OpusHead") {
-        Some((48_000.0, i64::from(u16_le(head, 10)?)))
-    } else if head.starts_with(b"\x01vorbis") {
-        Some((f64::from(u32_le(head, 12).filter(|r| *r > 0)?), 0))
-    } else {
-        None
-    }
-}
-
 /// Whether `rest` is the start of a well-formed page that the data ends
 /// inside of, as when audio is cut off; anything else is corruption.
 fn ogg_cut_short(rest: &[u8]) -> bool {
@@ -144,49 +135,49 @@ fn ogg_cut_short(rest: &[u8]) -> bool {
     }
 }
 
-/// Chained streams (pieces joined end to end) play one after another, so
-/// their lengths add up. A stream in a codec this module does not read
-/// makes the whole file unknown.
+/// Add consecutive streams only. Interleaved tracks need a playback
+/// selection, and codecs such as Vorbis need their own origin calculation.
 pub(super) fn duration(b: &[u8]) -> Option<f64> {
-    let mut streams: Vec<OggStream> = Vec::new();
-    // Serial to its latest stream, so hostile input with many streams stays
-    // linear.
-    let mut by_serial: HashMap<u32, usize> = HashMap::new();
+    let mut current: Option<OggStream> = None;
+    let mut seconds = 0.0;
     let mut at = 0;
     while let Some(page) = ogg_page(b, at) {
-        // A page whose payload is cut short has not been delivered whole: its
-        // granule overstates what plays.
-        if page.payload + page.payload_len > b.len() {
+        let end = page.payload + page.payload_len;
+        if end > b.len() {
             break;
         }
         if page.first_of_stream {
-            let head = b.get(page.payload..page.payload + page.payload_len)?;
-            let (rate, pre_skip) = ogg_codec(head)?;
-            by_serial.insert(page.serial, streams.len());
-            streams.push(OggStream {
-                rate,
-                pre_skip,
+            let head = b.get(page.payload..end)?;
+            if current.is_some() || !head.starts_with(b"OpusHead") {
+                return None;
+            }
+            current = Some(OggStream {
+                serial: page.serial,
+                pre_skip: i64::from(u16_le(head, 10)?),
                 last_granule: None,
                 origin: 0,
-                opus_start: head.starts_with(b"OpusHead").then(OpusStart::default),
+                opus_start: Some(OpusStart::default()),
             });
-        } else if let Some(&index) = by_serial.get(&page.serial) {
-            streams[index].observe(b, at, &page)?;
+        } else {
+            let stream = current.as_mut()?;
+            if page.serial != stream.serial {
+                return None;
+            }
+            stream.observe(b, at, &page)?;
         }
-        at = page.payload + page.payload_len;
+        if page.last_of_stream {
+            seconds += current.take()?.seconds()?;
+        }
+        at = end;
     }
-    // The walk stops at the end, at a last page cut short, or at something
-    // that is not a page; then the pages after it were never read.
-    if streams.is_empty() || (at < b.len() && !ogg_cut_short(&b[at..])) {
+    if at < b.len() && !ogg_cut_short(&b[at..]) {
         return None;
     }
-    let secs: f64 = streams.iter().try_fold(0.0, |total, s| {
-        let samples = s.last_granule? - s.origin - s.pre_skip;
-        Some(total + samples.max(0) as f64 / s.rate)
-    })?;
-    // No codec here spends less than a byte on a second of audio: a larger
-    // figure comes from a corrupt granule.
-    (secs <= b.len() as f64).then_some(secs)
+    // If the last page was cut off, use the last complete audio page.
+    if let Some(stream) = current {
+        seconds += stream.seconds()?;
+    }
+    (seconds > 0.0 && seconds <= b.len() as f64).then_some(seconds)
 }
 
 #[cfg(test)]
@@ -220,13 +211,15 @@ mod tests {
     /// An Opus stream of `secs` (a whole number of 20 ms packets apart).
     fn opus_stream(serial: u32, pre_skip: u16, secs: i64) -> Vec<u8> {
         let pre = i64::from(pre_skip);
+        let mut last = ogg_page_bytes(false, serial, pre + secs * 48_000, &[0; 40]);
+        last[5] = 4;
         [
             ogg_page_bytes(true, serial, 0, &opus_head(pre_skip)),
             ogg_page_bytes(false, serial, 0, b"OpusTags"),
             ogg_page_bytes(false, serial, 960, &[0x08]),
             // A page on which no packet ends does not move the end.
             ogg_page_bytes(false, serial, -1, &[0; 40]),
-            ogg_page_bytes(false, serial, pre + secs * 48_000, &[0; 40]),
+            last,
         ]
         .concat()
     }
@@ -243,17 +236,26 @@ mod tests {
     }
 
     #[test]
-    fn ogg_vorbis_uses_the_stream_rate_and_unknown_codecs_are_none() {
+    fn simultaneous_tracks_are_not_chained() {
+        let mut first = opus_stream(7, 312, 2);
+        let second = opus_stream(8, 120, 3);
+        let head_len = 28 + opus_head(312).len();
+        first.splice(head_len..head_len, second);
+        assert_eq!(duration(&first), None);
+    }
+
+    #[test]
+    fn unsupported_codecs_have_no_measured_duration() {
         let mut head = b"\x01vorbis".to_vec();
         head.extend_from_slice(&0u32.to_le_bytes());
         head.push(1);
-        head.extend_from_slice(&22_050u32.to_le_bytes());
+        head.extend_from_slice(&48_000u32.to_le_bytes());
         let b = [
             ogg_page_bytes(true, 1, 0, &head),
-            ogg_page_bytes(false, 1, 44_100, &[0; 8]),
+            ogg_page_bytes(false, 1, 545_760, &[0; 8]),
         ]
         .concat();
-        close(measure(&b, "audio/ogg"), 2.0);
+        assert_eq!(measure(&b, "audio/ogg"), None);
         let flac = ogg_page_bytes(true, 1, 0, b"\x7fFLAC");
         assert_eq!(measure(&flac, "audio/ogg"), None);
     }

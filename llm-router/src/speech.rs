@@ -137,7 +137,7 @@ pub struct RouterSpeakResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
     /// Playback length: the provider's figure, else measured from the audio
-    /// (WAV, Ogg Opus/Vorbis, MP3, PCM with a `rate` in `mime`).
+    /// (PCM or float WAV, single-track Ogg Opus, MP3, PCM with a `rate` in `mime`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<f64>,
     /// Word timings, when asked for with `words` and the provider has them:
@@ -175,7 +175,7 @@ struct ProviderSpeakReply {
     #[serde(default)]
     voice: Option<String>,
     #[serde(default)]
-    duration_secs: Option<f64>,
+    duration_secs: Option<Value>,
     /// Read loosely: a provider that already sent fields by these names in
     /// another shape keeps working; what does not parse is dropped.
     #[serde(default)]
@@ -486,6 +486,8 @@ fn speak_response(
         .unwrap_or_else(|| mime_for_format(format).to_string());
     let duration_secs = reply
         .duration_secs
+        .as_ref()
+        .and_then(Value::as_f64)
         // Audio is never empty here, so 0 is a placeholder, not a length.
         .filter(|d| d.is_finite() && *d > 0.0)
         .or_else(|| measured_duration(&reply.audio_base64, &mime));
@@ -620,9 +622,16 @@ mod tests {
         let reply = |d: Value| json!({ "model": "m", "audio_base64": audio, "duration_secs": d });
         let said = speak_response("p".into(), "wav", true, reply(json!(2.0))).unwrap();
         assert_eq!(said.duration_secs, Some(2.0));
-        for unusable in [json!(-1.0), json!(0.0)] {
+        for unusable in [
+            json!(-1.0),
+            json!(0.0),
+            json!(null),
+            json!("unknown"),
+            json!({"seconds": 3}),
+        ] {
             let said = speak_response("p".into(), "wav", true, reply(unusable)).unwrap();
             assert_eq!(said.duration_secs, Some(1.25));
+            assert_eq!(said.audio_base64, audio);
         }
     }
 

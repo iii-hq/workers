@@ -534,19 +534,22 @@ default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
 Credentials resolve through `router::provider::resolve` exactly as for
 chat providers.
 
-`duration_secs` is optional for a provider. When it is absent (or not a
-positive number) the router measures the audio it returns from the
-container headers, without decoding: WAV from its `fmt ` and `data` chunks;
-Ogg Vorbis from the last granule of each chained stream. For Opus the
-router also subtracts pre-skip and any initial granule offset, using the
-packet durations on the first audio page. For MP3 it counts whole audio
-frames, skips Xing, Info and VBRI index frames, and applies the first
-frame's LAME trim once. If the indexed tail is missing, only the leading
-delay applies. Raw PCM needs a rate in `mime`
-(`audio/pcm;rate=24000`, optionally `;channels=2`). Anything else, or
-anything malformed, gets no `duration_secs` rather than a guess; raw PCM
-without a rate is the common case, so a provider that answers `pcm16`
-should name its rate in `mime`.
+`duration_secs` is optional for a provider. The router uses a positive
+numeric duration when supplied. Otherwise it preserves the audio and
+tries to measure it without decoding.
+
+- For PCM or floating-point WAV, it counts sample frames in the data chunk.
+- For Ogg Opus, it subtracts pre-skip and the initial granule offset from
+  each stream's last granule. Consecutive streams add up. Parallel tracks
+  require a playback choice, so the router leaves their duration unset.
+- For MP3, it counts whole audio frames, skips Xing, Info and VBRI index
+  frames, and applies the first frame's LAME trim once. If the indexed tail
+  is missing, only the leading delay applies.
+- For raw PCM16, it needs a sample rate in `mime` (`audio/pcm;rate=24000`,
+  optionally `;channels=2`).
+
+An unsupported format such as compressed WAV or Ogg Vorbis, or audio the
+router cannot measure, comes back without `duration_secs`.
 
 A caller can pass provider-specific `settings` to `router::speak`. For
 example, `"settings": {"stability": 1.0, "similarity_boost": 1.0}` reaches
