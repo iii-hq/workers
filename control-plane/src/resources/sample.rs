@@ -282,6 +282,9 @@ pub fn parse(answer: &Value, now: i64) -> Parsed {
             memory_total: unsigned(&machine["memory_total"]),
             pressure: machine["pressure"].as_str().unwrap_or("unknown").to_owned(),
             memory_stall_percent: machine["memory_stall_percent"].as_f64(),
+            cpu_count: machine["cpu_count"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
             sampled_at: answer["sampled_at"].as_i64().unwrap_or(now),
         },
         samples,
@@ -668,7 +671,8 @@ mod tests {
         assert_eq!(targets.len(), 3);
         assert!(targets.iter().any(|t| t.key == "browser" && t.wants_ports));
         let answer = json!({
-            "machine": { "cpu_percent": 12.5, "memory_used": 100, "memory_total": 200, "pressure": "normal" },
+            "machine": { "cpu_percent": 12.5, "memory_used": 100, "memory_total": 200, "pressure": "normal",
+                         "cpu_count": 8 },
             "samples": [
                 { "key": "server", "alive": true, "same_process": true, "cpu_percent": 3.25,
                   "rss_bytes": 1000, "process_count": 2, "pids": [10, 11] },
@@ -682,6 +686,7 @@ mod tests {
             ],
         });
         let parsed = parse(&answer, 60_000);
+        assert_eq!(parsed.machine.cpu_count, Some(8));
         let outcome = store
             .with_tx(|c| apply(c, &parsed, &targets, 60_000))
             .unwrap();

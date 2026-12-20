@@ -68,6 +68,8 @@ pub struct Machine {
     pub pressure: String,
     /// Linux only: the share of time tasks stalled on memory.
     pub memory_stall_percent: Option<f64>,
+    /// Logical CPUs, so bars of several processes share one scale.
+    pub cpu_count: Option<u32>,
     pub sampled_at: i64,
 }
 
@@ -81,7 +83,8 @@ impl Machine {
         json!({
             "cpu_percent": self.cpu_percent, "memory_used": self.memory_used,
             "memory_total": self.memory_total, "pressure": self.pressure,
-            "memory_stall_percent": self.memory_stall_percent, "sampled_at": self.sampled_at,
+            "memory_stall_percent": self.memory_stall_percent, "cpu_count": self.cpu_count,
+            "sampled_at": self.sampled_at,
         })
     }
 }
