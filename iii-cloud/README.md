@@ -194,6 +194,13 @@ While `control-plane::federation::get` says sharing is on, the worker
   `Last-Event-ID`), hands each command, work offers included, to `control-plane::remote::execute`
   and posts the answer (`POST /me/machines/{id}/commands/{command_id}/result`). It never reads
   what is sealed in a work offer; a `budgets` event goes to `federation::budgets`;
+- carries the person's browsers for the encrypted chat and never opens it: a `chat_keys` event of the
+  commands stream (the active browser keys) goes to `control-plane::federation::chat_keys` (kept and
+  given again, newest list first, while the control plane does not answer), and the frames the control
+  plane seals (`control-plane::on-chat-frames`) go to `POST /me/machines/{id}/chat/frames` in batches of
+  up to 50. An unreachable iii cloud is tried again only while a frame is under 120 s old; older frames,
+  and frames with no link or no sign-in, are dropped. Frames live in memory only and `enc`/`ct` are
+  never logged (counts and codes only). A `chat` command is a command like the others;
 - with history sync on, reads `control-plane::federation::history` from the sequence iii cloud
   keeps and sends batches of up to 500 (`POST /me/machines/{id}/history`).
 

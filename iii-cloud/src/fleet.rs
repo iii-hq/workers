@@ -35,6 +35,11 @@ pub const HISTORY_FN: &str = "control-plane::federation::history";
 pub const BUDGETS_FN: &str = "control-plane::federation::budgets";
 pub const EXECUTE_FN: &str = "control-plane::remote::execute";
 pub const CHANGED_FN: &str = "control-plane::on-federation-changed";
+pub const CHAT_KEYS_FN: &str = "control-plane::federation::chat_keys";
+/// The control plane's private event with frames sealed for the browsers.
+pub const CHAT_FRAMES_FN: &str = "control-plane::on-chat-frames";
+/// The internal handler that observes `CHAT_FRAMES_FN`.
+pub const ON_CHAT_FRAMES_FN: &str = "iii-cloud::on-chat-frames";
 /// The internal handler that observes `CHANGED_FN`.
 pub const ON_FEDERATION_FN: &str = "iii-cloud::on-federation";
 
@@ -48,6 +53,12 @@ const HISTORY_BATCH: u64 = 500;
 const HISTORY_BATCHES_PER_PASS: usize = 20;
 /// Commands answered in this process, kept so a command iii cloud sends again is not run twice.
 const ANSWERED_KEPT: usize = 256;
+/// The most frames one `fleet.chat_frames_put` takes.
+const FRAME_BATCH: usize = 50;
+/// Seconds a sealed frame may wait for iii cloud: older ones are dropped, never sent late.
+const FRAME_TTL: u64 = 120;
+/// Frames held at once while iii cloud can't be reached; the oldest go first.
+const FRAMES_KEPT: usize = 1000;
 
 /// What the worker keeps on disk about the link: only what a restart needs to finish what it began.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +99,12 @@ struct Inner {
     last_event: Option<(String, String)>,
     answered: VecDeque<(String, Value)>,
     failures: u32,
+    /// The newest browser key list from the stream that the control plane has not taken yet.
+    chat_keys: Option<Value>,
+    /// Sealed frames waiting for iii cloud, with when they came. Held in memory only.
+    frames: VecDeque<(Instant, Value)>,
+    /// A task is sending `frames`.
+    sending_frames: bool,
 }
 
 /// The runtime half of the link, held by the context.
@@ -335,6 +352,8 @@ fn removed(ctx: &Ctx) {
         inner.linked = false;
         inner.sent_revision = None;
         inner.last_event = None;
+        inner.chat_keys = None;
+        inner.frames.clear();
     }
     let (sharing, since) = {
         let inner = ctx.fleet.inner();
@@ -365,6 +384,8 @@ async fn unshare(ctx: &Arc<Ctx>, get: &Value) -> Result<(), Fail> {
         inner.linked = false;
         inner.sent_revision = None;
         inner.last_event = None;
+        inner.chat_keys = None;
+        inner.frames.clear();
     }
     ctx.store.update(|s| {
         s.fleet.removed = false;
@@ -488,6 +509,7 @@ async fn share(ctx: &Arc<Ctx>, get: &Value, history_sync: bool) -> Result<(), Fa
     }
 
     ensure_stream(ctx, &id);
+    give_chat_keys(ctx).await;
     ctx.fleet.set(MachineState::Linked, None);
     Ok(())
 }
@@ -707,7 +729,152 @@ async fn on_event(ctx: &Arc<Ctx>, machine_id: &str, event: SseEvent) {
                 give_budgets(ctx, allowance).await;
             }
         }
+        "chat_keys" => {
+            let keys = event.data.get("keys").filter(|k| k.is_array()).cloned();
+            if let Some(keys) = keys {
+                // The newest list always wins: a list the control plane has not taken is replaced.
+                ctx.fleet.inner().chat_keys = Some(keys);
+                give_chat_keys(ctx).await;
+            }
+        }
         _ => {}
+    }
+}
+
+/// Hand the browsers' keys to the control plane. When it does not answer the list stays, and the
+/// next pass, event or reconnect delivers it again.
+async fn give_chat_keys(ctx: &Ctx) {
+    let Some(keys) = ctx.fleet.inner().chat_keys.clone() else {
+        return;
+    };
+    match ctx
+        .plat
+        .call(CHAT_KEYS_FN, json!({ "keys": keys.clone() }))
+        .await
+    {
+        Ok(_) => {
+            let mut inner = ctx.fleet.inner();
+            // A newer list may have come while this one was on its way.
+            if inner.chat_keys.as_ref() == Some(&keys) {
+                inner.chat_keys = None;
+            }
+        }
+        Err(e) => {
+            tracing::debug!(code = %e.code, "control plane did not take the chat keys");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ chat frames
+
+/// `control-plane::on-chat-frames`: queue the frames for the machine this worker is linked to and
+/// send them. Without a link, or signed out, they are dropped. Only counts and codes are logged:
+/// `enc` and `ct` are never read here.
+pub fn on_chat_frames(ctx: &Arc<Ctx>, input: &Value) {
+    let frames = input
+        .get("frames")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if frames.is_empty() {
+        return;
+    }
+    let start = {
+        let mut inner = ctx.fleet.inner();
+        let linked = inner.sharing && inner.linked && inner.state != MachineState::SignedOut;
+        if !linked {
+            tracing::debug!(count = frames.len(), "chat frames dropped: not linked");
+            return;
+        }
+        let now = Instant::now();
+        inner.frames.extend(frames.into_iter().map(|f| (now, f)));
+        while inner.frames.len() > FRAMES_KEPT {
+            inner.frames.pop_front();
+        }
+        !std::mem::replace(&mut inner.sending_frames, true)
+    };
+    if start {
+        tokio::spawn(send_frames(ctx.clone()));
+    }
+}
+
+/// Send the queue in batches until it is empty. An unreachable iii cloud is tried again until the
+/// frames are `FRAME_TTL` old; any other answer drops the batch.
+async fn send_frames(ctx: Arc<Ctx>) {
+    let ttl = ctx.secs(FRAME_TTL);
+    let mut wait = 0u64;
+    loop {
+        let (batch, machine) = {
+            let mut inner = ctx.fleet.inner();
+            while inner
+                .frames
+                .front()
+                .is_some_and(|(at, _)| at.elapsed() >= ttl)
+            {
+                inner.frames.pop_front();
+                tracing::debug!("chat frame dropped: too old");
+            }
+            let machine = ctx.store.read(|s| s.fleet.machine_id.clone());
+            if inner.frames.is_empty() || machine.is_none() || !inner.linked {
+                inner.frames.clear();
+                inner.sending_frames = false;
+                return;
+            }
+            let n = inner.frames.len().min(FRAME_BATCH);
+            let batch: Vec<Value> = inner
+                .frames
+                .iter()
+                .take(n)
+                .map(|(_, f)| f.clone())
+                .collect();
+            (batch, machine.unwrap_or_default())
+        };
+        let count = batch.len();
+        let path = format!("{}/chat/frames", machine_path(&machine));
+        let result = http(
+            &ctx,
+            Method::POST,
+            path,
+            Some(json!({ "frames": batch })),
+            None,
+        )
+        .await;
+        let mut inner = ctx.fleet.inner();
+        match result {
+            Ok(_) => {
+                for _ in 0..count.min(inner.frames.len()) {
+                    inner.frames.pop_front();
+                }
+                tracing::debug!(count, "chat frames sent");
+                wait = 0;
+            }
+            Err(Fail::Offline) => {
+                drop(inner);
+                tracing::debug!(count, "chat frames not sent: iii cloud unreachable");
+                wait = (wait * 2).clamp(1, 8);
+                tokio::time::sleep(ctx.secs(wait)).await;
+            }
+            Err(fail) => {
+                tracing::debug!(count, reason = %fail_name(&fail), "chat frames dropped");
+                if matches!(fail, Fail::SignedOut | Fail::Removed | Fail::NotLinked) {
+                    inner.frames.clear();
+                } else {
+                    for _ in 0..count.min(inner.frames.len()) {
+                        inner.frames.pop_front();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fail_name(fail: &Fail) -> &'static str {
+    match fail {
+        Fail::SignedOut => "signed_out",
+        Fail::Offline => "offline",
+        Fail::Removed => "removed",
+        Fail::NotLinked => "not_linked",
+        Fail::Other(_) => "refused",
     }
 }
 
@@ -818,11 +985,11 @@ pub fn start(ctx: &Arc<Ctx>) {
 
 /// Register the internal handler and observe the control plane's `on-federation-changed` with it.
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
-    let ctx = ctx.clone();
+    let federation_ctx = ctx.clone();
     iii.register_function(
         ON_FEDERATION_FN,
         RegisterFunction::new_async(move |_event: Value| {
-            let ctx = ctx.clone();
+            let ctx = federation_ctx.clone();
             async move {
                 // The event only says "look again": what to send is read from the control plane.
                 ctx.fleet.wake();
@@ -840,6 +1007,29 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
     iii.observe(
         Source::function(CHANGED_FN).capture([Capture::Input]),
         ON_FEDERATION_FN,
+    );
+
+    let ctx = ctx.clone();
+    iii.register_function(
+        ON_CHAT_FRAMES_FN,
+        RegisterFunction::new_async(move |event: Value| {
+            let ctx = ctx.clone();
+            async move {
+                on_chat_frames(&ctx, &event);
+                Ok::<Value, Error>(json!({ "ok": true }))
+            }
+        })
+        .request_format(json!({ "type": "object" }))
+        .response_format(json!({
+            "type": "object",
+            "properties": { "ok": { "type": "boolean" } },
+        }))
+        .description("Internal: frames the control plane sealed for the person's browsers; carried to iii cloud as they are.")
+        .metadata(json!({ "internal": true })),
+    );
+    iii.observe(
+        Source::function(CHAT_FRAMES_FN).capture([Capture::Input]),
+        ON_CHAT_FRAMES_FN,
     );
 }
 

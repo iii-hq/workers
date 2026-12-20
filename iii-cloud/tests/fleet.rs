@@ -861,3 +861,227 @@ async fn a_signed_out_machine_reports_signed_out_even_with_sharing_off() {
     assert_eq!(state(&h), MachineState::SignedOut);
     assert!(seen(&server).await.is_empty());
 }
+
+// ------------------------------------------------------------------ chat keys and sealed frames
+
+const SENTINEL: &str = "SENTINEL-cipher-9f3a";
+
+fn key(id: &str) -> Value {
+    json!({"id": id, "public_key": "pk", "label": "Browser", "created_at": 1})
+}
+
+fn frames(n: usize, sentinel: &str) -> Value {
+    let list: Vec<Value> = (0..n)
+        .map(|i| json!({"frame_id": format!("f{i}"), "key_id": "k1", "enc": sentinel, "ct": sentinel}))
+        .collect();
+    json!({ "frames": list })
+}
+
+/// A stream that says `events` on the first connection and stays quiet on the next ones.
+async fn stream_says(server: &MockServer, events: &[Value]) {
+    let body: String = events
+        .iter()
+        .map(|e| format!("event: chat_keys\ndata: {e}\n\n"))
+        .collect();
+    let stream = format!("{MACHINE}/commands/stream");
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(sse(&body))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .with_priority(2)
+        .mount(server)
+        .await;
+}
+
+async fn linked(server: &MockServer) -> (Harness, Arc<Mutex<Cp>>) {
+    let (h, cp) = setup(server);
+    enroll_ok(server, 0).await;
+    view_ok(server).await;
+    cp.lock().unwrap().sharing = true;
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(state(&h), MachineState::Linked);
+    (h, cp)
+}
+
+#[tokio::test]
+async fn chat_keys_from_the_stream_reach_the_control_plane_and_wait_when_it_is_away() {
+    let server = MockServer::start().await;
+    let (h, cp) = setup(&server);
+    enroll_ok(&server, 0).await;
+    view_ok(&server).await;
+    let event = |ids: &[&str]| json!({"type": "chat_keys", "keys": ids.iter().map(|i| key(i)).collect::<Vec<_>>()});
+    stream_says(&server, &[event(&["a"]), event(&["b", "c"])]).await;
+    // The control plane does not answer at first.
+    let up = Arc::new(Mutex::new(false));
+    let taken: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let attempts = Arc::new(Mutex::new(0usize));
+    {
+        let (up, taken, attempts) = (up.clone(), taken.clone(), attempts.clone());
+        h.fake
+            .on("control-plane::federation::chat_keys", move |req| {
+                *attempts.lock().unwrap() += 1;
+                if !*up.lock().unwrap() {
+                    return Err(iii_cloud::error::CloudError::new("UNAVAILABLE", "away"));
+                }
+                taken.lock().unwrap().push(req);
+                Ok(json!({"ok": true}))
+            });
+    }
+    cp.lock().unwrap().sharing = true;
+    fleet::reconcile(&h.ctx).await;
+    until("both lists were tried", || *attempts.lock().unwrap() >= 2).await;
+    assert!(taken.lock().unwrap().is_empty());
+
+    // It answers: the next pass gives it the newest list only.
+    *up.lock().unwrap() = true;
+    fleet::reconcile(&h.ctx).await;
+    let taken = taken.lock().unwrap().clone();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0]["keys"], json!([key("b"), key("c")]));
+
+    // Delivered lists are not given again.
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(*attempts.lock().unwrap(), 3);
+}
+
+#[tokio::test]
+async fn frames_go_to_iii_cloud_in_batches_of_fifty() {
+    let server = MockServer::start().await;
+    quiet_stream(&server).await;
+    let (h, _cp) = linked(&server).await;
+    let url = format!("{MACHINE}/chat/frames");
+    Mock::given(method("POST"))
+        .and(path(&url))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    fleet::on_chat_frames(&h.ctx, &frames(51, "x"));
+    for _ in 0..500 {
+        if count(&server, "POST", &url).await == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let bodies = body_of(&server, "POST", &url).await;
+    let sizes: Vec<usize> = bodies
+        .iter()
+        .map(|b| b["frames"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(sizes, vec![50, 1]);
+    assert_eq!(bodies[0]["frames"][0]["frame_id"], "f0");
+    assert_eq!(bodies[1]["frames"][0]["frame_id"], "f50");
+    assert_eq!(bodies[0]["frames"][0].as_object().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn frames_are_not_sent_late_and_not_at_all_without_a_link() {
+    let server = MockServer::start().await;
+    quiet_stream(&server).await;
+    let (h, _cp) = linked(&server).await;
+    let url = format!("{MACHINE}/chat/frames");
+    Mock::given(method("POST"))
+        .and(path(&url))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    fleet::on_chat_frames(&h.ctx, &frames(2, "x"));
+    for _ in 0..500 {
+        if count(&server, "POST", &url).await >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The tick makes 120 "seconds" 1.2 s: after that it stops trying.
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    let tried = count(&server, "POST", &url).await;
+    assert!(tried >= 2, "it tried again while the frames were young");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        count(&server, "POST", &url).await,
+        tried,
+        "nothing after the expiry"
+    );
+    // Iii cloud is back: the dropped frames do not come back with it.
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path(&url))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(count(&server, "POST", &url).await, 0);
+
+    // Not linked: dropped on arrival.
+    let other = MockServer::start().await;
+    let (cold, _cp) = setup(&other);
+    fleet::on_chat_frames(&cold.ctx, &frames(3, "x"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(seen(&other).await.is_empty());
+}
+
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
+    type Writer = Sink;
+    fn make_writer(&'a self) -> Sink {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn the_worker_never_logs_the_ciphertext() {
+    let sink = Sink::default();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(sink.clone())
+            .finish(),
+    );
+    let server = MockServer::start().await;
+    quiet_stream(&server).await;
+    let (h, _cp) = linked(&server).await;
+    let url = format!("{MACHINE}/chat/frames");
+    // Refused, unreachable, then accepted: every path of the sender.
+    for status in [413, 503, 204] {
+        server.reset().await;
+        quiet_stream(&server).await;
+        Mock::given(method("POST"))
+            .and(path(&url))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"code": "X", "message": "no"})),
+            )
+            .mount(&server)
+            .await;
+        fleet::on_chat_frames(&h.ctx, &frames(2, SENTINEL));
+        for _ in 0..500 {
+            if count(&server, "POST", &url).await >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let log = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+    assert!(
+        log.contains("chat frames"),
+        "the sender logged counts: {log}"
+    );
+    assert!(!log.contains(SENTINEL), "the ciphertext reached the log");
+}
