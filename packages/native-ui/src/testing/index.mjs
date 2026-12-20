@@ -90,13 +90,14 @@ const isPoint = ([i], prop) =>
 /**
  * The `select` of the data types (nothing shown optimistically): why `args`
  * are not ones the host would send, or null. `prop(name)` reads the node's
- * prop, `node` is the host's.
+ * prop, `node` is the host's, `clock` its time.
  */
 const DATA_SELECT = {
-  Chart: ([i], prop) => {
-    // A live chart's host adds empty points as time passes: their indexes go on from the last one.
-    if (prop('live') && Number.isInteger(i) && i >= 0) return null
-    return isPoint([i], prop)
+  Chart: ([i], prop, _, clock) => {
+    // A live chart moves on: the host dropped the first `gone` points and added as many after the last.
+    const { at: began, every } = prop('live') ?? {}
+    const gone = began > 0 && every > 0 ? Math.max(0, Math.floor((clock - began) / every)) : 0
+    return Number.isInteger(i) && i >= gone && i < pointCount(prop('series')) + gone ? null : 'is not a point'
   },
   Stat: isPoint,
   Steps: ([i], prop) => (Number.isInteger(i) && i >= 0 && i < (prop('items') ?? []).length ? null : 'is not a step'),
@@ -1054,7 +1055,7 @@ class TestHost {
     const index = args[0]
     if (Object.hasOwn(DATA_SELECT, type)) {
       if (type === 'Timeline') args[1] ??= null
-      const why = DATA_SELECT[type](args, this._reader(n), n)
+      const why = DATA_SELECT[type](args, this._reader(n), n, this.clock)
       if (why) throw new Error(`select: ${args.map((a) => JSON.stringify(a)).join(', ')} ${why} of ${type} ${id}`)
       this._subscribed(id, 'select')
       this._enqueue([2, id, eventsByName.get('select').tag, args])

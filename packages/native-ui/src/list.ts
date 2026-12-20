@@ -356,7 +356,7 @@ type Cell = string | number | boolean | null
 
 /** A row's value as a cell: a scalar, a list's length, an object's keys in one line. */
 function cellOf(value: unknown): Cell {
-  if (value === undefined || value === null) return null
+  if (value === undefined || value === null || typeof value === 'function') return null
   if (typeof value === 'number' || typeof value === 'boolean') return value
   if (Array.isArray(value)) return value.length
   let text = String(value)
