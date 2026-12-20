@@ -2085,7 +2085,7 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::ask::relay`,
-`harness::needs-you::list`,
+`harness::schedules::*`, `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
 call the agent's `adopt`).
@@ -2572,9 +2572,11 @@ delivered call skips the pre-call hook that stamps the caller's folder. Allowing
 private event source (`state::on-changed`, `shell::on-job-finished`,
 `harness::on-timer`) lets the agent observe it, never call it, and it is not
 offered as a tool. Bindings stored by harness versions before 0.26 are
-translated at boot, or retired with a notice to their owner. `harness::observers::list { session_id? }` and
+translated at boot, or retired with a notice to their owner. `harness::observers::list { session_id?, function_id? }` and
 `harness::observers::dispose { observer_id, session_id }` are the console's
-read and teardown over a session's observers, and `harness::observers::waiting {}`
+read and teardown over a session's observers (`function_id` keeps the observers of one function, and without
+`session_id` lists them across sessions, each row with its `session_id` and the session's `title`; an agent's
+call always names its own session; `engine_observer_id` is the id `engine::observers::list` shows), and `harness::observers::waiting {}`
 lists every session a live wake will notify (the chat list's "waiting on an
 observer" mark); new transcript records use the
 custom type `observer_fired`.
@@ -2592,6 +2594,27 @@ the turn (`report: "all"`); disposing a parking one wakes the parent with a
 `{ child_session_id, name, status: "done" | "failed", duration_ms, error?,
 reply_first_line?, stop_reason? }` read from the child's final record (`failed`
 also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
+
+### Agents' schedules
+
+An observer of `cron::on-tick` wakes its conversation or calls a function, and
+ends with the conversation. A schedule of the cron worker
+(`cron::schedules::create`) lasts: it calls a function, has a history in the
+app, and outlives the conversation. An agent may do to a schedule what it may do
+to the function the schedule calls. The harness checks that target as an
+observer's (the session's dispatch policy, then an approval gate that answers
+`allow` for that input) on `cron::schedules::create`, `update`, `resume` and
+`run`, and again at each fire, which cron asks for through
+`harness::schedules::fire { grant, schedule_id, scheduled_at, function_id,
+namespace?, input, timeout_ms }` → `{ status: "ok" | "failed" | "blocked",
+result?, error? }`. `harness::schedules::release { grant }` → `{ released }`
+drops what no schedule carries any more. Both are internal and answer the cron
+worker alone. `create` and `run` ask nobody; the shipped `iii-permissions.yaml`
+has no rule for `update`, `resume`, `pause` and `delete`, so the person is asked.
+A target that needs approval is refused in all four. A sub-agent keeps no
+schedule, and a conversation at most 64.
+[architecture/schedule-grants.md](architecture/schedule-grants.md) has the
+design, with what applies once the conversation is deleted.
 
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`

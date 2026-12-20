@@ -4,6 +4,28 @@
 
 ### Added
 
+- Agents' schedules in the cron worker, checked by the harness
+  ([architecture/schedule-grants.md](architecture/schedule-grants.md)). An agent's
+  `cron::schedules::create`, `update`, `resume` and `run` pass the checks an observer's target
+  passes (the session's dispatch policy, then an approval gate that answers `allow` for that
+  function and input), refused as `schedule_refused` before the person is asked. A call that
+  chooses a target (`create`, `run`, an `update` with `target`) writes a grant (the session, its
+  frozen policy, the target, its folder) and reaches cron with
+  `authority: { via: "harness", grant }`; on the others the `authority` an agent wrote is
+  removed. New internal functions, for the worker that serves `cron::schedules::create` alone
+  (iii 0.27+, which stamps the caller): `harness::schedules::fire { grant, schedule_id,
+  scheduled_at, function_id, namespace?, input, timeout_ms }` checks again and calls the grant's
+  own target, answering `{ status: "ok" | "failed" | "blocked", result?, error? }`, and
+  `harness::schedules::release { grant }` → `{ released }`. A grant outlives its session; deleting
+  the session checks it a last time with the session's own settings and folders. The four are
+  refused as the target or condition of an observer, inside `engine::queue::enqueue`,
+  `bridge.invoke`, `bridge.invoke_async` and `gantry::middleware`, as `fp` steps and to
+  `code-runner` guests. `cron::schedules::list` leaves other conversations' names and ids out of
+  an agent's answer. The default prompt names `cron::schedules::create`.
+- `harness::observers::list { function_id }`: the observers of one function, and without
+  `session_id` those of every session, for callers outside a turn (an agent's call still lists its
+  own session's). Rows gain `engine_observer_id`, the id `engine::observers::list` shows, and,
+  across sessions, `session_id` and `title`.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses

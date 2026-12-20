@@ -83,8 +83,8 @@ Consumer-facing:
 - `harness::stop` — request cancellation of an in-flight turn; cascades to
   spawned children and kills the `shell::exec_bg` jobs the stopped sessions
   started through their own tool calls (the harness stamps those with the
-  session; jobs started by observer deliveries or `fp::pipe` steps are unowned
-  and survive). It does not end a session parked on a wake, which ends on its next
+  session; jobs started by observer deliveries, schedules or `fp::pipe` steps
+  are unowned and survive). It does not end a session parked on a wake, which ends on its next
   wake, deadline included. A stop that means no more turns passes
   `quiet_deadlines: true`: that wake's deadline then starts no turn, and the session
   ends as cancelled.
@@ -110,7 +110,14 @@ Consumer-facing:
   for; a wake for a session another harness runs starts a turn there.
 - `harness::observers::list` / `harness::observers::dispose` — read and remove a
   session's agent observers (in-turn calls default to the calling session); rows
-  include the harness-owned child reports (`harness::child-report`).
+  include the harness-owned child reports (`harness::child-report`). Outside a
+  turn, `list { function_id }` without `session_id` spans every session, each row
+  with its `session_id` and `title`.
+- `cron::schedules::create` / `update` / `resume` / `run` (the cron worker's) —
+  from a turn, the harness checks what the schedule calls as it checks an
+  observer's target, and again at each fire: only a function the agent may call
+  unasked. Use it for a schedule that calls a function and outlives the
+  conversation; `harness::observe` on `cron::on-tick` wakes this conversation.
 - `harness::ask` — put a decision with discrete options to the user as a
   clickable card (1–4 questions, 2–4 options each). Model-facing (invoked
   through `agent_call`) and answered by the turn loop itself: the turn ends
@@ -170,6 +177,8 @@ Internal — the harness drives these; never call them directly:
 `harness::turn` (the durable loop step), `harness::function::call` /
 `harness::function::resolve` (dispatch and parked-call settle),
 `harness::observer::deliver` (the target of every agent observer),
+`harness::schedules::fire` / `harness::schedules::release` (how the cron worker
+fires a schedule an agent made, and drops its grant),
 `harness::sweep-pending` (cron expiry), and `harness::on-config-change`
 (hot-reload).
 
