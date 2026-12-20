@@ -6,7 +6,8 @@
 //!   reports them, that this worker runs a job for;
 //! - [`FIRES_FN`] gives their fires in a window, or a band for one with too
 //!   many;
-//! - [`PREVIEW_FN`] reads an expression in a timezone before it exists.
+//! - [`PREVIEW_FN`] reads an expression in a timezone before it exists;
+//! - [`OPTIONS_FN`] names the saved ones, for a Home widget's form.
 //!
 //! Each schedule says where it comes from ([`Origin`]). A reader that knows
 //! one origin reads the others: they differ in what is known of them, not in
@@ -37,6 +38,7 @@ use crate::zone::{self, Clock};
 pub const LIST_FN: &str = "cron::schedules::list";
 pub const FIRES_FN: &str = "cron::schedules::fires";
 pub const PREVIEW_FN: &str = "cron::schedules::preview";
+pub const OPTIONS_FN: &str = "cron::schedules::options";
 
 pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, durable?, clock, \
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
@@ -59,6 +61,14 @@ pub const PREVIEW_DESCRIPTION: &str = "What an expression would do, read in a ti
      }] }, the next count fires (default 5) and the schedules that start in the same second as \
      one of them. Creates nothing. INVALID_CRON_EXPRESSION when it does not parse or never fires \
      again.";
+
+pub const OPTIONS_DESCRIPTION: &str = "The saved schedules a widget of the iii app can show, by name: \
+     { options: [{ value, label, detail? }] }, value 'any' first, for whichever runs. The app \
+     asks when a person sets the widget up.";
+/// What a widget shows when no schedule was picked for it.
+const ANY_SCHEDULE: &str = "any";
+/// As many as a form takes (the app's `maxWidgetParamOptions`).
+const MAX_OPTIONS: usize = 64;
 
 /// The harness's delivery hop, the target of every observer an agent makes.
 const HARNESS_DELIVER_FN: &str = "harness::observer::deliver";
@@ -429,6 +439,43 @@ pub struct Clash {
     pub owner: Owner,
     /// Epoch ms.
     pub at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct OptionsRequest {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OptionsResponse {
+    pub options: Vec<Choice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Choice {
+    /// A saved schedule's id, or `any`.
+    pub value: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `any`, then the schedules by name.
+fn choices(mut saved: Vec<Kept>) -> OptionsResponse {
+    saved.sort_by_cached_key(|Kept { definition, .. }| {
+        (definition.name.to_lowercase(), definition.id.clone())
+    });
+    let any = Choice {
+        value: ANY_SCHEDULE.to_string(),
+        label: "Any schedule".to_string(),
+        detail: None,
+    };
+    let each = saved.into_iter().map(|Kept { definition, .. }| Choice {
+        detail: Some(format!("{} {}", definition.expression, definition.timezone)),
+        value: definition.id.clone(),
+        label: definition.name.clone(),
+    });
+    OptionsResponse {
+        options: std::iter::once(any).chain(each).take(MAX_OPTIONS).collect(),
+    }
 }
 
 pub(crate) fn refused(code: &str, message: impl Into<String>) -> Error {
@@ -1047,6 +1094,10 @@ impl Schedules {
         })
     }
 
+    pub fn options(&self) -> OptionsResponse {
+        choices(self.keeper.all())
+    }
+
     pub async fn preview(&self, request: PreviewRequest) -> Result<PreviewResponse, Error> {
         let now = Utc::now();
         let previewed = Previewed::of(&request, now)?;
@@ -1193,9 +1244,10 @@ impl Previewed {
     }
 }
 
-/// Registers [`LIST_FN`], [`FIRES_FN`] and [`PREVIEW_FN`].
+/// Registers [`LIST_FN`], [`FIRES_FN`], [`PREVIEW_FN`] and [`OPTIONS_FN`].
 pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<FunctionRef> {
-    let (list, fires, preview) = (schedules.clone(), schedules.clone(), schedules);
+    let (list, fires, preview) = (schedules.clone(), schedules.clone(), schedules.clone());
+    let options = schedules;
     vec![
         iii.register_function(
             LIST_FN,
@@ -1220,6 +1272,11 @@ pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<Function
                 async move { schedules.preview(request).await }
             })
             .description(PREVIEW_DESCRIPTION),
+        ),
+        iii.register_function(
+            OPTIONS_FN,
+            RegisterFunction::new(move |_: OptionsRequest| Ok::<_, Error>(options.options()))
+                .description(OPTIONS_DESCRIPTION),
         ),
     ]
 }
@@ -1749,6 +1806,32 @@ mod tests {
             let often = preview(json!({ "expression": expression }), &others).unwrap();
             assert_eq!(often.clashes, [], "{expression}");
         }
+    }
+
+    #[test]
+    fn a_widget_chooses_among_the_saved_ones_by_name() {
+        let kept = |id: usize, name: &str| {
+            let more = json!({ "timezone": "America/Sao_Paulo" });
+            let mut definition = definition("0 0 9 * * *", more);
+            definition.id = format!("s{id}");
+            definition.name = name.to_string();
+            let log = json!({ "id": definition.id });
+            Kept {
+                definition: Arc::new(definition),
+                log: Arc::new(serde_json::from_value(log).unwrap()),
+            }
+        };
+        let offered = choices(vec![kept(1, "sync orders"), kept(2, "Back up")]);
+        assert_eq!(
+            json!(offered.options),
+            json!([
+                { "value": "any", "label": "Any schedule" },
+                { "value": "s2", "label": "Back up", "detail": "0 0 9 * * * America/Sao_Paulo" },
+                { "value": "s1", "label": "sync orders", "detail": "0 0 9 * * * America/Sao_Paulo" },
+            ])
+        );
+        let many = choices((0..100).map(|id| kept(id, "Sync")).collect());
+        assert_eq!(many.options.len(), MAX_OPTIONS);
     }
 
     #[test]

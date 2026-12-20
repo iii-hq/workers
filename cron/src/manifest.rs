@@ -66,6 +66,10 @@ pub fn build_manifest() -> ModuleManifest {
                 schedules::PREVIEW_FN,
                 schedules::PREVIEW_DESCRIPTION,
             ),
+            function::<schedules::OptionsRequest, schedules::OptionsResponse>(
+                schedules::OPTIONS_FN,
+                schedules::OPTIONS_DESCRIPTION,
+            ),
             function::<manage::IdRequest, manage::ScheduleResponse>(
                 manage::GET_FN,
                 manage::GET_DESCRIPTION,
@@ -82,7 +86,7 @@ pub fn build_manifest() -> ModuleManifest {
                 manage::PAUSE_FN,
                 manage::PAUSE_DESCRIPTION,
             ),
-            function::<manage::IdRequest, manage::ScheduleResponse>(
+            function::<manage::ResumeRequest, manage::ScheduleResponse>(
                 manage::RESUME_FN,
                 manage::RESUME_DESCRIPTION,
             ),
@@ -151,7 +155,9 @@ mod tests {
                 serde_json::json!(["expression", "name", "target"]),
             ),
             ("cron::schedules::update", serde_json::json!(["id"])),
+            ("cron::schedules::resume", serde_json::json!(["id"])),
             ("cron::schedules::delete", serde_json::json!(["id"])),
+            ("cron::schedules::options", serde_json::json!(null)),
             ("cron::runs::list", serde_json::json!(["id"])),
         ] {
             let function = functions.iter().find(|f| f["id"] == id).unwrap();
@@ -159,6 +165,11 @@ mod tests {
             assert_eq!(function["private"], false, "{id}");
             assert!(function.get("args_format").is_none(), "{id}");
         }
+        let resume = functions
+            .iter()
+            .find(|f| f["id"] == "cron::schedules::resume")
+            .unwrap();
+        assert!(resume["request_format"]["properties"]["revision"].is_object());
         for id in ["cron::on-run", "cron::on-schedule-changed"] {
             let event = functions.iter().find(|f| f["id"] == id).unwrap();
             assert_eq!(event["private"], true, "{id}");

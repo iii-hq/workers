@@ -1,16 +1,19 @@
 //! Boot sequence: the scheduler, `cron::on-tick` (whose observers retain the
 //! scheduler's jobs, see [`crate::on_tick`]), the saved schedules
 //! ([`crate::keeper`]), the functions that read and change schedules
-//! ([`crate::schedules`], [`crate::manage`]) and the console UI.
+//! ([`crate::schedules`], [`crate::manage`]), the console UI and the native
+//! app.
 
 use std::sync::Arc;
 
+use iii_native_ui::NativeUiHandle;
 use iii_sdk::IIIClient;
 use iii_sdk::runtime::FunctionRef;
 
 use crate::bus::EngineBus;
 use crate::keeper::Keeper;
 use crate::manage;
+use crate::native_ui;
 use crate::on_tick::{self, OnTickCaller};
 use crate::scheduler::Scheduler;
 use crate::schedules::{self, Schedules};
@@ -24,6 +27,7 @@ pub struct BootHandle {
     keeper: Arc<Keeper>,
     /// `cron::schedules::*`, `cron::runs::list` and the events.
     functions: Vec<FunctionRef>,
+    native_ui: NativeUiHandle,
     iii: Arc<IIIClient>,
 }
 
@@ -34,6 +38,7 @@ impl BootHandle {
     /// again, by a restarted worker.
     pub async fn shutdown(&self) {
         self.keeper.shutdown();
+        self.native_ui.unregister();
         for function in &self.functions {
             function.unregister();
         }
@@ -57,9 +62,9 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
     }
 }
 
-/// Registers this worker's functions over a fresh scheduler, and its console
-/// UI, and starts to look for State. Nothing waits for it: `cron::on-tick` is
-/// served at once.
+/// Registers this worker's functions over a fresh scheduler, its console UI
+/// and its native app, and starts to look for State. Nothing waits for it:
+/// `cron::on-tick` is served at once.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
     let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
@@ -78,12 +83,14 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     functions.extend(manage::register(&iii, keeper.clone(), schedules));
 
     crate::ui::register(&iii);
+    let native_ui = native_ui::register(&iii);
 
     BootHandle {
         scheduler,
         on_tick,
         keeper,
         functions,
+        native_ui,
         iii,
     }
 }

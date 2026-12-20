@@ -93,6 +93,7 @@ its `input` and `output` and the observer's id as `observer_id`.
 | `cron::schedules::list` | — | Every schedule this worker runs, the next to fire first. |
 | `cron::schedules::fires` | — | When each schedule fires in a window of time. |
 | `cron::schedules::preview` | — | What an expression would do, before it exists. |
+| `cron::schedules::options` | — | The saved schedules by name, for the form of the [native app](#native-app)'s widgets. |
 
 ### `cron::on-tick`
 
@@ -326,13 +327,46 @@ runs the first time.
 `get`, `fires`, `preview` and `cron::runs::list`. It has no rule for the ones
 that write, so a person is asked, except where the harness checks the target
 itself (`create` and `run`, in its own rules). It denies `cron::state::*`, the
-records behind them: State serves those to any worker that calls. `cron::on-tick`
+records behind them: State serves those to any worker that calls. It denies
+`cron::native-ui` and `cron::schedules::options` too, which only the iii app
+needs. `cron::on-tick`
 is private to the worker; an agent observes it with `harness::observe`.
 
 ## Configuration
 
 The worker has no settings. The engine passes a worker's `config:` block as
 `--config <file>`; this worker does not read it.
+
+## Native app
+
+The worker publishes a native app for the iii app, `cron::native-ui`: a
+bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
+binary. It needs catalogue 5 of the app's components; an older iii app says
+it needs a newer one.
+
+- **What runs next**: a countdown to the next run, the rest of today and
+  tomorrow in order, and the runs that failed on top until someone opens
+  them. On a wide window, every schedule on one time axis (6 hours, a day or
+  a week), the load under it, and the schedule picked beside it.
+- **A schedule**: its times in words, its last runs as bars with how each
+  went, the next three, and what it runs. Run it now, pause, resume, edit,
+  delete. One set in a worker's code or asked for by a chat can only be read.
+- **The week by hour**: how much starts in each hour, where two schedules
+  start in the same second (and a button to move one), and the longest quiet
+  stretch.
+- **A new schedule**: a typed line (`weekdays at 9, summarise open PRs`) or
+  the gaps of a sentence, with the next five dates and what else starts then.
+  A line it does not understand says so and changes nothing.
+- **Widgets for Home**: the next run, today on one axis, what comes next,
+  how a schedule's last run went, and today around a clock.
+
+Times are the device's, from the `clock` the functions answer. The app
+follows `cron::on-run` and `cron::on-schedule-changed` while it is on screen.
+
+For hot reload, run `pnpm --dir cron/native-ui watch` and start the worker
+with `III_CRON_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir cron/native-ui
+test`) run the bundle against a fake worker. How a worker ships such an app
+is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 
 ## Console page
 

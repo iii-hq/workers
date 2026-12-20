@@ -654,6 +654,10 @@ rules:
   # cron: the saved schedules and their runs as the state worker keeps them
   # are cron's own. A write there would skip every check it makes.
   - '!cron::state::*'
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # form offers.
+  - '!cron::native-ui'
+  - '!cron::schedules::options'
   # Reading what is scheduled, what it did, and what an expression would do,
   # is safe.
   - cron::schedules::list

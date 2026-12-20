@@ -10,3 +10,6 @@ tags: [cron, schedule, timer, job]
 description: Run functions on cron schedules — keeps the ones saved with `cron::schedules::create`, with their runs, and hosts `cron::on-tick`, whose observers receive the ticks of the `{ expression }` they pass as args.
 dependencies:
   state: "latest"
+  # It runs this worker's app (src/native_ui.rs) for an iPhone or iPad, which
+  # run no script themselves.
+  ui-runtime: "latest"
