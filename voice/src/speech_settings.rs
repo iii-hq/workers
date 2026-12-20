@@ -27,7 +27,8 @@ pub struct SpeechSettings {
     pub version: u64,
 
     /// Default speaking-rate multiplier, 0.25 to 4.0; 1.0 is each voice's
-    /// own pace. A `voice::speak` call's `speed` overrides it.
+    /// own pace. A `voice::speak` call's `speed` overrides it. Applies to
+    /// speech through the router (the `router` backend and presets).
     #[serde(default = "default_speed")]
     pub speed: f64,
 
@@ -422,8 +423,15 @@ impl SpeechSettings {
     }
 
     /// The final transcription model configured for `language`, if any.
+    /// Matched among the languages that set one, so a sibling without a
+    /// model does not shadow one that has it.
     pub fn transcribe_model(&self, language: &str) -> Option<&str> {
-        let key = self.language_key(language)?;
+        let with_model = self
+            .languages
+            .iter()
+            .filter(|(_, l)| l.transcribe.is_some())
+            .map(|(k, _)| k.as_str());
+        let key = match_language(with_model, language)?;
         self.languages[key]
             .transcribe
             .as_ref()

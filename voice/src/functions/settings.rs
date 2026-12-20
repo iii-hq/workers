@@ -46,14 +46,29 @@ pub const PRESETS_REMOVE_DESC: &str = "Remove one speech preset. Refused while a
 pub struct SettingsStore {
     write: tokio::sync::Mutex<()>,
     announced: Mutex<SpeechSettings>,
+    /// Records announced before the last one, newest last, so an old copy
+    /// saved back can be told from a new edit.
+    earlier: Mutex<std::collections::VecDeque<SpeechSettings>>,
 }
+
+/// How many earlier records are remembered.
+const EARLIER_KEPT: usize = 32;
 
 impl SettingsStore {
     pub fn new(initial: &SpeechSettings) -> Self {
         Self {
             write: tokio::sync::Mutex::new(()),
             announced: Mutex::new(initial.clone()),
+            earlier: Mutex::new(std::collections::VecDeque::new()),
         }
+    }
+
+    /// Whether `speech` is a record announced before the last one.
+    fn was_announced(&self, speech: &SpeechSettings) -> bool {
+        self.earlier
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(speech)
     }
 
     /// The version last announced: no write may go below it.
@@ -80,7 +95,12 @@ impl SettingsStore {
             if *last == *speech {
                 return;
             }
-            *last = speech.clone();
+            let previous = std::mem::replace(&mut *last, speech.clone());
+            let mut earlier = self.earlier.lock().unwrap_or_else(|e| e.into_inner());
+            earlier.push_back(previous);
+            if earlier.len() > EARLIER_KEPT {
+                earlier.pop_front();
+            }
         }
         let event = SettingsChangedEvent {
             version: speech.version,
@@ -340,21 +360,25 @@ pub enum ReloadAction {
     /// Changed without raising the version (with `configuration::set`, say):
     /// raise it so the version moves with every change.
     Raise,
-    /// An older version came back (a Settings form saving the copy it opened
-    /// with): put the announced record back, so a change made meanwhile
-    /// through these functions is not lost.
+    /// A record announced earlier came back exactly (a Settings form saving
+    /// the copy it opened with): put the announced record back, so a change
+    /// made meanwhile through these functions is not lost.
     Restore,
 }
 
-pub fn reload_action(announced: &SpeechSettings, loaded: &SpeechSettings) -> ReloadAction {
+pub fn reload_action(
+    announced: &SpeechSettings,
+    loaded: &SpeechSettings,
+    announced_earlier: bool,
+) -> ReloadAction {
     if loaded == announced {
         ReloadAction::Nothing
     } else if loaded.version > announced.version {
         ReloadAction::Announce
-    } else if loaded.version == announced.version {
-        ReloadAction::Raise
-    } else {
+    } else if loaded.version < announced.version && announced_earlier {
         ReloadAction::Restore
+    } else {
+        ReloadAction::Raise
     }
 }
 
@@ -373,7 +397,8 @@ pub async fn on_reload(state: &AppState) {
     let loaded = cfg.speech.clone();
     crate::configuration::apply_config(&state.cfg, cfg).await;
     let announced = state.settings.announced();
-    let result = match reload_action(&announced, &loaded) {
+    let earlier = state.settings.was_announced(&loaded);
+    let result = match reload_action(&announced, &loaded, earlier) {
         ReloadAction::Nothing => return,
         ReloadAction::Announce => {
             state.settings.announce(&state.emitter, &loaded).await;
@@ -384,7 +409,7 @@ pub async fn on_reload(state: &AppState) {
             tracing::warn!(
                 stored = loaded.version,
                 announced = announced.version,
-                "an older speech settings record was saved over a newer one; restoring the newer one"
+                "an earlier speech settings record was saved over the current one; restoring the current one"
             );
             write_locked(state, None, move |speech| {
                 *speech = announced;
@@ -490,19 +515,14 @@ mod tests {
             ..SpeechSettings::default()
         };
         let announced = at(5, 1.0);
-        assert_eq!(
-            reload_action(&announced, &at(5, 1.0)),
-            ReloadAction::Nothing
-        );
-        assert_eq!(
-            reload_action(&announced, &at(6, 1.0)),
-            ReloadAction::Announce
-        );
-        assert_eq!(reload_action(&announced, &at(5, 1.2)), ReloadAction::Raise);
-        assert_eq!(
-            reload_action(&announced, &at(4, 1.2)),
-            ReloadAction::Restore
-        );
+        let action =
+            |loaded: SpeechSettings, earlier: bool| reload_action(&announced, &loaded, earlier);
+        assert_eq!(action(at(5, 1.0), false), ReloadAction::Nothing);
+        assert_eq!(action(at(6, 1.0), false), ReloadAction::Announce);
+        assert_eq!(action(at(5, 1.2), false), ReloadAction::Raise);
+        // An old copy saved back is undone; a new edit at a low version is kept.
+        assert_eq!(action(at(4, 1.2), true), ReloadAction::Restore);
+        assert_eq!(action(at(0, 1.3), false), ReloadAction::Raise);
     }
 
     #[tokio::test]
@@ -517,6 +537,8 @@ mod tests {
         };
         store.announce(&emitter, &next).await;
         store.announce(&emitter, &next).await;
+        assert!(store.was_announced(&SpeechSettings::default()));
+        assert!(!store.was_announced(&next));
         store.announce(&emitter, &SpeechSettings::default()).await;
         let calls = recorder.calls.lock().unwrap();
         assert_eq!(calls.len(), 2);

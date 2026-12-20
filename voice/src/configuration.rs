@@ -104,13 +104,17 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
 /// unexpanded, so a write that changes one field keeps the others as the
 /// operator wrote them. `null` when nothing is stored.
 pub async fn get_raw_value(iii: &IIIClient) -> Result<Value, String> {
-    let resp = call_configuration_with_retry(
+    match call_configuration_with_retry(
         iii,
         "configuration::get",
         json!({ "id": config_id(), "raw": true }),
     )
-    .await?;
-    Ok(resp.get("value").cloned().unwrap_or(Value::Null))
+    .await
+    {
+        Ok(resp) => Ok(resp.get("value").cloned().unwrap_or(Value::Null)),
+        Err(e) if is_not_found(&e) => Ok(Value::Null),
+        Err(e) => Err(e),
+    }
 }
 
 /// Store `value` as this worker's whole configuration entry.

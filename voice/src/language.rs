@@ -106,15 +106,20 @@ pub fn detect<'a>(
     text: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Option<Detected<'a>> {
+    let mut count = 0;
     let known: Vec<(&str, Lang)> = candidates
         .into_iter()
+        .inspect(|_| count += 1)
         .filter_map(|tag| lang_of(tag).map(|lang| (tag, lang)))
         .collect();
+    // A candidate the detector does not know might be the right one, so
+    // nothing it picks while one is missing is certain.
+    let complete = known.len() == count;
     match known.as_slice() {
         [] => None,
         [(only, _)] => Some(Detected {
             language: only,
-            reliable: true,
+            reliable: complete,
         }),
         _ => {
             let mut allow: Vec<Lang> = known.iter().map(|(_, lang)| *lang).collect();
@@ -125,7 +130,7 @@ pub fn detect<'a>(
                 .find(|(_, lang)| *lang == info.lang())
                 .map(|(tag, _)| Detected {
                     language: tag,
-                    reliable: info.is_reliable(),
+                    reliable: complete && info.is_reliable(),
                 })
         }
     }
@@ -170,6 +175,13 @@ mod tests {
                 reliable: true
             })
         );
+    }
+
+    #[test]
+    fn a_pick_is_only_a_guess_while_a_candidate_is_unknown() {
+        let found = detect("The build finished and three tests failed.", ["en", "xx"]).unwrap();
+        assert_eq!(found.language, "en");
+        assert!(!found.reliable);
     }
 
     #[test]

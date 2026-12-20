@@ -158,7 +158,13 @@ async fn speak_preset(
         }
     })
     .await?;
+    let voice = walked
+        .output
+        .voice
+        .clone()
+        .or_else(|| preset.chain[walked.index].voice.clone());
     Ok(Spoken {
+        voice,
         preset: Some(resolved.preset.clone()),
         fell_back: Some(walked.fell_back),
         language: resolved.language.clone(),
