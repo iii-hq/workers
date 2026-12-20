@@ -324,7 +324,7 @@
   [data-iii-ui='control-plane'] .cp-ui-tm { height: 300px; }
 }
 
-[data-iii-ui='control-plane'] .cp-ui-tl-ll { min-width: 0; overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] .cp-ui-tl-ll { min-width: 0; flex-wrap: wrap; column-gap: 6px; row-gap: 0; overflow-wrap: anywhere; }
 [data-iii-ui='control-plane'] .cp-ui-tl.is-narrow { --lw: 0px; gap: 4px; }
 [data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-axis, [data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-lane { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 [data-iii-ui='control-plane'] .cp-ui-tl.is-narrow .cp-ui-tl-axis > span:first-child { display: none; }

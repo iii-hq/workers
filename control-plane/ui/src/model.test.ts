@@ -19,6 +19,7 @@ import {
   queueEntries,
   refusalText,
   rowActions,
+  sharedWorkWarning,
   sortQueue,
   stripView,
   summaryLine,
@@ -378,5 +379,13 @@ describe('the activity word of an attention item', () => {
 describe('what the Sharing read follows', () => {
   it('follows iii cloud as well as the control plane, which learns of a removed machine there', () => {
     expect(FEDERATION_EVENTS).toEqual(expect.arrayContaining([...LIVE_EVENTS, 'iii-cloud::on-change']))
+  })
+})
+
+describe('sharedWorkWarning', () => {
+  it('counts one shared activity in the singular', () => {
+    expect(sharedWorkWarning(1)).toBe('1 activity is in use by other work. Stopping it can break what depends on it.')
+    expect(sharedWorkWarning(3)).toBe('3 activities are in use by other work. Stopping them can break what depends on them.')
+    expect(sharedWorkWarning(undefined)).toMatch(/^Some activities are/)
   })
 })

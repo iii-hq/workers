@@ -6,6 +6,8 @@ import {
   allowanceState,
   budgetLimit,
   canTurnOn,
+  crossingRows,
+  crossingText,
   mask,
   grantsLine,
   needsDanger,
@@ -14,6 +16,8 @@ import {
   signInState,
   stageOf,
   toggleKind,
+  pickKind,
+  kindsSettled,
   turnOnChange,
   wasSharing,
 } from './sharing-model'
@@ -152,5 +156,35 @@ describe('the log of what came from iii cloud', () => {
   it('keeps only offers in the offers log and uses the newest time known', () => {
     expect(onlyOffers([row({ kind: 'work.offer' }), row({ kind: 'commands.execute' })])).toHaveLength(1)
     expect(requestRow(row({ finished_at: null })).at).toBe(2)
+  })
+})
+
+describe('what crosses to iii cloud', () => {
+  it('names a row without empty parts', () => {
+    expect(crossingText({ label: 'Browser session', project: '', observed_state: 'stopped' })).toBe('Browser session · stopped')
+    expect(crossingText({ label: 'Agent session', project: 'loja-api', observed_state: 'running' })).toBe('Agent session · loja-api · running')
+  })
+  it('shows running work before what ended', () => {
+    const rows = [
+      { id: 'a', observed_state: 'stopped' },
+      { id: 'b', observed_state: 'running' },
+      { id: 'c', observed_state: 'completed' },
+      { id: 'd', observed_state: 'waiting' },
+    ]
+    expect(crossingRows(rows, 3).map((r) => r.id)).toEqual(['b', 'd', 'a'])
+  })
+})
+
+describe('ticking kinds of work', () => {
+  it('keeps a first tick the machine has not saved when a second one comes', () => {
+    let wanted: string[] | null = null
+    wanted = pickKind(wanted, [], 'agent.session')
+    wanted = pickKind(wanted, [], 'workflow.run')
+    expect(wanted).toEqual(['agent.session', 'workflow.run'])
+    expect(pickKind(null, ['agent.session'], 'agent.session')).toEqual([])
+  })
+  it('settles when the machine saved the same kinds in any order', () => {
+    expect(kindsSettled(['a', 'b'], ['b', 'a'])).toBe(true)
+    expect(kindsSettled(['a', 'b'], ['a'])).toBe(false)
   })
 })

@@ -38,6 +38,7 @@ import {
   type PreviewState,
   previewView,
   refusalText,
+  sharedWorkWarning,
   skipReason,
 } from './model'
 import type { ActivitySummary, PreviewItem, PreviewRequest, ProjectRow } from './types'
@@ -153,7 +154,7 @@ export function PreviewPanel({
     }
     const agreed = await ask({
       title: 'Include shared work?',
-      description: `${view?.counts.keep ?? 'Some'} activities are in use by other work. Stopping them can break what depends on them.`,
+      description: sharedWorkWarning(view?.counts.keep),
       confirmLabel: `Include and ${request.action}`,
       tone: 'danger',
     })

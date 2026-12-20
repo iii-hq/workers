@@ -283,6 +283,12 @@ export function activityWord(item: Pick<AttentionItem, 'activity_kind' | 'activi
   return item.activity_kind ? kindWord(item.activity_kind) : null
 }
 
+/** The question before a stop includes shared work: how many activities other work still uses. */
+export function sharedWorkWarning(kept: number | undefined): string {
+  if (kept === 1) return '1 activity is in use by other work. Stopping it can break what depends on it.'
+  return `${kept ?? 'Some'} activities are in use by other work. Stopping them can break what depends on them.`
+}
+
 const RESOLVER_WORD: Record<string, string> = { user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
 
 /** Who closed an attention item; the control plane's own closures carry no origin suffix. */

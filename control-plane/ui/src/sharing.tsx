@@ -18,7 +18,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { ArrowLeft, Check, ChevronRight, Cloud, ExternalLink, Key, Lock, Plug, RefreshCw, Share } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   cloudConnection,
   connectCloud,
@@ -37,18 +37,21 @@ import {
   BUDGET_KIND,
   budgetLimit,
   canTurnOn,
+  crossingRows,
+  crossingText,
   GRANT_EFFECT,
   grantsLine,
   isOffline,
+  kindsSettled,
   mask,
   needsDanger,
   pendingWords,
   onlyOffers,
+  pickKind,
   requestRow,
   REMOTE_MODES,
   signInState,
   stageOf,
-  toggleKind,
   turnOnChange,
   wasSharing,
   WORK_KINDS,
@@ -293,7 +296,7 @@ function LeavesDialog({ host, f, onClose }: { host: Host; f: Federation; onClose
 function Crossing({ view, active }: { view: SharedViewAnswer | null; active: ActivitySummary[] }) {
   if (!view) return null
   const known = new Map(active.map((a) => [a.id, a]))
-  const rows = view.activities.slice(0, 6)
+  const rows = crossingRows(view.activities as { id?: string; label?: string; project?: string; observed_state?: string }[], 6)
   if (rows.length === 0) return <p className="cp-ui-meta">Nothing shared is running. Names appear here as they cross.</p>
   return (
     <ul className="cp-sh-cross" aria-label="Each row crossing the line">
@@ -304,7 +307,7 @@ function Crossing({ view, active }: { view: SharedViewAnswer | null; active: Act
           <li key={i} className="cp-sh-cross-row">
             <span className="cp-ui-trunc">{local?.name ?? x.label ?? 'Activity'}</span>
             <ChevronRight size={16} />
-            <span className="cp-ui-trunc cp-ui-meta">{`${x.label ?? 'activity'} · ${x.project ?? ''} · ${x.observed_state ?? ''}`}</span>
+            <span className="cp-ui-trunc cp-ui-meta">{crossingText(x)}</span>
           </li>
         )
       })}
@@ -473,9 +476,18 @@ function Back({ onClick }: { onClick: () => void }) {
 function AcceptWork({ host, f, apply, onBack }: { host: Host; f: Federation; apply: Apply; onBack: () => void }) {
   const { confirm, dialog } = useConfirm()
   const [error, setError] = useState<string | null>(null)
-  const kinds = f.accept_work.kinds
+  const saved = f.accept_work.kinds
+  // What the person ticked, ahead of the machine's answer: each tick sends the
+  // whole list, so a second one before the first is saved must build on it.
+  const [wanted, setWanted] = useState<string[] | null>(null)
+  const latest = useRef<string[] | null>(null)
+  latest.current = wanted
+  useEffect(() => {
+    if (wanted && kindsSettled(wanted, saved)) setWanted(null)
+  }, [wanted, saved])
+  const kinds = wanted ?? saved
   const pick = async (kind: string) => {
-    if (needsDanger(kind, kinds)) {
+    if (needsDanger(kind, latest.current ?? saved)) {
       const agreed = await confirm({
         title: 'Accept shell commands?',
         description: "iii cloud will be able to send any command to run as you, in the project's folder.",
@@ -484,7 +496,12 @@ function AcceptWork({ host, f, apply, onBack }: { host: Host; f: Federation; app
       })
       if (!agreed) return
     }
-    setError(await apply({ accept_work: { kinds: toggleKind(kinds, kind) } }))
+    const next = pickKind(latest.current, saved, kind)
+    latest.current = next
+    setWanted(next)
+    const failed = await apply({ accept_work: { kinds: next } })
+    if (failed) setWanted(null)
+    setError(failed)
   }
   return (
     <div className="cp-sh-sub-page">

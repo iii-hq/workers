@@ -57,6 +57,19 @@ export function toggleKind(kinds: readonly string[], kind: string): string[] {
   return kinds.includes(kind) ? kinds.filter((k) => k !== kind) : [...kinds, kind]
 }
 
+/**
+ * The kinds after a tick, built on what the person already ticked and the
+ * machine has not saved yet (`wanted`), so a quick second tick keeps the first.
+ */
+export function pickKind(wanted: readonly string[] | null, saved: readonly string[], kind: string): string[] {
+  return toggleKind(wanted ?? saved, kind)
+}
+
+/** The machine saved what the person ticked: the screen can follow it again. */
+export function kindsSettled(wanted: readonly string[], saved: readonly string[]): boolean {
+  return wanted.length === saved.length && wanted.every((k) => saved.includes(k))
+}
+
 /** Ticking Shell commands asks first (A8g). */
 export function needsDanger(kind: string, kinds: readonly string[]): boolean {
   return kind === 'shell.job' && !kinds.includes(kind)
@@ -182,4 +195,19 @@ export function requestRow(r: RemoteRequest): RequestRow {
 /** The offers log keeps only work offers. */
 export function onlyOffers(rows: readonly RemoteRequest[]): RemoteRequest[] {
   return rows.filter((r) => r.kind === 'work.offer')
+}
+
+type Crossing = { label?: string; project?: string; observed_state?: string }
+
+const ENDED = new Set(['stopped', 'completed', 'failed'])
+
+/** What crosses the line first: running work, then what ended, in the order iii cloud sent them. */
+export function crossingRows<T extends Crossing>(activities: readonly T[], n: number): T[] {
+  const ended = (a: T) => (ENDED.has(a.observed_state ?? '') ? 1 : 0)
+  return [...activities].sort((a, b) => ended(a) - ended(b)).slice(0, n)
+}
+
+/** A crossing row as iii cloud receives it: its kind, project and state, without the parts it lacks. */
+export function crossingText(x: Crossing): string {
+  return [x.label || 'Activity', x.project, x.observed_state].filter(Boolean).join(' · ')
 }
