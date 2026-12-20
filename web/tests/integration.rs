@@ -443,3 +443,33 @@ async fn a_page_whose_own_text_ends_like_the_note_is_left_as_it_is() {
     assert_eq!(out["body"], text, "{out}");
     assert_eq!(out["bytes_truncated"], false, "{out}");
 }
+
+#[tokio::test]
+async fn a_cut_text_page_whose_own_text_ends_like_the_note_is_left_as_it_is() {
+    let server = MockServer::start().await;
+    let read =
+        "Some text.\n\n[Content truncated at max_bytes — the page continues beyond this point]";
+    Mock::given(method("GET"))
+        .and(path("/note"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(format!("{read} and more."), "text/plain"),
+        )
+        .mount(&server)
+        .await;
+    let cfg = WebConfig {
+        max_response_bytes: read.len() as u64,
+        ..WebConfig::default()
+    };
+    let out = execute_fetch(
+        payload(json!({
+            "url": format!("{}/note", server.uri()),
+            "format": "text",
+            "max_bytes": 1000,
+            "offset": 0
+        })),
+        &cfg,
+    )
+    .await;
+    assert_eq!(out["body"], read, "{out}");
+    assert_eq!(out["bytes_truncated"], true, "{out}");
+}

@@ -521,10 +521,12 @@ const CEILING_NOTE: &str = "\n\n[Content truncated at max_response_bytes, the mo
 /// With `offset`, `max_bytes` is the window, not where the page was cut: a
 /// page is cut at `max_transform_bytes` (HTML that is converted) or at the
 /// ceiling, and the note names the one that applied. Only a body `web` cut
-/// carries the note it added; a page whose own text ends that way is left
-/// as it is.
+/// and converted to markdown or text carries the note it added, as
+/// `shape_response` adds it; any other page whose own text ends that way is
+/// left as it is.
 fn renote(mut out: Value, cut: bool, cut_html: bool) -> Value {
-    if !cut {
+    let noted = matches!(out["transformed"].as_str(), Some("markdown" | "text"));
+    if !(cut && noted) {
         return out;
     }
     if let Some(body) = out["body"].as_str()
