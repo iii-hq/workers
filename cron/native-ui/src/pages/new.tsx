@@ -430,6 +430,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
           <Button
             testTag="save"
             kind="primary"
+            alignSelf="stretch"
             loading={saving()}
             enabled={canSave() && !missing() && !saving()}
             onPress={() => void save()}

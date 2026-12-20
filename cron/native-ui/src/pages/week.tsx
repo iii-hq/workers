@@ -162,6 +162,7 @@ export function WeekPage() {
             <Button
               testTag="new-here"
               kind="primary"
+              alignSelf="stretch"
               icon="plus"
               enabled={canSave()}
               onPress={() => void iii.nav.push('new', { days: [h().weekday], time: h().time })}
@@ -171,7 +172,7 @@ export function WeekPage() {
           </>
         )}
       </Show>
-      <Button testTag="go-quiet" kind="outline" visible={!!view()?.quiet} onPress={quiet}>
+      <Button testTag="go-quiet" kind="outline" alignSelf="stretch" visible={!!view()?.quiet} onPress={quiet}>
         Go to the quiet stretch
       </Button>
     </Column>

@@ -57,7 +57,10 @@ describe('the week', () => {
 
   it('a new one starts from the hour that was picked', async () => {
     await week()
+    // Edge to edge in the column, as the board draws them.
+    expect(host.prop('go-quiet', 'alignSelf')).toBe('stretch')
     await host.press('go-quiet')
+    expect(host.prop('new-here', 'alignSelf')).toBe('stretch')
     const button = host.prop('new-here', 'text') ?? read(host, 'new-here')[0]
     await host.press('new-here')
     const params = host.deck.at(-1)?.params as { days: number[]; time: string }

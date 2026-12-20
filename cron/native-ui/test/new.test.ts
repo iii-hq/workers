@@ -154,7 +154,8 @@ describe('before it is saved', () => {
     // The heading stays whole; the expression gives way.
     expect(aside.props?.weight).toBe(1)
     expect(host.find('next-runs-title').props?.weight ?? 0).toBe(0)
-    expect(host.prop('save-bar', 'align') ?? 'stretch').toBe('stretch')
+    // A Button keeps its own width in a stretching Column: the save one asks to go edge to edge, as the board draws it.
+    expect(host.prop('save', 'alignSelf')).toBe('stretch')
     // In a compact window the next runs keep their natural width, and go on a second line when they don't fit.
     expect(host.prop('next-days', 'wrap')).toBe(true)
     const cards = host.findAll({ type: 'Card' }).filter((n) => String(n.props?.testTag ?? '').startsWith('next-day'))
