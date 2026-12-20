@@ -155,6 +155,20 @@ pub struct StateScopesResult {
     pub scopes: Vec<StateScope>,
 }
 
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateScopeOption {
+    /// The scope's name.
+    pub value: String,
+    pub label: String,
+    /// How many keys it holds, in words.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StateScopeOptionsResult {
+    pub options: Vec<StateScopeOption>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub enum StateEventType {
     #[serde(rename = "state:created")]

@@ -19,8 +19,9 @@ use crate::entries;
 use crate::on_changed::{ChangeEmitter, emit_lazy};
 use crate::structs::{
     StateDeleteInput, StateEntriesInput, StateEventData, StateEventType, StateGetGroupInput,
-    StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult,
-    StateScopesInput, StateScopesResult, StateSetInput, StateUpdateInput, StateWriter,
+    StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult, StateScope,
+    StateScopeOption, StateScopeOptionsResult, StateScopesInput, StateScopesResult, StateSetInput,
+    StateUpdateInput, StateWriter,
 };
 
 pub type ConfigCell = Arc<RwLock<Arc<StateConfig>>>;
@@ -774,10 +775,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |_input: StateScopesInput| {
                 let ctx = ctx.clone();
                 async move {
-                    let mut scopes = ctx.adapter.scopes().await.map_err(|e| {
-                        Error::Handler(format!("SCOPES_ERROR: Failed to list scopes: {e}"))
-                    })?;
-                    scopes.retain(|scope| !ctx.private.is_reserved(&scope.name));
+                    let mut scopes = public_scopes(&ctx).await?;
                     scopes.sort_unstable_by(|a, b| a.name.cmp(&b.name));
                     Ok(StateScopesResult { scopes })
                 }
@@ -785,6 +783,61 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             .description("List every state scope with how many keys it holds, in one call"),
         );
     }
+
+    // state::scope-options: the scope parameter of the native app's widgets.
+    {
+        let ctx = ctx.clone();
+        iii.register_function(
+            SCOPE_OPTIONS_FN,
+            RegisterFunction::new_async(move |_input: StateScopesInput| {
+                let ctx = ctx.clone();
+                async move {
+                    Ok::<_, Error>(StateScopeOptionsResult {
+                        options: scope_options(public_scopes(&ctx).await?),
+                    })
+                }
+            })
+            .description(
+                "The scopes with the most keys, as the options of a widget's parameter: \
+                 { options: [{ value, label, detail }] }",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
+}
+
+/// What the widgets' form of the native app offers as scopes.
+pub const SCOPE_OPTIONS_FN: &str = "state::scope-options";
+/// `limits.maxWidgetParamOptions` of the native UI catalogue.
+const MAX_SCOPE_OPTIONS: usize = 64;
+
+async fn public_scopes(ctx: &StateCtx) -> Result<Vec<StateScope>, Error> {
+    let mut scopes = ctx
+        .adapter
+        .scopes()
+        .await
+        .map_err(|e| Error::Handler(format!("SCOPES_ERROR: Failed to list scopes: {e}")))?;
+    scopes.retain(|scope| !ctx.private.is_reserved(&scope.name));
+    Ok(scopes)
+}
+
+/// The form has no search and takes 64 options, and a store may have a scope
+/// per session: the ones with the most keys are the ones a person would watch.
+fn scope_options(mut scopes: Vec<StateScope>) -> Vec<StateScopeOption> {
+    scopes.sort_unstable_by(|a, b| b.keys.cmp(&a.keys).then_with(|| a.name.cmp(&b.name)));
+    scopes
+        .into_iter()
+        .take(MAX_SCOPE_OPTIONS)
+        .map(|scope| StateScopeOption {
+            detail: format!(
+                "{} {}",
+                scope.keys,
+                if scope.keys == 1 { "key" } else { "keys" }
+            ),
+            label: scope.name.clone(),
+            value: scope.name,
+        })
+        .collect()
 }
 
 /// Input for [`CLAIM_NAMESPACE_ID`]. The handler resolves the caller (see
@@ -1150,6 +1203,21 @@ fn register_private_namespace_functions(
 #[cfg(test)]
 mod private_namespace_tests {
     use super::*;
+
+    #[test]
+    fn scope_options_are_the_fullest_and_fit_the_form() {
+        let scopes = (0..100u64)
+            .map(|i| StateScope {
+                name: format!("s{i:02}"),
+                keys: i / 2,
+            })
+            .collect();
+        let options = scope_options(scopes);
+        assert_eq!(options.len(), MAX_SCOPE_OPTIONS);
+        let names: Vec<&str> = options.iter().take(3).map(|o| o.value.as_str()).collect();
+        assert_eq!(names, ["s98", "s99", "s96"], "a tie goes by name");
+        assert_eq!(options[0].detail, "49 keys");
+    }
 
     #[test]
     fn durable_private_cas_is_opt_in() {

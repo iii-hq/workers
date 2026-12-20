@@ -54,7 +54,9 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::list_groups` | `{}` | `{ groups }` — sorted, deduplicated scope names | — |
 | `state::entries` | `{ scope, cursor?, limit?, prefix? }` — `cursor` is the previous page's `next_cursor`; `limit` defaults to 100, at most 500; `prefix` selects the keys that start with it | `{ entries: [{ key, value }], next_cursor?, total }` — one page in byte order of the keys (see [Reading a scope](#reading-a-scope)) | — |
 | `state::scopes` | `{}` | `{ scopes: [{ name, keys }] }` — every scope with its number of keys, sorted by name | — |
+| `state::scope-options` | `{}` | `{ options: [{ value, label, detail }] }` — the 64 scopes with the most keys, as the options of a widget's parameter (internal; see [Native app](#native-app)) | — |
 | `state::ui-content` | `{ path }` | `{ content, content_type }` — content function for the injected console UI (internal; see [Console UI](#console-ui)) | — |
+| `state::native-ui` | `{ path }` | `{ content, hash, size }` — the bundle of the app for the iii app (internal; see [Native app](#native-app)) | — |
 | `state::on-changed` | the change event (see [Observing changes](#observing-changes)) | the same event | — (observe it; private: only this worker calls it) |
 | `state::on-config-change` | the `configuration:updated` event of the worker's entry (ignored) | `{ ok: true }` — internal: the target of the worker's observer of `configuration::on-updated`; it re-reads the entry and applies it (see [Configuration](#configuration)) | — |
 
@@ -118,6 +120,40 @@ the incoming value instead). The observer is disposed with the page; the
 - Dev loop: run `cd ui && pnpm watch` and start the worker with
   `III_STATE_UI_WATCH=1` — it polls `ui/dist/` and replaces a changed
   asset's observer, hot-swapping it in every open console tab.
+
+## Native app
+
+The worker also ships an app for the iii app (phone, tablet, computer),
+published as `state::native-ui` and built from [`native-ui/`](native-ui) with
+the `@iii-dev/native-ui` SDK. It needs catalogue 5.
+
+- **Home**: the keys the person pinned, as the control each value asks for (a
+  boolean is a switch, a percentage beside it a slider, a number a figure with
+  what it did since the app opened), then the scopes, the most active first.
+  Scopes a machine names (`session-<uuid>`) are one row with a count. In a wide
+  window the scopes, the keys and the value stand side by side.
+- **Live**: every write as it happens: the field that changed, before and after,
+  and the function that wrote it. A pause holds the list and counts what
+  arrives. The app has no history: it says when it began to watch.
+- **A scope**: a table with a summary per column when at least 80 % of its
+  values are objects that share their fields, else a list. It reads up to 2,000
+  keys and says how many of the scope that is.
+- **A key**: the value by its types, and its JSON. A save writes only the fields
+  that changed, with `state::update`; when somebody changed the same field
+  meanwhile it stops and shows both values. A value over about 500 KB is not
+  shown, and a number past 2^53 is shown as rounded and never written back.
+- **Widgets** for the iii app's Home: a pinned key, the pinned switches, the
+  live rate, and a scope counted by one of its fields. They show values only of
+  pinned keys; the last one counts the few values of the field chosen for it.
+
+Pins, the view of each scope and hidden columns are kept on the device, by
+name; values never are.
+
+To work on it: `pnpm --dir state/native-ui test` runs the app in the SDK's test
+host; `pnpm --dir state/native-ui watch` with the worker started with
+`III_STATE_NATIVE_UI_WATCH=1` reloads an open page with each build. How a
+worker ships such an app is in
+[`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 
 ## Observing changes
 

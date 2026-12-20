@@ -7,6 +7,7 @@ mod disk_format;
 pub mod entries;
 pub mod functions;
 pub mod manifest;
+pub mod native_ui;
 pub mod on_changed;
 pub mod store;
 pub mod structs;

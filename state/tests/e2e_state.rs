@@ -437,6 +437,17 @@ async fn entries_page_a_scope_and_scopes_count_it() {
         json!({"scopes": [{"name": scope, "keys": 3}, {"name": other, "keys": 1}]}),
         "sorted by name"
     );
+    let options = call(&iii, "state::scope-options", json!({}))
+        .await
+        .expect("scope options");
+    assert_eq!(
+        options,
+        json!({"options": [
+            {"value": scope, "label": scope, "detail": "3 keys"},
+            {"value": other, "label": other, "detail": "1 key"},
+        ]}),
+        "the most keys first"
+    );
     let ledger = iii_state::functions::CLAIMS_SCOPE;
     expect_reserved(&iii, "state::entries", json!({"scope": ledger})).await;
 
