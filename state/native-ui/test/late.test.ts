@@ -38,6 +38,30 @@ describe('a page that has read nothing yet', () => {
     expect(shown(host)).toEqual(flags(fake))
     expect(fake.reads('new-search').length).toBeGreaterThan(0)
   })
+
+  it('reads the store when two or three late changes come before the read can go', async () => {
+    for (const late of [2, 3]) {
+      const { host, fake } = await start({ page: 'scope', params: { scope: 'feature-flags' } })
+      const open = opens(host)
+      fake.hold('entries')
+      await open('maintenance')
+      await host.tick(300)
+      await host.back()
+      await host.tick(50)
+      const was = flags(fake)
+      const owners = ['ana', 'bia', 'carla', 'dora'].slice(0, late + 1)
+      const changes = owners.map((owner) => fake.change('feature-flags', 'new-search', { ...was, owner }, 'search::a'))
+      // The last one is told before the page opens; the others come late, after the first of them was taken.
+      await fake.tell(changes[late])
+      await open('new-search')
+      await host.tick(20)
+      for (const change of changes.slice(0, -1)) await fake.tell(change)
+      await fake.release('entries')
+      await host.tick(120_000)
+      expect([late, shown(host).owner]).toEqual([late, owners.at(-1)])
+      expect(fake.reads('new-search').length).toBeGreaterThan(0)
+    }
+  })
 })
 
 describe('a store whose places go back', () => {
@@ -54,6 +78,26 @@ describe('a store whose places go back', () => {
       expect(shown(host).owner).toBe('from-b')
       expect(words(host)).not.toContain('Not live')
     }
+  })
+
+  it('changes taken as late are read when one goes on from what comes after them', async () => {
+    const { host, fake } = await start({ page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+    const was = flags(fake)
+    await host.tick(500)
+    const reads = fake.reads('new-search').length
+    // Each change gets a place further back, as from a store whose clock steps back with each write.
+    const first = fake.change('feature-flags', 'new-search', { ...was, owner: 'ana' }, 'search::a')
+    fake.setBack(3_000_000)
+    const second = fake.change('feature-flags', 'new-search', { ...was, owner: 'ana', team: 'search' }, 'search::b')
+    fake.setBack(3_000_000)
+    const third = fake.change('feature-flags', 'new-search', { ...was, owner: 'bia', team: 'search' }, 'search::c')
+    // The last two come first: older than what was read, and not going on from it, they look late.
+    await fake.tell(third)
+    await fake.tell(second)
+    await fake.tell(first)
+    await host.tick(5000)
+    expect(shown(host)).toEqual(flags(fake))
+    expect(fake.reads('new-search').length).toBeGreaterThan(reads)
   })
 
   it('what the person saved stays on screen', async () => {

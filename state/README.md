@@ -219,13 +219,18 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   them (the scopes the form offers, asked without a locale, as English does).
 
 What is on screen follows the events: of each key, the change with the greatest
-`order` wins, whatever order they are heard in, and nothing is read again. The
-store is asked again after a disconnection, for a key this app wrote until its
+`order` wins, whatever order they are heard in, and nothing is read again once
+a read of the key has answered: until then, changes heard say nothing of those
+made before, and the store is asked whatever they are. The store is asked
+again after a disconnection, for a key this app wrote until its
 event comes, and, on a Redis whose user may not read the clock, for the keys
 whose events do not follow one another. It is asked too for a change older by
-its `order` that goes on from what is shown: the store's `order` went back, or
-the value came back to what it was in an instant (a switch turned off and on).
-A store that goes wrong costs a read, never a wrong screen. The questions go
+its `order` that goes on from what is shown, or from what a change heard after
+it left: the store's `order` went back, or the value came back to what it was
+in an instant (a switch turned off and on). A store whose `order` goes back
+costs a read, not a wrong screen; only an older change given a greater `order`
+(a store that lost writes, a failover to a replica that is behind) can leave a
+page behind its store until it is read again. The questions go
 together, in one call a second at most and a tenth of the time, never more than
 half a minute apart; one that fails is repeated with a growing pause, and while
 a key is in doubt for more than three seconds the page says it is not live.

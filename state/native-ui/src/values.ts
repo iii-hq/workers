@@ -91,6 +91,26 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
   /** Goes up with each change heard, and each value shown. */
   let heard = 0
   let wrote = 0
+  /**
+   * Goes up with each key and each time changes begin to be heard again; a
+   * read of an earlier one does not count as an answer.
+   */
+  let hearing = 0
+  /**
+   * A read asked while hearing has answered. Until one has, changes heard say
+   * nothing of those made before: however new they are, the store is read.
+   */
+  let answered = false
+  /**
+   * The last changes taken as heard late (older by their place, and not going
+   * on from what was known), with when they were heard. One that goes on from
+   * what is known later came after it: the places went back.
+   */
+  let late: { heard: number; before: Held; after: Held }[] = []
+  const wentBack = () => {
+    const now = known().held
+    return late.some((change) => sameHeld(change.before, now) && !sameHeld(change.before, change.after))
+  }
 
   const know = (held: Held, order: number | null, from: number | null) => {
     const now = known()
@@ -102,9 +122,10 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
   const who: Doubter = {
     scope: () => at()?.scope ?? '',
     asked() {
-      const [heardThen, wroteThen] = [heard, wrote]
+      const [heardThen, wroteThen, hearingThen] = [heard, wrote, hearing]
       return (page, [key]) => {
         if (key === undefined || key !== at()?.key) return
+        if (hearing === hearingThen) answered = true
         batch(() => {
           // The write was over before the store was asked: what the page says, or a change heard after it, speaks.
           const over = wrote === wroteThen
@@ -119,6 +140,9 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
           }
           if (over) setMine(undefined)
           know(heldOf(page.entries.find((entry) => entry.key === key) ?? null), page.order, null)
+          // Those heard before it was asked are in it.
+          late = late.filter((change) => change.heard > heardThen)
+          if (wentBack()) distrust()
         })
       }
     },
@@ -131,8 +155,15 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     const key = at()?.key
     if (key !== undefined) channel.doubts.doubt(who, key, now)
   }
+  /** The places went back: the store is asked, and places are not believed until it answers. */
+  const distrust = () => {
+    late = []
+    know(known().held, null, null)
+    doubt()
+  }
   createEffect(
     on(at, () => {
+      late = []
       batch(() => {
         setKnown(NOTHING)
         setMine(undefined)
@@ -140,7 +171,13 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
       onCleanup(() => channel.doubts.forget(who))
     }),
   )
-  createEffect(on([at, channel.epoch], ([now, epoch]) => now && epoch && doubt(true)))
+  createEffect(
+    on([at, channel.epoch], ([now, epoch]) => {
+      hearing++
+      answered = false
+      if (now && epoch) doubt(true)
+    }),
+  )
   onCleanup(
     channel.listen((event) => {
       const now = at()
@@ -153,15 +190,18 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
       batch(() => {
         if (newer === false && begins && !sameHeld(heldAfter(event.before), heldAfter(event.after))) {
           // Older by its place, yet it goes on from what is known: the places went back, or the value came back to what it was.
-          know(before, null, null)
-          return doubt()
+          return distrust()
         }
         // What was written here is in the store, and what is known is as new: from now on that speaks.
         if ((takes || newer !== null) && event.after !== undefined && same(event.after, mine())) setMine(undefined)
-        if (takes) know(heldAfter(event.after), event.order, event.order)
-        else if (event.order === null || order === null || !precedes(event.order, order)) return doubt()
-        // Newer than a read, not only than nothing: a page that has read nothing still asks.
-        if (newer && order !== NOTHING.order && mine() === undefined) channel.doubts.settle(who, now.key)
+        if (takes) {
+          know(heldAfter(event.after), event.order, event.order)
+          // One taken as late goes on from this one.
+          if (wentBack()) return distrust()
+        } else if (event.order === null || order === null || !precedes(event.order, order)) return doubt()
+        else late = [...late.slice(-7), { heard, before: heldAfter(event.before), after: heldAfter(event.after) }]
+        // Newer than what a read said, not only than other changes heard: until a read answers, the store is asked.
+        if (newer && answered && mine() === undefined) channel.doubts.settle(who, now.key)
       })
     }),
   )
