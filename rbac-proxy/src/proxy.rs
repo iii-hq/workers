@@ -96,6 +96,7 @@ pub async fn handle_connection(
         &headers,
         query_to_multi_map(uri.query()),
         ip,
+        rbac::peer_address(&peer),
         "/",
     )
     .await

@@ -67,7 +67,7 @@ sequenceDiagram
   participant P as rbac-proxy (upgrade handler)
   participant A as auth function (engine)
   W->>P: GET / Upgrade: websocket<br/>headers, ?query, src ip
-  P->>P: AuthInput { headers, query_params, ip_address }
+  P->>P: AuthInput { headers, query_params, ip_address, peer_address }
   P->>A: iii.call(auth_function_id, AuthInput)  [control connection]
   alt throws or empty result
     P-->>W: error frame + Close (never opens upstream)
@@ -83,6 +83,10 @@ sequenceDiagram
 - `AuthInput.ip_address` — the connecting client's IP, as the proxy sees it. In
   a deployment where the proxy is itself behind a load balancer, this is the
   peer address; honour `X-Forwarded-For` in the auth function if needed.
+- `AuthInput.peer_address` — the same peer with its port, `ip:port` (IPv6 in
+  brackets, `[::1]:52314`). A local forwarder connects from a loopback address
+  on behalf of every client, and one that can look a client up needs the
+  `ip:port` of the connection it opened, which `ip_address` alone does not carry.
 
 If `auth_function_id` is **unset**, the connection is allowed with a permissive
 default session (`allowed_functions: []`, `forbidden_functions: []`,
@@ -433,6 +437,7 @@ them.
 | `headers` | `Record<string, string>` | HTTP headers from the upgrade request. |
 | `query_params` | `Record<string, string[]>` | Query params; repeated keys preserved. |
 | `ip_address` | `string` | Connecting client IP as the proxy sees it. |
+| `peer_address` | `string` | The same peer with its port, `ip:port` (IPv6 in brackets). |
 
 ### AuthResult
 
