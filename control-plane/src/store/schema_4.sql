@@ -4,8 +4,9 @@ ALTER TABLE activities ADD COLUMN started_from TEXT;
 ALTER TABLE activities ADD COLUMN started_from_ref TEXT;
 -- A conversation's scope (§2): granted only by the person through chat::open, or by
 -- iii cloud's chat (§3). The key is the session's activity id, known before the session exists.
+-- `focus_activity_id` is the activity an `activity` conversation is about.
 CREATE TABLE chat_scopes (activity_id TEXT PRIMARY KEY, scope TEXT NOT NULL, project_id TEXT,
-  created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
+  focus_activity_id TEXT, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
 -- Channels that carry "needs you" (§1.7): who the person is in each, and every delivery.
 CREATE TABLE channel_bindings (channel TEXT PRIMARY KEY, sender_id TEXT NOT NULL, label TEXT,
   paired_at INTEGER NOT NULL);

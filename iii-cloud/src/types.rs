@@ -2905,6 +2905,8 @@ pub enum MachineState {
 /// `iii-cloud::machine::status` output: the link of this machine's control plane to iii cloud.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MachineStatus {
+    /// The iii cloud address of the config, without a trailing slash, in every state.
+    pub url: String,
     pub state: MachineState,
     /// The machine's id in iii cloud, once enrolled.
     #[serde(default, skip_serializing_if = "Option::is_none")]

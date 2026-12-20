@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
-    DeliverResponse, PairRequest, PairSender, ReplyInput, ReplySender, WithdrawRequest,
-    WithdrawResponse,
+    DeliverResponse, LinkRequest, LinkResponse, PairRequest, PairSender, ReplyInput, ReplySender,
+    StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -46,9 +46,8 @@ const PAIR_FAILED: &str = "That code did not work. A code works once and lasts t
 get a new one in the Console under Activity > Sharing > Channels.";
 const NEEDS_SECRET: &str = "This bot cannot pair until its webhook secret is set. \
 Set updates.webhook.config.secret in the telegram-bot configuration, then ask for a new code.";
-const NOT_YOU: &str = "That did not go through. Only the person this Telegram is paired with can answer, \
-and only while the request is open.";
-const ONLY_PAIRED: &str = "Only the person this bot is paired with can answer approvals.";
+/// Every refusal of someone else (or of an answer that does not count).
+pub const OWNER_ONLY: &str = "Only the owner of this machine can answer. Nothing was approved.";
 
 /// What is kept of a delivered item: where it is, and what to edit it to.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,9 +56,15 @@ struct Delivered {
     message_id: i64,
     /// The text of the message, kept when the keyboard goes away.
     title: String,
-    /// The options a question offered, by button index.
+    /// The machine's name, for what the person is told to do there.
     #[serde(default)]
-    options: Vec<String>,
+    machine: String,
+}
+
+/// What a session's `started_from_ref` stands for: the chat to link to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct Origin {
+    chat_id: i64,
 }
 
 /// Registers `telegram-bot::attention::deliver` and `withdraw`.
@@ -67,6 +72,8 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let mut manifest = ChannelManifest::new(CHANNEL, "Telegram", "dm");
     manifest.deliver = "telegram-bot::attention::deliver".to_string();
     manifest.withdraw = "telegram-bot::attention::withdraw".to_string();
+    manifest.status = Some("telegram-bot::attention::status".to_string());
+    manifest.link = Some("telegram-bot::origin::link".to_string());
     let (for_deliver, for_withdraw) = (deps.clone(), deps.clone());
     channel::register(
         iii,
@@ -80,6 +87,84 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             async move { withdraw(&deps, req).await }
         },
     );
+    let for_status = deps.clone();
+    channel::register_status(iii, &manifest, move |_| {
+        let deps = for_status.clone();
+        async move { Ok(status(&deps).await) }
+    });
+    let for_link = deps.clone();
+    channel::register_link(iii, &manifest, move |req| {
+        let deps = for_link.clone();
+        async move { Ok(link(&deps, req).await) }
+    });
+}
+
+/// The bot's `@username`, from `getMe`.
+async fn bot_username(deps: &Deps) -> Option<String> {
+    telegram::get_me(deps)
+        .await
+        .ok()
+        .and_then(|me| me["username"].as_str().map(str::to_string))
+}
+
+/// `telegram-bot::attention::status`: ready when the identity can be proven (see
+/// [`identity_proven`]) and the bot answers; the account is the bot's `@name`.
+pub async fn status(deps: &Deps) -> StatusResponse {
+    let proven = identity_proven(&*deps.cfg().await);
+    let username = bot_username(deps).await;
+    StatusResponse {
+        ready: proven && username.is_some(),
+        account: username.map(|name| format!("@{name}")),
+        window: None,
+    }
+}
+
+fn origin_key(origin_ref: &str) -> String {
+    format!("origin:{origin_ref}")
+}
+
+/// Remembers what a `started_from_ref` stands for, so its chat can be linked.
+pub async fn remember_origin(deps: &Deps, origin_ref: &str, chat_id: i64) {
+    let timeout = Some(deps.cfg().await.timeout_ms);
+    let _ = state::set(
+        &deps.iii,
+        STATE_SCOPE,
+        &origin_key(origin_ref),
+        serde_json::to_value(Origin { chat_id }).unwrap_or(Value::Null),
+        timeout,
+    )
+    .await;
+}
+
+/// `telegram-bot::origin::link`: `https://t.me/<username>` when the chat has a
+/// public username, else the link to the chat with the bot; no url for an
+/// unknown ref.
+pub async fn link(deps: &Deps, req: LinkRequest) -> LinkResponse {
+    let timeout = Some(deps.cfg().await.timeout_ms);
+    let origin = state::get(
+        &deps.iii,
+        STATE_SCOPE,
+        &origin_key(&req.origin_ref),
+        timeout,
+    )
+    .await
+    .ok()
+    .and_then(|v| serde_json::from_value::<Origin>(v).ok());
+    let Some(origin) = origin else {
+        return LinkResponse { url: None };
+    };
+    let public = telegram::get_chat(deps, origin.chat_id)
+        .await
+        .ok()
+        .and_then(|chat| chat["username"].as_str().map(str::to_string))
+        .filter(|name| !name.is_empty());
+    let name = match public {
+        Some(name) => Some(name),
+        None => bot_username(deps).await,
+    };
+    LinkResponse {
+        url: name.map(|name| format!("https://t.me/{name}")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -134,7 +219,7 @@ pub async fn thread_button_allowed(deps: &Deps, from: Option<&TelegramUser>) -> 
 
 /// Said to whoever pressed an approval button that is not theirs.
 pub fn only_paired_text() -> &'static str {
-    ONLY_PAIRED
+    OWNER_ONLY
 }
 
 fn label_of(user: &TelegramUser) -> String {
@@ -165,26 +250,46 @@ fn data(action: &str, item_ref: &str) -> String {
 /// The message of an item (plain text) and its keyboard rows. Only what the
 /// `ChannelItem` carries is shown.
 fn compose(item: &ChannelItem) -> (String, Vec<Vec<(String, String)>>) {
+    let project = item.project.as_deref().unwrap_or("Other work");
+    let hidden_question = item.kind == "question" && item.question.is_none();
+    // These only inform: no buttons, whatever the item lists.
+    let informs = hidden_question || matches!(item.kind.as_str(), "terminal_wait" | "test");
     let mut lines = vec![match item.kind.as_str() {
         "approval" => format!("Approval needed from {}", item.who),
+        "question" if hidden_question => format!(
+            "{} in {project} asks you something. Answer it on {} or in iii cloud.",
+            item.who, item.machine
+        ),
         "question" => format!("{} has a question", item.who),
         "failure" => format!("{} failed", item.who),
         "orphan" => format!("{} lost its process", item.who),
+        "terminal_wait" => format!(
+            "{} waits for you in a terminal on {}.",
+            item.who, item.machine
+        ),
+        "test" => format!(
+            "A test from {}. Answers you send here come back to it.",
+            item.machine
+        ),
         _ => format!("{} needs you", item.who),
     }];
-    if let Some(function) = &item.function_id {
+    if let Some(function) = item
+        .function_id
+        .as_ref()
+        .filter(|_| item.kind == "approval")
+    {
         lines.push(function.clone());
     }
     let title = lines.join("\n");
-    let project = item.project.as_deref().unwrap_or("Other work");
+    if informs {
+        return (title, Vec::new());
+    }
     let mut text = format!("{title}\n{} · {project}", item.machine);
 
     let mut options = Vec::new();
     if let Some(question) = &item.question {
         text.push_str(&format!("\n\n{}", cut(&question.text, TEXT_LIMIT)));
         options = question.options.clone();
-    } else if item.kind == "question" {
-        text.push_str("\n\nOpen the Console to read and answer it.");
     }
 
     let mut rows: Vec<Vec<(String, String)>> = Vec::new();
@@ -268,7 +373,7 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
         chat_id,
         message_id,
         title: text,
-        options: req.item.question.map(|q| q.options).unwrap_or_default(),
+        machine: req.item.machine.clone(),
     };
     let timeout = Some(deps.cfg().await.timeout_ms);
     let stored = state::set(
@@ -300,14 +405,24 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     }
 }
 
-fn outcome_text(outcome: &str) -> &'static str {
-    match outcome {
+/// How the message ends: "Approved by you" where the person answered, "You
+/// answered <answer>" when the channel was told the answer, else "<Outcome> on <where>".
+fn resolved_line(req: &WithdrawRequest) -> String {
+    let here = req.resolved_in == "telegram";
+    if let Some(answer) = req.answer.as_deref().filter(|_| here) {
+        return format!("You answered {answer}");
+    }
+    let outcome = match req.outcome.as_str() {
         "approved" => "Approved",
         "denied" => "Denied",
         "answered" => "Answered",
         "dismissed" => "Dismissed",
         _ => "Closed",
+    };
+    if here && matches!(req.outcome.as_str(), "approved" | "denied") {
+        return format!("{outcome} by you");
     }
+    format!("{outcome} on {}", place_text(&req.resolved_in))
 }
 
 fn place_text(place: &str) -> String {
@@ -338,11 +453,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespo
         return Ok(WithdrawResponse {});
     };
     let first_line = record.title.lines().next().unwrap_or_default();
-    let text = format!(
-        "{first_line}\n{} in {}.",
-        outcome_text(&req.outcome),
-        place_text(&req.resolved_in)
-    );
+    let text = format!("{first_line}\n{}.", resolved_line(&req));
     let edited =
         telegram::edit_message_text(deps, record.chat_id, record.message_id, &text, None).await;
     let _ = telegram::edit_message_reply_markup(deps, record.chat_id, record.message_id).await;
@@ -366,13 +477,33 @@ async fn say(deps: &Deps, chat_id: i64, text: &str) {
     let _ = telegram::send_message(deps, chat_id, text, None, None).await;
 }
 
-/// Calls `channels::reply`; true when the control plane applied the answer.
-async fn applied(deps: &Deps, reply: &ChannelReply) -> bool {
+/// Calls `channels::reply`. `None` when the control plane applied the answer,
+/// else what to tell the person: it never names the item.
+async fn refusal(deps: &Deps, reply: &ChannelReply) -> Option<String> {
     match channel::reply(&deps.iii, reply).await {
-        Ok(answer) => answer.result == "applied",
+        Ok(answer) if answer.result == "applied" => None,
+        Ok(answer) if answer.reason.as_deref() == Some("level") => {
+            let timeout = Some(deps.cfg().await.timeout_ms);
+            let machine = state::get(
+                &deps.iii,
+                STATE_SCOPE,
+                &format!("channel:item:{}", reply.item_ref),
+                timeout,
+            )
+            .await
+            .ok()
+            .and_then(|v| serde_json::from_value::<Delivered>(v).ok())
+            .map(|r| r.machine)
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "your machine".to_string());
+            Some(format!(
+                "Turn on answers for this channel on {machine}: Activity › Sharing › Channels."
+            ))
+        }
+        Ok(_) => Some(OWNER_ONLY.to_string()),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            false
+            Some(OWNER_ONLY.to_string())
         }
     }
 }
@@ -419,6 +550,7 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
         action_id: "answer".to_string(),
         input: Some(ReplyInput {
             option: None,
+            option_index: None,
             text: Some(text.trim().to_string()),
         }),
         sender: ReplySender {
@@ -426,8 +558,8 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
             verified: true,
         },
     };
-    if !applied(deps, &reply).await {
-        say(deps, chat_id, NOT_YOU).await;
+    if let Some(refusal) = refusal(deps, &reply).await {
+        say(deps, chat_id, &refusal).await;
     }
     true
 }
@@ -463,11 +595,11 @@ pub fn is_channel_callback(data: &str) -> bool {
 
 /// A press on an item's button. The identity is the callback's own `from.id`.
 pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
-    let answer = |text: &'static str| async move {
-        let _ = telegram::answer_callback_query(deps, &cb.id, Some(text)).await;
+    let answer = |text: String| async move {
+        let _ = telegram::answer_callback_query(deps, &cb.id, Some(&text)).await;
     };
     if !identity_proven(&*deps.cfg().await) {
-        return answer("Not available: the bot's webhook has no secret.").await;
+        return answer("Not available: the bot's webhook has no secret.".to_string()).await;
     }
     let rest = cb
         .data
@@ -475,7 +607,7 @@ pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
         .and_then(|d| d.strip_prefix(DATA_PREFIX))
         .and_then(|d| d.split_once(':'));
     let Some((code, item_ref)) = rest else {
-        return answer("That button is not valid.").await;
+        return answer("That button is not valid.".to_string()).await;
     };
     let (action, option_index) = match code {
         "a" => ("approve", None),
@@ -486,29 +618,14 @@ pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
             .and_then(|n| n.parse::<usize>().ok())
         {
             Some(index) => ("answer", Some(index)),
-            None => return answer("That button is not valid.").await,
+            None => return answer("That button is not valid.".to_string()).await,
         },
     };
-    let mut input = None;
-    if let Some(index) = option_index {
-        let timeout = Some(deps.cfg().await.timeout_ms);
-        let record = state::get(
-            &deps.iii,
-            STATE_SCOPE,
-            &format!("channel:item:{item_ref}"),
-            timeout,
-        )
-        .await
-        .ok()
-        .and_then(|v| serde_json::from_value::<Delivered>(v).ok());
-        let Some(option) = record.and_then(|r| r.options.get(index).cloned()) else {
-            return answer("That request is closed.").await;
-        };
-        input = Some(ReplyInput {
-            option: Some(option),
-            text: None,
-        });
-    }
+    let input = option_index.map(|index| ReplyInput {
+        option: None,
+        option_index: Some(index as u32),
+        text: None,
+    });
     let sender = cb.from.as_ref().map(|user| user.id.to_string());
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),
@@ -520,10 +637,9 @@ pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
             id: sender.unwrap_or_default(),
         },
     };
-    if applied(deps, &reply).await {
-        answer("Sent").await;
-    } else {
-        answer(NOT_YOU).await;
+    match refusal(deps, &reply).await {
+        None => answer("Sent".to_string()).await,
+        Some(text) => answer(text).await,
     }
 }
 
@@ -593,7 +709,7 @@ mod tests {
     #[test]
     fn a_question_without_its_text_sends_the_person_to_the_console() {
         let (text, rows) = compose(&item("question"));
-        assert!(text.contains("Open the Console"));
+        assert!(text.contains("asks you something"));
         assert!(rows.is_empty());
     }
 
@@ -626,6 +742,45 @@ mod tests {
         assert!(!identity_proven(&cfg));
         cfg.updates = webhook(Some("s"));
         assert!(identity_proven(&cfg));
+    }
+
+    #[test]
+    fn the_resolved_line_says_you_here_and_where_elsewhere() {
+        let line = |outcome: &str, place: &str, answer: Option<&str>| {
+            resolved_line(&WithdrawRequest {
+                item_ref: "r_1".into(),
+                outcome: outcome.into(),
+                resolved_in: place.into(),
+                answer: answer.map(str::to_string),
+            })
+        };
+        assert_eq!(line("approved", "telegram", None), "Approved by you");
+        assert_eq!(line("denied", "telegram", None), "Denied by you");
+        assert_eq!(
+            line("answered", "telegram", Some("dev")),
+            "You answered dev"
+        );
+        assert_eq!(line("answered", "console", None), "Answered on the Console");
+        assert_eq!(line("approved", "slack", None), "Approved on Slack");
+    }
+
+    #[test]
+    fn a_terminal_wait_and_a_test_have_their_words_and_no_buttons() {
+        let mut wait = item("terminal_wait");
+        wait.who = "Claude Code".into();
+        wait.actions = vec![action("dismiss", "Dismiss")];
+        let (text, rows) = compose(&wait);
+        assert_eq!(
+            text,
+            "Claude Code waits for you in a terminal on Work laptop."
+        );
+        assert!(rows.is_empty());
+        let (text, rows) = compose(&item("test"));
+        assert_eq!(
+            text,
+            "A test from Work laptop. Answers you send here come back to it."
+        );
+        assert!(rows.is_empty());
     }
 
     #[test]

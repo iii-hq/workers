@@ -52,6 +52,14 @@ pub async fn edit_message_text(
     Ok(())
 }
 
+pub async fn get_me(deps: &Deps) -> Result<Value, Error> {
+    api_call(deps, "getMe", json!({})).await
+}
+
+pub async fn get_chat(deps: &Deps, chat_id: i64) -> Result<Value, Error> {
+    api_call(deps, "getChat", json!({ "chat_id": chat_id })).await
+}
+
 pub async fn delete_message(deps: &Deps, chat_id: i64, message_id: i64) -> Result<(), Error> {
     let body = json!({ "chat_id": chat_id, "message_id": message_id });
     api_call(deps, "deleteMessage", body).await?;

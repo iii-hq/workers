@@ -631,6 +631,16 @@ pub async fn respond_as(
     if state != "open" {
         return Err(remote("not_open", "This item is already closed."));
     }
+    // The person in a channel answers approvals and questions, nothing else (D55).
+    if by.origin == Origin::Channel
+        && !(matches!(kind.as_str(), "question")
+            || (kind == "approval" && matches!(request.action_id.as_str(), "approve" | "deny")))
+    {
+        return Err(remote(
+            "forbidden",
+            "A channel answers approvals and questions only.",
+        ));
+    }
     if source != "control-plane" {
         return forward(ctx, &request, &source, activity_id, &by).await;
     }
@@ -742,6 +752,31 @@ pub async fn respond_as(
                 .map_err(db)?
                 .ok_or_else(|| remote("not_found", "the activity is gone"))?;
             Ok(json!({ "status": "inspect", "explain": explain }))
+        }
+        ("action_required", "review")
+            if request
+                .item_id
+                .starts_with(crate::federation::chat::KEY_ITEM_PREFIX) =>
+        {
+            let key = request
+                .item_id
+                .trim_start_matches(crate::federation::chat::KEY_ITEM_PREFIX);
+            let shown = crate::federation::chat::review_key(&ctx.store, key)
+                .ok_or_else(|| remote("not_found", "no such browser key"))?;
+            Ok(json!({ "status": "inspect", "key": shown }))
+        }
+        ("action_required", "block")
+            if request
+                .item_id
+                .starts_with(crate::federation::chat::KEY_ITEM_PREFIX) =>
+        {
+            // A browser's chat key that arrived from iii cloud: the person says no (company view §3.1).
+            let key = request
+                .item_id
+                .trim_start_matches(crate::federation::chat::KEY_ITEM_PREFIX);
+            crate::federation::chat::set_blocked(ctx, key, true).await?;
+            close_and_tell(ctx, &request.item_id, &by, "resolved").await;
+            Ok(json!({ "status": "completed" }))
         }
         (_, "dismiss") => {
             close_and_tell(ctx, &request.item_id, &by, "dismissed").await;

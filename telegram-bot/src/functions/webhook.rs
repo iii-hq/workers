@@ -645,6 +645,7 @@ pub async fn send_user_message(
     })
     .await?;
 
+    crate::channel::remember_origin(deps, &origin_ref(chat_id), chat_id).await;
     deps.runtime
         .active_turns
         .insert(resp.session_id.clone(), resp.turn_id.clone());
