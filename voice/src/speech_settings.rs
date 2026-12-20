@@ -121,8 +121,8 @@ pub struct Preset {
     pub fallback: Fallback,
 
     /// A tag the provider reads as a direction (for example `[calm]`),
-    /// placed before each clause or sentence for the first entry this worker
-    /// renders only: a fallback voice reads the text without it.
+    /// placed before each clause or sentence, only for the first entry this
+    /// worker renders: a fallback voice reads the text without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<PresetTags>,
 }
