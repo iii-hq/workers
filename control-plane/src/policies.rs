@@ -90,7 +90,34 @@ fn refusal(rule: &Policy) -> Option<String> {
 /// The first rule that cannot be accepted. A configuration that fails here is
 /// not applied; the previous one stays in force (§6.5).
 pub fn validate(config: &PolicyConfig) -> Result<(), String> {
+    if let Some(why) = config
+        .channels
+        .iter()
+        .find_map(|(id, c)| channel_refusal(id, c))
+    {
+        return Err(why);
+    }
     config.policies.iter().find_map(refusal).map_or(Ok(()), Err)
+}
+
+/// A channel's level is `notify` or `answer`, and it receives only kinds that
+/// can reach a channel (company view §1.7).
+fn channel_refusal(id: &str, channel: &crate::config::ChannelSettings) -> Option<String> {
+    if !matches!(channel.level.as_str(), "notify" | "answer") {
+        return Some(format!(
+            "`channels.{id}.level` is `notify` or `answer`, not `{}`.",
+            channel.level
+        ));
+    }
+    channel
+        .kinds
+        .iter()
+        .find(|k| !crate::channels::KINDS.contains(&k.as_str()))
+        .map(|k| {
+            format!(
+                "`channels.{id}.kinds` has `{k}`: a channel receives `approval`, `question`, `action_required`, `failure` or `orphan`."
+            )
+        })
 }
 
 fn limit_of(when: &str, budget: &KindBudget) -> Option<f64> {
@@ -322,6 +349,28 @@ mod tests {
             ..PolicyConfig::default()
         };
         validate(&config).err()
+    }
+
+    #[test]
+    fn a_channel_has_a_known_level_and_known_kinds() {
+        let mut config = PolicyConfig::default();
+        config
+            .channels
+            .insert("slack".into(), crate::config::ChannelSettings::default());
+        assert_eq!(validate(&config), Ok(()));
+        config.channels.get_mut("slack").unwrap().level = "all".into();
+        assert!(
+            validate(&config)
+                .unwrap_err()
+                .contains("channels.slack.level")
+        );
+        config.channels.get_mut("slack").unwrap().level = "answer".into();
+        config.channels.get_mut("slack").unwrap().kinds = vec!["approval".into(), "chat".into()];
+        assert!(
+            validate(&config)
+                .unwrap_err()
+                .contains("channels.slack.kinds")
+        );
     }
 
     #[test]
