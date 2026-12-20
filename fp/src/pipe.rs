@@ -284,12 +284,14 @@ pub(crate) fn remote_scoped_step(function_id: &str) -> bool {
 /// exposes fp::pipe while denying shell::* could launder a scope through a
 /// non-harness call; shell-side caller verification is tracked follow-up.
 /// The provider contract's functions only the control plane calls.
-const ACTIVITY_PROVIDER_LEAVES: [&str; 5] = [
+const ACTIVITY_PROVIDER_LEAVES: [&str; 7] = [
     "::activities::command",
     "::activities::respond",
     "::activities::inspect",
     "::activities::snapshot",
     "::activities::start",
+    "::activities::message",
+    "::activities::transcript",
 ];
 
 pub(crate) fn forbidden_step(
@@ -401,7 +403,9 @@ fn forbidden_unprefixed_step(
     // The local control plane's person-only functions and the provider
     // contract's control-plane-only leaves (iii-permissions.yaml): a provider's
     // snapshot lists every project's activities, and command / respond /
-    // inspect / start act for the person.
+    // inspect / start / message act for the person; a transcript reads a
+    // conversation. New work, scoped conversations, the channels and the chat
+    // keys are the person's too.
     if matches!(
         function_id,
         "control-plane::attention::respond"
@@ -409,10 +413,14 @@ fn forbidden_unprefixed_step(
             | "control-plane::remote::execute"
             | "control-plane::resources::request"
             | "control-plane::resources::release"
+            | "control-plane::work::start"
+            | "control-plane::chat::open"
+            | "control-plane::federation::chat_keys"
             | "system::processes::stop"
-    ) || ACTIVITY_PROVIDER_LEAVES
-        .iter()
-        .any(|leaf| function_id.ends_with(leaf))
+    ) || function_id.starts_with("control-plane::channels::")
+        || ACTIVITY_PROVIDER_LEAVES
+            .iter()
+            .any(|leaf| function_id.ends_with(leaf))
     {
         return Some(
             "control-plane functions are not supported in a pipe — steps run with worker \
