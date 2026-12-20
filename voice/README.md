@@ -428,7 +428,7 @@ speech:
   default_language: en          # for text whose language cannot be told
   languages:
     en: { speak: english, transcribe: { final: openai::whisper-1 } }
-    de: { speak: deutsch, transcribe: { live: zipformer-en-20m, final: elevenlabs::scribe_v2 } }
+    de: { speak: deutsch, transcribe: { final: elevenlabs::scribe_v2 } }
   presets:
     english:
       label: English
@@ -449,33 +449,39 @@ speech:
   one. Otherwise, once any preset exists, it uses the preset of the call's
   `language`; with no `language` it detects the text's language among the
   configured languages that have a preset (character trigrams, no model
-  download). Text too short or mixed to tell, and a `language` without a
-  preset of its own, read with `default_language`'s preset. A call that names
-  a `voice` and no preset, or a record without presets, reads on `tts.backend`
-  exactly as before.
+  download). Text too short or mixed to tell reads with `default_language`'s
+  preset, or with the detector's best guess when there is no default; a
+  `language` without a preset of its own reads with `default_language`'s. A
+  call that names a `voice` and no preset, a record without presets, and text
+  with nothing to go on and no default read on `tts.backend` exactly as
+  before.
 - **The chain.** Each entry is a `router::speak` model and voice (the
   provider's default voice when absent); `settings` are sent along as
   `router::speak`'s `settings` and take effect where the router forwards them
   to the provider. Entries marked `where: device` are for clients that render
   the model themselves and are skipped by the worker. With `fallback: chain`
-  a failed entry hands over to the next; with `fail` the first entry is the
-  only one tried. The reply adds `preset`, `fell_back`, `language`, and the
-  router's `provider`, `model`, `voice` and `duration_secs`, plus `words`
-  (asked with `words: true`) and `characters_billed` when the router returns
-  them.
+  a failed entry hands over to the next; with `fail` the first entry the
+  worker renders is the only one tried. Each entry may take up to the
+  router's speak timeout. The reply adds `preset`, `fell_back`, `language`,
+  and the router's `provider`, `model`, `voice` and `duration_secs`, plus
+  `words` (asked with `words: true`) and `characters_billed` where the router
+  returns them.
 - **Tags** go before every sentence (`sentence`) or clause (`clause`) of the
-  text sent to the chain's first entry, for providers that read bracketed
-  directions; a fallback voice gets the text without them.
-- **Transcription.** On the `router` backend, `voice::transcribe` uses the
-  language's `transcribe.final` model in place of `stt.router.model`, so those
-  ids must be router models there.
+  text sent to the first entry the worker renders, for providers that read
+  bracketed directions; a fallback voice gets the text without them.
+- **Transcription.** On the `router` backend, `voice::transcribe` and the
+  second pass of dictated sentences use the `transcribe.final` model of the
+  call's language (or `stt.router.language`) in place of `stt.router.model`,
+  so those ids must be router models there.
 - **Changes are live and announced.** `voice::settings::set` replaces the
-  record and `voice::presets::set` / `remove` edit one preset; each raises
-  `version`, takes effect on the next call with no restart, and emits
-  `voice::on-settings-changed { version }`. A change made in Settings or with
-  `configuration::set` is announced too; when it did not raise `version`, the
-  worker raises it, so the version moves with every change. Pass `if_version` to refuse a write when the record changed
-  since you read it. An agent reads the record freely; its writes wait for a
+  record and `voice::presets::set` / `remove` edit one preset; a write that
+  changes something raises `version`, takes effect on the next call with no
+  restart, and emits `voice::on-settings-changed { version }`. Pass
+  `if_version` to refuse a write when the record changed since you read it.
+  A change made with `configuration::set` is announced too, and the worker
+  raises its version when it did not; when an older version is saved over a
+  newer one (a Settings form saving the copy it opened with), the newer
+  record is put back. An agent reads the record freely; its writes wait for a
   person (`iii-permissions.yaml`).
 
 ```bash
@@ -550,7 +556,7 @@ the `openai` backend with an empty `api_key`.
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
-| `voice::speak` | Generate audio for the requesting client to play. With presets set, reads with the named or the language's preset; `words: true` asks the router for word timings. On the `router` backend and with presets, `language` (BCP-47) and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
+| `voice::speak` | Generate audio for the requesting client to play. With presets set, reads with the named or the language's preset; `words: true` asks the router for word timings, where it returns them. On the `router` backend and with presets, `language` (BCP-47) and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |

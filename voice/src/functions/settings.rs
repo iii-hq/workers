@@ -64,9 +64,12 @@ impl SettingsStore {
             .version
     }
 
-    /// Whether `speech` differs from the record last announced.
-    fn differs(&self, speech: &SpeechSettings) -> bool {
-        *self.announced.lock().unwrap_or_else(|e| e.into_inner()) != *speech
+    /// The record last announced.
+    fn announced(&self) -> SpeechSettings {
+        self.announced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Emit `voice::on-settings-changed` when `speech` differs from the
@@ -197,11 +200,13 @@ pub async fn presets_get(state: &AppState, req: PresetsGetRequest) -> Result<Pre
 pub async fn set(state: &AppState, req: SetRequest) -> Result<WriteResponse, String> {
     let settings = req.settings;
     let next = write(state, req.if_version, move |speech| {
-        *speech = SpeechSettings {
+        let next = SpeechSettings {
             version: speech.version,
             ..settings
         };
-        Ok(true)
+        let changed = *speech != next;
+        *speech = next;
+        Ok(changed)
     })
     .await?;
     Ok(WriteResponse {
@@ -216,8 +221,9 @@ pub async fn presets_set(
     let id = req.id.trim().to_string();
     let preset = req.preset;
     let next = write(state, req.if_version, move |speech| {
+        let changed = speech.presets.get(&id) != Some(&preset);
         speech.presets.insert(id, preset);
-        Ok(true)
+        Ok(changed)
     })
     .await?;
     Ok(WriteResponse {
@@ -293,37 +299,103 @@ async fn write(
     change: impl FnOnce(&mut SpeechSettings) -> Result<bool, String>,
 ) -> Result<SpeechSettings, String> {
     let _guard = state.settings.write.lock().await;
+    write_locked(state, if_version, change).await
+}
+
+/// [`write`] for a caller that holds the write lock.
+async fn write_locked(
+    state: &AppState,
+    if_version: Option<u64>,
+    change: impl FnOnce(&mut SpeechSettings) -> Result<bool, String>,
+) -> Result<SpeechSettings, String> {
     let raw = crate::configuration::get_raw_value(&state.iii).await?;
     let floor = state.settings.floor();
-    let Some((value, _)) = change_entry(raw, if_version, floor, change)? else {
+    let Some((value, next)) = change_entry(raw, if_version, floor, change)? else {
         return Ok(state.cfg.read().await.speech.clone());
     };
     crate::configuration::set_value(&state.iii, value).await?;
     // Live now, not only once the configuration worker's update arrives,
-    // and announced as the worker reads it.
-    let cfg = crate::configuration::fetch_config(&state.iii).await?;
-    let speech = cfg.speech.clone();
-    crate::configuration::apply_config(&state.cfg, cfg).await;
-    state.settings.announce(&state.emitter, &speech).await;
-    Ok(speech)
+    // and announced as the worker reads it. The write is stored either way.
+    match crate::configuration::fetch_config(&state.iii).await {
+        Ok(cfg) => {
+            let speech = cfg.speech.clone();
+            crate::configuration::apply_config(&state.cfg, cfg).await;
+            state.settings.announce(&state.emitter, &speech).await;
+            Ok(speech)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "speech settings stored; reading them back failed");
+            Ok(next)
+        }
+    }
 }
 
-/// After the configuration reloads: announce a changed record. A change
-/// made around these functions (in Settings, or with `configuration::set`)
-/// that did not raise the version gets a raised one written back first, so
-/// the version moves with every change and `if_version` keeps meaning
-/// "nothing changed since I read it".
-pub async fn on_reload(state: &AppState, speech: &SpeechSettings) {
-    if !state.settings.differs(speech) {
-        return;
+/// What a configuration reload means for the speech settings record.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReloadAction {
+    /// The record is the one last announced.
+    Nothing,
+    /// A newer record: announce it.
+    Announce,
+    /// Changed without raising the version (with `configuration::set`, say):
+    /// raise it so the version moves with every change.
+    Raise,
+    /// An older version came back (a Settings form saving the copy it opened
+    /// with): put the announced record back, so a change made meanwhile
+    /// through these functions is not lost.
+    Restore,
+}
+
+pub fn reload_action(announced: &SpeechSettings, loaded: &SpeechSettings) -> ReloadAction {
+    if loaded == announced {
+        ReloadAction::Nothing
+    } else if loaded.version > announced.version {
+        ReloadAction::Announce
+    } else if loaded.version == announced.version {
+        ReloadAction::Raise
+    } else {
+        ReloadAction::Restore
     }
-    if speech.version > state.settings.floor() {
-        state.settings.announce(&state.emitter, speech).await;
-        return;
-    }
-    if let Err(e) = write(state, None, |_| Ok(true)).await {
-        tracing::warn!(error = %e, "could not raise the speech settings version; announcing as stored");
-        state.settings.announce(&state.emitter, speech).await;
+}
+
+/// After the configuration reloads, decide on the record the worker now
+/// holds (read again under the write lock, so a reload that lost a race
+/// with a write decides on the newest record) and act on it.
+pub async fn on_reload(state: &AppState) {
+    let _guard = state.settings.write.lock().await;
+    let cfg = match crate::configuration::fetch_config(&state.iii).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            tracing::warn!(error = %e, "speech settings reload: could not read the configuration");
+            return;
+        }
+    };
+    let loaded = cfg.speech.clone();
+    crate::configuration::apply_config(&state.cfg, cfg).await;
+    let announced = state.settings.announced();
+    let result = match reload_action(&announced, &loaded) {
+        ReloadAction::Nothing => return,
+        ReloadAction::Announce => {
+            state.settings.announce(&state.emitter, &loaded).await;
+            return;
+        }
+        ReloadAction::Raise => write_locked(state, None, |_| Ok(true)).await,
+        ReloadAction::Restore => {
+            tracing::warn!(
+                stored = loaded.version,
+                announced = announced.version,
+                "an older speech settings record was saved over a newer one; restoring the newer one"
+            );
+            write_locked(state, None, move |speech| {
+                *speech = announced;
+                Ok(true)
+            })
+            .await
+        }
+    };
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "could not write the speech settings back; announcing as stored");
+        state.settings.announce(&state.emitter, &loaded).await;
     }
 }
 
@@ -407,6 +479,29 @@ mod tests {
             change_entry(Value::Null, None, 0, |_| Ok(false))
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_reload_is_announced_raised_or_restored() {
+        let at = |version: u64, speed: f64| SpeechSettings {
+            version,
+            speed,
+            ..SpeechSettings::default()
+        };
+        let announced = at(5, 1.0);
+        assert_eq!(
+            reload_action(&announced, &at(5, 1.0)),
+            ReloadAction::Nothing
+        );
+        assert_eq!(
+            reload_action(&announced, &at(6, 1.0)),
+            ReloadAction::Announce
+        );
+        assert_eq!(reload_action(&announced, &at(5, 1.2)), ReloadAction::Raise);
+        assert_eq!(
+            reload_action(&announced, &at(4, 1.2)),
+            ReloadAction::Restore
         );
     }
 

@@ -216,7 +216,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let state = reload_state.clone();
             tokio::spawn(async move {
                 // A speech settings change made in Settings is announced too.
-                functions::settings::on_reload(&state, &cfg.speech).await;
+                functions::settings::on_reload(&state).await;
                 if let Some(loaded) = engine.current().await
                     && loaded.key != LoadKey::from_config(&cfg)
                 {

@@ -443,7 +443,7 @@ mod tests {
             "speed": 1.0,
             "languages": {
                 "en": { "speak": "english", "transcribe": { "final": "openai::whisper-1" } },
-                "de": { "speak": "deutsch", "transcribe": { "live": "zipformer-en-20m", "final": "elevenlabs::scribe_v2", "cleanup": "tidy" } }
+                "de": { "speak": "deutsch", "transcribe": { "live": "provider::streaming-de", "final": "elevenlabs::scribe_v2", "cleanup": "tidy" } }
             },
             "presets": {
                 "english": {
