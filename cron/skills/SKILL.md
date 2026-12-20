@@ -111,7 +111,8 @@ change a schedule that may be a person's, so the person is asked.
 
 `cron::schedules::run { id }` runs one now; `cron::runs::list { id }` says how
 its runs went: `failed` and `blocked` carry the reason in `error`, and
-`interrupted` means nobody knows whether the target did its work.
+`interrupted` means nobody knows whether the target did its work: look before
+running it again.
 
 ### See what is scheduled
 

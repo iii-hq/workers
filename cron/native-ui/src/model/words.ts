@@ -123,6 +123,8 @@ export const markOf = (status: RunStatus): MarkState =>
 export const toneOf = (status: RunStatus): Tone =>
   isBad(status) ? 'danger' : status === 'ok' ? 'success' : status === 'running' ? 'accent' : 'muted'
 
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1).replace(/\.$/, '')
+
 /** Why a run did not go well, or how it went, in a sentence or two. */
 export function noteOf(run: Run, clock: Clock): string {
   const times =
@@ -131,7 +133,7 @@ export function noteOf(run: Run, clock: Clock): string {
     case 'blocked':
       return `The agent that made this schedule may not make this call any more: ${run.error ?? 'the harness refused it'}. Nothing was called.`
     case 'interrupted':
-      return 'The engine or the cron worker stopped before the answer. It may have done its work; it is not run again by itself.'
+      return `${sentence(run.error ?? 'the engine or the cron worker stopped before the answer')}. It may have done its work or not, and is not run again by itself.`
     case 'skipped':
       return run.error ?? `The run before it was still going${times}.`
     case 'missed':

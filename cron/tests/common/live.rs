@@ -184,6 +184,10 @@ impl Live {
     }
 
     pub async fn connect(&self, name: &str) -> Arc<IIIClient> {
+        self.connect_in(name, None).await
+    }
+
+    pub async fn connect_in(&self, name: &str, namespace: Option<&str>) -> Arc<IIIClient> {
         let iii = Arc::new(register_worker(
             &self.url(),
             InitOptions {
@@ -191,6 +195,7 @@ impl Live {
                     name: name.to_string(),
                     ..WorkerMetadata::default()
                 }),
+                namespace: namespace.map(str::to_string),
                 ..InitOptions::default()
             },
         ));

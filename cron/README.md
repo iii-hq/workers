@@ -195,7 +195,7 @@ iii call cron::schedules::create --json '{
 | `running`, `ok` | |
 | `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
-| `interrupted` | This worker or the engine stopped before the answer. The target may have done its work or not. |
+| `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
 | `skipped` | The fire came while the run before it was in progress. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
 
@@ -217,8 +217,8 @@ once says so by its own means, or is run again by hand.
 |---|---|
 | This worker, or the engine | The schedules are on disk and are read at the next start. A run in progress becomes `interrupted`. |
 | State, or it starts late | Schedules in code do not notice. `store` is `starting`, then `none` after half a minute. A saved schedule's fire waits a minute for it, and is `missed` after that. |
-| The target's worker | The run is `failed`. A run that makes up for missed ones waits a minute for it first: after a restart, workers come back one by one. |
-| The harness, for a schedule an agent made | The run is `failed`. It is never called unchecked. |
+| The target's worker | A run that finds it gone is `failed`; one it leaves halfway is `interrupted`. A run that makes up for missed ones waits a minute for it first: after a restart, workers come back one by one. |
+| The harness, for a schedule an agent made | A run that finds it gone is `failed`, and nothing is called: never unchecked. One it leaves halfway is `interrupted`: the harness had perhaps made the call. |
 
 **`durable`** is `false` when State keeps everything in memory
 (`store_method: in_memory`): the schedules end with it. A State from before it
@@ -236,6 +236,12 @@ agent's permissions again and makes the call. The authority follows the target: 
 change to anything else keeps it, whoever makes the change; another target
 brings its own, or none; `authority: null` drops it. Answers say `{ via }` and
 never the grant. Only a schedule without one can start an agent.
+
+For those schedules the cron worker must be in the harness's namespace: the
+harness answers only the connection that serves `cron::schedules::create` there,
+by the caller the engine names (iii 0.26 does). Elsewhere an agent cannot save
+one, and a run of one saved before is `failed` with that reason. Schedules
+without an `authority` run in any namespace.
 
 ### Reading the schedules
 
@@ -277,9 +283,9 @@ from before `since`. Behind now, a saved schedule's are the runs it made, and
 
 `cron::schedules::preview { expression, timezone?, count?, except?,
 viewer_timezone? }` answers `{ clock, fires, description, per_day, clashes }`:
-the next `count` fires (default 5) and, as `{ id, name?, at }`, the schedules
-that start in the same second as one of them. What fires 24 times a day or
-more is always starting with something and takes no part in `clashes`.
+the next `count` fires (default 5) and, as `{ id, origin, name?, owner, at }`,
+the schedules that start in the same second as one of them. What fires 24 times
+a day or more is always starting with something and takes no part in `clashes`.
 
 | Code | When |
 |---|---|

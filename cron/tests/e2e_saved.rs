@@ -25,6 +25,8 @@ const SYNC: &str = "acme::sync";
 struct Seen {
     input: Value,
     trace_id: String,
+    /// The connection that called, as the engine names it.
+    caller: Option<String>,
 }
 
 type Calls = Arc<Mutex<Vec<Seen>>>;
@@ -46,7 +48,14 @@ fn serve(iii: &IIIClient, function_id: &str, delay: Duration, answer: Value) -> 
                 .span_context()
                 .trace_id()
                 .to_string();
-            seen.lock().unwrap().push(Seen { input, trace_id });
+            let caller = iii_sdk::current_invocation()
+                .and_then(|ctx| ctx.caller)
+                .and_then(|caller| caller.worker_id);
+            seen.lock().unwrap().push(Seen {
+                input,
+                trace_id,
+                caller,
+            });
             let answer = answer.clone();
             async move {
                 tokio::time::sleep(delay).await;
@@ -208,7 +217,11 @@ async fn a_saved_schedule_runs_and_says_how_it_went() {
         .expect("get");
     assert_eq!(got["schedule"]["enabled"], false);
     assert!(got["schedule"].get("next_at").is_none());
-    call(&acme, "cron::schedules::resume", json!({ "id": id }))
+    let stale = json!({ "id": id, "revision": 2 });
+    let stale = call(&acme, "cron::schedules::resume", stale).await;
+    refused_with(stale, "REVISION_CONFLICT");
+    let read = json!({ "id": id, "revision": got["schedule"]["revision"] });
+    call(&acme, "cron::schedules::resume", read)
         .await
         .expect("resume");
     let deleted = call(&acme, "cron::schedules::delete", json!({ "id": id })).await;
@@ -560,6 +573,50 @@ async fn an_agents_schedule_never_runs_without_the_harness() {
         .expect("list");
     assert!(!listed.to_string().contains("g-1"));
 
+    // One in another namespace cannot check it either, and the run says so.
+    let elsewhere = live.connect_in("harness", Some("elsewhere")).await;
+    let reached = serve(
+        &elsewhere,
+        "harness::schedules::fire",
+        Duration::ZERO,
+        json!({ "status": "ok" }),
+    );
+    live.until("it says where the harness is", || async {
+        let _ = call(&acme, "cron::schedules::run", json!({ "id": id })).await;
+        runs(&acme, id)
+            .await
+            .to_string()
+            .contains("is in another namespace (elsewhere)")
+    })
+    .await;
+    elsewhere.shutdown_async().await;
+    assert_eq!(count(&reached), 0);
+
+    // One that stops halfway may have made the call: nobody makes it again.
+    let harness = live.connect("harness").await;
+    let halfway = serve(
+        &harness,
+        "harness::schedules::fire",
+        Duration::from_secs(60),
+        Value::Null,
+    );
+    live.until("the harness is asked", || async {
+        let _ = call(&acme, "cron::schedules::run", json!({ "id": id })).await;
+        count(&halfway) == 1
+    })
+    .await;
+    harness.shutdown_async().await;
+    live.until("it was interrupted", || async {
+        total(&acme, id, "interrupted").await == 1
+    })
+    .await;
+    let cut = runs(&acme, id).await["runs"][0].clone();
+    assert_eq!(cut["status"], "interrupted");
+    assert_eq!(
+        cut["error"],
+        "the harness stopped in the middle of this run: what it calls may have run or not"
+    );
+
     // The harness's side, as the contract has it.
     let harness = live.connect("harness").await;
     let answer = json!({ "status": "blocked", "error": "acme::sync needs a person's approval" });
@@ -589,6 +646,22 @@ async fn an_agents_schedule_never_runs_without_the_harness() {
         (&json!(SYNC), &json!({ "full": true }))
     );
     assert!(fire["scheduled_at"].is_i64() && fire["timeout_ms"] == 600_000);
+    // It answers only the connection that serves `create`, so the engine must
+    // name this worker's own.
+    let cron = call(&acme, "engine::workers::info", json!({ "name": "cron" }))
+        .await
+        .expect("info");
+    assert_eq!(
+        json!(fires.lock().unwrap()[0].caller),
+        cron["worker"]["id"],
+        "{cron}"
+    );
+    let serves = cron["functions"].as_array().unwrap();
+    assert!(
+        serves
+            .iter()
+            .any(|function| function["function_id"] == "cron::schedules::create")
+    );
 
     // A person takes it over.
     let taken = call(

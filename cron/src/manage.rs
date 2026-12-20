@@ -46,8 +46,9 @@ pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { 
 pub const PAUSE_DESCRIPTION: &str =
     "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }.";
 
-pub const RESUME_DESCRIPTION: &str = "Have a paused schedule fire again, from its next time on: { id } -> { schedule, durable }. \
-     What passed while it was paused was not missed.";
+pub const RESUME_DESCRIPTION: &str = "Have a paused schedule fire again, from its next time on: { id, revision? } -> { schedule, \
+     durable }. What passed while it was paused was not missed. With revision, it fails with \
+     REVISION_CONFLICT when the schedule changed since it was read.";
 
 pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: { id } -> { deleted: true, id }. A run in progress \
      goes on.";
@@ -187,6 +188,20 @@ pub struct UpdateRequest {
 pub struct IdRequest {
     /// The schedule's id.
     pub id: String,
+    /// Written by the harness for an agent's call.
+    #[serde(default)]
+    pub authority: Option<Authority>,
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ResumeRequest {
+    /// The schedule's id.
+    pub id: String,
+    /// The revision it was read at: refused when it is another by now.
+    #[serde(default)]
+    pub revision: Option<u64>,
     /// Written by the harness for an agent's call.
     #[serde(default)]
     pub authority: Option<Authority>,
@@ -460,10 +475,10 @@ pub fn register(
         serve!(
             RESUME_FN,
             RESUME_DESCRIPTION,
-            |manager, request: IdRequest| {
+            |manager, request: ResumeRequest| {
                 let written = manager
                     .keeper
-                    .resume(&request.id, request.authority)
+                    .resume(&request.id, request.revision, request.authority)
                     .await?;
                 manager.answer(written, request.viewer_timezone.as_deref())
             }

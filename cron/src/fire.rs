@@ -14,6 +14,12 @@ const HARNESS_SEND_FN: &str = "harness::send";
 const HARNESS_STATUS_FN: &str = "harness::status";
 pub const FUNCTION_INFO_FN: &str = "engine::functions::info";
 
+/// What the engine answers for a call whose worker went away before its own
+/// answer.
+const WORKER_GONE: &str = "invocation_stopped";
+/// What the harness answers a caller it does not take for the cron worker.
+const HARNESS_REFUSAL: &str = "harness/invalid_request";
+
 /// The harness bounds the target's call itself: cron waits a little longer,
 /// for its answer about it.
 const HARNESS_MARGIN: Duration = Duration::from_secs(15);
@@ -166,12 +172,7 @@ impl Firing<'_> {
             .traced(self.run_id);
         let answer = match bus.call(call).await {
             Ok(answer) => answer,
-            Err(Error::Timeout) => return Outcome::Failed(no_answer(self.timeout())),
-            Err(error) => {
-                return Outcome::Failed(format!(
-                    "the harness could not check this run, so nothing was called: {error}"
-                ));
-            }
+            Err(error) => return unchecked(&error, self.timeout()),
         };
         let why = || match &answer["error"] {
             Value::String(error) => error.clone(),
@@ -272,12 +273,51 @@ fn ended(status: &Value) -> Option<Outcome> {
     }
 }
 
+/// How a call to a target ended that gave no answer of its own.
 fn failed(error: &Error, timeout: Duration) -> Outcome {
     match error {
         Error::Timeout => Outcome::Failed(no_answer(timeout)),
         Error::NotConnected => Outcome::Interrupted("the engine is not there".to_string()),
+        Error::Remote { code, .. } if code == WORKER_GONE => {
+            Outcome::Interrupted("its worker stopped before the answer".to_string())
+        }
         Error::Remote { code, message, .. } => Outcome::Failed(format!("{code}: {message}")),
         error => Outcome::Failed(error.to_string()),
+    }
+}
+
+/// How a run ended that the harness gave no answer for. It makes the call to
+/// the target itself, so only an answer from before that call says that
+/// nothing was called.
+fn unchecked(error: &Error, timeout: Duration) -> Outcome {
+    let nothing = |why: String| Outcome::Failed(format!("{why}. Nothing was called"));
+    match error {
+        Error::Timeout => Outcome::Failed(no_answer(timeout)),
+        Error::NotConnected => Outcome::Interrupted("the engine is not there".to_string()),
+        Error::Remote { code, message, .. } if code == "function_not_found" => {
+            // The engine names the namespaces that do have it.
+            nothing(match message.split_once("registered in namespace(s): ") {
+                Some((_, others)) => format!(
+                    "the harness that checks an agent's schedule is in another namespace ({}): \
+                     the cron worker must be in the same one",
+                    others.trim_end_matches('.')
+                ),
+                None => "there is no harness to check this agent's schedule".to_string(),
+            })
+        }
+        Error::Remote { code, message, .. } if code == HARNESS_REFUSAL => nothing(format!(
+            "the harness does not take this run from here ({message}): the cron worker must be in \
+             its namespace, and the only one there"
+        )),
+        error => {
+            let why = match error {
+                Error::Remote { code, .. } if code == WORKER_GONE => "the harness stopped".into(),
+                error => format!("the harness gave no answer ({error})"),
+            };
+            Outcome::Interrupted(format!(
+                "{why} in the middle of this run: what it calls may have run or not"
+            ))
+        }
     }
 }
 
@@ -476,6 +516,53 @@ mod tests {
             outcome,
             Outcome::Failed("INVALID_REQUEST: no model".to_string())
         );
+    }
+
+    /// Only an answer from before the target is called may say that nothing
+    /// was: for any other the target may have run.
+    #[test]
+    fn a_harness_that_does_not_answer_may_have_made_the_call() {
+        let remote = |code: &str, message: &str| Error::Remote {
+            code: code.to_string(),
+            message: message.to_string(),
+            stacktrace: None,
+        };
+        let ended = |error: Error| unchecked(&error, Duration::from_secs(60));
+        for (error, why) in [
+            (
+                remote(
+                    "function_not_found",
+                    "Function harness::schedules::fire not found in namespace default.",
+                ),
+                "there is no harness to check this agent's schedule. Nothing was called",
+            ),
+            (
+                remote(
+                    "function_not_found",
+                    "Function harness::schedules::fire not found in namespace jobs. It is registered in namespace(s): acme, default.",
+                ),
+                "the harness that checks an agent's schedule is in another namespace (acme, default): \
+                 the cron worker must be in the same one. Nothing was called",
+            ),
+            (
+                remote("harness/invalid_request", "only cron may call it"),
+                "the harness does not take this run from here (only cron may call it): the cron \
+                 worker must be in its namespace, and the only one there. Nothing was called",
+            ),
+            (Error::Timeout, "no answer after 1 min"),
+        ] {
+            assert_eq!(ended(error), Outcome::Failed(why.to_string()));
+        }
+        for error in [
+            remote("invocation_stopped", "Invocation stopped"),
+            remote("invocation_failed", "a handler that panicked"),
+            Error::WebSocket("reset".to_string()),
+        ] {
+            let Outcome::Interrupted(why) = ended(error) else {
+                panic!("it may have run");
+            };
+            assert!(why.ends_with("what it calls may have run or not"), "{why}");
+        }
     }
 
     #[test]

@@ -278,6 +278,20 @@ fn refuse<T>(code: &'static str, message: impl Into<String>) -> Outcomes<T> {
     })
 }
 
+/// Refuses a change made over another revision than the stored one.
+fn same_revision(stored: &Definition, read: Option<u64>) -> Outcomes<()> {
+    match read {
+        Some(read) if read != stored.revision => refuse(
+            codes::REVISION_CONFLICT,
+            format!(
+                "the schedule changed meanwhile: it is at revision {}, not {read}",
+                stored.revision
+            ),
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn not_found<T>(id: &str) -> Outcomes<T> {
     refuse(
         codes::SCHEDULE_NOT_FOUND,
@@ -1028,17 +1042,7 @@ impl Keeper {
     ) -> Outcomes<Written> {
         let sent = wanted.authority.clone().flatten();
         self.edit(id, "updated", sent.as_ref(), |stored| {
-            if let Some(revision) = revision
-                && revision != stored.revision
-            {
-                return refuse(
-                    codes::REVISION_CONFLICT,
-                    format!(
-                        "the schedule changed meanwhile: it is at revision {}, not {revision}",
-                        stored.revision
-                    ),
-                );
-            }
+            same_revision(stored, revision)?;
             stored.changed(wanted.clone(), Utc::now())
         })
         .await
@@ -1051,8 +1055,14 @@ impl Keeper {
         .await
     }
 
-    pub async fn resume(self: &Arc<Self>, id: &str, sent: Option<Authority>) -> Outcomes<Written> {
+    pub async fn resume(
+        self: &Arc<Self>,
+        id: &str,
+        revision: Option<u64>,
+        sent: Option<Authority>,
+    ) -> Outcomes<Written> {
         self.edit(id, "resumed", sent.as_ref(), |stored| {
+            same_revision(stored, revision)?;
             let on = Wanted {
                 enabled: Some(true),
                 ..Wanted::default()

@@ -201,7 +201,7 @@ impl Bus for Wire {
                 let state = *lock(&world.state);
                 return match state {
                     StateIs::Up => world.answer_of_state(&id, &call.payload),
-                    StateIs::Away => Err(remote("FUNCTION_NOT_FOUND", "no state worker")),
+                    StateIs::Away => Err(remote("function_not_found", "no state worker")),
                     StateIs::Mute => {
                         let _ = world.answer_of_state(&id, &call.payload);
                         Err(Error::Timeout)
@@ -219,7 +219,7 @@ impl Bus for Wire {
             lock(&world.calls).push(call.clone());
             let target = lock(&world.targets).get(&id).cloned();
             let Some(target) = target else {
-                return Err(remote("FUNCTION_NOT_FOUND", &format!("no function {id}")));
+                return Err(remote("function_not_found", &format!("no function {id}")));
             };
             let (delay, answer) = target(nth);
             let answered = tokio::time::timeout(call.timeout, tokio::time::sleep(delay)).await;
@@ -425,7 +425,7 @@ async fn a_target_that_is_not_there_is_a_failed_run() {
     keeper.run_now(&id, None).await.unwrap();
     until("it failed", || log(&keeper, &id).totals.failed == 1).await;
     let error = log(&keeper, &id).runs[0].error.clone().unwrap();
-    assert!(error.contains("FUNCTION_NOT_FOUND"), "{error}");
+    assert!(error.contains("function_not_found"), "{error}");
     keeper.shutdown();
 }
 
@@ -583,7 +583,7 @@ async fn nothing_was_missed_while_it_was_paused_or_had_other_times() {
     };
     let id = left_behind(&world, paused, TimeDelta::hours(5), None);
     let keeper = start(&world).await;
-    keeper.resume(&id, None).await.unwrap();
+    keeper.resume(&id, None, None).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*log(&keeper, &id), Log::of(&id));
     assert!(world.calls_of(SYNC).is_empty());
@@ -945,6 +945,17 @@ async fn a_change_is_made_over_the_revision_it_was_read_at() {
         (definition.name.as_str(), definition.revision),
         ("Orders", 2)
     );
+    // Nor does one resume what it did not read, paused or not.
+    for paused in [false, true] {
+        let late = keeper.resume(&id, Some(1), None).await;
+        assert_eq!(code(late), codes::REVISION_CONFLICT);
+        assert_eq!(keeper.get(&id).unwrap().definition.enabled, !paused);
+        if !paused {
+            keeper.pause(&id, None).await.unwrap();
+        }
+    }
+    let resumed = keeper.resume(&id, Some(3), None).await.ok().unwrap();
+    assert!(resumed.kept.definition.enabled);
     let changes: Vec<_> = world
         .events_of(ON_SCHEDULE_CHANGED_FN)
         .into_iter()
@@ -956,6 +967,8 @@ async fn a_change_is_made_over_the_revision_it_was_read_at() {
             (json!("ready"), Value::Null),
             (json!("created"), json!(1)),
             (json!("updated"), json!(2)),
+            (json!("paused"), json!(3)),
+            (json!("resumed"), json!(4)),
         ]
     );
     keeper.shutdown();
@@ -1100,7 +1113,7 @@ async fn what_the_harness_refuses_is_blocked_and_its_absence_fails() {
         ),
         (failed, RunStatus::Failed, "disk is full"),
         (odd, RunStatus::Failed, "harness::schedules::fire answered"),
-        (absent, RunStatus::Failed, "so nothing was called"),
+        (absent, RunStatus::Failed, "Nothing was called"),
     ] {
         let keeper = start(&world).await;
         let id = create(&keeper, by_an_agent(HOURLY)).await;
@@ -1110,6 +1123,52 @@ async fn what_the_harness_refuses_is_blocked_and_its_absence_fails() {
         assert_eq!(run.status, status);
         assert!(run.error.as_deref().unwrap().contains(why), "{run:?}");
         assert!(world.calls_of(SYNC).is_empty());
+        keeper.shutdown();
+    }
+}
+
+/// Whatever serves the call goes away before it answers: the work may be
+/// done, so nothing makes the call again, not even a schedule that makes up
+/// for what it missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_worker_went_away_is_interrupted_and_not_made_again() {
+    let gone = || Err(("invocation_stopped", "Invocation stopped"));
+    let harness = with_harness("ok", None);
+    harness.serves(crate::fire::HARNESS_FIRE_FN, Duration::ZERO, gone());
+    let target = World::new();
+    target.serves(SYNC, Duration::ZERO, gone());
+    let of_a_person = |expression: &str| wanted(expression);
+    for (world, wanted, called, why) in [
+        (
+            harness,
+            by_an_agent as fn(&str) -> Wanted,
+            crate::fire::HARNESS_FIRE_FN,
+            "the harness stopped in the middle of this run: what it calls may have run or not",
+        ),
+        (
+            target,
+            of_a_person,
+            SYNC,
+            "its worker stopped before the answer",
+        ),
+    ] {
+        let keeper = start(&world).await;
+        let makes_up = Wanted {
+            missed: Some(Missed::RunOnce),
+            ..wanted(HOURLY)
+        };
+        let id = create(&keeper, makes_up).await;
+        keeper.run_now(&id, None).await.unwrap();
+        until("it ended", || !log(&keeper, &id).runs.is_empty()).await;
+        let run = log(&keeper, &id).runs[0].clone();
+        assert_eq!(run.status, RunStatus::Interrupted);
+        assert_eq!(run.error.as_deref(), Some(why));
+        keeper.shutdown();
+        // The next start finds it ended, and leaves it so.
+        let keeper = start(&world).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(log(&keeper, &id).runs.len(), 1);
+        assert_eq!(world.calls_of(called).len(), 1);
         keeper.shutdown();
     }
 }
@@ -1205,7 +1264,10 @@ async fn pausing_resuming_and_running_keep_the_authority() {
         lock(&world.calls).clear();
         keeper.pause(&id, Some(grant("pauses"))).await.unwrap();
         assert_eq!(of(&world).as_deref(), stored);
-        keeper.resume(&id, Some(grant("resumes"))).await.unwrap();
+        keeper
+            .resume(&id, None, Some(grant("resumes")))
+            .await
+            .unwrap();
         assert_eq!(of(&world).as_deref(), stored);
         until("the two new ones are released", || {
             released(&world) == ["pauses", "resumes"]
@@ -1264,7 +1326,7 @@ async fn a_target_change_racing_a_resume_never_mixes_them_up() {
         };
         let (a, b, c, d) = tokio::join!(
             keeper.update(&id, None, retarget),
-            keeper.resume(&id, Some(grant("resumes"))),
+            keeper.resume(&id, None, Some(grant("resumes"))),
             keeper.update(&id, None, back),
             pause,
         );

@@ -55,9 +55,10 @@ pub const FIRES_DESCRIPTION: &str = "When each schedule fires in [from, to) (epo
      window and did not simply go well, [{ id, at, status, count?, until? }].";
 
 pub const PREVIEW_DESCRIPTION: &str = "What an expression would do, read in a timezone (default \
-     UTC): { clock, fires: [ms], description, per_day, clashes: [{ id, name?, at }] }, the next \
-     count fires (default 5) and the schedules that start in the same second as one of them. \
-     Creates nothing. INVALID_CRON_EXPRESSION when it does not parse or never fires again.";
+     UTC): { clock, fires: [ms], description, per_day, clashes: [{ id, origin, name?, owner, at \
+     }] }, the next count fires (default 5) and the schedules that start in the same second as \
+     one of them. Creates nothing. INVALID_CRON_EXPRESSION when it does not parse or never fires \
+     again.";
 
 /// The harness's delivery hop, the target of every observer an agent makes.
 const HARNESS_DELIVER_FN: &str = "harness::observer::deliver";
@@ -422,8 +423,10 @@ pub struct PreviewResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Clash {
     pub id: String,
+    pub origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    pub owner: Owner,
     /// Epoch ms.
     pub at: i64,
 }
@@ -1171,7 +1174,9 @@ impl Previewed {
                 let at = self.fires.iter().find(|fire| other.runs_at(**fire))?;
                 Some(Clash {
                     id: other.id.clone(),
+                    origin: other.origin,
                     name: other.name.clone(),
+                    owner: other.owner.clone(),
                     at: at.timestamp_millis(),
                 })
             })
@@ -1718,6 +1723,11 @@ mod tests {
         assert_eq!(previewed.fires, [nine(21), nine(22), nine(23)]);
         assert_eq!(previewed.clock.timezone, "America/Sao_Paulo");
         assert_eq!(previewed.per_day, 1);
+        let first = &previewed.clashes[0];
+        assert_eq!(
+            (first.origin, first.owner.kind, first.owner.name.as_deref()),
+            (Origin::Code, OwnerKind::Worker, Some("acme-jobs"))
+        );
         let clashes: Vec<_> = previewed
             .clashes
             .iter()
