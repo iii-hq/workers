@@ -1,6 +1,11 @@
-/** The record of one activity, as its own pane: what it is, why it runs, what it uses, what stopping it would do. */
+/**
+ * The record of one activity (work-B §6, empresa §1.8): status, resources, the lens from where it started,
+ * the Message box, history and the footer's actions. `DetailPanel` is the side panel / drill-in the Work tab
+ * places; `ActivityDetailPage` keeps the activity as its own pane.
+ */
 
 import {
+  Breadcrumb,
   Button,
   Chip,
   EmptyState,
@@ -18,12 +23,15 @@ import {
 } from '@iii-dev/console-ui'
 import { formatBytes, formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { Activity, ArrowLeft, ChevronDown, ChevronRight, Cloud, Link, RefreshCw, ShieldCheck, TriangleAlert, Unplug, X } from '@iii-workers/icons'
+import { Activity, ArrowLeft, ChevronDown, ChevronRight, Cloud, Eye, Link, Maximize2, MessageSquare, RefreshCw, TriangleAlert, Unplug, X } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
-import { type DetailSnapshot } from './api'
-import { glyphIcon, TILE_GLYPH } from './glyphs'
-import { type PathLayout, pathLayout } from './layout'
-import { useDetail } from './live'
+import { type DetailSnapshot, } from './api'
+import { fetchOrigin } from './api-company'
+import { terminalStatus } from './company'
+import { glyphIcon } from './glyphs'
+import { Lens } from './lens'
+import { useDetail, useRelations } from './live'
+import { MessageBox } from './messagebox'
 import {
   actionWord,
   fromCloud,
@@ -31,58 +39,29 @@ import {
   impactCounts,
   managedByIii,
   pathOf,
-  relationsOf,
   rowActions,
   stateWord,
-  startedBy,
   toneOf,
 } from './model'
+import {
+  detailMood,
+  finishedHeadline,
+  hasChat,
+  isWatchedTerminal,
+  lensOf,
+  lensSentence,
+  managementChip,
+  originAction,
+  originChip,
+  takesMessages,
+  ticketOf,
+} from './model-detail'
 import { PreviewHost } from './preview'
-import type { ActivityDetail, ActivitySummary, HistoryEntry, PreviewRequest, ProjectRow, UsagePoint } from './types'
-import { CountTile, FactList, NodeChip, Sparkline } from './ui'
+import type { ActivityDetail, ActivitySummary, HistoryEntry, OriginLink, PreviewRequest, ProjectRow, UsagePoint } from './types'
+import { CountTile, FactList, Sparkline } from './ui'
 import { ToneDot } from './work'
 
 const NOT_FOUND = /not.?found|no such/i
-
-function PathMap({ layout, label, onOpen }: { layout: PathLayout; label: string; onOpen: (id: string) => void }) {
-  return (
-    // lint-allow no-inline-svg: the explain path is drawn data
-    <svg className={`cp-ui-mapsvg is-path ${layout.vertical ? 'is-vertical' : ''}`} viewBox={`0 0 ${layout.width} ${layout.height}`} width={layout.width} height={layout.height} role="group" aria-label={label}>
-      <g>
-        {layout.edges.map((e) => (
-          <path key={e.id} className={`cp-ui-ed is-${e.kind} ${e.kind === 'spawn' ? 'is-lit' : ''}`} d={e.d} />
-        ))}
-      </g>
-      <g>
-        {layout.nodes.map((n) => {
-          const Icon = n.role === 'you' ? ShieldCheck : glyphIcon(glyphOf(n.kind))
-          const clickable = n.role !== 'you' && n.role !== 'self'
-          return (
-            // biome-ignore lint/a11y/useSemanticElements: an SVG group cannot be a <button>
-            <g
-              key={n.id}
-              className={`cp-ui-nd cp-ui-pn is-${n.role} ${clickable ? 'is-click' : ''}`}
-              transform={`translate(${n.x} ${n.y})`}
-              role={clickable ? 'button' : undefined}
-              tabIndex={clickable ? 0 : undefined}
-              aria-label={`${n.name}`}
-              onClick={clickable ? () => onOpen(n.id) : undefined}
-              onKeyDown={clickable ? (e) => (e.key === 'Enter' || e.key === ' ') && onOpen(n.id) : undefined}
-            >
-              <circle className="cp-ui-core" r={n.role === 'self' ? 22 : 17} />
-              <g transform={`translate(${-TILE_GLYPH} ${-TILE_GLYPH})`}>
-                <Icon size={TILE_GLYPH * 2} />
-              </g>
-              <text className="cp-ui-nl" y={layout.vertical ? 4 : (n.role === 'self' ? 22 : 17) + 16} x={layout.vertical ? (n.role === 'self' ? 22 : 17) + 10 : 0}>
-                {n.name.length > 20 ? `${n.name.slice(0, 19)}…` : n.name}
-              </text>
-            </g>
-          )
-        })}
-      </g>
-    </svg>
-  )
-}
 
 /** The state of the activity over its history: one bar per stretch, markers for commands. */
 function HistoryLane({ entries, activity, onOpenHistory }: { entries: HistoryEntry[]; activity: ActivityDetail; onOpenHistory: () => void }) {
@@ -132,36 +111,6 @@ function HistoryLane({ entries, activity, onOpenHistory }: { entries: HistoryEnt
   )
 }
 
-function Resources({ activity, usage }: { activity: ActivityDetail; usage: UsagePoint[] }) {
-  const cpu = usage.map((u) => u.cpu_percent ?? 0)
-  const rss = usage.map((u) => (u.rss_bytes ?? 0) / 1048576)
-  const port = activity.ports?.[0] ?? activity.local_port_targets?.[0]
-  return (
-    <div className="cp-ui-res3">
-      <div className="cp-ui-rc">
-        <span className="cp-ui-k">CPU</span>
-        <span className="cp-ui-v">{activity.cpu_percent != null ? `${Math.round(activity.cpu_percent)}%` : '—'}</span>
-        <Sparkline values={cpu} label="CPU over the last readings" width={96} />
-      </div>
-      <div className="cp-ui-rc">
-        <span className="cp-ui-k">Memory</span>
-        <span className="cp-ui-v">{activity.rss_bytes != null ? formatBytes(activity.rss_bytes) : '—'}</span>
-        <Sparkline values={rss} label="Memory over the last readings" width={96} />
-      </div>
-      <div className="cp-ui-rc">
-        <span className="cp-ui-k">Listens on</span>
-        <span className="cp-ui-v cp-ui-mono">{port != null ? `:${port}` : '—'}</span>
-        {port != null && (
-          <span className="cp-ui-hrow is-tight">
-            <StatusDot tone="ok" />
-            <span className="cp-ui-meta">open</span>
-          </span>
-        )}
-      </div>
-    </div>
-  )
-}
-
 function TechnicalDetails({ activity }: { activity: ActivityDetail }) {
   const [open, setOpen] = useState(false)
   const rows = [
@@ -192,29 +141,74 @@ function TechnicalDetails({ activity }: { activity: ActivityDetail }) {
 export function DetailLoading() {
   return (
     <div className="cp-ui-col" role="status" aria-label="Loading this activity">
-      <div className="cp-ui-mapw is-strip">
-        <div className="cp-ui-state">
-          <p>Following its path…</p>
-        </div>
-      </div>
-      <div className="cp-ui-hrow">
-        <Skeleton className="cp-ui-sk" style={{ width: 88, height: 24 }} />
-        <Skeleton className="cp-ui-sk" style={{ width: 80, height: 24 }} />
-        <Skeleton className="cp-ui-sk" style={{ width: 96, height: 24 }} />
-      </div>
+      <p className="cp-ui-meta">Following its path…</p>
       <div className="cp-ui-res3">
         {[0, 1, 2].map((i) => (
           <Skeleton key={i} className="cp-ui-sk is-tile" />
+        ))}
+      </div>
+      <div className="cp-ui-dt-pills">
+        {[0, 1, 2].map((i) => (
+          <Skeleton key={i} className="cp-ui-sk" style={{ width: 160 - i * 24, height: 34, borderRadius: 999 }} />
         ))}
       </div>
     </div>
   )
 }
 
+/** What the integrator wires: where each origin link and "Open chat" go. */
+export interface DetailHandlers {
+  /** Open the conversation of an agent (host.chat.openConversation). */
+  onOpenChat?: (activity: ActivityDetail) => void
+  /** Follow an origin link: a url, or a page (kanban ticket, tmux pane) beside Activity. */
+  onOpenLink?: (link: NonNullable<OriginLink['link']>) => void
+}
+
+function ResourceTiles({ activity, usage, cpuCount }: { activity: ActivityDetail; usage: UsagePoint[]; cpuCount: number | null }) {
+  const cpu = usage.map((u) => u.cpu_percent ?? 0)
+  const rss = usage.map((u) => (u.rss_bytes ?? 0) / 1048576)
+  const port = activity.ports?.[0] ?? activity.local_port_targets?.[0]
+  const heavy = (activity.cpu_percent ?? 0) >= 80
+  const share = activity.cpu_percent != null && cpuCount ? Math.round(activity.cpu_percent / cpuCount) : null
+  return (
+    <div className="cp-ui-res3">
+      <div className={`cp-ui-rc ${heavy ? 'is-warn' : ''}`}>
+        <span className="cp-ui-k">CPU</span>
+        <span className="cp-ui-v">{activity.cpu_percent != null ? `${Math.round(activity.cpu_percent)}%` : '—'}</span>
+        <Sparkline values={cpu} label="CPU over the last readings" width={96} />
+        {share != null && <span className="cp-ui-meta">{`${share}% of this machine`}</span>}
+      </div>
+      <div className="cp-ui-rc">
+        <span className="cp-ui-k">Memory</span>
+        <span className="cp-ui-v">{activity.rss_bytes != null ? formatBytes(activity.rss_bytes) : '—'}</span>
+        <Sparkline values={rss} label="Memory over the last readings" width={96} />
+      </div>
+      <div className="cp-ui-rc">
+        <span className="cp-ui-k">Listens on</span>
+        <span className="cp-ui-v cp-ui-mono">{port != null ? `:${port}` : 'Nothing'}</span>
+        {port != null && (
+          <span className="cp-ui-hrow is-tight">
+            <StatusDot tone="ok" />
+            <span className="cp-ui-meta">open</span>
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** The actions of the detail's footer: the capability buttons, Open chat, Keep, Adopt. */
+export function detailActions(activity: ActivityDetail, orphan: boolean): string[] {
+  if (isWatchedTerminal(activity)) return []
+  return rowActions(activity).filter((a) => a !== 'restart' || activity.observed_state === 'failed' || orphan === false)
+}
+
 function DetailBody({
   host,
   data,
   narrow,
+  cpuCount,
+  handlers,
   onOpen,
   onPreview,
   onOpenHistory,
@@ -223,6 +217,8 @@ function DetailBody({
   host: Host
   data: DetailSnapshot
   narrow: boolean
+  cpuCount: number | null
+  handlers: DetailHandlers
   onOpen: (id: string) => void
   onPreview: (request: PreviewRequest) => void
   onOpenHistory: () => void
@@ -231,176 +227,338 @@ function DetailBody({
   const { explain } = data
   const activity = data.get.activity
   const tone = toneOf(activity)
-  const impact = impactCounts(explain)
-  const chain = useMemo(() => pathOf(explain), [explain])
-  const you = explain.initiated_by.owner_type === 'user'
-  const layout = useMemo(
-    () =>
-      pathLayout(
-        chain.map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
-        you,
-        explain.depends_on.map((d) => ({ id: d.activity_id, name: d.name, kind: 'other' })),
-        explain.dependents.map((d) => ({ id: d.activity_id, name: d.name, kind: 'other' })),
-        narrow,
-      ),
-    [chain, you, explain, narrow],
-  )
-  const relations = relationsOf(data.get.relations)
+  const graph = useRelations(host, activity.id)
+  const lens = useMemo(() => lensOf(activity, explain, graph), [activity, explain, graph])
+  const [origin, setOrigin] = useState<OriginLink | null>(null)
+  useEffect(() => {
+    let stale = false
+    setOrigin(null)
+    fetchOrigin(host.iii, activity.id).then((o) => !stale && setOrigin(o))
+    return () => {
+      stale = true
+    }
+  }, [host, activity.id, activity.cp_rev])
   const orphan = data.get.attention.find((a) => a.kind === 'orphan')
+  const mood = detailMood(activity)
+  const watched = mood === 'watched'
   const managed = managedByIii(activity)
-  const unknown = activity.observed_state === 'unknown'
-  const { depends_on, dependents } = explain
-  const parentRelation = explain.reason.code === 'spawned_by' ? explain.reason.activity_id : null
-  void relations
+  const parentStep = lens.steps[lens.steps.length - 1]
+  const parent = parentStep ? { kind: parentStep.kind, name: parentStep.name } : null
+  const port = activity.ports?.[0] ?? null
+  const ticket = ticketOf(lens)
+  const link = originAction(origin, ticket?.key)
+  const chip = originChip(activity.started_from)
+  const impact = impactCounts(explain)
+  const sentence = lensSentence(activity, lens, parent, port)
+  const agoFinished = activity.finished_at != null ? formatRelative(activity.finished_at) : ''
   return (
-    <div className="cp-ui-col">
+    <div className="cp-ui-dt-body">
       <div className="cp-ui-hrow cp-ui-mast">
-        <Chip selected>
-          <ToneDot activity={activity} />
-          {stateWord(activity.observed_state)}
-        </Chip>
-        {!unknown && activity.health !== 'unknown' && (
-          <Chip>
-            <StatusDot tone={activity.health === 'healthy' ? 'ok' : activity.health === 'degraded' ? 'warn' : 'alert'} />
-            {activity.health === 'healthy' ? 'Healthy' : activity.health === 'degraded' ? 'Degraded' : 'Unhealthy'}
-          </Chip>
-        )}
-        <Chip>{managed ? (activity.management === 'adopted' ? 'Adopted' : 'Managed') : 'Observed'}</Chip>
-        {orphan && <Chip tone="warning">Orphan</Chip>}
-        {fromCloud(activity) && (
-          <Chip>
-            <Cloud size={16} />
-            From iii cloud
-          </Chip>
-        )}
-        {explain.activity.project.id && (
-          <Chip>{explain.activity.project.name ?? explain.activity.project.id}</Chip>
-        )}
+        <ToneDot activity={activity} />
+        <span className="cp-ui-dt-word">
+          {watched ? terminalStatus(activity, activity.attention_count > 0).word : stateWord(activity.observed_state)}
+        </span>
         {activity.started_at != null && (
-          <span className="cp-ui-meta cp-ui-not-phone">
-            Started {formatRelative(activity.started_at)} ago
-            {explain.activity.running_for_ms != null ? ` · ${tone === 'done' ? 'ran' : 'running'} for ${formatDuration(explain.activity.running_for_ms)}` : ''}
+          <span className="cp-ui-meta">
+            {`· ${activity.finished_at != null ? `ran ${formatDuration((activity.finished_at ?? 0) - activity.started_at)}` : formatRelative(activity.started_at)}`}
           </span>
         )}
+        <span className="cp-ui-sp cp-ui-hrow is-tight">
+          <Chip>{managementChip(activity)}</Chip>
+          {explain.activity.project.id && <Chip>{explain.activity.project.name ?? explain.activity.project.id}</Chip>}
+          {chip && <Chip>{chip}</Chip>}
+          {fromCloud(activity) && !chip && (
+            <Chip>
+              <Cloud size={16} />
+              From iii cloud
+            </Chip>
+          )}
+          {orphan && <Chip tone="warning">Orphan</Chip>}
+        </span>
       </div>
 
-      {unknown ? (
-        <StatusPanel
-          variant="warn"
-          icon={<Unplug size={16} />}
-          headline="Can't see this right now"
-          detail="Its worker disconnected. This is what iii knew when it last heard from it."
-        />
-      ) : !managed ? (
-        <p className="cp-ui-desc">iii can see this but doesn't manage it. Adopt it to be able to stop it from here.</p>
-      ) : orphan ? (
-        <p className="cp-ui-desc">Its agent finished; nothing else uses it.</p>
-      ) : null}
-
-      <div className={`cp-ui-a2 ${narrow ? 'is-narrow' : ''}`}>
-        <div className={`cp-ui-mapw is-path ${unknown ? 'is-dim' : ''}`}>
-          <div className="cp-ui-mapscroll">
-            <PathMap layout={layout} label={`The path from where it started to ${activity.name}`} onOpen={onOpen} />
-          </div>
-          <div className="cp-ui-mapbar">
-            <span className="cp-ui-lg">Started it</span>
-            <span className="cp-ui-lg">Depends on · used by</span>
-          </div>
-        </div>
-        <div className="cp-ui-stack">
-          <section className="cp-ui-pnl" aria-label="Why it's running">
-            <div className="cp-ui-pnl-h">
-              <span className="cp-ui-pnl-t">Started by</span>
-            </div>
-            <div className="cp-ui-pnl-b">
-              <p className="cp-ui-reason">{explain.reason.text}</p>
-              <nav className="cp-ui-bc" aria-label="Where it started">
-                <b>{startedBy(explain)}</b>
-                {chain.map((c, i) => (
-                  <span key={c.id} className="cp-ui-bc-i">
-                    <ChevronRight size={16} />
-                    {i === chain.length - 1 ? <b>{c.name}</b> : (
-                      <button type="button" onClick={() => onOpen(c.id)}>
-                        {c.name}
-                      </button>
-                    )}
-                  </span>
-                ))}
-              </nav>
-            </div>
-          </section>
-
-          <Resources activity={activity} usage={data.usage} />
-
-          <section className="cp-ui-pnl" aria-label="Relations">
-            <div className="cp-ui-pnl-h">
-              <Link size={16} />
-              <span className="cp-ui-pnl-t">Relations</span>
-            </div>
-            <div className="cp-ui-pnl-b">
-              <div className="cp-ui-rel">
-                <span className="iii-ui-eyebrow">Depends on</span>
-                <span className="cp-ui-hrow">
-                  {depends_on.length === 0 ? <span className="cp-ui-meta">Nothing</span> : depends_on.map((d) => <NodeChip key={d.activity_id} glyph="other" name={d.name} square onClick={() => onOpen(d.activity_id)} />)}
-                </span>
-                <span className="iii-ui-eyebrow">Used by</span>
-                <span className="cp-ui-hrow">
-                  {dependents.length === 0 ? <span className="cp-ui-meta">Nothing</span> : dependents.map((d) => <NodeChip key={d.activity_id} glyph="other" name={d.name} onClick={() => onOpen(d.activity_id)} />)}
-                </span>
-                {parentRelation && (
-                  <>
-                    <span className="iii-ui-eyebrow">Parent</span>
-                    <span className="cp-ui-hrow">
-                      <NodeChip glyph="other" name={chain[chain.length - 2]?.name ?? 'Parent'} onClick={() => onOpen(parentRelation)} />
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {managed && !unknown && tone !== 'done' && (
-            <StatusPanel
-              variant={explain.safe_to_stop ? 'success' : 'warn'}
-              icon={explain.safe_to_stop ? <ShieldCheck size={16} /> : <TriangleAlert size={16} />}
-              headline={explain.safe_to_stop ? 'Safe to stop' : 'Not safe to stop'}
-              detail={
-                explain.safe_to_stop
-                  ? 'Nothing outside it depends on it.'
-                  : 'Other work depends on it. The preview shows what would change.'
-              }
-            />
-          )}
-          {managed && !unknown && explain.stop_impact.length > 0 && (
-            <div className="cp-ui-cts is-three" role="group" aria-label="If you stop it">
-              <CountTile tone="stop" icon={<X size={16} />} n={impact.stopsToo} word="stops too" />
-              <CountTile tone="aff" icon={<TriangleAlert size={16} />} n={impact.losesTarget} word="loses its target" />
-              <CountTile tone="keep" icon={<Link size={16} />} n={impact.keptShared} word="kept, shared" />
-            </div>
-          )}
-
-          <HistoryLane entries={data.history} activity={activity} onOpenHistory={onOpenHistory} />
-          <TechnicalDetails activity={activity} />
-        </div>
-      </div>
-      {orphan && (
-        <div className="cp-ui-hrow">
-          <Button
-            variant="secondary"
-            onClick={async () => {
-              await host.iii.call('control-plane::attention::respond', { item_id: orphan.id, action_id: 'keep' }).catch(() => undefined)
-              onChanged()
-            }}
-          >
-            Keep
-          </Button>
-        </div>
+      {mood === 'finished' && (
+        <StatusPanel variant="info" headline={finishedHeadline(agoFinished)} detail="This is how it ended. It is in History, and gone from the tree." />
       )}
+      {mood === 'disconnected' && (
+        <StatusPanel variant="warn" icon={<Unplug size={16} />} headline="Can't see this right now" detail="Its worker disconnected. This is what iii knew when it last heard from it." />
+      )}
+      {mood === 'watched' && (
+        <StatusPanel
+          variant="info"
+          icon={<Eye size={16} />}
+          headline="Watched"
+          detail="It runs in a terminal you opened. iii sees it but can't stop it, message it or answer for it. Answer it in its pane."
+          action={
+            link ? (
+              <Button size="sm" variant="secondary" onClick={() => handlers.onOpenLink?.(link.link)}>
+                Open pane
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
+      {mood === 'observed' && (
+        <StatusPanel
+          variant="info"
+          icon={<Eye size={16} />}
+          headline="Watched"
+          detail="iii can see this but doesn't manage it. Adopt it to be able to stop it from here."
+          action={
+            <Button size="sm" variant="secondary" onClick={() => onPreview({ action: 'adopt', target: { activity_id: activity.id }, title: activity.name })}>
+              Adopt
+            </Button>
+          }
+        />
+      )}
+
+      <div className={mood === 'disconnected' ? 'cp-ui-dim' : undefined}>
+        <ResourceTiles activity={activity} usage={data.usage} cpuCount={cpuCount} />
+      </div>
+
+      <section className="cp-ui-dt-sec" aria-label="Started by">
+        <div className="cp-ui-dt-sh">
+          <span className="iii-ui-eyebrow">Started by</span>
+          {link && (
+            <Button className="cp-ui-sp" size="sm" variant="ghost" onClick={() => handlers.onOpenLink?.(link.link)}>
+              {link.word}
+            </Button>
+          )}
+        </div>
+        <Lens lens={lens} onOpen={onOpen} label={`The path from where it started to ${activity.name}`} />
+        <p className="cp-ui-reason">{sentence}</p>
+      </section>
+
+      {takesMessages(activity) && (
+        <MessageBox host={host} activityId={activity.id} name={activity.label} onOpenChat={handlers.onOpenChat ? () => handlers.onOpenChat?.(activity) : undefined} />
+      )}
+
+      {managed && mood === 'live' && explain.stop_impact.length > 0 && (
+        <section className="cp-ui-dt-sec" aria-label="If you stop it">
+          <span className="iii-ui-eyebrow">If you stop it</span>
+          <div className="cp-ui-cts is-three" role="group" aria-label="If you stop it">
+            <CountTile tone="stop" icon={<X size={16} />} n={impact.stopsToo} word="stops too" />
+            <CountTile tone="aff" icon={<TriangleAlert size={16} />} n={impact.losesTarget} word="loses its target" />
+            <CountTile tone="keep" icon={<Link size={16} />} n={impact.keptShared} word="kept, shared" />
+          </div>
+        </section>
+      )}
+
+      <HistoryLane entries={data.history} activity={activity} onOpenHistory={onOpenHistory} />
+      <TechnicalDetails activity={activity} />
+      {orphan && <span className="cp-ui-vh">{tone}</span>}
+      <DetailFooter host={host} activity={activity} orphan={orphan ?? null} narrow={narrow} handlers={handlers} onPreview={onPreview} onChanged={onChanged} />
     </div>
   )
 }
 
-/** The pane: header with the activity's actions, the body for each state. */
+function DetailFooter({
+  host,
+  activity,
+  orphan,
+  narrow,
+  handlers,
+  onPreview,
+  onChanged,
+}: {
+  host: Host
+  activity: ActivityDetail
+  orphan: { id: string } | null
+  narrow: boolean
+  handlers: DetailHandlers
+  onPreview: (request: PreviewRequest) => void
+  onChanged: () => void
+}) {
+  const actions = detailActions(activity, orphan != null)
+  const size = narrow ? 'md' : 'sm'
+  return (
+    <footer className={`cp-ui-dt-foot ${narrow ? 'is-bar' : ''}`}>
+      {actions.map((action) => (
+        <Button key={action} size={size} variant="secondary" onClick={() => onPreview({ action, target: { activity_id: activity.id }, title: activity.name })}>
+          {action === 'stop' || action === 'restart' ? `${actionWord(action)}…` : actionWord(action)}
+        </Button>
+      ))}
+      {orphan && (
+        <Button
+          size={size}
+          variant="secondary"
+          onClick={async () => {
+            await host.iii.call('control-plane::attention::respond', { item_id: orphan.id, action_id: 'keep' }).catch(() => undefined)
+            onChanged()
+          }}
+        >
+          Keep
+        </Button>
+      )}
+      {hasChat(activity) && handlers.onOpenChat && (
+        <Button size={size} variant="secondary" onClick={() => handlers.onOpenChat?.(activity)}>
+          <MessageSquare size={16} />
+          Open chat
+        </Button>
+      )}
+    </footer>
+  )
+}
+
+/** The crumbs of the narrow drill-in: "Work / Project A / Workflow run / Step name / Shell job". */
+export function detailCrumbs(
+  data: DetailSnapshot,
+  onBack: () => void,
+  onOpen: (id: string) => void,
+): { label: string; onClick?: () => void; key: string }[] {
+  const path = pathOf(data.explain)
+  const crumbs: { label: string; onClick?: () => void; key: string }[] = [{ label: 'Work', onClick: onBack, key: 'work' }]
+  const project = data.explain.activity.project.name
+  if (project) crumbs.push({ label: project, onClick: onBack, key: 'project' })
+  path.forEach((p, i) => {
+    const last = i === path.length - 1
+    crumbs.push({ label: p.name, onClick: last ? undefined : () => onOpen(p.id), key: p.id })
+  })
+  return crumbs
+}
+
+/**
+ * The detail as the Work tab places it (work-B §6).
+ *
+ * Props:
+ *   host, activityId        what to show
+ *   layout                  'side' (an aside, 400 wide, in a pane of 1000 or more) or 'drill' (replaces the list)
+ *   onClose                 close details (side) / Back (drill)
+ *   onOpen(id)              open another activity (a pill, a crumb)
+ *   onNavigate(view)        History, Policies, Attention
+ *   onPreview(request)      when given, Stop/Pause/Restart/Adopt go to the Work tab's own preview panel;
+ *                           when absent the panel opens its own dialog
+ *   onMaximize()            "Open in its own pane" (side only)
+ *   cpuCount                `resources::summary.machine.cpu_count`, for "n% of this machine"
+ *   onOpenChat, onOpenLink  see DetailHandlers
+ */
+export function DetailPanel({
+  host,
+  activityId,
+  layout,
+  onClose,
+  onOpen,
+  onNavigate,
+  onPreview,
+  onMaximize,
+  cpuCount = null,
+  onOpenChat,
+  onOpenLink,
+}: {
+  host: Host
+  activityId: string
+  layout: 'side' | 'drill'
+  onClose: () => void
+  onOpen: (id: string) => void
+  onNavigate: (view: 'work' | 'attention' | 'resources' | 'history' | 'policies' | 'sharing') => void
+  onPreview?: (request: PreviewRequest) => void
+  onMaximize?: () => void
+  cpuCount?: number | null
+} & DetailHandlers) {
+  const live = useDetail(host, activityId)
+  const [own, setOwn] = useState<PreviewRequest | null>(null)
+  const [projects, setProjects] = useState<ProjectRow[]>([])
+  useEffect(() => {
+    if (onPreview) return
+    host.iii
+      .call<{ projects: ProjectRow[] }>('control-plane::projects::list', {})
+      .then((r) => setProjects(r.projects ?? []))
+      .catch(() => {})
+  }, [host, onPreview])
+  const detail = live.data
+  const activity = detail?.get.activity
+  const Icon = activity ? kindGlyph(activity.kind) : Activity
+  const drill = layout === 'drill'
+  const send = onPreview ?? setOwn
+  const gone = live.error != null && NOT_FOUND.test(live.error)
+  const known = useMemo(() => new Map(activity ? [[activity.id, activity as ActivitySummary]] : []), [activity])
+  return (
+    <aside className={`cp-ui-dt ${drill ? 'is-drill' : 'is-side'}`} aria-label="Activity details">
+      {drill ? (
+        <div className="cp-ui-dt-bar">
+          <Button size="md" variant="ghost" onClick={onClose}>
+            <ArrowLeft size={16} />
+            Work
+          </Button>
+          {detail && <Breadcrumb items={detailCrumbs(detail, onClose, onOpen)} aria-label="Where it is" />}
+        </div>
+      ) : (
+        <header className="cp-ui-dt-h">
+          <Icon size={16} />
+          <span className="cp-ui-dt-title">
+            <b>{activity?.label ?? 'Activity'}</b>
+            {activity && <span className="cp-ui-mono cp-ui-faint cp-ui-trunc">{activity.name}</span>}
+          </span>
+          {onMaximize && (
+            <IconButton label="Open in its own pane" size="sm" variant="ghost" onClick={onMaximize}>
+              <Maximize2 size={16} />
+            </IconButton>
+          )}
+          <IconButton label="Close details" size="sm" variant="ghost" onClick={onClose}>
+            <X size={16} />
+          </IconButton>
+        </header>
+      )}
+      {drill && activity && (
+        <h2 className="cp-ui-dt-h2">
+          <Icon size={16} />
+          {activity.label}
+        </h2>
+      )}
+      <div className="cp-ui-dt-scroll">
+        {gone ? (
+          <EmptyState icon={Activity} title="This activity is no longer in the history." description="It finished and was cleared by the retention settings." compact />
+        ) : live.loading && !detail ? (
+          <DetailLoading />
+        ) : live.error && !detail ? (
+          <StatusPanel
+            variant="alert"
+            role="alert"
+            headline="Couldn't load this activity"
+            detail={`${live.error} Your work keeps running.`}
+            action={
+              <Button size="sm" variant="secondary" onClick={live.refresh}>
+                <RefreshCw size={16} />
+                Retry
+              </Button>
+            }
+          />
+        ) : detail ? (
+          <DetailBody
+            host={host}
+            data={detail}
+            narrow={drill}
+            cpuCount={cpuCount}
+            handlers={{ onOpenChat, onOpenLink }}
+            onOpen={onOpen}
+            onPreview={send}
+            onOpenHistory={() => onNavigate('history')}
+            onChanged={live.refresh}
+          />
+        ) : null}
+      </div>
+      {!onPreview && (
+        <PreviewHost
+          host={host}
+          request={own}
+          known={known}
+          projects={projects}
+          onClose={() => setOwn(null)}
+          onSettled={live.refresh}
+          onOpenHistory={() => onNavigate('history')}
+          onOpenPolicies={() => onNavigate('policies')}
+          onOpenAttention={() => onNavigate('attention')}
+        />
+      )}
+    </aside>
+  )
+}
+
+function kindGlyph(kind: string) {
+  return glyphIcon(glyphOf(kind))
+}
+
+/** The pane: one activity as its own page. Same body and footer as the panel. */
 export function ActivityDetailPage({
   host,
   activityId,
@@ -408,6 +566,9 @@ export function ActivityDetailPage({
   onOpen,
   onNavigate,
   pane,
+  cpuCount = null,
+  onOpenChat,
+  onOpenLink,
 }: {
   host: Host
   activityId: string | null
@@ -415,16 +576,15 @@ export function ActivityDetailPage({
   onOpen: (id: string) => void
   onNavigate: (view: 'work' | 'attention' | 'resources' | 'history' | 'policies' | 'sharing') => void
   pane: Pick<PageRenderProps, 'onRequestClose' | 'panelSide'>
-}) {
+  cpuCount?: number | null
+} & DetailHandlers) {
   const live = useDetail(host, activityId)
   const { ref, narrow } = useContainerNarrow({ below: 720 })
   const [request, setRequest] = useState<PreviewRequest | null>(null)
   const detail = live.data
   const activity: ActivitySummary | ActivityDetail | undefined = detail?.get.activity
   const Icon = activity ? glyphIcon(glyphOf(activity.kind)) : Activity
-  const actions = activity ? rowActions(activity) : []
   const known = useMemo(() => new Map(activity ? [[activity.id, activity as ActivitySummary]] : []), [activity])
-  // The stop preview titles its groups by project name.
   const [projects, setProjects] = useState<ProjectRow[]>([])
   useEffect(() => {
     host.iii
@@ -441,29 +601,11 @@ export function ActivityDetailPage({
       description={activity ? <span className="cp-ui-mono">{activity.name}</span> : undefined}
       onClose={pane.onRequestClose}
       actions={
-        <>
-          {onBack && (
-            <IconButton label="Back to Work" size="sm" variant="ghost" onClick={onBack}>
-              <ArrowLeft size={16} />
-            </IconButton>
-          )}
-          {activity && !managedByIii(activity) && (
-            <Button size="sm" variant="primary" onClick={() => setRequest({ action: 'adopt', target: { activity_id: activity.id }, title: activity.name })}>
-              Adopt
-            </Button>
-          )}
-          {activity &&
-            actions.map((action, index) => (
-              <Button
-                key={action}
-                size="sm"
-                variant={index === 0 && action === 'stop' ? 'secondary' : 'secondary'}
-                onClick={() => setRequest({ action, target: { activity_id: activity.id }, title: activity.name })}
-              >
-                {actionWord(action)}
-              </Button>
-            ))}
-        </>
+        onBack ? (
+          <IconButton label="Back to Work" size="sm" variant="ghost" onClick={onBack}>
+            <ArrowLeft size={16} />
+          </IconButton>
+        ) : undefined
       }
     />
   )
@@ -498,6 +640,8 @@ export function ActivityDetailPage({
                 host={host}
                 data={detail}
                 narrow={narrow}
+                cpuCount={cpuCount}
+                handlers={{ onOpenChat, onOpenLink }}
                 onOpen={onOpen}
                 onPreview={setRequest}
                 onOpenHistory={() => onNavigate('history')}
