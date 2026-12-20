@@ -1057,7 +1057,7 @@ mod registration_tests {
 
     /// G4: on a host that needs the signed door and has none, `adapter::info`
     /// does not offer `worker.seal` and names the root step, the same line
-    /// for `vm` and `jail`, each within Compose's 200 characters.
+    /// for `vm` and `jail`, each within `door::REASON_MAX` characters.
     #[cfg(target_os = "linux")]
     #[test]
     fn without_the_door_info_has_no_worker_seal_and_names_the_root_step() {
@@ -1094,7 +1094,7 @@ mod registration_tests {
     /// The fallback is visible: when a sealed start takes the jail because
     /// the signed door cannot run the VMM (here: the door does not trust the
     /// key of role `vmm`), `adapter::info` still offers `worker.seal` and says
-    /// why not a VM in `seal_vm_unavailable`, within Compose's 200
+    /// why not a VM in `seal_vm_unavailable`, within `door::REASON_MAX`
     /// characters. Never without `worker.seal`, and never for a VM.
     #[cfg(target_os = "linux")]
     #[test]

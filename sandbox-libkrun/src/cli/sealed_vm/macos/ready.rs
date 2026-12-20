@@ -368,14 +368,21 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let why = crate::worker_vm::home_state_refusal().expect("refused");
-        assert!(why.contains("access control list"), "{why}");
+        let why = crate::worker_vm::home_state_refusal();
         crate::worker_vm::TEST_STATE_HOME.with(|h| *h.borrow_mut() = None);
+        let why = why.expect("refused");
+        assert!(why.contains("access control list"), "{why}");
+        // The docs link of the start's refusal (S300) follows its text.
+        assert!(
+            why.ends_with(" (https://iii.dev/docs/creating-workers/sandboxes#S300)"),
+            "{why}"
+        );
     }
 
     /// Design 3.5 check 6 also applies the group rule of `$HOME` and
     /// `~/.iii` that sealed staging applies: a group-writable `~/.iii`
-    /// (group `staff`, not private) withholds the seal.
+    /// (group `staff`, not private) withholds the seal. Smoke case a69: the
+    /// remedy is followed by the docs link, as on a start.
     #[test]
     fn a_group_writable_iii_folder_is_a_reason() {
         use std::os::unix::fs::PermissionsExt;
@@ -391,6 +398,10 @@ mod tests {
         let why = crate::worker_vm::home_state_refusal();
         crate::worker_vm::TEST_STATE_HOME.with(|h| *h.borrow_mut() = None);
         let why = why.expect("refused");
-        assert!(why.contains("chmod g-w"), "{why}");
+        assert_eq!(
+            why,
+            "`~/.iii` is writable by a group that other users share; run `chmod g-w ~/.iii` \
+             (https://iii.dev/docs/creating-workers/sandboxes#S300)"
+        );
     }
 }

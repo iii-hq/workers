@@ -116,6 +116,11 @@ impl SandboxErrorCode {
     pub fn retryable(&self) -> bool {
         matches!(self, Self::S102 | Self::S218 | Self::S506)
     }
+
+    /// The `docs_url` of an error with this code.
+    pub fn docs_url(&self) -> String {
+        format!("{DOCS_BASE}{}", self.as_str())
+    }
 }
 
 #[derive(Debug, Error, Clone)]
@@ -378,7 +383,7 @@ impl SandboxError {
             "type": code.error_type(),
             "code": code.as_str(),
             "message": self.to_string(),
-            "docs_url": format!("{}{}", DOCS_BASE, code.as_str()),
+            "docs_url": code.docs_url(),
             "retryable": code.retryable(),
             // Magical-moment field (D4). When non-null, contains a JSON
             // payload the caller can resubmit verbatim as the next call.
