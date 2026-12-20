@@ -194,7 +194,7 @@ pub(crate) async fn authorize(
     let namespace = resolve_namespace(id, target.namespace);
     // `session_id` makes `harness::stop` of that session end the job, and the
     // harness alone says whose a job is: a schedule's is no session's, since
-    // it outlives the one that made it.
+    // it outlives the one that made it. An observer's payload may name one.
     let payload = match payload {
         Value::Object(mut fields) if by == Unattended::Schedule && id == "shell::exec_bg" => {
             fields.remove("session_id");

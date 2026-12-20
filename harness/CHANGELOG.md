@@ -11,17 +11,22 @@
   function and input), refused as `schedule_refused` before the person is asked. A call that
   chooses a target (`create`, `run`, an `update` with `target`) writes a grant (the session, its
   frozen policy, the target, its folder) and reaches cron with
-  `authority: { via: "harness", grant }`; on the others the `authority` an agent wrote is
-  removed. New internal functions, for the worker that serves `cron::schedules::create` alone
-  (iii 0.27+, which stamps the caller): `harness::schedules::fire { grant, schedule_id,
-  scheduled_at, function_id, namespace?, input, timeout_ms }` checks again and calls the grant's
-  own target, answering `{ status: "ok" | "failed" | "blocked", result?, error? }`, and
+  `authority: { via: "harness", grant }`; on every other call of cron's the `authority` an agent
+  wrote is removed. The four carry `__harness_schedule_checked: true` in their metadata, beside
+  `__harness_session`: cron refuses an agent's call without it, so a new cron under an older
+  harness runs nothing unchecked. New internal functions, for the worker that serves
+  `cron::schedules::create` alone (the caller the engine stamps, iii 0.26 included):
+  `harness::schedules::fire { grant, schedule_id, scheduled_at, function_id, namespace?, input,
+  timeout_ms }` checks again, in at most 10 s, and calls the grant's own target, answering
+  `{ status: "ok" | "failed" | "blocked", result?, error? }`, and
   `harness::schedules::release { grant }` → `{ released }`. A grant outlives its session; deleting
-  the session checks it a last time with the session's own settings and folders. The four are
-  refused as the target or condition of an observer, inside `engine::queue::enqueue`,
-  `bridge.invoke`, `bridge.invoke_async` and `gantry::middleware`, as `fp` steps and to
-  `code-runner` guests. `cron::schedules::list`, `get` and `preview` leave other conversations' names
-  and session ids out of an agent's answer. The default prompt names `cron::schedules::create`.
+  the session checks it a last time with the session's own settings and folders, and a schedule
+  nobody could check then waits for a person to take it over. The four are refused as the target
+  or condition of an observer, as `fp` steps and to `code-runner` guests. Of a schedule that is
+  not its conversation's an agent sees the id, the name, the times, the function and the state
+  (`cron::schedules::list`, `get`, `preview`, `pause`, `update`, `resume`, `cron::runs::list`):
+  `left_out` names what is missing. Agents never reach `cron::state::*`. The default prompt names
+  `cron::schedules::create`.
 - `harness::observers::list { function_id }`: the observers of one function, and without
   `session_id` those of every session, for callers outside a turn (an agent's call still lists its
   own session's). Rows gain `engine_observer_id`, the id `engine::observers::list` shows, and,
@@ -282,6 +287,12 @@
 
 ### Changed
 
+- `engine::queue::enqueue`, `bridge.invoke`, `bridge.invoke_async` and `gantry::middleware` call
+  the function their arguments name. An agent's call of one, from a turn or as an observer's or a
+  schedule's target, is refused when that function is one no agent may call, one the harness
+  checks or filters (`cron::schedules::*`), or another of the four. An observer is refused when it
+  is made if its payload names the function, and its delivery otherwise: one made before this
+  change that carries such a call stops delivering, with the reason on its record.
 - A turn's step reads the chat from its latest `compaction` record (or from the kept tail it
   names, when that starts before it) with `session::messages { start_at }`, instead of every
   page of the active path: on a 2,000-entry compacted chat, 33 entries instead of 2,022. The

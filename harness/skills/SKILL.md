@@ -118,6 +118,8 @@ Consumer-facing:
   observer's target, and again at each fire: only a function the agent may call
   unasked. Use it for a schedule that calls a function and outlives the
   conversation; `harness::observe` on `cron::on-tick` wakes this conversation.
+  A sub-agent may only `run`. In what cron answers about another
+  conversation's schedule, `left_out` names the fields an agent does not see.
 - `harness::ask` — put a decision with discrete options to the user as a
   clickable card (1–4 questions, 2–4 options each). Model-facing (invoked
   through `agent_call`) and answered by the turn loop itself: the turn ends

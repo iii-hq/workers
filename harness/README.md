@@ -2607,12 +2607,21 @@ observer's (the session's dispatch policy, then an approval gate that answers
 `run`, and again at each fire, which cron asks for through
 `harness::schedules::fire { grant, schedule_id, scheduled_at, function_id,
 namespace?, input, timeout_ms }` → `{ status: "ok" | "failed" | "blocked",
-result?, error? }`. `harness::schedules::release { grant }` → `{ released }`
-drops what no schedule carries any more. Both are internal and answer the cron
-worker alone. `create` and `run` ask nobody; the shipped `iii-permissions.yaml`
-has no rule for `update`, `resume`, `pause` and `delete`, so the person is asked.
-A target that needs approval is refused in all four. A sub-agent keeps no
-schedule, and a conversation at most 64.
+result?, error? }`. The check at a fire has 10 s; past it the fire is `blocked`.
+`harness::schedules::release { grant }` → `{ released }` drops what no schedule
+carries any more. Both are internal and answer the cron worker alone. `create`
+and `run` ask nobody; the shipped `iii-permissions.yaml` has no rule for
+`update`, `resume`, `pause` and `delete`, so the person is asked. A target that
+needs approval is refused in all four. A sub-agent may `run` one and keeps none,
+and a conversation keeps at most 64.
+
+The four reach cron with `__harness_schedule_checked: true` in the call's
+metadata, beside `__harness_session`; cron refuses an agent's call without it
+(`HARNESS_OUTDATED`), so update the harness before cron or with it. Of a schedule
+that is not its conversation's an agent sees the id, the name, the times, the
+function and the state, with `left_out` naming the rest. It reaches neither
+`cron::state::*` nor, inside `engine::queue::enqueue`, `bridge.invoke`,
+`bridge.invoke_async` or `gantry::middleware`, any function it may not call.
 [architecture/schedule-grants.md](architecture/schedule-grants.md) has the
 design, with what applies once the conversation is deleted.
 

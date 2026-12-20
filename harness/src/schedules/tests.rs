@@ -1963,7 +1963,7 @@ async fn delivered(
 #[tokio::test]
 async fn an_observers_call_keeps_what_only_a_schedules_loses() {
     let stack = Stack::new().await;
-    // Their job is their session's: `harness::stop` ends it.
+    // A payload may say whose job it is: `harness::stop` then ends it.
     let job = json!({ "command": "true", "session_id": "s" });
     let (payload, allowed) = delivered(&stack, "shell::exec_bg", job.clone()).await;
     assert_eq!(

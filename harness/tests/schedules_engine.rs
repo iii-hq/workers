@@ -1,16 +1,17 @@
-//! An agent's schedule against a real iii 0.28 engine, with a stub of the cron
-//! worker: the call goes from the turn's dispatch to cron with a grant, cron
-//! fires through `harness::schedules::fire`, and the harness calls the target.
-//! The engine stamps who calls, so only cron's own connection fires a grant.
+//! An agent's schedule against a real engine, with a stub of the cron worker:
+//! the call goes from the turn's dispatch to cron with a grant and the stamp
+//! that says it was checked, cron fires through `harness::schedules::fire`, and
+//! the harness calls the target. The engine stamps who calls, so only cron's
+//! own connection fires a grant.
 //!
-//! Skipped without an iii 0.28+ engine binary (`III_ENGINE_BIN_028`,
-//! `III_ENGINE_BIN`, or `iiii` / `iii` on PATH). `III_TEST_ENGINE_PORT`
-//! picks the engine's port.
+//! Any engine the harness runs on will do (iii 0.26 stamps the caller too): the
+//! one of `III_ENGINE_BIN`, or `iii` on PATH. Skipped without one.
+//! `III_TEST_ENGINE_PORT` picks its port.
 
 #[path = "support/engine.rs"]
 mod engine;
 
-use engine::{isolated_engine_028, worker_options};
+use engine::{isolated_engine, worker_options};
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -131,6 +132,19 @@ async fn fire(cron: &IIIClient, schedule: &Value, authority: &Value) -> Result<V
     .map_err(|error| error.to_string())
 }
 
+/// What cron asks of the call of one of the four: an agent's says it was
+/// checked.
+fn checked() -> Result<(), iii_sdk::Error> {
+    let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
+    let expected = json!({ "__harness_session": "s", "__harness_schedule_checked": true });
+    if metadata == Some(expected) {
+        return Ok(());
+    }
+    Err(iii_sdk::Error::Handler(format!(
+        "HARNESS_OUTDATED: {metadata:?}"
+    )))
+}
+
 /// A cron worker that saves schedules, and fires a `run` before it answers.
 async fn cron(url: &str, world: &Shared) -> IIIClient {
     let worker = register_worker(url, worker_options("cron"));
@@ -138,6 +152,7 @@ async fn cron(url: &str, world: &Shared) -> IIIClient {
     worker.register_function(
         "cron::schedules::create",
         RegisterFunction::new(move |mut schedule: Value| {
+            checked()?;
             let mut world = saved.lock().unwrap();
             let id = format!("sch_{}", world.schedules.len() + 1);
             schedule["id"] = json!(id);
@@ -162,6 +177,7 @@ async fn cron(url: &str, world: &Shared) -> IIIClient {
         RegisterFunction::new_async(move |data: Value| {
             let (saved, client) = (saved.clone(), client.clone());
             async move {
+                checked()?;
                 let schedule =
                     saved.lock().unwrap().schedules[data["id"].as_str().unwrap()].clone();
                 let run = fire(&client, &schedule, &data["authority"])
@@ -244,8 +260,8 @@ fn create(function_id: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agents_schedule_fires_through_the_harness_and_nobody_else_fires_it() {
-    let Some(engine) = isolated_engine_028().await else {
-        eprintln!("skipped: no iii 0.28+ engine binary");
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipped: no iii engine binary");
         return;
     };
     let world = Shared::default();
