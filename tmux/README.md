@@ -1030,7 +1030,7 @@ this machine" includes the agents you started by hand in a terminal.
 |---|---|
 | `external_id` | `<pane id>-<pid>-<start time>` of the agent's process (tmux reuses a pane id, so a new process is a new activity) |
 | `management` | `observed`: visible, never controlled; the kind is `adoptable: false`, so the control plane offers no `adopt` |
-| `name` | the agent's label and its position, `Claude Code work:0.1` (local only) |
+| `name` | the agent's label and its pane title, `Claude Code · fix the login test`; without a title (none set, or tmux's default) the position, `Claude Code · work:0.1` (local only) |
 | `context.project_id` | the harness project whose folders contain the pane's directory; exactly one, else none |
 | `context.started_from` | `terminal` |
 | state | working is `running`, waiting for you is `waiting` (reason `waiting_in_terminal`), idle is `completed`, the pane or process gone is `stopped` |
