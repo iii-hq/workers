@@ -205,14 +205,13 @@ calls you want; `args` are what its contract asks of observers (`cron::on-tick {
 `harness::on-timer { in_ms }`); `filters` pick calls with explicit operators:
 `{ "input.key": { "$eq": "<key>" } }`. Observers see only future calls, so arm before the
 producer, then read watched state once for race recovery. Filter narrowly. Observing is a
-deliverable: observe, report it, and end the turn.
-
-There are two shapes:
+deliverable: report it and end the turn.
 
 - **Wake me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events (`harness::on-turn-started`, `harness::on-turn-completed`); watch what work writes. A spawned child's end wakes you without an observer.
 - **Call a function:** `target: { function_id: "<any function your policy allows>", payload: {...},
-  event_into: "/event" }`. The event is injected at `event_into` and the result is DISCARDED. It
+  event_into: "/event" }`. The event is injected at `event_into`; the result is DISCARDED. It
   cannot wake or answer the user; `harness::*` and approval-requiring targets are refused.
+  To outlive this conversation, use `cron::schedules::create`.
 
 `once` is TOP-LEVEL, never inside `target`. By default, a wake is once, a call is standing;
 cron recurs and the timer fires once. Use `lifecycle: { max_fires: N }` or relative

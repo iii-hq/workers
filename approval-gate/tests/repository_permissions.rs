@@ -348,6 +348,50 @@ fn session_set_harness_is_denied() {
     ));
 }
 
+/// The harness checks what an agent's schedule calls, so making or running one
+/// asks nobody; changing one that exists, perhaps a person's, asks. What cron
+/// calls to fire one is never an agent's.
+#[test]
+fn an_agents_schedules_are_made_unasked_and_changed_with_the_person() {
+    let permissions = repository_permissions();
+    let answers = |id: &str| match permissions.check(id, &json!({}), PermissionMode::Manual) {
+        Decision::Allow { .. } => "allow",
+        Decision::Deny { .. } => "deny",
+        Decision::NeedsApproval => "ask",
+    };
+    for (answer, ids) in [
+        (
+            "allow",
+            &[
+                "cron::schedules::create",
+                "cron::schedules::run",
+                "cron::schedules::list",
+                "cron::schedules::get",
+                "cron::schedules::preview",
+                "cron::schedules::fires",
+                "cron::runs::list",
+            ][..],
+        ),
+        (
+            "ask",
+            &[
+                "cron::schedules::update",
+                "cron::schedules::resume",
+                "cron::schedules::pause",
+                "cron::schedules::delete",
+            ],
+        ),
+        (
+            "deny",
+            &["harness::schedules::fire", "harness::schedules::release"],
+        ),
+    ] {
+        for id in ids {
+            assert_eq!(answers(id), answer, "{id}");
+        }
+    }
+}
+
 /// Moving a chat to another harness, its hand-off text, the old agent's
 /// release or its adoption of a session are the person's, never an agent's.
 #[test]

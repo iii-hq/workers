@@ -265,6 +265,9 @@ rules:
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.
   - '!harness::observer::deliver'
+  # The cron worker's side of a schedule an agent made: cron calls them to
+  # run it and to drop its grant, agents never do.
+  - '!harness::schedules::*'
   # The harness's observers of worker connect/disconnect and Compose
   # operations, which drive binding expiry, orphaned-turn recovery and
   # discovery: iii delivers to them, agents never call them.
@@ -573,6 +576,19 @@ rules:
   # any session's.
   - harness::observe
   - harness::unobserve
+  # Saved schedules of the cron worker. The harness checks what an agent's
+  # schedule calls as it checks an observer's target, against the session's
+  # own policy AND this gate's verdict, when the agent asks and again at each
+  # fire, so these need no prompt. `update`, `resume`, `pause` and `delete`
+  # change a schedule that exists, perhaps one a person made: they stay at the
+  # needs_approval default (the first two are checked as well).
+  - cron::schedules::create
+  - cron::schedules::run
+  - cron::schedules::list
+  - cron::schedules::get
+  - cron::schedules::preview
+  - cron::schedules::fires
+  - cron::runs::list
   # Public worker-registry catalogue reads — the system prompt's
   # search-before-build ladder starts here. compose::add stays approval-gated.
   - directory::registry::workers::list
