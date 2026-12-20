@@ -18,6 +18,7 @@
 //! Without Landlock (ENOSYS; EOPNOTSUPP when off; EPERM from an outer
 //! filter) the view runs on the filter alone. The filter is native ABI only
 //! (x86-64, aarch64): any other call fails with EPERM. Never retry without it.
+use crate::sealed::landlock_abi::{RulesetAttr, ruleset};
 use libc::*;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -192,39 +193,6 @@ fn policy(serves: Serves) -> Vec<Ins> {
 }
 
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
-/// `struct landlock_ruleset_attr` (ABI 6 size).
-#[repr(C)]
-struct RulesetAttr {
-    handled_access_fs: u64,
-    handled_access_net: u64,
-    scoped: u64,
-}
-
-/// Every right Landlock ABI `abi` handles, and the attribute size it reads.
-/// A newer ABI gets the newest rights known here, which it accepts.
-fn ruleset(abi: u32) -> (RulesetAttr, usize) {
-    let fs_rights = match abi {
-        1 => 13,     // EXECUTE .. MAKE_SYM
-        2 => 14,     // + REFER
-        3 | 4 => 15, // + TRUNCATE
-        5..=8 => 16, // + IOCTL_DEV
-        _ => 17,     // + RESOLVE_UNIX (ABI 9)
-    };
-    let attr = RulesetAttr {
-        handled_access_fs: (1 << fs_rights) - 1,
-        // BIND_TCP | CONNECT_TCP (ABI 4).
-        handled_access_net: if abi >= 4 { 3 } else { 0 },
-        // ABSTRACT_UNIX_SOCKET | SIGNAL (ABI 6).
-        scoped: if abi >= 6 { 3 } else { 0 },
-    };
-    let size = match abi {
-        1..=3 => 8,
-        4 | 5 => 16,
-        _ => size_of::<RulesetAttr>(),
-    };
-    (attr, size)
-}
-
 /// Version-query errors that mean the view runs without Landlock: none in
 /// the kernel (ENOSYS), switched off (EOPNOTSUPP), or refused by an outer
 /// filter of a container runtime or service manager (EPERM).
