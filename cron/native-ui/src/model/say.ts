@@ -5,7 +5,7 @@
  * than one that has to be typed again.
  */
 
-import { expressionOf, type Form } from './sentence'
+import { expressionOf, type Form, weekdayField } from './sentence'
 import { type Clock, fields, HOUR, MINUTE, parts, SECOND, two, WEEKDAY_NAMES, wall } from './time'
 
 export interface Understood {
@@ -119,6 +119,17 @@ const ABOUT_TIME = new Set(
 const isAboutTime = (word: string) => ABOUT_TIME.has(word) || word in PLURAL_DAYS || /^\d{1,2}[:.h]\d{2}/.test(word)
 
 const EXAMPLE = 'Try “weekdays at 9, summarise open PRs”'
+
+/** `9am`, `17`, `09:00`, `5pm` as `HH:MM`: one word, a bare number counting. */
+function clockTime(word: string): string | null {
+  const m = /^(\d{1,2})(?:[:.h](\d{2}))?(am|pm)?$/.exec(word)
+  if (!m) return null
+  let hour = Number(m[1])
+  const minute = Number(m[2] ?? 0)
+  if (m[3] && (hour < 1 || hour > 12)) return null
+  if (m[3]) hour = (hour % 12) + (m[3] === 'pm' ? 12 : 0)
+  return hour > 23 || minute > 59 ? null : `${two(hour)}:${two(minute)}`
+}
 const MONTHLY = 'A day of the month does not fit this sentence. Choose Expression and write it, like 0 0 9 1 * *'
 
 interface Read<T> {
@@ -147,6 +158,76 @@ class Reader {
   number(i: number): number | null {
     const w = this.word(i)
     return /^\d+$/.test(w) ? Number(w) : (NUMBERS[w] ?? null)
+  }
+
+  /**
+   * A stretch of the day: `from 8 to 18`, `between 9 and 17`, `9am–5pm`,
+   * `9-17`, after a comma too.
+   */
+  stretch(i: number): Read<[string, string]> | null {
+    let at = this.word(i) === ',' ? i + 1 : i
+    const lead = /^(from|between)$/.test(this.word(at))
+    if (lead) at++
+    const halves = /^(\d[^–-]*)[–-](\d[^–-]*)$/.exec(this.word(at))
+    if (halves) {
+      const [from, to] = [clockTime(halves[1]), clockTime(halves[2])]
+      return from && to ? { value: [from, to], next: at + 1 } : null
+    }
+    const from = this.time(at, true)
+    if (!from) return null
+    const join = this.word(from.next)
+    if (!(lead ? /^(to|and|till|until|through|-|–)$/ : /^(to|till|until|through|-|–)$/).test(join)) return null
+    const to = this.time(from.next + 1, true)
+    return to ? { value: [from.value, to.value], next: to.next } : null
+  }
+
+  /** Every `every` ms within `stretch` of the days `days`. */
+  within(
+    every: number,
+    stretch: [string, string],
+    days: readonly number[],
+    next: number,
+  ): Read<Form> | { why: string } {
+    const [a, b] = stretch.map((t) => {
+      const [h, m] = t.split(':').map(Number)
+      return h * 60 + m
+    })
+    if (b < a)
+      return { why: `From ${stretch[0]} to ${stretch[1]} crosses midnight: make a schedule for each side of it` }
+    if (every % HOUR === 0) {
+      const times: string[] = []
+      for (let t = a; t <= b; t += every / MINUTE) times.push(`${two(Math.floor(t / 60))}:${two(t % 60)}`)
+      return { value: { kind: 'days', days, times }, next }
+    }
+    if (every % MINUTE !== 0) return { why: 'A stretch of the day goes by the minute or by the hour' }
+    const n = every / MINUTE
+    if (60 % n !== 0) return { why: `Every ${n} minutes does not come out even in an hour` }
+    if (a % 60 || b % 60 || a === b) {
+      return { why: `Every ${n} minutes runs within whole hours: say it like “from 9 to 17”` }
+    }
+    const [first, last] = [a / 60, b / 60 - 1]
+    const hours = first === last ? `${first}` : `${first}-${last}`
+    return {
+      value: { kind: 'expression', expression: `0 ${n === 1 ? '*' : `*/${n}`} ${hours} * * ${weekdayField(days)}` },
+      next,
+    }
+  }
+
+  /** `every 2 hours from 8 to 18`, then its days, if a stretch follows the interval at `next`. */
+  intervalWithin(every: number, next: number, before: readonly number[] | null): Read<Form> | { why: string } | null {
+    const stretch = this.stretch(next)
+    if (!stretch) return null
+    let at = stretch.next
+    let days = before
+    if (!days) {
+      const after = this.days(this.word(at) === ',' ? at + 1 : at)
+      if (after?.one !== undefined) {
+        const name = WEEKDAY_NAMES[after.one]
+        return { why: `Once, or every ${name}? Say “every ${name}” or “once on ${name}”` }
+      }
+      if (after) [days, at] = [after.value, after.next]
+    }
+    return this.within(every, stretch.value, days ?? [0, 1, 2, 3, 4, 5, 6], at)
   }
 
   /** One time of day. `loose`: a bare number counts (after "at"). */
@@ -348,7 +429,15 @@ class Reader {
   /** The time a line says, from word `i` on. */
   when(i: number): (Read<Form> & { timezone?: string; relative?: boolean }) | { why: string } | null {
     const step = this.interval(i)
-    if (step) return 'why' in step ? step : { value: { kind: 'every', every: step.value }, next: step.next }
+    if (step) {
+      if ('why' in step) return step
+      return (
+        this.intervalWithin(step.value, step.next, null) ?? {
+          value: { kind: 'every', every: step.value },
+          next: step.next,
+        }
+      )
+    }
 
     // "in 30 minutes"
     if (this.word(i) === 'in') {
@@ -379,6 +468,12 @@ class Reader {
       return times ? { why: 'On which days? Add “every day” or “weekdays”' } : null
     }
     at = (date ?? days)?.next ?? at
+    // "weekdays every 3 hours from 9 to 18"
+    const often = days && !times && days.one === undefined ? this.interval(this.word(at) === ',' ? at + 1 : at) : null
+    if (often && !('why' in often)) {
+      const within = this.intervalWithin(often.value, often.next, days?.value ?? null)
+      if (within) return within
+    }
     // "tomorrow, at 9" and "every Monday, at 9".
     times ??= this.times(this.word(at) === ',' && this.word(at + 1) === 'at' ? at + 1 : at)
     if (days?.one !== undefined) {

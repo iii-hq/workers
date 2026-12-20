@@ -340,6 +340,9 @@ describe('the tracks, and the column beside them', () => {
     expect(read(host, 'together')).toEqual(['03:00, 09:00 and 21:00 each start two jobs'])
     expect(read(host, 'beside')[1]).toBe('Open its page')
     expect(read(host, 'beside')).toContain('LAST 24 RUNS')
+    // Beside the tracks, as the board has them: Run now first.
+    const buttons = host.findAll({ type: 'Button' }).map((n) => n.props?.testTag)
+    expect(buttons.filter((t) => ['run', 'pause', 'edit'].includes(String(t)))).toEqual(['run', 'pause', 'edit'])
   })
 
   it('looking is not opening: the failure stays until its schedule is picked', async () => {

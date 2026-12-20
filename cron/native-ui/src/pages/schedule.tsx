@@ -211,7 +211,7 @@ function Broken(props: { schedule: Schedule; compact?: boolean }) {
   )
 }
 
-/** Pause and Run now; in the column, Edit too. */
+/** Pause and Run now; in the column, Run now first and Edit too. */
 function Buttons(props: { schedule: Schedule; small?: boolean }) {
   const [busy, setBusy] = createSignal('')
   const go = async (what: string, act: () => Promise<unknown>) => {
@@ -223,8 +223,26 @@ function Buttons(props: { schedule: Schedule; small?: boolean }) {
       setBusy('')
     }
   }
+  const RunNow = () => (
+    <Button
+      testTag="run"
+      kind="primary"
+      icon="circle-play"
+      weight={1}
+      small={props.small}
+      loading={busy() === 'run' || isStarting(props.schedule.id)}
+      enabled={canSave()}
+      onPress={() => void go('run', () => runNow(props.schedule))}
+    >
+      Run now
+    </Button>
+  )
+  // At the bottom of its page Run now is at the end, under the thumb; in the column beside the tracks, first.
   return (
     <Row gap={8} padding={props.small ? 0 : [10, 16]}>
+      <Show when={props.small}>
+        <RunNow />
+      </Show>
       <Show
         when={props.schedule.enabled}
         fallback={
@@ -255,18 +273,9 @@ function Buttons(props: { schedule: Schedule; small?: boolean }) {
           Pause
         </Button>
       </Show>
-      <Button
-        testTag="run"
-        kind="primary"
-        icon="circle-play"
-        weight={1}
-        small={props.small}
-        loading={busy() === 'run' || isStarting(props.schedule.id)}
-        enabled={canSave()}
-        onPress={() => void go('run', () => runNow(props.schedule))}
-      >
-        Run now
-      </Button>
+      <Show when={!props.small}>
+        <RunNow />
+      </Show>
       <Show when={props.small}>
         <Button
           testTag="edit"

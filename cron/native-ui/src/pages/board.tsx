@@ -138,8 +138,9 @@ export function Board(props: { matches: (s: Schedule) => boolean; searching: boo
         templates={[
           (row) => (
             <Row gap={12} padding={[20, 16, 6, 16]} align="center">
-              <Text role="micro" tone="muted" weight={1} text={row.title} />
-              <Text role="small" tone="muted" maxLines={1} text={row.detail} />
+              {/* The heading stays whole: how many more gives way. */}
+              <Text role="micro" tone="muted" maxLines={1} text={row.title} />
+              <Text role="small" tone="muted" maxLines={1} weight={1} align="end" text={row.detail} />
             </Row>
           ),
           (row) => (
@@ -233,11 +234,11 @@ export function NextRun(props: { next: Next }) {
   const hue = () => hues().get(s().id)
   return (
     <Column gap={10} testTag="next-run">
-      <Row align="center">
-        <Text role="micro" tone="muted" weight={1}>
+      <Row align="center" justify="spaceBetween" gap={12}>
+        <Text role="micro" tone="muted">
           NEXT RUN
         </Text>
-        <Moment at={props.next.at} clock={clock()} tone="muted" />
+        <Moment at={props.next.at} clock={clock()} tone="muted" end />
       </Row>
       <Countdown
         testTag="next-left"

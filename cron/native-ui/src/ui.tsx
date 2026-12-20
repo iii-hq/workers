@@ -47,13 +47,16 @@ export function Section(props: {
   return (
     <Column gap={8} testTag={props.testTag}>
       <Row gap={12} align="center">
-        <Text role="micro" tone="muted" weight={1}>
+        <Text role="micro" tone="muted" maxLines={1} testTag={props.testTag && `${props.testTag}-title`}>
           {props.title}
         </Text>
+        {/* The heading stays whole: the words at the end give way. */}
         <Text
           role={props.code ? 'codeSmall' : 'small'}
           tone="muted"
           maxLines={1}
+          weight={1}
+          align="end"
           visible={!!props.aside}
           testTag={props.testTag && `${props.testTag}-aside`}
         >
@@ -80,12 +83,12 @@ export function Fact(props: { name: string; value: string; mono?: boolean; testT
 }
 
 /** The moment of a fire: a time when it is today, else the day too. */
-export function Moment(props: { at: number; clock: Clock; tone?: 'default' | 'muted' }) {
+export function Moment(props: { at: number; clock: Clock; tone?: 'default' | 'muted'; end?: boolean }) {
   return (
     <Show
       when={daysAway(props.clock, props.at, now()) === 0}
       fallback={
-        <Text role="code" tone={props.tone}>
+        <Text role="code" tone={props.tone} maxLines={1} weight={props.end ? 1 : 0} align={props.end ? 'end' : 'start'}>
           {whenText(props.clock, props.at, now())}
         </Text>
       }

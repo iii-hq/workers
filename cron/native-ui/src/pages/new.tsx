@@ -62,7 +62,7 @@ import {
 import { dateText, listText, parts, spanText, two, WEEKDAY_NAMES, WEEKDAYS, whenText, zoneText } from '../model/time'
 import { codeOf, mayBeDone, nameOf, why } from '../model/words'
 import { canSave, clock, FN, listing, load, now, read, schedule, toast, viewerZone } from '../store'
-import { cantSave, Section, Waiting } from '../ui'
+import { cantSave, isWide, Section, Waiting } from '../ui'
 
 const FUNCTION = /^[A-Za-z0-9_.-]+(::[A-Za-z0-9_.-]+)+$/
 /** 32 hexadecimal digits in lower case, as the worker takes an id. */
@@ -509,8 +509,9 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
               </Text>
             </Show>
             <Show when={preview()?.fires.length}>
-              <Row gap={6} align="stretch">
-                <For each={preview()?.fires ?? []}>{(at) => <Day at={at} />}</For>
+              {/* The width of the page is the host's to know: in a compact window the cards keep theirs, and wrap. */}
+              <Row gap={6} align="stretch" wrap={!isWide()} testTag="next-days">
+                <For each={preview()?.fires ?? []}>{(at, i) => <Day at={at} index={i()} />}</For>
               </Row>
             </Show>
             <Show when={timezone() !== clock().timezone && preview()?.fires.length}>
@@ -654,10 +655,10 @@ const agentHint = (target: Target | null) =>
     : 'In a chat of its own, that each run goes on with.'
 
 /** One of the next times: the day of the week, the date, the time. */
-function Day(props: { at: number }) {
+function Day(props: { at: number; index: number }) {
   const p = () => parts(clock(), props.at)
   return (
-    <Card weight={1} gap={2}>
+    <Card weight={isWide() ? 1 : 0} gap={2} testTag={`next-day:${props.index}`}>
       <Text role="small" tone="muted" align="center">
         {WEEKDAYS[p().weekday]}
       </Text>

@@ -151,7 +151,15 @@ describe('before it is saved', () => {
     const aside = host.find('next-runs-aside')
     expect(aside.props?.role).toBe('codeSmall')
     expect(read(host, 'next-runs-aside')).toEqual(['0 0 9 * * Mon-Fri · America/Sao_Paulo'])
+    // The heading stays whole; the expression gives way.
+    expect(aside.props?.weight).toBe(1)
+    expect(host.find('next-runs-title').props?.weight ?? 0).toBe(0)
     expect(host.prop('save-bar', 'align') ?? 'stretch').toBe('stretch')
+    // In a compact window the next runs keep their natural width, and go on a second line when they don't fit.
+    expect(host.prop('next-days', 'wrap')).toBe(true)
+    const cards = host.findAll({ type: 'Card' }).filter((n) => String(n.props?.testTag ?? '').startsWith('next-day'))
+    expect(cards).toHaveLength(5)
+    expect(cards.every((n) => !n.props?.weight)).toBe(true)
   })
 
   it('one that starts with it past the next runs shown says when', async () => {

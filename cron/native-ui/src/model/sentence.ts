@@ -58,7 +58,7 @@ export const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 
 /** Names, never numbers: in the worker's dialect 1 is Sunday, where most people read Monday. */
-function weekdayField(days: readonly number[]): string {
+export function weekdayField(days: readonly number[]): string {
   if (days.length === 7) return '*'
   const inARow = days.length > 2 && days.every((d, i) => i === 0 || d === days[i - 1] + 1)
   // A range may not go past Saturday: Sunday is the first day there.
