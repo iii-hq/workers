@@ -15,6 +15,7 @@ pub mod session;
 #[cfg(voice_accelerator)]
 #[doc(hidden)]
 pub mod sherpa_accel;
+pub mod speech_settings;
 pub mod speech_text;
 pub mod tts;
 pub mod ui;

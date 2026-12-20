@@ -52,6 +52,13 @@ pub struct WorkerConfig {
     /// closes it and emits its final transcript.
     #[serde(default = "default_session_idle_secs")]
     pub session_idle_secs: u64,
+
+    /// The speech settings record: presets, the voice and transcription
+    /// models of each language, the default speed. Edited through
+    /// `voice::settings::set` and `voice::presets::*`, which raise its
+    /// version and announce the change.
+    #[serde(default)]
+    pub speech: crate::speech_settings::SpeechSettings,
 }
 
 /// Which speech-to-text engine answers.
@@ -520,6 +527,7 @@ impl Default for WorkerConfig {
             max_audio_bytes: default_max_audio_bytes(),
             max_sessions: default_max_sessions(),
             session_idle_secs: default_session_idle_secs(),
+            speech: crate::speech_settings::SpeechSettings::default(),
         }
     }
 }
@@ -663,6 +671,7 @@ impl WorkerConfig {
         if self.stt.cleanup.enabled && self.stt.cleanup.timeout_ms < 1_000 {
             return Err("stt.cleanup.timeout_ms must be at least 1000".to_string());
         }
+        self.speech.validate()?;
         Ok(self)
     }
 
@@ -797,6 +806,20 @@ mod tests {
         assert!(WorkerConfig::from_json(&too_short).is_err());
         let off = serde_json::json!({"stt": {"cleanup": {"enabled": false, "timeout_ms": 200}}});
         assert!(WorkerConfig::from_json(&off).is_ok());
+    }
+
+    #[test]
+    fn a_speech_record_with_a_dangling_preset_is_rejected() {
+        let ok = serde_json::json!({ "speech": {
+            "languages": { "en": { "speak": "english" } },
+            "presets": { "english": { "chain": [ { "model": "edge", "voice": "en-US-AndrewNeural" } ] } }
+        }});
+        let cfg = WorkerConfig::from_json(&ok).unwrap();
+        assert_eq!(cfg.speech.presets["english"].chain[0].model, "edge");
+        let dangling =
+            serde_json::json!({ "speech": { "languages": { "en": { "speak": "gone" } } } });
+        let err = WorkerConfig::from_json(&dangling).unwrap_err();
+        assert!(err.contains("gone"), "{err}");
     }
 
     #[test]

@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod dictation;
 pub mod doctor;
+pub mod settings;
 pub mod setup;
 pub mod speak;
 pub mod speech_prepare;
@@ -34,6 +35,7 @@ pub struct AppState {
     pub sessions: Arc<Sessions>,
     pub speaker: Arc<Speaker>,
     pub emitter: Arc<Emitter>,
+    pub settings: Arc<settings::SettingsStore>,
 }
 
 /// One entry of the wire surface: what a caller sees for one function.
@@ -107,6 +109,27 @@ pub fn catalog() -> Vec<FunctionSpec> {
             catalog::REMOVE_DESC,
         ),
         spec::<doctor::Request, doctor::Response>(doctor::ID, doctor::DESC),
+        spec::<settings::GetRequest, crate::speech_settings::SpeechSettings>(
+            settings::GET_ID,
+            settings::GET_DESC,
+        ),
+        spec::<settings::SetRequest, settings::WriteResponse>(settings::SET_ID, settings::SET_DESC),
+        spec::<settings::PresetsListRequest, settings::PresetsListResponse>(
+            settings::PRESETS_LIST_ID,
+            settings::PRESETS_LIST_DESC,
+        ),
+        spec::<settings::PresetsGetRequest, settings::PresetEntry>(
+            settings::PRESETS_GET_ID,
+            settings::PRESETS_GET_DESC,
+        ),
+        spec::<settings::PresetsSetRequest, settings::WriteResponse>(
+            settings::PRESETS_SET_ID,
+            settings::PRESETS_SET_DESC,
+        ),
+        spec::<settings::PresetsRemoveRequest, settings::PresetsRemoveResponse>(
+            settings::PRESETS_REMOVE_ID,
+            settings::PRESETS_REMOVE_DESC,
+        ),
     ]
 }
 
@@ -203,6 +226,48 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         catalog::remove
     );
     register!(iii, state, doctor::ID, doctor::DESC, doctor::handle);
+    register!(
+        iii,
+        state,
+        settings::GET_ID,
+        settings::GET_DESC,
+        settings::get
+    );
+    register!(
+        iii,
+        state,
+        settings::SET_ID,
+        settings::SET_DESC,
+        settings::set
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_LIST_ID,
+        settings::PRESETS_LIST_DESC,
+        settings::presets_list
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_GET_ID,
+        settings::PRESETS_GET_DESC,
+        settings::presets_get
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_SET_ID,
+        settings::PRESETS_SET_DESC,
+        settings::presets_set
+    );
+    register!(
+        iii,
+        state,
+        settings::PRESETS_REMOVE_ID,
+        settings::PRESETS_REMOVE_DESC,
+        settings::presets_remove
+    );
 }
 
 #[cfg(test)]
@@ -212,7 +277,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 14);
+        assert_eq!(ids.len(), 20);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

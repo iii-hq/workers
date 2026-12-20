@@ -100,6 +100,30 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
     }
 }
 
+/// The stored value exactly as written, with `${NAME}` references left
+/// unexpanded, so a write that changes one field keeps the others as the
+/// operator wrote them. `null` when nothing is stored.
+pub async fn get_raw_value(iii: &IIIClient) -> Result<Value, String> {
+    let resp = call_configuration_with_retry(
+        iii,
+        "configuration::get",
+        json!({ "id": config_id(), "raw": true }),
+    )
+    .await?;
+    Ok(resp.get("value").cloned().unwrap_or(Value::Null))
+}
+
+/// Store `value` as this worker's whole configuration entry.
+pub async fn set_value(iii: &IIIClient, value: Value) -> Result<(), String> {
+    call_configuration_with_retry(
+        iii,
+        "configuration::set",
+        json!({ "id": config_id(), "value": value }),
+    )
+    .await
+    .map(|_| ())
+}
+
 /// Swap the config snapshot under the write lock.
 pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
     *cell.write().await = Arc::new(cfg);

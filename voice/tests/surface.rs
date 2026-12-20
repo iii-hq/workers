@@ -25,6 +25,12 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::models::download",
             "voice::models::remove",
             "voice::doctor",
+            "voice::settings::get",
+            "voice::settings::set",
+            "voice::presets::list",
+            "voice::presets::get",
+            "voice::presets::set",
+            "voice::presets::remove",
         ]
     );
 }
@@ -43,6 +49,7 @@ fn the_event_functions_are_pinned() {
             "voice::on-session-stopped",
             "voice::on-model-progress",
             "voice::on-hotkey",
+            "voice::on-settings-changed",
         ]
     );
 }

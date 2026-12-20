@@ -27,6 +27,7 @@ use voice::config::WorkerConfig;
 use voice::configuration::ConfigCell;
 use voice::engine::{Engine, LoadKey};
 use voice::events::{self, Emitter, IiiDeliverer};
+use voice::functions::settings::SettingsStore;
 use voice::functions::{self, AppState};
 use voice::session::Sessions;
 use voice::tts::Speaker;
@@ -153,6 +154,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         models_dir = %cfg.models_path().display(),
         "configuration loaded"
     );
+    let settings = Arc::new(SettingsStore::new(&cfg.speech));
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
     events::register(&iii);
@@ -178,6 +180,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         sessions: sessions.clone(),
         speaker: speaker.clone(),
         emitter,
+        settings,
     });
 
     functions::register_all(&iii, &state);
@@ -204,12 +207,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let sweep = sessions.spawn_sweep();
 
     let reload_engine = engine.clone();
+    let reload_state = state.clone();
     configuration::observe_config_changes(
         &iii,
         cell.clone(),
         Arc::new(move |cfg| {
             let engine = reload_engine.clone();
+            let state = reload_state.clone();
             tokio::spawn(async move {
+                // A speech settings change made in Settings is announced too.
+                state.settings.announce(&state.emitter, &cfg.speech).await;
                 if let Some(loaded) = engine.current().await
                     && loaded.key != LoadKey::from_config(&cfg)
                 {
