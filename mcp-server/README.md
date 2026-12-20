@@ -464,7 +464,9 @@ observer sink. Keep the listener private. A remote client needs a trusted
 HTTPS proxy that forwards the exact path and preserves Authorization and
 Mcp-Session-Id. Send Host as the local address with its port
 (`127.0.0.1` or `localhost`), or set `public_host` to the exact DNS name
-of the HTTPS proxy (port 443). Other hosts, duplicate Host headers,
+of the HTTPS proxy. Include the port for HTTPS on a nonstandard port
+(e.g. `mcp.example.org:9443`). Only port 443 can be omitted from Host.
+Other hosts, duplicate Host headers,
 browser origins and query strings are refused. GET returns
 405 because this mode offers no server stream.
 

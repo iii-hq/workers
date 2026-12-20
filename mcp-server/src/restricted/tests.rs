@@ -285,6 +285,44 @@ fn only_expected_hosts_with_the_right_port_are_admitted() {
     ));
 }
 
+#[test]
+fn a_nonstandard_https_port_is_required_exactly_as_configured() {
+    for bad in [
+        ":9443",
+        "name:",
+        "name:0",
+        "mcp.example.org:65536",
+        "name:+80",
+        "name:080",
+        "name:443:443",
+        "name:80/path",
+        "user@name:80",
+    ] {
+        assert!(!valid_public_host(bad), "{bad}");
+    }
+    for port in ["443", "9443", "65535"] {
+        let authority = format!("mcp.example.org:{port}");
+        assert!(valid_public_host(&authority));
+        let mut p = policy();
+        p.public_host = Some(authority.clone());
+        let allowed = |host: &str| {
+            let request = Request::builder()
+                .uri("/mcp")
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap();
+            expected_host(&p, &request)
+        };
+        assert!(allowed(&authority.to_uppercase()));
+        assert_eq!(allowed("mcp.example.org"), port == "443");
+        assert_eq!(allowed("mcp.example.org:443"), port == "443");
+        assert!(!allowed("mcp.example.org:8443"));
+        assert!(!allowed(&format!("{authority}:443")));
+        assert!(!allowed("other.example.org:9443"));
+        assert!(allowed("127.0.0.1:8000"));
+    }
+}
+
 #[tokio::test]
 async fn health_reports_current_hook_state_without_running_a_read() {
     assert_eq!(tools::status(&base(), &policy()).await["ready"], true);

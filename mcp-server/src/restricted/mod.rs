@@ -68,6 +68,28 @@ fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 
+// Match the configured HTTPS authority literally, except that port 443 is optional.
+fn valid_public_host(authority: &str) -> bool {
+    let name = match authority.split_once(':') {
+        Some((name, port)) => {
+            if !port
+                .parse::<u16>()
+                .is_ok_and(|n| n != 0 && n.to_string() == port)
+            {
+                return false;
+            }
+            name
+        }
+        None => authority,
+    };
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 fn expected_host(policy: &Policy, req: &Request) -> bool {
     let Some(host) = one(req.headers(), "host") else {
         return false;
@@ -81,10 +103,13 @@ fn expected_host(policy: &Policy, req: &Request) -> bool {
     }
     host == format!("127.0.0.1:{}", policy.port)
         || host.eq_ignore_ascii_case(&format!("localhost:{}", policy.port))
-        || policy.public_host.as_ref().is_some_and(|name| {
-            host.strip_suffix(":443")
-                .unwrap_or(host)
-                .eq_ignore_ascii_case(name)
+        || policy.public_host.as_ref().is_some_and(|authority| {
+            let name = authority.strip_suffix(":443").unwrap_or(authority);
+            host.eq_ignore_ascii_case(name)
+                || (!name.contains(':')
+                    && host
+                        .strip_suffix(":443")
+                        .is_some_and(|h| h.eq_ignore_ascii_case(name)))
         })
 }
 
@@ -299,15 +324,7 @@ pub fn verify_bundle(cfg: &McpConfig, path: &Path, digest: &str) -> anyhow::Resu
     let policy = skills::load(path, digest)?;
     anyhow::ensure!(
         policy.port != 0
-            && policy.public_host.as_ref().is_none_or(|name| {
-                !name.is_empty()
-                    && name.split('.').all(|label| {
-                        !label.is_empty()
-                            && label
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    })
-            })
+            && policy.public_host.as_deref().is_none_or(valid_public_host)
             && policy.guard_function != policy.clients_function
             && policy.guard_function != "approval::gate"
             && policy.guard_function != "approval::evaluate"
