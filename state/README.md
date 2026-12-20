@@ -172,6 +172,10 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   that changed, with `state::update`; when somebody changed the same field
   meanwhile it stops and shows both values. A value over about 500 KB is not
   shown, and a number past 2^53 is shown as rounded and never written back.
+  Beside it, who listens to the key, and who only may.
+- **Turning a switch on** asks first when a function reacts to the key, or may,
+  and says how many; or when the person marked the pin to always ask. When the
+  worker cannot tell who listens, only the mark asks, and nothing is claimed.
 - **Widgets** for the iii app's Home: a pinned key, the pinned switches, the
   live rate, and a scope counted by one of its fields. They show values only of
   pinned keys; the last one counts the few values of the field chosen for it.

@@ -31,7 +31,7 @@ import {
   Widget,
 } from '@iii-dev/native-ui'
 import { Switch as Choose, mapArray } from 'solid-js'
-import { type Pinned, PinValue, usePin, useSeries } from './cards'
+import { type Pinned, PinValue, useFlag, usePin, useSeries } from './cards'
 import { loadDevice, pins, pinsReady } from './device'
 import { Feed, type FeedRow, rateText } from './feed'
 import { count, plural } from './format'
@@ -132,38 +132,34 @@ function PinBody(props: { pin: Pin }) {
 
 // ── Switches ────────────────────────────────────────────────────────────────
 
-/** A pinned switch: its state in words, and the switch. It asks in its own place when the person marked it so. */
+/** A pinned switch: its state in words, and the switch. It asks in its own place. */
 function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolean }) {
-  const [asking, setAsking] = createSignal(false)
-  const [drag, setDrag] = createSignal<number | null>(null)
-  const control = () => {
-    const now = props.pinned.control()
-    return now?.kind === 'switch' ? now : null
-  }
-  const percent = () => drag() ?? control()?.share?.percent ?? null
+  const flag = useFlag(props)
   const said = () => {
-    const share = percent()
-    if (!control()?.on) return props.pin.ask ? 'Asks before turning on' : 'Off'
+    const share = flag.percent()
+    if (!flag.control()?.on) return props.pin.ask || flag.reaction() ? 'Asks before turning on' : 'Off'
     return share === null ? 'On' : share === 100 ? 'On for everyone' : `On for ${share}%`
-  }
-  const turn = (to: boolean) => {
-    setAsking(false)
-    const now = control()
-    if (now) void props.pinned.write(now.path, to)
   }
   return (
     <Column gap={8}>
       <Show
-        when={!asking()}
+        when={!flag.asking()}
         fallback={
           <Row gap={8} align="center" wrap>
-            <Text role="strong" weight={props.name ? 1 : 0} maxLines={1}>
-              {props.name ? `Turn on ${props.pin.key}?` : 'Turn it on?'}
-            </Text>
-            <Button small kind="ghost" testTag="flag-cancel" onPress={() => setAsking(false)}>
+            <Column weight={props.name ? 1 : 0}>
+              <Text role="strong" maxLines={1}>
+                {props.name ? `Turn on ${props.pin.key}?` : 'Turn it on?'}
+              </Text>
+              <Show when={flag.reaction()}>
+                <Text testTag="flag-reaction" role="small" tone="secondary" maxLines={props.name ? 1 : 2}>
+                  {flag.reaction()}
+                </Text>
+              </Show>
+            </Column>
+            <Button small kind="ghost" testTag="flag-cancel" onPress={flag.cancel}>
               Cancel
             </Button>
-            <Button small kind="primary" testTag="flag-confirm" onPress={() => turn(true)}>
+            <Button small kind="destructive" testTag="flag-confirm" onPress={flag.confirm}>
               Turn on
             </Button>
           </Row>
@@ -183,13 +179,13 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
           <Switch
             testTag="flag"
             label={props.pin.key}
-            checked={control()?.on ?? false}
-            enabled={iii.env.online}
-            onChange={(to) => (to && props.pin.ask ? setAsking(true) : turn(to))}
+            checked={flag.control()?.on ?? false}
+            enabled={flag.enabled()}
+            onChange={flag.press}
           />
         </Row>
       </Show>
-      <Show when={props.slider && control()?.share}>
+      <Show when={props.slider && flag.control()?.share}>
         {(share) => (
           <Slider
             testTag="flag-share"
@@ -199,11 +195,8 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
             max={100}
             step={Number.isInteger(share().percent) ? 1 : undefined}
             enabled={iii.env.online}
-            onChange={setDrag}
-            onCommit={(next) => {
-              setDrag(null)
-              void props.pinned.write(share().path, next)
-            }}
+            onChange={flag.slide}
+            onCommit={flag.slid}
           />
         )}
       </Show>

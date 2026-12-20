@@ -10,6 +10,7 @@ import { readEvent, type StateEvent } from './feed'
 import { isObject, type Json } from './json'
 import type { Op, Written } from './save'
 import type { Entry } from './shape'
+import type { Watchers } from './watchers'
 
 const CHANGED = 'state::on-changed'
 
@@ -82,6 +83,25 @@ export const state = {
   async create(scope: string, key: string, value: Json): Promise<boolean> {
     const answer = await iii.call('state::compare-and-set', { scope, key, value })
     return isObject(answer) && answer.swapped === true
+  },
+
+  async watchers(scope: string, key: string): Promise<Watchers> {
+    // Somebody waits for it with a finger on a switch.
+    const answer = await iii.call('state::watchers', { scope, key }, { timeoutMs: 3000 })
+    if (!isObject(answer) || !Array.isArray(answer.watchers)) throw new Error('The answer could not be read')
+    const list = answer.watchers.flatMap((item) => {
+      if (!isObject(item) || typeof item.target !== 'string') return []
+      const label = typeof item.label === 'string' ? item.label : null
+      const worker = typeof item.worker === 'string' && !label ? item.worker : null
+      return [
+        {
+          name: label ?? item.target,
+          worker: worker && !item.target.startsWith(`${worker}::`) ? worker : null,
+          exact: item.exact === true,
+        },
+      ]
+    })
+    return { list, total: Math.max(countOf(answer.total), list.length) }
   },
 
   async remove(scope: string, key: string): Promise<void> {

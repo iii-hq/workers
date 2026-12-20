@@ -6,7 +6,8 @@
 //! in its metadata (title, icon, blurb, the bundle's path, sha256 and size,
 //! catalogue 5 and the widgets), serving `{path: "state/native.js"}`. The
 //! app calls only this worker's public functions: it reads with
-//! `state::scopes`, `state::entries` and `state::list_keys`, writes with
+//! `state::scopes`, `state::entries`, `state::list_keys` and
+//! `state::watchers`, writes with
 //! `state::update`, `state::compare-and-set` (a new key) and
 //! `state::delete`, and observes `state::on-changed` while a page is open.
 //! The scope parameter of its widgets is `state::scope-options`.
@@ -78,6 +79,7 @@ mod tests {
             "state::scopes",
             "state::entries",
             "state::list_keys",
+            "state::watchers",
             "state::update",
             "state::compare-and-set",
             "state::delete",

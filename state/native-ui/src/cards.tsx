@@ -26,6 +26,7 @@ import { hintsFor, Neighbours } from './kinds'
 import type { Channel } from './live'
 import { type Control, controlOf, type Pin, Series } from './pins'
 import { type KeyValue, type Saved, save, useKey } from './values'
+import { reaction, useWatchers } from './watchers'
 
 const nobody = new Neighbours()
 
@@ -71,6 +72,7 @@ export function usePin(channel: Channel, pin: () => Pin | null) {
     return held.status === 'ready' ? controlOf(held.value, pin()?.key ?? '') : null
   })
   return {
+    epoch: channel.epoch,
     value,
     control,
     json(): Json | undefined {
@@ -131,10 +133,16 @@ export function PinNumber(props: { pin: Pin; pinned: Pinned; open?: () => void }
   )
 }
 
-/** A switch, with its percentage. It asks before it turns on only when the person marked it so. */
-export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }) {
+/**
+ * A switch and its percentage, on a card or in a widget. Turning it on asks
+ * first when a function reacts to the key, or may, and when the person marked
+ * the pin so; turning it off never does.
+ */
+export function useFlag(props: { pin: Pin; pinned: Pinned }) {
   const [asking, setAsking] = createSignal(false)
+  const [checking, setChecking] = createSignal(false)
   const [drag, setDrag] = createSignal<number | null>(null)
+  const who = useWatchers(props.pinned.epoch, () => props.pin)
   const control = () => {
     const now = props.pinned.control()
     return now?.kind === 'switch' ? now : null
@@ -144,39 +152,75 @@ export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }
     const now = control()
     if (now) void props.pinned.write(now.path, to)
   }
-  const percent = () => drag() ?? control()?.share?.percent ?? 0
+  return {
+    control,
+    asking,
+    /** Who reacts, in words; null when nobody is known to. */
+    reaction: () => reaction(who.known()),
+    enabled: () => iii.env.online && !asking() && !checking(),
+    async press(to: boolean): Promise<void> {
+      if (!to) return turn(false)
+      const ask = () => props.pin.ask || !!who.known()?.total
+      if (ask()) {
+        setAsking(true)
+        void who.read()
+        return
+      }
+      // Somebody may listen since it was last read.
+      setChecking(true)
+      await who.read()
+      setChecking(false)
+      if (ask()) setAsking(true)
+      else turn(true)
+    },
+    confirm: () => turn(true),
+    cancel: () => setAsking(false),
+    percent: () => drag() ?? control()?.share?.percent ?? null,
+    slide: setDrag,
+    slid(to: number): void {
+      setDrag(null)
+      const share = control()?.share
+      if (share) void props.pinned.write(share.path, to)
+    },
+  }
+}
+
+/** A switch, with its percentage and who reacts to it. */
+export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }) {
+  const flag = useFlag(props)
   return (
     <Stat
       testTag="pin-flag"
       weight={1}
       label={props.pin.scope}
       value={props.pin.key}
+      detail={flag.asking() ? undefined : (flag.reaction() ?? undefined)}
       onPress={props.open}
       control={
         <Switch
           testTag="pin-switch"
           label={props.pin.key}
-          checked={control()?.on ?? false}
-          enabled={iii.env.online && !asking()}
-          onChange={(to) => (to && props.pin.ask ? setAsking(true) : turn(to))}
+          checked={flag.control()?.on ?? false}
+          enabled={flag.enabled()}
+          onChange={flag.press}
         />
       }
       footer={
         <>
-          <Show when={asking()}>
+          <Show when={flag.asking()}>
             <Row testTag="pin-ask" gap={8} align="center">
               <Text role="strong" weight={1}>
-                Turn it on?
+                {flag.reaction() ? `${flag.reaction()}. Turn it on?` : 'Turn it on?'}
               </Text>
-              <Button small kind="ghost" testTag="pin-cancel" onPress={() => setAsking(false)}>
+              <Button small kind="ghost" testTag="pin-cancel" onPress={flag.cancel}>
                 Cancel
               </Button>
-              <Button small kind="primary" testTag="pin-confirm" onPress={() => turn(true)}>
+              <Button small kind="destructive" testTag="pin-confirm" onPress={flag.confirm}>
                 Turn on
               </Button>
             </Row>
           </Show>
-          <Show when={control()?.share}>
+          <Show when={flag.control()?.share}>
             {(share) => (
               <Slider
                 testTag="pin-share"
@@ -185,13 +229,10 @@ export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }
                 min={0}
                 max={100}
                 step={Number.isInteger(share().percent) ? 1 : undefined}
-                label={`${percent()}%`}
+                label={`${flag.percent() ?? 0}%`}
                 enabled={iii.env.online}
-                onChange={setDrag}
-                onCommit={(next) => {
-                  setDrag(null)
-                  void props.pinned.write(share().path, next)
-                }}
+                onChange={flag.slide}
+                onCommit={flag.slid}
               />
             )}
           </Show>

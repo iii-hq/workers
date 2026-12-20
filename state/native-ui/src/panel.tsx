@@ -18,7 +18,7 @@ import { isPinned, togglePin } from './device'
 import { useEditor } from './editor'
 import { pages } from './live'
 import type { ScopeData } from './scope'
-import { copyValue, FIELDS, keyMenu, LastWrites, Notices, SaveBar, ValueBody, WrittenBy } from './value'
+import { copyValue, FIELDS, keyMenu, LastWrites, Notices, SaveBar, ValueBody, WhoListens, WrittenBy } from './value'
 
 export function KeyPanel(props: {
   data: ScopeData
@@ -91,6 +91,7 @@ export function KeyPanel(props: {
             </Card>
           </Show>
           <LastWrites editor={editor} />
+          <WhoListens editor={editor} />
         </Column>
       </Scroll>
       <SaveBar editor={editor} />

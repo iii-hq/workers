@@ -27,6 +27,8 @@ export class FakeState {
   asked: { fn: string; payload: Payload }[] = []
   /** Answers by function (without `state::`) that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
+  /** Who listens to a key (`scope/key`), as the worker answers it. null: a worker that has no such function. */
+  listeners: Record<string, Payload[]> | null = {}
   /** Runs before an update is applied: somebody else writing at the same moment. */
   before: (() => void) | null = null
   private held: { fn: string; go: () => void; fail: (err: Error) => void }[] = []
@@ -86,7 +88,7 @@ export class FakeState {
 
   handlers(): TestHostOptions['calls'] {
     const out: Record<string, (payload: Json) => unknown> = {}
-    for (const name of ['scopes', 'entries', 'list_keys', 'update', 'compare-and-set', 'delete']) {
+    for (const name of ['scopes', 'entries', 'list_keys', 'update', 'compare-and-set', 'delete', 'watchers']) {
       const fn = `state::${name}`
       out[fn] = (payload) => {
         const p = (payload ?? {}) as Payload
@@ -151,6 +153,11 @@ export class FakeState {
         if (now !== undefined) return { swapped: false, current: clone(now) }
         void this.tell(this.change(p.scope, p.key, p.value, null))
         return { swapped: true }
+      }
+      case 'watchers': {
+        if (!this.listeners) throw new HostError('function_not_found', 'state::watchers')
+        const watchers = this.listeners[`${p.scope}/${p.key}`] ?? []
+        return { watchers: watchers.slice(0, 100), total: watchers.length }
       }
       case 'delete': {
         const old = this.get(p.scope, p.key) ?? null

@@ -14,7 +14,7 @@ import {
 import { useEditor } from '../editor'
 import { pages, useLive } from '../live'
 import { useScope } from '../scope'
-import { copyValue, FIELDS, keyMenu, LastWrites, Notices, SaveBar, ValueBody, WrittenBy } from '../value'
+import { copyValue, FIELDS, keyMenu, LastWrites, Notices, SaveBar, ValueBody, WhoListens, WrittenBy } from '../value'
 
 export function KeyPage() {
   useLive()
@@ -52,6 +52,7 @@ export function KeyPage() {
           <Notices editor={editor} />
           <ValueBody editor={editor} neighbours={neighbours.neighbours()} as={as()} editable />
           <LastWrites editor={editor} />
+          <WhoListens editor={editor} />
         </Column>
       </Scroll>
     </Page>

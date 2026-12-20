@@ -19,7 +19,7 @@ export function PinsPage() {
       pins().map((pin) => ({
         id: JSON.stringify([pin.scope, pin.key]),
         title: pin.key || '(no name)',
-        subtitle: `${pin.scope}${pin.ask ? ' · asks before it turns on' : ''}`,
+        subtitle: `${pin.scope}${pin.ask ? ' · always asks before it turns on' : ''}`,
         pin,
       })),
     ),
@@ -30,7 +30,10 @@ export function PinsPage() {
       title: item.title,
       subtitle: item.pin.scope,
       actions: [
-        { label: ask ? 'Ask before it turns on' : 'Turn it on without asking', icon: ask ? 'shield' : 'shield-off' },
+        {
+          label: ask ? 'Always ask before it turns on' : 'Ask only when functions react',
+          icon: ask ? 'shield' : 'shield-off',
+        },
         { label: 'Unpin', icon: 'pin-off', destructive: true },
       ],
     })

@@ -279,3 +279,59 @@ describe('the menu', () => {
     expect(text.host.clipboard).toEqual(['free text'])
   })
 })
+
+describe('who listens', () => {
+  const rows = (host: Awaited<ReturnType<typeof open>>['host']) =>
+    host.findAll('listener').map((n) => [n.props?.title, n.props?.subtitle])
+
+  it('is told by name, and who only may react apart', async () => {
+    const fake = acme()
+    fake.listeners = {
+      'orders/4801': [
+        { target: 'email::receipt', worker: 'email', exact: true },
+        { target: 'hooks::run', worker: 'warehouse', exact: true },
+        { target: 'harness::observer::deliver', worker: 'harness', label: 'An agent in a chat', exact: false },
+        { exact: true },
+      ],
+    }
+    const { host } = await open({ fake })
+    expect(fake.calls('watchers')).toEqual([{ scope: 'orders', key: '4801' }])
+    expect(rows(host)).toEqual([
+      ['email::receipt', undefined],
+      ['hooks::run', 'From warehouse'],
+      ['An agent in a chat', 'May react, depending on the change'],
+    ])
+    expect(words(host).join(' ')).not.toContain('harness')
+  })
+
+  it('is nobody yet, and nothing at all when the worker cannot tell', async () => {
+    const { host } = await open()
+    expect(host.findAll('who-listens')).toHaveLength(1)
+    expect(words(host)).toContain('Nobody yet')
+
+    const fake = acme()
+    fake.listeners = null
+    const older = await open({ fake })
+    expect(older.host.findAll('who-listens')).toHaveLength(0)
+    expect(words(older.host)).not.toContain('Nobody yet')
+  })
+
+  it('is cut when they are many, and read again when the app comes back', async () => {
+    const fake = acme()
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ target: `w${i}::react`, worker: `w${i}`, exact: true }))
+    fake.listeners = { 'orders/4801': many(240) }
+    const { host } = await open({ fake })
+    expect(rows(host)).toHaveLength(10)
+    expect(host.prop('more-listeners', 'text')).toBe('And 230 more')
+    fake.listeners = { 'orders/4801': many(1) }
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    expect(rows(host)).toEqual([['w0::react', undefined]])
+    // What was known and cannot be told any more is not shown as true.
+    fake.listeners = null
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    expect(host.findAll('who-listens')).toHaveLength(0)
+  })
+})

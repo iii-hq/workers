@@ -164,6 +164,74 @@ describe('the pinned keys', () => {
     expect(fake.get('feature-flags', 'maintenance')).toBe(false)
   })
 
+  describe('whose functions react', () => {
+    const flag = pins(['feature-flags', 'maintenance'])
+    const on = (fake: FakeState, ...rows: Record<string, unknown>[]) => {
+      fake.listeners = { 'feature-flags/maintenance': rows }
+      return fake
+    }
+    const sure = (target: string) => ({ target, worker: target.split('::')[0], exact: true })
+
+    it('says how many, and asks before it turns on', async () => {
+      const fake = on(acme(), sure('web::reload'), sure('checkout::reload'), sure('email::pause'))
+      const { host } = await start({ fake, storage: flag })
+      expect(host.prop('pin-flag', 'detail')).toBe('3 functions react to this')
+      await host.toggle('pin-switch')
+      expect(fake.calls('update')).toHaveLength(0)
+      expect(words(host)).toContain('3 functions react to this. Turn it on?')
+      expect(host.prop('pin-flag', 'detail')).toBeUndefined()
+      await host.press('pin-confirm')
+      expect(fake.get('feature-flags', 'maintenance')).toBe(true)
+      // Turning it off is never asked.
+      await host.toggle('pin-switch')
+      expect(fake.get('feature-flags', 'maintenance')).toBe(false)
+    })
+
+    it('one that only may react is told apart, and asks too', async () => {
+      const may = { target: 'email::pause', worker: 'email', exact: false }
+      const one = await start({ fake: on(acme(), may), storage: flag })
+      expect(one.host.prop('pin-flag', 'detail')).toBe('1 function may react to this')
+      await one.host.toggle('pin-switch')
+      expect(words(one.host)).toContain('1 function may react to this. Turn it on?')
+      const both = await start({ fake: on(acme(), sure('web::reload'), may, may), storage: flag })
+      expect(both.host.prop('pin-flag', 'detail')).toBe('1 function reacts to this, 2 more may')
+    })
+
+    it('asks about who began to listen after the card was drawn', async () => {
+      const fake = acme()
+      const { host } = await start({ fake, storage: flag })
+      expect(host.prop('pin-flag', 'detail')).toBeUndefined()
+      on(fake, sure('web::reload'))
+      fake.hold('watchers')
+      await host.toggle('pin-switch')
+      expect(host.prop('pin-switch', 'enabled')).toBe(false)
+      await fake.release('watchers')
+      expect(fake.calls('update')).toHaveLength(0)
+      expect(words(host)).toContain('1 function reacts to this. Turn it on?')
+      await host.press('pin-cancel')
+      expect(host.prop('pin-switch', 'enabled')).not.toBe(false)
+    })
+
+    it('a worker that cannot tell claims nothing: only the mark asks', async () => {
+      const older = acme()
+      older.listeners = null
+      const { host, fake } = await start({ fake: older, storage: flag })
+      expect(host.prop('pin-flag', 'detail')).toBeUndefined()
+      await host.toggle('pin-switch')
+      expect(fake.get('feature-flags', 'maintenance')).toBe(true)
+      expect(words(host).join(' ')).not.toMatch(/react|0 function/)
+      const failing = acme()
+      failing.overrides.watchers = () => {
+        throw new Error('WATCHERS_ERROR: Failed to list observers: timeout')
+      }
+      const marked = await start({ fake: failing, storage: pins(['feature-flags', 'maintenance', true]) })
+      await marked.host.toggle('pin-switch')
+      expect(words(marked.host)).toContain('Turn it on?')
+      expect(failing.calls('update')).toHaveLength(0)
+      expect(marked.host.toasts).toEqual([])
+    })
+  })
+
   it('goes back and says why when the write fails', async () => {
     const { host, fake } = await start({ storage: pins(['feature-flags', 'maintenance']) })
     fake.overrides.update = () => {
@@ -235,6 +303,7 @@ describe('a wide window', () => {
     expect((host.items('keys') as Row[])[1]).toMatchObject({ title: '4801', preview: 'paid · 57.5 · gift: no' })
     await host.itemPress('keys', '4801')
     expect(host.prop('panel-title', 'text')).toBe('4801')
+    expect(host.findAll('who-listens')).toHaveLength(1)
     expect(host.prop('value', 'editable')).not.toBe(true)
     await host.press('edit')
     await host.edit('value', ['status'], 'shipped')

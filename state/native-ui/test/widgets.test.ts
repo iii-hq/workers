@@ -96,6 +96,30 @@ describe('the switches', () => {
     expect(fake.get('feature-flags', 'maintenance')).toBe(true)
   })
 
+  it('say who reacts before turning on', async () => {
+    const fake = acme()
+    fake.listeners = {
+      'feature-flags/new-search': [
+        { target: 'web::reload', worker: 'web', exact: true },
+        { target: 'search::reindex', worker: 'search', exact: true },
+      ],
+    }
+    const { host } = await widget('flags', 'L', {}, { fake, ...some })
+    expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual([
+      'On for 25%',
+      'Asks before turning on',
+      'Asks before turning on',
+    ])
+    await host.toggle(host.findAll('flag')[2].id)
+    expect(fake.calls('update')).toHaveLength(0)
+    expect(host.prop('flag-reaction', 'text')).toBe('2 functions react to this')
+    expect(words(host)).toContain('Turn on new-search?')
+    await host.press('flag-confirm')
+    expect(fake.get('feature-flags', 'new-search')).toEqual({ enabled: true, owner: 'search' })
+    // Only the switches ask who listens, each of its own key.
+    expect(fake.calls('watchers').some((asked) => asked.scope === 'counters')).toBe(false)
+  })
+
   it('say how to have some', async () => {
     const { host } = await widget('flags', 'M', {}, pins(['counters', 'signups-today']))
     expect(words(host, 'hint')).toEqual(['Pin a flag in State, a yes or no, to turn it on and off here.'])

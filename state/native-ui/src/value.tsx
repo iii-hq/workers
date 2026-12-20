@@ -16,6 +16,7 @@ import {
   Segmented,
   Sheet,
   Show,
+  StatusDot,
   StatusPanel,
   Text,
   TextField,
@@ -26,11 +27,13 @@ import { readable, state } from './api'
 import { isPinned, togglePin } from './device'
 import type { Editor } from './editor'
 import { jsonText, writeNew } from './editor'
-import { plural, sizeText } from './format'
+import { count, plural, sizeText } from './format'
 import { hasUnsafeNumber, type Json, pathText } from './json'
 import { hintsFor, type Neighbours } from './kinds'
+import { pages } from './live'
 import { writeLine } from './rows'
 import { Failed, Loading, Nothing } from './ui'
+import { useWatchers } from './watchers'
 
 export const FIELDS = 0
 export const JSON_TEXT = 1
@@ -308,6 +311,51 @@ export function LastWrites(props: { editor: Editor }) {
           )}
         </For>
       </Column>
+    </Show>
+  )
+}
+
+/** Rows of the block; the rest is a count. */
+const MAX_LISTENERS = 10
+
+/** Who reacts to the key (boards S4 and S6). Nothing while it is not known: that is not nobody. */
+export function WhoListens(props: { editor: Editor }) {
+  const who = useWatchers(pages.epoch, () => props.editor)
+  return (
+    <Show when={who.known()}>
+      {(known) => (
+        <Column testTag="who-listens">
+          <Text role="micro" tone="muted" padding={[0, 0, 4, 0]}>
+            WHO LISTENS
+          </Text>
+          <For
+            each={known().list.slice(0, MAX_LISTENERS)}
+            fallback={
+              <Text role="small" tone="secondary" padding={[8, 0]}>
+                Nobody yet
+              </Text>
+            }
+          >
+            {(one) => (
+              <ListRow
+                testTag="listener"
+                leading={<StatusDot hue={one.exact ? 'teal' : 'amber'} />}
+                title={one.name}
+                subtitle={
+                  [one.worker && `From ${one.worker}`, !one.exact && 'May react, depending on the change']
+                    .filter(Boolean)
+                    .join(' · ') || undefined
+                }
+              />
+            )}
+          </For>
+          <Show when={known().total > MAX_LISTENERS}>
+            <Text testTag="more-listeners" role="small" tone="muted" padding={[8, 0]}>
+              {`And ${count(known().total - MAX_LISTENERS)} more`}
+            </Text>
+          </Show>
+        </Column>
+      )}
     </Show>
   )
 }
