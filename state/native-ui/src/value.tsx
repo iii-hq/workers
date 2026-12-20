@@ -1,0 +1,370 @@
+/** A key's value on a page or in a panel: read by its types, edited in place, saved with a look at what changes. */
+
+import {
+  Button,
+  CodeView,
+  Column,
+  createMemo,
+  createSignal,
+  Diff,
+  Divider,
+  For,
+  iii,
+  ListRow,
+  type NodeRef,
+  Row,
+  Segmented,
+  Sheet,
+  Show,
+  StatusPanel,
+  Text,
+  TextField,
+  Timestamp,
+  ValueView,
+} from '@iii-dev/native-ui'
+import { readable, state } from './api'
+import { isPinned, togglePin } from './device'
+import type { Editor } from './editor'
+import { jsonText, writeNew } from './editor'
+import { plural, sizeText } from './format'
+import { hasUnsafeNumber, type Json, pathText } from './json'
+import { hintsFor, type Neighbours } from './kinds'
+import { writeLine } from './rows'
+import { Failed, Loading, Nothing } from './ui'
+
+export const FIELDS = 0
+export const JSON_TEXT = 1
+
+/** The value, in one of its two forms; what to show when there is none. */
+export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: number; editable: boolean }) {
+  const ed = props.editor
+  const held = () => ed.held()
+  const hints = createMemo(() => {
+    const value = ed.draft()
+    return value === undefined ? [] : hintsFor(value, props.neighbours, ed.key)
+  })
+  const rounded = createMemo(() => hasUnsafeNumber(ed.draft()))
+  return (
+    <Show
+      when={ed.draft() !== undefined && (held().status === 'ready' || held().status === 'loading' || ed.dirty())}
+      fallback={<Missing editor={ed} />}
+    >
+      <Show when={rounded() && props.as === JSON_TEXT}>
+        <Text testTag="rounded" role="small" tone="warning" padding={[0, 0, 8, 0]}>
+          A number here is too large for this app to hold exactly, and is shown rounded. The JSON cannot be edited.
+        </Text>
+      </Show>
+      <Show
+        when={props.as === JSON_TEXT}
+        fallback={
+          <ValueView
+            testTag="value"
+            value={ed.draft()}
+            base={ed.dirty() ? ed.base() : undefined}
+            editable={props.editable}
+            hints={hints()}
+            onEdit={ed.edit}
+          />
+        }
+      >
+        <Show
+          when={props.editable && ed.textEditable()}
+          fallback={
+            <CodeView testTag="json" language="json" wrap selectable>
+              {ed.text()}
+            </CodeView>
+          }
+        >
+          <TextField
+            testTag="json-edit"
+            value={ed.text()}
+            mono
+            lines={12}
+            autocorrect={false}
+            error={ed.textError() ? `Not JSON yet: ${ed.textError()}` : undefined}
+            onChange={ed.type}
+          />
+        </Show>
+      </Show>
+    </Show>
+  )
+}
+
+function Missing(props: { editor: Editor }) {
+  const held = () => props.editor.held()
+  const why = () => {
+    const now = held()
+    return now.status === 'failed' ? now.why : null
+  }
+  const bytes = () => {
+    const now = held()
+    return now.status === 'large' ? now.bytes : null
+  }
+  return (
+    <Show when={held().status !== 'loading'} fallback={<Loading />}>
+      <Show
+        when={why() === null}
+        fallback={
+          <Failed what="It could not be read" why={why() ?? ''} retry={() => void props.editor.value.reload()} />
+        }
+      >
+        <Show
+          when={bytes() === null}
+          fallback={
+            <Nothing
+              icon="file"
+              title="Too large to show here"
+              description={`It is ${sizeText(bytes() ?? 0)}. Read it with state::get.`}
+            />
+          }
+        >
+          <Nothing icon="trash-2" title="It is not there" description="It was deleted, or never written." />
+        </Show>
+      </Show>
+    </Show>
+  )
+}
+
+/** What the person has to know: a write by somebody else, a save that did not land. */
+export function Notices(props: { editor: Editor }) {
+  const ed = props.editor
+  return (
+    <Show when={ed.notice()}>
+      {(notice) => (
+        <Column gap={8}>
+          <StatusPanel
+            testTag="notice"
+            variant={notice().tone}
+            headline={notice().headline}
+            detail={notice().detail}
+            action={
+              <Show when={ed.held().status === 'gone' && ed.dirty()}>
+                <Button testTag="restore" small onPress={() => void ed.restore()}>
+                  Write it again
+                </Button>
+              </Show>
+            }
+          />
+          <For each={notice().over}>
+            {(c) => (
+              <Column gap={2}>
+                <Text role="code">{pathText(c.path) || 'The value'}</Text>
+                <Diff testTag="over" kind="block" before={c.theirs} after={c.mine} />
+              </Column>
+            )}
+          </For>
+        </Column>
+      )}
+    </Show>
+  )
+}
+
+/** `2 changes`, the diff, and what to do with them. */
+export function SaveBar(props: { editor: Editor }) {
+  const ed = props.editor
+  const [looking, setLooking] = createSignal(false)
+  return (
+    <>
+      <Show when={ed.dirty() || ed.textError() !== null}>
+        <Column testTag="save-bar">
+          <Divider />
+          <Row align="center" gap={8} padding={[12, 16]}>
+            <Column weight={1}>
+              <Text testTag="changes-count" role="strong">
+                {ed.dirty() ? plural(ed.changes(), 'change') : 'Not JSON yet'}
+              </Text>
+              <Show when={ed.dirty()}>
+                <Text testTag="see-diff" role="small" tone="secondary" onPress={() => setLooking(true)}>
+                  See the diff
+                </Text>
+              </Show>
+            </Column>
+            <Button testTag="discard" kind="ghost" enabled={!ed.saving()} onPress={ed.discard}>
+              Discard
+            </Button>
+            <Button
+              testTag="save"
+              kind="primary"
+              loading={ed.saving()}
+              enabled={iii.env.online && ed.dirty() && ed.textError() === null && ed.held().status !== 'gone'}
+              onPress={() => void ed.save()}
+            >
+              Save
+            </Button>
+          </Row>
+        </Column>
+      </Show>
+      <Sheet open={looking() && ed.dirty()} title={plural(ed.changes(), 'change')} onDismiss={() => setLooking(false)}>
+        <Column gap={12} padding={16}>
+          <Diff testTag="diff" kind="block" before={ed.base()} after={ed.draft()} max={0} />
+          <Text role="small" tone="muted">
+            Only these are written. Everything else in the value stays as it is in the store.
+          </Text>
+        </Column>
+      </Sheet>
+      <Conflicts editor={ed} />
+    </>
+  )
+}
+
+/** The same field changed on both sides: both values, and the person picks, field by field. */
+function Conflicts(props: { editor: Editor }) {
+  const ed = props.editor
+  const [mine, setMine] = createSignal<readonly boolean[]>([])
+  const picked = (i: number) => mine()[i] ?? false
+  return (
+    <Sheet
+      open={ed.question() !== null}
+      title="Changed on both sides"
+      onDismiss={() => {
+        setMine([])
+        ed.dismiss()
+      }}
+    >
+      <Column gap={16} padding={16}>
+        <Text role="small" tone="secondary">
+          Nothing was saved yet. Somebody changed this after you began.
+        </Text>
+        <For each={ed.question()?.conflicts}>
+          {(conflict, i) => (
+            <Column testTag="conflict" gap={8}>
+              <Text role="code">{pathText(conflict.path) || 'The value'}</Text>
+              <Text role="small" tone="muted">
+                In the store now
+              </Text>
+              <Diff testTag="theirs" kind="block" before={conflict.base} after={conflict.theirs} />
+              <Text role="small" tone="muted">
+                Yours
+              </Text>
+              <Diff testTag="mine" kind="block" before={conflict.base} after={conflict.mine} />
+              <Segmented
+                testTag="pick"
+                options={["Keep the store's", 'Keep mine']}
+                selected={picked(i()) ? 1 : 0}
+                onSelect={(to) => {
+                  const next = (ed.question()?.conflicts ?? []).map((_, at) => picked(at))
+                  next[i()] = to === 1
+                  setMine(next)
+                }}
+              />
+            </Column>
+          )}
+        </For>
+        <Button
+          testTag="settle"
+          kind="primary"
+          onPress={() => {
+            const answer = mine()
+            setMine([])
+            void ed.answer(answer)
+          }}
+        >
+          Save
+        </Button>
+      </Column>
+    </Sheet>
+  )
+}
+
+/** `Written by checkout::confirm`, as far as it was seen. */
+export function WrittenBy(props: { editor: Editor }) {
+  const last = () => props.editor.writes()[0]
+  return (
+    <Show when={last()}>
+      {(row) => (
+        <Column testTag="written" weight={1}>
+          <Row gap={4}>
+            <Text role="small" tone="secondary">
+              {row().type === 'deleted' ? 'Deleted' : 'Written'}
+            </Text>
+            <Timestamp at={row().at} style="relative" role="small" tone="secondary" />
+          </Row>
+          <Show when={row().writer}>
+            <Text role="small" tone="secondary" maxLines={1} overflow="middle">
+              {`by ${row().writer}`}
+            </Text>
+          </Show>
+        </Column>
+      )}
+    </Show>
+  )
+}
+
+/** The writes of this key seen since the app began to watch. */
+export function LastWrites(props: { editor: Editor }) {
+  return (
+    <Show when={props.editor.writes().length}>
+      <Column testTag="last-writes">
+        <Text role="micro" tone="muted" padding={[0, 0, 4, 0]}>
+          LAST WRITES SEEN HERE
+        </Text>
+        <For each={props.editor.writes().slice(0, 5)}>
+          {(row) => (
+            <ListRow
+              title={row.writer ?? 'Unknown writer'}
+              subtitle={writeLine(row)}
+              trailing={<Timestamp at={row.at} style="short" role="small" tone="muted" />}
+            />
+          )}
+        </For>
+      </Column>
+    </Show>
+  )
+}
+
+export function copyValue(editor: Editor): void {
+  const value = editor.draft()
+  if (value === undefined) return
+  void iii.clipboard.writeText(typeof value === 'string' ? value : jsonText(value)).then(
+    () => iii.ui.toast(hasUnsafeNumber(value) ? 'Copied, with a number rounded' : 'Copied'),
+    (err: unknown) => iii.ui.toast(readable(err), 'error'),
+  )
+}
+
+/** Everything else that can be done to a key. `gone` runs after it was deleted. */
+export async function keyMenu(anchor: NodeRef | null, editor: Editor, gone: () => void): Promise<void> {
+  const { scope, key } = editor
+  const pinned = isPinned(scope, key)
+  const actions = [
+    { label: pinned ? 'Unpin' : 'Pin', icon: pinned ? 'pin-off' : 'pin', run: () => togglePin(scope, key) },
+    { label: 'Copy the value', icon: 'copy', run: () => copyValue(editor) },
+    { label: 'Copy the key', icon: 'key', run: () => void iii.clipboard.writeText(key) },
+    { label: 'Follow the scope live', icon: 'activity', run: () => void iii.nav.push('live', { scope }) },
+    { label: 'Delete', icon: 'trash-2', destructive: true, run: () => void deleteKey(editor, gone) },
+  ]
+  const at = await iii.ui.actionMenu(anchor, {
+    title: key,
+    subtitle: scope,
+    actions: actions.map(({ run: _, ...action }) => action),
+  })
+  actions[at]?.run()
+}
+
+async function deleteKey(editor: Editor, gone: () => void): Promise<void> {
+  const { scope, key } = editor
+  const sure = await iii.ui.confirm({
+    title: `Delete ${key}?`,
+    message: `It leaves ${scope} at once, and whatever watches it is told.`,
+    confirm: 'Delete',
+    destructive: true,
+  })
+  if (!sure) return
+  const held = editor.held()
+  // What can be written back exactly, a number too large aside.
+  const old: Json | undefined = held.status === 'ready' && !hasUnsafeNumber(held.value) ? held.value : undefined
+  try {
+    await state.remove(scope, key)
+  } catch (err) {
+    iii.ui.toast(`It was not deleted. ${readable(err)}`, 'error')
+    return
+  }
+  editor.discard()
+  gone()
+  if (old === undefined) {
+    iii.ui.toast(`${key} was deleted`)
+    return
+  }
+  if (!(await iii.ui.toast(`${key} was deleted`, { action: 'Undo' }))) return
+  const why = await writeNew(scope, key, old)
+  iii.ui.toast(why ? `It was not put back. ${why}` : `${key} is back`, why ? 'error' : 'success')
+}

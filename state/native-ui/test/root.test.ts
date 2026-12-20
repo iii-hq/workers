@@ -1,0 +1,257 @@
+import { describe, expect, it } from 'vitest'
+import { acme, FakeState, NOW, start, WIDE, words } from './fake'
+
+const pins = (...list: [string, string, boolean?][]) => ({
+  pins: list.map(([scope, key, ask]) => ({ scope, key, ...(ask ? { ask } : {}) })),
+})
+type Row = Record<string, any>
+
+describe('the scopes', () => {
+  it('are listed with their keys, a family as one row that opens', async () => {
+    const { host } = await start()
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('8 scopes · live')
+    const rows = host.items('scopes') as Row[]
+    expect(rows.map((r) => [r.title, r.subtitle])).toEqual([
+      ['console-…-batch', '4 scopes, 4 keys'],
+      ['counters', '1 key'],
+      ['feature-flags', '3 keys'],
+      ['orders', '30 keys'],
+      ['sessions', '3 keys'],
+    ])
+    await host.itemPress('scopes', rows[0].key)
+    const opened = host.items('scopes') as Row[]
+    expect(opened.slice(0, 5).map((r) => [r.title, r.depth])).toEqual([
+      ['console-…-batch', 0],
+      ['console-a1b2c3d4e5f6-batch', 1],
+      ['console-b2c3d4e5f6a7-batch', 1],
+      ['console-c3d4e5f6a7b8-batch', 1],
+      ['console-d4e5f6a7b8c9-batch', 1],
+    ])
+    await host.itemPress('scopes', opened[1].key)
+    expect(host.deck.at(-1)).toMatchObject({ name: 'scope', params: { scope: 'console-a1b2c3d4e5f6-batch' } })
+  })
+
+  it('say nothing of activity before a change is seen, then put the active one first', async () => {
+    const { host, fake } = await start()
+    const row = () => (host.items('scopes') as Row[]).find((r) => r.title === 'sessions')
+    expect(row()).toMatchObject({ at: null, active: false })
+    expect(host.find('scopes-order').props?.text ?? '').toBe('')
+    expect(words(host, 'activity')).toContain('Live')
+    await host.tick(10_000)
+    await fake.write('sessions', 'n', 8)
+    await host.tick(1000)
+    expect(row()).toMatchObject({ at: NOW + 11_000, active: true })
+    expect((host.items('scopes') as Row[])[0].title).toBe('sessions')
+    expect(host.prop('scopes-order', 'text')).toBe('Most active first')
+    expect(host.prop('rate', 'text')).toBe('1 write in 12 s')
+  })
+
+  it('count again when a key comes or goes', async () => {
+    const { host, fake } = await start()
+    await fake.write('counters', 'logins', 1)
+    await host.tick(6000)
+    expect((host.items('scopes') as Row[]).find((r) => r.title === 'counters')?.subtitle).toBe('2 keys')
+  })
+
+  it('tens of thousands of them fit the time of a step, and say what is left out', async () => {
+    const fake = new FakeState()
+    const word = (i: number) => [...String(i).padStart(5, '0')].map((c) => 'abcdefghij'[Number(c)]).join('')
+    for (let i = 0; i < 12_000; i++) {
+      fake.put(`session-${(Math.imul(i + 1, 2654435761) >>> 0).toString(16).padStart(8, '0')}`, { a: 1 })
+      fake.put(`user-${word(i)}`, { a: 1 })
+    }
+    const { host } = await start({ fake })
+    expect((host.items('scopes') as Row[])[0].title).toBe('session-…')
+    expect(host.items('scopes')).toHaveLength(300)
+    await host.emit('scopes', 'endReached')
+    expect(host.items('scopes')).toHaveLength(600)
+    expect(host.prop('too-many', 'text')).toMatch(/^Only the first 20,000 of 24,000 scopes are here/)
+  })
+
+  it('a store with nothing in it says so, and an answer out of shape does not break it', async () => {
+    const { host } = await start({ fake: new FakeState() })
+    expect(host.find('no-scopes').props?.title).toBe('Nothing is stored yet')
+    const odd = acme()
+    odd.overrides.scopes = () => ({
+      scopes: [null, 5, { name: 7 }, { name: 'ok', keys: 'many' }, { name: 'b', keys: 2 }],
+    })
+    const second = await start({ fake: odd })
+    expect((second.host.items('scopes') as Row[]).map((r) => r.title)).toEqual(['ok', 'b'])
+  })
+})
+
+describe('when it cannot read', () => {
+  it('says why and tries again', async () => {
+    const fake = acme()
+    fake.overrides.scopes = () => {
+      throw new Error('SCOPES_ERROR: Failed to list scopes: connection refused')
+    }
+    const { host } = await start({ fake })
+    expect(words(host, 'failed')).toContain('Failed to list scopes: connection refused')
+    delete fake.overrides.scopes
+    await host.press('retry')
+    expect(host.items('scopes')).toHaveLength(5)
+  })
+
+  it('a call that hangs ends in words, not in a spinner', async () => {
+    const fake = acme()
+    fake.hold('scopes')
+    const { host } = await start({ fake })
+    expect(host.findAll('loading')).toHaveLength(1)
+    await host.tick(30_000)
+    expect(words(host, 'failed')).toContain("The engine didn't answer in time.")
+  })
+
+  it('offline it keeps what it read, and reads again when it is back', async () => {
+    const { host, fake } = await start()
+    await host.env({ online: false })
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('8 scopes · offline')
+    expect(host.subscriptions.size).toBe(0)
+    fake.put('late', { a: 1 })
+    await host.env({ online: true })
+    await host.tick(1000)
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('9 scopes · live')
+  })
+
+  it('listens only while it can be seen, with one observer for every page', async () => {
+    const { host } = await start()
+    await host.mount('live')
+    await host.mount('scope', { scope: 'orders' })
+    expect([...host.subscriptions.values()]).toEqual([{ fn: 'state::on-changed', args: {}, filters: {} }])
+    await host.env({ visible: false })
+    expect(host.subscriptions.size).toBe(0)
+    await host.env({ visible: true })
+    expect(host.subscriptions.size).toBe(1)
+  })
+})
+
+describe('the pinned keys', () => {
+  it('teach what a pin is when there is none', async () => {
+    const { host } = await start()
+    expect(host.prop('pins-none', 'text')).toMatch(/^Pin a key/)
+  })
+
+  it('a counter moves as it is written', async () => {
+    const { host, fake } = await start({ storage: pins(['counters', 'signups-today']) })
+    expect(host.find('pin-number').props).toMatchObject({ value: '128', detail: 'counters' })
+    expect(host.find('pin-number').props?.delta).toBeUndefined()
+    await fake.write('counters', 'signups-today', 129)
+    expect(host.find('pin-number').props).toMatchObject({ value: '129', delta: '+1', series: [128, 129] })
+  })
+
+  it('a flag switches, writing only its field', async () => {
+    const { host, fake } = await start({ storage: pins(['feature-flags', 'checkout-v2']) })
+    await host.toggle('pin-switch')
+    expect(fake.calls('update')).toEqual([
+      { scope: 'feature-flags', key: 'checkout-v2', ops: [{ type: 'set', path: 'enabled', value: false }] },
+    ])
+    await host.slide('pin-share', [30, 40])
+    expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: false, rollout: 40 })
+    expect(host.prop('pin-share', 'label')).toBe('40%')
+  })
+
+  it('asks before it turns on only the one marked so, and never to turn off', async () => {
+    const { host, fake } = await start({ storage: pins(['feature-flags', 'maintenance', true]) })
+    await host.toggle('pin-switch')
+    expect(fake.calls('update')).toHaveLength(0)
+    expect(host.prop('pin-switch', 'checked')).not.toBe(true)
+    await host.press('pin-cancel')
+    expect(host.findAll('pin-ask')).toHaveLength(0)
+    await host.toggle('pin-switch')
+    await host.press('pin-confirm')
+    expect(fake.get('feature-flags', 'maintenance')).toBe(true)
+    await host.toggle('pin-switch')
+    expect(fake.get('feature-flags', 'maintenance')).toBe(false)
+  })
+
+  it('goes back and says why when the write fails', async () => {
+    const { host, fake } = await start({ storage: pins(['feature-flags', 'maintenance']) })
+    fake.overrides.update = () => {
+      throw new Error('UPDATE_ERROR: Failed to update value: disk full')
+    }
+    await host.toggle('pin-switch')
+    expect(host.prop('pin-switch', 'checked')).not.toBe(true)
+    expect(host.toasts.at(-1)).toMatchObject({
+      text: 'maintenance was not changed. Failed to update value: disk full',
+      kind: 'error',
+    })
+  })
+
+  it('does not write over a switch somebody just flipped', async () => {
+    const { host, fake } = await start({ storage: pins(['feature-flags', 'checkout-v2']) })
+    // Their event has not arrived yet.
+    fake.put('feature-flags', { 'checkout-v2': 'removed' })
+    await host.toggle('pin-switch')
+    expect(fake.calls('update')).toHaveLength(0)
+    expect(fake.get('feature-flags', 'checkout-v2')).toBe('removed')
+    expect(host.toasts.at(-1)?.text).toBe('checkout-v2 was not changed: somebody else just changed it.')
+  })
+
+  it('one that is gone, and one too large, say so', async () => {
+    const fake = acme()
+    fake.put('blobs', { big: 'x' }).large.set('blobs/big', 9_400_000)
+    const { host } = await start({ fake, storage: pins(['orders', 'nope'], ['blobs', 'big']) })
+    expect(host.findAll('pin-quiet').map((n) => n.props?.text)).toEqual([
+      'It is no longer there',
+      'Too large to show here',
+    ])
+  })
+
+  it('are arranged on their own page', async () => {
+    const menus: number[] = []
+    const { host } = await start({
+      storage: pins(['counters', 'signups-today'], ['feature-flags', 'maintenance']),
+      ui: { actionMenu: () => menus.shift() ?? -1 },
+    })
+    await host.press('pins-edit')
+    expect(host.deck.at(-1)?.name).toBe('pins')
+    const keys = host.keys('pins')
+    await host.drop('pins', keys[1], 0)
+    menus.push(0)
+    await host.itemPress('pins', keys[1])
+    expect(host.storage.get('pins')).toEqual([
+      { scope: 'feature-flags', key: 'maintenance', ask: true },
+      { scope: 'counters', key: 'signups-today' },
+    ])
+    menus.push(1)
+    await host.itemPress('pins', keys[0])
+    expect(host.storage.get('pins')).toEqual([{ scope: 'feature-flags', key: 'maintenance', ask: true }])
+  })
+
+  it('a storage with something else in it is no pins, not a failure', async () => {
+    const { host } = await start({ storage: { pins: { a: 1 }, views: 'x' } })
+    expect(host.findAll('pins-none')).toHaveLength(1)
+  })
+})
+
+describe('a wide window', () => {
+  it('has scopes, keys and the value side by side', async () => {
+    const { host, fake } = await start({ env: WIDE })
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('8 scopes · 41 keys · live')
+    expect(host.findAll('activity')).toHaveLength(1)
+    const orders = (host.items('scopes') as Row[]).find((r) => r.title === 'orders')
+    await host.itemPress('scopes', orders?.key)
+    expect(host.prop('keys-total', 'text')).toBe('30 keys')
+    expect((host.items('keys') as Row[])[1]).toMatchObject({ title: '4801', preview: 'paid · 57.5 · gift: no' })
+    await host.itemPress('keys', '4801')
+    expect(host.prop('panel-title', 'text')).toBe('4801')
+    expect(host.prop('value', 'editable')).not.toBe(true)
+    await host.press('edit')
+    await host.edit('value', ['status'], 'shipped')
+    await host.press('save')
+    expect((fake.get('orders', '4801') as Row).status).toBe('shipped')
+    await fake.write('orders', '4801', { gone: true }, 'shop::clean')
+    await host.tick(1000)
+    expect((host.items('keys') as Row[])[1]).toMatchObject({ preview: 'gone: yes', at: NOW + 1000 })
+    expect(words(host)).toContain('by shop::clean')
+  })
+
+  it('a scope and a key with no name open too', async () => {
+    const fake = new FakeState().put('', { '': 1, a: 2 })
+    const { host } = await start({ fake, env: WIDE })
+    await host.itemPress('scopes', host.keys('scopes')[0])
+    await host.itemPress('keys', '')
+    expect(host.prop('panel-title', 'text')).toBe('(no name)')
+    expect(host.prop('value', 'value')).toEqual([1])
+  })
+})

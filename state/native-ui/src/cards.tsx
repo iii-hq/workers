@@ -1,0 +1,274 @@
+/** A pinned key as the control its value asks for: the board's cards, and what the widgets show. */
+
+import {
+  Button,
+  Card,
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  iii,
+  Match,
+  on,
+  Row,
+  Show,
+  Slider,
+  Stat,
+  Switch,
+  Text,
+  Timestamp,
+  ValueView,
+  withValueAt,
+} from '@iii-dev/native-ui'
+import { Switch as Choose } from 'solid-js'
+import type { Json, Path } from './json'
+import { hintsFor, Neighbours } from './kinds'
+import type { Channel } from './live'
+import { type Control, controlOf, type Pin, Series } from './pins'
+import { type KeyValue, type Saved, save, useKey } from './values'
+
+const nobody = new Neighbours()
+
+/** A figure's recent values and its last step, as far as it was seen. */
+export function useSeries(pinned: Pinned) {
+  const [line, setLine] = createSignal<{ series: number[]; delta: string | null }>({ series: [], delta: null })
+  let series: Series | undefined
+  createEffect(
+    on(pinned.control, (now) => {
+      if (now?.kind !== 'number') return
+      if (!series) series = new Series(now.value)
+      else series.push(now.value)
+      setLine({ series: series.line ?? [], delta: series.delta })
+    }),
+  )
+  return line
+}
+
+/** Why a change made with a control did not land as asked; null when it did. */
+function problem(saved: Saved, key: string): string | null {
+  switch (saved.kind) {
+    case 'saved':
+    case 'nothing':
+      return null
+    case 'overwrote':
+      return `${key} was saved over a change made at the same moment.`
+    case 'conflict':
+      return `${key} was not changed: somebody else just changed it.`
+    case 'gone':
+      return `${key} was not changed: it is no longer there.`
+    case 'partly':
+      return `${key}: ${saved.line}`
+    default:
+      return `${key} was not changed. ${saved.why}`
+  }
+}
+
+/** A pinned value, the control it asks for, and writing with it. */
+export function usePin(channel: Channel, pin: () => Pin | null) {
+  const value = useKey(channel, pin)
+  const control = createMemo((): Control | null => {
+    const held = value.held()
+    return held.status === 'ready' ? controlOf(held.value, pin()?.key ?? '') : null
+  })
+  return {
+    value,
+    control,
+    json(): Json | undefined {
+      const held = value.held()
+      return held.status === 'ready' ? held.value : undefined
+    },
+    /** Writes one place of it: on screen at once, read again when it did not land. */
+    async write(path: Path, next: Json): Promise<void> {
+      const at = pin()
+      const held = value.held()
+      if (!at || held.status !== 'ready') return
+      const mine = withValueAt(held.value, path, next)
+      value.show(mine)
+      const why = problem(await save(at.scope, at.key, held.value, mine), at.key)
+      if (!why) return
+      iii.ui.toast(why, 'error')
+      await value.reload()
+    },
+  }
+}
+export type Pinned = ReturnType<typeof usePin>
+
+/** Why there is no value to show. */
+export function quiet(value: KeyValue): string {
+  const held = value.held()
+  switch (held.status) {
+    case 'gone':
+      return 'It is no longer there'
+    case 'large':
+      return 'Too large to show here'
+    case 'failed':
+      return held.why
+    default:
+      return 'Reading…'
+  }
+}
+
+/** A figure, with what it did since the app began to watch. */
+export function PinNumber(props: { pin: Pin; pinned: Pinned; open?: () => void }) {
+  const line = useSeries(props.pinned)
+  const text = () => {
+    const now = props.pinned.control()
+    return now?.kind === 'number' ? now.text : ''
+  }
+  return (
+    <Stat
+      testTag="pin-number"
+      weight={1}
+      label={props.pin.key}
+      value={text()}
+      detail={props.pin.scope}
+      delta={line().delta}
+      deltaTone={line().delta?.startsWith('+') ? 'success' : 'secondary'}
+      series={line().series}
+      seriesKind="area"
+      onPress={props.open}
+    />
+  )
+}
+
+/** A switch, with its percentage. It asks before it turns on only when the person marked it so. */
+export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }) {
+  const [asking, setAsking] = createSignal(false)
+  const [drag, setDrag] = createSignal<number | null>(null)
+  const control = () => {
+    const now = props.pinned.control()
+    return now?.kind === 'switch' ? now : null
+  }
+  const turn = (to: boolean) => {
+    setAsking(false)
+    const now = control()
+    if (now) void props.pinned.write(now.path, to)
+  }
+  const percent = () => drag() ?? control()?.share?.percent ?? 0
+  return (
+    <Stat
+      testTag="pin-flag"
+      weight={1}
+      label={props.pin.scope}
+      value={props.pin.key}
+      onPress={props.open}
+      control={
+        <Switch
+          testTag="pin-switch"
+          label={props.pin.key}
+          checked={control()?.on ?? false}
+          enabled={iii.env.online && !asking()}
+          onChange={(to) => (to && props.pin.ask ? setAsking(true) : turn(to))}
+        />
+      }
+      footer={
+        <>
+          <Show when={asking()}>
+            <Row testTag="pin-ask" gap={8} align="center">
+              <Text role="strong" weight={1}>
+                Turn it on?
+              </Text>
+              <Button small kind="ghost" testTag="pin-cancel" onPress={() => setAsking(false)}>
+                Cancel
+              </Button>
+              <Button small kind="primary" testTag="pin-confirm" onPress={() => turn(true)}>
+                Turn on
+              </Button>
+            </Row>
+          </Show>
+          <Show when={control()?.share}>
+            {(share) => (
+              <Slider
+                testTag="pin-share"
+                a11yLabel={String(share().path[0])}
+                value={share().percent}
+                min={0}
+                max={100}
+                step={Number.isInteger(share().percent) ? 1 : undefined}
+                label={`${percent()}%`}
+                enabled={iii.env.online}
+                onChange={setDrag}
+                onCommit={(next) => {
+                  setDrag(null)
+                  void props.pinned.write(share().path, next)
+                }}
+              />
+            )}
+          </Show>
+        </>
+      }
+    />
+  )
+}
+
+/** A time, a text, or the fields, without a frame. */
+export function PinValue(props: { pin: Pin; pinned: Pinned }) {
+  const at = () => {
+    const now = props.pinned.control()
+    return now?.kind === 'time' ? now.at : null
+  }
+  const text = () => {
+    const now = props.pinned.control()
+    return now?.kind === 'text' ? now.text || 'Empty text' : null
+  }
+  return (
+    <Choose
+      fallback={
+        <Text testTag="pin-quiet" role="small" tone="muted">
+          {quiet(props.pinned.value)}
+        </Text>
+      }
+    >
+      <Match when={at() !== null}>
+        <Timestamp testTag="pin-time" at={at()} style="dateTime" role="heading" />
+      </Match>
+      <Match when={text() !== null}>
+        <Text testTag="pin-text" role="heading" maxLines={3}>
+          {text()}
+        </Text>
+      </Match>
+      <Match when={props.pinned.json() !== undefined}>
+        <ValueView
+          testTag="pin-fields"
+          dense
+          value={props.pinned.json()}
+          hints={hintsFor(props.pinned.json() ?? null, nobody, props.pin.key)}
+        />
+      </Match>
+    </Choose>
+  )
+}
+
+/** One card of the board. `wide` says when it needs the whole line: a control or fields, not a figure. */
+export function PinCard(props: { pin: Pin; channel: Channel; open: () => void; wide: (wide: boolean) => void }) {
+  const pinned = usePin(props.channel, () => props.pin)
+  const kind = createMemo(() => pinned.control()?.kind)
+  createEffect(() => {
+    const now = kind()
+    if (now) props.wide(now === 'switch' || now === 'value')
+  })
+  return (
+    <Choose
+      fallback={
+        <Card testTag="pin-card" weight={1} gap={8} onPress={props.open}>
+          <Column>
+            <Text role="small" tone="muted" maxLines={1}>
+              {props.pin.scope}
+            </Text>
+            <Text role="strong" maxLines={1} overflow="middle">
+              {props.pin.key}
+            </Text>
+          </Column>
+          <PinValue pin={props.pin} pinned={pinned} />
+        </Card>
+      }
+    >
+      <Match when={kind() === 'switch'}>
+        <PinSwitch pin={props.pin} pinned={pinned} open={props.open} />
+      </Match>
+      <Match when={kind() === 'number'}>
+        <PinNumber pin={props.pin} pinned={pinned} open={props.open} />
+      </Match>
+    </Choose>
+  )
+}

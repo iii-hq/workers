@@ -1,0 +1,189 @@
+/** Every change as it happens (board S2): how much, by second, and what each one was. */
+
+import {
+  type Bound,
+  Button,
+  Chart,
+  Chip,
+  Column,
+  createEffect,
+  createList,
+  createMemo,
+  createSignal,
+  Diff,
+  EmptyState,
+  For,
+  Icon,
+  iii,
+  List,
+  ListRow,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Text,
+  Timestamp,
+  usePage,
+} from '@iii-dev/native-ui'
+import { MAX_ROWS, rateText } from '../feed'
+import { count, plural } from '../format'
+import { beat, beatSoon, feed, live, useLive } from '../live'
+import { type ChangeRow, changeRows } from '../rows'
+
+/** Scopes offered as a filter: the most active ones. */
+const MAX_CHIPS = 20
+
+export function LivePage() {
+  useLive()
+  const asked = usePage().params.scope
+  const [scope, setScope] = createSignal<string | null>(typeof asked === 'string' ? asked : null)
+  const rows = createList<ChangeRow>({ key: 'key', kind: 'kind' })
+  createEffect(() => {
+    beat()
+    rows.set(changeRows(feed.list(scope()), feed))
+  })
+  const minute = createMemo(() => {
+    beat()
+    return feed.minute()
+  })
+  const rate = createMemo(() => {
+    beat()
+    return rateText(feed.rate(Date.now()))
+  })
+  const paused = createMemo(() => {
+    beat()
+    return feed.paused
+  })
+  const waiting = createMemo(() => {
+    beat()
+    return feed.waiting(scope())
+  })
+  const dropped = createMemo(() => {
+    beat()
+    return feed.dropped
+  })
+  const scopes = createMemo(
+    () => {
+      beat()
+      const active = feed.scopes().slice(0, MAX_CHIPS)
+      const mine = scope()
+      return mine !== null && !active.includes(mine) ? [mine, ...active] : active
+    },
+    [],
+    { equals: (a, b) => a.length === b.length && a.every((name, i) => name === b[i]) },
+  )
+  const open = (row: ChangeRow) => void iii.nav.push('key', { scope: row.scope, key: row.name })
+  return (
+    <Page title="Live" subtitle={live() ? 'Every change, as it happens' : 'Not listening right now'}>
+      <Column gap={12} padding={[16, 16, 8, 16]}>
+        <Row align="center" justify="spaceBetween" gap={12}>
+          <Show
+            when={minute()}
+            fallback={
+              <Text testTag="live-rate" role="body" tone="secondary" weight={1}>
+                Waiting for the first write
+              </Text>
+            }
+          >
+            <Row align="end" gap={8} weight={1}>
+              <Text testTag="live-rate" role="display">
+                {rate().value}
+              </Text>
+              <Text role="body" tone="secondary">
+                {rate().unit}
+              </Text>
+            </Row>
+          </Show>
+          <Button
+            testTag="pause"
+            kind={paused() ? 'primary' : 'outline'}
+            onPress={() => {
+              if (feed.paused) feed.resume()
+              else feed.pause()
+              beatSoon()
+            }}
+          >
+            {paused() ? (waiting() ? `Resume, ${count(waiting())} new` : 'Resume') : 'Pause'}
+          </Button>
+        </Row>
+        <Show when={minute()}>
+          {(now) => (
+            <Chart
+              testTag="live-chart"
+              kind="bar"
+              height={96}
+              stack="opposed"
+              series={[now().updated, now().created, now().deleted]}
+              tones={['muted', 'success', 'danger']}
+              legend={['Updated', 'Created', 'Deleted']}
+              live={{ at: now().at, every: 1000 }}
+            />
+          )}
+        </Show>
+      </Column>
+      <Show when={scopes().length}>
+        <Scroll axis="horizontal" gap={8} padding={[4, 16, 12, 16]}>
+          <Chip testTag="scope-all" selected={scope() === null} onPress={() => setScope(null)}>
+            All
+          </Chip>
+          <For each={scopes()}>
+            {(name) => (
+              <Chip testTag="scope-chip" selected={scope() === name} onPress={() => setScope(name)}>
+                {name || '(no name)'}
+              </Chip>
+            )}
+          </For>
+        </Scroll>
+      </Show>
+      <List
+        testTag="changes"
+        weight={1}
+        dividers
+        source={rows}
+        templates={[
+          (row: Bound<ChangeRow>) => (
+            <Column gap={2} padding={[4, 0, 10, 0]}>
+              <ListRow
+                title={row.title}
+                a11yLabel={row.title}
+                leading={<Icon name={row.icon} hue={row.hue} size={18} a11yLabel={row.said} />}
+                trailing={<Timestamp at={row.at} style="short" role="codeSmall" tone="muted" />}
+                onPress={open}
+              />
+              <Column gap={2} padding={[0, 16, 0, 48]}>
+                <Diff testTag="change" before={row.before} after={row.after} />
+                <Text role="small" tone="muted" visible={row.hasMore} text={row.more} />
+                <Text
+                  role="small"
+                  tone="secondary"
+                  visible={row.hasWriter}
+                  maxLines={1}
+                  overflow="middle"
+                  text={row.writer}
+                />
+              </Column>
+            </Column>
+          ),
+          (row: Bound<ChangeRow>) => (
+            <Text testTag="away" role="small" tone="muted" align="center" padding={12} text={row.title} />
+          ),
+        ]}
+        empty={
+          <EmptyState
+            testTag="live-empty"
+            icon="activity"
+            title={minute() ? 'No changes here yet' : 'Nothing has changed yet'}
+            description="It shows what is written from now on. What happened before is not kept anywhere."
+          />
+        }
+        footer={
+          <Show when={dropped()}>
+            <Text testTag="live-dropped" role="small" tone="muted" align="center" padding={16}>
+              {`It keeps the last ${count(MAX_ROWS)}. ${plural(dropped(), 'older change')} ${dropped() === 1 ? 'is' : 'are'} no longer here.`}
+            </Text>
+          </Show>
+        }
+      />
+    </Page>
+  )
+}
