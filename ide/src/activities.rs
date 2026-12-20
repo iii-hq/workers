@@ -139,12 +139,15 @@ pub fn start_request(req: &StartRequest) -> Result<crate::functions::types::Exec
     serde_json::from_value(body).map_err(|e| e.to_string())
 }
 
-/// The context of work sent from iii cloud: a root (the caller is the control
-/// plane, not a parent), in the project the order names. The project id is what
-/// puts the job in the shared view; the control plane links the order itself.
-pub fn order_context(project_id: &str) -> ExecutionContext {
+/// The context of work an order starts: a root (the caller is the control
+/// plane, not a parent), in the project the order names, from the origin the
+/// control plane put in the baggage of the call (`current`). The project id is
+/// what puts the job in the shared view; the control plane links the order itself.
+pub fn order_context(project_id: &str, current: &ExecutionContext) -> ExecutionContext {
     ExecutionContext {
         project_id: Some(project_id.to_owned()),
+        started_from: current.started_from.clone(),
+        started_from_ref: current.started_from_ref.clone(),
         ..Default::default()
     }
 }
@@ -173,7 +176,7 @@ async fn start(
     }
     let cfg = config().await;
     let started = iii_activity::with_context(
-        &order_context(&project.id),
+        &order_context(&project.id, &ExecutionContext::current()),
         crate::functions::exec_bg::start_for_person(cfg, request),
     )
     .await;
@@ -506,6 +509,55 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_order_without_a_project_is_refused_as_invalid_input() {
+        let config: ConfigSource =
+            Arc::new(|| Box::pin(async { Arc::new(crate::config::ShellConfig::default()) }));
+        let mut none = order(json!({"command": "ls"}), vec![], "ord-none");
+        none.project = None;
+        let refused = start(&config, none).await.unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("invalid_input: `project` is required"),
+            "{refused}"
+        );
+        assert!(jobs::get(&job_id_of("ord-none")).await.is_none());
+    }
+
+    #[test]
+    fn an_order_keeps_the_origin_the_control_plane_set_and_no_parent() {
+        let baggage = ExecutionContext {
+            activity_id: Some("default:control-plane:work:1".into()),
+            session_id: Some("s_1".into()),
+            started_from: Some("cloud".into()),
+            started_from_ref: Some("work_9".into()),
+            ..Default::default()
+        };
+        let root = order_context("prj_1", &baggage);
+        assert_eq!(root.started_from.as_deref(), Some("cloud"));
+        assert_eq!(root.started_from_ref.as_deref(), Some("work_9"));
+        assert_eq!(root.project_id.as_deref(), Some("prj_1"));
+        assert_eq!((root.activity_id, root.session_id), (None, None));
+    }
+
+    #[test]
+    fn a_job_records_where_its_context_says_the_work_came_from() {
+        let mut h = handle(JobStatus::Running);
+        h.activity.context.started_from = Some("kanban".into());
+        h.activity.context.started_from_ref = Some("default:kanban:ticket:t1".into());
+        let rec = record_of("default", &h);
+        assert_eq!(rec.context.started_from.as_deref(), Some("kanban"));
+        assert_eq!(
+            rec.context.started_from_ref.as_deref(),
+            Some("default:kanban:ticket:t1")
+        );
+        // The JobHandle stores it, so the job's context is back after a reload.
+        let back: iii_activity::ExecutionContext =
+            serde_json::from_value(serde_json::to_value(&h.activity.context).unwrap()).unwrap();
+        assert_eq!(back, h.activity.context);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_cwd_that_leaves_the_folder_is_refused() {
@@ -602,7 +654,10 @@ mod tests {
         assert_eq!(h.record.stdout.trim(), folder.join("sub").to_string_lossy());
         // The person's job: no agent context, so no admission was asked.
         assert!(h.activity.admission.is_none());
-        assert_eq!(h.activity.context, order_context("prj_1"));
+        assert_eq!(
+            h.activity.context,
+            order_context("prj_1", &ExecutionContext::default())
+        );
         let rec = record_of("default", &h);
         assert_eq!(rec.context.project_id.as_deref(), Some("prj_1"));
         assert_eq!(rec.parent_id, None);

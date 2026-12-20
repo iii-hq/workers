@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use iii_activity::{StartRequest, StartResponse, validate_start_input};
+use iii_activity::{Origin, StartRequest, StartResponse, validate_start_input};
 use iii_sdk::CallRequest;
 use serde_json::{Value, json};
 
@@ -80,14 +80,16 @@ async fn gate_rules(deps: &Deps) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// What iii cloud may send for an `agent.session`: a message and, optionally,
-/// a title. Nothing else (no attachments, model or harness).
+/// What a `start` may carry for an `agent.session`: a message and,
+/// optionally, a title and (from the person on this machine only) the agent
+/// profile that answers. Nothing else (no attachments, model or harness).
 pub fn start_input() -> Value {
     json!({
         "type": "object",
         "properties": {
             "message": { "type": "string", "minLength": 1 },
             "title": { "type": "string", "maxLength": 200 },
+            "agent": { "type": "string", "minLength": 1, "maxLength": 200 },
         },
         "required": ["message"],
         "additionalProperties": false,
@@ -127,6 +129,18 @@ fn send_of(
     if message.trim().is_empty() {
         return Err(invalid("`message` is empty"));
     }
+    // Choosing the agent is the person's, on this machine; work sent from iii
+    // cloud starts with the machine's default agent.
+    let agent = match request.input.get("agent").and_then(Value::as_str) {
+        None => None,
+        Some(_) if request.by.origin != Origin::Local => return Err(invalid("agent")),
+        Some(id) if id.trim().is_empty() => return Err(invalid("`agent` is empty")),
+        Some(id) => Some(id.to_owned()),
+    };
+    let session_id = match request.external_id.as_deref() {
+        Some(id) if id.trim().is_empty() => return Err(invalid("`external_id` is empty")),
+        other => other.map(str::to_owned),
+    };
     let Some(default) = cfg.default_model.as_ref() else {
         return Err(no_default_model());
     };
@@ -156,7 +170,7 @@ fn send_of(
         .and_then(|project| project.folders.first())
         .map(|folder| crate::types::turn::fs_scope_metadata(folder));
     Ok(SendRequest {
-        session_id: None,
+        session_id,
         message: MessageInput::Text(message.to_owned()),
         model: Some(model),
         provider,
@@ -171,6 +185,7 @@ fn send_of(
         }),
         options: Some(SendOptions {
             thinking_level,
+            agent,
             functions: Some(functions),
             metadata: fs_scope,
             ..SendOptions::default()
@@ -179,17 +194,26 @@ fn send_of(
     })
 }
 
+/// The context an order's session is created under: no parent, only the
+/// origin the control plane put in the baggage.
+fn root_context(current: &iii_activity::ExecutionContext) -> iii_activity::ExecutionContext {
+    iii_activity::ExecutionContext {
+        started_from: current.started_from.clone(),
+        started_from_ref: current.started_from_ref.clone(),
+        ..Default::default()
+    }
+}
+
 pub async fn start(deps: &Deps, request: StartRequest) -> Result<StartResponse, iii_sdk::Error> {
     let cfg = deps.cfg().await;
     let functions = default_agent_functions(&gate_rules(deps).await);
     let send = send_of(&request, &cfg, functions)?;
     // The caller is the control plane: whatever it carries is not this
-    // session's parent. An order starts a root session.
-    let sent = iii_activity::with_context(
-        &iii_activity::ExecutionContext::default(),
-        crate::functions::send::handle(deps, send),
-    )
-    .await?;
+    // session's parent. An order starts a root session, and the control plane
+    // says where the work came from (`console`, `chat`, `cloud`).
+    let root = root_context(&iii_activity::ExecutionContext::current());
+    let sent =
+        iii_activity::with_context(&root, crate::functions::send::handle(deps, send)).await?;
     Ok(StartResponse {
         external_id: sent.session_id,
     })
@@ -328,6 +352,74 @@ mod tests {
         let mut other = order(json!({ "message": "x" }), &[]);
         other.kind = "shell.job".into();
         assert!(reason(send(&other, &cfg).unwrap_err()).starts_with("invalid_input: "));
+    }
+
+    #[test]
+    fn the_agent_is_the_persons_choice_on_this_machine_and_never_iii_clouds() {
+        let cfg = cfg(Some("a::b"));
+        let local = order(json!({ "message": "x", "agent": "reviewer" }), &[]);
+        let sent = send(&local, &cfg).unwrap();
+        assert_eq!(sent.options.unwrap().agent.as_deref(), Some("reviewer"));
+        let mut cloud = local.clone();
+        cloud.by.origin = Origin::Cloud;
+        assert_eq!(
+            reason(send(&cloud, &cfg).unwrap_err()),
+            "invalid_input: agent"
+        );
+        // Without an agent, an order from iii cloud is accepted as before.
+        let mut plain = order(json!({ "message": "x" }), &[]);
+        plain.by.origin = Origin::Cloud;
+        assert!(send(&plain, &cfg).unwrap().options.unwrap().agent.is_none());
+        let blank = order(json!({ "message": "x", "agent": "  " }), &[]);
+        assert!(reason(send(&blank, &cfg).unwrap_err()).starts_with("invalid_input: "));
+    }
+
+    #[test]
+    fn an_external_id_becomes_the_session_id() {
+        let cfg = cfg(Some("a::b"));
+        let mut named = order(json!({ "message": "x" }), &[]);
+        named.external_id = Some("chat-01J".into());
+        assert_eq!(
+            send(&named, &cfg).unwrap().session_id.as_deref(),
+            Some("chat-01J")
+        );
+        named.external_id = Some(" ".into());
+        assert!(reason(send(&named, &cfg).unwrap_err()).starts_with("invalid_input: "));
+    }
+
+    #[test]
+    fn an_order_without_a_project_has_no_project_and_no_folder() {
+        let mut none = order(json!({ "message": "x" }), &[]);
+        none.project = None;
+        let sent = send(&none, &cfg(Some("m"))).unwrap();
+        assert_eq!(sent.session.unwrap().metadata.unwrap(), json!({}));
+        assert!(sent.options.unwrap().metadata.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_origin_the_control_plane_set_goes_to_the_session_it_creates() {
+        let order_context = iii_activity::ExecutionContext {
+            activity_id: Some("default:control-plane:work:1".into()),
+            project_id: Some("prj_1".into()),
+            started_from: Some("chat".into()),
+            started_from_ref: Some("ref".into()),
+            ..Default::default()
+        };
+        let root = root_context(&order_context);
+        // What `send` stores for the new session, called under that root.
+        let stored = iii_activity::with_context(&root, async {
+            super::super::context::with_creation_context(
+                None,
+                &iii_activity::ExecutionContext::current(),
+            )
+        })
+        .await
+        .unwrap();
+        let creator = super::super::context::stored(stored.as_object().unwrap());
+        assert_eq!(creator.started_from.as_deref(), Some("chat"));
+        assert_eq!(creator.started_from_ref.as_deref(), Some("ref"));
+        assert_eq!(creator.activity_id, None, "the control plane is no parent");
+        assert_eq!(creator.project_id, None);
     }
 
     #[test]

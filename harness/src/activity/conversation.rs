@@ -1,0 +1,323 @@
+//! `harness::activities::message` and `harness::activities::transcript`
+//! (company view §1.8, D56): what the control plane calls to talk to a root
+//! agent session and to read what was said.
+//!
+//! `message` is a person's message sent into the session as any chat client
+//! sends it, but only into a session that exists and is not stopped.
+//! `transcript` is the one place the harness hands out conversation text to
+//! the control plane, so it is built to leave the rest out: only the text the
+//! person and the agent wrote and the ids of the functions the agent called.
+//! Never an argument, a result, a thought or a system or tool-result text.
+
+use iii_activity::{
+    CommandStatus, MessageRequest, MessageResponse, TranscriptMessage, TranscriptRequest,
+    TranscriptResponse,
+};
+use serde_json::{Value, json};
+
+use crate::clients::session::{LoadedEntry, SessionSummary};
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::functions::send::SendRequest;
+use crate::types::content::ContentBlock;
+use crate::types::message::AgentMessage;
+
+/// Messages per page when the request names no limit.
+const DEFAULT_LIMIT: u32 = 50;
+/// The most messages a page holds.
+const MAX_LIMIT: u32 = 200;
+
+fn refused(reason: &str) -> MessageResponse {
+    MessageResponse {
+        status: CommandStatus::Refused,
+        reason: Some(reason.to_owned()),
+    }
+}
+
+fn invalid(reason: impl std::fmt::Display) -> iii_sdk::Error {
+    iii_sdk::Error::Handler(format!("invalid_input: {reason}"))
+}
+
+fn unavailable(error: HarnessError) -> iii_sdk::Error {
+    iii_sdk::Error::Handler(error.to_string())
+}
+
+fn is_stopped(summary: &SessionSummary) -> bool {
+    summary.status.as_deref() == Some("done") && summary.status_reason.as_deref() == Some("stopped")
+}
+
+/// A sub-agent is led by its parent: nothing else talks to it.
+fn is_subagent(summary: &SessionSummary) -> bool {
+    summary.meta_str("parent_session_id").is_some()
+}
+
+/// `message`: `harness::send` into an existing session, keyed by the
+/// message's id so a repeat sends nothing new.
+pub async fn message(
+    deps: &Deps,
+    request: MessageRequest,
+) -> Result<MessageResponse, iii_sdk::Error> {
+    if request.text.trim().is_empty() {
+        return Err(invalid("`text` is empty"));
+    }
+    let summary = deps
+        .session()
+        .await
+        .summary(&request.external_id)
+        .await
+        .map_err(unavailable)?;
+    let Some(summary) = summary else {
+        return Ok(refused("not_found"));
+    };
+    if is_subagent(&summary) {
+        return Ok(refused("not_supported"));
+    }
+    if is_stopped(&summary) {
+        return Ok(refused("stopped"));
+    }
+    let send: SendRequest = serde_json::from_value(json!({
+        "session_id": request.external_id,
+        "message": request.text,
+        "idempotency_key": request.message_id,
+        "options": { "require_existing_session": true },
+    }))
+    .map_err(invalid)?;
+    match crate::functions::send::handle_call(deps, send).await {
+        Ok(_) => Ok(MessageResponse {
+            status: CommandStatus::Completed,
+            reason: None,
+        }),
+        // The session went away between the read and the send.
+        Err(HarnessError::InvalidRequest(text)) if text.contains("require_existing_session") => {
+            Ok(refused("not_found"))
+        }
+        Err(error) => Err(unavailable(error)),
+    }
+}
+
+/// `transcript`: the messages after `after`, oldest first.
+pub async fn transcript(
+    deps: &Deps,
+    request: TranscriptRequest,
+) -> Result<TranscriptResponse, iii_sdk::Error> {
+    let limit = request.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err(invalid(format!("`limit` must be 1 to {MAX_LIMIT}")));
+    }
+    let session = deps.session().await;
+    if session
+        .summary(&request.external_id)
+        .await
+        .map_err(unavailable)?
+        .is_none()
+    {
+        return Err(iii_sdk::Error::Handler("not_found: no such session".into()));
+    }
+    // The cursor is the id of the last entry read: `session::messages`
+    // continues strictly after it.
+    let mut payload = json!({
+        "session_id": request.external_id,
+        "limit": limit,
+        "roles": ["user", "assistant"],
+        "include_custom": false,
+        "include_image_data": false,
+    });
+    if let Some(after) = &request.after {
+        payload["after_entry_id"] = json!(after);
+    }
+    let page = match session.call_raw("session::messages", payload).await {
+        Ok(page) => page,
+        Err(HarnessError::Dependency(text)) if text.contains("session/invalid_cursor") => {
+            return Err(invalid("after"));
+        }
+        Err(error) => return Err(unavailable(error)),
+    };
+    let entries: Vec<LoadedEntry> = page
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+        .collect();
+    Ok(page_of(entries, request.after))
+}
+
+/// The transcript messages of a page of entries, and the cursor to read on
+/// from. The cursor stays on the last entry that was read; a reply still
+/// streaming is left for the next read, whole.
+fn page_of(entries: Vec<LoadedEntry>, after: Option<String>) -> TranscriptResponse {
+    let mut messages = Vec::new();
+    let mut cursor = after;
+    for entry in entries {
+        let Some(message) = &entry.message else {
+            cursor = Some(entry.entry_id);
+            continue;
+        };
+        if matches!(message, AgentMessage::Assistant(reply) if reply.streaming) {
+            break;
+        }
+        if let Some(read) = read(&entry, message) {
+            messages.push(read);
+        }
+        cursor = Some(entry.entry_id);
+    }
+    TranscriptResponse { messages, cursor }
+}
+
+/// One entry as a transcript message, `None` when it is not the person's or
+/// the agent's own words (a wake or child report, a message of only calls
+/// and thoughts without a call).
+fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage> {
+    match message {
+        AgentMessage::User(user) => {
+            let notification = entry
+                .origin
+                .as_ref()
+                .and_then(|origin| origin.get("notification"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let text = ContentBlock::join_text(&user.content);
+            (!notification && !text.trim().is_empty()).then(|| TranscriptMessage {
+                id: entry.entry_id.clone(),
+                role: "person".into(),
+                text,
+                at: user.timestamp,
+                calls: Vec::new(),
+            })
+        }
+        AgentMessage::Assistant(reply) => {
+            let text = ContentBlock::join_text(&reply.content);
+            let calls: Vec<String> = reply
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::FunctionCall { function_id, .. } => Some(function_id.clone()),
+                    _ => None,
+                })
+                .collect();
+            (!text.trim().is_empty() || !calls.is_empty()).then(|| TranscriptMessage {
+                id: entry.entry_id.clone(),
+                role: "agent".into(),
+                text,
+                at: reply.timestamp,
+                calls,
+            })
+        }
+        AgentMessage::FunctionResult(_) | AgentMessage::Custom(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SENTINEL_ARG: &str = "SENTINEL-ARGUMENT-7f3a";
+    const SENTINEL_RESULT: &str = "SENTINEL-RESULT-91bc";
+    const SENTINEL_THOUGHT: &str = "SENTINEL-THOUGHT-5d20";
+
+    fn entry(id: &str, message: Value, origin: Option<Value>) -> LoadedEntry {
+        serde_json::from_value(json!({ "entry_id": id, "message": message, "origin": origin }))
+            .expect("an entry")
+    }
+
+    fn user(text: &str, at: i64) -> Value {
+        json!({ "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": at })
+    }
+
+    fn assistant(content: Value, at: i64) -> Value {
+        json!({ "role": "assistant", "content": content, "stop_reason": "end",
+            "model": "m", "provider": "p", "timestamp": at })
+    }
+
+    #[test]
+    fn a_transcript_holds_words_and_function_ids_never_arguments_results_or_thoughts() {
+        let entries = vec![
+            entry("e1", user("Fix the build", 1), None),
+            entry(
+                "e2",
+                assistant(
+                    json!([
+                        { "type": "thinking", "text": SENTINEL_THOUGHT },
+                        { "type": "text", "text": "Looking at it." },
+                        { "type": "function_call", "id": "c1", "function_id": "shell::exec",
+                          "arguments": { "command": SENTINEL_ARG } },
+                    ]),
+                    2,
+                ),
+                Some(json!({ "turn_id": "t1" })),
+            ),
+            entry(
+                "e3",
+                json!({ "role": "function_result", "function_call_id": "c1",
+                    "function_id": "shell::exec", "details": { "out": SENTINEL_RESULT },
+                    "content": [{ "type": "text", "text": SENTINEL_RESULT }],
+                    "is_error": false, "timestamp": 3 }),
+                None,
+            ),
+            entry(
+                "e4",
+                json!({ "role": "custom", "custom_type": "note", "timestamp": 4,
+                    "content": [{ "type": "text", "text": SENTINEL_RESULT }] }),
+                None,
+            ),
+            entry(
+                "e5",
+                assistant(json!([{ "type": "text", "text": "Done." }]), 5),
+                None,
+            ),
+        ];
+        let page = page_of(entries, None);
+        let ids: Vec<&str> = page.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["e1", "e2", "e5"]);
+        assert_eq!(page.messages[0].role, "person");
+        assert_eq!(page.messages[0].text, "Fix the build");
+        assert_eq!(page.messages[1].role, "agent");
+        assert_eq!(page.messages[1].text, "Looking at it.");
+        assert_eq!(page.messages[1].calls, ["shell::exec"]);
+        assert_eq!(page.messages[1].at, 2);
+        assert_eq!(page.cursor.as_deref(), Some("e5"));
+        let wire = serde_json::to_string(&page).unwrap();
+        for sentinel in [SENTINEL_ARG, SENTINEL_RESULT, SENTINEL_THOUGHT] {
+            assert!(!wire.contains(sentinel), "{sentinel} leaked: {wire}");
+        }
+        assert!(!wire.contains("arguments"), "{wire}");
+    }
+
+    #[test]
+    fn wakes_and_child_reports_are_not_the_persons_words() {
+        let entries = vec![
+            entry(
+                "e1",
+                user("Child finished", 1),
+                Some(json!({ "notification": true })),
+            ),
+            entry("e2", user("   ", 2), None),
+            entry(
+                "e3",
+                assistant(json!([{ "type": "thinking", "text": "hm" }]), 3),
+                None,
+            ),
+        ];
+        let page = page_of(entries, Some("e0".into()));
+        assert!(page.messages.is_empty());
+        assert_eq!(page.cursor.as_deref(), Some("e3"), "read, though not shown");
+        assert_eq!(
+            page_of(Vec::new(), Some("e9".into())).cursor.as_deref(),
+            Some("e9")
+        );
+    }
+
+    #[test]
+    fn a_reply_still_streaming_waits_for_the_next_read() {
+        let mut streaming = assistant(json!([{ "type": "text", "text": "Half a sen" }]), 2);
+        streaming["streaming"] = json!(true);
+        let entries = vec![
+            entry("e1", user("Hi", 1), None),
+            entry("e2", streaming, None),
+            entry("e3", user("Later", 3), None),
+        ];
+        let page = page_of(entries, None);
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.cursor.as_deref(), Some("e1"));
+    }
+}

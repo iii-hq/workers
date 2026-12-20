@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use chrono::DateTime;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::{FunctionRef, IIIConnectionState};
 use iii_sdk::{
@@ -29,7 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::activities::Provider;
+use crate::activities::{Provider, fire_context};
 use crate::scheduler::{Scheduler, Ticker};
 
 pub const ON_TICK_FN: &str = "cron::on-tick";
@@ -169,11 +170,13 @@ async fn admit(
 /// observer.
 pub struct OnTickCaller {
     iii: Arc<IIIClient>,
+    /// Names the schedule a fire is made for, and learns of each fire.
+    activities: Arc<Provider>,
 }
 
 impl OnTickCaller {
-    pub fn new(iii: Arc<IIIClient>) -> Self {
-        Self { iii }
+    pub fn new(iii: Arc<IIIClient>, activities: Arc<Provider>) -> Self {
+        Self { iii, activities }
     }
 }
 
@@ -195,13 +198,21 @@ impl Ticker for OnTickCaller {
             }
         };
         let iii = self.iii.clone();
+        let activities = self.activities.clone();
         tokio::spawn(async move {
             let request = CallRequest {
                 action: Some(CallAction::Void),
                 ..CallRequest::new(ON_TICK_FN, input)
             };
-            if let Err(error) = iii.call(request).await {
+            // Whatever the observers start from this fire came from the
+            // schedule (D46).
+            let context = fire_context(activities.reference_of(&tick.expression).await.as_deref());
+            let call = iii_activity::with_context(&context, iii.call(request)).await;
+            if let Err(error) = call {
                 tracing::warn!(expression = %tick.expression, %error, "cron::on-tick call failed");
+            }
+            if let Ok(fired) = DateTime::parse_from_rfc3339(&tick.scheduled_time) {
+                activities.fired(&tick.expression, fired.to_utc()).await;
             }
         });
     }

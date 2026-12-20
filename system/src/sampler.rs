@@ -302,6 +302,7 @@ impl State {
         let known = self.devices.pressure[1] && stall.is_finite();
         MachineNow {
             cpu_percent: rounded(self.cur.cpu, 1),
+            cpu_count: self.logical_cpus(),
             memory_used: memory.total.saturating_sub(memory.available),
             memory_total: memory.total,
             // macOS gives the system's level (0, 50 or 100 in the series);
@@ -315,6 +316,15 @@ impl State {
             memory_stall_percent: (cfg!(target_os = "linux") && known)
                 .then(|| rounded(stall as f32, 1))
                 .flatten(),
+        }
+    }
+
+    /// The logical CPUs: those the sampler reads one by one (`cpu:<n>`), or
+    /// what the system says it can run on when it has read none.
+    fn logical_cpus(&self) -> u32 {
+        match self.devices.cores.len() {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+            n => n as u32,
         }
     }
 

@@ -355,17 +355,28 @@ pub(crate) async fn send_and_settle(
     req: SendRequest,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let answer = person_text(iii_sdk::current_invocation().as_ref(), &req);
+    let invocation = iii_sdk::current_invocation();
+    let answer = person_text(invocation.as_ref(), &req);
+    // A session a person's client creates is a root that came from the Chat
+    // or a terminal, unless the caller already said where the work came from.
+    let current = iii_activity::ExecutionContext::current();
+    let origin = match current.started_from {
+        Some(_) => None,
+        None => person_origin(invocation.as_ref(), &req),
+    };
     // Boxed: a send's future is deep, and this one wraps it.
-    let response = Box::pin(handle_with_delivery_lock(
+    let send = Box::pin(handle_with_delivery_lock(
         deps,
         req,
         false,
         DeliveryChannel::Direct,
         false,
         answer.is_some(),
-    ))
-    .await?;
+    ));
+    let response = match origin {
+        Some(origin) => iii_activity::with_context(&current.started_from(origin, None), send).await,
+        None => send.await,
+    }?;
     // A deduplicated retry appended nothing: its card, if any, was the
     // original send's to settle, and a card asked since is not its own.
     let settle = match answer {
@@ -418,6 +429,29 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 9] = [
 /// binding's wake), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
 /// or a message with no text (attachments only, or a custom row).
 fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
+    req.session_id.as_ref()?;
+    person_message(ctx, req)
+}
+
+/// The worker of the person's terminal client.
+const TERMINAL_CLIENT: &str = "harness-tui";
+
+/// Where a root session a person's client creates came from: `terminal` for
+/// the terminal client, `chat` for any other. The same test as
+/// [`person_text`], except that the session may not exist yet. `None` for a
+/// send that is no person's.
+fn person_origin(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<&'static str> {
+    person_message(ctx, req)?;
+    let terminal = ctx
+        .and_then(|ctx| ctx.caller.as_ref())
+        .and_then(|caller| caller.worker_name.as_deref())
+        == Some(TERMINAL_CLIENT);
+    Some(if terminal { "terminal" } else { "chat" })
+}
+
+/// The text of a send that is a person's own message, whether or not its
+/// session exists yet.
+fn person_message(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
     let automated = ctx.is_some_and(|ctx| {
         ctx.activation.is_some()
             || ctx
@@ -431,11 +465,7 @@ fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Optio
                 .and_then(|caller| caller.worker_name.as_deref())
                 .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
     });
-    if automated
-        || req.session_id.is_none()
-        || req.idempotency_key.is_none()
-        || compact_command(&req.message).is_some()
-    {
+    if automated || req.idempotency_key.is_none() || compact_command(&req.message).is_some() {
         return None;
     }
     Some(message_text(&req.message)).filter(|text| !text.is_empty())
@@ -3136,6 +3166,49 @@ mod tests {
         ] {
             assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
         }
+    }
+
+    // Prevents: a session a person's client creates having no origin, or a
+    // script's or an agent's send claiming one (D46).
+    #[test]
+    fn a_session_a_persons_client_creates_came_from_the_chat_or_the_terminal() {
+        let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
+        let ctx = |metadata: Option<Value>, worker: Option<&str>| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: None,
+        };
+        let new = send(serde_json::json!({"message": "Hi", "idempotency_key": "msg-1"}));
+        let existing = send(
+            serde_json::json!({"session_id": "s", "message": "Hi", "idempotency_key": "msg-1"}),
+        );
+        for request in [&new, &existing] {
+            assert_eq!(person_origin(None, request), Some("chat"));
+            let app = ctx(None, Some("iii-app"));
+            assert_eq!(person_origin(Some(&app), request), Some("chat"));
+            let tui = ctx(None, Some("harness-tui"));
+            assert_eq!(person_origin(Some(&tui), request), Some("terminal"));
+        }
+        // A new session has no id yet: it is not a card's answer, but it has an origin.
+        assert_eq!(person_text(None, &new), None);
+        let stamped = ctx(Some(crate::clients::engine::session_stamp("agent")), None);
+        assert_eq!(person_origin(Some(&stamped), &new), None, "an agent's send");
+        for worker in AUTOMATED_SENDERS {
+            let automated = ctx(None, Some(worker));
+            assert_eq!(person_origin(Some(&automated), &new), None, "{worker}");
+        }
+        let keyless = send(serde_json::json!({"message": "Hi"}));
+        assert_eq!(person_origin(None, &keyless), None, "a script's send");
+        let compact = send(serde_json::json!({"message": "/compact", "idempotency_key": "k"}));
+        assert_eq!(person_origin(None, &compact), None);
     }
 
     fn catalog_model(row: serde_json::Value) -> Model {

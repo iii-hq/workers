@@ -145,8 +145,14 @@ registers `cron::activities::snapshot` and the private event function
 - `observed_state` is `waiting` while the observer is active and `stopped`
   (`reason: "removed"`) once it is removed. After a restart of this worker the
   engine hands the observers back and the schedules are published again.
+- The attribute `next_run_at` (ms since the epoch) is the schedule's next fire,
+  refreshed after each fire. A schedule that fires more often than every 30 s
+  carries none.
 - No actions (a schedule belongs to whoever registered the observer) and no
-  Execution Context: the control plane makes the owner a `worker`.
+  parent Execution Context: the control plane makes the owner a `worker`. The
+  call each fire makes carries `iii.started_from = cron`, with the schedule's
+  activity id as `iii.started_from.ref` when one schedule holds the expression
+  (observers of one expression share one call, so with several there is no ref).
 
 ## Configuration
 

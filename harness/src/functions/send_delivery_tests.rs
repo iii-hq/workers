@@ -32,6 +32,9 @@ struct Data {
     gone: bool,
     delete_on_append: bool,
     metadata: Value,
+    /// The `status` and `status_reason` `session::get` answers; unset, absent.
+    status: Value,
+    status_reason: Value,
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
@@ -140,7 +143,7 @@ impl Data {
             }
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => Ok(
-                json!({"meta":{"session_id":session,"metadata":self.metadata,"harness":self.harness}}),
+                json!({"meta":{"session_id":session,"metadata":self.metadata,"harness":self.harness,"status":self.status,"status_reason":self.status_reason}}),
             ),
             "session::ensure" => Ok(
                 json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":self.harness}}),
@@ -4792,5 +4795,183 @@ mod child_reports {
         crate::child_report::report_failures_only(&stack.deps, "parent", parent.created_at).await;
         let b = stored_binding(&stack, "cr_t_old_call-0").await.unwrap();
         assert_eq!(b.source.unwrap().args.unwrap()["report"], "all");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_a_persons_client_creates_stores_where_it_came_from() {
+    let stack = Stack::new().await;
+    stack.reset("s-chat", TurnStatus::Completed).await;
+    stack.reset("s-slack", TurnStatus::Completed).await;
+    let ensured = |stack: &Stack, session: &str| {
+        let data = stack.data.lock().unwrap();
+        let (_, payload) = data
+            .calls
+            .iter()
+            .find(|(id, p)| id == "session::ensure" && p["session_id"] == session)
+            .cloned()
+            .expect("the session was ensured");
+        payload["metadata"][crate::activity::context::METADATA_KEY].clone()
+    };
+    // A person's client, no origin in the baggage: the Chat.
+    send_and_settle(&stack.deps, request("s-chat", "hello", Some("k1"), None))
+        .await
+        .unwrap();
+    assert_eq!(ensured(&stack, "s-chat")["started_from"], "chat");
+    // The caller said where the work came from: it is kept as it came.
+    let slack = iii_activity::ExecutionContext::default().started_from("slack", Some("abc"));
+    iii_activity::with_context(&slack, async {
+        send_and_settle(&stack.deps, request("s-slack", "hello", Some("k2"), None)).await
+    })
+    .await
+    .unwrap();
+    let kept = ensured(&stack, "s-slack");
+    assert_eq!(kept["started_from"], "slack");
+    assert_eq!(kept["started_from_ref"], "abc");
+    // The record carries both.
+    let creator = crate::activity::context::stored(
+        &json!({ "activity_context": kept })
+            .as_object()
+            .cloned()
+            .unwrap(),
+    );
+    let facts = crate::activity::record::Facts {
+        metadata: json!({ "activity_context": ensured(&stack, "s-slack") })
+            .as_object()
+            .cloned()
+            .unwrap(),
+        ..Default::default()
+    };
+    let record = crate::activity::record::build_record("s-slack", &facts, Default::default());
+    assert_eq!(record.context.started_from, creator.started_from);
+    assert_eq!(record.context.started_from_ref.as_deref(), Some("abc"));
+}
+
+fn message_request(session: &str, id: &str) -> iii_activity::MessageRequest {
+    iii_activity::MessageRequest {
+        external_id: session.into(),
+        message_id: id.into(),
+        text: "Please also add a test".into(),
+        by: iii_activity::Authority::local_user(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_goes_into_an_existing_session_only() {
+    use crate::activity::conversation::message;
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let sent = message(&stack.deps, message_request("s", "msg-1"))
+        .await
+        .unwrap();
+    assert_eq!(sent.status, iii_activity::CommandStatus::Completed);
+    assert_eq!(stack.data.lock().unwrap().messages["s"].len(), 1);
+    // The same message again appends nothing new.
+    message(&stack.deps, message_request("s", "msg-1"))
+        .await
+        .unwrap();
+    assert_eq!(stack.data.lock().unwrap().messages["s"].len(), 1);
+    // Stopped: refused, nothing appended.
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.status = json!("done");
+        data.status_reason = json!("stopped");
+    }
+    let refused = message(&stack.deps, message_request("s", "msg-2"))
+        .await
+        .unwrap();
+    assert_eq!(refused.status, iii_activity::CommandStatus::Refused);
+    assert_eq!(refused.reason.as_deref(), Some("stopped"));
+    assert_eq!(stack.data.lock().unwrap().messages["s"].len(), 1);
+    // Gone: refused as not found, and nothing is ensured back into being.
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.status = Value::Null;
+        data.status_reason = Value::Null;
+        data.gone = true;
+    }
+    let gone = message(&stack.deps, message_request("s", "msg-3"))
+        .await
+        .unwrap();
+    assert_eq!(gone.reason.as_deref(), Some("not_found"));
+    assert!(
+        !stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(id, _)| matches!(id.as_str(), "session::ensure" | "session::create"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_a_subagent_is_refused() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    stack.data.lock().unwrap().metadata = json!({ "parent_session_id": "lead" });
+    let answer = crate::activity::conversation::message(&stack.deps, message_request("s", "m"))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, iii_activity::CommandStatus::Refused);
+    assert!(!stack.data.lock().unwrap().messages.contains_key("s"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transcript_reads_the_session_without_arguments_or_results() {
+    use crate::activity::conversation::transcript;
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().messages.insert(
+        "s".into(),
+        vec![
+            json!({"entry_id":"e1","message":{"role":"user","timestamp":1,
+                "content":[{"type":"text","text":"Fix it"}]}}),
+            json!({"entry_id":"e2","message":{"role":"assistant","timestamp":2,"stop_reason":"end",
+                "model":"m","provider":"p","content":[
+                {"type":"text","text":"On it"},
+                {"type":"function_call","id":"c","function_id":"shell::exec",
+                 "arguments":{"command":"SENTINEL-ARG"}}]}}),
+            json!({"entry_id":"e3","message":{"role":"function_result","timestamp":3,
+                "function_call_id":"c","function_id":"shell::exec","is_error":false,
+                "details":{},"content":[{"type":"text","text":"SENTINEL-RESULT"}]}}),
+        ],
+    );
+    let page = transcript(
+        &stack.deps,
+        iii_activity::TranscriptRequest {
+            external_id: "s".into(),
+            after: None,
+            limit: Some(50),
+        },
+    )
+    .await
+    .unwrap();
+    let wire = serde_json::to_string(&page).unwrap();
+    assert_eq!(page.messages.len(), 2, "{wire}");
+    assert_eq!(page.messages[1].calls, ["shell::exec"]);
+    assert!(!wire.contains("SENTINEL"), "{wire}");
+    // The request asks session-manager for the two roles only, a page at most.
+    {
+        let data = stack.data.lock().unwrap();
+        let (_, asked) = data
+            .calls
+            .iter()
+            .find(|(id, _)| id == "session::messages")
+            .unwrap();
+        assert_eq!(asked["roles"], json!(["user", "assistant"]));
+        assert_eq!(asked["limit"], 50);
+    }
+    for limit in [0, 201] {
+        let refused = transcript(
+            &stack.deps,
+            iii_activity::TranscriptRequest {
+                external_id: "s".into(),
+                after: None,
+                limit: Some(limit),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("invalid_input"), "{refused}");
     }
 }

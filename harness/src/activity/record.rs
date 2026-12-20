@@ -27,7 +27,7 @@ pub const ATTRIBUTES: [&str; 5] = [
     "lease_id",
 ];
 /// Capabilities the kind can have.
-pub const CAPABILITIES: [&str; 2] = ["stop", "inspect"];
+pub const CAPABILITIES: [&str; 3] = ["stop", "inspect", "message"];
 /// The longest name a record carries.
 const NAME_MAX: usize = 80;
 /// The nearest ancestor folders `workspace_ancestors` lists (C3).
@@ -203,7 +203,8 @@ pub fn build_record(session_id: &str, facts: &Facts, waiting: Waiting) -> Activi
         project_id: context::project_id(&facts.metadata),
         workflow_run_id: creator.workflow_run_id,
         workflow_node_id: creator.workflow_node_id,
-        ..Default::default()
+        started_from: creator.started_from,
+        started_from_ref: creator.started_from_ref,
     };
 
     let (state, reason) = observed(&facts.status, facts.status_reason.as_deref(), waiting);
@@ -222,6 +223,11 @@ pub fn build_record(session_id: &str, facts: &Facts, waiting: Waiting) -> Activi
     } else {
         vec!["stop".to_owned(), "inspect".to_owned()]
     };
+    // A root session takes a message until it is stopped; a sub-agent is led
+    // by its parent (D56).
+    if !under_a_session && !matches!(state, ObservedState::Stopping | ObservedState::Stopped) {
+        record.capabilities.push("message".to_owned());
+    }
     record.usage = facts.usage.clone();
 
     let mut attributes: BTreeMap<String, Value> = BTreeMap::new();
@@ -435,7 +441,7 @@ mod tests {
         assert_eq!(record.label, "Agent session");
         assert_eq!(record.name, "Fix the flaky build");
         assert_eq!(record.observed_state, ObservedState::Running);
-        assert_eq!(record.capabilities, vec!["stop", "inspect"]);
+        assert_eq!(record.capabilities, vec!["stop", "inspect", "message"]);
         assert_eq!(
             record.parent_id.as_deref(),
             Some("default:workflow:workflow.node:r_1:build")
@@ -466,7 +472,7 @@ mod tests {
             Some("default:harness:agent.session:s_1")
         );
         assert_eq!(record.observed_state, ObservedState::Completed);
-        assert_eq!(record.capabilities, vec!["inspect"]);
+        assert_eq!(record.capabilities, vec!["inspect", "message"]);
         assert_eq!(record.finished_at, Some(2_000));
         let failed = build_record(
             "s_1",
@@ -483,6 +489,51 @@ mod tests {
         let record = build_record("s_1", &facts("done", Some("stopped")), Waiting::default());
         assert_eq!(record.observed_state, ObservedState::Stopped);
         assert_eq!(record.desired_state, DesiredState::Stopped);
+        assert!(!record.capabilities.contains(&"message".to_owned()));
+    }
+
+    #[test]
+    fn only_a_root_session_takes_a_message() {
+        let mut child = facts("working", None);
+        child.metadata = json!({ "activity_context": {
+            "activity_id": "default:harness:agent.session:s_lead",
+        } })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let record = build_record("s_child", &child, Waiting::default());
+        assert_eq!(record.capabilities, vec!["stop", "inspect"]);
+        let root = build_record("s_lead", &facts("working", None), Waiting::default());
+        assert!(root.capabilities.contains(&"message".to_owned()));
+        let stopping = build_record(
+            "s_lead",
+            &facts("working", Some("stopping")),
+            Waiting::default(),
+        );
+        assert!(!stopping.capabilities.contains(&"message".to_owned()));
+    }
+
+    #[test]
+    fn a_record_publishes_where_the_session_came_from() {
+        let mut slack = facts("working", None);
+        slack.metadata = json!({ "activity_context": {
+            "started_from": "slack",
+            "started_from_ref": "9f86d081884c7d65",
+        } })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let record = build_record("s_1", &slack, Waiting::default());
+        assert_eq!(record.context.started_from.as_deref(), Some("slack"));
+        assert_eq!(
+            record.context.started_from_ref.as_deref(),
+            Some("9f86d081884c7d65")
+        );
+        // The origin alone makes no parent: the session is its own root.
+        assert_eq!(record.parent_id, None);
+        assert_eq!(record.label, "Agent session");
+        let plain = build_record("s_2", &facts("working", None), Waiting::default());
+        assert_eq!(plain.context.started_from, None);
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub const USAGE_DESCRIPTION: &str = "Usage of the processes behind the control p
      tree (the process and every descendant) is summed: { key, alive, same_process (the start \
      time still matches; a reused PID is not the process), cpu_percent (of one core, null on the \
      first reading), rss_bytes, process_count, pids }. machine: { cpu_percent (of all cores), \
-     memory_used, memory_total (bytes), pressure: normal | warning | critical | unknown }. With \
+     cpu_count (logical CPUs), memory_used, memory_total (bytes), pressure: normal | warning | critical | unknown }. With \
      ports, listeners: [{ protocol, address, port, pid, start_time }] (omitted where the machine \
      cannot list them).";
 
@@ -96,6 +96,10 @@ pub enum PressureLevel {
 pub struct MachineNow {
     /// Percent of all cores busy; null before the sampler has two readings.
     pub cpu_percent: Option<f64>,
+    /// The logical CPUs behind `cpu_percent`: a process's `cpu_percent` is of
+    /// one core, so this is the scale a bar of all of them needs.
+    #[serde(default)]
+    pub cpu_count: u32,
     /// Bytes in use (total minus available).
     pub memory_used: u64,
     pub memory_total: u64,
@@ -572,6 +576,10 @@ mod tests {
         assert!(s.rss_bytes > 0);
         assert!(usage.machine.memory_total > 0 && usage.machine.memory_used > 0);
         assert!(usage.sampled_at > 0);
+        // The scale of a bar of all cores, next to a process's percent of one.
+        assert!(usage.machine.cpu_count >= 1, "{:?}", usage.machine);
+        let wire = serde_json::to_value(&usage.machine).unwrap();
+        assert_eq!(wire["cpu_count"], usage.machine.cpu_count);
         child.kill().unwrap();
         child.wait().unwrap();
     }

@@ -44,7 +44,7 @@ fn the_provider_declares_what_it_sends() {
     assert_eq!(kind.kind, "agent.session");
     assert_eq!(kind.label, "Agent session");
     assert!(!kind.process);
-    assert_eq!(kind.capabilities, ["stop", "inspect"]);
+    assert_eq!(kind.capabilities, ["stop", "inspect", "message"]);
 }
 
 /// Prints one record and one attention item as they go on the wire
