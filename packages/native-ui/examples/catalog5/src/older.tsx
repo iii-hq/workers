@@ -47,6 +47,14 @@ export function ChartPage() {
   const [run, setRun] = createSignal<number | null>(17)
   const [last, setLast] = createSignal('none')
   const every = 10 * SECOND
+  // What a worker would do on a write: the series up to now, its last point the stretch now is in.
+  const write = (keys: number) =>
+    setLive(({ series, at }) => {
+      const gone = Math.min(series.length, Math.max(0, Math.floor((Date.now() - at) / every)))
+      const all = [...series.slice(gone), ...Array.from({ length: gone }, () => 0)]
+      all[all.length - 1] += keys
+      return { series: all, at: at + Math.max(0, Math.floor((Date.now() - at) / every)) * every }
+    })
   const [live, setLive] = createSignal({ series: WRITES, at: now - 3 * SECOND })
   return (
     <Sheet title="Chart bars" tag="ch" last={last()}>
@@ -88,14 +96,7 @@ export function ChartPage() {
           live={{ at: live().at, every }}
           onSelect={(i) => setLast(`live ${i}`)}
         />
-        <Button
-          testTag="ch-write"
-          kind="outline"
-          onPress={() =>
-            // A write now: the series the worker would send, its last point in the stretch it is in.
-            setLive(({ series, at }) => ({ series: [...series.slice(0, -1), series[series.length - 1] + 5], at }))
-          }
-        >
+        <Button testTag="ch-write" kind="outline" onPress={() => write(5)}>
           Write five keys
         </Button>
       </Section>

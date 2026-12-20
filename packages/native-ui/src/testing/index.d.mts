@@ -93,7 +93,11 @@ export interface TestHostOptions {
     openUrl?: (url: string, host: TestHost) => boolean | Promise<boolean>
   }
   storage?: Record<string, Json>
-  /** The fake clock's start in ms (default 0). */
+  /**
+   * The fake clock's start in ms (default 0). Given, `Date` in the VM tells
+   * the fake clock too (`Date.now()`, `new Date()`), as a Countdown does;
+   * not given, `Date` is this machine's.
+   */
   now?: number
   /**
    * Exposes `globalThis.__iiiui_request(method, args)` in the VM: a request

@@ -188,6 +188,8 @@ class TestHost {
     this.uiAnswers = o.ui ?? {}
     this.strict = o.strict ?? true
     this.clock = o.now ?? 0
+    // A test that gives the time gives it to the script's Date too.
+    this.dates = o.now !== undefined
     const scale = budgetScale()
     this.stepBudgetMs = o.stepBudgetMs ?? catalog.limits.stepBudgetMs * scale
     this.loadBudgetMs = o.loadBudgetMs ?? catalog.limits.loadBudgetMs * scale
@@ -282,6 +284,7 @@ class TestHost {
         return ctx.newNumber(0)
       }),
       ctx.newNumber(64),
+      ctx.newNumber(this.dates ? 1 : 0),
     ]
     const prelude = this._unwrap(ctx.evalCode(PRELUDE, 'iiiui-prelude.js', { type: 'global', strict: true }), 'prelude')
     const hooks = this._unwrap(ctx.callFunction(prelude, ctx.undefined, ...fns), 'prelude')

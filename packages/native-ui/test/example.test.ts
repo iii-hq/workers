@@ -383,6 +383,10 @@ describe('examples/catalog5', () => {
     await h.select('ch-live', 26)
     expect(h.prop('ch-last', 'text')).toBe('live 26')
     await expect(h.select('ch-live', 1)).rejects.toThrow(/not a point/)
+    const before = h.prop('ch-live', 'series') as number[]
+    await h.press('ch-write')
+    expect(h.prop('ch-live', 'series')).toEqual([...before.slice(3), 0, 0, 5])
+    expect(h.prop('ch-live', 'live')).toEqual({ at: now + 27_000, every: 10_000 })
     h = await open('stat')
     await h.slide('st-slider', [40, 45])
     expect(h.prop('st-share', 'text')).toBe('45%')
