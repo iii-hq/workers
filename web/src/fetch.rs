@@ -171,11 +171,13 @@ fn without_host(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         .collect()
 }
 
-/// How much of a response body is read: `max`, and `html` for an HTML one.
+/// How much of a response body is read: `max`, `html` for an HTML one and
+/// `image` for an image.
 #[derive(Clone, Copy)]
 struct ReadCap {
     max: u64,
     html: u64,
+    image: u64,
 }
 
 /// One HTTP request, pinned to `address`. SNI/cert/Host stay on the URL
@@ -226,8 +228,11 @@ async fn perform_request(
     let status = resp.status().as_u16();
     let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
     let headers = flatten_headers(resp.headers());
-    let max_bytes = if is_html(headers.get("content-type")) {
+    let content_type = headers.get("content-type");
+    let max_bytes = if is_html(content_type) {
         cap.html
+    } else if is_image_mime(&bare_mime(content_type)) {
+        cap.image
     } else {
         cap.max
     };
@@ -279,6 +284,9 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         } else {
             max_bytes
         },
+        // An image is cut at `max_bytes` with or without `offset`, and read
+        // only that far, so a stream that fails later still answers its start.
+        image: window.map_or(max_bytes, |(_, len)| len),
     };
     let policy = SsrfPolicy {
         allow_loopback: cfg.allow_loopback,
@@ -414,6 +422,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
             Some((_, max)) => fit_for_window(resp, max, html_cap),
             None => (resp, false),
         };
+        let cut = resp.truncated;
         let out = shape_response(
             resp,
             page_format,
@@ -425,7 +434,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         )
         .await;
         return match window {
-            Some((offset, max)) => paged(renote(out, cut_html), offset, max),
+            Some((offset, max)) => paged(renote(out, cut, cut_html), offset, max),
             None => out,
         };
     }
@@ -477,17 +486,22 @@ fn fit_for_window(
         let cut = html_cap.is_some_and(|cap| resp.truncated && resp.bytes.len() as u64 >= cap);
         return (resp, cut);
     }
-    let mime = content_type
-        .and_then(|ct| ct.split(';').next())
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
+    let mime = bare_mime(content_type);
     let cap = usize::try_from(window).unwrap_or(usize::MAX);
     if is_image_mime(&mime) && resp.bytes.len() > cap {
         resp.bytes.truncate(cap);
         resp.truncated = true;
     }
     (resp, false)
+}
+
+/// A content type's media type alone, lower-cased.
+fn bare_mime(content_type: Option<&String>) -> String {
+    content_type
+        .and_then(|ct| ct.split(';').next())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase()
 }
 
 fn is_html(content_type: Option<&String>) -> bool {
@@ -506,8 +520,13 @@ const CEILING_NOTE: &str = "\n\n[Content truncated at max_response_bytes, the mo
 
 /// With `offset`, `max_bytes` is the window, not where the page was cut: a
 /// page is cut at `max_transform_bytes` (HTML that is converted) or at the
-/// ceiling, and the note names the one that applied.
-fn renote(mut out: Value, cut_html: bool) -> Value {
+/// ceiling, and the note names the one that applied. Only a body `web` cut
+/// carries the note it added; a page whose own text ends that way is left
+/// as it is.
+fn renote(mut out: Value, cut: bool, cut_html: bool) -> Value {
+    if !cut {
+        return out;
+    }
     if let Some(body) = out["body"].as_str()
         && let Some(text) = body.strip_suffix(MAX_BYTES_NOTE)
     {

@@ -1015,6 +1015,10 @@ async fn a_readers_failure_is_cut_to_size_and_an_empty_code_is_web_s_own() {
             json!({ "ok": false, "error": "" }),
             json!({ "error": "failed", "message": "the page reader's answer was not usable" }),
         ),
+        (
+            json!({ "ok": false, "error": "refused", "message": 7 }),
+            json!({ "error": "failed", "message": "the page reader's answer was not usable" }),
+        ),
     ];
     for (reply, expected) in cases {
         let reader = Reader::answering(move || Ok(reply.clone()));

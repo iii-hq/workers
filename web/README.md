@@ -154,7 +154,7 @@ default:
 | `invalid_payload` | Payload failed schema (bad `method`, wrong types) | Correct the named fields |
 | `invalid_url` | `url` isn't a parseable absolute `http(s)://` URL | Pass a full absolute URL incl. scheme |
 | `blocked_host` | Target resolves to a private / link-local / cloud-metadata IP | Don't target internal/metadata hosts; for dev loopback set `allow_loopback` |
-| `timeout` | Slower than `timeout_ms`; with `offset` past 0, a page reader that ran out of its share of it | Raise `timeout_ms` (up to ceiling) or shrink work via `max_bytes` |
+| `timeout` | Slower than `timeout_ms`; with `offset` past 0, a page reader that ran out of its share of it | Raise `timeout_ms` (up to ceiling), or without `offset` shrink work via `max_bytes` |
 | `too_many_redirects` | More than `max_redirects` hops | Use the final URL, or `follow_redirects: false` and read the `location` header |
 | `transport_error` | Connection refused/reset, TLS/DNS failure, or unparseable redirect `Location`; with `offset` past 0, a page reader that did not read this window | Check host/port/cert; retry if transient |
 

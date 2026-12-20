@@ -233,6 +233,12 @@ pub async fn read(
         Ok(t) => t,
         Err(e) => return Outcome::Answer(error("invalid_url", e)),
     };
+    // Too little time for a reader even before the address check: the plain
+    // fetch, exactly as without one, which checks the address itself.
+    let timeout_ms = resolve_timeout(p, cfg);
+    if reader_timeout(timeout_ms).is_none() {
+        return STOCK;
+    }
     let policy = SsrfPolicy {
         allow_loopback: cfg.allow_loopback,
     };
@@ -241,7 +247,6 @@ pub async fn read(
     }
 
     // The address check is charged to the caller's time like the rest.
-    let timeout_ms = resolve_timeout(p, cfg);
     let checked = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     // Too little time to ask a reader: the plain fetch, exactly as without one.
     // The share is the caller's `timeout_ms` less the reserve, and the
@@ -612,13 +617,15 @@ fn said_why(reply: &Value) -> Option<Value> {
     if reply.get("ok").and_then(Value::as_bool) != Some(false) {
         return None;
     }
-    let code = reply
-        .get("error")
-        .and_then(Value::as_str)
-        .filter(|c| !c.is_empty() && *c != "timeout")?;
+    // The same typed parse `accept` uses: a failure of another shape (a
+    // message that is not a string, say) is not usable, and says nothing.
+    let failure = Failure::deserialize(reply).ok()?;
+    if failure.error.is_empty() || failure.error == "timeout" {
+        return None;
+    }
     Some(json!({
-        "error": code.chars().take(MAX_CODE_CHARS).collect::<String>(),
-        "message": reply.get("message").and_then(Value::as_str).map(short).unwrap_or_default(),
+        "error": failure.error.chars().take(MAX_CODE_CHARS).collect::<String>(),
+        "message": failure.message.as_deref().map(short).unwrap_or_default(),
     }))
 }
 

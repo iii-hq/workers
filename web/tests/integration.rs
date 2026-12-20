@@ -419,3 +419,27 @@ async fn offset_names_the_ceiling_where_the_page_was_cut_at_it() {
         "{out}"
     );
 }
+
+#[tokio::test]
+async fn a_page_whose_own_text_ends_like_the_note_is_left_as_it_is() {
+    let server = MockServer::start().await;
+    let text =
+        "Some text.\n\n[Content truncated at max_bytes — the page continues beyond this point]";
+    Mock::given(method("GET"))
+        .and(path("/note"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(text, "text/plain"))
+        .mount(&server)
+        .await;
+    let out = execute_fetch(
+        payload(json!({
+            "url": format!("{}/note", server.uri()),
+            "format": "text",
+            "max_bytes": 1000,
+            "offset": 0
+        })),
+        &WebConfig::default(),
+    )
+    .await;
+    assert_eq!(out["body"], text, "{out}");
+    assert_eq!(out["bytes_truncated"], false, "{out}");
+}
