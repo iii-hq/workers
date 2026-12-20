@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react'
+import { bootEngineId } from '@/lib/engine-storage'
+import { HOME_ENGINE_ID } from '@/lib/engines'
 import {
   addWorkersWithProgress,
   fetchOnboardingState,
@@ -159,10 +161,19 @@ async function firstRunPending(): Promise<boolean> {
  * person's mic works by the time they reach for it. Waits for the first-run
  * wizard to finish (its own compose adds come first). Tried once per
  * browser: someone who removes voice later is not overruled, and the
- * stand-in mic still offers it. Skipped when compose is not there to ask.
+ * stand-in mic still offers it. Skipped when compose is not there to ask,
+ * and on an engine picked in the switcher: that is another machine (a
+ * teammate's, an iii Cloud computer), whose workers aren't this browser's
+ * to add, and whose voice worker couldn't hear this mic anyway.
  */
 export function scheduleVoiceAutoInstall(): () => void {
-  if (autoInstallScheduled || autoInstallTried()) return () => {}
+  if (
+    autoInstallScheduled ||
+    autoInstallTried() ||
+    bootEngineId() !== HOME_ENGINE_ID
+  ) {
+    return () => {}
+  }
   autoInstallScheduled = true
   let cancelled = false
   let timer: ReturnType<typeof setTimeout> | undefined

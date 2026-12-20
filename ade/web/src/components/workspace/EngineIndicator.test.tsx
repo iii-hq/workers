@@ -177,7 +177,10 @@ describe('EngineIndicator', () => {
     })
     expect(host.textContent).toContain('127.0.0.1:49134')
     expect(host.textContent).toContain('Connecting…')
-    expect(host.querySelector('button')).toBeNull()
+    // The row opens the engines dialog: the phone's way to switch.
+    expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
+      /Switch engine$/,
+    )
   })
 
   it('renders nothing for a backend without an engine', async () => {

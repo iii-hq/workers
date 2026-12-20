@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react'
+import { engineUi } from '@/components/engine/engine-ui'
 import { Button } from '@/components/shadcn/button'
 import { getDefaultBackend } from '@/lib/backend'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 
 export const CONNECTION_NOTICE_TIMEOUT_MS = 10_000
 
-/** Independent of worker presence: a failed probe must not look connected. */
+/**
+ * Independent of worker presence: a failed probe must not look connected.
+ * This speaks for the engine until the ADE first reaches it; a drop after
+ * that belongs to `EngineDisconnectOverlay`, which reloads on its return.
+ */
 export function ConnectionNotice({
   enabled = getDefaultBackend().id === 'real',
 }: {
@@ -16,6 +21,7 @@ export function ConnectionNotice({
     () => typeof navigator !== 'undefined' && navigator.onLine === false,
   )
   const [slow, setSlow] = useState(false)
+  const [hasConnected, setHasConnected] = useState(false)
 
   useEffect(() => {
     if (!enabled) return
@@ -42,6 +48,9 @@ export function ConnectionNotice({
 
   const connected = connection === 'connected'
   useEffect(() => {
+    if (connected) setHasConnected(true)
+  }, [connected])
+  useEffect(() => {
     if (!enabled || connected) {
       setSlow(false)
       return
@@ -56,6 +65,7 @@ export function ConnectionNotice({
   }, [enabled, connected])
 
   if (!enabled || (connected && !offline)) return null
+  if (hasConnected && !connected) return null
   const failed = offline || slow || connection === 'failed'
   const title = offline
     ? 'You are offline'
@@ -83,13 +93,19 @@ export function ConnectionNotice({
         <p className="font-medium">{title}</p>
         <p className="text-ink-faint">{detail}</p>
       </div>
-      <Button
-        type="button"
-        variant="secondary"
-        onClick={() => window.location.reload()}
-      >
-        Reload app
-      </Button>
+      <div className="flex gap-2">
+        {/* The engine list stays reachable while no engine answers. */}
+        <Button type="button" variant="secondary" onClick={engineUi.openList}>
+          Switch engine
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => window.location.reload()}
+        >
+          Reload app
+        </Button>
+      </div>
     </div>
   )
 }

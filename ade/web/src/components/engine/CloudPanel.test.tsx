@@ -1,0 +1,192 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { loadSavedEngines, pinRawStores } from '@/lib/engines'
+
+const switchEngine = vi.fn(async () => undefined)
+vi.mock('@/lib/engine-switch', () => ({
+  switchEngine: (...args: unknown[]) => switchEngine(...(args as [])),
+}))
+
+import { CloudPanel } from './CloudPanel'
+
+// biome-ignore lint/suspicious/noExplicitAny: React's act flag
+;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+
+let host: HTMLDivElement
+let root: Root
+
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+  }
+}
+
+function render(node: React.ReactNode) {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  act(() => root.render(node))
+}
+
+function button(name: string | RegExp): HTMLButtonElement {
+  const found = [...host.querySelectorAll('button')].find((b) =>
+    typeof name === 'string'
+      ? b.textContent?.trim() === name
+      : name.test(b.textContent ?? ''),
+  )
+  if (!found) throw new Error(`no button ${name}: ${host.textContent}`)
+  return found
+}
+
+function click(el: HTMLElement) {
+  act(() => {
+    el.click()
+  })
+}
+
+function type(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set
+  act(() => {
+    setter?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+type Route = (init?: RequestInit) => unknown
+let routes: Record<string, Route> = {}
+const calls: string[] = []
+
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  pinRawStores(localStorage, sessionStorage)
+  calls.length = 0
+  switchEngine.mockClear()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(String(input))
+      const key = `${init?.method ?? 'GET'} ${url.pathname}`
+      calls.push(key)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      expect(headers['x-iii-ade']).toBe('1')
+      const route = routes[key]
+      if (!route) return json(404, { code: 'NOPE', message: key })
+      const out = route(init)
+      return out instanceof Response ? out : json(200, out)
+    }),
+  )
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.unstubAllGlobals()
+  routes = {}
+})
+
+describe('CloudPanel', () => {
+  it('signs in with a code approved at iii Cloud', async () => {
+    const signedIn = false
+    routes = {
+      'GET /cloud/session': () =>
+        signedIn
+          ? { signed_in: true, user: { id: 'u', email: 'ada@example.com' } }
+          : { signed_in: false },
+      'POST /cloud/sign-in': () => ({
+        signed_in: false,
+        pending: {
+          user_code: 'QWRT-7KX2',
+          verification_uri: 'https://cloud.iii.dev/device',
+          expires_in: 600,
+        },
+      }),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    click(button(/Sign in to iii Cloud/))
+    await settle()
+    expect(host.querySelector('[data-cloud-code]')?.textContent).toBe(
+      'QWRT-7KX2',
+    )
+    expect(host.textContent).toMatch(/cloud\.iii\.dev\/device/)
+    expect(button('Open iii Cloud')).toBeTruthy()
+    expect(calls).toContain('POST /cloud/sign-in')
+  })
+
+  it('opens a stopped computer by starting it, and keeps it as an engine', async () => {
+    const onDone = vi.fn()
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: true,
+        user: { id: 'u', email: 'ada@example.com', name: 'Ada' },
+        teams: [{ id: 't1', name: 'Ada', personal: true }],
+        team_id: 't1',
+      }),
+      'GET /cloud/teams/t1/computers': () => ({
+        computers: [
+          {
+            id: 'c1',
+            name: 'ada-dev',
+            url: 'https://ada-dev.iii.cloud',
+            engine_url: 'wss://ada-dev.iii.cloud/_iii/ws',
+            state: 'stopped',
+            can: { open: true, operate: true },
+          },
+        ],
+      }),
+    }
+    render(<CloudPanel onDone={onDone} />)
+    await settle()
+    expect(host.textContent).toContain('Signed in as Ada')
+    expect(host.textContent).toContain('Stopped · ada-dev.iii.cloud')
+    click(button('Start and open'))
+    const [saved] = loadSavedEngines()
+    expect(saved).toMatchObject({
+      name: 'ada-dev',
+      url: 'wss://ada-dev.iii.cloud/_iii/ws',
+      cloud: { team: 't1', computer: 'c1' },
+    })
+    expect(onDone).toHaveBeenCalled()
+    expect(switchEngine).toHaveBeenCalledWith(
+      expect.objectContaining({ id: saved.id, kind: 'cloud' }),
+      { start: true },
+    )
+  })
+
+  it('refuses a computer name the cloud would refuse', async () => {
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: true,
+        teams: [{ id: 't1', name: 'Ada', personal: true }],
+        team_id: 't1',
+      }),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    click(button('New computer'))
+    const input = host.querySelector('input') as HTMLInputElement
+    type(input, 'My Dev')
+    click(button('Create and open'))
+    await settle()
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(
+      /single dashes/,
+    )
+    expect(calls).not.toContain('POST /cloud/teams/t1/computers')
+  })
+})

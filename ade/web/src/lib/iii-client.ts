@@ -28,6 +28,13 @@ import {
   registerWorker,
   type ObserveSource as SdkObserveSource,
 } from 'iii-browser-sdk'
+import { cloudConsoleBase } from '@/lib/cloud'
+import {
+  activeSavedEngine,
+  engineSocketUrl,
+  redactEngineUrl,
+  type SavedEngine,
+} from '@/lib/engines'
 
 export type { IIIConnectionState }
 
@@ -99,6 +106,18 @@ export interface EngineConnectionInfo {
    * `file` go to it, not to whichever project the daemon started in.
    */
   composeFile?: string
+  /**
+   * Set when this page is on an engine saved in the switcher, reached
+   * straight from the browser rather than through the ADE worker's proxy.
+   * Its injected UI assets come over the engine (`ade::ui::serve`): this
+   * origin's `/ui` serves the ADE worker's own engine's.
+   */
+  saved?: { id: string; name: string }
+  /**
+   * Where the injected UI is read instead, when it can't come over the
+   * engine: an iii Cloud computer's console, through this ADE's worker.
+   */
+  assetBase?: string
 }
 
 export interface IiiClient {
@@ -153,9 +172,18 @@ export interface IiiClient {
 interface Deps {
   resolveWsUrl: () => string
   resolveNamespace: () => Promise<string | undefined>
+  /** The saved engine this tab is on; `undefined` on the ADE worker's own. */
+  savedEngine: () => SavedEngine | undefined
   makeBrowserId: () => string
   registerWorker: (url: string, options?: InitOptions) => ISdk
 }
+
+/**
+ * Retry the engine at least every 5s (the SDK's default backs off to 30s):
+ * after a long outage the ADE should notice the engine's return, and reload
+ * onto it, within a few seconds, not half a minute.
+ */
+const RECONNECTION = { maxDelayMs: 5_000 } as const
 
 let _clientPromise: Promise<IiiClient> | null = null
 let _deps: Deps = defaultDeps()
@@ -170,6 +198,7 @@ function defaultDeps(): Deps {
   return {
     resolveWsUrl,
     resolveNamespace,
+    savedEngine: activeSavedEngine,
     makeBrowserId,
     registerWorker: (url, options) => registerWorker(url, options),
   }
@@ -216,13 +245,15 @@ export function __resetIiiClientForTests(): void {
 }
 
 async function bootstrap(deps: Deps): Promise<IiiClient> {
+  const saved = engineWsOverride() ? undefined : deps.savedEngine()
+  if (saved) return bootstrapSaved(deps, saved)
   const wsUrl = deps.resolveWsUrl()
   const namespace = await deps.resolveNamespace()
   const browserId = deps.makeBrowserId()
-  const sdk = deps.registerWorker(
-    wsUrl,
-    namespace === undefined ? undefined : { namespace },
-  )
+  const sdk = deps.registerWorker(wsUrl, {
+    ...(namespace === undefined ? {} : { namespace }),
+    reconnectionConfig: RECONNECTION,
+  })
   // `/runtime` names the engine behind the ADE's `/ws` proxy. A socket
   // pointed elsewhere (`VITE_ENGINE_WS_URL`) is its own engine, so the
   // proxy's upstream would name the wrong one.
@@ -237,6 +268,29 @@ async function bootstrap(deps: Deps): Promise<IiiClient> {
     ...(engineUrl === undefined ? {} : { engineUrl }),
     ...(composeNamespace === undefined ? {} : { composeNamespace }),
     ...(composeFile === undefined ? {} : { composeFile }),
+  })
+}
+
+/**
+ * A saved engine: its own socket, its own namespace (the one pinned or found
+ * when it was added, else the engine's `default`), and nothing from this
+ * ADE worker's `/runtime`, which describes the worker's engine, not this one.
+ */
+function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
+  const browserId = deps.makeBrowserId()
+  const socketUrl = engineSocketUrl(saved)
+  const sdk = deps.registerWorker(socketUrl, {
+    ...(saved.namespace ? { namespace: saved.namespace } : {}),
+    reconnectionConfig: RECONNECTION,
+  })
+  return wrapSdk(sdk, browserId, {
+    wsUrl: redactEngineUrl(socketUrl),
+    ...(saved.namespace ? { namespace: saved.namespace } : {}),
+    engineUrl: saved.url,
+    saved: { id: saved.id, name: saved.name },
+    ...(saved.cloud
+      ? { assetBase: cloudConsoleBase(saved.cloud.team, saved.cloud.computer) }
+      : {}),
   })
 }
 

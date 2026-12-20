@@ -1,0 +1,265 @@
+import { useEffect, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
+import { Dialog } from '@/components/shadcn/dialog'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import {
+  PanelDialogContent,
+  PanelDialogDescription,
+  PanelDialogHeader,
+  PanelDialogTitle,
+} from '@/components/ui/FormDialog'
+import { getDefaultBackend } from '@/lib/backend'
+import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
+import {
+  cancelSwitch,
+  switchEngine,
+  useEngineSwitch,
+} from '@/lib/engine-switch'
+import { HOME_ENGINE_ID, removeSavedEngine, takeArriving } from '@/lib/engines'
+import { getIiiClient } from '@/lib/iii-client'
+import { AddEngineDialog } from './AddEngineDialog'
+import { EngineList, useEngineChoices } from './EngineList'
+import { EngineOverlayCard } from './EngineOverlayCard'
+import { engineUi, useEngineUi } from './engine-ui'
+
+/** Read once per page: the engine a switch reloaded this page onto. */
+const arrivingName = typeof window === 'undefined' ? null : takeArriving()
+/** The longest "Connecting to …" covers a page that can't connect. */
+const ARRIVING_MAX_MS = 10_000
+
+let homeAddress: Promise<string | undefined> | null = null
+
+/**
+ * The home engine's address, as the ADE worker reports it on `/runtime`
+ * (fetched again only after a failure).
+ */
+function fetchHomeAddress(): Promise<string | undefined> {
+  if (!homeAddress) {
+    homeAddress = fetch(new URL('./runtime', window.location.href), {
+      cache: 'no-store',
+    })
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((v: { engine_url?: unknown }) =>
+        typeof v.engine_url === 'string' && v.engine_url
+          ? v.engine_url
+          : undefined,
+      )
+      .catch(() => {
+        homeAddress = null
+        return undefined
+      })
+  }
+  return homeAddress
+}
+
+export function useHomeAddress(enabled = true): string | undefined {
+  const [address, setAddress] = useState<string>()
+  useEffect(() => {
+    if (!enabled) return
+    let live = true
+    void fetchHomeAddress().then((a) => {
+      if (live) setAddress(a)
+    })
+    return () => {
+      live = false
+    }
+  }, [enabled])
+  return address
+}
+
+/**
+ * Everything the engine switcher opens over the page, in one place: the
+ * engines dialog (the list outside the header), the add form, the remove
+ * confirmation, and the overlay a switch shows. Mounted once by each shell.
+ */
+export function EngineHost({
+  enabled = getDefaultBackend().id === 'real',
+}: {
+  enabled?: boolean
+}) {
+  const ui = useEngineUi()
+  const home = useHomeAddress(enabled)
+  const choices = useEngineChoices(home)
+  const currentId = bootEngineId()
+  if (!enabled) return null
+
+  const remove = ui.remove
+  const removingCurrent = remove?.id === currentId
+  return (
+    <>
+      <Dialog
+        open={ui.list}
+        onOpenChange={(open) =>
+          open ? engineUi.openList() : engineUi.closeList()
+        }
+      >
+        <PanelDialogContent
+          data-engines-dialog
+          className="w-[min(26rem,calc(100vw-2rem))] [--dialog-max-width:26rem]"
+        >
+          <PanelDialogHeader>
+            <PanelDialogTitle>Engines</PanelDialogTitle>
+            <PanelDialogDescription>
+              Each engine keeps its own chats, projects and traces.
+            </PanelDialogDescription>
+          </PanelDialogHeader>
+          <div className="max-h-[min(28rem,60dvh)] overflow-y-auto p-2">
+            <EngineList
+              touch
+              choices={choices}
+              currentId={currentId}
+              onSwitch={(choice) => {
+                engineUi.closeList()
+                void switchEngine(choice)
+              }}
+              onRemove={engineUi.askRemove}
+              onAdd={engineUi.openAdd}
+            />
+          </div>
+        </PanelDialogContent>
+      </Dialog>
+      <AddEngineDialog
+        open={ui.add}
+        onOpenChange={(open) =>
+          open ? engineUi.openAdd() : engineUi.closeAdd()
+        }
+      />
+      <ConfirmDialog
+        open={remove !== null}
+        onOpenChange={(open) => {
+          if (!open) engineUi.closeRemove()
+        }}
+        title="Remove engine?"
+        description={
+          removingCurrent
+            ? 'The ADE forgets its address, its access token and what this browser kept for it, and moves this tab to this ADE’s engine. Nothing on the engine changes.'
+            : 'The ADE forgets its address, its access token and what this browser kept for it. Nothing on the engine changes.'
+        }
+        confirmLabel="Remove"
+        tone="danger"
+        onConfirm={() => {
+          if (!remove) return
+          removeSavedEngine(remove.id)
+          if (!removingCurrent) forgetEngineStorage(remove.id)
+          engineUi.closeRemove()
+          if (removingCurrent) {
+            const homeChoice = choices.find((c) => c.id === HOME_ENGINE_ID)
+            if (homeChoice) void switchEngine(homeChoice)
+          }
+        }}
+      />
+      <EngineSwitchOverlay />
+    </>
+  )
+}
+
+/**
+ * A switch, as the window shows it: checking the engine, connected (the
+ * page reloads), or why it failed. After the reload, "Connecting to …"
+ * covers the boot until the new engine answers.
+ */
+function EngineSwitchOverlay() {
+  const state = useEngineSwitch()
+  const arriving = useArriving()
+
+  if (state.phase === 'checking') {
+    return (
+      <EngineOverlayCard
+        overlay="switching"
+        activity="thinking"
+        title={`Switching to ${state.target.name}`}
+        detail={`Connecting to ${state.target.address}.`}
+      />
+    )
+  }
+  if (state.phase === 'starting') {
+    return (
+      <EngineOverlayCard
+        overlay="starting"
+        activity="thinking"
+        title={`Starting ${state.target.name}`}
+        detail="iii Cloud is starting the computer. This takes about a minute."
+      >
+        <Button type="button" variant="secondary" onClick={cancelSwitch}>
+          Stop waiting
+        </Button>
+      </EngineOverlayCard>
+    )
+  }
+  if (state.phase === 'connected') {
+    return (
+      <EngineOverlayCard
+        overlay="switched"
+        activity="finished"
+        title={`Connected to ${state.target.name}`}
+        detail="Loading its chats and projects."
+      />
+    )
+  }
+  if (state.phase === 'failed') {
+    const target = state.target
+    return (
+      <EngineOverlayCard
+        overlay="switch-failed"
+        activity="error"
+        urgent
+        title={`Couldn’t switch to ${target.name}`}
+        detail={state.message}
+      >
+        <Button type="button" variant="secondary" onClick={cancelSwitch}>
+          Stay here
+        </Button>
+        <Button
+          type="button"
+          onClick={() => {
+            const start = state.startable === true
+            cancelSwitch()
+            void switchEngine(target, { start })
+          }}
+        >
+          {state.startable ? 'Start and switch' : 'Try again'}
+        </Button>
+      </EngineOverlayCard>
+    )
+  }
+  if (arriving) {
+    return (
+      <EngineOverlayCard
+        overlay="arriving"
+        activity="thinking"
+        title={`Connecting to ${arriving}`}
+        detail="Loading its chats and projects."
+      />
+    )
+  }
+  return null
+}
+
+/** The name of the engine this page was switched onto, until it answers. */
+function useArriving(): string | null {
+  const [name, setName] = useState(arrivingName)
+  useEffect(() => {
+    if (!name) return
+    let off: (() => void) | undefined
+    let live = true
+    const done = () => {
+      if (live) setName(null)
+    }
+    const timer = window.setTimeout(done, ARRIVING_MAX_MS)
+    void getIiiClient()
+      .then((client) => {
+        if (!live) return
+        off = client.addConnectionStateListener((state) => {
+          if (state === 'connected') done()
+        })
+      })
+      // A failed boot is ConnectionNotice's to say.
+      .catch(done)
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+      off?.()
+    }
+  }, [name])
+  return name
+}

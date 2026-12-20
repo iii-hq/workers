@@ -166,6 +166,28 @@ describe('scheduleVoiceAutoInstall', () => {
     expect(localStorage.getItem('ade.voice.auto-install')).toBeNull()
   })
 
+  it('leaves an engine picked in the switcher alone', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem(
+      'iii-engines',
+      JSON.stringify({
+        engines: [
+          { id: 'engine-b', name: 'B', url: 'ws://10.0.0.2:49134', addedAt: 1 },
+        ],
+      }),
+    )
+    sessionStorage.setItem('iii-engine-active-tab', 'engine-b')
+    try {
+      const { setup } = await load()
+      setup.scheduleVoiceAutoInstall()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(api.addWorkersWithProgress).not.toHaveBeenCalled()
+    } finally {
+      sessionStorage.removeItem('iii-engine-active-tab')
+      localStorage.removeItem('iii-engines')
+    }
+  })
+
   it('waits for the first-run wizard to finish', async () => {
     vi.useFakeTimers()
     const { setup, registerVoiceMic } = await load()

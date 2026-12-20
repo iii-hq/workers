@@ -1,0 +1,527 @@
+import {
+  ArrowRight,
+  Cloud,
+  ExternalLink,
+  LogOut,
+  Play,
+} from '@iii-workers/icons'
+import { useCallback, useEffect, useId, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
+import { Input } from '@/components/shadcn/input'
+import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
+import { DotMatrix } from '@/components/ui/DotMatrix'
+import { Select } from '@/components/ui/Select'
+import {
+  type CloudComputer,
+  CloudError,
+  type CloudSession,
+  type CloudTeam,
+  COMPUTER_NAME,
+  COMPUTER_SIZES,
+  type ComputerSize,
+  cloud,
+  computerHost,
+  computerSettling,
+  computerStateLabel,
+} from '@/lib/cloud'
+import { switchEngine } from '@/lib/engine-switch'
+import {
+  displayAddress,
+  type EngineChoice,
+  loadSavedEngines,
+  newEngineId,
+  type SavedEngine,
+  upsertSavedEngine,
+} from '@/lib/engines'
+
+/** How often the panel reads the sign-in, and a computer that is settling. */
+const POLL_MS = 2_000
+
+/** Memory per size, as iii Cloud gives it. */
+const SIZE_MEMORY: Record<ComputerSize, string> = {
+  small: '2 GiB',
+  medium: '4 GiB',
+  large: '6 GiB',
+}
+
+const SIZE_OPTIONS = COMPUTER_SIZES.map((size) => ({
+  value: size,
+  label: size.charAt(0).toUpperCase() + size.slice(1),
+  memory: SIZE_MEMORY[size],
+}))
+
+/** The saved engine for `computer`, kept when it was added before. */
+export function engineForComputer(
+  teamId: string,
+  computer: Pick<CloudComputer, 'id' | 'name' | 'engine_url'>,
+): SavedEngine {
+  const known = loadSavedEngines().find(
+    (e) => e.cloud?.team === teamId && e.cloud.computer === computer.id,
+  )
+  if (known) return known
+  return {
+    id: newEngineId(),
+    name: computer.name,
+    url: computer.engine_url,
+    cloud: { team: teamId, computer: computer.id },
+    addedAt: Date.now(),
+  }
+}
+
+function choiceOf(saved: SavedEngine): EngineChoice {
+  return {
+    id: saved.id,
+    name: saved.name,
+    address: displayAddress(saved.url),
+    kind: 'cloud',
+    home: false,
+    saved,
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof CloudError
+    ? error.text
+    : 'Unable to reach iii Cloud. Try again.'
+}
+
+/**
+ * iii Cloud in the Add engine dialog, as the iii app has it: sign in with
+ * a code approved at the cloud, then open one of the team's computers (a
+ * Linux machine with iii on it) as this tab's engine, or make a new one.
+ * The session stays with this ADE's worker; the page never holds it.
+ */
+export function CloudPanel({ onDone }: { onDone: () => void }) {
+  const [session, setSession] = useState<CloudSession | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const read = useCallback(async () => {
+    try {
+      setSession(await cloud.session())
+      setError(null)
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    void read()
+  }, [read])
+
+  // While a code waits for its approval, read the session until it lands.
+  const waiting = session?.pending && !session.pending.error
+  useEffect(() => {
+    if (!waiting) return
+    const timer = window.setInterval(() => void read(), POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [waiting, read])
+
+  const act = async (fn: () => Promise<CloudSession>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      setSession(await fn())
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (session === null) {
+    return error ? (
+      <PanelAlert message={error} onRetry={() => void read()} />
+    ) : (
+      <div className="flex items-center gap-2 py-6 text-sm text-ink-faint">
+        <DotMatrix activity="thinking" />
+        Loading your account
+      </div>
+    )
+  }
+
+  if (!session.signed_in) {
+    const pending = session.pending
+    if (pending && !pending.error) {
+      const open = pending.verification_uri_complete ?? pending.verification_uri
+      return (
+        <div data-cloud-sign-in className="flex flex-col gap-4">
+          <p className="text-sm text-ink-faint text-pretty">
+            Enter this code on iii Cloud to sign in.
+          </p>
+          <p
+            data-cloud-code
+            className="font-mono text-2xl text-ink tabular-nums select-all"
+          >
+            {pending.user_code}
+          </p>
+          <p className="text-xs text-ink-faint">
+            {displayHost(pending.verification_uri)} · expires in{' '}
+            {Math.max(1, Math.round(pending.expires_in / 60))} min
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              onClick={() => window.open(open, '_blank', 'noopener')}
+            >
+              <ExternalLink aria-hidden className="size-4" />
+              Open iii Cloud
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => void act(cloud.cancelSignIn)}
+            >
+              Cancel
+            </Button>
+          </div>
+          <div className="flex items-center gap-2 text-sm text-ink-faint">
+            <DotMatrix activity="thinking" />
+            Waiting for you to approve
+          </div>
+          {error ? <PanelAlert message={error} /> : null}
+        </div>
+      )
+    }
+    return (
+      <div data-cloud-sign-in className="flex flex-col gap-4">
+        <p className="text-sm text-ink-faint text-pretty">
+          Use your iii Cloud computers as engines.
+        </p>
+        {pending?.error ? <PanelAlert message={pending.error} /> : null}
+        {error ? <PanelAlert message={error} /> : null}
+        <Button
+          type="button"
+          className="self-start"
+          disabled={busy}
+          onClick={() => void act(cloud.signIn)}
+        >
+          <Cloud className="size-4" aria-hidden />
+          {pending?.error ? 'Start again' : 'Sign in to iii Cloud'}
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <SignedIn
+      session={session}
+      onSession={setSession}
+      onSignOut={() => void act(cloud.signOut)}
+      busy={busy}
+      onDone={onDone}
+    />
+  )
+}
+
+/** A team in the Account picker: your own account first, then shared teams. */
+function accountOption(team: CloudTeam, session: CloudSession) {
+  if (team.personal) {
+    return {
+      value: team.id,
+      label: 'Personal account',
+      description: session.user?.email,
+    }
+  }
+  const role = team.role
+    ? `${team.role.charAt(0).toUpperCase()}${team.role.slice(1)}`
+    : null
+  return {
+    value: team.id,
+    label: team.name,
+    description: role ? `Team · ${role}` : 'Team',
+  }
+}
+
+function displayHost(uri: string): string {
+  try {
+    const u = new URL(uri)
+    return `${u.host}${u.pathname === '/' ? '' : u.pathname}`
+  } catch {
+    return uri
+  }
+}
+
+function PanelAlert({
+  message,
+  onRetry,
+}: {
+  message: string
+  onRetry?: () => void
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-col gap-2 text-sm text-destructive text-pretty"
+    >
+      <p>{message}</p>
+      {onRetry ? (
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          className="self-start"
+          onClick={onRetry}
+        >
+          Try again
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function SignedIn({
+  session,
+  onSession,
+  onSignOut,
+  busy,
+  onDone,
+}: {
+  session: CloudSession
+  onSession: (s: CloudSession) => void
+  onSignOut: () => void
+  busy: boolean
+  onDone: () => void
+}) {
+  const ids = useId()
+  const teams = session.teams ?? []
+  const teamId = session.team_id ?? teams[0]?.id ?? null
+  const [computers, setComputers] = useState<CloudComputer[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [name, setName] = useState('')
+  const [size, setSize] = useState<ComputerSize>('small')
+  const [submitting, setSubmitting] = useState(false)
+
+  const list = useCallback(async () => {
+    if (!teamId) return
+    try {
+      setComputers(await cloud.computers(teamId))
+      setError(null)
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }, [teamId])
+
+  useEffect(() => {
+    setComputers(null)
+    void list()
+  }, [list])
+
+  const settling = computers?.some((c) => computerSettling(c.state))
+  useEffect(() => {
+    if (!settling) return
+    const timer = window.setInterval(() => void list(), POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [settling, list])
+
+  const open = (c: CloudComputer) => {
+    if (!teamId) return
+    const saved = engineForComputer(teamId, c)
+    upsertSavedEngine(saved)
+    onDone()
+    void switchEngine(choiceOf(saved), { start: c.state !== 'running' })
+  }
+
+  const create = async () => {
+    if (!teamId) return
+    const wanted = name.trim()
+    if (!COMPUTER_NAME.test(wanted)) {
+      setError('Use small letters, digits and single dashes, like my-dev.')
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    try {
+      const made = await cloud.create(teamId, wanted, size)
+      open(made)
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const who =
+    session.user?.name || session.user?.github_login || session.user?.email
+  return (
+    <div data-cloud-computers className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-3 text-sm">
+        <span className="min-w-0 truncate text-ink-faint">
+          Signed in{who ? ` as ${who}` : ''}
+        </span>
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={busy}
+          onClick={onSignOut}
+        >
+          <LogOut aria-hidden className="size-4" />
+          Sign out
+        </Button>
+      </div>
+      {teams.length > 1 ? (
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor={`${ids}-account`}
+            className="text-body font-medium text-ink"
+          >
+            Account
+          </label>
+          <Select
+            id={`${ids}-account`}
+            value={teamId ?? undefined}
+            sheetTitle="Account"
+            onChange={async (next) => {
+              try {
+                onSession(await cloud.chooseTeam(next))
+              } catch (e) {
+                setError(errorText(e))
+              }
+            }}
+            options={[...teams]
+              .sort((a, b) => Number(!!b.personal) - Number(!!a.personal))
+              .map((t) => accountOption(t, session))}
+            className="w-full"
+          />
+        </div>
+      ) : null}
+      {computers === null && !error ? (
+        <div className="flex items-center gap-2 text-sm text-ink-faint">
+          <DotMatrix activity="thinking" />
+          Loading computers
+        </div>
+      ) : null}
+      {computers && computers.length === 0 && !creating ? (
+        <p className="text-sm text-ink-faint">No computers yet.</p>
+      ) : null}
+      {computers && computers.length > 0 ? (
+        <ul aria-label="Computers" className="flex flex-col gap-1">
+          {computers.map((c) => {
+            const canOpen = c.can?.open !== false
+            const label =
+              c.state === 'running'
+                ? 'Open'
+                : c.state === 'stopped' || c.state === 'failed'
+                  ? 'Start and open'
+                  : 'Open when ready'
+            return (
+              <li
+                key={c.id}
+                data-cloud-computer={c.id}
+                className="flex min-h-11 items-center gap-3 rounded-md px-2 py-1.5"
+              >
+                <Cloud aria-hidden className="size-4 shrink-0 text-ink-faint" />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-sm text-ink">{c.name}</span>
+                  <span className="truncate text-xs text-ink-faint">
+                    {computerStateLabel(c)} · {computerHost(c)}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={c.state === 'running' ? 'default' : 'secondary'}
+                  disabled={!canOpen || c.state === 'stopping'}
+                  onClick={() => open(c)}
+                >
+                  {c.state === 'running' ? (
+                    <ArrowRight aria-hidden className="size-4" />
+                  ) : (
+                    <Play aria-hidden className="size-4" />
+                  )}
+                  {label}
+                </Button>
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
+      {creating ? (
+        <form
+          noValidate
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!submitting) void create()
+          }}
+        >
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor={`${ids}-computer`}
+              className="text-body font-medium text-ink"
+            >
+              Computer name
+            </label>
+            <Input
+              id={`${ids}-computer`}
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              placeholder="my-dev"
+              value={name}
+              disabled={submitting}
+              onChange={(e) => {
+                setName(e.target.value)
+                setError(null)
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span id={`${ids}-size`} className="text-body font-medium text-ink">
+              Size
+            </span>
+            {/* Same track as Address / iii Cloud above; each size says its
+                memory, so no footnote to decode. */}
+            <Tabs
+              value={size}
+              onValueChange={(next) => setSize(next as ComputerSize)}
+            >
+              <TabsList
+                variant="default"
+                aria-labelledby={`${ids}-size`}
+                className="w-full"
+              >
+                {SIZE_OPTIONS.map(({ value, label, memory }) => (
+                  <TabsTrigger key={value} value={value} disabled={submitting}>
+                    {label}
+                    <span className="font-normal text-muted-foreground">
+                      {memory}
+                    </span>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          </div>
+          <div className="flex gap-2">
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Creating' : 'Create and open'}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setCreating(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : computers !== null ? (
+        <Button
+          type="button"
+          variant="secondary"
+          className="self-start"
+          onClick={() => setCreating(true)}
+        >
+          New computer
+        </Button>
+      ) : null}
+      {error ? (
+        <PanelAlert message={error} onRetry={() => void list()} />
+      ) : null}
+    </div>
+  )
+}
