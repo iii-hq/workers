@@ -5,9 +5,9 @@
  * Doubt leaves the JSON type as it is.
  */
 
-import type { ValueHint, ValueOption } from '@iii-dev/native-ui'
-import { count, decimal } from './format'
-import { hasUnsafeNumber, isObject, type Json, type Path } from './json'
+import type { JsonObject, ValueHint, ValueOption } from '@iii-dev/native-ui'
+import { count, decimal, fixed } from './format'
+import { has, hasUnsafeNumber, isObject, type Json, type Path } from './json'
 
 export type Hue = 'blue' | 'purple' | 'teal' | 'green' | 'amber' | 'rose'
 const HUES: readonly Hue[] = ['blue', 'purple', 'teal', 'green', 'amber', 'rose']
@@ -88,6 +88,8 @@ export interface Facts {
   prose: boolean
   lists: number
   objects: number
+  /** Objects with a name, a title or a label: they read as that text. */
+  labelled: number
 }
 
 function factsFor(name: string): Facts {
@@ -103,6 +105,7 @@ function factsFor(name: string): Facts {
     prose: false,
     lists: 0,
     objects: 0,
+    labelled: 0,
   }
 }
 
@@ -125,7 +128,20 @@ function learnOne(facts: Facts, value: Json): void {
     const had = facts.texts.get(value)
     if (had !== undefined || facts.texts.size < MAX_TEXTS) facts.texts.set(value, (had ?? 0) + 1)
   } else if (Array.isArray(value)) facts.lists++
-  else facts.objects++
+  else {
+    facts.objects++
+    if (labelOf(value) !== null) facts.labelled++
+  }
+}
+
+/** What an object may be called by, the first it has. */
+export const LABELS = ['name', 'title', 'label']
+export const labelOf = (value: JsonObject): string | null => {
+  for (const field of LABELS) {
+    const text = has(value, field) ? value[field] : null
+    if (typeof text === 'string' && text.trim()) return text
+  }
+  return null
 }
 
 /** Past twelve digits it is what binary made of the number, not its decimals (0.1 + 0.2). */
@@ -218,6 +234,116 @@ export function averageOf(facts: Facts | undefined): number | null {
   return facts && facts.numbers.count >= 3 ? facts.numbers.sum / facts.numbers.count : null
 }
 
+/**
+ * Two decimals for a number of a field whose numbers have two at most, and some
+ * two: an amount (189.90). null when the number itself has more, or there is no
+ * such field.
+ */
+export function decimalsFor(value: number, facts: Facts | undefined): number | null {
+  return facts && facts.numbers.count >= 2 && facts.numbers.decimals === 2 && decimalsOf(value) <= 2 ? 2 : null
+}
+
+/** A number of that field as it is shown: `189.90` among amounts. */
+export const amount = (value: number, facts: Facts | undefined): string =>
+  decimalsFor(value, facts) === null ? String(value) : fixed(value, 2)
+
+// ── The order of the fields ─────────────────────────────────────────────────
+
+/**
+ * The store hands fields in alphabetical order, so a record would begin with
+ * `customer` and `gift`. They are shown by what they tell instead: choices,
+ * numbers, yes or no, times, texts (an object with a name reads as one), then
+ * objects and lists; by name within each.
+ */
+const CHOICE = 0
+const NUMBER = 1
+const TOGGLE = 2
+const TIME = 3
+const TEXT = 4
+const NESTED = 5
+
+/** What a value tells on its own. */
+function rankOfValue(value: Json, name: string): number {
+  if (momentOf(value, name) !== null) return TIME
+  if (typeof value === 'number') return NUMBER
+  if (typeof value === 'boolean') return TOGGLE
+  if (value === null || typeof value === 'string') return TEXT
+  return isObject(value) && labelOf(value) !== null ? TEXT : NESTED
+}
+
+/** What a field tells across the values that have it; null when they hold only nulls. */
+function rankOfFacts(facts: Facts): number | null {
+  const rest = facts.seen - facts.nulls
+  if (rest === 0) return null
+  if (choicesOf(facts)) return CHOICE
+  if (facts.numbers.count === rest) return NUMBER
+  if (facts.toggles.yes + facts.toggles.no === rest) return TOGGLE
+  if (facts.times === rest) return TIME
+  if (facts.lists + facts.objects === 0) return TEXT
+  return facts.lists === 0 && facts.labelled === rest ? TEXT : NESTED
+}
+
+/** Past this many fields an object stays in the store's order: it is read as JSON. */
+const MAX_ORDERED = 500
+
+/**
+ * The fields of the object at `path` in the order they are shown, the same on a
+ * key's page, in a table and on the cards. The ones most of the neighbours have
+ * come first; a value of its own says what a field tells when they don't.
+ * `named`: the object is inside another, and its name goes first (`customer`,
+ * an item of a list).
+ */
+export function fieldOrder(
+  fields: readonly string[],
+  neighbours: Neighbours,
+  path: Path | null,
+  value?: JsonObject,
+  named = false,
+): string[] {
+  if (fields.length > MAX_ORDERED) return [...fields]
+  const parent = path && neighbours.get(path)
+  const many = parent !== undefined && parent !== null && parent.objects >= 2
+  const label =
+    named && value ? LABELS.find((field) => has(value, field) && typeof value[field] === 'string') : undefined
+  const ranked = fields.map((field) => {
+    const facts = path ? neighbours.get([...path, field]) : undefined
+    const own = value && has(value, field) ? value[field] : undefined
+    const rare = many && (!facts || facts.seen * 2 < (parent?.objects ?? 0))
+    const rank =
+      field === label ? -1 : ((facts && rankOfFacts(facts)) ?? (own === undefined ? TEXT : rankOfValue(own, field)))
+    return { field, rare, rank }
+  })
+  ranked.sort(
+    (a, b) =>
+      Number(a.rare) - Number(b.rare) || a.rank - b.rank || (a.field < b.field ? -1 : a.field > b.field ? 1 : 0),
+  )
+  return ranked.map((one) => one.field)
+}
+
+/** Fields gone over at most to put a value in order: one larger keeps the store's. */
+const MAX_ARRANGED = 3000
+
+/** The value with every object's fields in the order they are shown. Edits go by path, so nothing else changes. */
+export function arranged(value: Json, neighbours: Neighbours): Json {
+  let left = MAX_ARRANGED
+  const walk = (at: Json, path: Path | null, named: boolean): Json => {
+    if (Array.isArray(at)) {
+      left -= at.length
+      return at.map((item) => walk(item, null, true))
+    }
+    if (!isObject(at)) return at
+    const fields = Object.keys(at)
+    left -= fields.length
+    const out: JsonObject = {}
+    for (const field of left < 0 ? fields : fieldOrder(fields, neighbours, path, at, named)) {
+      out[field] = walk(at[field], path && path.length < MAX_DEPTH ? [...path, field] : null, true)
+    }
+    return out
+  }
+  const out = walk(value, [], false)
+  return left < 0 ? value : out
+}
+
 // ── One value, with what its neighbours taught ──────────────────────────────
 
 /**
@@ -252,8 +378,13 @@ function hintFor(value: Json, facts: Facts | undefined, name: string): Omit<Valu
     return value === null ? nullHint(facts) : null
   }
   if (hasUnsafeNumber(value)) return { note: 'rounded, too large to show exactly' }
-  const average = typeof value === 'number' ? averageOf(facts) : null
-  return average === null ? null : { note: `average ${decimal(average)}` }
+  if (typeof value !== 'number') return null
+  const average = averageOf(facts)
+  const decimals = decimalsFor(value, facts)
+  const hint: Omit<ValueHint, 'path'> = {}
+  if (decimals !== null) hint.decimals = decimals
+  if (average !== null) hint.note = `average ${decimals === null ? decimal(average) : fixed(average, decimals)}`
+  return Object.keys(hint).length ? hint : null
 }
 
 function nullHint(facts: Facts | undefined): Omit<ValueHint, 'path'> | null {

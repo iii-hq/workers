@@ -3,7 +3,7 @@
 import type { JsonObject } from '@iii-dev/native-ui'
 import { clip, count, exact } from './format'
 import { isObject, type Json, type Path } from './json'
-import { decimalsOf, type Hue, hueOf, momentOf } from './kinds'
+import { decimalsOf, fieldOrder, type Hue, hueOf, labelOf, momentOf, Neighbours } from './kinds'
 
 export interface Pin {
   scope: string
@@ -92,8 +92,11 @@ function flagOf(value: JsonObject, shares: readonly string[]): string | null {
 /** A text for one line: a status, a name. */
 const isShort = (value: Json): value is string => typeof value === 'string' && /^[^\r\n]{1,60}$/.test(value)
 
+const nobody = new Neighbours()
+
 function recordOf(value: JsonObject): Control {
-  const fields = Object.keys(value)
+  // In the order a key's page shows them: a status, figures, then the rest.
+  const fields = fieldOrder(Object.keys(value), nobody, [], value)
   const texts = fields.filter((field) => isShort(value[field]) && momentOf(value[field], field) === null)
   const main = texts.find((field) => hueOf(value[field] as string)) ?? texts[0]
   if (main === undefined) return { kind: 'value' }
@@ -103,8 +106,11 @@ function recordOf(value: JsonObject): Control {
     const one = value[field]
     const moment = momentOf(one, field)
     if (moment !== null) at ??= moment
-    else if (field === main || lines.length === 2 || one === null || typeof one === 'object') continue
-    else if (typeof one === 'string') {
+    else if (field === main || lines.length === 2 || one === null) continue
+    else if (typeof one === 'object') {
+      const name = isObject(one) ? labelOf(one) : null
+      if (name) lines.push(clip(name, 120))
+    } else if (typeof one === 'string') {
       if (one) lines.push(clip(one, 120))
     } else lines.push(`${field}: ${typeof one === 'boolean' ? (one ? 'yes' : 'no') : exact(one)}`)
   }

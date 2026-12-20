@@ -6,6 +6,7 @@ import type { Feed, FeedRow } from './feed'
 import { changedPaths } from './feed'
 import { clip, count, plural } from './format'
 import type { Json } from './json'
+import type { Neighbours } from './kinds'
 import { type Entry, preview } from './shape'
 
 const MAX_NAME = 300
@@ -125,11 +126,12 @@ export const keyRows = (
   entries: readonly Entry[],
   at: (key: string) => number | null,
   picked: string | null,
+  neighbours?: Neighbours,
 ): KeyRow[] =>
   entries.map((entry) => ({
     key: entry.key,
     title: clip(entry.key, MAX_NAME) || '(no name)',
-    preview: preview(entry),
+    preview: preview(entry, neighbours),
     at: at(entry.key),
     picked: entry.key === picked,
   }))

@@ -269,7 +269,7 @@ export function ColumnsSheet(props: { state: TableState; open: boolean; close: (
   return (
     <Sheet open={props.open} title="Columns" onDismiss={props.close}>
       <Column gap={4} padding={16}>
-        <For each={data.shape().fields.slice(0, 39)}>
+        <For each={props.state.table().columns.flatMap((column) => (column.field ? [column.field] : []))}>
           {(field) => (
             <Checkbox
               testTag="column"

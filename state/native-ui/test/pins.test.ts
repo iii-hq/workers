@@ -72,7 +72,8 @@ describe('the control a value gets', () => {
       kind: 'record',
       title: 'Done',
       hue: 'green',
-      lines: ['night', '418 deleted in 18 s'],
+      // Texts by name, after the figures: the store's order says nothing.
+      lines: ['418 deleted in 18 s', 'night'],
       at: 1_766_239_500_000,
     })
   })

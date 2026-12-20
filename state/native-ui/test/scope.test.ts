@@ -201,7 +201,8 @@ describe('what is written while it is open', () => {
     await fake.release('entries')
     await host.tick(500)
     expect(host.items('table')).toHaveLength(1)
-    expect((host.items('table') as Any[])[0].cells[2]).toBe(777)
+    const total = (host.prop('table', 'columns') as Any[]).findIndex((c) => c.title === 'total')
+    expect((host.items('table') as Any[])[0].cells[total]).toBe(777)
   })
 
   it('does not turn the table into a list under the person', async () => {

@@ -4,26 +4,16 @@
  * far, and says so when that is not all of them.
  */
 
-import type { GridColumn, GridSummaryPart, JsonObject } from '@iii-dev/native-ui'
-import { clip, count, decimal, plural, type Size, sizeText } from './format'
+import type { GridColumn, GridSummaryPart } from '@iii-dev/native-ui'
+import { clip, count, decimal, fixed, plural, type Size, sizeText } from './format'
 import { has, isObject, type Json } from './json'
-import { choicesOf, type Facts, momentOf, type Neighbours, optionsOf } from './kinds'
+import { amount, choicesOf, type Facts, fieldOrder, LABELS, labelOf, momentOf, Neighbours, optionsOf } from './kinds'
 
 export interface Entry {
   key: string
   value: Json
   /** Set when the value is not here, because of its size. */
   omitted?: Size
-}
-
-/** What an object may be called by, the first it has. */
-const LABELS = ['name', 'title', 'label']
-const labelOf = (value: JsonObject): string | null => {
-  for (const field of LABELS) {
-    const text = has(value, field) ? value[field] : null
-    if (typeof text === 'string' && text.trim()) return text
-  }
-  return null
 }
 
 /** A table needs at least this share of its values alike. */
@@ -161,7 +151,8 @@ export function tableOf(
   filter: Filter | null,
   complete: boolean,
 ): Table {
-  const shown = shape.fields.slice(0, MAX_FIELD_COLUMNS)
+  // The fields most values have, in the order a key's page shows them.
+  const shown = fieldOrder(shape.fields.slice(0, MAX_FIELD_COLUMNS), neighbours, [])
   const say = (text: string) => ({ kind: 'text' as const, text: complete ? text : `${text} so far` })
   const columns = shown.map((field): Column => {
     const facts = neighbours.get([field])
@@ -303,8 +294,10 @@ export function finder(text: string): (entry: Entry) => boolean {
   return (entry) => entry.key.toLowerCase().includes(wanted) || holds(entry.value)
 }
 
-/** One line for a key in a list: up to three of its fields, or what it is. */
-export function preview(entry: Entry): string {
+const nobody = new Neighbours()
+
+/** One line for a key in a list: up to three of its fields, in the order its page shows them, or what it is. */
+export function preview(entry: Entry, neighbours: Neighbours = nobody): string {
   if (entry.omitted !== undefined) return `Too large to show (${sizeText(entry.omitted)})`
   const { value } = entry
   if (Array.isArray(value)) return plural(value.length, 'item')
@@ -313,9 +306,15 @@ export function preview(entry: Entry): string {
   const main: string[] = []
   /** Less to know a value by: a yes or no, and a time as it is stored. */
   const rest: string[] = []
-  for (const key of keys) {
+  for (const key of keys.length > 12 ? keys : fieldOrder(keys, neighbours, [], value)) {
     const at = value[key]
-    const text = isObject(at) ? labelOf(at) : at === null || typeof at === 'object' ? null : scalar(at)
+    const text = isObject(at)
+      ? labelOf(at)
+      : at === null || typeof at === 'object'
+        ? null
+        : typeof at === 'number'
+          ? amount(at, neighbours.get([key]))
+          : scalar(at)
     if (!text || at === '') continue
     if (typeof at === 'boolean') rest.push(`${key}: ${text}`)
     else if (momentOf(at, key) !== null) rest.push(text)
@@ -357,6 +356,8 @@ export function comparison(
   }
   if (!best) return null
   const { field, ratio, value, average } = best
+  // As the column writes them: two decimals for amounts.
+  const say = (n: number) => (neighbours.get([field])?.numbers.decimals === 2 ? fixed(n, 2) : decimal(n))
   const above = ratio > 1
   const read = reader(field)
   let further = 0
@@ -371,7 +372,7 @@ export function comparison(
   const soFar = `the ${count(rows.length)} keys read so far`
   const of = complete ? '' : ` of ${soFar}`
   const others = further === 0 ? `None${of} is` : further === 1 ? `Only 1${of} is` : `${count(further)}${of} are`
-  return `${field} is ${size} the average of ${decimal(average)}${complete ? '' : ` in ${soFar}`}. ${others} ${above ? 'larger' : 'smaller'}.`
+  return `${field} is ${size} the average of ${say(average)}${complete ? '' : ` in ${soFar}`}. ${others} ${above ? 'larger' : 'smaller'}.`
 }
 
 /** `214 keys, 7 fields in common`, or how much of it has been read. */

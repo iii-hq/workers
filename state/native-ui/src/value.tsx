@@ -29,7 +29,7 @@ import type { Editor } from './editor'
 import { jsonText, writeNew } from './editor'
 import { count, plural, sizeText } from './format'
 import { hasUnsafeNumber, type Json, pathText } from './json'
-import { hintsFor, type Neighbours } from './kinds'
+import { arranged, hintsFor, type Neighbours } from './kinds'
 import { pages } from './live'
 import { go } from './nav'
 import { writeLine } from './rows'
@@ -48,6 +48,11 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
     const value = ed.draft()
     return value === undefined || ed.wide() ? [] : hintsFor(value, props.neighbours, ed.key)
   })
+  // The order of the fields is the first one the neighbours gave: rows don't move under the person later.
+  const taught = createMemo<Neighbours>((was) => (was.size ? was : props.neighbours), props.neighbours)
+  const inOrder = (value: Json | undefined) => (value === undefined || ed.wide() ? value : arranged(value, taught()))
+  const draft = createMemo(() => inOrder(ed.draft()))
+  const base = createMemo(() => (ed.dirty() ? inOrder(ed.base()) : undefined))
   const rounded = createMemo(() => hasUnsafeNumber(ed.draft()))
   const unread = () => ed.textError() !== null
   return (
@@ -78,8 +83,8 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
             </Show>
             <ValueView
               testTag="value"
-              value={ed.draft()}
-              base={ed.dirty() ? ed.base() : undefined}
+              value={draft()}
+              base={base()}
               // Its text would be written over.
               editable={props.editable && !unread()}
               hints={hints()}

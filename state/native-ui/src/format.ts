@@ -24,6 +24,14 @@ export function decimal(n: number): string {
   return exact(n !== 0 && Math.abs(n) < 0.1 ? Number(n.toPrecision(2)) : Math.round(n * 100) / 100)
 }
 
+/** With so many decimals, and the thousands apart: `1,204.50`. */
+export function fixed(n: number, places: number): string {
+  if (!Number.isFinite(n) || Math.abs(n) >= 1e15) return exact(n)
+  const [whole, rest] = Math.abs(n).toFixed(places).split('.')
+  const negative = n < 0 && Number(`${whole}.${rest ?? 0}`) !== 0
+  return `${negative ? '-' : ''}${count(Number(whole))}${rest ? `.${rest}` : ''}`
+}
+
 /** `a`, `a and b`, `a, b and 2 more`. */
 export function listed(names: readonly string[], most = 3): string {
   if (names.length <= 1) return names[0] ?? ''

@@ -224,6 +224,13 @@ second at most and a tenth of the time; one that fails is repeated with a
 growing pause, and while a key is in doubt for more than three seconds the page
 says it is not live.
 
+Fields are shown by what they tell, the same on a key's page, in a table and on
+the cards, since the store hands them in alphabetical order: choices, numbers,
+yes or no, times, texts (an object with a `name`, `title` or `label` reads as
+one), then objects and lists, by name within each; the fields most keys of the
+scope have come first. Inside a value an object's name comes first. A field
+whose numbers have at most two decimals, some of them two, shows two (189.90).
+
 Pins, the view of each scope and hidden columns are kept on the device, by
 name; values never are.
 

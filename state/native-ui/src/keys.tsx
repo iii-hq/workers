@@ -42,7 +42,11 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
     for (const row of feed.recent(props.data.scope)) if (!at.has(row.key)) at.set(row.key, row.at)
     return at
   })
-  createEffect(() => rows.set(keyRows(found().slice(0, shown()), (key) => seen().get(key) ?? null, props.picked)))
+  createEffect(() =>
+    rows.set(
+      keyRows(found().slice(0, shown()), (key) => seen().get(key) ?? null, props.picked, props.data.neighbours()),
+    ),
+  )
   const more = () => {
     if (shown() < found().length) setShown((n) => n + PAGE)
     else props.data.more()

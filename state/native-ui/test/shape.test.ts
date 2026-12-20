@@ -163,9 +163,10 @@ describe('order and search', () => {
 
 it('one line for a key', () => {
   const line = (value: Json, omitted?: Size) => preview({ key: 'k', value, omitted })
-  expect(line({ id: 1, status: 'paid', customer: { name: 'Ana' }, total: 189.9 })).toBe('1 · paid · Ana')
+  // In the order a key's page shows them: figures before texts, by name within each.
+  expect(line({ id: 1, status: 'paid', customer: { name: 'Ana' }, total: 189.9 })).toBe('1 · 189.9 · Ana')
   expect(line({ gift: true, at: '2026-12-20T14:00:00Z', status: 'paid', total: 5, to: { label: 'Home' } })).toBe(
-    'paid · 5 · Home',
+    '5 · paid · Home',
   )
   expect(line({ gift: true, status: 'paid', to: { zip: 1 } })).toBe('paid · gift: yes')
   expect(line({ gift: true })).toBe('gift: yes')
