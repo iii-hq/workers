@@ -2,11 +2,14 @@
 //! item that needs the person to [`deliver`], takes it away with [`withdraw`],
 //! and this worker brings the answer back with `control-plane::channels::reply`.
 //!
-//! The control plane decides when to deliver, what goes (only a `ChannelItem`)
-//! and who may answer. This worker is the transport: a DM from the bot to the
-//! paired person, Block Kit buttons whose value is the item's opaque `item_ref`,
-//! and the identity Slack proved (`team_id:user_id` of a signed payload or a
-//! Socket Mode frame) on every answer.
+//! The control plane decides when to deliver and what goes (only a
+//! `ChannelItem`). This worker is the transport: a message from the bot in the
+//! channel it posts to (its configured channel, else the DM of the person who
+//! installed the app), Block Kit buttons whose value is the item's opaque
+//! `item_ref`, and who answered (`team_id:user_id` of a signed payload or a
+//! Socket Mode frame, with their name) on every answer. Anybody in the channel
+//! may answer. The app being installed is enough: the worker says where it posts
+//! with `control-plane::channels::pair` at start and whenever that changes.
 
 use std::sync::Arc;
 
@@ -33,11 +36,6 @@ const TEXT_LIMIT: usize = 2800;
 /// Slack's limit for a button's label is 75 characters.
 const LABEL_LIMIT: usize = 70;
 
-const PAIR_FAILED: &str = "That code did not work. A code works once and lasts ten minutes: \
-get a new one in the Console under Activity > Sharing > Channels.";
-/// Every refusal of someone else (or of an answer that does not count).
-pub const OWNER_ONLY: &str = "Only the owner of this machine can answer. Nothing was approved.";
-
 /// What is kept of a delivered item: where it is, and what to edit it to.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Delivered {
@@ -59,7 +57,7 @@ pub struct Origin {
 
 /// Registers `slack::attention::deliver` and `withdraw`.
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    let mut manifest = ChannelManifest::new(CHANNEL, "Slack", "dm");
+    let mut manifest = ChannelManifest::new(CHANNEL, "Slack", "config");
     manifest.status = Some("slack::attention::status".to_string());
     manifest.link = Some("slack::origin::link".to_string());
     let (for_deliver, for_withdraw) = (deps.clone(), deps.clone());
@@ -169,36 +167,8 @@ fn click_sender(payload: &InteractionPayload) -> Option<String> {
     Some(sender_id(team, &user.id))
 }
 
-fn sender_key() -> &'static str {
+fn destination_key() -> &'static str {
     "channel:sender"
-}
-
-/// The sender of the last accepted pairing (kept from `pair` and each `deliver`).
-/// `Err` when the state cannot be read: callers refuse then, never open.
-pub async fn paired_sender(deps: &Deps) -> Result<Option<String>, Error> {
-    let timeout = deps.cfg().await.timeout_ms;
-    let value = state::get(&deps.iii, STATE_SCOPE, sender_key(), timeout).await?;
-    Ok(value.as_str().map(str::to_string))
-}
-
-async fn remember_sender(deps: &Deps, sender: &str) -> Result<(), Error> {
-    let timeout = deps.cfg().await.timeout_ms;
-    state::set(&deps.iii, STATE_SCOPE, sender_key(), json!(sender), timeout).await
-}
-
-/// Whether the button of a thread's approval accepts this click: when the
-/// channel is paired, only the paired person; unpaired, anyone, as before.
-pub async fn thread_button_allowed(deps: &Deps, payload: &InteractionPayload) -> bool {
-    match paired_sender(deps).await {
-        Ok(None) => true,
-        Ok(Some(paired)) => click_sender(payload).as_deref() == Some(paired.as_str()),
-        Err(_) => false,
-    }
-}
-
-/// Tells the person, without anyone else seeing it, that their click did not count.
-pub async fn tell_not_paired(deps: &Deps, payload: &InteractionPayload) {
-    ephemeral(deps, payload, OWNER_ONLY).await;
 }
 
 async fn ephemeral(deps: &Deps, payload: &InteractionPayload, text: &str) {
@@ -252,17 +222,11 @@ fn compose(item: &ChannelItem) -> (String, String, Vec<Value>) {
     let who = escape(&item.who);
     let machine = escape(&item.machine);
     let project = item.project.as_deref().unwrap_or("Other work");
-    // A question whose text this channel may not carry (level `notify`).
-    let hidden_question = item.kind == "question" && item.question.is_none();
     let title = match item.kind.as_str() {
         "approval" => match &item.function_id {
             Some(function) => format!("*Approval needed* from {who}: `{}`", escape(function)),
             None => format!("*Approval needed* from {who}"),
         },
-        "question" if hidden_question => format!(
-            "*{who}* in {} asks you something. Answer it on {machine} or in iii cloud.",
-            escape(project)
-        ),
         "question" => format!("*{who} has a question*"),
         "failure" => format!("*{who} failed*"),
         "orphan" => format!("*{who} lost its process*"),
@@ -272,7 +236,7 @@ fn compose(item: &ChannelItem) -> (String, String, Vec<Value>) {
     };
     let context = format!("{machine} · {}", escape(project));
     // These only inform: no buttons, whatever the item lists.
-    let informs = hidden_question || matches!(item.kind.as_str(), "terminal_wait" | "test");
+    let informs = matches!(item.kind.as_str(), "terminal_wait" | "test");
 
     let mut blocks = vec![json!({ "type": "section",
         "text": { "type": "mrkdwn", "text": title } })];
@@ -338,30 +302,19 @@ fn reason_of(error: &Error) -> String {
     }
 }
 
-/// `slack::attention::deliver`: a DM from the bot to the paired person.
+/// `slack::attention::deliver`: a message from the bot in the channel it posts to.
 pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     let not = |reason: &str| DeliverResponse {
         delivered: false,
         reason: Some(reason.to_string()),
     };
-    let Some((_, user)) = req.to.sender_id.split_once(':') else {
+    let dm = req.to.sender_id.trim();
+    if dm.is_empty() {
         return not("bad_sender");
-    };
+    }
     if !deps.cfg().await.has_bot() {
         return not("no_bot_token");
     }
-    // The buttons of the session threads follow the person the control plane
-    // delivers to (Q9, addendum A4).
-    if remember_sender(deps, &req.to.sender_id).await.is_err() {
-        return not("state_unavailable");
-    }
-    let opened = match slack::call(deps, "conversations.open", json!({ "users": user })).await {
-        Ok(opened) => opened,
-        Err(error) => return not(&reason_of(&error)),
-    };
-    let Some(dm) = opened["channel"]["id"].as_str() else {
-        return not("no_dm");
-    };
     let (title, text, blocks) = compose(&req.item);
     let posted = match slack::call(
         deps,
@@ -487,7 +440,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespo
 }
 
 // ---------------------------------------------------------------------------
-// Pairing and answers
+// Where the channel posts, and answers
 // ---------------------------------------------------------------------------
 
 async fn say(deps: &Deps, channel: &str, thread_ts: Option<&str>, text: &str) {
@@ -514,10 +467,173 @@ async fn label_of(deps: &Deps, user: &str) -> String {
     format!("@{}", name.unwrap_or_else(|| user.to_string()))
 }
 
-/// A direct message to the bot. Returns whether it was taken here: a pairing
-/// code, or a thread reply to a delivered item. Anything else is for the
-/// harness as before.
-pub async fn on_direct_message(
+/// Where the installed app posts: a channel id and how to show it.
+struct Target {
+    channel: String,
+    label: String,
+}
+
+/// The configured channel, else the DM of the person who installed the app
+/// (the owner of the user token). `None` when neither is known.
+async fn target(deps: &Deps) -> Option<Target> {
+    let cfg = deps.cfg().await;
+    if !cfg.has_bot() {
+        return None;
+    }
+    if let Some(channel) = cfg.default_channel.as_deref().filter(|c| !c.is_empty()) {
+        let name = slack::call(deps, "conversations.info", json!({ "channel": channel }))
+            .await
+            .ok()
+            .and_then(|info| info["channel"]["name"].as_str().map(str::to_string));
+        return Some(Target {
+            channel: channel.to_string(),
+            label: name.map_or_else(|| channel.to_string(), |name| format!("#{name}")),
+        });
+    }
+    if !cfg.has_user() {
+        return None;
+    }
+    let installer = slack::auth_test_with(deps, None, slack::TokenKind::User)
+        .await
+        .ok()?
+        .user_id?;
+    let opened = slack::call(deps, "conversations.open", json!({ "users": installer }))
+        .await
+        .ok()?;
+    Some(Target {
+        channel: opened["channel"]["id"].as_str()?.to_string(),
+        label: label_of(deps, &installer).await,
+    })
+}
+
+/// What one try at saying where the channel posts came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Announced {
+    /// The control plane knows where the channel posts.
+    Said,
+    /// The app has no channel to post to yet (none configured, no installer known).
+    NoTarget,
+    /// The control plane did not take it (not connected yet): try again.
+    Retry,
+}
+
+/// Says where the channel posts with `control-plane::channels::pair`. With
+/// `force` (at start) it always says it; otherwise only when the target is not
+/// the one already said. The first time a target is said, the channel gets a
+/// short confirmation that names the machine.
+pub async fn announce(deps: &Deps, force: bool) -> Announced {
+    let Some(target) = target(deps).await else {
+        return Announced::NoTarget;
+    };
+    let timeout = deps.cfg().await.timeout_ms;
+    let known = state::get_string(&deps.iii, STATE_SCOPE, destination_key(), timeout).await;
+    let changed = known.as_deref() != Some(target.channel.as_str());
+    if !changed && !force {
+        return Announced::Said;
+    }
+    let request = PairRequest {
+        channel: CHANNEL.to_string(),
+        sender: PairSender {
+            id: target.channel.clone(),
+            label: Some(target.label),
+        },
+    };
+    match channel::pair(&deps.iii, &request).await {
+        Ok(answer) if answer.paired => {
+            let _ = state::set(
+                &deps.iii,
+                STATE_SCOPE,
+                destination_key(),
+                json!(target.channel),
+                timeout,
+            )
+            .await;
+            if changed {
+                let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
+                say(
+                    deps,
+                    &target.channel,
+                    None,
+                    &format!(
+                        "Linked to {machine}. What needs you there will arrive in this channel."
+                    ),
+                )
+                .await;
+            }
+            Announced::Said
+        }
+        Ok(_) => Announced::NoTarget,
+        Err(error) => {
+            tracing::warn!(error = %error, "channels::pair failed");
+            Announced::Retry
+        }
+    }
+}
+
+/// [`announce`], trying again while the control plane is not there yet.
+pub async fn announce_until_said(deps: Arc<Deps>, force: bool) {
+    for attempt in 0..ANNOUNCE_TRIES {
+        if attempt > 0 {
+            tokio::time::sleep(ANNOUNCE_WAIT).await;
+        }
+        // Only the first try forces: once said, a later one has nothing to add.
+        if announce(&deps, force && attempt == 0).await != Announced::Retry {
+            return;
+        }
+    }
+}
+
+/// How many times, and how far apart, a worker that starts before the control
+/// plane tries to say where it posts.
+const ANNOUNCE_TRIES: u32 = 40;
+const ANNOUNCE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A bot token alone does not say who installed the app. While the channel
+/// posts nowhere, the first person who writes to the bot in a DM makes that DM
+/// the place it posts to.
+pub async fn link_first_dm(deps: &Deps, user: &str, dm: &str) {
+    let timeout = deps.cfg().await.timeout_ms;
+    let Ok(known) = state::get(&deps.iii, STATE_SCOPE, destination_key(), timeout).await else {
+        return;
+    };
+    if !known.is_null() || target(deps).await.is_some() {
+        return;
+    }
+    let request = PairRequest {
+        channel: CHANNEL.to_string(),
+        sender: PairSender {
+            id: dm.to_string(),
+            label: Some(label_of(deps, user).await),
+        },
+    };
+    match channel::pair(&deps.iii, &request).await {
+        Ok(answer) if answer.paired => {
+            let _ = state::set(
+                &deps.iii,
+                STATE_SCOPE,
+                destination_key(),
+                json!(dm),
+                timeout,
+            )
+            .await;
+            let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
+            say(
+                deps,
+                dm,
+                None,
+                &format!("Linked to {machine}. What needs you there will arrive in this chat."),
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(error = %error, "channels::pair failed"),
+    }
+}
+
+/// A message in a thread. Returns whether it was taken here: a reply in the
+/// thread of a delivered item, from anybody in the channel. Anything else is
+/// for the harness as before.
+pub async fn on_thread_reply(
     deps: &Deps,
     team: Option<&str>,
     user: Option<&str>,
@@ -529,10 +645,6 @@ pub async fn on_direct_message(
     let (Some(user), Some(team)) = (user, team) else {
         return false;
     };
-    if let Some(code) = channel::find_pairing_code(text) {
-        pair(deps, team, user, channel, &code).await;
-        return true;
-    }
     let Some(thread) = thread_ts.filter(|thread| *thread != ts) else {
         return false;
     };
@@ -559,6 +671,7 @@ pub async fn on_direct_message(
         sender: ReplySender {
             id: sender_id(team, user),
             verified: true,
+            label: Some(label_of(deps, user).await),
         },
     };
     if let Some(refusal) = refusal(deps, &reply).await {
@@ -567,58 +680,23 @@ pub async fn on_direct_message(
     true
 }
 
-async fn pair(deps: &Deps, team: &str, user: &str, channel: &str, code: &str) {
-    let label = label_of(deps, user).await;
-    let request = PairRequest {
-        channel: CHANNEL.to_string(),
-        code: code.to_string(),
-        sender: PairSender {
-            id: sender_id(team, user),
-            label: Some(label),
-        },
-    };
-    match channel::pair(&deps.iii, &request).await {
-        Ok(answer) if answer.paired => {
-            let _ = remember_sender(deps, &request.sender.id).await;
-            let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
-            say(
-                deps,
-                channel,
-                None,
-                &format!("Paired with {machine}. What needs you there will arrive in this chat."),
-            )
-            .await;
-        }
-        _ => say(deps, channel, None, PAIR_FAILED).await,
-    }
-}
-
 /// Calls `channels::reply`. `None` when the control plane applied the answer,
 /// else what to tell the person: it never names the item.
 async fn refusal(deps: &Deps, reply: &ChannelReply) -> Option<String> {
     match channel::reply(&deps.iii, reply).await {
         Ok(answer) if answer.result == "applied" => None,
-        Ok(answer) if answer.reason.as_deref() == Some("level") => {
-            let timeout = deps.cfg().await.timeout_ms;
-            let machine = state::get_value(
-                &deps.iii,
-                STATE_SCOPE,
-                &format!("channel:item:{}", reply.item_ref),
-                timeout,
-            )
-            .await
-            .and_then(|v| serde_json::from_value::<Delivered>(v).ok())
-            .map(|r| r.machine)
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "your machine".to_string());
-            Some(format!(
-                "Turn on answers for this channel on {machine}: Activity › Sharing › Channels."
-            ))
-        }
-        Ok(_) => Some(OWNER_ONLY.to_string()),
+        Ok(answer) => Some(
+            match answer.reason.as_deref() {
+                Some("unknown_item" | "item_closed") => "That one is already closed.",
+                Some("invalid_input") => "That option does not exist.",
+                Some("action_not_allowed") => "That answer is not available for this item.",
+                _ => "That did not go through. Try again.",
+            }
+            .to_string(),
+        ),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            Some(OWNER_ONLY.to_string())
+            Some("That did not go through. Try again.".to_string())
         }
     }
 }
@@ -649,6 +727,10 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
         text: None,
     });
     let sender = click_sender(payload);
+    let label = match payload.user.as_ref() {
+        Some(user) => Some(label_of(deps, &user.id).await),
+        None => None,
+    };
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),
         item_ref: item_ref.to_string(),
@@ -657,6 +739,7 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
         sender: ReplySender {
             verified: sender.is_some(),
             id: sender.unwrap_or_default(),
+            label,
         },
     };
     if let Some(refusal) = refusal(deps, &reply).await {
@@ -717,14 +800,18 @@ mod tests {
     }
 
     #[test]
-    fn a_question_without_its_text_sends_the_person_to_the_console() {
+    fn a_question_always_shows_its_text_and_its_buttons() {
         let mut question = item("question");
-        question.actions = vec![action("dismiss", "Dismiss")];
+        question.question = Some(ChannelQuestion {
+            text: "Which branch?".into(),
+            options: vec![],
+            multiple: false,
+        });
+        question.actions = vec![action("answer", "Answer"), action("dismiss", "Dismiss")];
         let (_, _, blocks) = compose(&question);
         let shown = serde_json::to_string(&blocks).unwrap();
-        assert!(shown.contains("asks you something"));
-        assert!(shown.contains("Answer it on Work laptop or in iii cloud."));
-        assert!(!shown.contains("Reply in this thread"));
+        assert!(shown.contains("Which branch?") && shown.contains("iii_dismiss"));
+        assert!(!shown.contains("asks you something"));
     }
 
     #[test]
