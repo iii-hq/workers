@@ -12,6 +12,9 @@ export interface Env {
   online: boolean
   /** Catalogue 5: sent in `init` by a host of catalogue 5 or later. */
   timeZone: string
+  /** Catalogue 5: the app's box in dp, sent in `init` and `env` by a host of catalogue 5 or later. */
+  width: number
+  height: number
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>

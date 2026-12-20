@@ -286,7 +286,7 @@ export interface SwitchProps extends CommonProps {
   onChange?: (checked: boolean) => void
 }
 
-/** Segmented (24). */
+/** Segmented (24). As wide as its parent gives. From catalogue 5, in a Row with neither width nor weight, or among a Page's actions: its natural width, the segments of one width. */
 export interface SegmentedProps extends CommonProps {
   options?: Prop<readonly string[]>
   selected?: Prop<number>
@@ -564,7 +564,7 @@ export interface ChartProps extends CommonProps {
   axes?: Prop<boolean>
   /** After the y labels and the readout's values (ms, %). */
   unit?: Prop<string>
-  /** Series names: a legend row under the chart, and the readout's names. */
+  /** Series names: a legend row under the chart, and the readout's names. A series whose tones (Catalogue 5) are one tone for all its bars has its dot in that tone. */
   legend?: Prop<readonly string[]>
   /** Catalogue 4: how a line or an area joins its points (bar ignores it). smooth: a monotone cubic curve (Fritsch-Carlson) through every point: it never overshoots, so it never rises above the higher or dips below the lower of the two points it joins, and a flat run stays flat. straight: straight segments. A gap (null) breaks the line as before: each run between gaps is its own curve, a run of one point is a dot and a run of two a straight segment. The tangents, from the points (x_i, y_i) of a run (data or screen coordinates: the curve is the same): d_i = (y_i+1 - y_i) / (x_i+1 - x_i); m_0 = d_0, m_last = the last d; an inner m_i = 0 when d_i-1 and d_i differ in sign or either is 0, else (d_i-1 + d_i) / 2. Then for each i in order: when d_i = 0, m_i = m_i+1 = 0; else with a = m_i / d_i and b = m_i+1 / d_i, when a² + b² > 9 both are scaled by t = 3 / sqrt(a² + b²) (m_i = t·a·d_i, m_i+1 = t·b·d_i). Segment i is the cubic Bézier from point i to point i+1 with the control points (x_i + h/3, y_i + m_i·h/3) and (x_i+1 - h/3, y_i+1 - m_i+1·h/3), h = x_i+1 - x_i (Compose: Path.cubicTo; Swift Charts' interpolationMethod(.monotone) draws the same kind of curve). */
   curve?: Prop<Curve>
@@ -644,11 +644,11 @@ export interface CountdownProps extends CommonProps {
   until?: Prop<number>
   /** When the wait began, in epoch ms: the ring shows what is left of from..until and the bar what is gone of it, both clamped to 0..1. null or not before until = the empty track. digits and text ignore it. */
   from?: Prop<number>
-  /** digits: mm:ss under an hour (03:12), h:mm:ss under 48 hours (1:02:33), then days and hours, without the minutes left over, in the short form of env.locale (3d 4h), in the code face with digits of one width, so nothing moves as it counts. ring: an arc that starts full at the top and empties clockwise towards it, its stroke 7 % of size (3 dp at least) with round ends over a muted track, with the digits in the middle, shrunk to fit. text: in words, in env.locale, as the platform's relative formatter writes it: in 12 s under a minute, in 33 min, in 1 h 33 min under 48 hours (no minutes when they are 0), in 3 days; each part rounded down; now at zero. bar: a 4 dp round line as wide as its parent gives, filling from the start as the time goes, with no text. */
+  /** digits: mm:ss under an hour (03:12), h:mm:ss under 48 hours (1:02:33), then days and hours, without the minutes left over, in the short form of env.locale (3d 4h), in the code face with digits of one width, so nothing moves as it counts. ring: an arc that starts full at the top and empties clockwise towards it, its stroke 7 % of size (3 dp at least) with round ends over a muted track, with the digits in the middle, shrunk to fit. text: in words, in env.locale, as the platform's relative formatter writes it: in 12 s under a minute, in 33 min, in 1 h 33 min under 48 hours (no minutes when they are 0), in 3 days; each part rounded down; now at zero; on one line, cut with … when it doesn't fit. bar: a 4 dp round line as wide as its parent gives, filling from the start as the time goes, with no text. */
   kind?: Prop<CountdownKind>
   /** The arc's and the bar's colour; none = the accent. */
   hue?: Prop<Hue>
-  /** The ring's diameter (32 at least); the others ignore it. */
+  /** ring: its diameter (32 at least); null = 112. digits: the size of the digits (16 to 120), shrunk to fit the width it has, in weight 500, a line 1.1 times as tall and letters 0.06 em closer; null = the role's size and weight. text and bar ignore it. */
   size?: Prop<number>
   /** The text's size and weight, digits and text. */
   role?: Prop<TextRole>
@@ -667,7 +667,7 @@ export interface TimelineProps extends CommonProps {
   now?: Prop<boolean>
   /** The zone of the ticks and the times (timeAndData.zone). */
   zone?: Prop<string>
-  /** [{id, label, detail?, hue?, marks, band?, note?}], at most limits.maxTimelineTracks, and limits.maxTimelineMarks marks in all, counted in order. hue: the track's dot before the label and its marks; missing = the ink. marks: [{at, for?, id?, state?}]: at, epoch ms; for, how long, ms (missing = 0); state a markState name (timeAndData.marks; missing = ok). A mark is a box with 2 dp corners from at to at + for, 4 dp wide at least (3 when dense), 70 % of the lane's height; one partly outside from..to is cut at the edge, one that ends before from or starts at or after to is not drawn. Where marks overlap the later in the array is on top. band: {every, from?, to?}: the schedule starts every that many ms, too often to draw each: a stripe of 2 dp ticks 4 dp apart, at a fixed rhythm that says often and not how often, as tall as a mark up to now and 2 dp tall after it, from..to the timeline's own when missing; marks are drawn over it (the runs that failed). note: a few muted words at the lane's end, drawn only when the track has no band and none of its marks is inside from..to (Next Mon 08:00). [] draws the axis alone. */
+  /** [{id, label, detail?, hue?, marks, band?, note?}], at most limits.maxTimelineTracks, and limits.maxTimelineMarks marks in all, counted in order. hue: the track's dot before the label and its marks; missing = the ink. marks: [{at, for?, id?, state?}]: at, epoch ms; for, how long, ms (missing = 0); state a markState name (timeAndData.marks; missing = ok). A mark is a box with 2 dp corners from at to at + for, 4 dp wide at least (3 when dense), 70 % of the lane's height; one partly outside from..to is cut at the edge, one that ends before from or starts at or after to is not drawn. Where marks overlap the later in the array is on top. band: {every, from?, to?}: the schedule starts every that many ms, too often to draw each: a stripe of 2 dp ticks 4 dp apart, at a fixed rhythm that says often and not how often, as tall as a mark up to now and 2 dp tall after it, from..to the timeline's own when missing; marks are drawn over it (the runs that failed). note: a few muted words at the lane's end, over the surface's background where they cross a highlight, drawn only when the track has no band and none of its marks is inside from..to (Next Mon 08:00). [] draws the axis alone. */
   tracks?: Prop<readonly TimelineTrack[]>
   /** [{at, for, tone?, label?}], at most limits.maxTimelineHighlights: a stretch of time marked down every lane, under the marks, a 12 % fill of tone (missing = muted), 12 dp wide at least around its middle. label: what it means, for a screen reader (two start together), read before the lanes. */
   highlights?: Prop<readonly TimelineHighlight[]>
@@ -718,7 +718,7 @@ export interface HeatGridProps extends CommonProps {
 export interface ValueViewProps extends CommonProps {
   /** What to draw. Not set draws nothing. */
   value?: ValueProp
-  /** What it was: every row whose value differs from the one at the same path of base (as JSON values: key order does not count) has a 3 dp stroke in the accent at its start edge and, under it, Was and the old value (timeAndData.oneLine); New when base has nothing there. A closed row has the stroke when something in it differs. A key only base has comes after the others of its object, struck through, muted, with Removed, and is never editable. Not set = no marks. */
+  /** What it was: every row whose value differs from the one at the same path of base (as JSON values: key order does not count) has a 3 dp stroke in the blue hue at its start edge and, under it, Was and the old value (timeAndData.oneLine); New when base has nothing there. A closed row has the stroke when something in it differs. A key only base has comes after the others of its object, struck through, muted, with Removed, and is never editable. Not set = no marks. */
   base?: ValueProp
   /** The scalars are controls: toggle a switch, choice its options as chips (a menu past 6), number and text a field (several lines for a text with a line break or over 80 characters), time the platform's picker with seconds. edit [path, value] comes at once from a switch, a choice or a picker; from a field 300 ms after the last key and not in the middle of a composition, and always before any other event of the app (so a press on Save finds it). The value keeps the JSON type that was there: a number field sends only what reads as a finite number (a comma is taken as the point where env.locale writes it so) and else shows its text as wrong and sends nothing; a choice sends the option's value as given; a time that was a number is sent as epoch ms, one that was a string as RFC 3339 in UTC, to the second, or the millisecond when the old one had them. A null is edited only when a hint gives its kind, and starts empty. A field that has the focus keeps what the person types whatever value says; the script takes the edit into value, or the row goes back when the focus leaves. No keys or items are added or removed here. A field whose path has limits.maxValueDepth steps is never editable. Ignored in a List template. */
   editable?: Prop<boolean>

@@ -42,6 +42,8 @@ export const DEFAULT_ENV = Object.freeze({
   locale: 'en-US',
   online: true,
   timeZone: 'UTC',
+  width: 360,
+  height: 780,
 })
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
@@ -329,7 +331,11 @@ class TestHost {
   initInfo() {
     const env = { ...this.envState }
     // An app of an older catalogue doesn't know the key.
-    if (this.catalog < 5) delete env.timeZone
+    if (this.catalog < 5) {
+      delete env.timeZone
+      delete env.width
+      delete env.height
+    }
     return {
       catalog: this.catalog,
       features: [...catalog.features],

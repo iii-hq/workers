@@ -526,6 +526,8 @@ export const ENV_KEYS = [
   'locale',
   'online',
   'timeZone',
+  'width',
+  'height',
 ] as const
 
 export const ROOT_PAGE = 'root'
@@ -1081,7 +1083,7 @@ export const TYPES = {
       from: [17, 'float', null, null],
       kind: [18, 'enum', 'countdownKind', 0],
       hue: [19, 'enum', 'hue', 0],
-      size: [20, 'dp', null, 112],
+      size: [20, 'dp', null, null],
       role: [21, 'enum', 'textRole', 0],
       tone: [22, 'enum', 'tone', 0],
     },
