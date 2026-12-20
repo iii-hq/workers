@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest'
+import { groupScopes } from '../src/families'
+
+const of = (...names: string[]) => names.map((name) => ({ name, keys: 2 }))
+/** `label ×members` for a family, the name for a scope alone. */
+const rows = (...names: string[]) =>
+  groupScopes(of(...names)).map((g) => (g.kind === 'family' ? `${g.label} ×${g.members.length}` : g.name))
+const hash = (i: number) => `a${i}b3c4d5e6f7`.slice(0, 12)
+
+describe('machine-made scopes', () => {
+  it('are one row with a count, from three members up', () => {
+    const names = [0, 1, 2].map((i) => `console-${hash(i)}-batch`)
+    expect(rows('orders', ...names)).toEqual(['orders', 'console-…-batch ×3'])
+    expect(rows('orders', ...names.slice(0, 2))).toEqual(['orders', ...names.slice(0, 2)])
+  })
+
+  it('differ by a uuid, a hash, a number or a date', () => {
+    const uuid = (i: number) => `3f2b1c4d-5e6f-4a1b-8c2d-00000000000${i}`
+    expect(rows(...[1, 2, 3].map((i) => `session:${uuid(i)}`))).toEqual(['session:… ×3'])
+    expect(rows('run-10412', 'run-10413', 'run-10999')).toEqual(['run-… ×3'])
+    expect(rows('daily-2026-12-01', 'daily-2026-12-02', 'daily-2026-12-03')).toEqual(['daily-… ×3'])
+    expect(rows('log.2026-12-01T10:00:00Z', 'log.2026-12-01T11:00:00Z', 'log.2026-12-02T10:00:00Z')).toEqual([
+      'log.… ×3',
+    ])
+  })
+
+  it('may have more than one such part', () => {
+    expect(rows('run-10412/step-501', 'run-10413/step-777', 'run-10999/step-502')).toEqual(['run-…/step-… ×3'])
+    // What they have in common stays in the name.
+    expect(rows('run-10412/step-501', 'run-10412/step-777', 'run-10412/step-502')).toEqual(['run-10412/step-… ×3'])
+  })
+
+  it('keep the keys and members of the family, where its first member was', () => {
+    const groups = groupScopes(of('a', 'run-10412', 'b', 'run-10413', 'run-10999'))
+    expect(groups.map((g) => g.kind)).toEqual(['scope', 'family', 'scope'])
+    const family = groups[1]
+    expect(family.kind === 'family' && family.members.map((m) => m.name)).toEqual([
+      'run-10412',
+      'run-10413',
+      'run-10999',
+    ])
+    expect(family.keys).toBe(6)
+  })
+})
+
+describe("a person's names stay on their own", () => {
+  it.each([
+    ['plain words', ['orders', 'orders-archive', 'orders-eu']],
+    ['small numbers', ['board-1', 'board-2', 'board-3']],
+    ['years', ['budget-2024', 'budget-2025', 'budget-2026']],
+    ['versions', ['checkout-v1', 'checkout-v2', 'checkout-v3']],
+    ['words that are hex', ['menu-defaced', 'menu-effaced', 'menu-acceded']],
+    ['digits glued to a word', ['run1041', 'run1042', 'run1043']],
+    ['nothing before the part', ['10412', '10413', '10999']],
+    ['only a separator before it', ['-10412', '-10413', '-10999']],
+    ['a short hex', ['x-a1b2', 'x-c3d4', 'x-e5f6']],
+    ['different suffixes', ['run-10412-a', 'run-10413-b', 'run-10999-c']],
+  ])('%s', (_, names) => {
+    expect(rows(...names)).toEqual(names)
+  })
+
+  it('a number a person could type groups only when there are many', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => `worker-${i + 1}`)
+    expect(rows(...ten)).toEqual(['worker-… ×10'])
+    expect(rows(...ten.slice(0, 9))).toEqual(ten.slice(0, 9))
+  })
+
+  it('no scope is lost or repeated, whatever the names', () => {
+    const names = ['run-10412-501', 'run-10412-502', 'run-10413-501', 'run-10999-501', 'a-501', '', '…', 'family x']
+    const all = groupScopes(of(...names)).flatMap((g) => (g.kind === 'family' ? g.members.map((m) => m.name) : g.name))
+    expect([...all].sort()).toEqual([...names].sort())
+    const ids = groupScopes(of(...names)).map((g) => g.id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+it('reads thousands of names in one step of the VM', () => {
+  const names = Array.from({ length: 5000 }, (_, i) => `console-${(i * 7919).toString(16).padStart(8, '0')}-${i}-batch`)
+  const start = performance.now()
+  groupScopes(of(...names))
+  expect(performance.now() - start).toBeLessThan(150)
+})

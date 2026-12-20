@@ -33,6 +33,7 @@ packages:
   - pdf/ui
   - image-resize/ui
   - state/ui
+  - state/native-ui
   - storage/ui
   - cron/ui
   - ide/ui
