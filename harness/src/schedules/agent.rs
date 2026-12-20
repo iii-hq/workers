@@ -464,11 +464,49 @@ fn shown(result: ResultData, session_id: &str) -> ResultData {
     call::normalized_result(answer)
 }
 
-/// A run, without its error and the chat it went to: an error quotes what the
-/// function was called with.
-const RUN_FIELDS: [&str; 8] = [
+/// What anybody may know of a schedule: what it is, when it runs, which
+/// function it calls and how it goes. A field cron gains later stays out until
+/// it is named here. `broken` is one that does: it may quote the record.
+const SCHEDULE_FIELDS: [&str; 32] = [
+    "id",
+    "origin",
+    "name",
+    "owner",
+    "target",
+    "authority",
+    "revision",
+    "enabled",
+    "expression",
+    "timezone",
+    "description",
+    "per_day",
+    "next_at",
+    "skipped_at",
+    "at",
+    "since",
+    "ends_at",
+    "expires_at",
+    "max_fires",
+    "missed",
+    "overlap",
+    "timeout_ms",
+    "filtered",
+    "fires",
+    "band",
+    "runs",
+    "failed",
+    "dropped",
+    "running",
+    "last",
+    "created_at",
+    "updated_at",
+];
+
+/// And of a run. Its error quotes what the function was called with.
+const RUN_FIELDS: [&str; 9] = [
     "id",
     "status",
+    "at",
     "scheduled_at",
     "started_at",
     "took_ms",
@@ -477,9 +515,9 @@ const RUN_FIELDS: [&str; 8] = [
     "until",
 ];
 
-/// Of a schedule that is not `session_id`'s, leave what it is, when it runs,
-/// which function it calls and how it goes. Gone are its input, the prompt,
-/// every session, the runs' errors and a chat's title; `left_out` names them.
+/// Of a schedule that is not `session_id`'s, leave [`SCHEDULE_FIELDS`]. Gone
+/// are its input, the prompt, every session, the runs' errors and a chat's
+/// title; `left_out` names them.
 /// Whose a schedule is, its `owner.session_id` says. Anything else is
 /// another's: a person's, a worker's, an owner of a kind not known here.
 fn hide_others(answer: &mut Value, session_id: &str) {
@@ -499,11 +537,7 @@ fn hide_others(answer: &mut Value, session_id: &str) {
         }
         note(answer, left_out);
         for key in ["run", "runs"] {
-            for run in objects(answer.get_mut(key)) {
-                let mut left_out = Vec::new();
-                keep(run, &RUN_FIELDS, "", &mut left_out);
-                note(run, left_out);
-            }
+            hide_runs(answer.get_mut(key));
         }
     }
     for key in ["schedule", "schedules", "clashes"] {
@@ -528,6 +562,7 @@ fn hide_schedule(row: &mut Map<String, Value>) {
     if !named && row.remove("name").is_some() {
         left_out.push("name".to_string());
     }
+    keep(row, &SCHEDULE_FIELDS, "", &mut left_out);
     if let Some(Value::Object(owner)) = row.get_mut("owner") {
         keep(owner, owner_fields, "owner.", &mut left_out);
     }
@@ -542,7 +577,17 @@ fn hide_schedule(row: &mut Map<String, Value>) {
     if let Some(Value::Object(last)) = row.get_mut("last") {
         keep(last, &RUN_FIELDS, "last.", &mut left_out);
     }
+    hide_runs(row.get_mut("runs"));
     note(row, left_out);
+}
+
+/// One run, or each of a list of them.
+fn hide_runs(runs: Option<&mut Value>) {
+    for run in objects(runs) {
+        let mut left_out = Vec::new();
+        keep(run, &RUN_FIELDS, "", &mut left_out);
+        note(run, left_out);
+    }
 }
 
 /// Drop all but `fields` of `object`, adding what went to `left_out`.

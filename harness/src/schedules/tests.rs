@@ -25,8 +25,9 @@ const NO_REPLY: &str = "__no_reply__";
 const LIST_ID: &str = "cron::schedules::list";
 const PREVIEW_ID: &str = "cron::schedules::preview";
 const PAUSE_ID: &str = "cron::schedules::pause";
-/// One of cron's to come, named nowhere but here: its answer is filtered too.
+/// Named nowhere but here: its answer is filtered all the same.
 const SKIP_ID: &str = "cron::schedules::skip";
+const FIRES_ID: &str = "cron::schedules::fires";
 const RUNS_ID: &str = "cron::runs::list";
 /// Deployment policy of the fake gate: these ask, the rest is allowed.
 const ASKS: [&str; 2] = ["jobs::risky", "compose::add"];
@@ -241,6 +242,15 @@ impl World {
                 };
                 let clashes: Vec<Value> = self.schedules.iter().map(clash).collect();
                 Ok(json!({ "fires": [1], "clashes": clashes }))
+            }
+            FIRES_ID => {
+                let fires = |(id, s): (&String, &Value)| {
+                    json!({ "id": id, "fires": [1],
+                        "runs": [{ "id": "r", "at": 1, "status": "skipped",
+                            "skipped_by": s["skipped_by"] }] })
+                };
+                let schedules: Vec<Value> = self.schedules.iter().map(fires).collect();
+                Ok(json!({ "schedules": schedules }))
             }
             RUNS_ID => {
                 let s = &self.schedules[id];
@@ -1775,6 +1785,8 @@ async fn agents_reach_neither_side_the_cron_worker_calls() {
 fn telling(id: &str, name: &str, owner: Value, target: Value) -> Value {
     json!({ "id": id, "origin": "saved", "name": name, "revision": 4, "enabled": false,
         "expression": "0 0 3 * * *", "owner": owner, "target": target,
+        "skipped_at": 1, "skipped_by": { "name": "agent", "session_id": "s_other" },
+        "broken": "secret", "one_cron_may_gain": { "text": "secret" },
         "last": { "id": "r", "status": "failed", "took_ms": 3, "error": "secret",
             "session_id": "s_other", "result": "secret" } })
 }
@@ -1826,6 +1838,7 @@ async fn an_agent_is_shown_only_its_own_schedules_whole() {
             PREVIEW_ID,
             PAUSE_ID,
             SKIP_ID,
+            FIRES_ID,
             RUNS_ID,
             RESUME_ID,
             "laptop::cron::schedules::pause",
@@ -1847,10 +1860,16 @@ async fn an_agent_is_shown_only_its_own_schedules_whole() {
         got["schedule"],
         json!({ "id": "agents", "origin": "saved", "name": "Sync", "revision": 5,
             "enabled": true, "expression": "0 0 3 * * *", "owner": { "kind": "agent" },
-            "target": { "function_id": "jobs::sync" },
+            "target": { "function_id": "jobs::sync" }, "skipped_at": 1,
             "last": { "id": "r", "status": "failed", "took_ms": 3 },
-            "left_out": ["owner.session_id", "target.input", "last.error", "last.result",
-                "last.session_id"] })
+            "left_out": ["broken", "one_cron_may_gain", "skipped_by", "owner.session_id",
+                "target.input", "last.error", "last.result", "last.session_id"] })
+    );
+    let fires = stack.agent(FIRES_ID, json!({})).await.details;
+    assert_eq!(
+        fires["schedules"][0],
+        json!({ "id": "agents", "fires": [1],
+            "runs": [{ "id": "r", "at": 1, "status": "skipped", "left_out": ["skipped_by"] }] })
     );
     let got = stack
         .agent(GET_ID, json!({ "id": "persons" }))
