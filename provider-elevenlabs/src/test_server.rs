@@ -22,6 +22,7 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 pub struct Reply {
     pub status: u16,
+    pub character_cost: Option<&'static str>,
     pub mime: &'static str,
     pub body: Vec<u8>,
     /// The body goes on, over and over; this counts what was taken of it.
@@ -32,6 +33,7 @@ impl From<(u16, String)> for Reply {
     fn from((status, body): (u16, String)) -> Self {
         Self {
             status,
+            character_cost: None,
             mime: "application/json",
             body: body.into_bytes(),
             endless: None,
@@ -43,6 +45,7 @@ impl From<(u16, &'static str, &[u8])> for Reply {
     fn from((status, mime, body): (u16, &'static str, &[u8])) -> Self {
         Self {
             status,
+            character_cost: None,
             mime,
             body: body.to_vec(),
             endless: None,
@@ -100,8 +103,12 @@ pub async fn server<R: Into<Reply>>(
                 None => format!("content-length: {}\r\n", reply.body.len()),
                 Some(_) => String::new(),
             };
+            let cost = reply
+                .character_cost
+                .map(|v| format!("character-cost: {v}\r\n"))
+                .unwrap_or_default();
             let head = format!(
-                "HTTP/1.1 {} X\r\ncontent-type: {}\r\n{length}connection: close\r\n\r\n",
+                "HTTP/1.1 {} X\r\ncontent-type: {}\r\n{length}{cost}connection: close\r\n\r\n",
                 reply.status, reply.mime
             );
             let _ = socket.write_all(head.as_bytes()).await;

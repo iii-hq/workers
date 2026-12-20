@@ -46,7 +46,7 @@ the live list.
 |---|---|---|
 | `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
 | `provider::elevenlabs::transcribe_live` | `{model?, audio, sample_rate?, partials, language?}` | the same, without segments |
-| `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?}` | `{model, audio_base64, mime, voice}` |
+| `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice, duration_secs?, words?[{text, start, end}], characters_billed?}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
 | `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url, sample?{audio_base64, mime}}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
@@ -83,12 +83,23 @@ the live list.
   An answer that is not one of ElevenLabs' (a web page at a mistyped address)
   is `unknown`, never a `yes`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
-  WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
+  WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`, also `ogg`).
   MP3 comes at 128 kbps, or at 64 when the text may be read for longer than
   about 50 minutes. The engine carries 64 MiB a message, so a text that a slow
   voice would read for longer than about 25 minutes as WAV or PCM, or 100 as
   MP3 or Opus, is refused before it is paid for (`provider/invalid_input`),
   with the characters that fit.
+- `words: true` selects the with-timestamps endpoint. Each whitespace-separated
+  word of the input gets a start and end in seconds when alignment is available.
+  Eleven v3 and later skip audio tags such as `[whispers]`. Earlier models
+  skip SSML pauses such as `<break time="1.5s" />`. On `eleven_flash_v2`,
+  the word inside `<phoneme>` is kept without the tags. Timings are
+  proportional estimates if normalization changes the character count.
+- `duration_secs` comes from the audio, with the alignment end as a fallback.
+  `characters_billed` reports a whole-number charge from the `character-cost` header.
+- Send `settings` to `router::speak` or `voice_settings` directly to the provider.
+  It accepts `stability`, `similarity_boost`, `style`, `use_speaker_boost` and
+  `speed`. A nested speed takes precedence over the top-level speed.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,

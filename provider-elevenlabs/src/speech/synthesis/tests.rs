@@ -1,0 +1,294 @@
+use super::*;
+use crate::test_server::{Reply, server};
+use llm_router::speech::SpokenWord;
+
+fn connection(host: &str) -> Resolved {
+    Resolved {
+        credential: "test-key".into(),
+        api_url: format!("{host}/v1"),
+    }
+}
+
+async fn run(host: &str, plan: SpeakPlan) -> Result<SpeakResponse, Error> {
+    synthesize(
+        &crate::register::http_client(),
+        &Voices::default(),
+        &connection(host),
+        plan,
+    )
+    .await
+}
+
+fn request(json: serde_json::Value) -> SpeakRequest {
+    serde_json::from_value(json).expect("speak request")
+}
+
+#[test]
+fn earlier_requests_still_parse_and_send_what_they_did() {
+    let plan = SpeakPlan::new(request(serde_json::json!({
+        "text": " Hello ", "voice": "George", "format": "mp3", "speed": 1.1
+    })))
+    .unwrap();
+    assert!(!plan.words);
+    assert_eq!(
+        plan.body,
+        serde_json::json!({
+            "text": "Hello", "model_id": "eleven_multilingual_v2",
+            "voice_settings": { "speed": 1.1 }
+        })
+    );
+    let bare = SpeakPlan::new(request(serde_json::json!({ "text": "Hi" }))).unwrap();
+    assert!(bare.body.get("voice_settings").is_none());
+    // Unset fields may arrive as null (today's router forwards its own
+    // optional fields that way).
+    let forwarded = SpeakPlan::new(request(serde_json::json!({
+        "model": "eleven_v3", "text": "Hi", "voice": null, "format": "mp3",
+        "language": "de", "speed": null, "words": null, "voice_settings": null
+    })))
+    .unwrap();
+    assert_eq!(
+        forwarded.body,
+        serde_json::json!({ "text": "Hi", "model_id": "eleven_v3", "language_code": "de" })
+    );
+}
+
+#[test]
+fn voice_settings_pass_through_and_their_speed_wins() {
+    let plan = SpeakPlan::new(request(serde_json::json!({
+        "text": "Hi", "speed": 0.8, "words": true,
+        "voice_settings": { "stability": 0.3, "similarity_boost": 0.9,
+                            "style": 0.1, "speed": 1.15, "use_speaker_boost": false }
+    })))
+    .unwrap();
+    assert!(plan.words);
+    assert_eq!(
+        plan.body["voice_settings"],
+        serde_json::json!({ "stability": 0.3, "similarity_boost": 0.9,
+                                "style": 0.1, "speed": 1.15, "use_speaker_boost": false })
+    );
+    let partial = SpeakPlan::new(request(serde_json::json!({
+        "text": "Hi", "speed": 0.9, "voice_settings": { "stability": 1.0 }
+    })))
+    .unwrap();
+    assert_eq!(
+        partial.body["voice_settings"],
+        serde_json::json!({ "stability": 1.0, "speed": 0.9 })
+    );
+}
+
+fn encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[tokio::test]
+async fn words_use_the_timestamps_endpoint_and_come_back_per_word() {
+    let text = "[monotone] Hi you";
+    let chars: Vec<String> = text.chars().map(String::from).collect();
+    let n = chars.len();
+    let pcm = vec![0u8; 32_000 * 2]; // 2 s including trailing silence
+    let reply = serde_json::json!({
+        "audio_base64": encode(&pcm),
+        "alignment": {
+            "characters": chars,
+            "character_start_times_seconds": (0..n).map(|i| i as f64 / 10.0).collect::<Vec<_>>(),
+            "character_end_times_seconds": (0..n).map(|i| (i + 1) as f64 / 10.0).collect::<Vec<_>>(),
+        },
+        "normalized_alignment": null
+    });
+    let (host, log) = server(move |_| Reply {
+        character_cost: Some("17"),
+        ..(200, reply.to_string()).into()
+    })
+    .await;
+    let plan = SpeakPlan::new(request(serde_json::json!({
+        "text": text, "model": "eleven_v3", "format": "wav", "words": true,
+        "voice_settings": { "stability": 0.4 }
+    })))
+    .unwrap();
+    let out = run(&host, plan).await.unwrap();
+    let seen = log.lock().unwrap();
+    assert_eq!(
+        seen[0].path,
+        format!("/v1/text-to-speech/{DEFAULT_VOICE_ID}/with-timestamps?output_format=pcm_16000")
+    );
+    assert_eq!(seen[0].key, "test-key");
+    let sent: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(sent["text"], text);
+    assert_eq!(
+        sent["voice_settings"],
+        serde_json::json!({ "stability": 0.4 })
+    );
+
+    assert_eq!(out.mime, "audio/wav");
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode(&out.audio_base64)
+        .unwrap();
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(out.duration_secs, Some(2.0));
+    assert_eq!(out.characters_billed, Some(17));
+    let words = out.words.expect("words");
+    let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(texts, ["Hi", "you"]);
+    assert!((words[0].start - 1.1).abs() < 1e-9);
+    assert!((words[1].end - 1.7).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn without_words_the_plain_endpoint_returns_raw_audio() {
+    let (host, log) = server(|_| (200, "audio/mpeg", &b"not really mp3"[..])).await;
+    let plan = SpeakPlan::new(request(serde_json::json!({
+        "text": "Hello", "voice": "JBFqnCBsd6RMkjVDRZzb"
+    })))
+    .unwrap();
+    let out = run(&host, plan).await.unwrap();
+    assert_eq!(
+        log.lock().unwrap()[0].path,
+        "/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb?output_format=mp3_44100_128"
+    );
+    assert_eq!(out.mime, "audio/mpeg");
+    assert_eq!(out.audio_base64, encode(b"not really mp3"));
+    // No frames to count and no alignment: no duration rather than a guess.
+    assert_eq!(out.duration_secs, None);
+    assert_eq!(out.words, None);
+    assert_eq!(out.characters_billed, None);
+    let wire = serde_json::to_value(&out).unwrap();
+    assert!(wire.get("words").is_none() && wire.get("characters_billed").is_none());
+}
+
+#[tokio::test]
+async fn plain_mp3_uses_the_router_duration_parser() {
+    // Ten MPEG-1 Layer III frames at 128 kbps and 44.1 kHz.
+    let mut frame = vec![0xff, 0xfb, 0x90, 0x00];
+    frame.resize(417, 0);
+    let audio = frame.repeat(10);
+    let (host, _) = server(move |_| Reply::from((200, "audio/mpeg", audio.as_slice()))).await;
+    let plan = SpeakPlan::new(request(serde_json::json!({"text":"Hi"}))).unwrap();
+    let out = run(&host, plan).await.unwrap();
+    assert!((out.duration_secs.unwrap() - 11_520.0 / 44_100.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_missing_alignment_leaves_words_out_and_errors_keep_their_codes() {
+    let reply = serde_json::json!({ "audio_base64": encode(b"opus?"), "alignment": null });
+    let (host, _) = server(move |_| (200, reply.to_string())).await;
+    let plan = || {
+        SpeakPlan::new(request(serde_json::json!({
+            "text": "Hello", "format": "opus", "words": true
+        })))
+        .unwrap()
+    };
+    let out = run(&host, plan()).await.unwrap();
+    assert_eq!(out.words, None);
+    assert_eq!(out.duration_secs, None);
+    assert_eq!(out.characters_billed, None);
+    let (host, _) = server(|asked| {
+        (
+            422,
+            serde_json::json!({
+                "detail": {"message": format!("{} stability must be <= 1", asked.key)}
+            })
+            .to_string(),
+        )
+    })
+    .await;
+    let err = run(&host, plan()).await.unwrap_err().to_string();
+    assert!(
+        err.contains("provider/invalid_input") && err.contains("stability"),
+        "{err}"
+    );
+    assert!(!err.contains("test-key"), "{err}");
+}
+
+#[tokio::test]
+async fn bad_timestamped_audio_is_rejected() {
+    for value in ["", "%%%", "test-key"] {
+        let (host, _) =
+            server(move |_| (200, serde_json::json!({"audio_base64": value}).to_string())).await;
+        let plan = SpeakPlan::new(request(serde_json::json!({"text":"Hi", "words":true}))).unwrap();
+        let err = run(&host, plan).await.unwrap_err().to_string();
+        assert!(
+            err.contains("provider/bad_response") && !err.contains("test-key"),
+            "{err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_voice_name_resolves_before_speaking() {
+    let (host, log) = server(|asked| {
+        if asked.path == "/v1/voices" {
+            return Reply::from((
+                200,
+                r#"{"voices":[{"voice_id":"abcdefghijABCDEFGHIJ","name":"Sarah - calm"}]}"#
+                    .to_string(),
+            ));
+        }
+        Reply {
+            character_cost: Some("5"),
+            ..(200, "audio/ogg", &b"OggS"[..]).into()
+        }
+    })
+    .await;
+    let plan = SpeakPlan::new(request(serde_json::json!({
+        "text": "Hello", "voice": "sarah", "format": "ogg"
+    })))
+    .unwrap();
+    let out = run(&host, plan).await.unwrap();
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].path, "/v1/voices");
+    assert_eq!(
+        seen[1].path,
+        "/v1/text-to-speech/abcdefghijABCDEFGHIJ?output_format=opus_48000_64"
+    );
+    assert_eq!(out.voice, "abcdefghijABCDEFGHIJ");
+    assert_eq!(out.mime, "audio/ogg");
+    assert_eq!(out.characters_billed, Some(5));
+}
+
+#[test]
+fn character_cost_is_read_only_when_it_is_a_whole_number() {
+    let headers = |v: &str| {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(CHARACTER_COST_HEADER, v.parse().unwrap());
+        h
+    };
+    assert_eq!(characters_billed(&headers("70")), Some(70));
+    assert_eq!(characters_billed(&headers(" 70.0 ")), Some(70));
+    assert_eq!(characters_billed(&headers("70.5")), None);
+    assert_eq!(characters_billed(&headers("-3")), None);
+    assert_eq!(characters_billed(&headers("70.0000000000000001")), None);
+    assert_eq!(characters_billed(&headers("18446744073709551616")), None);
+    assert_eq!(characters_billed(&reqwest::header::HeaderMap::new()), None);
+}
+
+#[tokio::test]
+async fn an_alignment_without_times_falls_back_to_the_normalised_one() {
+    let reply = serde_json::json!({
+        "audio_base64": encode(&[0u8; 3200]),
+        "alignment": { "characters": ["H", "i"], "character_start_times_seconds": [],
+                       "character_end_times_seconds": [] },
+        "normalized_alignment": { "characters": ["H", "i"],
+                                  "character_start_times_seconds": [0.0, 0.05],
+                                  "character_end_times_seconds": [0.05, 0.1] }
+    });
+    let (host, _) = server(move |_| (200, reply.to_string())).await;
+    let plan = |format: &str| {
+        SpeakPlan::new(request(serde_json::json!({
+            "text": "Hi", "format": format, "words": true
+        })))
+        .unwrap()
+    };
+    let fallback = run(&host, plan("mp3")).await.unwrap();
+    assert_eq!(fallback.duration_secs, Some(0.1));
+    let out = run(&host, plan("pcm16")).await.unwrap();
+    assert_eq!(out.mime, "audio/pcm");
+    assert_eq!(out.duration_secs, Some(0.1));
+    assert_eq!(
+        out.words,
+        Some(vec![SpokenWord {
+            text: "Hi".into(),
+            start: 0.0,
+            end: 0.1
+        }])
+    );
+}
