@@ -579,9 +579,9 @@ rules:
   # Saved schedules of the cron worker. The harness checks what an agent's
   # schedule calls as it checks an observer's target, against the session's
   # own policy AND this gate's verdict, when the agent asks and again at each
-  # fire, so these need no prompt. `update`, `resume`, `pause` and `delete`
-  # change a schedule that exists, perhaps one a person made: they stay at the
-  # needs_approval default (the first two are checked as well).
+  # fire, so these need no prompt. `update`, `resume`, `pause`, `skip` and
+  # `delete` change a schedule that exists, perhaps one a person made: they stay
+  # at the needs_approval default (the first two are checked as well).
   - cron::schedules::create
   - cron::schedules::run
   - cron::schedules::list

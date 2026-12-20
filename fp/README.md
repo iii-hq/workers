@@ -168,7 +168,7 @@ fp::batch { calls: [
   directory, or a non-harness caller — cron, worker-to-worker) scoped steps
   are refused, fail-closed. A path-access rejection inside a pipe just fails
   the step; only a direct call offers the access-grant ladder.
-- Statically refused as steps: `fp::batch` and `fp::pipe` (no nesting), `engine::observers::dispose` (observer
+- Statically refused as steps, whoever calls the pipe (a person too): `fp::batch` and `fp::pipe` (no nesting), `engine::observers::dispose` (observer
   control; agents observe through `harness::observe`), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the

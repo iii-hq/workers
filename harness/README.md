@@ -2611,18 +2611,23 @@ result?, error? }`. The check at a fire has 10 s; past it the fire is `blocked`.
 `harness::schedules::release { grant }` → `{ released }` drops what no schedule
 carries any more. Both are internal and answer the cron worker alone. `create`
 and `run` ask nobody; the shipped `iii-permissions.yaml` has no rule for
-`update`, `resume`, `pause` and `delete`, so the person is asked. A target that
-needs approval is refused in all four. A sub-agent may `run` one and keeps none,
-and a conversation keeps at most 64.
+`update`, `resume`, `pause`, `skip` and `delete`, so the person is asked. A
+target that needs approval is refused in all four. A sub-agent may `run` one, and
+`pause`, `skip` or `delete` one with the person asked; it never creates, updates
+or resumes one. A conversation keeps at most 64. A `create` reaches cron with an
+`id`, the agent's or one the harness chooses, so that asking again with it makes
+no second schedule.
 
 The four reach cron with `__harness_schedule_checked: true` in the call's
 metadata, beside `__harness_session`; cron refuses an agent's call without it
 (`HARNESS_OUTDATED`), so update the harness before cron or with it. An agent reads
 and changes schedules only in this machine's cron worker, which tells it all of
 its own conversation's and, of any other, when it runs, what it calls and how it
-went (`redacted: true`). It reaches neither
+went (`redacted: true`). No observer, condition or schedule calls
+`cron::schedules::*` or `cron::runs::*`. An agent reaches neither
 `cron::state::*` nor, inside `engine::queue::enqueue`, `bridge.invoke`,
-`bridge.invoke_async` or `gantry::middleware`, any function no agent may call.
+`bridge.invoke_async` or `gantry::middleware`, any function no agent may call;
+what such a carrier in a schedule calls is checked as the schedule's own target.
 [architecture/schedule-grants.md](architecture/schedule-grants.md) has the
 design, with what applies once the conversation is deleted.
 

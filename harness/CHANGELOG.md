@@ -8,7 +8,8 @@
   ([architecture/schedule-grants.md](architecture/schedule-grants.md)). An agent's
   `cron::schedules::create`, `update`, `resume` and `run` pass the checks an observer's target
   passes (the session's dispatch policy, then an approval gate that answers `allow` for that
-  function and input), refused as `schedule_refused` before the person is asked. A call that
+  function and input; a carrier's carried call too), refused as `schedule_refused` before the
+  person is asked, in a turn and in `harness::function::call`. A call that
   chooses a target (`create`, `run`, an `update` with `target`) writes a grant (the session, its
   frozen policy, the target, its folder) and reaches cron with
   `authority: { via: "harness", grant }`; on every other call of cron's the `authority` an agent
@@ -19,11 +20,17 @@
   `harness::schedules::fire { grant, schedule_id, scheduled_at, function_id, namespace?, input,
   timeout_ms }` checks again, in at most 10 s, and calls the grant's own target, answering
   `{ status: "ok" | "failed" | "blocked", result?, error? }`, and
-  `harness::schedules::release { grant }` → `{ released }`. A `create` or `update` cron may have
-  saved without saying so (`OUTCOME_UNKNOWN`, no answer) keeps its grant. A grant outlives its
+  `harness::schedules::release { grant }` → `{ released }`. A `create` reaches cron with an `id`
+  (the agent's, or one the harness chooses) that its grant names. A `create` or `update` cron may
+  have saved without saying so (`OUTCOME_UNKNOWN`, no answer, a code the harness does not know)
+  keeps its grant, and a lost `create` tells the agent its id; a grant no schedule can claim any
+  more is swept when the session's grants are next read. A conversation keeps at most 64
+  schedules; a sub-agent may `run` one, and `pause`, `skip` or `delete` one with the person asked,
+  never `create`, `update` or `resume`. A stop of the turn lets the four finish. A grant outlives its
   session; deleting the session checks it a last time with the session's own settings and folders,
   and a schedule nobody could check then waits for a person to take it over. The four are refused
-  as the target or condition of an observer, as `fp` steps and to `code-runner` guests. An agent
+  as `fp` steps and to `code-runner` guests, and every `cron::schedules::*` and `cron::runs::*` call
+  as the target or condition of an observer and as a schedule's target. An agent
   calls `cron::schedules::*` and `cron::runs::*` only in this machine's cron worker (`delete`
   aside), which tells it all of its own conversation's schedules and of any other no more than
   when it runs, what it calls and how it went; a refusal of the harness's says nothing of another's
@@ -294,7 +301,10 @@
   schedule's target, is refused when that function is one no agent may call, one the harness
   checks or filters (`cron::schedules::*`), or another of the four. An observer is refused when it
   is made if its payload names the function, and its delivery otherwise: one made before this
-  change that carries such a call stops delivering, with the reason on its record.
+  change that carries such a call stops delivering, with the reason on its record. From a turn the
+  refusal's code is `carried_call_refused`.
+- `harness::observers::list` without `session_id` reads the owning sessions' titles 8 at a time
+  and answers within a second with the titles read by then.
 - A turn's step reads the chat from its latest `compaction` record (or from the kept tail it
   names, when that starts before it) with `session::messages { start_at }`, instead of every
   page of the active path: on a 2,000-entry compacted chat, 33 entries instead of 2,022. The

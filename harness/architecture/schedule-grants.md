@@ -53,7 +53,8 @@ may deny the call, as a turn makes it.
 
 A call that chooses a target then writes a **grant**, and goes on to cron with
 `authority: { via: "harness", grant }`. Any other call of cron's loses the
-`authority` the agent wrote, `null` included. Cron keeps a schedule's authority with its target:
+`authority` the agent wrote, `null` included, and the four lose its
+`created_by`: cron writes that an agent made the schedule. Cron keeps a schedule's authority with its target:
 a write that does not change the target keeps the stored one, whoever writes. So
 an agent that only moves its schedule to another hour does not free it from its
 check, and a person's schedule that an agent resumes stays the person's.
@@ -68,11 +69,18 @@ write neither. Cron refuses the four when the session is there and the check is
 not (`HARNESS_OUTDATED`): an older harness checks nothing, and a new cron beside
 it would run an agent's schedules as a person's.
 
+A `create` goes to cron with an `id`: the agent's, or one the harness chooses, so
+that its grant names its schedule from the start. Asked again with the same id
+and the same body, cron answers the schedule there is; with another body,
+`ALREADY_EXISTS`.
+
 A call cron refuses takes its grant with it, and so does a `run` that failed in
-any way. A `create` or an `update` that cron may have saved keeps it, or the
-schedule would exist and never run: an answer that never came, cron's own
-`OUTCOME_UNKNOWN` (State did not answer it), and any error but the refusals that
-say nothing was changed (`NOT_MADE` in `schedules/agent.rs`).
+any way: cron answers a refusal only when it changed nothing (`NOT_MADE` in
+`schedules/agent.rs` lists its codes). A `create` or an `update` that cron may
+have saved keeps it, or the schedule would exist and never run: cron's
+`OUTCOME_UNKNOWN` (State did not answer its write), an answer that never came or
+a connection lost, and a code the harness does not know. The agent is told the
+id a lost `create` was sent with, to read it before asking again.
 
 Refused outright: a target `{ agent }` (only a person's schedule starts an
 agent); a sub-agent's `create`, `update` and `resume`, also when it may spawn
@@ -81,10 +89,25 @@ call about schedules but `delete`, in another namespace or under a machine
 prefix, whose cron worker could not ask this harness nor tell whose call it is;
 more than 64 schedules for one conversation.
 
-The 64 are counted before the grant is written and again after, so calls at once
-do not pass them: each sees the others', and the last to write gives way. The
-grant of a `create` that cron never answered counts for an hour, then only once
-a fire names its schedule. It stays valid throughout.
+A sub-agent may `run` a schedule, and `pause`, `skip` or `delete` one with the
+person asked. A session counts as a sub-agent when it has a parent, or only a
+`display_parent_session_id`.
+
+The 64 are counted before the grant is written and again after it is
+(`still_room`): each of several calls at once sees the others' grants, and one
+that then finds too many gives way. So near the bound, calls made at once may
+all be refused, though one alone would have passed.
+
+Grants that can no longer be claimed are swept whenever a session's grants are
+listed: a `run`'s whose hour has passed, and, while cron's store is ready, one
+older than an hour whose schedule cron does not have, or has as a person's,
+another conversation's or calling another function (a write replaced the grant
+and its release never came). Until then a grant stays valid.
+
+The four run to their end once started: a stop of the turn does not cut them
+short, since they write a grant and cron's record in turn
+(`observe::is_locally_intercepted`). A `run` returns once cron has started the
+run, not when its target ends.
 
 ### What an agent sees of the others
 
@@ -92,9 +115,9 @@ Cron tells an agent all of its own conversation's schedules, and of any other
 when it runs, what function it calls and how it went, with `redacted: true`
 (`cron/README.md`, "What an agent reads"). It knows whose call it answers by the
 `__harness_session` a turn's dispatch puts on it, so an agent makes these calls
-from its turn and of this machine's cron worker alone, hands none to a carrier
-and observes none: `cron::on-run` and `cron::on-schedule-changed` say what
-happened.
+from its turn and of this machine's cron worker alone. None is an observer's
+target or condition, a schedule's target or a carrier's call, and none is
+observed: `cron::on-run` and `cron::on-schedule-changed` say what happened.
 
 The harness keeps to that when it refuses a change of a schedule, or a run: if
 the schedule is another conversation's, the refusal says what is wrong with the
@@ -104,9 +127,11 @@ function, and of its input only that it is not one the agent may call unasked
 ### `update` and `resume` also ask the person
 
 `iii-permissions.yaml` has no rule for them, so the approval gate holds the
-call. The check comes first (`refused_before_asking`, in the turn loop before
-its hooks), so nobody is asked about a change that cannot be made, and again at
-the chokepoint, since the person may take long to answer.
+call. The check comes first (`refused_before_asking`, in the turn loop and in
+`harness::function::call`, before their hooks), so nobody is asked about a
+change that cannot be made, and again at the chokepoint, since the person may
+take long to answer. The same step refuses a call about schedules in another
+namespace and a carrier's call that the chokepoint would refuse.
 
 **A target that needs approval is refused there too, not left to the person's
 answer.** The card shows the schedule's id and its new time, not the call the
@@ -125,8 +150,9 @@ oldest this harness runs on, does).
 
 1. Read the grant. A `run`'s is deleted here: one fire, whatever becomes of it.
 2. The function, namespace and input cron sends must be the grant's, and so must
-   the schedule (the first fire names it when the create's answer was lost).
-   **The call is always made with the grant's own target**, never the caller's.
+   the schedule. Inputs compare by value, and a number by a few units in its
+   last place, as a float may come back from another worker. **The call is
+   always made with the grant's own target**, never the caller's.
 3. The same check again: the frozen policy, the gate's answer for the payload
    about to be sent, the hooks. A grant checked by a gate is not fired without
    one.
@@ -187,18 +213,29 @@ answered from settings already purged.
 A schedule call that does not come from a turn would skip all of this, so the
 four are refused as the target, condition or validator of an observer, as the
 target of another schedule, as an `fp::pipe` or `fp::batch` step and to
-`code-runner` guests. The refusal says to call it from the turn. Steps and guests
-are refused cron's other schedule calls too, but `delete`: cron answers a
-conversation's agent, and these calls name none.
+`code-runner` guests. The refusal says to call it from the turn. Cron's other
+calls about schedules are refused there too, in any namespace: cron answers by
+the conversation that calls, and these calls name none. A guest may `delete`.
 
 **Carriers.** `engine::queue::enqueue`, `bridge.invoke`, `bridge.invoke_async`
 and `gantry::middleware` call the function their arguments name. From a turn, an
 observer, a schedule or a guest, a carrier is refused when it carries a
 `cron::schedules::*` or `cron::runs::*` call (a guest's may carry `delete`),
 anything no agent may call, or another carrier, so nothing is hidden one level
-further down. `fp` takes none of them as a step. An observer's is refused when
-the observer is made if its payload says what it carries, and at each delivery.
-What a scheduled carrier calls is checked as the schedule's own target.
+further down; from a turn the refusal's code is `carried_call_refused`. `fp`
+takes none of them as a step. An observer's is refused when the observer is made
+if its payload says what it carries, and at each delivery.
+
+What a scheduled carrier calls is checked as the schedule's own target, at the
+create and at each fire: the policy, a hook that must run before it, and the
+approval gate for the input it hands on (`data`, or `payload` for
+`gantry::middleware`), in the namespace `engine::queue::enqueue` names. That
+input goes on with the folder stamped, as a target's would.
+
+Other turn rules hold in a schedule too: a Compose call over the whole project
+is refused (`call::project_wide_compose_refusal`), and
+`coder::scaffold-worker` needs `compose::add` in the policy as well, since its
+`start: true` runs it; a starting one asks the gate about `compose::add`.
 
 **Cron's own records.** `cron::state::*` is cron's private namespace in the state
 worker. No agent calls, observes, targets or carries it, nor `harness::state::*`,
@@ -213,7 +250,7 @@ no agent's `state::*` call reads or writes one.
 {
   "id": "grt_…",
   "session_id": "…",
-  "schedule_id": "…",          // absent until cron names it
+  "schedule_id": "…",          // the id the create was sent with
   "target": { "function_id": "…", "namespace": "…", "input": {} },
   "policy": { "allow": [], "deny": [] },
   "scope": { "root": "…", "grants": [], "boundary": "workspace" },
