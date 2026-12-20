@@ -2,6 +2,7 @@ pub mod audio;
 pub mod cleanup;
 pub mod config;
 pub mod configuration;
+pub mod dictionary;
 pub mod engine;
 pub mod events;
 pub mod functions;

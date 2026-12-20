@@ -114,6 +114,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         },
     );
     let iii = Arc::new(iii);
+    voice::dictionary::install(iii.clone());
 
     let seed = cli
         .config

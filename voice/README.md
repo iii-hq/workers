@@ -414,6 +414,25 @@ are shown rather than claiming playback succeeded. Piper loads its model per
 request and returns the completed WAV, so there is a generation delay. The
 configured `tts.max_speak_chars` still applies; select a shorter passage if needed.
 
+## Vocabulary from a dictionary
+
+When a worker on the engine provides `dictionary::list`, voice uses its
+entries (`{word, replaces?, say?: {respell?}, languages?, status?, uses?,
+added_at?}`); without one, nothing changes.
+
+- **Hints.** On the `router` and `openai` backends, transcription sends the
+  words as the recogniser's `prompt`: the entries of the request's language
+  (or with no language), the most used and then the most recently added
+  first, at most 50 words and 600 characters.
+- **Replacements.** `voice::transcribe` and `voice::dictation::stop` replace
+  each `replaces` form with its word, before the clean-up pass: whole words,
+  ignoring case, the longest match first.
+- **Pronunciation.** `voice::speak` replaces each word that has a
+  `say.respell` with the respelling before synthesis.
+
+Only entries whose `status` is `active` (or absent) apply. The list is read
+at most every 30 seconds.
+
 ## Dictation over the bus
 
 A dictation session is a live recognizer stream. The caller names a function

@@ -896,6 +896,13 @@ pub async fn remote_transcribe(
         .map(str::to_string)
         .filter(|l| !l.trim().is_empty())
         .or_else(|| (!remote.language.trim().is_empty()).then(|| remote.language.clone()));
+    // The dictionary's words, as a hint the endpoint reads as its prompt.
+    if let Some(prompt) = crate::dictionary::current()
+        .await
+        .hints(language.as_deref())
+    {
+        form = form.text("prompt", prompt);
+    }
     if let Some(language) = language {
         form = form.text("language", language);
     }

@@ -120,6 +120,8 @@ pub async fn transcribe_within(
     let language = language
         .and_then(non_empty)
         .or_else(|| non_empty(&cfg.stt.router.language));
+    // The dictionary's words, as hints for providers that take a prompt.
+    let prompt = crate::dictionary::current().await.hints(language);
     let reply = call(
         iii,
         "router::transcribe",
@@ -128,6 +130,7 @@ pub async fn transcribe_within(
             "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
             "mime": "audio/wav",
             "language": language,
+            "prompt": prompt,
         }),
         timeout_ms,
     )

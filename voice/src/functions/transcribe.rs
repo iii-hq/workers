@@ -94,9 +94,19 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
             .transcribe(&cfg, decoded.samples, req.language.as_deref())
             .await?
     };
+    // The dictionary fixes what recognisers keep mishearing.
+    let dictionary = crate::dictionary::current().await;
+    let segments = transcript
+        .segments
+        .into_iter()
+        .map(|segment| Segment {
+            text: dictionary.replace(&segment.text),
+            ..segment
+        })
+        .collect();
     Ok(Response {
-        text: transcript.text,
-        segments: transcript.segments,
+        text: dictionary.replace(&transcript.text),
+        segments,
         duration_secs: transcript.duration_secs,
         model,
         backend: backend.to_string(),
