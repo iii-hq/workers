@@ -90,6 +90,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => Default::default(),
         Err(e) => return Err(e.into()),
     };
+    let policy = match std::env::var("III_MCP_CLIENT_BINDING_READERS") {
+        Ok(raw) => policy.with_readers(&raw).map_err(anyhow::Error::msg)?,
+        Err(std::env::VarError::NotPresent) => policy,
+        Err(e) => return Err(e.into()),
+    };
     let manager = Manager::new_with_policy(
         policy,
         EngineHost::new(iii.clone()),

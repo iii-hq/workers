@@ -396,6 +396,17 @@ impl Registry {
             .collect()
     }
 
+    pub(crate) async fn read_tool(&self, id: &str) -> Option<Wanted> {
+        let live = self.live.lock().await;
+        let (def, target, _) = live.get(id)?;
+        (def.metadata.pointer("/mcp/annotations/readOnlyHint") == Some(&Value::Bool(true))).then(
+            || Wanted {
+                def: def.clone(),
+                target: target.clone(),
+            },
+        )
+    }
+
     pub async fn target(&self, id: &str) -> Option<Target> {
         self.live.lock().await.get(id).map(|(_, t, _)| t.clone())
     }

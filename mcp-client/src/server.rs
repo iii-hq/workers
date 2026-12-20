@@ -460,18 +460,22 @@ fn client_config() -> ClientConfig {
     .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
 }
 
+mod bound;
+
 type Session = RunningService<RoleClient, Notifier>;
 
 /// A session's peer. A call holds it while in flight, and the last holder
 /// ends the session: a reconnect never cuts off a call on the old one.
 struct Conn {
+    generation: Option<String>,
     peer: Peer<RoleClient>,
     end: Option<RunningServiceCancellationToken>,
 }
 
 impl Conn {
-    fn new(session: &Session) -> Arc<Conn> {
+    fn new(session: &Session, server: &Server) -> Arc<Conn> {
         Arc::new(Conn {
+            generation: server.generation.lock().unwrap().clone(),
             peer: session.peer().clone(),
             end: Some(session.cancellation_token()),
         })
@@ -843,6 +847,12 @@ struct Spec {
     checked: Checked,
 }
 
+struct Handoff {
+    url: String,
+    manager: AuthorizationManager,
+    generation: Option<String>,
+}
+
 struct Server {
     name: String,
     // A leading dash cannot occur in a valid server name. Keep approvals
@@ -869,7 +879,9 @@ struct Server {
     /// one refresh mutex, so every rmcp manager of this server takes a clone.
     store: Mutex<Option<(String, VaultCredentialStore)>>,
     /// A finished sign-in's manager and the URL it is for, for the next connect.
-    handoff: Mutex<Option<(String, AuthorizationManager)>>,
+    handoff: Mutex<Option<Handoff>>,
+    // Written only by the server task as it selects an OAuth manager.
+    generation: Mutex<Option<String>>,
     peer: RwLock<Option<Arc<Conn>>>,
     /// Each session's `Notifier` holds a clone; the server task reads them.
     notes: mpsc::UnboundedSender<ListChanged>,
@@ -953,6 +965,7 @@ impl Server {
             challenge: Mutex::default(),
             store: Mutex::default(),
             handoff: Mutex::default(),
+            generation: Mutex::default(),
             peer: RwLock::default(),
             notes,
             notes_rx: tokio::sync::Mutex::new(notes_rx),
@@ -1276,7 +1289,7 @@ impl Server {
                             _ = &mut *stop => break (true, true, None),
                         };
                         reopened.map(|session| {
-                            let conn = Conn::new(&session);
+                            let conn = Conn::new(&session, self);
                             *self.peer.write().unwrap() = Some(conn.clone());
                             cancel = session.cancellation_token();
                             // The old session ends with the last call on it, which
@@ -1784,7 +1797,7 @@ impl Server {
         if let Some(template) = template {
             wanted.extend(resource_wanted(&self.name, template.unwrap_or(false)));
         }
-        *self.peer.write().unwrap() = Some(Conn::new(&session));
+        *self.peer.write().unwrap() = Some(Conn::new(&session, self));
         let (prefix, templates) = (self.prefix("prompts"), templates_id(&self.name));
         let untouched = |id: &str| {
             (prompts_failed && id.starts_with(&prefix)) || (template_failed && id == templates)
@@ -1825,9 +1838,9 @@ impl Server {
     /// The manager a finished sign-in left for `url`.
     fn handed_over(&self, url: &str) -> Option<AuthorizationManager> {
         let handed = self.handoff.lock().unwrap().take();
-        handed
-            .filter(|(made_for, _)| made_for == url)
-            .map(|(_, m)| m)
+        let handoff = handed.filter(|h| h.url == url)?;
+        *self.generation.lock().unwrap() = handoff.generation;
+        Some(handoff.manager)
     }
 
     /// The session store bound to `resource`, the resolved URL: never the
@@ -1891,6 +1904,12 @@ impl Server {
     ) -> Result<Option<AuthorizationManager>, ()> {
         let store = self.store(url);
         let restored: Result<_, AuthError> = async {
+            let store = if self.name != self.storage_key {
+                store.for_restore().await?
+            } else {
+                store
+            };
+            let generation = store.generation();
             if (challenge.is_some() || store.ceiling.is_some())
                 && store
                     .load()
@@ -1912,6 +1931,7 @@ impl Server {
                 let config = OAuthClientConfig::new(client_id, url).with_client_secret(secret);
                 manager.configure_client(config)?;
             }
+            *self.generation.lock().unwrap() = generation;
             Ok(Some(manager))
         }
         .await;
@@ -2984,6 +3004,11 @@ impl Manager {
             }
         }
         let store = s.store(&url);
+        let store = if s.storage_key != s.name {
+            store.for_login().map_err(|e| auth::login_error_text(&e))?
+        } else {
+            store
+        };
         let started: Result<_, AuthError> = async {
             let mut manager = oauth_manager(&url, store.clone()).await?;
             let issuer =
@@ -3097,7 +3122,11 @@ impl Manager {
                 }
                 return Err(LoginFailure::new(format!("no server named `{name}`")));
             };
-            *s.handoff.lock().unwrap() = Some((login.url, login.session.auth_manager));
+            *s.handoff.lock().unwrap() = Some(Handoff {
+                url: login.url,
+                manager: login.session.auth_manager,
+                generation: login.store.generation(),
+            });
             s.restart(None).await;
             s
         };

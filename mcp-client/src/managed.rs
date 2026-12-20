@@ -1,6 +1,7 @@
 //! A single writer reconciles the console entry and a separately persisted
 //! registry. The console's configuration is never written by a manager.
 mod api;
+mod dispatch;
 mod policy;
 pub(crate) mod scopes;
 pub use api::*;

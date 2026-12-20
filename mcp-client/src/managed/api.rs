@@ -1,4 +1,4 @@
-//! Wire types for the three managed operations. Operational refusals are
+//! Wire types for managed operations. Operational refusals are
 //! data so a caller never needs to parse a diagnostic.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,8 @@ use serde_json::Value;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Code {
+    BindingMismatch,
+    ToolRefused,
     ManualConflict,
     FingerprintMismatch,
     NotOwner,
@@ -80,4 +82,36 @@ impl<T> From<Result<T, Code>> for Reply<T> {
             },
         }
     }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Binding {
+    pub server: String,
+    pub fingerprint: String,
+    pub signed_in: bool,
+    pub generation: Option<String>,
+    pub identity: (),
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Expect {
+    pub fingerprint: String,
+    pub generation: String,
+    pub identity: (),
+}
+
+#[derive(Deserialize, JsonSchema)]
+// The engine adds caller fields at the top level. Only the typed fields
+// below are used. Caller identity comes from the invocation context.
+pub struct Invoke {
+    pub server: String,
+    pub tool: String,
+    pub arguments: std::collections::BTreeMap<String, Value>,
+    pub expect: Expect,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Invoked {
+    pub result: Value,
 }

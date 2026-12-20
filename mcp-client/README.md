@@ -176,6 +176,38 @@ and a separate approval key. Sign-out clears the stored credentials and
 retains the empty record. A build without this feature ignores the registry.
 Remove accounts before retiring a manager if its sessions should be cleared.
 
+### Read a tool on one sign-in
+
+Set `III_MCP_CLIENT_BINDING_READERS` to a JSON array of trusted broker
+worker names. It defaults to `[]`. Every listed broker can read bindings
+and invoke marked tools across **all** managed entries. A manager can read
+bindings for its own entries. Being a manager alone grants no invoke access.
+
+The broker enforces the person's grant, account scope and reviewed list of
+tools. A server's read-only annotation is only a hint. Keep the underlying
+`mcp::<server>::*` functions and these internal calls inaccessible to agents.
+The existing direct tools do not consult this broker.
+
+1. At grant time, call `mcp-client::managed::binding` with `{server}`.
+   Keep `{server, fingerprint, signed_in, generation, identity}`. Grant only
+   when signed in with a generation. A generation is 32 lowercase hexadecimal
+   characters attached to the stored session. It survives token refresh
+   and restart. A new sign-in always needs a fresh grant, even for the same
+   person. Identity is null. An older managed session gets a new generation
+   on restore. Grant access separately.
+2. The broker calls `mcp-client::managed::invoke` with
+   `{server, tool, arguments, expect: {fingerprint, generation, identity: null}}`.
+   Take the server and expectations from the grant. Only a currently listed
+   model-visible tool marked `readOnlyHint: true` can run. View metadata stays
+   out of the result. The worker
+   compares the exact session at dispatch, calls that peer once and returns
+   `{result}`. No retry on another connection. The arbitration lock delays
+   account changes during this request.
+3. A refusal is `{error: {code}}`. Stop on `BINDING_MISMATCH` (sign-in or
+   entry changed), `TOOL_REFUSED` (tool unavailable, unmarked or reported
+   an error), `NOT_OWNER`, `INVALID_ENTRY` or `UNAVAILABLE`. Recheck the
+   original grant before retrying.
+
 ## Authentication
 
 An http entry authenticates in one of four ways.

@@ -18,6 +18,8 @@ use crate::host::{EventKind, Host, ServerEvent};
 use crate::managed;
 use crate::server::{LoginStart, Logs, Manager, ServersList, State};
 
+pub const MANAGED_BINDING: &str = "mcp-client::managed::binding";
+pub const MANAGED_INVOKE: &str = "mcp-client::managed::invoke";
 pub const MANAGED_PUT: &str = "mcp-client::managed::put";
 pub const MANAGED_REMOVE: &str = "mcp-client::managed::remove";
 pub const MANAGED_LIST: &str = "mcp-client::managed::list";
@@ -49,7 +51,21 @@ const OPERATOR: Flags = Flags {
 
 /// One row per function `register_all` registers. A function whose payloads
 /// carry a credential is `observable: false`; an event source is `private`.
-const FLAGS: [(&str, Flags); 15] = [
+const FLAGS: [(&str, Flags); 17] = [
+    (
+        MANAGED_BINDING,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
+    (
+        MANAGED_INVOKE,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
     (
         MANAGED_PUT,
         Flags {
@@ -455,6 +471,16 @@ fn schema_value<T: JsonSchema>() -> Value {
 pub fn catalog() -> Vec<(&'static str, Value, Value)> {
     vec![
         (
+            MANAGED_BINDING,
+            schema_value::<ServerRequest>(),
+            schema_value::<managed::Reply<managed::Binding>>(),
+        ),
+        (
+            MANAGED_INVOKE,
+            schema_value::<managed::Invoke>(),
+            schema_value::<managed::Reply<managed::Invoked>>(),
+        ),
+        (
             MANAGED_PUT,
             schema_value::<managed::Put>(),
             schema_value::<managed::Reply<managed::Saved>>(),
@@ -537,6 +563,38 @@ fn register(iii: &IIIClient, id: &'static str, description: &str, f: RegisterFun
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    register(
+        iii,
+        MANAGED_BINDING,
+        "Read the current managed sign-in without its credentials.",
+        RegisterFunction::new_async(move |request: ServerRequest| {
+            let m = m.clone();
+            async move {
+                let actor = managed::caller();
+                Ok::<managed::Reply<managed::Binding>, Error>(
+                    m.managed_binding(actor.as_deref(), &request.server)
+                        .await
+                        .into(),
+                )
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        MANAGED_INVOKE,
+        "Call a read-only tool on the expected managed sign-in.",
+        RegisterFunction::new_async(move |request: managed::Invoke| {
+            let m = m.clone();
+            async move {
+                let actor = managed::caller();
+                Ok::<managed::Reply<managed::Invoked>, Error>(
+                    m.managed_invoke(actor.as_deref(), request).await.into(),
+                )
+            }
+        }),
+    );
     let m = manager.clone();
     register(
         iii,

@@ -10,7 +10,10 @@ use super::{Code, Template};
 use crate::config::{check_entry, valid_name};
 
 #[derive(Default)]
-pub struct Policy(BTreeMap<String, BTreeMap<String, Value>>);
+pub struct Policy(
+    BTreeMap<String, BTreeMap<String, Value>>,
+    std::collections::BTreeSet<String>,
+);
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -104,7 +107,23 @@ impl Policy {
                 prefixes.push(prefix);
             }
         }
-        Ok(Self(rules))
+        Ok(Self(rules, Default::default()))
+    }
+
+    pub fn with_readers(mut self, raw: &str) -> Result<Self, &'static str> {
+        self.1 = serde_json::from_str(raw).map_err(|_| "invalid MCP binding readers")?;
+        if self
+            .1
+            .iter()
+            .any(|s| s.trim().is_empty() || s.trim() != s || s.contains('*'))
+        {
+            return Err("expected exact MCP reader names");
+        }
+        Ok(self)
+    }
+
+    pub(super) fn reader(&self, actor: &str) -> bool {
+        self.1.contains(actor)
     }
 
     pub(super) fn enabled(&self) -> bool {

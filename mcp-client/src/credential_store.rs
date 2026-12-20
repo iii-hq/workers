@@ -2,7 +2,10 @@
 //! `{version: 1, resource: <server url>, credentials: <StoredCredentials | null>}`,
 //! written only by compare-and-set and read again on every load.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use rmcp::transport::auth::{
     AuthError, CredentialRefreshGuard, CredentialStore, StoredCredentials,
@@ -68,6 +71,23 @@ fn secrets_down(_: SecretError) -> AuthError {
     store_error("the secrets worker did not answer")
 }
 
+// Each rmcp manager gets its own generation. A refresh may update tokens
+// only in that generation. The first save of a new login replaces it.
+struct Generation {
+    id: Option<String>,
+    first_save: AtomicBool,
+}
+
+fn generation(text: &str) -> Option<String> {
+    let row: Value = serde_json::from_str(text).ok()?;
+    let id = row["generation"].as_str()?;
+    (id.len() == 32
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
+    .then(|| id.to_owned())
+}
+
 /// The OAuth session of one server. Clones share one refresh mutex, so one
 /// store per server, cloned into every rmcp manager, makes the guard per
 /// server. No `Debug`: it reads and writes tokens.
@@ -81,6 +101,7 @@ pub struct VaultCredentialStore {
     refresh: Arc<tokio::sync::Mutex<()>>,
     secrets: Option<Arc<ServerSecrets>>,
     pub(crate) ceiling: Option<Ceiling>,
+    generation: Option<Arc<Generation>>,
 }
 
 impl VaultCredentialStore {
@@ -100,7 +121,84 @@ impl VaultCredentialStore {
             refresh: Arc::default(),
             secrets: None,
             ceiling: None,
+            generation: None,
         }
+    }
+
+    fn new_generation() -> Result<String, AuthError> {
+        let mut bytes = [0u8; 16];
+        rustls::crypto::ring::default_provider()
+            .secure_random
+            .fill(&mut bytes)
+            .map_err(|_| store_error("could not start a login"))?;
+        Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+    }
+
+    pub(crate) fn for_login(mut self) -> Result<Self, AuthError> {
+        let id = Self::new_generation()?;
+        self.generation = Some(Arc::new(Generation {
+            id: Some(id),
+            first_save: AtomicBool::new(true),
+        }));
+        Ok(self)
+    }
+
+    pub(crate) async fn for_restore(mut self) -> Result<Self, AuthError> {
+        let id = self.restore_generation().await?;
+        self.generation = Some(Arc::new(Generation {
+            id,
+            first_save: AtomicBool::new(false),
+        }));
+        Ok(self)
+    }
+
+    // Older managed sessions have no generation. Attach a fresh one to
+    // the same vault record before loading it. No grant carries forward.
+    async fn restore_generation(&self) -> Result<Option<String>, AuthError> {
+        let Some(text) = self.read().await? else {
+            return Ok(None);
+        };
+        let Some(credentials) = decode(&text, &self.resource) else {
+            return Ok(None);
+        };
+        if !credentials["token_response"].is_object() {
+            return Ok(None);
+        }
+        let mut row: Value =
+            serde_json::from_str(&text).map_err(|_| store_error("invalid session"))?;
+        if row.get("generation").is_some() {
+            return generation(&text)
+                .map(Some)
+                .ok_or_else(|| store_error("invalid session generation"));
+        }
+        let id = Self::new_generation()?;
+        row["generation"] = json!(id);
+        if !self.swap(Some(&text), &row.to_string()).await? {
+            return Err(store_error("the sign-in changed during restore"));
+        }
+        Ok(Some(id))
+    }
+
+    pub(crate) fn generation(&self) -> Option<String> {
+        self.generation.as_ref()?.id.clone()
+    }
+
+    pub(crate) async fn current_generation(&self) -> Result<Option<String>, AuthError> {
+        let Some(text) = self.read().await? else {
+            return Ok(None);
+        };
+        Ok(decode(&text, &self.resource)
+            .filter(|c| c["token_response"].is_object())
+            .and_then(|_| generation(&text)))
+    }
+
+    fn check_generation(&self, text: Option<&str>) -> Result<(), AuthError> {
+        if let Some(pin) = &self.generation
+            && pin.id != text.and_then(generation)
+        {
+            return Err(store_error("the sign-in changed"));
+        }
+        Ok(())
     }
 
     /// Every token this store loads or saves joins `secrets`, so a server
@@ -168,6 +266,7 @@ impl VaultCredentialStore {
             let Some(text) = self.read().await? else {
                 return Ok(());
             };
+            self.check_generation(Some(&text))?;
             if self.swap(Some(&text), &empty).await? {
                 return Ok(());
             }
@@ -184,6 +283,7 @@ impl CredentialStore for VaultCredentialStore {
         let Some(text) = self.read().await? else {
             return Ok(None);
         };
+        self.check_generation(Some(&text))?;
         // A session this version cannot read is no session: sign in again.
         let Some(c) = self.session(&text) else {
             return Ok(None);
@@ -198,7 +298,19 @@ impl CredentialStore for VaultCredentialStore {
         self.remember(&credentials);
         self.check_scope(&credentials)?;
         let expected = self.read().await?;
-        let text = encode(&self.resource, Some(&credentials));
+        if !self
+            .generation
+            .as_ref()
+            .is_some_and(|pin| pin.first_save.swap(false, Ordering::SeqCst))
+        {
+            self.check_generation(expected.as_deref())?;
+        }
+        let text = if let Some(id) = self.generation() {
+            json!({"version":1,"resource":self.resource,"credentials":credentials,"generation":id})
+                .to_string()
+        } else {
+            encode(&self.resource, Some(&credentials))
+        };
         if !self.swap(expected.as_deref(), &text).await? {
             return Err(store_error("the stored session changed during the save"));
         }
@@ -219,6 +331,7 @@ impl CredentialStore for VaultCredentialStore {
         let Some(text) = self.read().await? else {
             return Ok(());
         };
+        self.check_generation(Some(&text))?;
         let stored = self.session(&text);
         let stored = stored.as_ref().and_then(|c| c.pointer(TOKEN));
         let rejected = serde_json::to_value(rejected).ok();
