@@ -980,6 +980,7 @@ async fn ticket_create(ctx: Arc<Ctx>, input: TicketCreateInput) -> Result<Ticket
         project: input.project,
         release: input.release,
         actor: input.actor,
+        started_from: iii_activity::ExecutionContext::current().started_from,
     };
     let outcome = apply(&ctx, "ticket.created", |board, context, at| {
         let ticket = board::create_ticket(board, &create, context, at)?;
