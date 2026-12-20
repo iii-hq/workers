@@ -9,6 +9,7 @@ struct OggPage {
     payload_len: usize,
     serial: u32,
     granule: i64,
+    continued: bool,
     first_of_stream: bool,
     last_of_stream: bool,
 }
@@ -25,7 +26,8 @@ fn ogg_page(b: &[u8], at: usize) -> Option<OggPage> {
         payload_len,
         serial: u32_le(b, at + 14)?,
         granule: i64_le(b, at + 6)?,
-        first_of_stream: *b.get(at + 5)? & 0x02 != 0,
+        continued: b[at + 5] & 0x01 != 0,
+        first_of_stream: b[at + 5] & 0x02 != 0,
         last_of_stream: b[at + 5] & 0x04 != 0,
     })
 }
@@ -84,10 +86,18 @@ impl OggStream {
                 }
                 return Some(());
             }
+            // An excerpt can start mid-packet. Skip its tail unless we
+            // already read the TOC on a preceding page (RFC 7845 §3).
+            let mut skip_tail = page.continued && start.pending_samples.is_none();
             let mut decoded = 0;
             let mut pos = page.payload;
             for &len in &b[at + 27..page.payload] {
                 let end = pos + usize::from(len);
+                if skip_tail {
+                    skip_tail = len == 255;
+                    pos = end;
+                    continue;
+                }
                 if start.pending_samples.is_none() {
                     start.pending_samples = Some(opus_samples(&b[pos..end])?);
                 }
@@ -317,6 +327,38 @@ mod tests {
         ]
         .concat();
         close(duration(&b), (800.0 - 312.0) / 48_000.0);
+    }
+
+    #[test]
+    fn opus_excerpt_skips_a_continued_packet_with_no_known_start() {
+        // The orphaned tail spans two segments. Only the following
+        // complete 20 ms packet has a TOC we can use.
+        let mut page = ogg_page_bytes(false, 1, 48_960, &[]);
+        page[5] = 0x05;
+        page.truncate(26);
+        page.extend_from_slice(&[3, 255, 1, 1]);
+        page.extend_from_slice(&[0x18; 256]);
+        page.push(0x08);
+        let b = [
+            ogg_page_bytes(true, 1, 0, &opus_head(120)),
+            ogg_page_bytes(false, 1, 0, b"OpusTags"),
+            page,
+        ]
+        .concat();
+        close(duration(&b), 840.0 / 48_000.0);
+    }
+
+    #[test]
+    fn continued_tail_alone_cannot_establish_an_opus_origin() {
+        let mut page = ogg_page_bytes(false, 1, 48_960, &[0x08]);
+        page[5] = 0x05;
+        let b = [
+            ogg_page_bytes(true, 1, 0, &opus_head(0)),
+            ogg_page_bytes(false, 1, 0, b"OpusTags"),
+            page,
+        ]
+        .concat();
+        assert_eq!(duration(&b), None);
     }
 
     #[test]

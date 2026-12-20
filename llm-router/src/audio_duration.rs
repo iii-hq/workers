@@ -81,27 +81,24 @@ fn wav(b: &[u8]) -> Option<f64> {
     if b.get(8..12)? != b"WAVE" {
         return None;
     }
-    let mut at = 12;
+    let mut chunks = &b[12..];
     let mut byte_rate = None;
-    while at + 8 <= b.len() {
-        let id = &b[at..at + 4];
-        let size = u32_le(b, at + 4)? as usize;
-        let body = at + 8;
+    while let Some((header, body)) = chunks.split_at_checked(8) {
+        let id = &header[..4];
+        let size = u32_le(header, 4)? as usize;
         if id == b"fmt " {
-            let fmt = b.get(body..body.checked_add(size)?)?;
-            byte_rate = Some(wav_byte_rate(fmt)?);
+            byte_rate = Some(wav_byte_rate(body.get(..size)?)?);
         } else if id == b"data" {
-            let remaining = b.len() - body;
-            // A streamed WAV leaves the size 0 (or 0xFFFFFFFF, which like
-            // any overstated size is capped): the bytes present are what plays.
-            let len = if size == 0 {
-                remaining
+            // A zero data size is empty unless the RIFF length is also
+            // unknown. A finalized file can have metadata after the audio.
+            let len = if size == 0 && matches!(u32_le(b, 4)?, 0 | u32::MAX) {
+                body.len()
             } else {
-                size.min(remaining)
+                size.min(body.len())
             };
             return Some(len as f64 / f64::from(byte_rate?));
         }
-        at = body.checked_add(size)?.checked_add(size & 1)?;
+        chunks = body.get(size.checked_add(size & 1)?..)?;
     }
     None
 }
@@ -377,6 +374,31 @@ mod tests {
         out.extend_from_slice(&(pcm_len as u32).to_le_bytes());
         out.extend(std::iter::repeat_n(0u8, pcm_len));
         out
+    }
+
+    #[test]
+    fn wav_rejects_a_chunk_that_would_wrap_the_next_header_on_32_bit() {
+        let b = b"RIFF\x0c\0\0\0WAVEJUNK\xe6\xff\xff\xff";
+        assert_eq!(measure(b, "audio/wav"), None);
+    }
+
+    #[test]
+    fn empty_wav_data_excludes_trailing_metadata() {
+        let mut b = wav_bytes(0, 16_000, 1);
+        b.extend_from_slice(b"LIST\x0c\0\0\0INFOINAM\0\0\0\0");
+        let riff_len = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        close(measure(&b, "audio/wav"), 0.0);
+    }
+
+    #[test]
+    fn streamed_wav_with_unknown_riff_and_data_lengths_uses_present_audio() {
+        let mut b = wav_bytes(16_000, 16_000, 1);
+        b[40..44].fill(0);
+        for placeholder in [0, 0xff] {
+            b[4..8].fill(placeholder);
+            close(measure(&b, "audio/wav"), 0.5);
+        }
     }
 
     #[test]
