@@ -3120,7 +3120,9 @@ pub(crate) fn home_state_refusal() -> Option<String> {
         return Some(e.to_string());
     }
     // `$HOME` and `~/.iii` also take the group rule of sealed staging.
-    home_folders(&home.join(".iii")).err().map(|e| e.to_string())
+    home_folders(&home.join(".iii"))
+        .err()
+        .map(|e| e.to_string())
 }
 
 #[cfg(all(test, sealed_hvf))]

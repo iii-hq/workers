@@ -52,34 +52,32 @@ where
     use control::Error::Installation;
     let mut over = std::pin::pin!(over);
     let installing = control::install_and_release(control, expected, |journal| async move {
-            let installation = install(journal);
-            let mut installed = match selected {
-                SealBoundary::Vm => super::super::sealed_vm::observe_install(installation).await,
-                SealBoundary::Jail => installation.await.map_err(|failure| match failure {
-                    control::StartupFailure::Unsupported => {
-                        control::StartupFailure::JailUnsupported
-                    }
-                    other => other,
-                }),
-            }?;
-            let boundary = installed.boundary();
-            if boundary != selected {
-                return Err(Installation);
-            }
-            let report = control::Installed {
-                boundary,
-                network_installed: true,
-                mounts_installed: true,
-                boundary_hardened: true,
-            };
-            Ok((report, move || async move {
-                installed
-                    .release()
-                    .await
-                    .map_err(|_| control::StartupFailure::ReleaseUnconfirmed)?;
-                Ok(installed)
-            }))
-        });
+        let installation = install(journal);
+        let mut installed = match selected {
+            SealBoundary::Vm => super::super::sealed_vm::observe_install(installation).await,
+            SealBoundary::Jail => installation.await.map_err(|failure| match failure {
+                control::StartupFailure::Unsupported => control::StartupFailure::JailUnsupported,
+                other => other,
+            }),
+        }?;
+        let boundary = installed.boundary();
+        if boundary != selected {
+            return Err(Installation);
+        }
+        let report = control::Installed {
+            boundary,
+            network_installed: true,
+            mounts_installed: true,
+            boundary_hardened: true,
+        };
+        Ok((report, move || async move {
+            installed
+                .release()
+                .await
+                .map_err(|_| control::StartupFailure::ReleaseUnconfirmed)?;
+            Ok(installed)
+        }))
+    });
     let (released, mut owner) = tokio::select! {
         biased;
         installed = installing => installed?,

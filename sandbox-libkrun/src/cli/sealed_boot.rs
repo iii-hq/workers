@@ -37,7 +37,10 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
         let lifeline = Some(unsafe {
             // SAFETY: the same fresh-exec precondition; it validates the pipe.
             endpoints::take_lifeline(lifeline.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid private boot endpoints")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid private boot endpoints",
+                )
             })?)
         }?);
         #[cfg(not(sealed_hvf))]
@@ -153,8 +156,12 @@ async fn run(
         };
         #[cfg(not(sealed_hvf))]
         let over = pending();
-        let supervised =
-            lifecycle::supervise_limited(control, run, plan.selected, over, move |journal| async move {
+        let supervised = lifecycle::supervise_limited(
+            control,
+            run,
+            plan.selected,
+            over,
+            move |journal| async move {
                 // Bounded SCM_RIGHTS packets in the plan's order (FRV3, EFM1, or
                 // MFD1 alone), each checked against the plan and the run. No
                 // backend resource is created in this blocking task.
@@ -187,7 +194,8 @@ async fn run(
                     )),
                 }
                 .map_err(backend_failure)
-            });
+            },
+        );
         #[cfg(sealed_hvf)]
         {
             tokio::select! {

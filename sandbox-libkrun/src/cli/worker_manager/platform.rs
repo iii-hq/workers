@@ -160,7 +160,10 @@ fn read_signature(
     if info.contains("code object is not signed at all") {
         return Ok(None);
     }
-    anyhow::bail!("codesign cannot read the adapter's signature: {}", info.trim())
+    anyhow::bail!(
+        "codesign cannot read the adapter's signature: {}",
+        info.trim()
+    )
 }
 
 /// Ensure the binary is signed with the hardened runtime and only the
@@ -223,7 +226,11 @@ mod tests {
     #[test]
     fn only_an_unsigned_binary_has_no_signature() {
         let unsigned = "/x/sandbox-libkrun: code object is not signed at all\n";
-        assert!(read_signature(false, unsigned.into(), String::new).unwrap().is_none());
+        assert!(
+            read_signature(false, unsigned.into(), String::new)
+                .unwrap()
+                .is_none()
+        );
         let broken = "/x/sandbox-libkrun: invalid signature (code or signature have been modified)";
         let err = read_signature(false, broken.into(), String::new).unwrap_err();
         assert!(err.to_string().contains("invalid signature"), "{err}");

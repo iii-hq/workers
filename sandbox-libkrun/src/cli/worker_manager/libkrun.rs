@@ -489,7 +489,11 @@ mod tests {
 
     #[tokio::test]
     async fn feed_env_stdin_without_a_pipe_is_an_error() {
-        assert!(feed_env_stdin(None::<tokio::process::ChildStdin>, b"").await.is_err());
+        assert!(
+            feed_env_stdin(None::<tokio::process::ChildStdin>, b"")
+                .await
+                .is_err()
+        );
     }
 
     #[test]

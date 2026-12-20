@@ -24,6 +24,8 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, timeout_at};
 
 // Folder and exact-file admission (R10), macOS too (R8, agent C1).
+#[cfg(sealed_hvf)]
+mod boot_child;
 #[cfg(any(target_os = "linux", sealed_hvf))]
 mod folder;
 #[cfg(all(
@@ -35,8 +37,6 @@ mod folder;
     )
 ))]
 mod platform_tests;
-#[cfg(sealed_hvf)]
-mod boot_child;
 mod process;
 #[cfg(any(target_os = "linux", sealed_hvf))]
 mod proxy;

@@ -249,7 +249,7 @@ pub(in crate::sealed::platform) fn privacy_refusal(path: &Path) -> io::Result<Op
     }
     let mut paths = vec![path.to_path_buf()];
     if let Some(home) = account_home() {
-        match protected_below(path, &home) {
+        match protected_below(path, &resolved_home(&home)) {
             Ok(below) => paths.extend(below),
             Err(folder) => return Ok(Some(app_data_text(&folder))),
         }
@@ -372,6 +372,13 @@ fn protected_below(path: &Path, home: &Path) -> Result<Vec<PathBuf>, PathBuf> {
         }
     }
     Ok(found)
+}
+
+/// `home` with its links resolved (a home may be `/Users/x ->
+/// /Volumes/Homes/x`), so the `..` walk of its folders, which never
+/// follows a link, can run; as given when it cannot be resolved.
+fn resolved_home(home: &Path) -> PathBuf {
+    home.canonicalize().unwrap_or_else(|_| home.to_path_buf())
 }
 
 /// The refusal of a grant that holds other apps' data.

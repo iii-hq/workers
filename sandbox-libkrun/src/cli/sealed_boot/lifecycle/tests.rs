@@ -98,10 +98,16 @@ fn fixture_limited(
         done: exit,
     };
     let (control, io) = tokio::io::duplex(4096);
-    let boot = tokio::spawn(supervise_limited(io, run(), selected, over, |journal| async move {
-        journal.record_refusal("example.test", 443);
-        Ok(Box::new(backend) as Box<dyn InstalledBackend>)
-    }));
+    let boot = tokio::spawn(supervise_limited(
+        io,
+        run(),
+        selected,
+        over,
+        |journal| async move {
+            journal.record_refusal("example.test", 443);
+            Ok(Box::new(backend) as Box<dyn InstalledBackend>)
+        },
+    ));
     Fixture {
         boot,
         control,

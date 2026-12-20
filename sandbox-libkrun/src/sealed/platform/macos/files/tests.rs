@@ -147,6 +147,13 @@ fn the_object_iii_resolves_to_is_hidden_under_any_spelling() {
 
 /// On a case-insensitive volume the file system maps `.III` to `.iii`;
 /// on a case-sensitive one it is another name. The rules hold on both.
+/// Whether the volume of `dir` tells upper from lower case.
+fn case_sensitive(dir: &Path) -> bool {
+    let dir = File::open(dir).unwrap();
+    // SAFETY: a live descriptor, a scalar query.
+    unsafe { libc::fpathconf(dir.as_raw_fd(), libc::_PC_CASE_SENSITIVE) == 1 }
+}
+
 fn iii_rules_on(volume: &Path) {
     let dir = tempfile::tempdir_in(volume).unwrap();
     let root = File::open(dir.path()).unwrap();
@@ -204,8 +211,10 @@ fn a_name_of_the_object_iii_is_an_alias() {
 /// A grant that holds a protected folder of the account probes it too.
 #[test]
 fn a_grant_above_a_protected_folder_probes_it() {
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path();
+    let t = tempfile::tempdir().unwrap();
+    // As `privacy_refusal` gives it: resolved (`/var` is a link on macOS).
+    let home = resolved_home(t.path());
+    let home = home.as_path();
     std::fs::create_dir_all(home.join("Documents")).unwrap();
     std::fs::create_dir_all(home.join("Library/CloudStorage")).unwrap();
     let mut found = protected_below(home, home).unwrap();
@@ -218,8 +227,16 @@ fn a_grant_above_a_protected_folder_probes_it() {
         protected_below(&home.join("Library"), home).unwrap(),
         [home.join("Library/CloudStorage")]
     );
-    assert!(protected_below(&home.join("Documents"), home).unwrap().is_empty());
-    assert!(protected_below(&home.join("Documents/x"), home).unwrap().is_empty());
+    assert!(
+        protected_below(&home.join("Documents"), home)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        protected_below(&home.join("Documents/x"), home)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Review G6 M1: the protected folders a grant holds are found by
@@ -229,9 +246,12 @@ fn a_grant_spelled_another_way_holds_the_same_protected_folders() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().canonicalize().unwrap();
     std::fs::create_dir_all(home.join("Documents")).unwrap();
-    // The data volume here is case-insensitive APFS; `/System/Volumes/Data`
-    // is where it holds `/Users`.
-    let mut spellings = vec![PathBuf::from(home.to_str().unwrap().to_uppercase())];
+    // On case-insensitive APFS the upper-case spelling is the same folder;
+    // `/System/Volumes/Data` is where the data volume holds `/Users`.
+    let mut spellings = Vec::new();
+    if !case_sensitive(&home) {
+        spellings.push(PathBuf::from(home.to_str().unwrap().to_uppercase()));
+    }
     let data = Path::new("/System/Volumes/Data").join(home.strip_prefix("/").unwrap());
     if data.exists() {
         spellings.push(data);
@@ -263,9 +283,21 @@ fn a_grant_that_holds_other_apps_data_is_refused() {
     ] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
-    for grant in ["", "Library", "Library/Containers", "LIBRARY/group containers"] {
+    let mut grants = vec![
+        "",
+        "Library",
+        "Library/Containers",
+        "Library/Group Containers",
+    ];
+    if !case_sensitive(&home) {
+        grants.push("LIBRARY/group containers");
+    }
+    for grant in grants {
         let refused = protected_below(&home.join(grant), &home).unwrap_err();
-        assert!(refused.to_str().unwrap().ends_with("Containers"), "{grant:?}: {refused:?}");
+        assert!(
+            refused.to_str().unwrap().ends_with("Containers"),
+            "{grant:?}: {refused:?}"
+        );
         assert!(app_data_text(&refused).contains("each other app"));
     }
     // Inside one app's data: the grant's own probe covers it.
@@ -274,12 +306,45 @@ fn a_grant_that_holds_other_apps_data_is_refused() {
     std::fs::remove_dir_all(home.join("Library/Containers")).unwrap();
     std::fs::remove_dir_all(home.join("Library/Group Containers")).unwrap();
     let set = |v: Vec<PathBuf>| v.into_iter().collect::<std::collections::BTreeSet<_>>();
-    let expect = ["Library/Mail", "Library/Safari", "Pictures/Photos Library.photoslibrary"];
+    let expect = [
+        "Library/Mail",
+        "Library/Safari",
+        "Pictures/Photos Library.photoslibrary",
+    ];
     assert_eq!(
         set(protected_below(&home, &home).unwrap()),
         set(expect.iter().map(|n| home.join(n)).collect())
     );
-    assert!(protected_below(&home.join("code"), &home).unwrap().is_empty());
+    assert!(
+        protected_below(&home.join("code"), &home)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A home reached through a link (`/Users/x -> /Volumes/Homes/x`) is
+/// resolved first: a grant outside it holds none of its folders.
+#[test]
+fn a_linked_home_is_resolved_before_the_walk() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let real = base.join("real-home");
+    std::fs::create_dir_all(real.join("Documents")).unwrap();
+    std::fs::create_dir_all(real.join("Library/Containers/com.a")).unwrap();
+    std::fs::create_dir(base.join("code")).unwrap();
+    let linked = base.join("linked-home");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let home = resolved_home(&linked);
+    assert_eq!(home, real);
+    assert!(
+        protected_below(&base.join("code"), &home)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        protected_below(&real.join("Library"), &home).unwrap_err(),
+        real.join("Library/Containers")
+    );
 }
 
 /// Review G6 L1: `/dev/fd/N` is never opened by the probe (that would read

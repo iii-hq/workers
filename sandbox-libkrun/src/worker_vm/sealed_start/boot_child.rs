@@ -92,7 +92,9 @@ fn spawn_mode(
         mode,
         args: test_args.unwrap_or(&args),
         keep: &keep,
-        new_group: false,
+        // Its own group: the daemon's death before the resume always
+        // orphans it (`spawn_clean`), as the proxy's and the VMM's.
+        new_group: true,
         env: &env,
     })?;
     // The child holds its own copies; ours close here.
@@ -269,8 +271,7 @@ mod tests {
         let line = report.lines().find(|l| l.starts_with('[')).expect(&report);
         let (fds, env) = line.split_once('|').unwrap();
         assert_eq!(
-            fds,
-            "[(0, 'p'), (1, 'p'), (2, 'p'), (3, 's'), (4, 'd'), (5, 'p')]",
+            fds, "[(0, 'p'), (1, 'p'), (2, 'p'), (3, 's'), (4, 'd'), (5, 'p')]",
             "{report}"
         );
         assert_eq!(env, PROBE_ENV, "{report}");
