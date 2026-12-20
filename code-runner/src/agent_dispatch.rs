@@ -15,7 +15,49 @@ const SECRETS_READS: &[&str] = &[
     "secrets::detect",
 ];
 
+/// The harness checks what an agent's schedule calls where the agent calls
+/// these, from its turn. A guest's call carries no session, so the schedule
+/// would run unchecked, with the cron worker's authority.
+const SCHEDULE_CALLS: [&str; 4] = [
+    "cron::schedules::create",
+    "cron::schedules::update",
+    "cron::schedules::resume",
+    "cron::schedules::run",
+];
+
+/// They call the `function_id` in their payload, with their worker's
+/// authority.
+const CARRIERS: [&str; 4] = [
+    "engine::queue::enqueue",
+    "bridge.invoke",
+    "bridge.invoke_async",
+    "gantry::middleware",
+];
+
+/// Whether `function_id` is one of `ids`, bare or under a machine prefix.
+fn is_any(function_id: &str, ids: &[&str]) -> bool {
+    ids.iter().any(|id| {
+        function_id
+            .strip_suffix(id)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("::"))
+    })
+}
+
 fn validate_function(function_id: &str) -> Result<(), String> {
+    if is_any(function_id, &SCHEDULE_CALLS) {
+        return Err(format!(
+            "`{function_id}` is not available through code-runner: what the schedule calls is \
+             checked against what the session may call itself. Call it from the turn"
+        ));
+    }
+    // It lists every session's observers for a caller that names none, and a
+    // guest's call names whichever it likes.
+    if function_id == "harness::observers::list" {
+        return Err(format!(
+            "`{function_id}` is not available through code-runner: call it from the turn, where \
+             it lists this conversation's own observers"
+        ));
+    }
     // Match the harness agent-call boundary. Scope guards on private state do
     // not authenticate the caller, and `internal` metadata is not authorization.
     //
@@ -63,6 +105,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "kanban::question::answer"
         || [
             "harness::state::",
+            // The cron worker's side of a schedule an agent made.
+            "harness::schedules::",
             "harness::handoff::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
@@ -108,6 +152,12 @@ pub fn validate_observer_call(target: &str) -> Result<(), String> {
             "`{SEND_ID}` is not available through code-runner as an observer target: the \
              conversation it would send to could run in another harness, and an agent cannot \
              send to one"
+        ));
+    }
+    if is_any(target, &CARRIERS) {
+        return Err(format!(
+            "`{target}` is not available through code-runner as an observer target: the function \
+             it would call could be one a guest may not"
         ));
     }
     if CONFIG_WRITES.contains(&target) {
@@ -164,6 +214,12 @@ pub(crate) async fn validate_guest_call(
     timeout_ms: u64,
 ) -> Result<(), String> {
     validate_call(function_id)?;
+    if is_any(function_id, &CARRIERS)
+        && let Some(carried) = payload.get("function_id").and_then(Value::as_str)
+        && is_any(carried, &SCHEDULE_CALLS)
+    {
+        validate_function(carried)?;
+    }
     if CONFIG_WRITES.contains(&function_id)
         && written_entries(function_id).iter().any(|key| {
             payload

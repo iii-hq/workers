@@ -212,7 +212,12 @@ The in-process Node and Python bus bridges refuse `state::claim-namespace`,
 `harness::state::*`, `provider-openai-codex::state::*`,
 `provider::openai-codex::{login,auth}::*`, `mcp-client::*`,
 `engine::observers::dispose` and `secrets::*`, except the metadata reads
-`secrets::{list,get,status,detect}`. They also refuse what drives an agent
+`secrets::{list,get,status,detect}`. They refuse
+`cron::schedules::{create,update,resume,run}`, also inside a call of
+`engine::queue::enqueue`, `bridge.invoke`, `bridge.invoke_async` or
+`gantry::middleware`, and `harness::observers::list`: the harness answers these
+for a session, and a guest's call carries none, so call them from the turn.
+`harness::schedules::*` is the cron worker's alone. They also refuse what drives an agent
 that runs in another harness with its own permissions:
 `<namespace>::harness::{turn,cancel,answer,release,adopt,sessions}`,
 `harness::turn::report`, `harness::ask::{open,answer}`, `harness::switch`,

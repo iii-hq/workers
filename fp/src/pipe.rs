@@ -325,6 +325,21 @@ fn forbidden_unprefixed_step(
     {
         return Some("operator-only state functions are not supported in a pipe");
     }
+    // The harness checks what an agent's schedule calls where the agent calls
+    // these, from its turn; a step would skip that, and the schedule would run
+    // with the cron worker's authority.
+    if matches!(
+        function_id,
+        "cron::schedules::create"
+            | "cron::schedules::update"
+            | "cron::schedules::resume"
+            | "cron::schedules::run"
+    ) {
+        return Some(
+            "a step would skip the check of what the schedule calls against what the session may \
+             call itself — call it from the turn",
+        );
+    }
     if function_id.starts_with("mcp-client::") {
         return Some(
             "operator-only MCP client functions are not supported in a pipe — steps run with \
@@ -1285,6 +1300,11 @@ mod tests {
             ("claude-code::sessions::list", "operator-only"),
             ("claude-code::on-session-deleted", "operator-only"),
             ("laptop::claude-code::sessions::list", "operator-only"),
+            ("cron::schedules::create", "call it from the turn"),
+            ("cron::schedules::update", "call it from the turn"),
+            ("cron::schedules::resume", "call it from the turn"),
+            ("cron::schedules::run", "call it from the turn"),
+            ("laptop::cron::schedules::create", "call it from the turn"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");

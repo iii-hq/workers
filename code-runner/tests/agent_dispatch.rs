@@ -52,6 +52,8 @@ const FORBIDDEN: &[&str] = &[
     "acp-x::harness::sessions",
     "ade::conversations::import",
     "ade::conversations::attach",
+    "harness::schedules::fire",
+    "harness::schedules::release",
     "harness::switch",
     "session::set-harness",
     "harness::handoff::render",
@@ -334,6 +336,60 @@ fn card_answers_are_refused_as_calls_and_observer_targets() {
             error.contains("operator-only") && error.contains(id),
             "{error}"
         );
+    }
+}
+
+/// The harness checks what an agent's schedule calls where the agent calls
+/// these, from its turn, and only there. `harness::observers::list` names
+/// every session's observers to a caller that names no session.
+#[tokio::test]
+async fn what_the_harness_answers_for_a_session_is_refused_to_guests() {
+    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
+    let node = IIIEngine::new(iii.clone());
+    let python = IIIBridge::new(iii);
+    let refused = async |function: &str, payload: Value| {
+        for call in [
+            node.call(function.into(), payload.clone(), 10_000, None),
+            node.call(
+                function.into(),
+                payload.clone(),
+                10_000,
+                Some(r#"{"type":"enqueue","queue":"q"}"#.into()),
+            ),
+            python.call(function.into(), payload.clone(), 10_000),
+        ] {
+            let error = tokio::time::timeout(Duration::from_millis(100), call)
+                .await
+                .expect("refused before the engine")
+                .expect_err("refused");
+            assert!(
+                error.to_lowercase().contains("call it from the turn"),
+                "{error}"
+            );
+        }
+    };
+    refused("harness::observers::list", json!({ "session_id": "s" })).await;
+    for id in [
+        "cron::schedules::create",
+        "cron::schedules::update",
+        "cron::schedules::resume",
+        "cron::schedules::run",
+        "laptop::cron::schedules::create",
+    ] {
+        refused(id, json!({})).await;
+        validate_observer_call(id).expect_err("refused as a target");
+        for carrier in [
+            "engine::queue::enqueue",
+            "bridge.invoke",
+            "bridge.invoke_async",
+            "gantry::middleware",
+        ] {
+            refused(carrier, json!({ "function_id": id, "data": {} })).await;
+            validate_observer_call(carrier).expect_err("refused as a target");
+        }
+    }
+    for id in ["cron::schedules::list", "cron::schedules::pause"] {
+        validate_observer_call(id).expect("not one of them");
     }
 }
 
