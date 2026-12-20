@@ -591,6 +591,42 @@ jobs:
       - name: Run iii-filesystem tests
         run: cargo test --locked -p iii-filesystem
 
+      # Sealed workers on macOS (R8). GitHub's arm64 macOS runners cannot boot
+      # an HVF guest (no nested virtualization), so this lane proves only what
+      # needs no VM; real VM tests run on an Apple Silicon Mac
+      # (effects-smoke-tests, mac-cases). The step above already runs every
+      # unit test; this one names the sealed ones in the log.
+      - name: macOS seal unit tests (facade, limits, packet stream; no VM)
+        run: |
+          set -euo pipefail
+          echo "kern.hv_support=$(sysctl -n kern.hv_support 2>/dev/null || echo absent)"
+          cargo test --locked --features embed-init,embed-libkrunfw --lib -- sealed:: folder_proxy:: worker_vm::sealed_start
+          cargo test --locked -p iii-network
+
+      # Tests that use a macOS host facility (hdiutil disk images, chmod +a
+      # ACLs, TCC folders) and need no VM: #[ignore] with `macos_host` in the
+      # name, so a developer's `cargo test` makes no disk image. No match is
+      # not an error.
+      - name: macOS host tests (disk images, ACLs; no VM)
+        run: cargo test --locked --features embed-init,embed-libkrunfw -- --ignored macos_host
+
+      # Owner decision Q3: the adapter holds the hypervisor entitlement only; no
+      # disable-library-validation (with static-krunfw nothing is loaded at run
+      # time, and DYLD_INSERT_LIBRARIES stays ignored). This checks the
+      # entitlements file the release signs with. That the shipped binary has
+      # the hardened runtime, and that the run-time self-sign does not add the
+      # entitlement back, is checked on an Apple Silicon Mac (effects-smoke-tests
+      # ms01).
+      - name: macOS entitlements (hypervisor only, owner decision Q3)
+        run: |
+          set -euo pipefail
+          cat entitlements.plist
+          grep -q '<key>com.apple.security.hypervisor</key>' entitlements.plist
+          if grep -q 'disable-library-validation' entitlements.plist; then
+            echo "::error file=sandbox-libkrun/entitlements.plist::the adapter must not hold disable-library-validation (owner decision Q3)"
+            exit 1
+          fi
+
   # ide ships Darwin builds, and what its jobs rely on (sessions and terminals,
   # stop reporting, open-file limits) behaves differently there.
   ide-macos:
