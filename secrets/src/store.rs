@@ -178,7 +178,7 @@ impl State {
             })?;
             // A header without a check pins the first key used: make sure it
             // is the one that sealed the stored values first.
-            if vault.key_check.is_none() && !vault.opens_with(&loaded.key)? {
+            if vault.key_check.is_none() && !vault.opens_with(&loaded.key) {
                 return Err(SecretsError::new(
                     codes::KEY_MISMATCH,
                     "the master key does not open the values stored in this vault",
@@ -1272,7 +1272,7 @@ impl Store {
             .and_then(|loaded| {
                 // Without a check in the header, a stored value tells whether
                 // the key is the vault's, in memory: nothing is written.
-                if key_check.is_none() && !state.vault()?.opens_with(&loaded.key)? {
+                if key_check.is_none() && !state.vault()?.opens_with(&loaded.key) {
                     return Err(SecretsError::new(
                         codes::KEY_MISMATCH,
                         "the master key does not open the values stored in this vault",
@@ -2193,18 +2193,56 @@ mod tests {
             VALUE
         );
 
-        // Every record unreadable: the vault's fault, not the key's.
+        // Every record unreadable: no key can open them, so none is refused
+        // for them; the vault opens, and only the corrupt records fail.
         vault["secrets"]["B"]["nonce"] = serde_json::json!("AAAA");
         std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
         let unreadable = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
-        assert!(!unreadable.status().await.unwrap().key.ok);
+        assert!(unreadable.status().await.unwrap().key.ok);
         assert_eq!(
-            unreadable
-                .set("C", &VALUE.into(), None, None)
-                .await
-                .unwrap_err()
-                .code,
+            unreadable.resolve("B", Some("w")).await.unwrap_err().code,
             codes::VAULT_ERROR
+        );
+        unreadable
+            .set("C", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_truncated_value_counts_as_unreadable_not_as_a_wrong_key() {
+        let fx = fixture();
+        let right = MasterKey::generate().unwrap().to_base64().to_string();
+        let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())));
+        for name in ["A", "B"] {
+            store
+                .set(name, &VALUE.into(), Some(vec!["w".into()]), None)
+                .await
+                .unwrap();
+        }
+        let path = fx.paths.vault_path();
+        let mut vault: serde_json::Value = serde_json::from_slice(&drop_key_check(&fx)).unwrap();
+        let other = MasterKey::generate().unwrap().to_base64().to_string();
+        let key_ok = |key: &str| {
+            let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(key.to_owned())));
+            async move { store.status().await.unwrap().key.ok }
+        };
+
+        // B's ciphertext too short to hold its tag: A still tells the keys apart.
+        vault["secrets"]["B"]["ciphertext"] = serde_json::json!("");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        assert!(key_ok(&right).await);
+        assert!(!key_ok(&other).await);
+
+        // A truncated too: nothing here opens with any key, so nothing refuses
+        // one, rather than every key reading as the wrong one.
+        vault["secrets"]["A"]["ciphertext"] = serde_json::json!("");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        assert!(key_ok(&right).await);
+        let reopened = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
+        assert_ne!(
+            reopened.resolve("A", Some("w")).await.unwrap_err().code,
+            codes::KEY_MISMATCH
         );
     }
 
@@ -2280,16 +2318,29 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
-        // Its only sealed value unreadable: still the vault's fault, though a
-        // remote reference sits beside it.
+        // Its only sealed value unreadable: no key opens it, so it does not
+        // hold the remote credential hostage. That one still rotates through
+        // its worker; only the corrupt record fails.
         let mut vault: serde_json::Value = serde_json::from_slice(&before).unwrap();
         vault["secrets"]["LOCAL"]["nonce"] = serde_json::json!("AAAA");
         std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
         let unreadable = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in);
-        assert!(!unreadable.status().await.unwrap().key.ok);
+        assert!(unreadable.status().await.unwrap().key.ok);
+        unreadable
+            .set("REMOTE", &"x-rotated-value-1".into(), None, None)
+            .await
+            .unwrap();
         assert_eq!(
             unreadable
-                .set("C", &VALUE.into(), None, None)
+                .resolve("REMOTE", Some("w"))
+                .await
+                .unwrap()
+                .expose(),
+            "x-rotated-value-1"
+        );
+        assert_eq!(
+            unreadable
+                .resolve("LOCAL", Some("w"))
                 .await
                 .unwrap_err()
                 .code,

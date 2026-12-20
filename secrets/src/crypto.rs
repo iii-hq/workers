@@ -15,6 +15,8 @@ use crate::secret::REDACTED;
 
 pub const KEY_LEN: usize = 32;
 pub const NONCE_LEN: usize = 24;
+/// The Poly1305 tag every sealed value ends with: a shorter ciphertext holds none.
+pub const TAG_LEN: usize = 16;
 /// Stored fingerprints keep the first 16 hex characters (64 bits).
 pub const FINGERPRINT_HEX_LEN: usize = 16;
 /// Label fingerprinted into the vault header so a wrong key is detected

@@ -126,10 +126,11 @@ key that sealed it: a different key is refused with `KEY_MISMATCH`, and a
 missing key file is reported, never silently replaced. A header without that
 check (written before it had one, or edited by hand) gets one only once the
 key has opened a value sealed in vault.json, so a wrong key is never pinned
-over sealed values; until then `secrets::status` checks the key the same way,
-without writing. A vault whose values are all kept by another worker
-(`backend: worker`) has nothing to check the key against, so it opens and the
-first key used is recorded.
+over values a key could open; until then `secrets::status` checks the key the same way,
+without writing. A vault with no value a key could open (all kept by another
+worker with `backend: worker`, or sealed values that are malformed or
+truncated) has nothing to check the key against, so it opens and the first key
+used is recorded; a corrupt record then fails on its own when read.
 
 Back up the key file, or use `III_SECRETS_KEY` from your CI or container
 secret store. Without the key, stored values cannot be recovered and must be
@@ -164,9 +165,8 @@ file, not only in an environment variable. A home inside the project puts
 the default file there too, so there is no `fix`: set `key_file` to a path
 outside the project, or `III_SECRETS_KEY` from a secret store. `status`
 reads the key without changing anything, permissions included. A key that
-does not match the vault, a key file that cannot be read, or a vault without
-that check none of whose sealed values can be read, gives `ok: false` with no
-`reason`.
+does not match the vault, or a key file that cannot be read, gives `ok: false`
+with no `reason`.
 
 The env store reads `.env` each time a variable is resolved, so an edit made
 by hand applies at once. It never polls the file: the operating system
