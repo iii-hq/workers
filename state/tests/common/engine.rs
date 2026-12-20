@@ -94,8 +94,12 @@ async fn try_connect_with(options: InitOptions) -> Option<Arc<IIIClient>> {
 /// `None` (the caller should skip the test) if no engine is reachable, unless
 /// `III_E2E_REQUIRE` is set, in which case it panics. The caller should
 /// `shutdown_async()` the returned client when done.
+///
+/// Each connection has its own worker name. The engine refuses a second live
+/// worker under one name, and may still see the previous test's for a moment
+/// after its shutdown.
 pub async fn connect_fresh() -> Option<Arc<IIIClient>> {
-    require_or_skip(try_connect_raw().await)
+    connect_fresh_named(&format!("state-e2e-{}", uuid::Uuid::new_v4())).await
 }
 
 /// Like [`connect_fresh`], but registered under an explicit worker NAME —
