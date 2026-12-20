@@ -321,7 +321,12 @@ describe('the tracks, and the column beside them', () => {
     }
     await wide(cron({ over: { backup: broken } }))
     await host.select('tracks', 'backup', null)
-    expect(read(host, 'beside')).toEqual(expect.arrayContaining(['This schedule can’t run', 'no expression']))
+    expect(read(host, 'beside')).toEqual(
+      expect.arrayContaining([
+        'This schedule can’t run',
+        'This cron worker can’t read its record: something other than it wrote it, or a newer version did.',
+      ]),
+    )
     expect(visible('run')).toBe(false)
   })
   it('every schedule on today’s hours, and the one that runs next', async () => {

@@ -5,7 +5,7 @@ import { huesOf } from '../src/model/hues'
 import { HOUR, MINUTE } from '../src/model/time'
 import { dialMarks, leftToday, togetherText, tracks, type Zoom, zoomWindow } from '../src/model/tracks'
 import { cellOf, offAtFirst, quietStretch, week, weekWindow } from '../src/model/week'
-import { ALL, at, clockOf, listing, NOW, rows, windowOf } from './data'
+import { ALL, at, clockOf, JOBS, listing, NOW, rows, SAO_PAULO, savedRow, windowOf } from './data'
 
 const l = listing()
 const hues = huesOf(l.schedules).hues
@@ -182,6 +182,28 @@ describe('tracks', () => {
   it('what is left of today, for the widget', () => {
     const w = zoomWindow(1, l.clock, NOW)
     expect(leftToday(l, windowOf(w.from, w.to), NOW)).toEqual({ left: 38 + 5, failed: 0 })
+  })
+})
+
+describe('a free time of the hour', () => {
+  it('is one nothing starts at, also when one schedule starts twice in it', () => {
+    JOBS.twice = {
+      row: savedRow('twice', 'Twice', '0 0,15 9 * * *', 2, {
+        kind: 'daily',
+        times: ['09:00', '09:15'],
+        timezone: SAO_PAULO,
+      }),
+      hours: [9, 9.25],
+    }
+    try {
+      const l = listing(['twice'])
+      const w = weekWindow(l.clock, NOW)
+      const fires = windowOf(w.from, w.to, 200, ['twice'])
+      const v = week(l, fires, new Map(), new Set(), NOW)
+      expect(cellOf(v, fires, l, new Map(), 33, NOW).time).toBe('09:30')
+    } finally {
+      delete JOBS.twice
+    }
   })
 })
 

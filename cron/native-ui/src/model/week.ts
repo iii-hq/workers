@@ -14,6 +14,7 @@ import {
   HOUR,
   instant,
   listText,
+  MINUTE,
   MONTHS,
   midnight,
   two,
@@ -216,9 +217,14 @@ export function cellOf(
     window.from,
     window.to,
   ).filter((g) => Math.floor((wall(clock, g.at) - Math.floor(wall(clock, now) / DAY) * DAY) / HOUR) === h)
-  // Where a new one would start: the first quarter of the hour that nothing here starts in.
-  const starts = new Set(all.map((one) => fields(wall(clock, one.at)).minute))
-  const free = [0, 15, 30, 45].find((m) => !starts.has(m)) ?? 0
+  // Where a new one would start: the first quarter of the hour that nothing here starts at.
+  const from = instant(clock, Math.floor(wall(clock, now) / DAY) * DAY + h * HOUR)
+  const taken = (m: number) =>
+    all.some((one) => {
+      const f = window.fires.get(one.schedule.id)
+      return !!f && countIn(f, from + m * MINUTE, from + (m + 1) * MINUTE) > 0
+    })
+  const free = [0, 15, 30, 45].find((m) => !taken(m)) ?? 0
   return {
     title: `${WEEKDAY_NAMES[p.weekday]} ${p.day}, ${two(p.hour)}:00`,
     subtitle: runs ? `${count(runs, 'run')} in this hour` : 'Nothing runs in this hour',

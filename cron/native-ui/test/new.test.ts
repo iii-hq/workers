@@ -146,6 +146,15 @@ describe('before it is saved', () => {
     expect(visible('five-later')).toBe(false)
   })
 
+  it('one that starts with it past the next runs shown says when', async () => {
+    const clash = [{ id: 'certs', origin: 'saved', name: 'Check the certificates', at: at(14, 9) }]
+    const world = cron({ clashes: (e) => (e.startsWith('0 0 9') ? clash : []) })
+    await page({ line: 'every day at 9, billing::run' }, world)
+    expect(read(host, 'clashes')).toEqual([
+      'Starts together with certs::check, first on 1 Jan 2027 at 09:00. Five minutes later nothing else starts.',
+    ])
+  })
+
   it('the worker’s refusal is under the sentence, and nothing can be saved', async () => {
     const refusal = new HostError('INVALID_CRON_EXPRESSION', 'bad day')
     await page({ line: 'weekdays at 9, summarise open PRs' }, cron({ broken: { 'cron::schedules::preview': refusal } }))

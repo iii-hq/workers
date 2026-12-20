@@ -61,7 +61,7 @@ import {
 } from '../model/sentence'
 import { dateText, listText, parts, spanText, two, WEEKDAY_NAMES, WEEKDAYS, whenText, zoneText } from '../model/time'
 import { codeOf, mayBeDone, nameOf, why } from '../model/words'
-import { canSave, clock, FN, listing, load, read, schedule, toast, viewerZone } from '../store'
+import { canSave, clock, FN, listing, load, now, read, schedule, toast, viewerZone } from '../store'
 import { cantSave, Section, Waiting } from '../ui'
 
 const FUNCTION = /^[A-Za-z0-9_.-]+(::[A-Za-z0-9_.-]+)+$/
@@ -255,6 +255,16 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
       .filter((x): x is Schedule => !!x)
     return known.length === clashes().length ? withText(known) : listText(clashes().map((c) => c.name ?? 'another'))
   }
+  /** When they first start together, if that is past the runs listed. */
+  const firstClash = () => {
+    const p = preview()
+    const first = Math.min(...clashes().map((c) => c.at))
+    const last = p?.fires[p.fires.length - 1]
+    if (!p || !Number.isFinite(first) || last === undefined || first <= last) return ''
+    return `, first ${whenText(clock(), first, now())
+      .replace(/^(\d)/, 'on $1')
+      .replace(/^([A-Z][a-z]{2} \d)/, 'on $1')}`
+  }
   const noClash = () => {
     const p = preview()
     return !!p?.fires.length && p.perDay < 24 && !clashes().length
@@ -305,12 +315,24 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     return fn().trim() === target.fn && input() === firstInput
   }
 
+  /**
+   * Whether the times are the ones saved: a change of anything else saves
+   * none, so what the preview says of them (a one-off that ran has no fire
+   * ahead) does not stop it.
+   */
+  const timesKept = createMemo(() => {
+    const w = written()
+    if (!s?.saved || 'error' in w) return false
+    if (w.expression === s.expression && timezone() === s.timezone) return true
+    return !!was && JSON.stringify(was.form) === JSON.stringify(form()) && was.timezone === timezone()
+  })
+
   /** What is still missing, the first thing first; null when it can be saved. */
   const missing = createMemo((): string | null => {
     const w = written()
     if ('error' in w) return w.error
-    if (refused()) return refused()
-    if (preview() && !preview()?.fires.length) return 'This time has already passed'
+    if (refused() && !timesKept()) return refused()
+    if (preview() && !preview()?.fires.length && !timesKept()) return 'This time has already passed'
     if (wakes() && !prompt().trim()) return 'Say what the agent should do'
     if (wakes() && needsAs() && noAgent()) return noAgent()
     if (wakes() && needsAs() && !runsAs())
@@ -329,10 +351,8 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     try {
       const payload: JsonObject = s?.saved ? { id: s.id, revision: s.saved.revision } : { created_by: 'iii app' }
       const label = name().trim() || shortName()
-      const changedWhen = !s || w.expression !== s.expression || timezone() !== s.timezone
       // Reading it in words can write the same times another way: left alone, it stays as it was.
-      const untouched = was && JSON.stringify(was.form) === JSON.stringify(form()) && was.timezone === timezone()
-      if (changedWhen && !untouched) Object.assign(payload, { expression: w.expression, timezone: timezone() })
+      if (!timesKept()) Object.assign(payload, { expression: w.expression, timezone: timezone() })
       if (label !== s?.name) payload.name = label
       // An agent's schedule stays under its check for as long as what it calls does not change.
       if (!sameTarget()) payload.target = payloadTarget()
@@ -482,7 +502,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
               'expression' in written() ? `${(written() as { expression: string }).expression} · ${timezone()}` : null
             }
           >
-            <Show when={refused()}>
+            <Show when={refused() && !timesKept()}>
               <Text testTag="refused" tone="danger">
                 {refused()}
               </Text>
@@ -499,7 +519,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
             </Show>
             <Show when={clashes().length}>
               <Text tone="warning" testTag="clashes">
-                {`Starts together with ${withWhom()}.${freer() ? ' Five minutes later nothing else starts.' : ''}`}
+                {`Starts together with ${withWhom()}${firstClash()}.${freer() ? ' Five minutes later nothing else starts.' : ''}`}
               </Text>
               <Show when={freer()}>
                 {(later: Accessor<Form>) => (

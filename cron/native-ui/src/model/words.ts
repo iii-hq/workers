@@ -213,6 +213,35 @@ export function codeOf(error: unknown): string {
 /** Whether the answer was lost: what was asked may have been done. */
 export const mayBeDone = (error: unknown): boolean => ['OUTCOME_UNKNOWN', 'timeout'].includes(codeOf(error))
 
+/**
+ * Why a saved record is no schedule, as a person reads it: `broken` is the
+ * worker's reader speaking, which names fields and types.
+ */
+export function brokenText(said: string): { short: string; long: string } {
+  const field = /unknown field `([^`]+)`/.exec(said)?.[1]
+  if (field)
+    return {
+      short: 'its record has a field this cron worker does not know',
+      long: `Its record has a field this cron worker does not know, “${field}”: a newer version of the cron worker may have written it.`,
+    }
+  const missing = /missing field `([^`]+)`/.exec(said)?.[1]
+  if (missing)
+    return {
+      short: 'its record is missing a part',
+      long: `Its record has no “${missing}”, which every schedule has: something other than this cron worker wrote it.`,
+    }
+  const variant = /unknown variant `([^`]+)`/.exec(said)?.[1]
+  if (variant)
+    return {
+      short: 'its record says something this cron worker does not know',
+      long: `Its record says “${variant}”, which this cron worker does not know: a newer version may have written it.`,
+    }
+  return {
+    short: 'this cron worker can’t read its record',
+    long: 'This cron worker can’t read its record: something other than it wrote it, or a newer version did.',
+  }
+}
+
 /** An error as a person reads it: the codes this app knows in its words, the others as they came. */
 export function why(error: unknown): string {
   const e = error as { code?: unknown; message?: unknown } | null

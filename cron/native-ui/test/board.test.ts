@@ -268,14 +268,22 @@ describe('why a run failed', () => {
 
 describe('a record that is no schedule', () => {
   it('is shown as it is, and can only be deleted', async () => {
-    const broken = { broken: 'unknown field `colour`', enabled: false, next_at: undefined, revision: undefined }
+    const said = 'unknown field `colour`, expected one of `id`, `name`, `revision`, `expression`'
+    const broken = { broken: said, enabled: false, next_at: undefined, revision: undefined }
     const world = cron({ over: { cleanup: { ...broken, target: undefined, per_day: 0, expression: '' } } })
     const picks = [1]
     await board(world, { ui: { actionMenu: () => picks.shift() ?? -1, confirm: () => true } })
     const row = rows().find((r) => r.title === 'Nightly cleanup')
-    expect(row?.detail).toBe('Can’t run: unknown field `colour`')
+    expect(row?.detail).toBe('Can’t run: its record has a field this cron worker does not know')
     await host.itemPress('board', row?.key ?? '')
-    expect(read(host, 'broken').slice(0, 2)).toEqual(['This schedule can’t run', 'unknown field `colour`'])
+    expect(read(host, 'broken')).toEqual([
+      'This schedule can’t run',
+      'Its record has a field this cron worker does not know, “colour”: a newer version of the cron worker may have written it.',
+      'It stays as it is until it is deleted.',
+      'What the worker said',
+    ])
+    await host.press('broken-raw')
+    expect(read(host, 'broken-said')).toEqual([said])
     for (const tag of ['run', 'pause', 'words', 'history']) expect(visible(tag)).toBe(false)
     await host.press('schedule-menu')
     expect((host.menus.at(-1) as { actions: { label: string }[] }).actions.map((a) => a.label)).toEqual([

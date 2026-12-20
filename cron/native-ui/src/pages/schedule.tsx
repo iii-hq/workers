@@ -39,6 +39,7 @@ import { keyOf } from '../model/hues'
 import { barsOf, hoursOf, lastRunsText, lateText, slotsOf, storyOf } from '../model/runs'
 import { dateText, daysAway, dayText, grouped, MINUTE, tookText, whenText } from '../model/time'
 import {
+  brokenText,
   cadenceOf,
   doesOf,
   isBad,
@@ -183,16 +184,28 @@ export function Beside(props: { schedule: Schedule; run: string | null; opened: 
 
 /** What is stored for it is no schedule: why, and the way out. */
 function Broken(props: { schedule: Schedule; compact?: boolean }) {
+  const [raw, setRaw] = createSignal(false)
+  const said = () => props.schedule.broken ?? ''
   return (
     <Column padding={props.compact ? 0 : 16}>
       <Card tone="danger" gap={8} testTag="broken">
         <Text role="strong">This schedule can’t run</Text>
-        <Text tone="secondary" selectable>
-          {props.schedule.broken ?? ''}
-        </Text>
+        <Text tone="secondary">{brokenText(said()).long}</Text>
         <Text role="small" tone="muted">
-          Something other than this cron worker wrote it, or a newer version did. It stays as it is until it is deleted.
+          It stays as it is until it is deleted.
         </Text>
+        <Show
+          when={raw()}
+          fallback={
+            <Text testTag="broken-raw" role="small" tone="accent" onPress={() => setRaw(true)}>
+              What the worker said
+            </Text>
+          }
+        >
+          <Text testTag="broken-said" role="codeSmall" tone="secondary" selectable>
+            {said()}
+          </Text>
+        </Show>
       </Card>
     </Column>
   )

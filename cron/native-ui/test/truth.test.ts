@@ -3,7 +3,7 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DAY, MINUTE } from '../src/model/time'
 import { at, NOW } from './data'
-import { app, called, cron, read } from './fake'
+import { app, called, cron, read, runs } from './fake'
 
 let host: TestHost
 afterEach(() => host?.dispose())
@@ -222,5 +222,69 @@ describe('a save whose answer was lost', () => {
     const [changed] = called(host, 'cron::schedules::update')
     expect(changed).toMatchObject({ id: first.id, name: 'Bill the customers', expression: '0 0 9 * * Mon-Fri' })
     expect(changed.revision).toBeUndefined()
+  })
+})
+
+describe('times that are not changed', () => {
+  it('a one-off that ran is renamed: nothing in its times is checked again', async () => {
+    const { HostError } = await import('@iii-dev/native-ui/testing')
+    const world = cron({
+      ids: ['cleanup'],
+      over: { cleanup: { expression: '0 0 9 18 12 * 2026', description: { kind: 'once', at: at(0, 9) } } },
+      broken: {
+        'cron::schedules::preview': new HostError('NO_FUTURE_FIRE', 'this expression has no fire after now'),
+      },
+    })
+    host = await app(world)
+    await host.mount('new', { id: 'cleanup' })
+    await host.tick(250)
+    await host.type('name', 'Reminder')
+    await host.tick(250)
+    expect(host.findAll('refused')).toHaveLength(0)
+    expect(host.prop('save', 'enabled') ?? true).toBe(true)
+    await host.press('save')
+    const [sent] = called(host, 'cron::schedules::update')
+    expect(sent.name).toBe('Reminder')
+    expect(sent.expression).toBeUndefined()
+  })
+
+  it('a time that has passed, asked for, is refused in words', async () => {
+    const { HostError } = await import('@iii-dev/native-ui/testing')
+    const world = cron({
+      broken: {
+        'cron::schedules::preview': new HostError('NO_FUTURE_FIRE', 'this expression has no fire after now'),
+      },
+    })
+    host = await app(world)
+    await host.mount('new', { line: 'today at 9, billing::run' })
+    await host.tick(250)
+    expect(read(host, 'refused')).toEqual(['It would never run again: this time has passed'])
+    expect(host.prop('save', 'enabled')).toBe(false)
+  })
+})
+
+describe('a fire that started nothing', () => {
+  it('leaves the last run as it was, before a reload and after', async () => {
+    const ran = {
+      id: 'f'.padEnd(32, '0'),
+      status: 'failed',
+      scheduled_at: at(0, 14, 15),
+      started_at: at(0, 14, 15),
+      took_ms: 1000,
+      error: 'no reply',
+    }
+    const world = cron({ ids: ['inventory'], over: { inventory: { last: ran, last_failed: ran } } })
+    host = await app(world)
+    await host.mountWidget('last', { schedule: 'inventory' }, L)
+    await host.tick(250)
+    const before = read(host, 'last-headline')
+    await runs(host, world, 'inventory', { id: 'x'.padEnd(32, '0'), status: 'skipped', scheduled_at: at(0, 14, 30) })
+    await host.tick(50)
+    expect(read(host, 'last-headline')).toEqual(before)
+    host.dispose()
+    host = await app(world)
+    await host.mountWidget('last', { schedule: 'inventory' }, L)
+    await host.tick(250)
+    expect(read(host, 'last-headline')).toEqual(before)
   })
 })

@@ -8,7 +8,7 @@ import type { Hue } from '@iii-dev/native-ui'
 import type { Fires, Listing, Schedule, Skip, Window } from './api'
 import { countIn, firstIn, momentOf, nextOf, rarestFirst, skipOf, togetherIn } from './fires'
 import { type Clock, count, DAY, dateText, daysAway, dayText, midnight, parts, WEEKDAYS } from './time'
-import { detailOf, isBad, isDense, nameOf, skippedText, stateOf } from './words'
+import { brokenText, detailOf, isBad, isDense, nameOf, skippedText, stateOf } from './words'
 
 /** More fires than this of one schedule in a section are one row and a count. */
 export const REPEATS = 4
@@ -217,7 +217,9 @@ export function departures(
         at: null,
         ids: [s.id],
         title: nameOf(s),
-        detail: s.broken ? `${stateOf(s)}: ${s.broken}` : `${idleText(s)} · ${detailOf(s, clock, now)}`,
+        detail: s.broken
+          ? `${stateOf(s)}: ${brokenText(s.broken).short}`
+          : `${idleText(s)} · ${detailOf(s, clock, now)}`,
         hue: hues.get(s.id) ?? 'none',
         together: false,
         skipped: false,
