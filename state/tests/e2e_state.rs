@@ -1682,8 +1682,7 @@ async fn claim_namespace_lifecycle() {
 #[serial]
 async fn a_private_write_is_acknowledged_by_every_adapter_and_only_memory_is_volatile() {
     let dir = std::env::temp_dir().join(unique("state-e2e-volatile"));
-    let redis = common::redis::connect().await.is_some();
-    let adapters = [
+    let mut adapters = vec![
         (
             json!({"name": "kv", "config": {"store_method": "in_memory"}}),
             true,
@@ -1692,15 +1691,15 @@ async fn a_private_write_is_acknowledged_by_every_adapter_and_only_memory_is_vol
             json!({"name": "kv", "config": {"store_method": "file_based", "file_path": dir}}),
             false,
         ),
-        (
+    ];
+    // Redis only where one is named for the tests (`III_REDIS_URL`).
+    if common::redis::connect().await.is_some() {
+        adapters.push((
             json!({"name": "redis", "config": {"redis_url": common::redis::redis_url()}}),
             false,
-        ),
-    ];
+        ));
+    }
     for (adapter, volatile) in adapters {
-        if adapter["name"] == "redis" && !redis {
-            continue;
-        }
         let name = unique("e2e-volatile");
         let Some(iii) = engine::connect_fresh_named(&name).await else {
             return;
