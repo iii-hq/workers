@@ -266,3 +266,69 @@ describe('changing a saved one', () => {
     expect(read(host, 'edit-error')).toEqual(['Only a schedule saved here can be changed from here.'])
   })
 })
+
+describe('a schedule begun and left', () => {
+  const draft = () => host.storage.get('draft') as { id: string; prompt: string; line: string } | undefined
+
+  it('is kept as it is typed, offered when New schedule opens again, and dropped once saved', async () => {
+    host = await app(cron())
+    const first = await host.mount('new', {} as never)
+    await rest()
+    expect(host.findAll('draft')).toHaveLength(0)
+    await host.type('line', 'every day at 7:30, back up the invoices')
+    await rest()
+    expect(draft()).toMatchObject({ line: 'every day at 7:30, back up the invoices', prompt: 'Back up the invoices' })
+    const id = draft()?.id
+    // The host closes the page without asking: the draft stays.
+    await host.unmount(first)
+    await host.mount('new', {} as never)
+    await rest()
+    expect(read(host, 'draft')).toEqual([
+      'Continue the schedule you began?',
+      'Back up the invoices',
+      'Continue',
+      'Start over',
+    ])
+    await host.press('draft-continue')
+    await rest()
+    expect(host.findAll('draft')).toHaveLength(0)
+    expect(read(host, 'next-runs-aside')).toEqual(['0 30 7 * * * · America/Sao_Paulo'])
+    expect(host.prop('prompt', 'value')).toBe('Back up the invoices')
+    await host.press('save')
+    await rest()
+    // Under the draft's id: a save whose answer was lost, made again from the draft, makes no second schedule.
+    expect(created().at(-1)).toMatchObject({ id, expression: '0 30 7 * * *' })
+    expect(host.storage.has('draft')).toBe(false)
+  })
+
+  it('start over drops it, and what is typed next is the new draft', async () => {
+    host = await app(cron())
+    const first = await host.mount('new', {} as never)
+    await rest()
+    await host.type('line', 'weekdays at 9, tell me')
+    await rest()
+    await host.unmount(first)
+    await host.mount('new', {} as never)
+    await rest()
+    await host.press('draft-drop')
+    await rest()
+    expect(host.findAll('draft')).toHaveLength(0)
+    expect(host.storage.has('draft')).toBe(false)
+    expect(host.prop('line', 'value') ?? '').toBe('')
+    await host.type('prompt', 'Water the plants')
+    await rest()
+    expect(draft()).toMatchObject({ prompt: 'Water the plants', line: '' })
+  })
+
+  it('is not offered when a schedule is edited, nor kept from it', async () => {
+    host = await app(cron(), {
+      storage: { draft: { id: 'a'.repeat(32), line: 'x', form: { kind: 'every', every: 60000 }, timezone: 'UTC' } },
+    } as never)
+    await host.mount('new', { id: 'backup' } as never)
+    await rest()
+    expect(host.findAll('draft')).toHaveLength(0)
+    await host.type('name', 'Back up the database')
+    await rest()
+    expect(draft()?.line).toBe('x')
+  })
+})

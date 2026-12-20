@@ -7,6 +7,7 @@
 import {
   type Accessor,
   Button,
+  batch,
   Card,
   Chip,
   Column,
@@ -44,6 +45,7 @@ import {
   type Target,
 } from '../model/api'
 import { withText } from '../model/departures'
+import { DRAFT, type Draft, draftText, keptDraft, readDraft } from '../model/draft'
 import { say } from '../model/say'
 import {
   EVERY_DAY,
@@ -173,7 +175,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   const [overlap, setOverlap] = createSignal<Overlap>(s?.saved?.overlap ?? 'skip')
   const [saving, setSaving] = createSignal(false)
   // An id of this form's own: saved again after an answer that was lost, it makes no second schedule.
-  const madeAs = s ? null : newId()
+  let madeAs = s ? null : newId()
 
   // ── The typed line ──
   const zones = createMemo(() => [
@@ -199,6 +201,73 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     }
   }
   if (line()) hear(line())
+
+  // ── What was typed, kept until it is saved: a host closes a page without asking ──
+  const opened = untrack(() => JSON.stringify(draftOf('')))
+  /** Whether anything differs from how the page opened. */
+  const typed = () => JSON.stringify(draftOf('')) !== opened
+  function draftOf(id: string): Draft {
+    return {
+      id,
+      line: line(),
+      form: form(),
+      timezone: timezone(),
+      wakes: wakesChosen(),
+      as: chosenAs(),
+      prompt: prompt(),
+      fn: fn(),
+      input: input(),
+      name: name(),
+      missed: missed(),
+      overlap: overlap(),
+    }
+  }
+  /** A schedule begun before and left, offered until it is taken or dropped. */
+  const [offered, setOffered] = createSignal<Draft | null>(null)
+  /** Whether what is typed is kept: once nothing is offered, and until it is saved. */
+  const [keeping, setKeeping] = createSignal(false)
+  if (!s)
+    iii.storage.get(DRAFT).then(
+      (raw) => {
+        const d = readDraft(raw)
+        if (d && !typed()) setOffered(d)
+        else setKeeping(true)
+      },
+      () => setKeeping(true),
+    )
+  const takeDraft = (d: Draft) => {
+    setOffered(null)
+    madeAs = d.id
+    batch(() => {
+      setLine(d.line)
+      setForm(d.form)
+      setTimezone(d.timezone)
+      setWakes(d.wakes)
+      setAs(d.as)
+      setPrompt(d.prompt)
+      setFn(d.fn)
+      setInput(d.input)
+      setName(d.name)
+      setMissed(d.missed)
+      setOverlap(d.overlap)
+      setSlot(firstSlot(d.form))
+      setKeeping(true)
+    })
+  }
+  const dropDraft = () => {
+    setOffered(null)
+    void iii.storage.remove(DRAFT).catch(() => undefined)
+    setKeeping(true)
+  }
+  createEffect(() => {
+    // Typing over the offer begins another one.
+    if (offered() && typed()) dropDraft()
+  })
+  createEffect(() => {
+    if (!keeping() || madeAs === null) return
+    const now = typed() ? keptDraft(draftOf(madeAs)) : null
+    void (now ? iii.storage.set(DRAFT, now) : iii.storage.remove(DRAFT)).catch(() => undefined)
+  })
 
   // ── What the form says, and the worker's answer to it ──
   const written = createMemo(() => expressionOf(form()))
@@ -373,6 +442,10 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
               : `Saved ${label}`,
           'success',
         )
+      if (madeAs !== null) {
+        setKeeping(false)
+        void iii.storage.remove(DRAFT).catch(() => undefined)
+      }
       page.pop(saved ? { id: saved.id } : null)
     } catch (e) {
       if (!mayBeDone(e)) toast(`Couldn’t save it: ${why(e)}`, 'error')
@@ -443,6 +516,22 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     >
       <Scroll weight={1}>
         <Column gap={22} padding={16}>
+          <Show when={offered()}>
+            <Card testTag="draft" gap={10}>
+              <Text role="strong">Continue the schedule you began?</Text>
+              <Text role="small" tone="muted" maxLines={2}>
+                {draftText(offered() as Draft)}
+              </Text>
+              <Row gap={8}>
+                <Button testTag="draft-continue" kind="primary" small onPress={() => takeDraft(offered() as Draft)}>
+                  Continue
+                </Button>
+                <Button testTag="draft-drop" kind="outline" small onPress={dropDraft}>
+                  Start over
+                </Button>
+              </Row>
+            </Card>
+          </Show>
           <Show when={!s}>
             <Section title="SAY IT">
               <TextField
