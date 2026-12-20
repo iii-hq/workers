@@ -113,7 +113,7 @@ pub fn scope(store: &Store, authority: &mut Authority) -> Option<Scope> {
                 project_id: project,
             })
         }
-        Origin::Cloud | Origin::Local => None,
+        Origin::Cloud | Origin::Local | Origin::Channel => None,
     }
 }
 

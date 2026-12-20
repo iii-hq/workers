@@ -596,12 +596,14 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
                 label: SECRET_TEXT.into(),
                 style: None,
                 input: None,
+                open: None,
             },
             AttentionAction {
                 id: "deny".into(),
                 label: SECRET_TEXT.into(),
                 style: None,
                 input: None,
+                open: None,
             },
         ],
         state: AttentionState::Open,
@@ -625,6 +627,7 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
             label: SECRET_TEXT.into(),
             style: None,
             input: None,
+            open: None,
         }],
         state: AttentionState::Open,
         created_at: 2,
@@ -806,6 +809,7 @@ async fn each_command_is_judged_in_order_and_answered_without_names() {
                 label: "Approve".into(),
                 style: None,
                 input: None,
+                open: None,
             }],
             state: AttentionState::Open,
             created_at: 1,
@@ -1042,9 +1046,9 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
         let seen = w.seen.lock().unwrap();
         assert_eq!(seen.starts.len(), 1);
         assert_eq!(seen.starts[0].input, input);
-        assert_eq!(seen.starts[0].project.id, "p1");
+        assert_eq!(seen.starts[0].project.as_ref().unwrap().id, "p1");
         assert_eq!(
-            seen.starts[0].project.folders,
+            seen.starts[0].project.as_ref().unwrap().folders,
             vec!["/work/app".to_string()]
         );
         assert_eq!(seen.starts[0].order_id, "w-ok");

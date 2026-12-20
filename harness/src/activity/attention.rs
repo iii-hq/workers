@@ -215,6 +215,7 @@ fn action(
         label: label.to_owned(),
         style: style.map(str::to_owned),
         input,
+        open: None,
     }
 }
 

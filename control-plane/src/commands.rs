@@ -45,6 +45,7 @@ pub fn origin_str(origin: Origin) -> &'static str {
         Origin::Local => "local",
         Origin::Agent => "agent",
         Origin::Cloud => "cloud",
+        Origin::Channel => "channel",
     }
 }
 

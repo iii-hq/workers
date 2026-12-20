@@ -523,10 +523,11 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
     let folders = crate::federation::folders_of(ctx, project).await;
     let request = StartRequest {
         kind: kind.to_owned(),
-        project: StartProject {
+        project: Some(StartProject {
             id: project.to_owned(),
             folders,
-        },
+        }),
+        external_id: None,
         input,
         order_id: work_id.to_owned(),
         by: Authority {

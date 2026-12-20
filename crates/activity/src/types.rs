@@ -132,6 +132,14 @@ pub struct RecordContext {
     pub workflow_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_node_id: Option<String>,
+    /// Where the work came from (`console`, `chat`, `terminal`, `slack`, `telegram`,
+    /// `email`, `whatsapp`, `kanban`, `cron`, `cloud`; free text). Only a root
+    /// needs it: the control plane gives a child the value of its root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<String>,
+    /// An opaque id of the origin; it never leaves the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from_ref: Option<String>,
 }
 
 /// What a provider publishes (snapshot and events) and the control plane
@@ -267,7 +275,18 @@ pub struct AttentionInput {
     pub multiple: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// A page of the Console an action opens instead of answering (§1.3 of the
+/// company view): the Console handles it, the control plane never calls
+/// `respond` for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AttentionOpen {
+    pub page_id: String,
+    /// What the page selects (`{pane}` for the tmux page). Local only.
+    #[serde(default)]
+    pub context: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AttentionAction {
     pub id: String,
     pub label: String,
@@ -276,6 +295,20 @@ pub struct AttentionAction {
     pub style: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<AttentionInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<AttentionOpen>,
+}
+
+impl AttentionAction {
+    pub fn new(id: &str, label: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            style: None,
+            input: None,
+            open: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -352,6 +385,10 @@ pub struct KindManifest {
     /// for the input, in the subset [`crate::validate_start_input`] checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_input: Option<Value>,
+    /// `false`: the control plane never offers `adopt` on this kind (an agent
+    /// open in a terminal, shown but not controlled). Absent means adoptable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adoptable: Option<bool>,
 }
 
 impl KindManifest {
@@ -364,7 +401,14 @@ impl KindManifest {
             capabilities: Vec::new(),
             attributes: Vec::new(),
             start_input: None,
+            adoptable: None,
         }
+    }
+
+    /// Declares that the control plane must never offer `adopt` on this kind.
+    pub fn not_adoptable(mut self) -> Self {
+        self.adoptable = Some(false);
+        self
     }
 
     /// Declares that this kind accepts work started from iii cloud.
@@ -419,6 +463,12 @@ pub struct ProviderManifest {
     /// `<p>::activities::start`, when some kind declares `start_input`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    /// `<p>::activities::message`: a message to a running activity (`message` capability).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// `<p>::activities::transcript`: the messages of an activity, text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
     #[serde(default)]
     pub kinds: Vec<KindManifest>,
 }
@@ -435,6 +485,8 @@ impl ProviderManifest {
             respond: None,
             inspect: None,
             start: None,
+            message: None,
+            transcript: None,
             kinds: Vec::new(),
         }
     }
@@ -565,6 +617,9 @@ pub enum Origin {
     Local,
     Agent,
     Cloud,
+    /// The person, answering in a paired channel (Slack, Telegram, WhatsApp,
+    /// e-mail). It only answers approvals and questions.
+    Channel,
 }
 
 /// Who acts (§5.2). `kind` is `user`, `agent`, `cloud_user`, `policy` or
@@ -761,7 +816,14 @@ pub struct StartProject {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StartRequest {
     pub kind: String,
-    pub project: StartProject,
+    /// `None` for a conversation about the whole machine (the Chat's company
+    /// scope); a provider that needs a folder refuses it with `invalid_input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<StartProject>,
+    /// The external id the new activity must take, when the control plane mints
+    /// it before the start (a conversation's session id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
     pub input: Value,
     /// The order's id: the provider's idempotency key (a repeat starts nothing new).
     pub order_id: String,
@@ -772,4 +834,58 @@ pub struct StartRequest {
 pub struct StartResponse {
     /// The new activity's external id; it arrives as any other, by event.
     pub external_id: String,
+}
+
+// --- message and transcript (company view §1.8) --------------------------------
+
+/// The input of `<p>::activities::message`: only the control plane calls it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageRequest {
+    pub external_id: String,
+    /// The idempotency key: a repeat sends nothing new.
+    pub message_id: String,
+    pub text: String,
+    pub by: Authority,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageResponse {
+    /// `completed` or `refused`.
+    pub status: CommandStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The input of `<p>::activities::transcript`: only the control plane calls it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscriptRequest {
+    pub external_id: String,
+    /// Opaque, from a previous answer: only what came after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// 1 to 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// One message of a transcript: the text the person or the agent wrote, and
+/// the ids of the functions called. Never arguments or results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscriptMessage {
+    pub id: String,
+    /// `person` or `agent`.
+    pub role: String,
+    pub text: String,
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscriptResponse {
+    #[serde(default)]
+    pub messages: Vec<TranscriptMessage>,
+    /// Pass as `after` to read on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }

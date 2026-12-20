@@ -4,6 +4,7 @@
 
 pub mod admission;
 pub mod caller;
+pub mod channel;
 pub mod context;
 pub mod ids;
 pub mod process;

@@ -5,8 +5,9 @@
 use crate::caller::{CONTROL_PLANE_REFERENCE, CallerCheck};
 use crate::types::{
     ActivityRecord, AttentionRecord, CommandRequest, CommandResponse, EventOp, InspectRequest,
-    InspectResponse, ProviderEvent, ProviderManifest, RespondRequest, RespondResponse,
-    SnapshotHeader, SnapshotPage, SnapshotRequest, SnapshotResponse, StartRequest, StartResponse,
+    InspectResponse, MessageRequest, MessageResponse, ProviderEvent, ProviderManifest,
+    RespondRequest, RespondResponse, SnapshotHeader, SnapshotPage, SnapshotRequest,
+    SnapshotResponse, StartRequest, StartResponse, TranscriptRequest, TranscriptResponse,
 };
 use iii_sdk::{CallAction, CallRequest, Error, IIIClient, RegisterFunction};
 use std::future::Future;
@@ -41,6 +42,8 @@ pub struct Handlers {
     respond: Option<Handler<RespondRequest, RespondResponse>>,
     inspect: Option<Handler<InspectRequest, InspectResponse>>,
     start: Option<Handler<StartRequest, StartResponse>>,
+    message: Option<Handler<MessageRequest, MessageResponse>>,
+    transcript: Option<Handler<TranscriptRequest, TranscriptResponse>>,
     caller_reference: String,
 }
 
@@ -60,6 +63,8 @@ impl Handlers {
             respond: None,
             inspect: None,
             start: None,
+            message: None,
+            transcript: None,
             caller_reference: CONTROL_PLANE_REFERENCE.to_owned(),
         }
     }
@@ -99,6 +104,28 @@ impl Handlers {
         Fut: Future<Output = Result<StartResponse, Error>> + Send + 'static,
     {
         self.start = Some(handler(f));
+        self
+    }
+
+    /// A message to a running activity (the `message` capability); registers
+    /// `<p>::activities::message` (control-plane only).
+    pub fn message<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(MessageRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<MessageResponse, Error>> + Send + 'static,
+    {
+        self.message = Some(handler(f));
+        self
+    }
+
+    /// The messages of an activity, text and function ids only; registers
+    /// `<p>::activities::transcript` (control-plane only).
+    pub fn transcript<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(TranscriptRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<TranscriptResponse, Error>> + Send + 'static,
+    {
+        self.transcript = Some(handler(f));
         self
     }
 
@@ -159,6 +186,11 @@ impl ProviderRuntime {
         manifest.respond = handlers.respond.as_ref().and_then(|_| fn_id("respond"));
         manifest.inspect = handlers.inspect.as_ref().and_then(|_| fn_id("inspect"));
         manifest.start = handlers.start.as_ref().and_then(|_| fn_id("start"));
+        manifest.message = handlers.message.as_ref().and_then(|_| fn_id("message"));
+        manifest.transcript = handlers
+            .transcript
+            .as_ref()
+            .and_then(|_| fn_id("transcript"));
 
         let runtime = Self {
             inner: Arc::new(Inner {
@@ -259,6 +291,40 @@ impl ProviderRuntime {
                 })
                 .description(
                     "Starts new work sent from iii cloud; only the control plane may call it.",
+                )
+                .metadata(internal_metadata()),
+            );
+        }
+        if let (Some(f), Some(id)) = (handlers.message, manifest.message.clone()) {
+            let (iii, check) = (iii.clone(), check.clone());
+            iii.clone().register_function(
+                id,
+                RegisterFunction::new_async(move |req: MessageRequest| {
+                    let (iii, check, f) = (iii.clone(), check.clone(), f.clone());
+                    async move {
+                        check.require(&iii).await?;
+                        f(req).await
+                    }
+                })
+                .description(
+                    "Sends a message to a running activity; only the control plane may call it.",
+                )
+                .metadata(internal_metadata()),
+            );
+        }
+        if let (Some(f), Some(id)) = (handlers.transcript, manifest.transcript.clone()) {
+            let (iii, check) = (iii.clone(), check.clone());
+            iii.clone().register_function(
+                id,
+                RegisterFunction::new_async(move |req: TranscriptRequest| {
+                    let (iii, check, f) = (iii.clone(), check.clone(), f.clone());
+                    async move {
+                        check.require(&iii).await?;
+                        f(req).await
+                    }
+                })
+                .description(
+                    "The messages of an activity, text only; only the control plane may call it.",
                 )
                 .metadata(internal_metadata()),
             );
@@ -427,6 +493,28 @@ mod tests {
         assert_eq!(
             rt.manifest().start.as_deref(),
             Some("demo::activities::start")
+        );
+        assert_eq!(rt.manifest().message, None);
+
+        let rt = ProviderRuntime::register(
+            &offline(),
+            manifest(),
+            page_handlers()
+                .message(|_r| async {
+                    Ok(MessageResponse {
+                        status: crate::types::CommandStatus::Completed,
+                        reason: None,
+                    })
+                })
+                .transcript(|_r| async { Ok(TranscriptResponse::default()) }),
+        );
+        assert_eq!(
+            rt.manifest().message.as_deref(),
+            Some("demo::activities::message")
+        );
+        assert_eq!(
+            rt.manifest().transcript.as_deref(),
+            Some("demo::activities::transcript")
         );
     }
 

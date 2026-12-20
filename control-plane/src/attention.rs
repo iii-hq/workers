@@ -38,6 +38,7 @@ fn action(id: &str, label: &str, style: Option<&str>) -> AttentionAction {
         label: label.into(),
         style: style.map(str::to_owned),
         input: None,
+        open: None,
     }
 }
 

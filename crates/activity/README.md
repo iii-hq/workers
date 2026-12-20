@@ -19,8 +19,11 @@ registering the same functions and producing the same JSON by hand; the crate is
 | `<p>::activities::command` | if any activity has an action | `stop`, `pause`, ..., `admit` (with `lease_id`) |
 | `<p>::activities::respond` | if it publishes attention items with actions | |
 | `<p>::activities::inspect` | no | local details only |
+| `<p>::activities::start` | if a kind declares `start_input` | `{kind, project?, external_id?, input, order_id, by}`; `project` is absent for a conversation about the whole machine |
+| `<p>::activities::message` | if an activity has the `message` capability | `{external_id, message_id, text, by}` -> `{status: completed\|refused, reason?}`; `message_id` is the idempotency key |
+| `<p>::activities::transcript` | no | `{external_id, after?, limit?}` -> `{messages: [{id, role: person\|agent, text, at, calls?}], cursor?}`; never arguments or results |
 
-`command`, `respond` and `inspect` refuse every caller that is not the worker registering
+`command`, `respond`, `inspect`, `start`, `message` and `transcript` refuse every caller that is not the worker registering
 `control-plane::status` (`CallerCheck`, same check as the harness's `is_registrant`), with `FORBIDDEN`.
 
 The control plane finds providers with `engine::functions::list` (metadata key `iii.activity_provider`,
@@ -40,14 +43,33 @@ The control plane finds providers with `engine::functions::list` (metadata key `
 * Command: `{command_id, activity_id, external_id, kind, action, args, keep_external_ids?, lease_id?, authority}`
   -> `{status: completed|accepted|refused|failed, reason?, message?}`.
 * Respond: `{attention_id, action_id, input?, by: {origin, actor}}`. Inspect: `{activity_id, external_id, kind}` -> `{details}`.
+* `origin` is `local`, `agent`, `cloud` or `channel` (the person answering in a paired channel: approvals and
+  questions only).
+* A kind may say `adoptable: false` (shown, never adopted: an agent open in a terminal). An attention action may
+  carry `open: {page_id, context}`: the Console opens that page, and nobody calls `respond` for it.
 
 ## Execution Context
 
 `ExecutionContext` is the baggage of W3C (`iii.activity.id`, `iii.activity.root`, `iii.project.id`,
-`iii.session.id`, `iii.message.id`, `iii.workflow.run`, `iii.workflow.node`). `current()` reads it,
+`iii.session.id`, `iii.message.id`, `iii.workflow.run`, `iii.workflow.node`, `iii.started_from`,
+`iii.started_from.ref`). `started_from` says where the work came from (`console`, `chat`, `terminal`, `slack`,
+`telegram`, `email`, `whatsapp`, `kanban`, `cron`, `cloud`); only the provider that creates a root writes it in the
+record (`context.started_from`), and the control plane gives children the value of their root. The `ref` is an
+opaque id (a truncated SHA-256 of a channel's thread key, a ticket's activity id, an order id): never text. `current()` reads it,
 `with_context(&ctx, fut)` sets it for `fut`, `spawn(fut)` keeps it (and the invocation scope) across
 `tokio::spawn`, `ctx.child(activity_id)` acts as another activity. Work that outlives the invocation
 must store the context in the provider's own record and restore it with `with_context`.
+
+## Attention channels
+
+`channel` is the contract of a messaging worker that carries "needs you" (Slack, Telegram, WhatsApp, e-mail).
+`channel::register(iii, &ChannelManifest::new("slack", "Slack", "dm"), deliver, withdraw)` registers
+`<c>::attention::deliver` (manifest under `iii.attention_channel` in its metadata) and `<c>::attention::withdraw`,
+both for the control plane only. The control plane sends a `ChannelItem` (a closed list of keys: machine, project,
+kind, severity, the kind's label, the function id of an approval, a question's text only when the channel is set to
+`answer`, actions). The worker calls `channel::pair` with a pairing code (`find_pairing_code`) that arrived through
+the platform's authenticated entry, and `channel::reply` with what the person answered and who they are, as the
+platform proved it.
 
 ## Admission
 

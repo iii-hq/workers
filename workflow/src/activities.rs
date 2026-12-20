@@ -383,9 +383,14 @@ pub async fn start(
     }
     gate.check("workflow::start")
         .map_err(iii_activity::Error::Handler)?;
+    let Some(project) = req.project.as_ref() else {
+        return Err(invalid(
+            "`project` is required: a run works in a project's folder",
+        ));
+    };
     let body = start_body(
         &req.input,
-        req.project.folders.first().map(String::as_str),
+        project.folders.first().map(String::as_str),
         &req.order_id,
     )
     .map_err(invalid)?;
@@ -405,7 +410,7 @@ pub async fn start(
     }
     // The run is the person's: no parent, so none of the caller's context is stored.
     let started = iii_activity::with_context(
-        &order_context(&req.project.id),
+        &order_context(&project.id),
         crate::functions::start::handle_order(deps, request, default),
     )
     .await

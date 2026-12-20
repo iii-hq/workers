@@ -1263,10 +1263,11 @@ async fn a_workflow_sent_from_iii_cloud_runs_its_nodes_on_the_machines_default_m
     gate.open();
     let order = |id: &str, nodes: Value| iii_activity::StartRequest {
         kind: "workflow.run".into(),
-        project: iii_activity::StartProject {
+        project: Some(iii_activity::StartProject {
             id: "prj_1".into(),
             folders: vec!["/tmp/prj_1".into()],
-        },
+        }),
+        external_id: None,
         input: json!({ "definition": { "nodes": nodes } }),
         order_id: id.into(),
         by: iii_activity::Authority::local_user(),
@@ -2753,10 +2754,11 @@ async fn a_run_started_from_cloud_stores_its_project_and_has_no_parent() {
     let (host, deps) = workflow_host(&engine.url);
     let order = |order_id: &str| iii_activity::StartRequest {
         kind: workflow::activities::KIND_RUN.into(),
-        project: iii_activity::StartProject {
+        project: Some(iii_activity::StartProject {
             id: "prj_7".into(),
             folders: vec!["/projects/app".into()],
-        },
+        }),
+        external_id: None,
         input: json!({ "definition": { "nodes": { "a": { "task": "t", "model": "m" } } } }),
         order_id: order_id.into(),
         by: iii_activity::Authority::local_user(),

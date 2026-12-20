@@ -203,6 +203,7 @@ pub fn build_record(session_id: &str, facts: &Facts, waiting: Waiting) -> Activi
         project_id: context::project_id(&facts.metadata),
         workflow_run_id: creator.workflow_run_id,
         workflow_node_id: creator.workflow_node_id,
+        ..Default::default()
     };
 
     let (state, reason) = observed(&facts.status, facts.status_reason.as_deref(), waiting);

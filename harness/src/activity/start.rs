@@ -141,15 +141,19 @@ fn send_of(
         .as_deref()
         .and_then(|level| serde_json::from_value::<ThinkingLevel>(json!(level)).ok());
     let mut metadata = serde_json::Map::new();
-    metadata.insert(
-        crate::projects::METADATA_KEY.into(),
-        Value::String(request.project.id.clone()),
-    );
+    // Without a project (a conversation about the whole machine) the session
+    // has no project and no folder of its own.
+    if let Some(project) = &request.project {
+        metadata.insert(
+            crate::projects::METADATA_KEY.into(),
+            Value::String(project.id.clone()),
+        );
+    }
     // The project's first folder is where the session works.
     let fs_scope = request
         .project
-        .folders
-        .first()
+        .as_ref()
+        .and_then(|project| project.folders.first())
         .map(|folder| crate::types::turn::fs_scope_metadata(folder));
     Ok(SendRequest {
         session_id: None,
@@ -200,10 +204,11 @@ mod tests {
     fn order(input: Value, folders: &[&str]) -> StartRequest {
         StartRequest {
             kind: KIND.into(),
-            project: StartProject {
+            project: Some(StartProject {
                 id: "prj_1".into(),
                 folders: folders.iter().map(|f| (*f).to_owned()).collect(),
-            },
+            }),
+            external_id: None,
             input,
             order_id: "ord_9".into(),
             by: Authority::local_user(),

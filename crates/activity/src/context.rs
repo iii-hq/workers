@@ -30,8 +30,15 @@ pub const BAGGAGE_SESSION_ID: &str = "iii.session.id";
 pub const BAGGAGE_TURN_ID: &str = "iii.message.id";
 pub const BAGGAGE_WORKFLOW_RUN: &str = "iii.workflow.run";
 pub const BAGGAGE_WORKFLOW_NODE: &str = "iii.workflow.node";
+/// Where the work came from (`console`, `chat`, `terminal`, `slack`, `telegram`,
+/// `email`, `whatsapp`, `kanban`, `cron`, `cloud`; free text). Set by whoever
+/// creates a root, passed on by the rest.
+pub const BAGGAGE_STARTED_FROM: &str = "iii.started_from";
+/// An opaque id of the origin (a hash of a thread key, the id of a ticket's
+/// activity, an order id): never a name, a number or an address.
+pub const BAGGAGE_STARTED_FROM_REF: &str = "iii.started_from.ref";
 
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 9] = [
     BAGGAGE_ACTIVITY_ID,
     BAGGAGE_ACTIVITY_ROOT,
     BAGGAGE_PROJECT_ID,
@@ -39,6 +46,8 @@ const KEYS: [&str; 7] = [
     BAGGAGE_TURN_ID,
     BAGGAGE_WORKFLOW_RUN,
     BAGGAGE_WORKFLOW_NODE,
+    BAGGAGE_STARTED_FROM,
+    BAGGAGE_STARTED_FROM_REF,
 ];
 
 /// The baggage keys of §2.1 as a struct. Every field is optional; stored in
@@ -60,6 +69,12 @@ pub struct ExecutionContext {
     pub workflow_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_node_id: Option<String>,
+    /// Where the work came from (`iii.started_from`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<String>,
+    /// An opaque id of the origin (`iii.started_from.ref`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from_ref: Option<String>,
 }
 
 impl ExecutionContext {
@@ -79,10 +94,12 @@ impl ExecutionContext {
             turn_id: take(BAGGAGE_TURN_ID),
             workflow_run_id: take(BAGGAGE_WORKFLOW_RUN),
             workflow_node_id: take(BAGGAGE_WORKFLOW_NODE),
+            started_from: take(BAGGAGE_STARTED_FROM),
+            started_from_ref: take(BAGGAGE_STARTED_FROM_REF),
         }
     }
 
-    fn entries(&self) -> [(&'static str, Option<&str>); 7] {
+    fn entries(&self) -> [(&'static str, Option<&str>); 9] {
         [
             (BAGGAGE_ACTIVITY_ID, self.activity_id.as_deref()),
             (BAGGAGE_ACTIVITY_ROOT, self.root_activity_id.as_deref()),
@@ -91,6 +108,8 @@ impl ExecutionContext {
             (BAGGAGE_TURN_ID, self.turn_id.as_deref()),
             (BAGGAGE_WORKFLOW_RUN, self.workflow_run_id.as_deref()),
             (BAGGAGE_WORKFLOW_NODE, self.workflow_node_id.as_deref()),
+            (BAGGAGE_STARTED_FROM, self.started_from.as_deref()),
+            (BAGGAGE_STARTED_FROM_REF, self.started_from_ref.as_deref()),
         ]
     }
 
@@ -119,7 +138,16 @@ impl ExecutionContext {
             project_id: self.project_id.clone(),
             workflow_run_id: self.workflow_run_id.clone(),
             workflow_node_id: self.workflow_node_id.clone(),
+            started_from: self.started_from.clone(),
+            started_from_ref: self.started_from_ref.clone(),
         }
+    }
+
+    /// The same context with the origin set, for whoever creates a root.
+    pub fn started_from(mut self, origin: &str, reference: Option<&str>) -> Self {
+        self.started_from = Some(origin.to_owned());
+        self.started_from_ref = reference.map(str::to_owned);
+        self
     }
 
     /// True when no key is set.
@@ -129,7 +157,7 @@ impl ExecutionContext {
 }
 
 /// Runs `fut` with `ctx` as the baggage of the Execution Context: every call
-/// `fut` makes carries it. The seven keys are set exactly as `ctx` says (a
+/// `fut` makes carries it. The nine keys are set exactly as `ctx` says (a
 /// field that is `None` removes the key for the scope of `fut`); any other
 /// baggage and the trace context are kept. Nothing leaks to the caller's scope.
 pub async fn with_context<F: Future>(ctx: &ExecutionContext, fut: F) -> F::Output {
@@ -175,6 +203,8 @@ mod tests {
             turn_id: Some("t_1".into()),
             workflow_run_id: Some("r_1".into()),
             workflow_node_id: Some("build".into()),
+            started_from: Some("slack".into()),
+            started_from_ref: Some("9f86d081884c7d659a2feaa0c55ad015".into()),
         }
     }
 
@@ -208,6 +238,23 @@ mod tests {
         assert_eq!(entries["iii.message.id"], "t_1");
         assert_eq!(entries["iii.workflow.run"], "r_1");
         assert_eq!(entries["iii.workflow.node"], "build");
+        assert_eq!(entries["iii.started_from"], "slack");
+        assert_eq!(
+            entries["iii.started_from.ref"],
+            "9f86d081884c7d659a2feaa0c55ad015"
+        );
+    }
+
+    #[test]
+    fn the_origin_reaches_the_record_and_a_child_keeps_it() {
+        let ctx = ExecutionContext::default().started_from("kanban", Some("a:ticket"));
+        let record = ctx.record_context();
+        assert_eq!(record.started_from.as_deref(), Some("kanban"));
+        assert_eq!(record.started_from_ref.as_deref(), Some("a:ticket"));
+        let child = ctx.child("b");
+        assert_eq!(child.started_from.as_deref(), Some("kanban"));
+        let plain = ExecutionContext::default().started_from("console", None);
+        assert_eq!(plain.started_from_ref, None);
     }
 
     #[tokio::test]

@@ -120,6 +120,8 @@ pub fn start_request(req: &StartRequest) -> Result<crate::functions::types::Exec
     };
     let folder = req
         .project
+        .as_ref()
+        .ok_or("`project` is required: a job runs in a project's folder")?
         .folders
         .first()
         .ok_or("the project has no folder to run in")?;
@@ -159,6 +161,11 @@ async fn start(
     config: &ConfigSource,
     req: StartRequest,
 ) -> Result<StartResponse, iii_activity::Error> {
+    let Some(project) = req.project.as_ref() else {
+        return Err(invalid(
+            "`project` is required: a job runs in a project's folder",
+        ));
+    };
     let request = start_request(&req).map_err(invalid)?;
     let external_id = job_id_of(&req.order_id);
     if jobs::get(&external_id).await.is_some() {
@@ -166,7 +173,7 @@ async fn start(
     }
     let cfg = config().await;
     let started = iii_activity::with_context(
-        &order_context(&req.project.id),
+        &order_context(&project.id),
         crate::functions::exec_bg::start_for_person(cfg, request),
     )
     .await;
@@ -488,10 +495,11 @@ mod tests {
     fn order(input: serde_json::Value, folders: Vec<String>, order_id: &str) -> StartRequest {
         StartRequest {
             kind: KIND_JOB.into(),
-            project: iii_activity::StartProject {
+            project: Some(iii_activity::StartProject {
                 id: "prj_1".into(),
                 folders,
-            },
+            }),
+            external_id: None,
             input,
             order_id: order_id.into(),
             by: iii_activity::Authority::local_user(),
