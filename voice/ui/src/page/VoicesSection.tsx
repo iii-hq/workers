@@ -74,6 +74,7 @@ export function VoicesSection({
   const [newLanguage, setNewLanguage] = useState('')
   const [speed, setSpeed] = useState('')
   const speedDirty = useRef(false)
+  const lastFailure = useRef<string | null>(null)
   const { models } = useRouterSpeechModels(host.iii, 'tts', true)
   const playback = useBrowserPlayback()
 
@@ -81,7 +82,8 @@ export function VoicesSection({
   const load = useCallback(async () => {
     try {
       const next = await speechSettings(host.iii)
-      setSettings(next)
+      // Reads can finish out of order; an older record never replaces a newer one.
+      setSettings((current) => (current && next.version < current.version ? current : next))
       if (!speedDirty.current) setSpeed(String(next.speed))
       setLoadError(null)
       return true
@@ -104,16 +106,28 @@ export function VoicesSection({
     void load()
   })
 
+  // While a preset is open, a change elsewhere that leaves it as it was moves
+  // the editor to the new version; one that changed it is pointed out.
+  const editingPreset = editing && editing.id !== null ? (settings?.presets[editing.id] ?? null) : undefined
+  const editingStale =
+    editing !== null && editingPreset !== undefined && JSON.stringify(editingPreset) !== JSON.stringify(editing.preset)
+  useEffect(() => {
+    if (!editing || !settings || editingStale || settings.version <= editing.version) return
+    setEditing({ ...editing, version: settings.version })
+  }, [editing, settings, editingStale])
+
   // Every write reads the record again, also after a refused write, so the
   // page never edits a stale copy; the controls wait for that read.
   const write = async (work: Promise<unknown>, done: string) => {
     setBusy(true)
     onNotice(null)
     let failure: string | null = null
+    lastFailure.current = null
     try {
       await work
     } catch (err) {
       failure = errorMessage(err)
+      lastFailure.current = failure
     }
     const reloaded = await load()
     if (failure === null && reloaded) onNotice({ kind: 'success', text: done })
@@ -174,6 +188,7 @@ export function VoicesSection({
         models={models}
         voices={voices}
         busy={busy}
+        notice={editingStale ? 'This preset changed elsewhere since it was opened; Cancel and edit it again.' : null}
         onCancel={() => setEditing(null)}
         onSave={(id, preset) =>
           void write(savePreset(host.iii, id, preset, editing.version), `${presetName(id, preset)} is saved.`).then(
@@ -235,6 +250,11 @@ export function VoicesSection({
                         {preset.fallback === 'fail' ? <StatusBadge tone="off">Never falls back</StatusBadge> : null}
                       </span>
                       <span className="voice-row-hint">{chainSummary(preset)}</span>
+                      {reads.length > 0 ? (
+                        <span id={`voice-preset-${id}-in-use`} className="voice-row-hint">
+                          Assign {reads.map(languageName).join(', ')} another preset to remove it.
+                        </span>
+                      ) : null}
                       <span className="voice-row-hint">
                         <span className="voice-mono">{id}</span>
                         {preset.tags ? ` · ${preset.tags.tag} before each ${preset.tags.placement}` : ''}
@@ -281,7 +301,7 @@ export function VoicesSection({
                         className="voice-model-remove"
                         aria-label={`Remove ${presetName(id, preset)}`}
                         disabled={busy || reads.length > 0}
-                        title={reads.length > 0 ? 'Assign its languages another preset first' : undefined}
+                        aria-describedby={reads.length > 0 ? `voice-preset-${id}-in-use` : undefined}
                         onClick={() => setRemoving(id)}
                       >
                         <Trash2 /> Remove
@@ -410,8 +430,9 @@ export function VoicesSection({
               onSubmit={(event) => {
                 event.preventDefault()
                 if (speedValue !== null && speedValue !== settings.speed) {
-                  speedDirty.current = false
-                  void saveRecord({ ...settings, speed: speedValue }, `Voices read at ${speedValue}×.`)
+                  void saveRecord({ ...settings, speed: speedValue }, `Voices read at ${speedValue}×.`).then((ok) => {
+                    if (ok) speedDirty.current = false
+                  })
                 }
               }}
             >
@@ -470,7 +491,7 @@ export function VoicesSection({
         onConfirm={async () => {
           if (!removing) return
           const ok = await write(removePreset(host.iii, removing, settings.version), 'The preset is removed.')
-          if (!ok) throw new Error('The preset was not removed; see the notice above.')
+          if (!ok) throw new Error(lastFailure.current ?? 'The preset was not removed.')
           setRemoving(null)
         }}
       />
@@ -492,7 +513,7 @@ export function VoicesSection({
           if (!removingLanguage) return
           const tag = removingLanguage
           const ok = await saveRecord(withoutLanguage(settings, tag), `${languageName(tag)} is removed.`)
-          if (!ok) throw new Error('The language was not removed; see the notice above.')
+          if (!ok) throw new Error(lastFailure.current ?? 'The language was not removed.')
           setRemovingLanguage(null)
         }}
       />

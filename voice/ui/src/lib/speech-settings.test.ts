@@ -44,6 +44,7 @@ const voices = [
   { provider: 'edge', model: 'edge', id: 'Andrew', name: 'Andrew', gender: 'male', languages: ['en-US'] },
   { provider: 'edge', model: 'edge', id: 'Katja', name: 'Katja', languages: ['de-DE'] },
   { provider: 'elevenlabs', model: 'eleven_v3', id: 'v1', name: 'Rachel' },
+  { provider: 'elevenlabs', id: 'v2', name: 'Any model' },
 ]
 
 describe('speech settings edits', () => {
@@ -145,6 +146,8 @@ describe('router voices', () => {
   it('offers the voices of the entry model, its current voice and the provider default', () => {
     expect(voiceOptions(voices, 'edge::edge', '').map((o) => o.value)).toEqual(['', 'Andrew', 'Katja'])
     expect(voiceOptions(voices, 'eleven_v3', 'custom').map((o) => o.value)).toEqual(['', 'v1', 'custom'])
+    // A voice tied to no model belongs to every model of its provider, when the provider is named.
+    expect(voiceOptions(voices, 'elevenlabs::eleven_v3', '').map((o) => o.value)).toEqual(['', 'v1', 'v2'])
     // A named provider only gets its own voices, even when another provider has a model of that name.
     const shared = [...voices, { provider: 'other', model: 'edge', id: 'X', name: 'X' }]
     expect(voiceOptions(shared, 'edge::edge', '').map((o) => o.value)).toEqual(['', 'Andrew', 'Katja'])
@@ -153,7 +156,7 @@ describe('router voices', () => {
 
   it('reads either reply shape and says when the router has no voice list', async () => {
     const list = vi.fn().mockResolvedValue(voices)
-    expect(await routerVoices({ call: list } as unknown as ExtensionIii)).toHaveLength(3)
+    expect(await routerVoices({ call: list } as unknown as ExtensionIii)).toHaveLength(4)
     const wrapped = vi.fn().mockResolvedValue({ voices: voices.slice(0, 1) })
     expect(await routerVoices({ call: wrapped } as unknown as ExtensionIii)).toHaveLength(1)
     const missing = vi.fn().mockRejectedValue(new Error('function_not_found'))

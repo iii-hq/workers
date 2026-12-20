@@ -44,7 +44,8 @@ export interface SpeechSettings {
 /** One voice as `router::voices::list` describes it. */
 export interface RouterVoice {
   provider: string
-  model: string
+  /** Absent when the voice is not tied to one model of its provider. */
+  model?: string
   id: string
   name: string
   languages?: string[]
@@ -94,20 +95,27 @@ export async function routerVoices(iii: ExtensionIii): Promise<RouterVoice[] | n
 }
 
 /** The router form of a voice's model, as chain entries name it. */
-export function voiceModel(voice: Pick<RouterVoice, 'provider' | 'model'>): string {
+export function voiceModel(voice: Pick<RouterVoice, 'provider' | 'model'>): string | null {
+  if (!voice.model) return null
   return voice.model.includes('::') ? voice.model : `${voice.provider}::${voice.model}`
 }
 
-/** Whether `voice` belongs to `model`: the same `provider::model`, or the same bare model id. */
+/**
+ * Whether `voice` belongs to `model`: the same `provider::model`, or the same
+ * bare model id; a voice tied to no model belongs to every model of its
+ * provider named with it.
+ */
 export function voiceMatches(voice: RouterVoice, model: string): boolean {
   const trimmed = model.trim()
+  if (!voice.model) return providerOf(trimmed) !== '' && providerOf(trimmed) === voice.provider
   return trimmed.includes('::') ? voiceModel(voice) === trimmed : voice.model === trimmed
 }
 
 /** The voices of one chain entry's model, its current voice kept, the provider's default first. */
 export function voiceOptions(voices: readonly RouterVoice[], model: string, current: string): Option[] {
+  const seen = new Set<string>()
   const options: Option[] = voices
-    .filter((v) => voiceMatches(v, model))
+    .filter((v) => voiceMatches(v, model) && !seen.has(v.id) && Boolean(seen.add(v.id)))
     .map((v) => ({
       value: v.id,
       label: v.name || v.id,

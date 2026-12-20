@@ -55,7 +55,8 @@ interface Row {
 
 /** The entry as it is saved: provider settings stay only while the provider does. */
 function settled({ entry, original }: Row): ChainEntry {
-  if (!entry.settings || !original || providerOf(entry.model) === providerOf(original.model)) return entry
+  const from = original ? providerOf(original.model) : ''
+  if (!entry.settings || from === '' || providerOf(entry.model) === from) return entry
   return { ...entry, settings: undefined }
 }
 
@@ -66,6 +67,7 @@ export function PresetEditor({
   models,
   voices,
   busy,
+  notice,
   onSave,
   onCancel,
 }: {
@@ -77,6 +79,8 @@ export function PresetEditor({
   /** `undefined` while loading, `null` when the router lists no voices. */
   voices: RouterVoice[] | null | undefined
   busy: boolean
+  /** Why saving would be refused, when the record moved on. */
+  notice: string | null
   onSave: (id: string, preset: Preset) => void
   onCancel: () => void
 }) {
@@ -154,8 +158,10 @@ export function PresetEditor({
               ))}
             </datalist>
             <ol className="voice-chain" aria-label="Voices, in order">
-              {rows.map(({ key, entry }, index) => {
-                const settingsCount = Object.keys(entry.settings ?? {}).length
+              {rows.map((row, index) => {
+                const { key, entry } = row
+                const kept = Object.keys(settled(row).settings ?? {})
+                const dropped = Object.keys(entry.settings ?? {}).length - kept.length
                 const label = `voice ${index + 1}`
                 const known = Array.isArray(voices) && voices.some((v) => voiceMatches(v, entry.model))
                 const pickable = known && entry.where !== 'device'
@@ -232,10 +238,16 @@ export function PresetEditor({
                         <X />
                       </IconButton>
                     </span>
-                    {settingsCount > 0 ? (
+                    {kept.length > 0 ? (
                       <span className="voice-row-hint voice-chain-note">
-                        Keeps {settingsCount} provider setting{settingsCount === 1 ? '' : 's'}:{' '}
-                        <span className="voice-mono">{Object.keys(entry.settings ?? {}).join(', ')}</span>
+                        Keeps {kept.length} provider setting{kept.length === 1 ? '' : 's'}:{' '}
+                        <span className="voice-mono">{kept.join(', ')}</span>
+                      </span>
+                    ) : null}
+                    {dropped > 0 ? (
+                      <span className="voice-row-hint voice-chain-note">
+                        Another provider: its {dropped} provider setting{dropped === 1 ? '' : 's'} will be dropped on
+                        save.
                       </span>
                     ) : null}
                   </li>
@@ -301,6 +313,11 @@ export function PresetEditor({
           </span>
         </Fact>
       </Facts>
+      {notice ? (
+        <p className="voice-panel-note" role="alert">
+          {notice}
+        </p>
+      ) : null}
       {problem ? (
         <p id={`${formId}-problem`} className="voice-panel-note" role="status">
           {problem}
