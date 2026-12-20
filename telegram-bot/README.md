@@ -150,51 +150,48 @@ The worker is a channel for the control plane's "needs you" (an approval or a
 question that waits for the person). It registers
 `telegram-bot::attention::deliver` and `telegram-bot::attention::withdraw`
 (callable only by the control plane), with the channel manifest in the first
-one's metadata. The channel id is `telegram` (label "Telegram", pairing by
-private message): that is the id the control plane, `started_from` and the
-Console use, while the functions keep this worker's `telegram-bot::` prefix.
+one's metadata. The channel id is `telegram` (label "Telegram", pairing
+`message`): that is the id the control plane, `started_from` and the Console use,
+while the functions keep this worker's `telegram-bot::` prefix.
 
-- **Pairing.** The person asks the control plane for a code (`iii-XXXX-XXXX`) and
-  sends it to the bot in a private chat. A private message that carries a code is
-  never a harness turn: the worker calls `control-plane::channels::pair` with the
-  sender Telegram reported, `from.id`, and a label (`@username`, else the first
-  name), and answers with the machine's name, or says the code did not work and
-  where to get another. A code in a group is not a pairing.
-- **Delivery.** `deliver` sends a message to the private chat with the paired
-  person (the chat id is their `from.id`), with an inline keyboard whose
-  `callback_data` is `i:<action>:<item_ref>` (`a` approve, `d` deny, `x` dismiss,
-  `o<n>` the question's n-th option). Telegram caps `callback_data` at 64 bytes:
-  an item whose reference does not fit is refused with `item_ref_too_long`, never
-  cut. The message shows only what the control plane's item carries: the machine,
-  the project (or "Other work"), the kind's label, the function id of an approval,
-  and the question's text and options when the channel is set to answer.
+- **Where it sends.** No code. The worker calls `control-plane::channels::pair`
+  with `{channel: "telegram", sender: {id: <chat id>, label}}` when a chat sends
+  `/start` (every time, in a private chat or a group; the label is `@username`,
+  else the first name, or the group's title) and on the first message a private
+  chat sends while the worker has no destination yet (kept in the worker's own
+  state; the next message asks again if the control plane did not take it). The
+  newest call wins. The bot answers "Linked to <machine>." with the machine's
+  name from the response. `/start` still starts a session as before.
+- **Delivery.** `deliver` sends a message to that chat, with an inline keyboard
+  whose `callback_data` is `i:<action>:<item_ref>` (`a` approve, `d` deny, `x`
+  dismiss, `o<n>` the question's n-th option). Telegram caps `callback_data` at 64
+  bytes: an item whose reference does not fit is refused with `item_ref_too_long`,
+  never cut. The message shows the machine, the project (or "Other work"), the
+  kind's label, the function id of an approval, and every question's text and
+  options. Every project goes to the channel.
 - **Answers.** A button press, or a text message that replies to the item's
   message (`reply_to_message`), goes to `control-plane::channels::reply` with the
-  sender's `from.id` and `verified: true`. When it is refused, the person gets a
-  short note that names nothing of the item.
+  sender's `from.id`, `verified: true` and a `label` (`@username`, else the first
+  name). Anybody in the chat may answer. A refusal is told in a short note that
+  names nothing of the item: already closed, an option that does not exist, an
+  answer the item does not take, or a failure.
 - **Withdrawal.** `withdraw` edits the message to "Approved in the Console.",
   "Answered in Slack.", and so on, and takes the keyboard away.
 - **Webhook needs its secret.** `from.id` proves who wrote only when the update
   came from Telegram. With the `webhook` adapter, `updates.webhook.config.secret`
   is mandatory for the channel: without it `deliver` answers
-  `webhook_secret_required`, a pairing code is not read (the bot says why) and a
-  press on an item's button is not an answer. Long polling needs nothing more.
-- **Session chats.** Once a person is paired, the approval buttons in the chats of
-  harness sessions (`a:`, `d:`, `w:`) accept only that person (the sender of the
-  last accepted pairing, refreshed by every `deliver`); unpaired, they accept
-  anyone, as before. Unpairing in the Console does not reach the worker, so the
-  buttons stay tied to the last paired person until a new pairing. An approval
-  resolved somewhere else already edits its prompt and removes its buttons.
+  `webhook_secret_required`, `/start` does not say where to send (the bot says
+  why) and a press on an item's button is not an answer. Long polling needs
+  nothing more.
+- **Session chats.** The approval buttons in the chats of harness sessions (`a:`,
+  `d:`, `w:`) accept anybody in the chat. An approval resolved somewhere else
+  already edits its prompt and removes its buttons.
 - **Status, link and more kinds.** `telegram-bot::attention::status` answers
   `{ready, account}` (the bot's @name); `telegram-bot::origin::link {ref}` answers the
   `url` of the thread or conversation that started a session (no url for an
   unknown ref; it never leaves the machine). Both are declared in the manifest as
   `status` and `link`. `terminal_wait` and `test` items are drawn without buttons.
-  A question at the default `notify` level arrives with no text and no buttons
-  ("... asks you something. Answer it on <machine> or in iii cloud."); a reply to
-  it is told how to turn answers on. A message ends "Approved by you", "You
-  answered <answer>" or "Answered on <where>". Every refusal of someone else reads
-  "Only the owner of this machine can answer. Nothing was approved."
+  A message ends "Approved by you", "You answered <answer>" or "Answered on <where>".
 - **Where sessions come from.** The `harness::send` that opens a session carries
   `iii.started_from=telegram` and `iii.started_from.ref`, the first 16 bytes of
   the SHA-256 of `chat:{id}` as 32 hex characters.

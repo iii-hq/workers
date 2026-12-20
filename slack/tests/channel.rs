@@ -26,8 +26,10 @@ use slack::deps::Deps;
 use slack::types::{EventCallback, InteractionPayload};
 use support::standin::{self, Request, Response, StandIn};
 
-/// The person the fake control plane has paired.
-const PAIRED: &str = "T1:UANA";
+/// The channel the app posts to (the person's DM).
+const DEST: &str = "D1";
+/// A person of the workspace, as the control plane names them.
+const ANA: &str = "T1:UANA";
 
 #[derive(Clone, Debug)]
 struct Call {
@@ -88,6 +90,12 @@ impl Rig {
 async fn rig(pair_ok: bool) -> Rig {
     let slack = standin::start(|r| match r.path.as_str() {
         "/api/conversations.open" => Response::json(json!({ "ok": true, "channel": { "id": "D1" } })),
+        "/api/conversations.info" => {
+            Response::json(json!({ "ok": true, "channel": { "id": "C7", "name": "alerts" } }))
+        }
+        "/api/auth.test" => Response::json(
+            json!({ "ok": true, "team": "Acme", "team_id": "T1", "user_id": "UINST" }),
+        ),
         "/api/chat.postMessage" => Response::json(json!({ "ok": true, "ts": "100.1" })),
         "/api/users.info" => Response::json(
             json!({ "ok": true, "user": { "name": "ana.s", "profile": { "display_name": "ana" } } }),
@@ -135,16 +143,11 @@ async fn rig(pair_ok: bool) -> Rig {
             } else {
                 json!({ "paired": false })
             }),
-            "control-plane::channels::reply" => {
-                let applied = data["sender"]["id"] == PAIRED && data["sender"]["verified"] == true;
-                Ok(if data["item_ref"] == "r_notify" {
-                    json!({ "result": "refused", "reason": "level" })
-                } else if applied {
-                    json!({ "result": "applied" })
-                } else {
-                    json!({ "result": "refused", "reason": "not_paired" })
-                })
-            }
+            "control-plane::channels::reply" => Ok(if data["item_ref"] == "r_closed" {
+                json!({ "result": "refused", "reason": "item_closed" })
+            } else {
+                json!({ "result": "applied" })
+            }),
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
             }
@@ -214,7 +217,7 @@ fn approval(item_ref: &str) -> DeliverRequest {
             created_at: 1,
         },
         to: DeliverTo {
-            sender_id: PAIRED.into(),
+            sender_id: DEST.into(),
         },
     }
 }
@@ -261,19 +264,18 @@ async fn settle() {
 }
 
 #[tokio::test]
-async fn a_delivered_item_is_a_dm_with_buttons_and_remembers_who_it_went_to() {
+async fn a_delivered_item_is_a_message_in_the_channel_with_buttons() {
     let rig = rig(true).await;
     let answer = channel::deliver(&rig.deps, approval("r_1")).await;
     assert!(answer.delivered, "{answer:?}");
 
-    assert_eq!(rig.slack_calls("conversations.open")[0]["users"], "UANA");
+    assert!(rig.slack_calls("conversations.open").is_empty());
     let posted = &rig.slack_calls("chat.postMessage")[0];
     assert_eq!(posted["channel"], "D1");
     let blocks = serde_json::to_string(&posted["blocks"]).unwrap();
     assert!(blocks.contains("github::pr::create") && blocks.contains("my-app"));
     assert!(blocks.contains("\"value\":\"r_1\"") && blocks.contains("iii_approve"));
     assert!(!blocks.contains("Which branch"), "nothing outside the item");
-    assert_eq!(rig.stored("channel:sender"), Some(json!(PAIRED)));
     assert!(rig.stored("channel:item:r_1").is_some());
 }
 
@@ -281,7 +283,7 @@ async fn a_delivered_item_is_a_dm_with_buttons_and_remembers_who_it_went_to() {
 async fn a_delivery_to_nobody_is_refused_with_a_reason() {
     let rig = rig(true).await;
     let mut request = approval("r_1");
-    request.to.sender_id = "garbage".into();
+    request.to.sender_id = " ".into();
     let answer = channel::deliver(&rig.deps, request).await;
     assert!(!answer.delivered);
     assert_eq!(answer.reason.as_deref(), Some("bad_sender"));
@@ -325,75 +327,125 @@ async fn withdrawing_takes_the_buttons_away_and_says_where() {
     assert_eq!(rig.slack_calls("chat.update").len(), 1);
 }
 
-#[tokio::test]
-async fn a_code_in_a_dm_pairs_the_sender_slack_proved_and_the_bot_confirms() {
-    let rig = rig(true).await;
-    slack::dispatch::process_event(
-        &rig.deps,
-        message("UANA", "here: iii-ab12-cd34", "1.1", None),
-    )
-    .await;
+fn with_config(rig: &Rig, edit: impl FnOnce(&mut WorkerConfig)) {
+    let mut cfg = (*futures_cfg(rig)).clone();
+    edit(&mut cfg);
+    *rig.deps.config.try_write().unwrap() = Arc::new(cfg);
+}
 
+fn futures_cfg(rig: &Rig) -> Arc<WorkerConfig> {
+    rig.deps.config.try_read().unwrap().clone()
+}
+
+#[tokio::test]
+async fn the_configured_channel_is_where_the_app_posts_and_it_says_so_once() {
+    let rig = rig(true).await;
+    with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
+    assert_eq!(
+        channel::announce(&rig.deps, true).await,
+        channel::Announced::Said
+    );
     let pairs = rig.calls_of("control-plane::channels::pair");
-    assert_eq!(pairs.len(), 1);
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "slack", "code": "iii-AB12-CD34",
-                "sender": { "id": "T1:UANA", "label": "@ana" } })
+        json!({ "channel": "slack", "sender": { "id": "C7", "label": "#alerts" } })
     );
     let said = &rig.slack_calls("chat.postMessage")[0];
+    assert_eq!(said["channel"], "C7");
     assert!(
         said["text"]
             .as_str()
             .unwrap()
-            .contains("Paired with Work laptop")
+            .contains("Linked to Work laptop")
     );
-    assert_eq!(rig.stored("channel:sender"), Some(json!("T1:UANA")));
-    assert!(
-        rig.calls_of("harness::send").is_empty(),
-        "a code never starts a turn"
+    assert_eq!(rig.stored("channel:sender"), Some(json!("C7")));
+
+    // At start again: it says it, without a second confirmation.
+    channel::announce(&rig.deps, true).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 2);
+    assert_eq!(rig.slack_calls("chat.postMessage").len(), 1);
+    // Nothing changed: nothing is said.
+    channel::announce(&rig.deps, false).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 2);
+
+    // The channel changes: it says the new one and confirms there.
+    with_config(&rig, |cfg| cfg.default_channel = Some("C8".into()));
+    channel::announce(&rig.deps, false).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 3);
+    assert_eq!(rig.slack_calls("chat.postMessage").len(), 2);
+}
+
+#[tokio::test]
+async fn without_a_channel_the_installers_dm_is_where_it_posts() {
+    let rig = rig(true).await;
+    with_config(&rig, |cfg| cfg.user_token = Some("xoxp-installer".into()));
+    assert_eq!(
+        channel::announce(&rig.deps, true).await,
+        channel::Announced::Said
+    );
+    assert_eq!(rig.slack_calls("conversations.open")[0]["users"], "UINST");
+    let pairs = rig.calls_of("control-plane::channels::pair");
+    assert_eq!(
+        pairs[0].data,
+        json!({ "channel": "slack", "sender": { "id": "D1", "label": "@ana" } })
     );
 }
 
 #[tokio::test]
-async fn a_code_that_does_not_work_says_so_and_where_to_get_another() {
+async fn a_control_plane_that_does_not_take_the_channel_leaves_nothing_remembered() {
     let rig = rig(false).await;
-    slack::dispatch::process_event(&rig.deps, message("UANA", "iii-AB12-CD34", "1.1", None)).await;
-    let said = rig.slack_calls("chat.postMessage")[0]["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        said.contains("did not work") && said.contains("Sharing > Channels"),
-        "{said}"
+    with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
+    assert_eq!(
+        channel::announce(&rig.deps, true).await,
+        channel::Announced::NoTarget
     );
     assert_eq!(rig.stored("channel:sender"), None);
 }
 
 #[tokio::test]
-async fn another_persons_click_is_refused_and_only_they_are_told() {
+async fn with_a_bot_token_alone_the_first_dm_is_where_it_posts() {
+    let rig = rig(true).await;
+    assert_eq!(
+        channel::announce(&rig.deps, true).await,
+        channel::Announced::NoTarget
+    );
+    slack::dispatch::process_event(&rig.deps, message("UANA", "hello", "1.1", None)).await;
+    let pairs = rig.calls_of("control-plane::channels::pair");
+    assert_eq!(
+        pairs[0].data,
+        json!({ "channel": "slack", "sender": { "id": "D1", "label": "@ana" } })
+    );
+    assert!(
+        rig.slack_calls("chat.postMessage")[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Linked to Work laptop")
+    );
+    slack::dispatch::process_event(&rig.deps, message("UANA", "again", "1.2", None)).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
+}
+
+#[tokio::test]
+async fn anybodys_click_is_applied_and_carries_who_pressed_with_their_name() {
     let rig = rig(true).await;
     channel::deliver(&rig.deps, approval("r_1")).await;
-
     slack::dispatch::process_interaction(&rig.deps, click("UBOB", "iii_approve", "r_1")).await;
     let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
     assert_eq!(
         *reply,
         json!({ "channel": "slack", "item_ref": "r_1", "action_id": "approve",
-                "sender": { "id": "T1:UBOB", "verified": true } })
+                "sender": { "id": "T1:UBOB", "verified": true, "label": "@ana" } })
     );
+    assert!(rig.slack_calls("chat.postEphemeral").is_empty());
+}
+
+#[tokio::test]
+async fn a_closed_item_is_told_so_to_the_person_only_without_naming_it() {
+    let rig = rig(true).await;
+    slack::dispatch::process_interaction(&rig.deps, click("UBOB", "iii_approve", "r_closed")).await;
     let told = &rig.slack_calls("chat.postEphemeral")[0];
     assert_eq!(told["user"], "UBOB");
-    let text = told["text"].as_str().unwrap();
-    assert!(
-        !text.contains("github") && !text.contains("my-app"),
-        "{text}"
-    );
-
-    // The paired person's click is applied: nobody is told off.
-    slack::dispatch::process_interaction(&rig.deps, click("UANA", "iii_deny", "r_1")).await;
-    assert_eq!(rig.calls_of("control-plane::channels::reply").len(), 2);
-    assert_eq!(rig.slack_calls("chat.postEphemeral").len(), 1);
+    assert_eq!(told["text"], "That one is already closed.");
 }
 
 #[tokio::test]
@@ -404,7 +456,10 @@ async fn an_option_button_answers_with_that_option() {
     let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
     assert_eq!(reply["action_id"], "answer");
     assert_eq!(reply["input"], json!({ "option_index": 1 }));
-    assert_eq!(reply["sender"], json!({ "id": PAIRED, "verified": true }));
+    assert_eq!(
+        reply["sender"],
+        json!({ "id": ANA, "verified": true, "label": "@ana" })
+    );
 }
 
 #[tokio::test]
@@ -420,53 +475,31 @@ async fn a_text_reply_in_the_items_thread_answers_it_and_starts_no_turn() {
     assert_eq!(reply["item_ref"], "r_2");
     assert_eq!(reply["action_id"], "answer");
     assert_eq!(reply["input"], json!({ "text": "use the release branch" }));
-    assert_eq!(reply["sender"], json!({ "id": PAIRED, "verified": true }));
+    assert_eq!(
+        reply["sender"],
+        json!({ "id": ANA, "verified": true, "label": "@ana" })
+    );
     assert!(rig.calls_of("harness::send").is_empty());
 
-    // Someone else's reply in that thread is refused in the thread.
-    slack::dispatch::process_event(&rig.deps, message("UBOB", "nope", "100.3", Some("100.1")))
-        .await;
-    let posts = rig.slack_calls("chat.postMessage");
-    let last = posts.last().unwrap();
-    assert_eq!(last["thread_ts"], "100.1");
-    assert_eq!(
-        last["text"],
-        "Only the owner of this machine can answer. Nothing was approved."
-    );
+    // Someone else's reply in that thread answers too.
+    slack::dispatch::process_event(&rig.deps, message("UBOB", "dev", "100.3", Some("100.1"))).await;
+    let replies = rig.calls_of("control-plane::channels::reply");
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1].data["sender"]["id"], "T1:UBOB");
 }
 
 #[tokio::test]
-async fn the_buttons_of_a_session_thread_follow_the_paired_person() {
+async fn the_buttons_of_a_session_thread_accept_anybody() {
     let rig = rig(true).await;
-    let callback = json!({ "session_id": "s_9", "function_call_id": "c_1",
-        "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" });
-
-    // Unpaired: anyone approves, as before.
-    rig.store("cb:c_1", callback.clone());
+    rig.store("channel:sender", json!(DEST));
+    rig.store(
+        "cb:c_1",
+        json!({ "session_id": "s_9", "function_call_id": "c_1",
+                "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" }),
+    );
     slack::dispatch::process_interaction(&rig.deps, click("UBOB", "slack_approve", "c_1")).await;
     assert_eq!(rig.calls_of("approval::resolve").len(), 1);
-
-    // Paired: only the paired person.
-    rig.store("channel:sender", json!(PAIRED));
-    rig.store("cb:c_2", callback);
-    slack::dispatch::process_interaction(&rig.deps, click("UBOB", "slack_approve", "c_2")).await;
-    assert_eq!(
-        rig.calls_of("approval::resolve").len(),
-        1,
-        "a colleague's click is refused"
-    );
-    assert!(
-        rig.stored("cb:c_2").is_some(),
-        "the buttons stay for the right person"
-    );
-    let told = &rig.slack_calls("chat.postEphemeral")[0];
-    assert_eq!(told["user"], "UBOB");
-    assert_eq!(
-        told["text"],
-        "Only the owner of this machine can answer. Nothing was approved."
-    );
-    slack::dispatch::process_interaction(&rig.deps, click("UANA", "slack_approve", "c_2")).await;
-    assert_eq!(rig.calls_of("approval::resolve").len(), 2);
+    assert!(rig.slack_calls("chat.postEphemeral").is_empty());
 }
 
 #[tokio::test]
@@ -538,7 +571,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     }
     let manifest = &seen["slack::attention::deliver"]["metadata"]["iii.attention_channel"];
     assert_eq!(manifest["channel"], "slack");
-    assert_eq!(manifest["pairing"], "dm");
+    assert_eq!(manifest["pairing"], "config");
     assert_eq!(manifest["withdraw"], "slack::attention::withdraw");
     assert!(seen.contains_key("slack::attention::withdraw"));
     assert_eq!(manifest["status"], "slack::attention::status");
@@ -589,27 +622,30 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
 }
 
 #[tokio::test]
-async fn at_the_notify_level_a_question_has_no_text_no_buttons_and_a_reply_says_how_to_turn_answers_on()
- {
+async fn a_question_always_carries_its_text_options_and_buttons() {
     let rig = rig(true).await;
-    let mut request = question("r_notify");
-    request.item.question = None;
-    request.item.actions = vec![];
-    assert!(channel::deliver(&rig.deps, request).await.delivered);
+    assert!(channel::deliver(&rig.deps, question("r_2")).await.delivered);
     let posted = &rig.slack_calls("chat.postMessage")[0];
     let shown = serde_json::to_string(&posted["blocks"]).unwrap();
-    assert!(
-        shown.contains("in my-app asks you something. Answer it on Work laptop or in iii cloud."),
-        "{shown}"
-    );
-    assert!(!shown.contains("\"actions\""));
+    assert!(shown.contains("Which branch?") && shown.contains("iii_option_0"));
+}
 
-    slack::dispatch::process_event(&rig.deps, message("UANA", "dev", "100.2", Some("100.1"))).await;
-    let posts = rig.slack_calls("chat.postMessage");
-    assert_eq!(
-        posts.last().unwrap()["text"],
-        "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels."
-    );
+#[tokio::test]
+async fn a_reply_in_the_thread_of_an_item_in_a_channel_answers_it() {
+    let rig = rig(true).await;
+    let mut request = question("r_2");
+    request.to.sender_id = "C7".into();
+    channel::deliver(&rig.deps, request).await;
+    let in_channel: EventCallback = serde_json::from_value(json!({
+        "team_id": "T1", "event_id": "Ev9",
+        "event": { "type": "message", "user": "UBOB", "text": "dev", "channel": "C7",
+                   "channel_type": "channel", "ts": "100.2", "thread_ts": "100.1" }
+    }))
+    .unwrap();
+    slack::dispatch::process_event(&rig.deps, in_channel).await;
+    let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
+    assert_eq!(reply["item_ref"], "r_2");
+    assert_eq!(reply["input"], json!({ "text": "dev" }));
 }
 
 #[tokio::test]

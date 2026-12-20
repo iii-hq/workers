@@ -2,11 +2,11 @@
 //! an item that needs the person to [`deliver`], takes it away with [`withdraw`],
 //! and this worker brings the answer back with `control-plane::channels::reply`.
 //!
-//! The control plane decides when to deliver, what goes (only a `ChannelItem`)
-//! and who may answer. This worker is the transport: a message in the private
-//! chat with the paired person, an inline keyboard whose `callback_data` carries
-//! the item's opaque `item_ref`, and the `from.id` Telegram sent with each
-//! callback or message as the identity.
+//! The control plane decides when to deliver and what goes (only a
+//! `ChannelItem`). This worker is the transport: a message in the chat it sends
+//! to, an inline keyboard whose `callback_data` carries the item's opaque
+//! `item_ref`, and the `from.id` Telegram sent with each callback or message
+//! as who answered. Anybody in the chat may answer.
 //!
 //! The channel id is `telegram` (what `started_from` and the Console say); its
 //! functions keep this worker's prefix: `telegram-bot::attention::deliver` and
@@ -14,7 +14,7 @@
 //!
 //! With the webhook adapter the identity is only as good as the update, so the
 //! webhook secret is mandatory for the channel: without it nothing is
-//! delivered, and no pairing code or answer is read (see [`identity_proven`]).
+//! delivered, and no destination or answer is read (see [`identity_proven`]).
 
 use std::sync::Arc;
 
@@ -42,12 +42,8 @@ const DATA_LIMIT: usize = 64;
 /// Telegram's limit for a message is 4096 characters.
 const TEXT_LIMIT: usize = 3500;
 
-const PAIR_FAILED: &str = "That code did not work. A code works once and lasts ten minutes: \
-get a new one in the Console under Activity > Sharing > Channels.";
-const NEEDS_SECRET: &str = "This bot cannot pair until its webhook secret is set. \
-Set updates.webhook.config.secret in the telegram-bot configuration, then ask for a new code.";
-/// Every refusal of someone else (or of an answer that does not count).
-pub const OWNER_ONLY: &str = "Only the owner of this machine can answer. Nothing was approved.";
+const NEEDS_SECRET: &str = "This bot cannot link until its webhook secret is set. \
+Set updates.webhook.config.secret in the telegram-bot configuration, then send /start again.";
 
 /// What is kept of a delivered item: where it is, and what to edit it to.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,7 +65,7 @@ struct Origin {
 
 /// Registers `telegram-bot::attention::deliver` and `withdraw`.
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    let mut manifest = ChannelManifest::new(CHANNEL, "Telegram", "dm");
+    let mut manifest = ChannelManifest::new(CHANNEL, "Telegram", "message");
     manifest.deliver = "telegram-bot::attention::deliver".to_string();
     manifest.withdraw = "telegram-bot::attention::withdraw".to_string();
     manifest.status = Some("telegram-bot::attention::status".to_string());
@@ -182,44 +178,28 @@ pub fn identity_proven(cfg: &WorkerConfig) -> bool {
     }
 }
 
-fn sender_key() -> &'static str {
+fn destination_key() -> &'static str {
     "channel:sender"
 }
 
-/// The sender of the last accepted pairing (kept from `pair` and each `deliver`).
-/// `Err` when the state cannot be read: callers refuse then, never open.
-pub async fn paired_sender(deps: &Deps) -> Result<Option<String>, Error> {
+/// Whether the worker already told the control plane where to send. `Err`
+/// when the state cannot be read: the caller then does not pair.
+async fn has_destination(deps: &Deps) -> Result<bool, Error> {
     let timeout = deps.cfg().await.timeout_ms;
-    let value = state::get(&deps.iii, STATE_SCOPE, sender_key(), Some(timeout)).await?;
-    Ok(value.as_str().map(str::to_string))
+    let value = state::get(&deps.iii, STATE_SCOPE, destination_key(), Some(timeout)).await?;
+    Ok(!value.is_null())
 }
 
-async fn remember_sender(deps: &Deps, sender: &str) -> Result<(), Error> {
+async fn remember_destination(deps: &Deps, chat_id: i64) {
     let timeout = deps.cfg().await.timeout_ms;
-    state::set(
+    let _ = state::set(
         &deps.iii,
         STATE_SCOPE,
-        sender_key(),
-        json!(sender),
+        destination_key(),
+        json!(chat_id.to_string()),
         Some(timeout),
     )
-    .await
-    .map(|_| ())
-}
-
-/// Whether the approval buttons of a session chat accept this person: once the
-/// channel is paired, only the paired person; unpaired, anyone, as before.
-pub async fn thread_button_allowed(deps: &Deps, from: Option<&TelegramUser>) -> bool {
-    match paired_sender(deps).await {
-        Ok(None) => true,
-        Ok(Some(paired)) => from.is_some_and(|user| user.id.to_string() == paired),
-        Err(_) => false,
-    }
-}
-
-/// Said to whoever pressed an approval button that is not theirs.
-pub fn only_paired_text() -> &'static str {
-    OWNER_ONLY
+    .await;
 }
 
 fn label_of(user: &TelegramUser) -> String {
@@ -251,15 +231,10 @@ fn data(action: &str, item_ref: &str) -> String {
 /// `ChannelItem` carries is shown.
 fn compose(item: &ChannelItem) -> (String, Vec<Vec<(String, String)>>) {
     let project = item.project.as_deref().unwrap_or("Other work");
-    let hidden_question = item.kind == "question" && item.question.is_none();
     // These only inform: no buttons, whatever the item lists.
-    let informs = hidden_question || matches!(item.kind.as_str(), "terminal_wait" | "test");
+    let informs = matches!(item.kind.as_str(), "terminal_wait" | "test");
     let mut lines = vec![match item.kind.as_str() {
         "approval" => format!("Approval needed from {}", item.who),
-        "question" if hidden_question => format!(
-            "{} in {project} asks you something. Answer it on {} or in iii cloud.",
-            item.who, item.machine
-        ),
         "question" => format!("{} has a question", item.who),
         "failure" => format!("{} failed", item.who),
         "orphan" => format!("{} lost its process", item.who),
@@ -338,8 +313,7 @@ fn reason_of(error: &Error) -> String {
     }
 }
 
-/// `telegram-bot::attention::deliver`: a message in the private chat with the
-/// paired person.
+/// `telegram-bot::attention::deliver`: a message in the chat the channel sends to.
 pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
     let not = |reason: &str| DeliverResponse {
         delivered: false,
@@ -358,11 +332,6 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
         .any(|(_, callback)| callback.len() > DATA_LIMIT)
     {
         return not("item_ref_too_long");
-    }
-    // The approval buttons of the session chats follow the person the control
-    // plane delivers to (Q9, addendum A4).
-    if remember_sender(deps, &req.to.sender_id).await.is_err() {
-        return not("state_unavailable");
     }
     let keyboard = (!rows.is_empty()).then(|| telegram::inline_keyboard(rows));
     let message_id = match telegram::send_message(deps, chat_id, &text, keyboard, None).await {
@@ -470,7 +439,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespo
 }
 
 // ---------------------------------------------------------------------------
-// Pairing and answers
+// Where the channel sends, and answers
 // ---------------------------------------------------------------------------
 
 async fn say(deps: &Deps, chat_id: i64, text: &str) {
@@ -482,50 +451,49 @@ async fn say(deps: &Deps, chat_id: i64, text: &str) {
 async fn refusal(deps: &Deps, reply: &ChannelReply) -> Option<String> {
     match channel::reply(&deps.iii, reply).await {
         Ok(answer) if answer.result == "applied" => None,
-        Ok(answer) if answer.reason.as_deref() == Some("level") => {
-            let timeout = Some(deps.cfg().await.timeout_ms);
-            let machine = state::get(
-                &deps.iii,
-                STATE_SCOPE,
-                &format!("channel:item:{}", reply.item_ref),
-                timeout,
-            )
-            .await
-            .ok()
-            .and_then(|v| serde_json::from_value::<Delivered>(v).ok())
-            .map(|r| r.machine)
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "your machine".to_string());
-            Some(format!(
-                "Turn on answers for this channel on {machine}: Activity › Sharing › Channels."
-            ))
-        }
-        Ok(_) => Some(OWNER_ONLY.to_string()),
+        Ok(answer) => Some(
+            match answer.reason.as_deref() {
+                Some("unknown_item" | "item_closed") => "That one is already closed.",
+                Some("invalid_input") => "That option does not exist.",
+                Some("action_not_allowed") => "That answer is not available for this item.",
+                _ => "That did not go through. Try again.",
+            }
+            .to_string(),
+        ),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            Some(OWNER_ONLY.to_string())
+            Some("That did not go through. Try again.".to_string())
         }
     }
 }
 
+/// How the chat shows to the person: the title of a group, else `@name`.
+fn chat_label(message: &TelegramMessage) -> String {
+    match (&message.chat.title, &message.from) {
+        (Some(title), _) if !title.is_empty() => title.clone(),
+        (_, Some(from)) => label_of(from),
+        _ => message.chat.id.to_string(),
+    }
+}
+
 /// A message in a chat with the bot. Returns whether it was taken here: a
-/// pairing code in a private chat, or a reply to a delivered item. Anything
-/// else is for the harness as before.
+/// reply to a delivered item. Anything else is for the harness as before; a
+/// `/start`, and the first message while the bot sends nowhere, also tell the
+/// control plane where to send.
 pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
-    let Some(text) = message.text.as_deref() else {
-        return false;
-    };
     let chat_id = message.chat.id;
     let private = message.chat.kind.as_deref() == Some("private");
-    if private && let Some(code) = channel::find_pairing_code(text) {
-        let cfg = deps.cfg().await;
-        let Some(from) = message.from.as_ref().filter(|_| identity_proven(&cfg)) else {
-            say(deps, chat_id, NEEDS_SECRET).await;
-            return true;
-        };
-        pair(deps, from, chat_id, &code).await;
-        return true;
+    let text = message.text.as_deref();
+    let starts = text.is_some_and(|t| {
+        let command = t.split_whitespace().next().unwrap_or_default();
+        command == "/start" || command.starts_with("/start@")
+    });
+    if starts || (private && matches!(has_destination(deps).await, Ok(false))) {
+        link_chat(deps, message).await;
     }
+    let Some(text) = text else {
+        return false;
+    };
     let (Some(replied), Some(from)) = (message.reply_to_message.as_ref(), message.from.as_ref())
     else {
         return false;
@@ -556,6 +524,7 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
         sender: ReplySender {
             id: from.id.to_string(),
             verified: true,
+            label: Some(label_of(from)),
         },
     };
     if let Some(refusal) = refusal(deps, &reply).await {
@@ -564,27 +533,34 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
     true
 }
 
-async fn pair(deps: &Deps, from: &TelegramUser, chat_id: i64, code: &str) {
+/// Tells the control plane this chat is where the channel sends, and confirms
+/// in the chat with the machine's name.
+async fn link_chat(deps: &Deps, message: &TelegramMessage) {
+    let chat_id = message.chat.id;
+    if !identity_proven(&*deps.cfg().await) {
+        say(deps, chat_id, NEEDS_SECRET).await;
+        return;
+    }
     let request = PairRequest {
         channel: CHANNEL.to_string(),
-        code: code.to_string(),
         sender: PairSender {
-            id: from.id.to_string(),
-            label: Some(label_of(from)),
+            id: chat_id.to_string(),
+            label: Some(chat_label(message)),
         },
     };
     match channel::pair(&deps.iii, &request).await {
         Ok(answer) if answer.paired => {
-            let _ = remember_sender(deps, &request.sender.id).await;
+            remember_destination(deps, chat_id).await;
             let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
             say(
                 deps,
                 chat_id,
-                &format!("Paired with {machine}. What needs you there will arrive in this chat."),
+                &format!("Linked to {machine}. What needs you there will arrive in this chat."),
             )
             .await;
         }
-        _ => say(deps, chat_id, PAIR_FAILED).await,
+        Ok(_) => {}
+        Err(error) => tracing::warn!(error = %error, "channels::pair failed"),
     }
 }
 
@@ -626,15 +602,19 @@ pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
         option_index: Some(index as u32),
         text: None,
     });
-    let sender = cb.from.as_ref().map(|user| user.id.to_string());
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),
         item_ref: item_ref.to_string(),
         action_id: action.to_string(),
         input,
         sender: ReplySender {
-            verified: sender.is_some(),
-            id: sender.unwrap_or_default(),
+            verified: cb.from.is_some(),
+            id: cb
+                .from
+                .as_ref()
+                .map(|u| u.id.to_string())
+                .unwrap_or_default(),
+            label: cb.from.as_ref().map(label_of),
         },
     };
     match refusal(deps, &reply).await {
@@ -707,10 +687,16 @@ mod tests {
     }
 
     #[test]
-    fn a_question_without_its_text_sends_the_person_to_the_console() {
-        let (text, rows) = compose(&item("question"));
-        assert!(text.contains("asks you something"));
-        assert!(rows.is_empty());
+    fn a_question_always_shows_its_text() {
+        let mut question = item("question");
+        question.question = Some(ChannelQuestion {
+            text: "Which branch?".into(),
+            options: vec![],
+            multiple: false,
+        });
+        question.actions = vec![action("answer", "Answer")];
+        let (text, _) = compose(&question);
+        assert!(text.contains("Which branch?"));
     }
 
     #[test]

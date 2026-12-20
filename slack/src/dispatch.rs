@@ -100,22 +100,26 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
     let thread_ts = m.thread_ts.clone().unwrap_or_else(|| ts.clone());
     let text = m.text.clone().unwrap_or_default();
 
+    // A reply in the thread of an item that needs the person, in a DM or a
+    // channel, belongs to the attention channel, not to the harness.
+    if crate::channel::on_thread_reply(
+        deps,
+        team,
+        m.user.as_deref(),
+        &channel,
+        &text,
+        &ts,
+        m.thread_ts.as_deref(),
+    )
+    .await
+    {
+        return;
+    }
+
     // DMs are implicitly addressed to the bot → run a turn.
     if m.channel_type.as_deref() == Some("im") {
-        // A pairing code, or a reply in the thread of an item that needs the
-        // person, belongs to the attention channel, not to the harness.
-        if crate::channel::on_direct_message(
-            deps,
-            team,
-            m.user.as_deref(),
-            &channel,
-            &text,
-            &ts,
-            m.thread_ts.as_deref(),
-        )
-        .await
-        {
-            return;
+        if let Some(user) = m.user.as_deref() {
+            crate::channel::link_first_dm(deps, user, &channel).await;
         }
         if let Err(e) = turn::handle_addressed(
             deps,
@@ -194,11 +198,6 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         let Some(cb) = kv::load_approval_cb(deps, &token).await else {
             continue;
         };
-        // Once the channel is paired, only the paired person approves here too.
-        if !crate::channel::thread_button_allowed(deps, &payload).await {
-            crate::channel::tell_not_paired(deps, &payload).await;
-            continue;
-        }
         let result = match action.action_id.as_str() {
             "slack_approve" => {
                 approval::resolve(
