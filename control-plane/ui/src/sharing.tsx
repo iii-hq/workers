@@ -48,6 +48,7 @@ import {
   pendingWords,
   onlyOffers,
   pickKind,
+  recheckWhileVisible,
   requestRow,
   REMOTE_MODES,
   signInState,
@@ -735,6 +736,9 @@ export function SharingView({ host, active }: { host: Host; active: ActivitySumm
   const apply = useApply(host, live.refresh)
   // Choosing projects comes after signing in: the worker's own answer, not the link's.
   const cloud = useRead(host, 'cloud-connection', useCallback(() => cloudConnection(host.iii), [host]), ['iii-cloud::on-change'])
+  const recheck = useRef(cloud.refresh)
+  recheck.current = cloud.refresh
+  useEffect(() => recheckWhileVisible(() => recheck.current(), () => document.visibilityState === 'visible'), [])
   const [sub, setSub] = useState<Sub>('main')
   const [restart, setRestart] = useState(false)
   const f = live.data

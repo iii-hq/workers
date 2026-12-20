@@ -31,6 +31,19 @@ export function wasSharing(f: Federation): boolean {
   return f.sharing || f.projects.some((p) => p.shared)
 }
 
+/** How often an open Sharing view asks the iii-cloud worker again whether this machine is still
+ *  signed in. The worker asks iii cloud when its status is read, at most once per keep-alive (30 s). */
+export const CLOUD_RECHECK_MS = 30_000
+
+/** Calls `refresh` every `every` ms while `visible()`; returns the stop. A device removed in iii
+ *  cloud then shows while the view is open, not only the next time it opens. */
+export function recheckWhileVisible(refresh: () => void, visible: () => boolean, every = CLOUD_RECHECK_MS): () => void {
+  const timer = setInterval(() => {
+    if (visible()) refresh()
+  }, every)
+  return () => clearInterval(timer)
+}
+
 export function canTurnOn(chosen: ReadonlySet<string>): { ok: boolean; why: string | null } {
   return chosen.size > 0 ? { ok: true, why: null } : { ok: false, why: 'Choose at least one project.' }
 }

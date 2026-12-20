@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  recheckWhileVisible,
   onlyOffers,
   requestRow,
   allowanceAgeMs,
@@ -186,5 +187,24 @@ describe('ticking kinds of work', () => {
   it('settles when the machine saved the same kinds in any order', () => {
     expect(kindsSettled(['a', 'b'], ['b', 'a'])).toBe(true)
     expect(kindsSettled(['a', 'b'], ['a'])).toBe(false)
+  })
+})
+
+describe('an open Sharing view asks again', () => {
+  it('reads the sign-in again every 30 s while the page is visible, and stops when closed', () => {
+    vi.useFakeTimers()
+    let visible = true
+    const refresh = vi.fn()
+    const stop = recheckWhileVisible(refresh, () => visible)
+    vi.advanceTimersByTime(30_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    visible = false
+    vi.advanceTimersByTime(60_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    visible = true
+    stop()
+    vi.advanceTimersByTime(60_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    vi.useRealTimers()
   })
 })
