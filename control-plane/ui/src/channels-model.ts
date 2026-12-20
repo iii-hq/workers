@@ -52,7 +52,7 @@ export function errorLine(row: ChannelRow | undefined, label: string): string {
 
 export const VOLUME_NOTE = {
   title: 'Each item is its own message',
-  detail: 'Each item is its own message, so each has its own buttons. Turning a kind off is how to send less.',
+  detail: 'It carries its own buttons. Turning a kind off is how to send less.',
 }
 
 export function volumeLine(sentToday: number | null | undefined): string | null {

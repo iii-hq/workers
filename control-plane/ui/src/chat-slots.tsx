@@ -188,7 +188,7 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
     setProblem(null)
     try {
       const out = await respond(host.iii, item.id, action.id, input)
-      if (out.result === 'applied') {
+      if (out.status === 'completed') {
         setPhase('done')
         onDone()
       } else {
@@ -293,7 +293,7 @@ function OpenButton({ onClick }: { onClick: () => void }) {
 function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
   const command = parse<Command>(message.output)
   const results = command?.results ?? []
-  const done = results.filter((r) => r.status === 'completed' || r.status === 'applied' || r.status === 'ok')
+  const done = results.filter((r) => r.status === 'completed')
   const first = (done[0] ?? results[0])?.activity_id
   const name = useActivityName(host, first)
   if (!command) return null
@@ -324,11 +324,11 @@ function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMes
 }
 
 function RespondResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
-  const out = parse<{ result?: string; message?: string }>(message.output)
+  const out = parse<{ status?: string; message?: string }>(message.output)
   const input = (message.input ?? {}) as { action_id?: string }
   if (!out) return null
   const caption = cardCaption(message.functionId, message.input)
-  if (out.result && out.result !== 'applied') {
+  if (out.status && out.status !== 'completed') {
     return (
       <Card caption={caption} title="Not done">
         <p className="cp-ui-desc">{out.message || 'The item had already moved on. Nothing was changed.'}</p>

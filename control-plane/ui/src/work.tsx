@@ -71,8 +71,6 @@ import { type BlastEffect, FlatPanel, ProjectPanel, type TreeCtx, type WorkHandl
 
 export type { Filters, BlastEffect }
 export { NO_FILTERS }
-/** Kept so page.tsx compiles until the integrator drops the map mode. */
-export type WorkMode = 'tree' | 'map'
 export type WorkPageHandlers = Omit<WorkHandlers, 'onShow' | 'projectName'>
 
 const TONE_DOT = { run: 'accent', wait: 'warn', fail: 'alert', queued: 'ink', unknown: 'ghost', done: 'ok', paused: 'warn' } as const

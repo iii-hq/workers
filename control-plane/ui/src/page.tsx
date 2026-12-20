@@ -431,6 +431,33 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         ? "Loading what's running on this machine…"
         : `${active.length} active on this machine`
 
+  const newWorkView = newWork && (
+    <NewWorkDialog
+      host={host}
+      mode={newWork.mode}
+      open
+      onClose={() => setNewWork(null)}
+      projects={projects}
+      active={active}
+      projectInView={filters.project !== 'all' ? filters.project : (selectedActivity?.project_id ?? null)}
+      ticket={newWork.ticket}
+      narrow={narrow || phone}
+      offline={unresponsive}
+      onStarted={(info) => {
+        setNewWork(null)
+        setStarted(info)
+        if (info.session_id) setChatSession(null)
+        work.refresh()
+      }}
+      onShowTicket={(id) => {
+        setNewWork(null)
+        setSelectedId(id)
+      }}
+      onOpenModels={() => host.panels?.openScreen?.({ screen: 'workers' })}
+    />
+  )
+  const drillIn = (narrow || phone) && newWorkView
+
   return (
     <PageShell>
       <PageHeader
@@ -472,10 +499,12 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                 }))}
               />
             </div>
-            {body}
-            <div className="cp-co-askdock">
-              <AskBar host={host} projects={projects} narrow={narrow || phone} offline={unresponsive} />
-            </div>
+            {drillIn || body}
+            {!drillIn && (
+              <div className="cp-co-askdock">
+                <AskBar host={host} projects={projects} narrow={narrow || phone} offline={unresponsive} />
+              </div>
+            )}
           </div>
           <StatusBar>
             {!unresponsive && state !== 'loading' && <StatusDot tone="accent" pulse />}
@@ -496,31 +525,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           onOpenAttention={() => setView('attention')}
         />
       )}
-      {newWork && (
-        <NewWorkDialog
-          host={host}
-          mode={newWork.mode}
-          open
-          onClose={() => setNewWork(null)}
-          projects={projects}
-          active={active}
-          projectInView={filters.project !== 'all' ? filters.project : (selectedActivity?.project_id ?? null)}
-          ticket={newWork.ticket}
-          narrow={narrow || phone}
-          offline={unresponsive}
-          onStarted={(info) => {
-            setNewWork(null)
-            setStarted(info)
-            if (info.session_id) setChatSession(null)
-            work.refresh()
-          }}
-          onShowTicket={(id) => {
-            setNewWork(null)
-            setSelectedId(id)
-          }}
-          onOpenModels={() => host.panels?.openScreen?.({ screen: 'workers' })}
-        />
-      )}
+      {!drillIn && newWorkView}
       {reviewKey && (
         <ReviewKeyDialog
           fingerprint={reviewKey.description ?? ''}

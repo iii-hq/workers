@@ -263,7 +263,7 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
     setPhase('busy')
     try {
       const answer = await respond(handlers.host.iii, item.id, action.id, input)
-      if (answer.result === 'applied') {
+      if (answer.status === 'completed') {
         setExpanded(null)
         if (action.id === 'keep') handlers.onChanged()
         else finish(action)
