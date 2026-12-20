@@ -441,7 +441,12 @@ function History(props: { schedule: Schedule; run: string | null; compact?: bool
             </Row>
           </Show>
           <Show when={index() >= 0}>
-            <RunCard schedule={props.schedule} bars={bars() as NonNullable<ReturnType<typeof bars>>} index={index()} />
+            <RunCard
+              schedule={props.schedule}
+              bars={bars() as NonNullable<ReturnType<typeof bars>>}
+              index={index()}
+              narrow={props.compact}
+            />
           </Show>
         </Show>
       </Show>
@@ -449,28 +454,57 @@ function History(props: { schedule: Schedule; run: string | null; compact?: bool
   )
 }
 
-function RunCard(props: { schedule: Schedule; bars: ReturnType<typeof barsOf>; index: number }) {
+/** The page's width, in dp, under which a run's state goes on a line of its own. */
+const NARROW = 400
+
+function RunCard(props: { schedule: Schedule; bars: ReturnType<typeof barsOf>; index: number; narrow?: boolean }) {
   const run = () => props.bars.runs[props.index]
   const story = () => storyOf(props.bars, props.index, clock())
   const bad = () => isBad(run().status)
   const at = () => run().scheduledAt ?? run().startedAt ?? 0
   const tone = () => (props.bars.tones[props.index] === 'warning' ? 'warning' : toneOf(run().status))
+  const Time = () => (
+    <Show
+      when={daysAway(clock(), at(), now()) === 0}
+      fallback={<Text role="strong">{whenText(clock(), at(), now())}</Text>}
+    >
+      <Timestamp at={at()} style="time" role="code" />
+    </Show>
+  )
+  const Went = () => (
+    <Text testTag="run-went" tone={tone()} weight={1}>
+      {story().title}
+    </Text>
+  )
+  const Took = () => (
+    <Text role="code" testTag="run-took" visible={run().tookMs !== null}>
+      {tookText(run().tookMs ?? 0)}
+    </Text>
+  )
+  // Narrower than this, "Yesterday at 09:10" and the time it took leave the state too little room: it goes under.
+  const narrow = () => props.narrow || (iii.env.width > 0 && iii.env.width < NARROW)
   return (
     <Card testTag="run-card" tone={bad() ? 'danger' : 'default'} gap={8}>
-      <Row gap={10}>
-        <Show
-          when={daysAway(clock(), at(), now()) === 0}
-          fallback={<Text role="strong">{whenText(clock(), at(), now())}</Text>}
-        >
-          <Timestamp at={at()} style="time" role="code" />
-        </Show>
-        <Text testTag="run-went" tone={tone()} weight={1}>
-          {story().title}
-        </Text>
-        <Text role="code" testTag="run-took" visible={run().tookMs !== null}>
-          {tookText(run().tookMs ?? 0)}
-        </Text>
-      </Row>
+      <Show
+        when={narrow()}
+        fallback={
+          <Row gap={10} testTag="run-head">
+            <Time />
+            <Went />
+            <Took />
+          </Row>
+        }
+      >
+        <Column gap={2}>
+          <Row testTag="run-head">
+            <Time />
+          </Row>
+          <Row gap={10} testTag="run-line">
+            <Went />
+            <Took />
+          </Row>
+        </Column>
+      </Show>
       <Text testTag="run-note" tone="secondary" selectable maxLines={8}>
         {story().note}
       </Text>

@@ -36,6 +36,20 @@ describe('a saved schedule', () => {
     expect(read(host, 'what')).toContain('{\n  "full": true\n}')
   })
 
+  it('at a narrow width the state goes on its own line under the time, so no word of it breaks', async () => {
+    await schedule({ id: 'inventory' }, cron(), { env: { width: 320 } })
+    expect(read(host, 'run-head')).not.toContain('Failed')
+    expect(read(host, 'run-line')).toEqual(['Failed', '30 s'])
+    host.dispose()
+    await schedule({ id: 'inventory' }, cron(), { env: { width: 420 } })
+    expect(read(host, 'run-head')).toEqual(expect.arrayContaining(['Failed', '30 s']))
+    expect(host.findAll('run-line')).toHaveLength(0)
+    host.dispose()
+    // A host that doesn't say its width: one line, as before.
+    await schedule({ id: 'inventory' }, cron(), { env: { width: 0 } })
+    expect(host.findAll('run-line')).toHaveLength(0)
+  })
+
   it('a tap on a bar shows that run; its trace id can be copied', async () => {
     await schedule({ id: 'inventory' })
     await host.select('bars', 47)
@@ -308,7 +322,7 @@ describe('one of a worker or a chat', () => {
 
 describe('the tracks, and the column beside them', () => {
   const wide = async (world = cron(), options: Options = {}) => {
-    host = await app(world, { ...options, env: { windowClass: 'wide' } })
+    host = await app(world, { ...options, env: { windowClass: 'wide', width: 1200 } })
     await host.mount('root')
   }
   it('one that cannot run says why beside the axis', async () => {
@@ -340,6 +354,9 @@ describe('the tracks, and the column beside them', () => {
     expect(read(host, 'together')).toEqual(['03:00, 09:00 and 21:00 each start two jobs'])
     expect(read(host, 'beside')[1]).toBe('Open its page')
     expect(read(host, 'beside')).toContain('LAST 24 RUNS')
+    // The column is 320 dp whatever the window: a run's state is under its time there.
+    await host.select('tracks', 'inventory', null)
+    expect(host.findAll('run-line')).toHaveLength(1)
     // Beside the tracks, as the board has them: Run now first.
     const buttons = host.findAll({ type: 'Button' }).map((n) => n.props?.testTag)
     expect(buttons.filter((t) => ['run', 'pause', 'edit'].includes(String(t)))).toEqual(['run', 'pause', 'edit'])
