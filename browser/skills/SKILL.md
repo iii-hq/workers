@@ -133,6 +133,10 @@ on navigation; re-snapshot before acting after any page change.
   worker it returns `judge_unavailable` plus the table, and changes nothing.
 - `browser::screenshot` — viewable JPEG of the viewport, for when layout or
   rendering matters.
+- `browser::render-pdf-page` — one page of a PDF you hold as base64 bytes,
+  drawn without a session or file URL. The context blocks direct HTTP(S).
+  `page` starts at 1. Past the end you get the last page again. A viewer
+  load failure returns an error.
 - `browser::evaluate` — run a JavaScript expression in the page and get the
   completion value.
 - `browser::execute` — run a multi-step async script in the page: top-level

@@ -1,0 +1,153 @@
+{
+  "function_id": "browser::render-pdf-page",
+  "description": "Draw one page of a PDF given as base64 bytes and return it as an image, like browser::screenshot. Uses a separate Chromium context without a session or file URL. Page numbers start at 1. A page past the end draws the last page again. SDK traces may include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RenderPdfPageInput",
+    "type": "object",
+    "required": [
+      "page",
+      "pdf"
+    ],
+    "properties": {
+      "format": {
+        "description": "`jpeg` (default, compressed with the configured quality) or `png` (lossless).",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "page": {
+        "description": "1-based page number. A page past the end draws the last page again, so a caller walking pages stops when two captures repeat.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 1.0
+      },
+      "pdf": {
+        "description": "The PDF, base64. At most `render_pdf_max_bytes` once decoded.",
+        "type": "string"
+      },
+      "settle_ms": {
+        "description": "Milliseconds to wait after the viewer selects and fits the page. Default 2000; held to `max_timeout_ms`.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "timeout_ms": {
+        "description": "Budget for loading the page, in milliseconds. Default `default_timeout_ms`, held to `max_timeout_ms`.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RenderPdfPageOutput",
+    "type": "object",
+    "required": [
+      "content",
+      "details"
+    ],
+    "properties": {
+      "content": {
+        "description": "An image block and a text line, as `browser::screenshot` returns.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ContentBlock"
+        }
+      },
+      "details": {
+        "$ref": "#/definitions/RenderPdfPageDetails"
+      }
+    },
+    "definitions": {
+      "ContentBlock": {
+        "description": "One block of a viewable response: an image block plus a text line.",
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "data": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "RenderPdfPageDetails": {
+        "type": "object",
+        "required": [
+          "height",
+          "page",
+          "pdf_bytes",
+          "requests_blocked",
+          "requests_fulfilled",
+          "width"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "page": {
+            "description": "The page asked for.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1.0
+          },
+          "pdf_bytes": {
+            "description": "Decoded size of the PDF.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "requests_blocked": {
+            "description": "Blocks acknowledged by CDP Fetch on the render page. Excludes proxy failures.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "requests_fulfilled": {
+            "description": "PDF responses acknowledged by CDP Fetch on the render page.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
+  }
+}

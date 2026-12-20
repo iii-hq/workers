@@ -291,6 +291,10 @@ pub fn origin_label(raw_url: &str) -> String {
 /// Chromium memory).
 pub const DEFAULT_FRAME_DENSITY: f64 = 2.0;
 
+/// At 47 MiB, padded base64 leaves over 1 MiB for the envelope in the
+/// iii-sdk 0.27 64 MiB JSON message limit.
+pub const DEFAULT_RENDER_PDF_MAX_BYTES: u64 = 47 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WorkerConfig {
@@ -367,16 +371,27 @@ pub struct WorkerConfig {
     pub live_view_max_kbps: u64,
     /// URL schemes `browser::navigate` accepts.
     ///
-    /// `file` ships enabled so a local document can be opened and rendered —
-    /// the path `document::ocr` takes to read a scanned PDF, which has nowhere
-    /// else to get pixels from. Note what that permits: unlike the workers that
-    /// read files directly, navigation is not checked against a session's
-    /// filesystem scope, so any caller that reaches `browser::navigate` can
-    /// open any file this process can read. Narrow the list on a shared or
-    /// multi-tenant machine.
+    /// `file` ships enabled so a local file can be opened. Note what that
+    /// permits: unlike the workers that read files directly, navigation is
+    /// not checked against a session's filesystem scope, so any caller that
+    /// reaches `browser::navigate` can open any file this process can read.
+    /// Narrow the list on a shared or multi-tenant machine. Rendering a PDF
+    /// does not need it: `browser::render-pdf-page` takes the bytes.
     pub allowed_schemes: Vec<String>,
     /// Maximum nodes serialized by `browser::snapshot` before truncation.
     pub max_snapshot_nodes: u64,
+    /// Largest PDF `browser::render-pdf-page` accepts, in bytes once
+    /// decoded. The bytes travel base64 over the bus and sit in memory for
+    /// the render, so a larger one is refused. Default 47 MiB.
+    #[schemars(range(min = 1))]
+    pub render_pdf_max_bytes: u64,
+    /// Concurrent PDF renders per worker, from decoding through cleanup.
+    #[schemars(range(min = 1))]
+    pub render_pdf_max_concurrent: usize,
+    /// Overall deadline for one PDF render, including queueing, startup,
+    /// loading, settling and capture. Cleanup can finish after this deadline.
+    #[schemars(range(min = 1))]
+    pub render_pdf_timeout_ms: u64,
     /// Fallback access policy when no exact-origin or bare-host entry matches.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_origin_policy: Option<OriginPolicy>,
@@ -439,6 +454,9 @@ impl Default for WorkerConfig {
             live_view_max_kbps: 25_000,
             allowed_schemes: vec!["http".to_string(), "https".to_string(), "file".to_string()],
             max_snapshot_nodes: 2_000,
+            render_pdf_max_bytes: DEFAULT_RENDER_PDF_MAX_BYTES,
+            render_pdf_max_concurrent: 2,
+            render_pdf_timeout_ms: 90_000,
             default_origin_policy: None,
             origin_policies: None,
             allow_history_access: true,
@@ -489,6 +507,15 @@ impl WorkerConfig {
                 "browser.scrapling.security_mode=compat is unsupported on this target; compat requires Tier-1 Linux x86_64 or aarch64"
                     .to_string(),
             );
+        }
+        if self.render_pdf_max_concurrent == 0 {
+            return Err("render_pdf_max_concurrent must be at least 1".to_string());
+        }
+        if self.render_pdf_timeout_ms == 0 {
+            return Err("render_pdf_timeout_ms must be at least 1".to_string());
+        }
+        if self.render_pdf_max_bytes == 0 {
+            return Err("render_pdf_max_bytes must be at least 1".to_string());
         }
         for (index, entry) in self.allowed_proxies.iter().enumerate() {
             normalize_proxy(entry).map_err(|e| format!("allowed_proxies[{index}]: {e}"))?;
@@ -623,6 +650,7 @@ mod tests {
         assert_eq!(c.frame_density, 2.0);
         assert_eq!(c.allowed_schemes, vec!["http", "https", "file"]);
         assert_eq!(c.max_snapshot_nodes, 2_000);
+        assert_eq!(c.render_pdf_max_bytes, 47 * 1024 * 1024);
         assert!(c.default_origin_policy.is_none());
         assert!(c.origin_policies.is_none());
         assert!(c.allow_history_access);
@@ -985,6 +1013,29 @@ mod tests {
     }
 
     #[test]
+    fn default_pdf_fits_the_sdk_message_with_room_for_the_envelope() {
+        let bytes = WorkerConfig::default().render_pdf_max_bytes;
+        let encoded = bytes.div_ceil(3) * 4;
+        assert!(encoded + 1024 * 1024 < 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_zero_pdf_render_limit_is_refused() {
+        let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_concurrent": 0 }))
+            .expect_err("zero concurrency");
+        assert!(error.contains("render_pdf_max_concurrent"), "{error}");
+        let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_timeout_ms": 0 }))
+            .expect_err("zero timeout");
+        assert!(error.contains("render_pdf_timeout_ms"), "{error}");
+        let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 0 }))
+            .expect_err("0 refuses every PDF");
+        assert!(error.contains("render_pdf_max_bytes"), "{error}");
+        let config = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 1024 }))
+            .expect("a positive limit");
+        assert_eq!(config.render_pdf_max_bytes, 1024);
+    }
+
+    #[test]
     fn schema_lists_fields() {
         let s = WorkerConfig::json_schema();
         let props = &s["properties"];
@@ -999,6 +1050,11 @@ mod tests {
                 .as_str()
                 .is_some_and(|d| d.contains("set 1"))
         );
+        assert_eq!(props["render_pdf_max_bytes"]["minimum"], 1.0);
+        assert_eq!(props["render_pdf_max_concurrent"]["minimum"], 1.0);
+        assert_eq!(props["render_pdf_max_concurrent"]["default"], 2);
+        assert_eq!(props["render_pdf_timeout_ms"]["minimum"], 1.0);
+        assert_eq!(props["render_pdf_timeout_ms"]["default"], 90_000);
         assert!(props.get("allowed_schemes").is_some());
         assert!(props.get("default_origin_policy").is_some());
         assert!(props.get("origin_policies").is_some());
