@@ -23,6 +23,8 @@
 //! - A session deleted without that last check (`session::delete` called
 //!   directly) leaves grants that run nothing.
 
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -126,13 +128,38 @@ pub async fn release(
     })
 }
 
+/// How long everything before the target's call may take. Cron waits the
+/// target's own timeout and 15 s more, then records the run as interrupted: a
+/// check that ended after that would call the target with nobody listening.
+pub(super) const CHECK_LIMIT: Duration = Duration::from_secs(10);
+
 pub async fn handle(
     deps: &Deps,
     req: FireRequest,
     caller: RelayCaller,
 ) -> Result<FireResponse, HarnessError> {
-    match only_cron(deps, &caller, FIRE_ID).await {
-        Ok(()) => Ok(fire(deps, req).await),
+    handle_within(deps, req, caller, CHECK_LIMIT).await
+}
+
+pub(super) async fn handle_within(
+    deps: &Deps,
+    req: FireRequest,
+    caller: RelayCaller,
+    limit: Duration,
+) -> Result<FireResponse, HarnessError> {
+    let checks = async {
+        only_cron(deps, &caller, FIRE_ID).await?;
+        Ok(admit(deps, &req).await)
+    };
+    // Past the limit the checks stop where they are, and only their `Ok`
+    // leads to the call.
+    let Ok(checked) = tokio::time::timeout(limit, checks).await else {
+        let why = "its permissions could not be checked in time".to_string();
+        return Ok(blocked(&req, why));
+    };
+    match checked {
+        Ok(Ok((grant, payload))) => Ok(fire(deps, &req, &grant, payload).await),
+        Ok(Err(why)) => Ok(blocked(&req, why)),
         // Not known to be cron, not known not to be: the run says why.
         Err(error @ HarnessError::Dependency(_)) => Ok(blocked(
             &req,
@@ -142,12 +169,8 @@ pub async fn handle(
     }
 }
 
-/// A fire from cron: check, call, answer.
-async fn fire(deps: &Deps, req: FireRequest) -> FireResponse {
-    let (grant, payload) = match admit(deps, &req).await {
-        Ok(admitted) => admitted,
-        Err(why) => return blocked(&req, why),
-    };
+/// The call of a fire that was admitted.
+async fn fire(deps: &Deps, req: &FireRequest, grant: &Grant, payload: Value) -> FireResponse {
     let target = &grant.target;
     // Elsewhere only: an implicit call keeps the routing a turn's has.
     let namespace = Some(target.resolved_namespace())

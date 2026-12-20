@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -50,6 +51,8 @@ struct World {
     released: Vec<String>,
     /// Functions that answer an error, or nothing at all.
     fail: BTreeMap<String, String>,
+    /// How late a function answers, in milliseconds.
+    slow: BTreeMap<String, u64>,
     /// What happens just before a function answers, once.
     during: BTreeMap<String, During>,
     /// The pre-call hook's observers.
@@ -336,6 +339,8 @@ impl Stack {
                     }
                     Some("invokefunction") => {
                         let function = request["function_id"].as_str().unwrap();
+                        let late = shared.lock().unwrap().slow.get(function).copied();
+                        tokio::time::sleep(Duration::from_millis(late.unwrap_or(0))).await;
                         let result = shared.lock().unwrap().rpc(function, &request);
                         let mut reply = json!({
                             "type": "invocationresult",
@@ -1395,6 +1400,40 @@ async fn only_a_call_that_was_checked_says_so() {
         seen.insert(function.clone());
     }
     assert_eq!(seen.len(), 7, "{seen:?}");
+}
+
+/// Prevents: a check that ends after cron stopped waiting, whose target then
+/// runs with nobody to record it.
+#[tokio::test]
+async fn a_check_past_its_limit_blocks_the_run_and_calls_nothing() {
+    // Cron waits the target's timeout and 15 s.
+    assert_eq!(fire::CHECK_LIMIT, Duration::from_secs(10));
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    let fire_within = async |limit| {
+        let req = FireRequest {
+            timeout_ms: 5_000,
+            ..stack.request(&id, &stack.grant_of(&id))
+        };
+        let limit = Duration::from_millis(limit);
+        let fired = fire::handle_within(&stack.deps, req, cron(), limit).await;
+        fired.unwrap()
+    };
+    // The limit is for all of the checks: no answer of the second passes it
+    // alone.
+    for slow in [
+        vec![("approval::evaluate", 500)],
+        vec![("engine::workers::info", 200), ("approval::evaluate", 200)],
+    ] {
+        stack.world().slow = slow.into_iter().map(|(f, ms)| (f.into(), ms)).collect();
+        assert!(blocked(&fire_within(300).await).contains("in time"));
+        // The late answer finds nobody.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(stack.calls("jobs::sync").is_empty());
+    }
+    // The target has its own time, not the check's.
+    stack.world().slow = [("jobs::sync".to_string(), 1_200)].into();
+    assert_eq!(fire_within(1_000).await.status, FireStatus::Ok);
 }
 
 // ---- The ways around -----------------------------------------------------------
