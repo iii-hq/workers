@@ -80,6 +80,9 @@ pub async fn run(
                                     subject: summary.subject,
                                     snippet: summary.snippet,
                                     ts: summary.ts,
+                                    authentication: summary.authentication,
+                                    in_reply_to: summary.in_reply_to,
+                                    body_head: summary.body_head,
                                 })
                                 .await;
                         }

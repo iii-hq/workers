@@ -90,13 +90,14 @@ async fn main() -> Result<()> {
     );
 
     email::provider::imap::connection::install_iii_handle(iii.clone());
-    let dispatcher: Arc<dyn email::events::dispatcher::EventDispatcher> = Arc::new(
-        email::events::dispatcher::EngineDispatcher::new(iii.clone()),
-    );
-    let state = AppState::new(cfg, dispatcher);
+    let dispatcher = Arc::new(email::events::dispatcher::EngineDispatcher::new(
+        iii.clone(),
+    ));
+    let state = AppState::new(cfg, dispatcher.clone());
 
     email::handlers::register_all(&iii, &state);
     email::events::new_mail::register(&iii);
+    dispatcher.attach(email::attention::register(&iii, &state.cell));
 
     let supervised = state.start_idle().await;
 

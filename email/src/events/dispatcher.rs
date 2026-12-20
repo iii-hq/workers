@@ -4,10 +4,11 @@
 
 use async_trait::async_trait;
 use iii_sdk::{CallAction, CallRequest, IIIClient};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::Event;
 use super::new_mail::{NewMailEvent, ON_NEW_MAIL_FN};
+use crate::attention::Attention;
 
 #[async_trait]
 pub trait EventDispatcher: Send + Sync {
@@ -16,17 +17,31 @@ pub trait EventDispatcher: Send + Sync {
 
 pub struct EngineDispatcher {
     iii: Arc<IIIClient>,
+    attention: OnceLock<Arc<Attention>>,
 }
 
 impl EngineDispatcher {
     pub fn new(iii: Arc<IIIClient>) -> Self {
-        Self { iii }
+        Self {
+            iii,
+            attention: OnceLock::new(),
+        }
+    }
+
+    /// Feeds every new message to the attention channel as well.
+    pub fn attach(&self, attention: Arc<Attention>) {
+        let _ = self.attention.set(attention);
     }
 }
 
 #[async_trait]
 impl EventDispatcher for EngineDispatcher {
     async fn dispatch(&self, event: Event) {
+        if let Some(attention) = self.attention.get() {
+            // Answering takes network calls: the IDLE loop does not wait.
+            let (attention, event) = (attention.clone(), event.clone());
+            tokio::spawn(async move { attention.on_mail(&event).await });
+        }
         if !self.iii.is_observed(ON_NEW_MAIL_FN) {
             return;
         }

@@ -92,6 +92,9 @@ pub fn build_message(from: &str, req: &SendReq) -> Result<Message, Error> {
     if let Some(ref reply) = req.reply_to {
         builder = builder.reply_to(parse_addr("reply_to", reply)?);
     }
+    if let Some(ref id) = req.message_id {
+        builder = builder.message_id(Some(id.clone()));
+    }
     if let Some(ref irt) = req.in_reply_to {
         builder = builder.in_reply_to(irt.clone());
     }
