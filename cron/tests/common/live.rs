@@ -238,3 +238,17 @@ pub async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<
     })
     .await
 }
+
+/// A call with metadata of its own, as the harness makes an agent's.
+pub async fn call_stamped(
+    iii: &IIIClient,
+    function_id: &str,
+    payload: Value,
+    metadata: Value,
+) -> Result<Value, Error> {
+    let call = CallRequest {
+        timeout_ms: Some(10_000),
+        ..CallRequest::new(function_id, payload)
+    };
+    iii.call(call.metadata(metadata)).await
+}

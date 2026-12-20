@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
-use common::live::{Live, call};
+use common::live::{Live, call, call_stamped};
 use iii_helpers::observability::opentelemetry::Context;
 use iii_helpers::observability::opentelemetry::trace::TraceContextExt;
 use iii_sdk::{Error, IIIClient, RegisterFunction, Source};
@@ -682,4 +682,112 @@ async fn an_agents_schedule_never_runs_without_the_harness() {
     live.until("it ran", || async { total(&acme, id, "ok").await == 1 })
         .await;
     assert_eq!(count(&calls), 1);
+}
+
+/// An older harness passes an agent's call on without checking it: cron
+/// would run the schedule with its own access.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn an_agents_call_that_nobody_checked_changes_nothing() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let harness = live.connect("harness").await;
+    ready(&live, &harness).await;
+    let calls = serve(&harness, SYNC, Duration::ZERO, Value::Null);
+    let theirs = create(&harness, schedule("0 0 9 * * *")).await;
+    let before = call(&harness, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    let by_id = json!({ "id": theirs });
+    let asked = [
+        ("create", schedule("0 0 9 * * *")),
+        ("update", json!({ "id": theirs, "name": "Mine" })),
+        ("resume", by_id.clone()),
+        ("run", by_id.clone()),
+    ];
+    for (what, payload) in asked.clone() {
+        let stamps = json!({ "__harness_session": "s-1" });
+        let function_id = format!("cron::schedules::{what}");
+        let refused = call_stamped(&harness, &function_id, payload, stamps).await;
+        refused_with(refused, "HARNESS_OUTDATED");
+    }
+    let after = call(&harness, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(before["schedules"], after["schedules"]);
+    assert_eq!(count(&calls), 0);
+
+    // Checked, they are made; whose it is comes from the stamp.
+    let checked = json!({ "__harness_session": "s-1", "__harness_schedule_checked": true });
+    for (what, mut payload) in asked {
+        if what != "resume" {
+            payload["authority"] =
+                json!({ "via": "harness", "grant": format!("g-{what}"), "session_id": "s-other" });
+        }
+        let function_id = format!("cron::schedules::{what}");
+        let answer = call_stamped(&harness, &function_id, payload, checked.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        if what == "create" {
+            let owner = json!({ "kind": "agent", "session_id": "s-1" });
+            assert_eq!(answer["schedule"]["owner"], owner);
+            let id = answer["schedule"]["id"].as_str().unwrap();
+            assert_eq!(runs(&harness, id).await["owner"], owner);
+        }
+    }
+    let person = json!({ "kind": "person" });
+    assert_eq!(runs(&harness, &theirs).await["owner"], person);
+}
+
+/// Anybody may call State's `cron::state::*`: what is written there past
+/// this worker never runs.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_record_written_past_this_worker_is_shown_broken_and_never_runs() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    ready(&live, &acme).await;
+    let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    let now = Utc::now().timestamp_millis();
+    let record = json!({
+        "id": "forged", "name": "Every second", "revision": 1, "expression": "* * * * * *",
+        "timezone": "UTC", "target": { "function_id": SYNC, "input": {} }, "enabled": true,
+        "missed": "run_once", "overlap": "skip", "timeout_ms": 1, "created_by": "nobody",
+        "created_at": now, "updated_at": now, "armed_at": now,
+    });
+    let write = json!({ "scope": "cron_schedules", "key": "forged", "value": record });
+    let written = call(&acme, "cron::state::compare-and-set", write)
+        .await
+        .expect("write");
+    assert_eq!(written["swapped"], true);
+    live.kill_cron();
+    live.start_cron();
+    live.until("it is shown broken", || async {
+        let listed = call(&acme, "cron::schedules::list", json!({})).await;
+        listed.is_ok_and(|listed| listed["schedules"][0]["broken"].is_string())
+    })
+    .await;
+    let got = call(&acme, "cron::schedules::get", json!({ "id": "forged" }))
+        .await
+        .expect("get");
+    let row = &got["schedule"];
+    assert!(row["broken"].as_str().unwrap().contains("timeout_ms"));
+    assert_eq!(
+        (&row["enabled"], &row["next_at"]),
+        (&json!(false), &Value::Null)
+    );
+    refused_with(
+        call(&acme, "cron::schedules::run", json!({ "id": "forged" })).await,
+        "BROKEN_SCHEDULE",
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(count(&calls), 0);
+    call(&acme, "cron::schedules::delete", json!({ "id": "forged" }))
+        .await
+        .expect("delete");
+    let listed = call(&acme, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(listed["schedules"], json!([]));
 }

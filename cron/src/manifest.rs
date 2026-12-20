@@ -94,7 +94,7 @@ pub fn build_manifest() -> ModuleManifest {
                 manage::DELETE_FN,
                 manage::DELETE_DESCRIPTION,
             ),
-            function::<manage::IdRequest, manage::RunResponse>(
+            function::<manage::RunRequest, manage::RunResponse>(
                 manage::RUN_FN,
                 manage::RUN_DESCRIPTION,
             ),

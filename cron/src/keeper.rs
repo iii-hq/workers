@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -50,6 +51,8 @@ pub mod codes {
     pub const REVISION_CONFLICT: &str = "REVISION_CONFLICT";
     pub const ALREADY_RUNNING: &str = "ALREADY_RUNNING";
     pub const TOO_MANY_SCHEDULES: &str = "TOO_MANY_SCHEDULES";
+    /// What State has for it is not a schedule this worker can run.
+    pub const BROKEN_SCHEDULE: &str = "BROKEN_SCHEDULE";
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -110,6 +113,33 @@ impl Default for Patience {
 pub struct Kept {
     pub definition: Arc<Definition>,
     pub log: Arc<Log>,
+}
+
+/// A stored record this worker cannot run: something else wrote it, or a
+/// newer version did. It never fires, and stays as it is until somebody
+/// deletes it.
+#[derive(Debug, Clone)]
+pub struct Broken {
+    pub id: String,
+    /// What State has.
+    pub record: Value,
+    pub why: String,
+}
+
+impl Broken {
+    pub fn authority(&self) -> Option<Authority> {
+        Authority::deserialize(&self.record["authority"]).ok()
+    }
+
+    fn refusal(&self) -> Refusal {
+        Refusal {
+            code: codes::BROKEN_SCHEDULE,
+            message: format!(
+                "this schedule cannot run: {}. Delete it, and make it again",
+                self.why
+            ),
+        }
+    }
 }
 
 /// A record and the exact value State has for it, which is what the next
@@ -259,6 +289,8 @@ pub struct Keeper {
     bus: Arc<dyn Bus>,
     records: Records,
     entries: RwLock<HashMap<String, Arc<Entry>>>,
+    /// By id. None of them is in `entries`.
+    broken: Mutex<HashMap<String, Broken>>,
     /// Held while schedules come or go: what State lists and what is kept
     /// agree when it is free. Taken before an entry's own locks.
     membership: tokio::sync::Mutex<()>,
@@ -316,6 +348,7 @@ impl Keeper {
             records: Records::new(bus.clone()),
             bus,
             entries: RwLock::default(),
+            broken: Mutex::default(),
             membership: tokio::sync::Mutex::default(),
             standing: Mutex::new(Standing {
                 store: Store::Starting,
@@ -366,10 +399,15 @@ impl Keeper {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(id)
             .cloned();
-        match found {
-            Some(entry) => Ok(entry),
-            None if self.store() == Store::Ready => not_found(id),
-            None => Err(self.unavailable()),
+        if let Some(entry) = found {
+            return Ok(entry);
+        }
+        if let Some(broken) = lock(&self.broken).get(id) {
+            return Err(broken.refusal());
+        }
+        match self.store() {
+            Store::Ready => not_found(id),
+            _ => Err(self.unavailable()),
         }
     }
 
@@ -386,6 +424,11 @@ impl Keeper {
 
     pub fn get(&self, id: &str) -> Outcomes<Kept> {
         Ok(self.entry(id)?.kept())
+    }
+
+    /// The records that cannot run.
+    pub fn broken(&self) -> Vec<Broken> {
+        lock(&self.broken).values().cloned().collect()
     }
 
     // ── State ─────────────────────────────────────────────────────────────
@@ -476,7 +519,7 @@ impl Keeper {
             .iter()
             .filter_map(|stored| stored["id"].as_str())
             .collect();
-        let known: HashSet<String> = self
+        let mut known: HashSet<String> = self
             .entries()
             .iter()
             .map(|entry| entry.id.clone())
@@ -496,32 +539,42 @@ impl Keeper {
             }
             self.keep_time(&entry);
         }
+        let mut broken = HashMap::new();
         let mut found = 0;
-        for stored in schedules {
-            let definition = match serde_json::from_value::<Definition>(stored.clone()) {
-                Ok(definition) => definition,
-                Err(error) => {
-                    // A newer worker's, perhaps: left as it is.
-                    tracing::error!(%error, id = %stored["id"], "a saved schedule cannot be read");
-                    if let Some(id) = stored["id"].as_str() {
-                        logs.remove(id);
-                    }
-                    continue;
-                }
+        for record in schedules {
+            let Some(id) = record["id"].as_str().map(str::to_string) else {
+                tracing::error!("a saved schedule has no id");
+                continue;
             };
-            let stored_log = logs.remove(&definition.id).unwrap_or(Value::Null);
-            if known.contains(&definition.id) {
+            // Two records may say the same id: only one of them is kept.
+            if !known.insert(id.clone()) {
                 continue;
             }
-            let Some(log) = read_log(&definition.id, &stored_log) else {
-                continue;
-            };
-            found += 1;
-            let entry = Entry::new(definition, stored, log, stored_log);
-            self.insert(entry.clone());
-            self.keep_time(&entry);
+            let stored_log = logs.remove(&id).unwrap_or(Value::Null);
+            let read = Definition::stored(&id, &record).and_then(|definition| {
+                let log =
+                    read_log(&id, &stored_log).ok_or("what is kept of its runs cannot be read")?;
+                Ok((definition, log))
+            });
+            match read {
+                Ok((definition, log)) => {
+                    found += 1;
+                    let entry = Entry::new(definition, record, log, stored_log);
+                    self.insert(entry.clone());
+                    self.keep_time(&entry);
+                }
+                Err(why) => {
+                    tracing::error!(%id, %why, "a saved schedule cannot run");
+                    broken.insert(id.clone(), Broken { id, record, why });
+                }
+            }
         }
-        tracing::info!(found, "saved schedules read from State");
+        tracing::info!(
+            found,
+            broken = broken.len(),
+            "saved schedules read from State"
+        );
+        *lock(&self.broken) = broken;
         // What a deleted schedule left behind.
         for (id, stored) in logs {
             let cleared = self
@@ -970,7 +1023,7 @@ impl Keeper {
                     let before = Definition::clone(&before);
                     Entry::write(&entry.definition, before, Value::Null);
                 } else {
-                    self.adopt(&entry, swap.current);
+                    self.adopt(&entry, swap.current)?;
                 }
                 continue;
             }
@@ -992,17 +1045,38 @@ impl Keeper {
     }
 
     /// Takes what State has for the schedule, in place of what this process
-    /// thought it had.
-    fn adopt(self: &Arc<Self>, entry: &Arc<Entry>, stored: Value) {
-        match serde_json::from_value::<Definition>(stored.clone()) {
+    /// thought it had. One that cannot run stops here.
+    fn adopt(self: &Arc<Self>, entry: &Arc<Entry>, record: Value) -> Outcomes<()> {
+        let why = match Definition::stored(&entry.id, &record) {
             Ok(definition) => {
-                Entry::write(&entry.definition, definition, stored);
+                Entry::write(&entry.definition, definition, record);
                 self.keep_time(entry);
+                return Ok(());
             }
-            Err(error) => {
-                tracing::error!(id = %entry.id, %error, "a saved schedule cannot be read");
-            }
-        }
+            Err(why) => why,
+        };
+        tracing::error!(id = %entry.id, %why, "a saved schedule cannot run any more");
+        self.drop_entry(entry);
+        let broken = Broken {
+            id: entry.id.clone(),
+            record,
+            why,
+        };
+        let refusal = broken.refusal();
+        lock(&self.broken).insert(entry.id.clone(), broken);
+        self.emit_change("updated", Some(&entry.id), None);
+        Err(refusal)
+    }
+
+    /// Stops keeping a schedule: a fire on its way to be claimed finds it
+    /// gone.
+    fn drop_entry(&self, entry: &Entry) {
+        entry.deleted.store(true, Ordering::SeqCst);
+        entry.stop();
+        self.entries
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&entry.id);
     }
 
     /// After a write whose answer was lost: what does State have? Only a
@@ -1022,8 +1096,7 @@ impl Keeper {
                     if deleting {
                         self.forget(entry);
                     }
-                } else if !same {
-                    self.adopt(entry, stored);
+                } else if !same && self.adopt(entry, stored).is_ok() {
                     self.changed("updated", Some(&entry.definition()));
                 }
                 return;
@@ -1048,20 +1121,13 @@ impl Keeper {
         .await
     }
 
-    pub async fn pause(self: &Arc<Self>, id: &str, sent: Option<Authority>) -> Outcomes<Written> {
-        self.edit(id, "paused", sent.as_ref(), |stored| {
-            Ok(stored.paused(Utc::now()))
-        })
-        .await
+    pub async fn pause(self: &Arc<Self>, id: &str) -> Outcomes<Written> {
+        self.edit(id, "paused", None, |stored| Ok(stored.paused(Utc::now())))
+            .await
     }
 
-    pub async fn resume(
-        self: &Arc<Self>,
-        id: &str,
-        revision: Option<u64>,
-        sent: Option<Authority>,
-    ) -> Outcomes<Written> {
-        self.edit(id, "resumed", sent.as_ref(), |stored| {
+    pub async fn resume(self: &Arc<Self>, id: &str, revision: Option<u64>) -> Outcomes<Written> {
+        self.edit(id, "resumed", None, |stored| {
             same_revision(stored, revision)?;
             let on = Wanted {
                 enabled: Some(true),
@@ -1072,7 +1138,11 @@ impl Keeper {
         .await
     }
 
-    pub async fn delete(self: &Arc<Self>, id: &str) -> Outcomes<Kept> {
+    pub async fn delete(self: &Arc<Self>, id: &str) -> Outcomes<()> {
+        let broken = lock(&self.broken).get(id).cloned();
+        if let Some(broken) = broken {
+            return self.delete_broken(broken).await;
+        }
         let entry = self.entry(id)?;
         let _goes = self.membership.lock().await;
         let _one_at_a_time = entry.editing.lock().await;
@@ -1094,24 +1164,51 @@ impl Keeper {
                     self.uncertain()
                 })?;
             if !swap.swapped && !swap.current.is_null() {
-                self.adopt(&entry, swap.current);
+                self.adopt(&entry, swap.current)?;
                 continue;
             }
-            let kept = entry.kept();
             self.forget(&entry);
-            return Ok(kept);
+            return Ok(());
         }
         not_found(id)
     }
 
+    /// Deletes whatever State has under that id.
+    async fn delete_broken(self: &Arc<Self>, mut broken: Broken) -> Outcomes<()> {
+        let _goes = self.membership.lock().await;
+        for _ in 0..SWAPS {
+            let swap = self
+                .records
+                .swap(SCHEDULES, &broken.id, &broken.record, &Value::Null, true)
+                .await
+                .map_err(|error| {
+                    self.lose(&error);
+                    self.uncertain()
+                })?;
+            if !swap.swapped && !swap.current.is_null() {
+                broken.record = swap.current;
+                continue;
+            }
+            lock(&self.broken).remove(&broken.id);
+            if let Some(authority) = broken.authority() {
+                self.release(&authority);
+            }
+            self.emit_change("deleted", Some(&broken.id), None);
+            // What stays here is cleared when the records are read again.
+            if let Ok(runs) = self.records.get(RUNS, &broken.id).await
+                && !runs.is_null()
+            {
+                let keeper = self.clone();
+                tokio::spawn(async move { keeper.erase(RUNS, &broken.id, runs).await });
+            }
+            return Ok(());
+        }
+        Err(self.unavailable())
+    }
+
     /// The schedule is gone from State: stops it, and clears what it left.
     fn forget(self: &Arc<Self>, entry: &Arc<Entry>) {
-        entry.deleted.store(true, Ordering::SeqCst);
-        entry.stop();
-        self.entries
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&entry.id);
+        self.drop_entry(entry);
         let definition = entry.definition();
         if let Some(authority) = &definition.authority {
             self.release(authority);
@@ -1165,9 +1262,16 @@ impl Keeper {
         answer.await.unwrap_or_else(|_| Err(self.unavailable()))
     }
 
-    /// Tells the harness that no schedule carries this grant any more. Best
-    /// effort: one it never hears of only takes room there.
+    /// Tells the harness that no schedule carries this grant any more, if none
+    /// does. Best effort: one it never hears of only takes room there.
     fn release(&self, authority: &Authority) {
+        let carried = self.entries().iter().any(|entry| {
+            let carries = entry.definition();
+            carries.authority.as_ref().map(Authority::grant) == Some(authority.grant())
+        });
+        if carried {
+            return;
+        }
         let bus = self.bus.clone();
         let request = json!({ "grant": authority.grant() });
         tokio::spawn(async move {
@@ -1206,10 +1310,20 @@ impl Keeper {
     }
 
     fn changed(&self, change: &'static str, definition: Option<&Definition>) {
+        self.emit_change(
+            change,
+            definition.map(|definition| definition.id.as_str()),
+            definition.map(|definition| definition.revision),
+        );
+    }
+
+    fn emit_change(&self, change: &'static str, id: Option<&str>, revision: Option<u64>) {
         let mut event = json!({ "change": change });
-        if let Some(definition) = definition {
-            event["id"] = json!(definition.id);
-            event["revision"] = json!(definition.revision);
+        if let Some(id) = id {
+            event["id"] = json!(id);
+        }
+        if let Some(revision) = revision {
+            event["revision"] = json!(revision);
         }
         self.bus.emit(ON_SCHEDULE_CHANGED_FN, event);
     }

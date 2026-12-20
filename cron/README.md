@@ -176,7 +176,7 @@ iii call cron::schedules::create --json '{
 | `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on. |
 | `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not. |
 | `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input`, which `list` leaves out. |
-| `cron::runs::list { id, limit?, before? }` | `{ id, origin, totals?, hours?, runs, before? }`, the newest first. |
+| `cron::runs::list { id, limit?, before? }` | `{ id, origin, owner, totals?, hours?, runs, before? }`, the newest first. |
 
 | Code | When |
 |---|---|
@@ -187,6 +187,8 @@ iii call cron::schedules::create --json '{
 | `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
 | `INVALID_SCHEDULE` | Another field is missing, unknown, too large (64 KB in all) or out of range. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
+| `BROKEN_SCHEDULE` | What State has for it is not a schedule this worker can run. `get` and `list` say why, and it can only be deleted. |
+| `HARNESS_OUTDATED` | An agent's `create`, `update`, `resume` or `run` came from a harness that does not check schedules. Nothing was changed. |
 | `INVALID_CRON_EXPRESSION`, `INVALID_TIMEZONE` | As for `preview`. |
 
 **Runs.** Each has an `id`, which is also the id of its trace, and a `status`:
@@ -199,6 +201,11 @@ iii call cron::schedules::create --json '{
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
 | `skipped` | The fire came while the run before it was in progress. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
+
+**Records.** What State has is checked as a new schedule is when it is read: a
+record written past this worker, or by a newer version of it, that fails never
+runs. It is listed with `broken`, the reason, and stays as it is until somebody
+deletes it.
 
 `runs` keeps the last 200. A schedule that fires more than once a minute keeps
 its failures there and counts the rest in `hours`, for a week. For a schedule in
@@ -235,8 +242,18 @@ from its turn carries an `authority: { via: 'harness', grant }` that the harness
 writes, and its fires go through `harness::schedules::fire`, which checks the
 agent's permissions again and makes the call. The authority follows the target: a
 change to anything else keeps it, whoever makes the change; another target
-brings its own, or none; `authority: null` drops it. Answers say `{ via }` and
-never the grant. Only a schedule without one can start an agent.
+brings its own, or none; `authority: null` drops it. `run` takes one for that
+run alone, and `pause`, `resume` and `delete` ignore one. A grant is released
+when no schedule carries it. Answers say `{ via }` and never the grant, and the
+`owner` is `{ kind: 'agent', session_id }`, the chat the call was made for. Only
+a schedule without an authority can start an agent.
+
+The harness marks the calls it makes for an agent with `__harness_session` in
+their metadata, and the ones it checked with `__harness_schedule_checked: true`
+too; an agent can write neither. `create`, `update`, `resume` and `run` refuse
+the first without the second (`HARNESS_OUTDATED`): the schedule would run with
+this worker's own access. Calls without the mark, from an app, the CLI or
+another worker, are nobody's to check.
 
 For those schedules the cron worker must be in the harness's namespace: the
 harness answers only the connection that serves `cron::schedules::create` there,
@@ -257,7 +274,7 @@ schedules, durable? }`, the next to fire first:
 | `id` | A saved one's own. Otherwise the observer's: a worker that restarts observes again under a new one. |
 | `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
 | `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
-| `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`. |
+| `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`, also in `get`, in each clash of `preview` and in `cron::runs::list`. `session_id` is the chat's, or the one of the agent that chose the target. |
 | `target` | `{ function_id, namespace? }` or `{ agent }`. A chat schedule has none: its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
@@ -266,6 +283,7 @@ schedules, durable? }`, the next to fire first:
 | `since`, `ends_at` | When this worker began to run it, or it was made, and when its limits end it. |
 | `fires`, `failed`, `dropped` | Runs started, the ones that did not go well, and the fires that started none. |
 | `filtered` | Its filters leave some fires out. `next_at` and listed fires leave them out too; a band does not. |
+| `broken` | Why a saved one cannot run. Absent for any other. |
 
 A saved one also has `last?` (its latest run), `running`, `revision`, `missed`,
 `overlap`, `timeout_ms`, `max_fires?`, `expires_at?`, `authority?`,

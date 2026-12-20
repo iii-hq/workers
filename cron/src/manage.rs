@@ -13,9 +13,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
-use crate::keeper::{Keeper, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, Written};
+use crate::keeper::{Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, Written};
 use crate::log::{Hour, Run, RunStatus, Totals};
-use crate::schedules::{Origin, ScheduleRow, Schedules, refused};
+use crate::schedules::{Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
 
 pub const GET_FN: &str = "cron::schedules::get";
 pub const CREATE_FN: &str = "cron::schedules::create";
@@ -56,8 +56,8 @@ pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: {
 pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
      starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress.";
 
-pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, totals?, \
-     hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
+pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
+     totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
      'interrupted' | 'skipped' | 'missed', with error when it did not go well; its id is its \
      trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
      one in code or from a chat, runs are the ticks sent since the worker started (status \
@@ -184,15 +184,24 @@ pub struct UpdateRequest {
     pub unknown: Unknown,
 }
 
+/// It has no `authority`, and neither has a resume: they change nothing of
+/// what is called, so one that comes along counts for nothing.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct IdRequest {
     /// The schedule's id.
     pub id: String,
-    /// Written by the harness for an agent's call.
-    #[serde(default)]
-    pub authority: Option<Authority>,
     #[serde(default)]
     pub viewer_timezone: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RunRequest {
+    /// The schedule's id.
+    pub id: String,
+    /// Written by the harness for an agent's call: this run answers to it,
+    /// and the schedule stays as it is.
+    #[serde(default)]
+    pub authority: Option<Authority>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -202,9 +211,6 @@ pub struct ResumeRequest {
     /// The revision it was read at: refused when it is another by now.
     #[serde(default)]
     pub revision: Option<u64>,
-    /// Written by the harness for an agent's call.
-    #[serde(default)]
-    pub authority: Option<Authority>,
     #[serde(default)]
     pub viewer_timezone: Option<String>,
 }
@@ -245,6 +251,8 @@ pub struct RunsRequest {
 pub struct RunsResponse {
     pub id: String,
     pub origin: Origin,
+    /// Whose the schedule is, and so each of its runs.
+    pub owner: Owner,
     /// Since the schedule was saved. Only for a saved one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totals: Option<Totals>,
@@ -299,6 +307,39 @@ fn without_pid(name: &str) -> &str {
     }
 }
 
+/// What the harness writes in the metadata of a call it makes for an agent's
+/// chat, and of one whose schedule it checked. Agents can write neither.
+const SESSION_STAMP: &str = "__harness_session";
+const CHECKED_STAMP: &str = "__harness_schedule_checked";
+
+/// The chat of the agent whose call this is. `None` for anybody else: the
+/// apps, the CLI, another worker.
+///
+/// An agent's call that the harness did not check is refused. An older
+/// harness passes it on as it does any other, and the schedule would run with
+/// this worker's own access, out of reach of what the agent may call.
+fn checked_agent(metadata: Option<&Value>) -> Result<Option<String>, Error> {
+    let stamp = |name: &str| metadata.map_or(&Value::Null, |metadata| &metadata[name]);
+    let session = stamp(SESSION_STAMP);
+    if session.is_null() {
+        return Ok(None);
+    }
+    if stamp(CHECKED_STAMP) != &Value::Bool(true) {
+        return Err(refused(
+            definition::codes::HARNESS_OUTDATED,
+            "the harness worker on this engine does not check what an agent's schedules call, so \
+             an agent cannot make, change or run one: update the harness worker. Nothing was \
+             changed",
+        ));
+    }
+    Ok(session.as_str().map(str::to_string))
+}
+
+fn calling_agent() -> Result<Option<String>, Error> {
+    let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
+    checked_agent(metadata.as_ref())
+}
+
 /// Runs `runs[start..]`, at most `limit`, and where the next page starts.
 fn page(runs: Vec<Run>, before: Option<&str>, limit: usize) -> (Vec<Run>, Option<String>) {
     let start = match before {
@@ -329,6 +370,7 @@ impl Manager {
     }
 
     async fn create(&self, request: CreateRequest) -> Result<ScheduleResponse, Error> {
+        let session = calling_agent()?;
         refuse_unknown(&request.unknown)?;
         let viewer = request.viewer_timezone;
         let created_by = if request.authority.is_some() {
@@ -351,13 +393,14 @@ impl Manager {
             timeout_ms: request.timeout_ms,
             max_fires: Some(request.max_fires),
             expires_at: Some(request.expires_at),
-            authority: Some(request.authority),
+            authority: Some(request.authority.map(|by| by.of_session(session))),
         };
         let written = self.keeper.create(wanted, created_by).await?;
         self.answer(written, viewer.as_deref())
     }
 
     async fn update(&self, request: UpdateRequest) -> Result<ScheduleResponse, Error> {
+        let session = calling_agent()?;
         refuse_unknown(&request.unknown)?;
         let wanted = Wanted {
             name: request.name,
@@ -370,7 +413,9 @@ impl Manager {
             timeout_ms: request.timeout_ms,
             max_fires: request.max_fires,
             expires_at: request.expires_at,
-            authority: request.authority,
+            authority: request
+                .authority
+                .map(|sent| sent.map(|by| by.of_session(session))),
         };
         let written = self
             .keeper
@@ -383,7 +428,7 @@ impl Manager {
         let limit = request.limit.unwrap_or(DEFAULT_RUNS).clamp(1, MAX_RUNS);
         let before = request.before.as_deref();
         if let Some(sent) = self.schedules.sent(&request.id).await? {
-            let (origin, sent) = sent;
+            let (origin, owner, sent) = sent;
             let ticks = sent
                 .into_iter()
                 .map(|tick| Run {
@@ -399,18 +444,20 @@ impl Manager {
             return Ok(RunsResponse {
                 id: request.id,
                 origin,
+                owner,
                 totals: None,
                 hours: Vec::new(),
                 runs,
                 before,
             });
         }
-        let log = self.keeper.get(&request.id)?.log;
+        let Kept { definition, log } = self.keeper.get(&request.id)?;
         let runs = log.active.iter().rev().chain(&log.runs).cloned().collect();
         let (runs, next) = page(runs, before, limit);
         Ok(RunsResponse {
             id: request.id,
             origin: Origin::Saved,
+            owner: owner_of(definition.authority.as_ref()),
             totals: Some(log.totals.clone()),
             hours: if before.is_none() {
                 log.hours.clone()
@@ -468,7 +515,7 @@ pub fn register(
             PAUSE_FN,
             PAUSE_DESCRIPTION,
             |manager, request: IdRequest| {
-                let written = manager.keeper.pause(&request.id, request.authority).await?;
+                let written = manager.keeper.pause(&request.id).await?;
                 manager.answer(written, request.viewer_timezone.as_deref())
             }
         ),
@@ -476,10 +523,8 @@ pub fn register(
             RESUME_FN,
             RESUME_DESCRIPTION,
             |manager, request: ResumeRequest| {
-                let written = manager
-                    .keeper
-                    .resume(&request.id, request.revision, request.authority)
-                    .await?;
+                calling_agent()?;
+                let written = manager.keeper.resume(&request.id, request.revision).await?;
                 manager.answer(written, request.viewer_timezone.as_deref())
             }
         ),
@@ -494,7 +539,8 @@ pub fn register(
                 })
             }
         ),
-        serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: IdRequest| {
+        serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: RunRequest| {
+            calling_agent()?;
             let run = manager
                 .keeper
                 .run_now(&request.id, request.authority)
@@ -552,8 +598,27 @@ mod tests {
         assert_eq!(given.max_fires, Some(Some(5)));
         let grant = Authority::Harness {
             grant: "g".to_string(),
+            session_id: None,
         };
         assert_eq!(given.authority, Some(Some(grant)));
+    }
+
+    #[test]
+    fn an_agents_call_counts_only_when_the_harness_checked_it() {
+        let of = |metadata: Value| checked_agent(Some(&metadata));
+        assert_eq!(checked_agent(None).unwrap(), None);
+        for anybody in [json!({}), json!({ "trace": 1 }), json!(null), json!("x")] {
+            assert_eq!(of(anybody).unwrap(), None);
+        }
+        let checked = json!({ "__harness_session": "s-1", "__harness_schedule_checked": true });
+        assert_eq!(of(checked).unwrap().as_deref(), Some("s-1"));
+        for unchecked in [json!(null), json!(false), json!("true"), json!(1)] {
+            let metadata =
+                json!({ "__harness_session": "s-1", "__harness_schedule_checked": unchecked });
+            let refused = of(metadata).unwrap_err().to_string();
+            assert!(refused.contains("update the harness worker"), "{refused}");
+        }
+        assert!(of(json!({ "__harness_session": "s-1" })).is_err());
     }
 
     #[test]

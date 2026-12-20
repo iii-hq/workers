@@ -34,6 +34,8 @@ pub mod codes {
     pub const INVALID_TARGET: &str = "INVALID_TARGET";
     /// Another field is missing, too long or out of range.
     pub const INVALID_SCHEDULE: &str = "INVALID_SCHEDULE";
+    /// An agent's call came from a harness that does not check schedules.
+    pub const HARNESS_OUTDATED: &str = "HARNESS_OUTDATED";
 }
 
 /// Why a schedule is refused: a code and a sentence.
@@ -132,19 +134,40 @@ pub enum Overlap {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "via", rename_all = "snake_case")]
 pub enum Authority {
-    /// An agent made it: the harness checks each fire against `grant`.
-    Harness { grant: String },
+    /// An agent chose the target: the harness checks each fire against
+    /// `grant`.
+    Harness {
+        grant: String,
+        /// The agent's chat. From the stamp on its call, whatever the
+        /// request says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
 }
 
 impl Authority {
     pub fn grant(&self) -> &str {
-        let Self::Harness { grant } = self;
+        let Self::Harness { grant, .. } = self;
         grant
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        let Self::Harness { session_id, .. } = self;
+        session_id.as_deref()
+    }
+
+    /// The same one, of the agent in `session`.
+    pub fn of_session(self, session: Option<String>) -> Self {
+        let Self::Harness { grant, .. } = self;
+        Self::Harness {
+            grant,
+            session_id: session,
+        }
     }
 }
 
 /// A schedule as it is stored. Unknown fields are a newer worker's: such a
-/// record is left alone.
+/// record does not run ([`Definition::stored`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
@@ -234,6 +257,17 @@ impl Definition {
         definition.tidy();
         definition.check()?;
         definition.check_future(now)?;
+        Ok(definition)
+    }
+
+    /// The schedule of a stored record, checked as a new one is: this worker
+    /// may not be who wrote it. The error says why it cannot run.
+    pub fn stored(id: &str, record: &Value) -> Result<Self, String> {
+        let definition = Self::deserialize(record).map_err(|error| error.to_string())?;
+        if definition.id != id {
+            return Err(format!("it is kept as '{id}' and says '{}'", definition.id));
+        }
+        definition.check().map_err(|refusal| refusal.message)?;
         Ok(definition)
     }
 
@@ -599,6 +633,7 @@ mod tests {
         assert_eq!(by(None).unwrap().timeout_ms, 3_600_000);
         let grant = Authority::Harness {
             grant: "g".to_string(),
+            session_id: None,
         };
         assert_eq!(code(by(Some(grant))), "INVALID_TARGET");
     }

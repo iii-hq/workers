@@ -26,10 +26,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{Definition, Missed, Overlap, Work};
+use crate::definition::{Authority, Definition, Missed, Overlap, Work};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
-use crate::keeper::{Keeper, Kept};
+use crate::keeper::{Broken, Keeper, Kept};
 use crate::log::{MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
 use crate::scheduler::{Scheduler, Sent};
@@ -43,7 +43,7 @@ pub const OPTIONS_FN: &str = "cron::schedules::options";
 pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, durable?, clock, \
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
      timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
-     filtered }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
+     filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
      running, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
@@ -164,7 +164,7 @@ pub struct Owner {
     /// harness can say whose observer it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The chat's session.
+    /// The session of the chat, or of the chat whose agent it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
@@ -277,12 +277,12 @@ pub struct ScheduleRow {
     pub id: String,
     pub origin: Origin,
     /// What to call it: the name a saved one was given, the function of one in
-    /// code, what an agent called its own or else the chat's title. Absent when nothing is known that a person
-    /// would recognise.
+    /// code, what an agent called its own or else the chat's title. Absent when
+    /// nothing is known that a person would recognise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub owner: Owner,
-    /// Absent when a fire goes to the chat that made it.
+    /// Absent when a fire goes to the chat that made it, and for a broken one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<RowTarget>,
     pub expression: String,
@@ -314,6 +314,10 @@ pub struct ScheduleRow {
     /// Whether it skips some of the expression's fires. `next_at` and listed
     /// fires leave those out; a band does not.
     pub filtered: bool,
+    /// Why a saved one cannot run: what is stored for it is not a schedule
+    /// this worker can read. It can only be deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken: Option<String>,
     #[serde(flatten)]
     pub saved: Option<SavedRow>,
 }
@@ -592,15 +596,24 @@ struct Planned {
     kept: Option<Kept>,
 }
 
+/// Whose a saved schedule is: the agent's that chose what it calls, or a
+/// person's.
+pub(crate) fn owner_of(authority: Option<&Authority>) -> Owner {
+    Owner {
+        kind: match authority {
+            Some(_) => OwnerKind::Agent,
+            None => OwnerKind::Person,
+        },
+        name: None,
+        session_id: authority.and_then(|by| by.session_id().map(str::to_string)),
+    }
+}
+
 impl Planned {
     /// A saved schedule. `None` when it cannot be read.
     fn saved(kept: Kept, now: DateTime<Utc>) -> Option<Self> {
         let Kept { definition, log } = &kept;
         let cadence = definition.cadence().ok()?;
-        let kind = match definition.authority {
-            Some(_) => OwnerKind::Agent,
-            None => OwnerKind::Person,
-        };
         let totals = &log.totals;
         let failed = totals.failed + totals.blocked + totals.interrupted;
         let fired = log.fired;
@@ -609,11 +622,7 @@ impl Planned {
             id: definition.id.clone(),
             origin: Origin::Saved,
             name: Some(definition.name.clone()),
-            owner: Owner {
-                kind,
-                name: None,
-                session_id: None,
-            },
+            owner: owner_of(definition.authority.as_ref()),
             target: Some(target_row(definition, false)),
             expression: definition.expression.clone(),
             cadence,
@@ -891,12 +900,39 @@ impl Planned {
             failed: self.failed,
             dropped: self.dropped,
             filtered: self.filter.is_some(),
+            broken: None,
             saved: self.kept.as_ref().map(SavedRow::of),
         }
     }
 
     fn next_run(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         self.next(now).filter(|_| self.enabled)
+    }
+}
+
+/// A saved one that cannot run, by what can be read of it.
+fn broken_row(broken: &Broken) -> ScheduleRow {
+    let text = |field: &str| broken.record[field].as_str().map(str::to_string);
+    ScheduleRow {
+        id: broken.id.clone(),
+        origin: Origin::Saved,
+        name: text("name"),
+        owner: owner_of(broken.authority().as_ref()),
+        target: None,
+        expression: text("expression").unwrap_or_default(),
+        timezone: text("timezone").unwrap_or_else(|| "UTC".to_string()),
+        description: Description::Custom,
+        per_day: 0,
+        enabled: false,
+        next_at: None,
+        since: broken.record["created_at"].as_i64().unwrap_or_default(),
+        ends_at: None,
+        fires: 0,
+        failed: 0,
+        dropped: 0,
+        filtered: false,
+        broken: Some(broken.why.clone()),
+        saved: None,
     }
 }
 
@@ -1037,6 +1073,9 @@ impl Schedules {
             Ok(kept) => return self.saved_row(&kept, viewer),
             Err(refusal) => refusal,
         };
+        if let Some(broken) = self.keeper.broken().iter().find(|broken| broken.id == id) {
+            return Ok(broken_row(broken));
+        }
         let now = Utc::now();
         self.planned(now)
             .await?
@@ -1046,9 +1085,9 @@ impl Schedules {
             .ok_or_else(|| missing.into())
     }
 
-    /// The ticks sent to the observer `id`, the newest first, and whose it
-    /// is. `None` when it is none of this worker's.
-    pub async fn sent(&self, id: &str) -> Result<Option<(Origin, Vec<Sent>)>, Error> {
+    /// The ticks sent to the observer `id`, the newest first, where it comes
+    /// from and whose it is. `None` when it is none of this worker's.
+    pub async fn sent(&self, id: &str) -> Result<Option<(Origin, Owner, Vec<Sent>)>, Error> {
         let Some(sent) = self.scheduler.sent(id).await else {
             return Ok(None);
         };
@@ -1056,18 +1095,22 @@ impl Schedules {
         Ok(planned
             .iter()
             .find(|schedule| schedule.id == id)
-            .map(|schedule| (schedule.origin, sent)))
+            .map(|schedule| (schedule.origin, schedule.owner.clone(), sent)))
     }
 
     pub async fn list(&self, request: ListRequest) -> Result<ListResponse, Error> {
         let viewer = timezone(request.viewer_timezone.as_deref(), Tz::UTC)?;
         let now = Utc::now();
         let planned = self.planned(now).await?;
-        Ok(ListResponse {
+        let mut answer = ListResponse {
             store: self.keeper.store(),
             durable: self.keeper.durable(),
             ..list_at(&planned, viewer, now)
-        })
+        };
+        let mut broken: Vec<_> = self.keeper.broken().iter().map(broken_row).collect();
+        broken.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        answer.schedules.extend(broken);
+        Ok(answer)
     }
 
     pub async fn fires(&self, request: FiresRequest) -> Result<FiresResponse, Error> {
@@ -1806,6 +1849,52 @@ mod tests {
             let often = preview(json!({ "expression": expression }), &others).unwrap();
             assert_eq!(often.clashes, [], "{expression}");
         }
+    }
+
+    #[test]
+    fn a_schedule_says_the_chat_of_the_agent_that_chose_its_target() {
+        let by = |authority: Value| {
+            let definition = definition("0 0 9 * * *", json!({ "authority": authority }));
+            saved(definition, json!({})).owner
+        };
+        let agent = json!({ "via": "harness", "grant": "g", "session_id": "s-7" });
+        assert_eq!(
+            json!(by(agent)),
+            json!({ "kind": "agent", "session_id": "s-7" })
+        );
+        assert_eq!(json!(by(Value::Null)), json!({ "kind": "person" }));
+    }
+
+    #[test]
+    fn a_broken_one_says_what_can_be_read_of_it() {
+        let row = |record: Value| {
+            json!(broken_row(&Broken {
+                id: "s1".to_string(),
+                record,
+                why: "unknown field `colour`".to_string(),
+            }))
+        };
+        assert_eq!(
+            row(json!({
+                "id": "s1", "name": "Sync", "expression": "0 0 9 * * *", "colour": "red",
+                "timezone": "America/Sao_Paulo", "created_at": 5, "enabled": true,
+                "target": { "function_id": "acme::sync", "input": { "secret": "x" } },
+                "authority": { "via": "harness", "grant": "g-secret", "session_id": "s-7" },
+            })),
+            json!({
+                "id": "s1", "origin": "saved", "name": "Sync",
+                "owner": { "kind": "agent", "session_id": "s-7" },
+                "expression": "0 0 9 * * *", "timezone": "America/Sao_Paulo",
+                "description": { "kind": "custom" }, "per_day": 0, "enabled": false, "since": 5,
+                "fires": 0, "failed": 0, "dropped": 0, "filtered": false,
+                "broken": "unknown field `colour`",
+            })
+        );
+        let bare = row(json!({ "id": "s1", "name": 5 }));
+        assert_eq!(
+            (&bare["expression"], &bare["timezone"]),
+            (&json!(""), &json!("UTC"))
+        );
     }
 
     #[test]

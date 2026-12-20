@@ -289,6 +289,7 @@ fn wanted(expression: &str) -> Wanted {
 fn grant(name: &str) -> Authority {
     Authority::Harness {
         grant: name.to_string(),
+        session_id: None,
     }
 }
 
@@ -583,7 +584,7 @@ async fn nothing_was_missed_while_it_was_paused_or_had_other_times() {
     };
     let id = left_behind(&world, paused, TimeDelta::hours(5), None);
     let keeper = start(&world).await;
-    keeper.resume(&id, None, None).await.unwrap();
+    keeper.resume(&id, None).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*log(&keeper, &id), Log::of(&id));
     assert!(world.calls_of(SYNC).is_empty());
@@ -671,10 +672,7 @@ async fn a_fire_that_finds_state_away_still_runs_if_it_is_back_soon() {
     // second: whoever reads it must not take the fire for a missed one.
     reaches(-1300).await;
     world.state_is(StateIs::Away);
-    assert_eq!(
-        code(keeper.pause(&ids[0], None).await),
-        codes::STORE_UNAVAILABLE
-    );
+    assert_eq!(code(keeper.pause(&ids[0]).await), codes::STORE_UNAVAILABLE);
     reaches(60).await;
     world.state_is(StateIs::Up);
     until("all ran", || {
@@ -763,10 +761,7 @@ async fn a_change_whose_answer_was_lost_is_read_again() {
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
     world.state_is(StateIs::Mute);
-    assert_eq!(
-        code(keeper.pause(&id, None).await),
-        codes::STORE_UNAVAILABLE
-    );
+    assert_eq!(code(keeper.pause(&id).await), codes::STORE_UNAVAILABLE);
     world.state_is(StateIs::Up);
     until("it is as State has it", || {
         !keeper.get(&id).unwrap().definition.enabled
@@ -821,7 +816,7 @@ async fn a_state_that_lost_everything_gets_it_back() {
 
     // It may restart without being missed: the next write finds nothing.
     lock(&world.stored).clear();
-    keeper.pause(&quiet, None).await.unwrap();
+    keeper.pause(&quiet).await.unwrap();
     assert_eq!(world.record(SCHEDULES, &quiet)["enabled"], json!(false));
     keeper.shutdown();
 }
@@ -886,7 +881,7 @@ async fn a_schedule_runs_by_hand_once_at_a_time_paused_or_not() {
     world.serves(SYNC, Duration::from_millis(300), Ok(Value::Null));
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
-    keeper.pause(&id, None).await.unwrap();
+    keeper.pause(&id).await.unwrap();
     let run = keeper.run_now(&id, None).await.unwrap();
     assert_eq!((run.status, run.scheduled_at), (RunStatus::Running, None));
     assert_eq!(
@@ -947,14 +942,14 @@ async fn a_change_is_made_over_the_revision_it_was_read_at() {
     );
     // Nor does one resume what it did not read, paused or not.
     for paused in [false, true] {
-        let late = keeper.resume(&id, Some(1), None).await;
+        let late = keeper.resume(&id, Some(1)).await;
         assert_eq!(code(late), codes::REVISION_CONFLICT);
         assert_eq!(keeper.get(&id).unwrap().definition.enabled, !paused);
         if !paused {
-            keeper.pause(&id, None).await.unwrap();
+            keeper.pause(&id).await.unwrap();
         }
     }
-    let resumed = keeper.resume(&id, Some(3), None).await.ok().unwrap();
+    let resumed = keeper.resume(&id, Some(3)).await.ok().unwrap();
     assert!(resumed.kept.definition.enabled);
     let changes: Vec<_> = world
         .events_of(ON_SCHEDULE_CHANGED_FN)
@@ -994,23 +989,42 @@ async fn a_deleted_schedule_leaves_nothing_and_stops() {
     keeper.shutdown();
 }
 
+/// Changes what State has behind the worker's back.
+fn tamper(world: &World, scope: &str, id: &str, change: impl Fn(&mut Value)) {
+    let mut stored = lock(&world.stored);
+    change(
+        stored
+            .entry((scope.to_string(), id.to_string()))
+            .or_insert_with(|| json!({ "id": id })),
+    );
+}
+
+/// What was written past this worker, or by another version of it, is
+/// checked as a new schedule is.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_record_it_cannot_read_is_left_as_it_is() {
-    let world = World::new();
-    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
-    let newer = left_behind(&world, wanted(EVERY_SECOND), TimeDelta::hours(1), None);
-    let odd = left_behind(&world, wanted(EVERY_SECOND), TimeDelta::hours(1), None);
+async fn a_record_that_is_no_schedule_is_broken_and_left_as_it_is() {
+    let world = with_harness("ok", None);
+    let left = || left_behind(&world, wanted(EVERY_SECOND), TimeDelta::hours(1), None);
+    let (newer, odd, sneaky, timeless) = (left(), left(), left(), left());
     let good = left_behind(&world, wanted(HOURLY), TimeDelta::zero(), None);
-    let key = |scope: &str, id: &str| (scope.to_string(), id.to_string());
-    let left = {
-        let mut stored = lock(&world.stored);
-        stored.get_mut(&key(SCHEDULES, &newer)).unwrap()["colour"] = json!("red");
-        stored.insert(key(RUNS, &newer), json!({ "id": newer, "colour": "red" }));
-        // Its cursor is unknown: it could run a time again.
-        stored.insert(key(RUNS, &odd), json!({ "id": odd, "cursor": 5 }));
-        stored.insert(key(RUNS, "gone"), json!({ "id": "gone" }));
-        stored.clone()
-    };
+    tamper(&world, SCHEDULES, &newer, |it| it["colour"] = json!("red"));
+    tamper(&world, RUNS, &newer, |it| it["colour"] = json!("red"));
+    // Its cursor is unknown: it could run a time again.
+    tamper(&world, RUNS, &odd, |it| it["cursor"] = json!(5));
+    tamper(&world, SCHEDULES, &sneaky, |it| {
+        it["target"]["function_id"] = json!("cron::schedules::run");
+        it["authority"] = json!({ "via": "harness", "grant": "made" });
+    });
+    tamper(&world, SCHEDULES, &timeless, |it| {
+        it["timezone"] = json!("Mars/Olympus")
+    });
+    tamper(&world, SCHEDULES, "nameless", |it| *it = json!({ "x": 1 }));
+    // Two records that say they are the same schedule.
+    let twin = world.record(SCHEDULES, &good);
+    tamper(&world, SCHEDULES, "twin", |it| *it = twin.clone());
+    tamper(&world, RUNS, "gone", |_| ());
+    let before = lock(&world.stored).clone();
+
     let keeper = start(&world).await;
     let kept: Vec<_> = keeper
         .all()
@@ -1018,20 +1032,78 @@ async fn a_record_it_cannot_read_is_left_as_it_is() {
         .map(|k| k.definition.id.clone())
         .collect();
     assert_eq!(kept, [good]);
+    let why: HashMap<String, String> = keeper
+        .broken()
+        .into_iter()
+        .map(|broken| (broken.id, broken.why))
+        .collect();
+    assert_eq!(why.len(), 4, "{why:?}");
+    assert!(why[&newer].contains("colour"), "{why:?}");
+    assert!(why[&odd].contains("its runs"), "{why:?}");
+    assert!(why[&sneaky].contains("cron::schedules::run"), "{why:?}");
+    assert!(why[&timeless].contains("Mars/Olympus"), "{why:?}");
+
+    for id in why.keys() {
+        let change = Wanted {
+            name: Some("Mine".to_string()),
+            ..Wanted::default()
+        };
+        for refused in [
+            keeper.get(id).err(),
+            keeper.update(id, None, change).await.err(),
+            keeper.pause(id).await.err(),
+            keeper.resume(id, None).await.err(),
+            keeper.run_now(id, None).await.err(),
+        ] {
+            let refused = refused.expect("a refusal");
+            assert_eq!(refused.code, codes::BROKEN_SCHEDULE);
+            assert!(refused.message.contains(&why[id]), "{refused:?}");
+        }
+    }
     tokio::time::sleep(Duration::from_millis(1300)).await;
     assert!(world.calls_of(SYNC).is_empty());
     assert!(
         world.record(RUNS, "gone").is_null(),
         "a deleted schedule's runs"
     );
-    for (scope, id) in [
-        (SCHEDULES, &newer),
-        (RUNS, &newer),
-        (SCHEDULES, &odd),
-        (RUNS, &odd),
-    ] {
-        assert_eq!(world.record(scope, id), left[&key(scope, id)]);
+    for id in why.keys() {
+        for scope in [SCHEDULES, RUNS] {
+            let was = before.get(&(scope.to_string(), id.clone()));
+            assert_eq!(&world.record(scope, id), was.unwrap_or(&Value::Null));
+        }
     }
+
+    // It can be deleted, with what it left.
+    for id in why.keys() {
+        keeper.delete(id).await.unwrap();
+        assert!(world.record(SCHEDULES, id).is_null());
+        until("its runs are gone", || world.record(RUNS, id).is_null()).await;
+    }
+    assert!(keeper.broken().is_empty());
+    until("its grant is released", || released(&world) == ["made"]).await;
+    keeper.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_that_stops_being_one_stops_firing() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let id = create(&keeper, wanted(EVERY_SECOND)).await;
+    tamper(&world, SCHEDULES, &id, |it| it["timeout_ms"] = json!(1));
+    // A change is made over what is stored, which is when it is seen.
+    assert_eq!(code(keeper.pause(&id).await), codes::BROKEN_SCHEDULE);
+    let called = world.calls_of(SYNC).len();
+    assert!(keeper.all().is_empty());
+    assert!(keeper.broken()[0].why.contains("timeout_ms"));
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert!(
+        world.calls_of(SYNC).len() <= called + 1,
+        "one was on its way"
+    );
+    assert_eq!(world.record(SCHEDULES, &id)["timeout_ms"], 1);
+    keeper.delete(&id).await.unwrap();
+    assert!(world.record(SCHEDULES, &id).is_null());
     keeper.shutdown();
 }
 
@@ -1262,17 +1334,10 @@ async fn pausing_resuming_and_running_keep_the_authority() {
                 .map(str::to_string)
         };
         lock(&world.calls).clear();
-        keeper.pause(&id, Some(grant("pauses"))).await.unwrap();
+        keeper.pause(&id).await.unwrap();
         assert_eq!(of(&world).as_deref(), stored);
-        keeper
-            .resume(&id, None, Some(grant("resumes")))
-            .await
-            .unwrap();
+        keeper.resume(&id, None).await.unwrap();
         assert_eq!(of(&world).as_deref(), stored);
-        until("the two new ones are released", || {
-            released(&world) == ["pauses", "resumes"]
-        })
-        .await;
 
         // A run under its own grant, which the fire spends: not released.
         keeper.run_now(&id, Some(grant("runs"))).await.unwrap();
@@ -1287,13 +1352,34 @@ async fn pausing_resuming_and_running_keep_the_authority() {
         let fires = world.calls_of(crate::fire::HARNESS_FIRE_FN);
         assert_eq!(fires.len(), 1 + usize::from(stored.is_some()));
         assert_eq!(world.calls_of(SYNC).len(), usize::from(stored.is_none()));
-        assert_eq!(released(&world), ["pauses", "resumes"]);
-        lock(&world.calls).clear();
+        assert!(released(&world).is_empty());
 
         keeper.delete(&id).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(released(&world), stored.into_iter().collect::<Vec<_>>());
     }
+    keeper.shutdown();
+}
+
+/// A grant is released when no schedule carries it, not when one that does
+/// not says its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_another_schedule_carries_is_not_released() {
+    let world = with_harness("ok", None);
+    let keeper = start(&world).await;
+    let theirs = create(&keeper, by_an_agent(HOURLY)).await;
+    let mine = create(&keeper, wanted(HOURLY)).await;
+    let renamed = Wanted {
+        name: Some("Mine".to_string()),
+        authority: Some(Some(grant("made"))),
+        ..Wanted::default()
+    };
+    keeper.update(&mine, None, renamed).await.unwrap();
+    assert!(world.record(SCHEDULES, &mine)["authority"].is_null());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(released(&world).is_empty());
+    keeper.delete(&theirs).await.unwrap();
+    until("it is released", || released(&world) == ["made"]).await;
     keeper.shutdown();
 }
 
@@ -1322,11 +1408,11 @@ async fn a_target_change_racing_a_resume_never_mixes_them_up() {
         };
         let pause = async {
             tokio::time::sleep(Duration::from_millis(round % 5)).await;
-            keeper.pause(&id, None).await
+            keeper.pause(&id).await
         };
         let (a, b, c, d) = tokio::join!(
             keeper.update(&id, None, retarget),
-            keeper.resume(&id, None, Some(grant("resumes"))),
+            keeper.resume(&id, None),
             keeper.update(&id, None, back),
             pause,
         );
@@ -1342,7 +1428,7 @@ async fn a_target_change_racing_a_resume_never_mixes_them_up() {
             (_, false) => &[None],
         };
         assert!(allowed.contains(&authority), "round {round}: {stored}");
-        let mut grants = vec!["made", "resumes", "back"];
+        let mut grants = vec!["made", "back"];
         if round % 2 == 0 {
             grants.push("purge");
         }
