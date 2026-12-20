@@ -25,6 +25,8 @@ pub(crate) struct Data {
     pub(crate) fail_turn: bool,
     /// `session::get` answers an error.
     pub(crate) fail_session_get: bool,
+    /// Sessions whose `session::get` never answers.
+    pub(crate) silent: BTreeSet<String>,
     /// The ids `engine::functions::list` answers.
     pub(crate) registry: Vec<String>,
     /// The session is `working` (`session::get`, `session::list`).
@@ -170,6 +172,7 @@ impl Data {
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::get" if self.fail_session_get => Err("store unavailable".into()),
+            "session::get" if self.silent.contains(session) => Err(NO_REPLY.into()),
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" if self.sessions.contains_key(session) => {
                 Ok(json!({"meta": self.sessions[session]}))

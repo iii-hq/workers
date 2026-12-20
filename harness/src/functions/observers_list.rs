@@ -15,7 +15,9 @@
 //! `observing` true forever on an observer that can no longer fire.
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
+use futures_util::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -142,26 +144,54 @@ pub async fn list(
     Ok(ObserversListResponse { observers })
 }
 
-/// The titles of the sessions that own `bindings`. One that cannot be read is
-/// left out: the row still says whose it is.
+/// How many sessions' titles are read at once.
+const TITLES_AT_ONCE: usize = 8;
+
+/// How long the titles may take. Cron asks for the list with 1.5 s to answer
+/// it whole, and the bindings are read before them.
+const TITLES_WITHIN: Duration = Duration::from_millis(1_000);
+
+/// The titles of the sessions that own `bindings`, as many as are read in
+/// [`TITLES_WITHIN`]. One that cannot be read, or not in time, is left out: the
+/// row still says whose it is.
 async fn titles(deps: &Deps, bindings: &[Binding]) -> HashMap<String, String> {
+    titles_within(deps, bindings, TITLES_WITHIN).await
+}
+
+async fn titles_within(
+    deps: &Deps,
+    bindings: &[Binding],
+    within: Duration,
+) -> HashMap<String, String> {
     let session = deps.session().await;
-    let ids: BTreeSet<&str> = bindings
+    let ids: BTreeSet<String> = bindings
         .iter()
-        .map(|b| b.owner.session_id.as_str())
+        .map(|b| b.owner.session_id.clone())
         .collect();
     let read = ids.into_iter().map(|id| {
-        let session = &session;
+        let session = session.clone();
         async move {
-            let summary = session.summary(id).await.ok().flatten()?;
-            (!summary.title.is_empty()).then(|| (id.to_string(), summary.title))
+            let summary = session.summary(&id).await.ok().flatten()?;
+            (!summary.title.is_empty()).then_some((id, summary.title))
         }
     });
-    futures_util::future::join_all(read)
-        .await
-        .into_iter()
-        .flatten()
-        .collect()
+    let mut read = futures_util::stream::iter(read).buffer_unordered(TITLES_AT_ONCE);
+    let mut titles = HashMap::new();
+    let deadline = tokio::time::sleep(within);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            next = read.next() => match next {
+                Some(Some((id, title))) => {
+                    titles.insert(id, title);
+                }
+                Some(None) => {}
+                None => break,
+            },
+            () = &mut deadline => break,
+        }
+    }
+    titles
 }
 
 /// Project a stored binding into its wire row. Pure — the mapping IS the
@@ -524,6 +554,45 @@ mod tests {
             rows[1].get("engine_observer_id").is_none(),
             "the engine has none for it yet"
         );
+    }
+
+    /// Cron waits a moment for the list: the titles are read a few at a time,
+    /// and what is not read by then is left out.
+    #[tokio::test]
+    async fn titles_are_read_a_few_at_a_time_and_only_while_cron_waits() {
+        let stack = crate::functions::ext_turn::tests::Stack::new().await;
+        let answering: Vec<String> = (0..4).map(|n| format!("s_0{n}")).collect();
+        let silent: Vec<String> = (10..22).map(|n| format!("s_{n}")).collect();
+        let mut bindings = Vec::new();
+        {
+            let mut data = stack.data.lock().unwrap();
+            for id in &answering {
+                let title = format!("Report {id}");
+                data.sessions
+                    .insert(id.clone(), json!({ "session_id": id, "title": title }));
+            }
+            data.silent.extend(silent.iter().cloned());
+        }
+        for (n, owner) in answering.iter().chain(&silent).enumerate() {
+            let mut row = binding(&format!("sub_{n}"), "state::set", 1);
+            row.owner.session_id = owner.clone();
+            bindings.push(row);
+        }
+        let started = std::time::Instant::now();
+        let titles = titles_within(&stack.deps, &bindings, Duration::from_millis(300)).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(800),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(titles.len(), answering.len());
+        assert_eq!(titles["s_02"], "Report s_02");
+        let data = stack.data.lock().unwrap();
+        let asked = data.calls.iter();
+        let asked = asked
+            .filter(|(function, _)| function == "session::get")
+            .count();
+        assert_eq!(asked, answering.len() + TITLES_AT_ONCE);
     }
 
     #[tokio::test]
