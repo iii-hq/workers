@@ -257,9 +257,12 @@ pub struct StateEventData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer: Option<StateWriter>,
     /// The place of the change among all of the store's: a later one has a
-    /// greater number, whatever order their events arrive in. Microseconds
-    /// since the epoch, or one more than the last. Absent when the store could
-    /// not tell (a Redis user that may not run `TIME`).
+    /// greater number, whatever order their events arrive in, and whatever
+    /// the clock does: the store keeps the last one. Microseconds since the
+    /// epoch, or one more than the last. Not kept past what a store loses: a kv
+    /// store that died before a save, a Redis that failed over to a replica
+    /// that missed writes. Absent when the store could not tell (a Redis user
+    /// that may not run `TIME`, or not touch the key `iii-state:order`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
 }

@@ -10,7 +10,8 @@ fn directory() -> PathBuf {
 pub(super) fn manual_store(dir: &Path) -> KvStore {
     KvStore {
         store: Arc::new(RwLock::new(HashMap::new())),
-        order: Order::default(),
+        order: Arc::default(),
+        kept_order: Arc::default(),
         file_store_dir: Some(dir.to_path_buf()),
         dirty: Arc::new(RwLock::new(HashMap::new())),
         save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
@@ -979,7 +980,12 @@ async fn every_save_syncs_the_file_and_a_durable_one_its_directory_too() {
 
     write("jobs", 1).await;
     store.flush().await.unwrap();
-    assert_eq!(take_synced(&dir), ["jobs.bin.tmp"], "a plain save");
+    // And the last place given, after the scopes (see `crate::order`).
+    assert_eq!(
+        take_synced(&dir),
+        ["jobs.bin.tmp", "last-order.tmp"],
+        "a plain save"
+    );
 
     // That save left nothing dirty, and its file is on the disk already: what
     // a durable flush still owes is the name.
@@ -1089,8 +1095,10 @@ async fn a_durable_flush_does_not_wait_for_a_whole_save() {
         format!("{urgent}.bin.tmp"),
         "right after the batch in flight"
     );
+    // The scopes, the last place given, and one directory.
     let files = synced.iter().filter(|name| !name.is_empty()).count();
-    assert_eq!((files, synced.len()), (scopes, scopes + 1));
+    assert_eq!((files, synced.len()), (scopes + 1, scopes + 2));
+    assert_eq!(synced.last().unwrap(), "last-order.tmp");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1150,7 +1158,7 @@ async fn the_files_of_a_save_are_synced_side_by_side() {
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(take_synced(&dir).len(), 200);
+    assert_eq!(take_synced(&dir).len(), 200 + 1, "and the last place given");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

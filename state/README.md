@@ -308,12 +308,19 @@ The target receives the `Observed` envelope; its `output` is the event:
   number that grows with each change of the store, taken where the change is
   made. A target that keeps a copy of a value keeps the `order` it came with,
   and ignores an event with a smaller one. It is a count that follows the clock
-  (microseconds since the epoch), so it goes on growing after a restart; it is
-  not a sequence without gaps, and compares only changes of one store.
-- With `redis`, `order` comes from the server's clock, inside the write. The
-  changes one worker makes are in order whatever that clock does. Those of
-  several workers on one Redis are, as long as the clock is not set back; and a
-  Redis user that may not run `TIME` gets events without `order`.
+  (microseconds since the epoch), and is one more than the last one when the
+  clock is behind it; it is not a sequence without gaps, and compares only
+  changes of one store. The store keeps the last one, so it goes on growing
+  when the clock goes back, also after a restart.
+- With `kv`, the last `order` is kept in `last-order`, next to the scope files,
+  with each save: a store that dies before a save may give again the places
+  of the changes it lost.
+- With `redis`, `order` comes from the server's clock, inside the write, and
+  the last one is kept in the key `iii-state:order` by the same script: the
+  changes of every worker on that Redis are in order whatever its clock does.
+  A failover to a replica that missed writes goes back to the last one it has.
+  A Redis user that may not run `TIME`, or not touch that key, gets events
+  without `order`, and its writes go on.
 - The function is private: any call from another worker is refused with
   `FORBIDDEN`, so its observers see real changes only. The observer's
   metadata reaches the target as the call's metadata sidecar.

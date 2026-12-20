@@ -8,8 +8,11 @@
 //! Redis), so whoever hears them can tell which came last.
 //!
 //! It is a count that keeps up with the clock, in microseconds since the
-//! epoch: it goes on growing after a restart without anything being stored,
-//! and stays a whole number that JavaScript holds exactly until the year 2255.
+//! epoch, and one more than the last when the clock is behind it. The store
+//! keeps the last one (Redis in a key its scripts write, kv next to the scope
+//! files), so it goes on growing when the clock goes back, also after a
+//! restart. It stays a whole number that JavaScript holds exactly until the
+//! year 2255.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +23,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Order(AtomicU64);
 
 impl Order {
+    /// Goes on after `last`, a place given before: by the same store, before
+    /// it was started again.
+    pub fn after(last: u64) -> Self {
+        Self(AtomicU64::new(last))
+    }
+
+    /// The last place given, to a change or to a read.
+    pub fn last(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
     /// The place of a change made at `clock`: after every place given before.
     /// Take it while no other change can be made.
     pub fn of_change(&self, clock: u64) -> u64 {
@@ -85,6 +99,15 @@ mod tests {
         assert!(order.of_change(150) > read, "also when the clock went back");
         let last = order.of_change(300);
         assert_eq!(order.of_read(250), last);
+    }
+
+    #[test]
+    fn places_go_on_after_those_given_before_a_restart() {
+        let order = Order::after(1_000);
+        assert_eq!(order.of_read(500), 1_000, "the clock went back");
+        assert_eq!(order.of_change(500), 1_001);
+        assert_eq!(order.last(), 1_001);
+        assert_eq!(order.of_change(5_000), 5_000);
     }
 
     #[test]

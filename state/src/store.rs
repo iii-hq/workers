@@ -5,7 +5,10 @@ use std::{
     ffi::OsStr,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use indexmap::IndexMap;
@@ -20,6 +23,9 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 const KEY_FILE_EXTENSION: &str = "bin";
+/// Next to the scope files: the last place given to a change or a read (see
+/// [`crate::order`]), written with them.
+const ORDER_FILE: &str = "last-order";
 
 // Values are immutable once installed. A persistence snapshot clones only keys
 // and Arc handles, not every JSON tree; replacing a key preserves older snapshots.
@@ -166,6 +172,39 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
     }
 
     store
+}
+
+/// The last place this store gave, as its files keep it; 0 when they don't.
+fn load_order(dir: &Path) -> u64 {
+    match std::fs::read_to_string(dir.join(ORDER_FILE)) {
+        Ok(text) => text.trim().parse().unwrap_or_else(|_| {
+            tracing::warn!(path = %dir.join(ORDER_FILE).display(), "the last place is not a number, starting from the clock");
+            0
+        }),
+        Err(err) if err.kind() == ErrorKind::NotFound => 0,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to read the last place, starting from the clock");
+            0
+        }
+    }
+}
+
+/// Keeps `last` next to the scope files, in place of the one before; synced
+/// unless the worker is stopping, which does not wait for a slow disk.
+fn keep_order(dir: &Path, last: u64, stop_by: &StopBy) -> anyhow::Result<()> {
+    let path = dir.join(ORDER_FILE);
+    let temp_path = dir.join(format!("{ORDER_FILE}.tmp"));
+    let write = || -> std::io::Result<()> {
+        let file = std::fs::File::create(&temp_path)?;
+        std::io::Write::write_all(&mut &file, format!("{last}\n").as_bytes())?;
+        if stop_by.get().is_none() {
+            sync(&file, &temp_path)?;
+        }
+        std::fs::rename(&temp_path, &path)
+    };
+    write()
+        .inspect_err(|_| discard(&temp_path))
+        .context("failed to keep the last place")
 }
 
 /// A scope's temporary file, written whole but not yet in the place of its last
@@ -329,7 +368,9 @@ fn requeue(dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>, index: String, op: Dir
 pub struct KvStore {
     store: Store,
     /// Moves only with `store` locked.
-    order: Order,
+    order: Arc<Order>,
+    /// The last place on the disk.
+    kept_order: Arc<AtomicU64>,
     file_store_dir: Option<PathBuf>,
     dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
     /// Stop signal for the current save-loop instance. Replaced (and the prior
@@ -364,6 +405,8 @@ pub struct KvStore {
 struct DiskWriter {
     dir: PathBuf,
     store: Store,
+    order: Arc<Order>,
+    kept_order: Arc<AtomicU64>,
     dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
     flush_lock: Arc<tokio::sync::Mutex<()>>,
     stop_by: StopBy,
@@ -404,6 +447,29 @@ impl DiskWriter {
             left = rest;
             total.failed += written.failed;
             total.unsynced += written.unsynced;
+        }
+        // After the scopes, so it is past every change they hold: a store
+        // started again after its clock went back goes on after it.
+        let last = self.order.last();
+        if last > self.kept_order.load(Ordering::Acquire) {
+            let guard = match first.take() {
+                Some(guard) => guard,
+                None => Arc::clone(&self.flush_lock).lock_owned().await,
+            };
+            let (dir, stop_by) = (self.dir.clone(), Arc::clone(&self.stop_by));
+            let kept = tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                keep_order(&dir, last, &stop_by)
+            })
+            .await?;
+            match kept {
+                Ok(()) => {
+                    self.kept_order.fetch_max(last, Ordering::AcqRel);
+                }
+                Err(error) => {
+                    tracing::warn!(error = format!("{error:#}"), "the next save tries again")
+                }
+            }
         }
         if total.unsynced > 0 {
             tracing::warn!(
@@ -591,12 +657,14 @@ impl KvStore {
             Some(dir) => load_store_from_dir(dir),
             None => HashMap::new(),
         };
+        let last_order = file_store_dir.as_deref().map_or(0, load_order);
         let store = Arc::new(RwLock::new(data_from_disk));
         let dirty = Arc::new(RwLock::new(HashMap::new()));
 
         let kv = Self {
             store,
-            order: Order::default(),
+            order: Arc::new(Order::after(last_order)),
+            kept_order: Arc::new(AtomicU64::new(last_order)),
             file_store_dir,
             dirty,
             save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
@@ -618,6 +686,8 @@ impl KvStore {
         Some(DiskWriter {
             dir: self.file_store_dir.clone()?,
             store: Arc::clone(&self.store),
+            order: Arc::clone(&self.order),
+            kept_order: Arc::clone(&self.kept_order),
             dirty: Arc::clone(&self.dirty),
             flush_lock: Arc::clone(&self.flush_lock),
             stop_by: Arc::clone(&self.stop_by),
@@ -1083,6 +1153,55 @@ mod test {
         let dir = std::env::temp_dir().join(format!("kv_store_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Its clock went back an hour while it was stopped: as if the last place
+    /// it gave were an hour ahead of the clock.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn places_go_on_after_a_restart_whatever_the_clock_does() {
+        let dir = temp_store_dir();
+        let config = serde_json::json!({
+            "store_method": "file_based",
+            "file_path": dir.to_string_lossy(),
+            "save_interval_ms": 60_000
+        });
+        let kv_store = KvStore::new(Some(config.clone()));
+        let given = kv_store
+            .set("s".into(), "k".into(), serde_json::json!(1))
+            .await
+            .order
+            .unwrap();
+        kv_store.flush().await.unwrap();
+        let kept = std::fs::read_to_string(dir.join("last-order")).unwrap();
+        assert_eq!(
+            kept.trim().parse::<u64>().unwrap(),
+            given,
+            "kept with the scopes"
+        );
+        drop(kv_store);
+
+        let ahead = given + 3_600_000_000;
+        std::fs::write(dir.join("last-order"), format!("{ahead}\n")).unwrap();
+        let again = KvStore::new(Some(config));
+        let page = EntriesPage {
+            after: None,
+            prefix: None,
+            keys: None,
+            limit: 10,
+        };
+        let read = again.entries("s", &page).await.unwrap().order.unwrap();
+        assert_eq!(read, ahead, "everything before it is in the page");
+        let changed = again
+            .set("s".into(), "k".into(), serde_json::json!(2))
+            .await
+            .order
+            .unwrap();
+        assert_eq!(changed, ahead + 1);
+        assert_eq!(
+            again.get("s".into(), "k".into()).await.as_deref(),
+            Some(&serde_json::json!(2))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

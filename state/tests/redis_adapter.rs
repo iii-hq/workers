@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::redis::{connect, redis_url};
 use iii_helpers::stream::UpdateOp;
-use iii_state::adapters::{CompareAndSetOutcome, RedisAdapter, StateAdapter};
+use iii_state::adapters::{CompareAndSetOutcome, ORDER_KEY, RedisAdapter, StateAdapter};
 use iii_state::entries::EntriesPage;
 use serde_json::json;
 use serial_test::serial;
@@ -239,6 +239,109 @@ async fn redis_commands_survive_a_dropped_connection() {
         .await
         .expect("delete after drop");
     assert_eq!(adapter.get(&scope, "k").await.expect("get"), None);
+}
+
+/// The last place given is kept on the server: two workers on one Redis give
+/// places after it, also when the server's clock is behind it (set back, or a
+/// failover to a replica whose clock is). Here it is an hour ahead.
+#[tokio::test]
+#[serial]
+async fn places_grow_on_every_worker_whatever_the_servers_clock_does() {
+    let (Some(one), Some(two)) = (connect().await, connect().await) else {
+        return;
+    };
+    let mut admin = redis::Client::open(redis_url())
+        .expect("redis url")
+        .get_multiplexed_async_connection()
+        .await
+        .expect("admin connection");
+    let scope = format!("e2e-redis-order-{}", Uuid::new_v4());
+    let first = one.set(&scope, "k", json!(1)).await.unwrap().order.unwrap();
+    let ahead = first + 3_600_000_000;
+    redis::cmd("SET")
+        .arg(ORDER_KEY)
+        .arg(ahead)
+        .query_async::<()>(&mut admin)
+        .await
+        .expect("set the last place");
+
+    let page = EntriesPage {
+        after: None,
+        prefix: None,
+        keys: None,
+        limit: 10,
+    };
+    assert_eq!(two.entries(&scope, &page).await.unwrap().order, Some(ahead));
+    let set = two.set(&scope, "k", json!(2)).await.unwrap();
+    let add = vec![UpdateOp::increment("", 1)];
+    let updated = one.update(&scope, "k", add).await.unwrap();
+    let swapped = two
+        .compare_and_set(&scope, "k", Some(&json!(3)), Some(json!(4)))
+        .await
+        .unwrap();
+    let gone = one.delete(&scope, "k").await.unwrap();
+    let CompareAndSetOutcome::Swapped { order: swap, .. } = swapped else {
+        panic!("the swap was refused: {swapped:?}");
+    };
+    assert_eq!(
+        [set.order, updated.order, swap, gone.order],
+        [ahead + 1, ahead + 2, ahead + 3, ahead + 4].map(Some)
+    );
+    assert_eq!(
+        one.entries(&scope, &page).await.unwrap().order,
+        Some(ahead + 4)
+    );
+}
+
+/// A user limited to the scopes' keys writes them, and its changes have no
+/// place: it may not keep the last one.
+#[tokio::test]
+#[serial]
+async fn a_redis_user_without_the_order_key_still_writes() {
+    if connect().await.is_none() {
+        return;
+    }
+    let mut admin = redis::Client::open(redis_url())
+        .expect("redis url")
+        .get_multiplexed_async_connection()
+        .await
+        .expect("admin connection");
+    let user = format!("scopes-only-{}", Uuid::new_v4());
+    let made = redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&user)
+        .arg(&["on", ">pw", "~state:*", "+@all"])
+        .query_async::<()>(&mut admin)
+        .await;
+    if let Err(error) = made {
+        eprintln!("[skip] no user limited to some keys: {error}");
+        return;
+    }
+    let url = redis_url().replacen("redis://", &format!("redis://{user}:pw@"), 1);
+    let adapter = RedisAdapter::new(url).await.expect("connect as that user");
+    let scope = format!("e2e-redis-scopes-only-{}", Uuid::new_v4());
+
+    let set = adapter.set(&scope, "k", json!(1)).await.unwrap();
+    assert_eq!((&set.new_value, set.order), (&json!(1), None));
+    assert_eq!(
+        adapter.get(&scope, "k").await.unwrap().as_deref(),
+        Some(&json!(1))
+    );
+    let page = EntriesPage {
+        after: None,
+        prefix: None,
+        keys: None,
+        limit: 10,
+    };
+    assert_eq!(adapter.entries(&scope, &page).await.unwrap().order, None);
+    adapter.delete(&scope, "k").await.unwrap();
+
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&user)
+        .query_async::<()>(&mut admin)
+        .await
+        .expect("cleanup");
 }
 
 /// A server may let this worker write and not read its clock: nothing fails

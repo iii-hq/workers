@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
-use crate::order::{Order, Ordered};
+use crate::order::Ordered;
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use async_trait::async_trait;
 use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
@@ -715,33 +715,66 @@ const JSON_UPDATE_SCRIPT: &str = r#"
         old_value_str or '',
         new_value_str,
         #errors > 0 and json_encode(errors) or '',
-        clock(),
+        place(),
     }
 "#;
 
-/// Goes before every script that writes. `clock()` is the server's time in
-/// microseconds, which gives the change its place (see `RedisAdapter::place`).
-/// Called after the write: a server older than 5 refuses a write that follows
-/// it. Never a reason to fail one: `''` when this Redis user may not run `TIME`.
-const CLOCK: &str = r#"
-    local function clock()
+/// Where the last place given to a change is kept, on the server: the same
+/// for every worker on it, and replicated with the writes.
+pub const ORDER_KEY: &str = "iii-state:order";
+
+/// Goes before every script that writes. `place()` gives the change just
+/// made its place: the server's time in microseconds, or one more than the
+/// last place when that is later, since a clock may go back. Called after the
+/// write: a server older than 5 refuses a write that follows `TIME`. Never a
+/// reason to fail one: `''` when this Redis user may not run `TIME` or touch
+/// [`ORDER_KEY`]. That key is reached by name, not among the script's keys: the
+/// server refuses a whole script one of whose keys a user may not touch, and a
+/// user limited to the scopes' keys would have every write refused.
+static PLACE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"
+    local function place()
         local now = redis.pcall('TIME')
         if now.err then return '' end
-        return now[1] .. string.format('%06d', now[2])
+        local at = tonumber(now[1]) * 1000000 + tonumber(now[2])
+        local last = redis.pcall('GET', '{ORDER_KEY}')
+        if type(last) == 'table' then return '' end
+        last = last and tonumber(last)
+        if last and last >= at then at = last + 1 end
+        local kept = redis.pcall('SET', '{ORDER_KEY}', string.format('%.0f', at))
+        if kept.err then return '' end
+        return string.format('%.0f', at)
     end
-"#;
+"#
+    )
+});
 
-/// A script that writes, with [`CLOCK`] before it.
+/// A script that writes, with [`PLACE`] before it.
 fn write_script(body: &str) -> redis::Script {
-    redis::Script::new(&format!("{CLOCK}{body}"))
+    redis::Script::new(&format!("{}{body}", *PLACE))
 }
+
+/// The place of a read about to begin: the last one given, as every change up
+/// to it is made already and the next one gets more. `''` when this Redis user
+/// may not run `TIME` (its changes have no place either) or read the key.
+static READ_PLACE: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(&format!(
+        r#"
+        if redis.pcall('TIME').err then return '' end
+        local last = redis.pcall('GET', '{ORDER_KEY}')
+        if type(last) == 'table' then return '' end
+        return last or '0'
+        "#
+    ))
+});
 
 static SET: LazyLock<redis::Script> = LazyLock::new(|| {
     write_script(
         r#"
         local old_value = redis.call('HGET', KEYS[1], ARGV[1])
         redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-        return {old_value, clock()}
+        return {old_value, place()}
         "#,
     )
 });
@@ -751,7 +784,7 @@ static DELETE: LazyLock<redis::Script> = LazyLock::new(|| {
         r#"
         local old_value = redis.call('HGET', KEYS[1], ARGV[1])
         redis.call('HDEL', KEYS[1], ARGV[1])
-        return {old_value, clock()}
+        return {old_value, place()}
         "#,
     )
 });
@@ -761,14 +794,15 @@ static UPDATE: LazyLock<redis::Script> = LazyLock::new(|| write_script(JSON_UPDA
 /// The write of a compare-and-set, sent whole inside its `MULTI`.
 static SWAP: LazyLock<String> = LazyLock::new(|| {
     format!(
-        r#"{CLOCK}
+        r#"{}
         if ARGV[2] then
             redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
         else
             redis.call('HDEL', KEYS[1], ARGV[1])
         end
-        return clock()
-        "#
+        return place()
+        "#,
+        *PLACE
     )
 });
 
@@ -817,8 +851,6 @@ macro_rules! retry_once {
 
 pub struct RedisAdapter {
     publisher: Arc<Mutex<ConnectionManager>>,
-    /// Moves only with `publisher` locked.
-    order: Order,
 }
 
 /// A connection the server dropped (a restart, an idle timeout), the one case
@@ -890,26 +922,21 @@ impl RedisAdapter {
             .map_err(|e| anyhow::anyhow!("Failed to connect to Redis at {}: {}", redis_url, e))?;
 
         let publisher = Arc::new(Mutex::new(manager));
-        Ok(Self {
-            publisher,
-            order: Order::default(),
-        })
+        Ok(Self { publisher })
     }
 
-    /// The place of a change whose script told the server's `clock`. Call it
-    /// before the connection is let go: then this worker's changes are in
-    /// order whatever the server's clock does. Those of several workers on one
-    /// Redis are as long as nobody sets that clock back.
-    fn place(&self, clock: &str) -> Option<u64> {
-        clock.parse().ok().map(|clock| self.order.of_change(clock))
-    }
-
-    /// The place of a read about to begin.
+    /// The place of a read about to begin (see [`READ_PLACE`]).
     async fn read_place(&self, conn: &mut ConnectionManager) -> Option<u64> {
-        let (seconds, micros): (u64, u64) =
-            retry_once!(dropped, redis::cmd("TIME").query_async(&mut *conn).await).ok()?;
-        Some(self.order.of_read(seconds * 1_000_000 + micros))
+        let told: String = retry_once!(dropped, READ_PLACE.invoke_async(&mut *conn).await).ok()?;
+        place(&told)
     }
+}
+
+/// The place a script told (see [`PLACE`]): kept on the server, so the places
+/// of every worker on it grow whatever its clock does. A failover to a replica
+/// that missed writes goes back to the last place it has.
+fn place(told: &str) -> Option<u64> {
+    told.parse().ok()
 }
 
 /// What a script read of a key before it wrote over it.
@@ -990,7 +1017,7 @@ impl StateAdapter for RedisAdapter {
             if let Some((clock,)) = committed {
                 return Ok(CompareAndSetOutcome::Swapped {
                     old_value: current,
-                    order: self.place(&clock),
+                    order: place(&clock),
                 });
             }
         }
@@ -1064,7 +1091,7 @@ impl StateAdapter for RedisAdapter {
                 old_value: old_value(old),
                 new_value: value,
             },
-            order: self.place(&clock),
+            order: place(&clock),
         })
     }
 
@@ -1142,7 +1169,7 @@ impl StateAdapter for RedisAdapter {
                             new_value,
                             errors,
                         },
-                        order: self.place(&values[4]),
+                        order: place(&values[4]),
                     })
                 } else {
                     Err(anyhow::anyhow!(
@@ -1171,7 +1198,7 @@ impl StateAdapter for RedisAdapter {
             .map_err(|e| anyhow::anyhow!("Failed to delete value from Redis: {}", e))?;
         Ok(Ordered {
             result: old_value(old).map(StateValue::from),
-            order: self.place(&clock),
+            order: place(&clock),
         })
     }
 

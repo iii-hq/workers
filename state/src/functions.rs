@@ -1352,7 +1352,13 @@ mod private_namespace_tests {
             let result = private_compare_and_set(&ctx, "harness", input).await;
             serde_json::to_value(result.unwrap()).unwrap()
         };
-        let files = || std::fs::read_dir(&dir).unwrap().count();
+        // The scopes' files; the last place given is kept next to them.
+        let files = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter(|file| file.as_ref().unwrap().path().extension() == Some("bin".as_ref()))
+                .count()
+        };
         let swapped = |durable| json!({"swapped": true, "durable": durable});
 
         for key in ["a", "b", "c"] {
