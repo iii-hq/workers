@@ -231,7 +231,7 @@ describe('a scope of different things', () => {
     const fake = acme()
     fake.put('sessions', { huge: 'x'.repeat(300_000) })
     const { host } = await open('sessions', { fake })
-    expect((host.items('keys') as Any[])[0].preview).toBe('Too large to show (over 300 KB)')
+    expect((host.items('keys') as Any[])[0].preview).toBe('Over 300 KB: shown on its page')
   })
 })
 

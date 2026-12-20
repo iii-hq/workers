@@ -13,7 +13,7 @@ import { byteOrder } from './json'
 const SETTLE = 150
 /** Keys asked for in one call. */
 const MAX_ASKED = 100
-/** One call a second at most, and a tenth of the time, however long a storm. */
+/** One call a second at most, and a tenth of the time, however long a storm; never a pause longer than `MAX_PAUSE`. */
 const EVERY = 1000
 const SHARE = 10
 const MAX_PAUSE = 30_000
@@ -143,9 +143,8 @@ export function createDoubts(): Doubts {
     asking = false
     failures = answered.every(Boolean) ? 0 : failures + 1
     const took = Date.now() - began
-    rested =
-      Date.now() +
-      (failures ? Math.min(MAX_PAUSE, EVERY * 2 ** (failures - 1)) : Math.max(EVERY * calls.size, SHARE * took))
+    const pause = failures ? EVERY * 2 ** (failures - 1) : Math.max(EVERY * calls.size, SHARE * took)
+    rested = Date.now() + Math.min(MAX_PAUSE, pause)
     for (const [who, keys] of open) if (!keys.size) open.delete(who)
     look()
     go()

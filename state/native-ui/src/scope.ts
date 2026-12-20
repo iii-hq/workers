@@ -3,11 +3,12 @@
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from '@iii-dev/native-ui'
 import { type PageRead, readable, state } from './api'
 import type { Doubter } from './doubts'
-import { precedes, type StateEvent } from './feed'
+import { LATE, precedes, type StateEvent } from './feed'
 import { byteOrder, isObject, type Json, same, sizeOver } from './json'
 import { Neighbours } from './kinds'
 import { type Channel, pages } from './live'
 import { type Entry, type Shape, shapeOf } from './shape'
+import { onItsPage } from './values'
 
 /** The first page decides table or list, and teaches the types. */
 const FIRST = 100
@@ -20,6 +21,8 @@ const MAX_KEPT = 200_000
 const MAX_KEPT_FIELDS = 3000
 /** Comings and goings kept while a count is on its way. */
 const MAX_MOVES = 1000
+/** Places of keys gone kept at most, when more than this came and went in less than `LATE`. */
+const MAX_GONE = 4 * MAX_ENTRIES
 
 export interface ScopeData {
   readonly scope: string
@@ -50,7 +53,12 @@ export interface ScopeData {
 
 export const kept = (entry: Entry): Entry => {
   const size = entry.omitted === undefined ? sizeOver(entry.value, MAX_KEPT, MAX_KEPT_FIELDS) : null
-  return size ? { key: entry.key, value: null, omitted: size } : entry
+  if (!size) return entry
+  // Said as its page would: past what the page shows, the size the page names.
+  const page = onItsPage(entry.value)
+  return typeof page === 'string'
+    ? { key: entry.key, value: null, omitted: size, page }
+    : { key: entry.key, value: null, omitted: page }
 }
 
 /** The fields an entry adds to what is gone over. */
@@ -69,10 +77,16 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   /**
    * The place of the last change known of each key, here or gone: a change
    * heard late does not win over it. The other keys are as they were read, at
-   * `readAt`. Both -1 for a worker that does not say places.
+   * `readFrom`, or as they went, by `readAt` once places of keys gone were let
+   * go. All -1 for a worker that does not say places.
    */
   let places = new Map<string, number>()
   let readAt = -1
+  let readFrom = -1
+  /** The newest place heard or read. */
+  let newest = -1
+  /** Places kept before those of keys gone are gone over again. */
+  let sweepAt = 2 * MAX_ENTRIES
   /** Of the pages read, not of what is heard: an average does. */
   let fields = 0
   const [entries, setEntries] = createSignal<readonly Entry[]>([])
@@ -122,9 +136,10 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   const put = (key: string, entry: Entry | null, at: number | null) => {
     if (unread(key)) return
     places.set(key, at ?? -1)
+    newest = Math.max(newest, at ?? -1)
     if (!entry) {
       if (byKey.delete(key)) names.splice(place(key), 1)
-      if (places.size > 2 * MAX_ENTRIES) forgetGone()
+      if (places.size > sweepAt) forgetGone()
       return
     }
     if (!byKey.has(key)) names.splice(place(key), 0, key)
@@ -137,13 +152,23 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     setCursor(names[names.length - 1])
     setFull(true)
   }
-  /** A scope whose keys come and go all day would keep the place of each. */
+  /**
+   * A scope whose keys come and go all day would keep the place of each. A
+   * change is heard late by far less than `LATE`: the places of keys gone
+   * before that are let go. When more came and went in that time, the oldest
+   * go too, and a change of a key let go is read rather than judged (`take`).
+   */
   const forgetGone = () => {
+    const gone: number[] = []
+    for (const [key, at] of places) if (!byKey.has(key)) gone.push(at)
+    let below = newest - LATE
+    if (gone.length > MAX_GONE) below = Math.max(below, gone.sort((a, b) => a - b)[gone.length - MAX_GONE / 2])
     for (const [key, at] of places) {
-      if (byKey.has(key)) continue
+      if (byKey.has(key) || (at >= 0 && at >= below)) continue
       places.delete(key)
       readAt = Math.max(readAt, at)
     }
+    sweepAt = Math.max(2 * MAX_ENTRIES, 2 * places.size)
   }
 
   /** The keys that came and went, by place: a count on its way may not have the last ones. */
@@ -181,18 +206,28 @@ export function createScope(channel: Channel, scope: string): ScopeData {
       ? known.omitted !== undefined && was.omitted !== undefined
       : same(known.value, was.value)
   }
+  /** Whether a change leaves the key otherwise than it found it; a value too large to compare is taken to. */
+  const changes = ({ key, before, after }: StateEvent): boolean => {
+    if (before === undefined || after === undefined) return before !== after
+    const [was, now] = [held(before, key), held(after, key)]
+    return !was || !now || was.omitted !== undefined || now.omitted !== undefined || !same(was.value, now.value)
+  }
   /** Takes a change, unless a later one was. `replayed`: it was heard while a page was out, which may have it. */
   const take = (event: StateEvent, replayed = false) => {
     const { key, after, order } = event
     if (unread(key)) return
-    const last = places.get(key) ?? readAt
+    const own = places.get(key)
+    const last = own ?? readAt
     const placed = order !== null && last >= 0
     if (placed && order > last) {
       put(key, held(after, key), order)
       channel.doubts.settle(who, key)
     } else if (placed) {
-      // Heard late, or its clock was set back.
-      if (!replayed && !precedes(order, last)) channel.doubts.doubt(who, key)
+      // Heard late. Or the store is asked: it is later than that, or it goes on from what is here (the places
+      // went back: a store's clock, a failover), or its key's place was let go and it is newer than the read.
+      const unsure =
+        !precedes(order, last) || (own === undefined && order > readFrom) || (follows(event) && changes(event))
+      if (!replayed && unsure) channel.doubts.doubt(who, key)
     } else {
       // As for one key (`useKey`); and what was heard meanwhile may be in the page or not.
       if (replayed || !follows(event)) channel.doubts.doubt(who, key)
@@ -231,8 +266,10 @@ export function createScope(channel: Channel, scope: string): ScopeData {
         byKey = new Map()
         names = []
         places = new Map()
-        readAt = first ?? -1
+        readAt = readFrom = first ?? -1
+        sweepAt = 2 * MAX_ENTRIES
       }
+      newest = Math.max(newest, first ?? -1)
       for (const { entry, order } of found) {
         if (!byKey.has(entry.key)) names.push(entry.key)
         byKey.set(entry.key, entry)

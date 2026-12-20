@@ -88,7 +88,12 @@ describe.each(MODES)('changes made together, heard in any order %s', (_, ordered
       await host.tick(3000)
       expect([row('k10003'), row('k10004')]).toEqual(['k10003 · b', undefined])
       expect(subtitle(host)).toBe('The first 99 of 898 keys')
-      if (ordered) expect(fake.reads()).toHaveLength(asked)
+      // Gone, written, gone: heard out of order, a key that comes back to what it was is read (see late.test.ts).
+      const read = fake
+        .reads()
+        .slice(asked)
+        .flatMap((p) => p.keys)
+      if (ordered) expect(read).not.toContain('k10003')
     }
   })
 
@@ -341,10 +346,11 @@ describe('what it costs the store', () => {
       await host.tick(100)
     }
   }
+  /** Values the storm never writes: none comes back to what it was (see late.test.ts). */
   const busy = () =>
     new FakeState().put(
       's',
-      many(200, (n) => ({ n, status: 'a' })),
+      many(200, (n) => ({ n: -n - 1, status: 'a' })),
     )
   const PAGES = [
     ['scope', { page: 'scope', params: { scope: 's' } }],

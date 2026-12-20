@@ -213,7 +213,7 @@ export interface FeedRow {
 }
 
 /** Microseconds a change may be heard after a later one. Past them, it is the clock that was set back. */
-const LATE = 10_000_000
+export const LATE = 10_000_000
 
 /** Whether a change happened before another one of the same store, going by their places. */
 export const precedes = (place: number, other: number): boolean => place < other && other - place < LATE

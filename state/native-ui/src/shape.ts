@@ -14,6 +14,8 @@ export interface Entry {
   value: Json
   /** Set when the value is not here, because of its size. */
   omitted?: Size
+  /** Not here, yet its page shows it: as it is, or as JSON to read only. */
+  page?: 'value' | 'json'
 }
 
 /** A table needs at least this share of its values alike. */
@@ -298,7 +300,12 @@ const nobody = new Neighbours()
 
 /** One line for a key in a list: up to three of its fields, in the order its page shows them, or what it is. */
 export function preview(entry: Entry, neighbours: Neighbours = nobody): string {
-  if (entry.omitted !== undefined) return `Too large to show (${sizeText(entry.omitted)})`
+  if (entry.omitted !== undefined) {
+    const size = sizeText(entry.omitted).replace(/^o/, 'O')
+    if (entry.page === 'json') return `${size}: its page shows it as JSON, read-only`
+    if (entry.page === 'value') return `${size}: shown on its page`
+    return `Too large to show (${sizeText(entry.omitted)})`
+  }
   const { value } = entry
   if (Array.isArray(value)) return plural(value.length, 'item')
   if (!isObject(value)) return clip(scalar(value), 120)

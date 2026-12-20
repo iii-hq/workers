@@ -433,7 +433,7 @@ it('a value that is no row says what it is, and no size it does not know', async
   const cells = (key: string) => (host.items('table') as Any[]).find((row) => row.key === key)?.cells
   expect(cells('4802')[0]).toBe('4802')
   expect(cells('4803')[0]).toBe('4803 · moved to the archive')
-  expect(cells('4804')[0]).toBe('4804 · Too large to show (over 300 KB)')
+  expect(cells('4804')[0]).toBe('4804 · Over 300 KB: shown on its page')
   await host.select('table', '4803')
   expect(host.prop('panel-title', 'text')).toBe('4803')
 })

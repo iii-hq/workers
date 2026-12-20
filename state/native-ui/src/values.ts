@@ -5,7 +5,7 @@ import { readable, state } from './api'
 import { type Doubter, idOf, writing } from './doubts'
 import { precedes } from './feed'
 import type { Size } from './format'
-import { type Json, same, sizeOver } from './json'
+import { isOver, type Json, same, sizeOver } from './json'
 import type { Channel } from './live'
 import { type Conflict, type Outcome, planSave, readSave } from './save'
 import type { Entry } from './shape'
@@ -27,6 +27,14 @@ export type Held =
 const MAX_SHOWN = 500_000
 const MAX_SHOWN_FIELDS = 10_000
 export const MAX_FIELDS = 3000
+
+/** How the page of a key shows a value: as it is, as JSON to read only, or not at all (then its size). */
+export function onItsPage(value: Json): 'value' | 'json' | Size {
+  return (
+    sizeOver(value, MAX_SHOWN, MAX_SHOWN_FIELDS) ??
+    (isOver(value, Number.POSITIVE_INFINITY, MAX_FIELDS) ? 'json' : 'value')
+  )
+}
 
 const shown = (value: Json): Held => {
   const size = sizeOver(value, MAX_SHOWN, MAX_SHOWN_FIELDS)
@@ -68,7 +76,9 @@ const NOTHING: Known = { held: { status: 'loading' }, order: -1, from: null }
  * is heard. Changes made together are heard in any order, so the last one by
  * its place wins. Without places, a change is taken when it begins where the
  * last one ended; else there is more to hear, or it came late, and the store
- * is asked. null: follows none.
+ * is asked. A change older by its place that begins where the key is says the
+ * places went back (a store's clock, a failover): the store is asked, and
+ * places are not believed until it answers. null: follows none.
  */
 export function useKey(channel: Channel, which: () => { scope: string; key: string } | null): KeyValue {
   const at = createMemo(which, null, { equals: (a, b) => a?.scope === b?.scope && a?.key === b?.key })
@@ -96,16 +106,18 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
       return (page, [key]) => {
         if (key === undefined || key !== at()?.key) return
         batch(() => {
-          // The write was over before the store was asked.
-          if (wrote === wroteThen) setMine(undefined)
+          // The write was over before the store was asked: what the page says, or a change heard after it, speaks.
+          const over = wrote === wroteThen
           const { order } = known()
           const older = page.order === null || order === null ? null : page.order < order
           // With nothing heard since, what it says is the newest, also by a clock set back.
           if (heard !== heardThen && older !== false) {
-            if (older) return
+            if (older) return void (over && setMine(undefined))
+            // Not known to be newer than what was heard: asked again, and what is on screen stays.
             doubt()
             if (!blank()) return
           }
+          if (over) setMine(undefined)
           know(heldOf(page.entries.find((entry) => entry.key === key) ?? null), page.order, null)
         })
       }
@@ -136,13 +148,20 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
       heard++
       const { held: before, order } = known()
       const newer = event.order === null || order === null ? null : event.order > order
-      const takes = newer ?? sameHeld(heldAfter(event.before), before)
+      const begins = sameHeld(heldAfter(event.before), before)
+      const takes = newer ?? begins
       batch(() => {
+        if (newer === false && begins && !sameHeld(heldAfter(event.before), heldAfter(event.after))) {
+          // Older by its place, yet it goes on from what is known: the places went back, or the value came back to what it was.
+          know(before, null, null)
+          return doubt()
+        }
         // What was written here is in the store, and what is known is as new: from now on that speaks.
         if ((takes || newer !== null) && event.after !== undefined && same(event.after, mine())) setMine(undefined)
         if (takes) know(heldAfter(event.after), event.order, event.order)
         else if (event.order === null || order === null || !precedes(event.order, order)) return doubt()
-        if (newer && mine() === undefined) channel.doubts.settle(who, now.key)
+        // Newer than a read, not only than nothing: a page that has read nothing still asks.
+        if (newer && order !== NOTHING.order && mine() === undefined) channel.doubts.settle(who, now.key)
       })
     }),
   )
