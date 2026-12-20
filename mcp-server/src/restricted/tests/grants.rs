@@ -38,6 +38,34 @@ fn client_lists_are_exact_and_malformed_restrictions_never_mean_legacy() {
     assert!(Grant::from_client(&json!({"functions":ids})).is_some());
 }
 
+#[test]
+fn projected_records_must_admit_this_listener() {
+    assert!(matches!(
+        Grant::from_client(&json!({"doors":["mcp"]})),
+        Some(Grant::Legacy)
+    ));
+    for doors in [
+        json!(["mcp"]),
+        json!(["engine", "mcp"]),
+        json!(["mcp", "engine"]),
+    ] {
+        let record = json!({"doors":doors,"functions":["books::list"]});
+        assert!(matches!(Grant::from_client(&record), Some(Grant::Only(_))));
+    }
+    assert!(Grant::from_client(&json!({"doors":["mcp","engine"]})).is_none());
+    for doors in [
+        json!([]),
+        json!(["engine"]),
+        json!(["mcp", "other"]),
+        json!(["mcp", null]),
+        json!("mcp"),
+        Value::Null,
+    ] {
+        let record = json!({"doors":doors,"functions":["books::list"]});
+        assert!(Grant::from_client(&record).is_none(), "{record}");
+    }
+}
+
 #[tokio::test]
 async fn grant_filters_ranking_hints_and_fallback_before_pagination_or_metadata() {
     let mut p = policy();
@@ -143,11 +171,15 @@ async fn result(response: Response) -> Value {
 async fn session_uses_the_current_grant_and_ignores_other_clients_bad_records() {
     let key = Uuid::new_v4().simple().to_string().repeat(2);
     let other = Uuid::new_v4().simple().to_string().repeat(2);
+    let engine = Uuid::new_v4().simple().to_string().repeat(2);
+    let duplicate = Uuid::new_v4().simple().to_string().repeat(2);
     let scoped = Uuid::new_v4().simple().to_string().repeat(2);
     let digest = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
     let a = digest(&key);
     let b = digest(&other);
     let c = digest(&scoped);
+    let engine_digest = digest(&engine);
+    let duplicate_digest = digest(&duplicate);
     let narrowed = Arc::new(AtomicBool::new(false));
     let flag = narrowed.clone();
     let bus = base().on("accounts::clients", move |input| {
@@ -158,6 +190,9 @@ async fn session_uses_the_current_grant_and_ignores_other_clients_bad_records() 
             json!(["books::list"])
         };
         Ok(json!({"clients":[
+            {"id":"engine","digest":engine_digest,"doors":["engine"],"functions":["books::list"]},
+            {"id":"dup1","digest":duplicate_digest,"functions":["books::list"]},
+            {"id":"dup2","digest":duplicate_digest,"functions":[]},
             {"id":"other","digest":b,"functions":null},
             {"id":"scoped","digest":c,"functions":["books::list"],"scope":[]},
             {"id":"reader","digest":a,"functions":ids}
@@ -182,6 +217,12 @@ async fn session_uses_the_current_grant_and_ignores_other_clients_bad_records() 
         post(&server, &scoped, None, init.clone()).await.status(),
         401
     );
+    for denied in [&engine, &duplicate] {
+        assert_eq!(
+            post(&server, denied, None, init.clone()).await.status(),
+            401
+        );
+    }
     let opened = post(&server, &key, None, init).await;
     let sid = one(opened.headers(), SESSION_HEADER).unwrap().to_owned();
     assert!(

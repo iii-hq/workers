@@ -517,6 +517,13 @@ the current grant on each fresh lookup. Clients with a function list do
 not receive the `skills` tool because a worker's instructions can describe
 other functions. Function lists do not restrict accounts or arguments.
 
+The registry must select records by the authenticated calling worker.
+If a record includes `doors`, the list must include `"mcp"` for this
+server. Omitting it means MCP only. An empty list, an unknown name or
+a malformed list refuses access. A record that also names `"engine"`
+requires an explicit function list. Never return engine-only records
+to this server, including to versions that ignore the field.
+
 Only return clients with function lists when the caller sends
 `supports_functions: true`. Older servers send `{}` and cannot enforce
 these limits. Keep restricted records out of any legacy store that

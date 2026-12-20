@@ -16,6 +16,21 @@ impl Grant {
         if client.get("scope").is_some() {
             return None;
         }
+        // The registry selects records by caller. Check the audience again
+        // when it is present, including on mixed-version deployments.
+        if let Some(doors) = client.get("doors") {
+            let mut mcp = false;
+            for door in doors.as_array()? {
+                match door.as_str()? {
+                    "mcp" => mcp = true,
+                    "engine" if client.get("functions").is_some() => (),
+                    _ => return None,
+                }
+            }
+            if !mcp {
+                return None;
+            }
+        }
         let Some(functions) = client.get("functions") else {
             return Some(Self::Legacy);
         };
