@@ -19,7 +19,8 @@
   `harness::schedules::fire { grant, schedule_id, scheduled_at, function_id, namespace?, input,
   timeout_ms }` checks again, in at most 10 s, and calls the grant's own target, answering
   `{ status: "ok" | "failed" | "blocked", result?, error? }`, and
-  `harness::schedules::release { grant }` → `{ released }`. A grant outlives its session; deleting
+  `harness::schedules::release { grant }` → `{ released }`. A `create` or `update` cron may have
+  saved without saying so (`OUTCOME_UNKNOWN`, no answer) keeps its grant. A grant outlives its session; deleting
   the session checks it a last time with the session's own settings and folders, and a schedule
   nobody could check then waits for a person to take it over. The four are refused as the target
   or condition of an observer, as `fp` steps and to `code-runner` guests. Of a schedule that is

@@ -64,9 +64,11 @@ write neither. Cron refuses the four when the session is there and the check is
 not (`HARNESS_OUTDATED`): an older harness checks nothing, and a new cron beside
 it would run an agent's schedules as a person's.
 
-A call cron refuses takes its grant with it. One it does not answer keeps the
-grant of a `create` or an `update`, since cron may have saved the schedule, and
-drops that of a `run`.
+A call cron refuses takes its grant with it, and so does a `run` that failed in
+any way. A `create` or an `update` that cron may have saved keeps it, or the
+schedule would exist and never run: an answer that never came, cron's own
+`OUTCOME_UNKNOWN` (State did not answer it), and any error but the refusals that
+say nothing was changed (`NOT_MADE` in `schedules/agent.rs`).
 
 Refused outright: a target `{ agent }` (only a person's schedule starts an
 agent); a sub-agent's `create`, `update` and `resume`, also when it may spawn

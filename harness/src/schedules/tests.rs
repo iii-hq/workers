@@ -1070,23 +1070,56 @@ async fn a_call_cron_refuses_leaves_no_grant() {
     let stack = Stack::new().await;
     let id = stack.made(sync()).await;
     let other = json!({ "function_id": "jobs::sync", "input": {} });
-    for (function, arguments) in [
-        (CREATE_ID, create(sync())),
-        (UPDATE_ID, json!({ "id": id, "target": other })),
-        (RUN_ID, json!({ "id": id })),
+    for (function, arguments, code) in [
+        (CREATE_ID, create(sync()), "INVALID_SCHEDULE"),
+        (CREATE_ID, create(sync()), "STORE_UNAVAILABLE"),
+        (CREATE_ID, create(sync()), "function_not_found"),
+        (
+            UPDATE_ID,
+            json!({ "id": id, "target": other }),
+            "REVISION_CONFLICT",
+        ),
+        (RUN_ID, json!({ "id": id }), "ALREADY_RUNNING"),
     ] {
-        stack
-            .world()
-            .fail
-            .insert(function.into(), "ALREADY_RUNNING".into());
+        stack.world().fail.insert(function.into(), code.into());
         let refused = stack.agent(function, arguments).await;
         assert!(refused.is_error, "{function}");
-        assert_eq!(stack.grants().len(), 1, "{function}");
+        assert_eq!(stack.grants().len(), 1, "{function} {code}");
+    }
+}
+
+/// Cron lost State's answer, the harness lost cron's, or a handler broke:
+/// nobody said that nothing was saved.
+#[tokio::test]
+async fn an_update_that_may_have_been_made_keeps_its_grant() {
+    for answer in ["OUTCOME_UNKNOWN", "invocation_failed", NO_REPLY] {
+        let stack = Stack::new().await;
+        let id = stack.made(sync()).await;
+        let stored = stack.grant_of(&id);
+        stack.world().fail.insert(UPDATE_ID.into(), answer.into());
+        let target = json!({ "function_id": "jobs::sync", "input": { "full": false } });
+        let sent = json!({ "id": id, "target": target });
+        assert!(stack.agent(UPDATE_ID, sent).await.is_error);
+        let mut grants = stack.grants();
+        grants.retain(|grant| grant.id != stored);
+        assert_eq!(grants.len(), 1, "{answer}");
+
+        // Cron had saved it: the schedule runs what it was changed to.
+        let mut req = stack.request(&id, &grants[0].id);
+        req.input = target["input"].clone();
+        let fired = stack.fire_as(req).await;
+        assert_eq!(fired.status, FireStatus::Ok, "{answer}: {fired:?}");
     }
 }
 
 #[tokio::test]
 async fn an_unanswered_create_keeps_its_grant_and_an_unanswered_run_does_not() {
+    for answer in ["OUTCOME_UNKNOWN", "invocation_failed"] {
+        let stack = Stack::new().await;
+        stack.world().fail.insert(CREATE_ID.into(), answer.into());
+        assert!(stack.agent(CREATE_ID, create(sync())).await.is_error);
+        assert_eq!(stack.grants().len(), 1, "{answer}");
+    }
     let stack = Stack::new().await;
     stack.world().fail.insert(CREATE_ID.into(), NO_REPLY.into());
     assert!(stack.agent(CREATE_ID, create(sync())).await.is_error);

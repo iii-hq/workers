@@ -105,14 +105,13 @@ pub(crate) async fn call(
     let Some(grant) = grant else {
         return (result, outcome_unknown);
     };
-    if outcome_unknown && op != Op::Run {
-        // Cron may have saved the schedule with this grant: keep it, or the
+    if result.is_error {
+        // Cron may have saved the schedule with this grant: it stays, or the
         // schedule would exist and never run. One nobody names stops counting
         // ([`Grant::is_unclaimed`]).
-        return (result, true);
-    }
-    if result.is_error {
-        drop_grant(&store, &grant.id).await;
+        if op == Op::Run || (!outcome_unknown && changed_nothing(&result)) {
+            drop_grant(&store, &grant.id).await;
+        }
     } else if grant.schedule_id.is_none()
         && let Some(id) = result.details["schedule"]["id"].as_str()
         // Not reached: the first fire names the schedule instead.
@@ -121,6 +120,29 @@ pub(crate) async fn call(
         tracing::warn!(grant = %grant.id, %error, "schedule id not written on its grant");
     }
     (result, outcome_unknown)
+}
+
+/// What says that a `create` or an `update` was not made: cron's refusals, and
+/// an engine with no cron to call. After any other error it may have been,
+/// `OUTCOME_UNKNOWN` (cron's own, when State did not answer it) included.
+const NOT_MADE: [&str; 11] = [
+    "INVALID_SCHEDULE",
+    "INVALID_TARGET",
+    "INVALID_CRON_EXPRESSION",
+    "INVALID_TIMEZONE",
+    "TOO_MANY_SCHEDULES",
+    "SCHEDULE_NOT_FOUND",
+    "REVISION_CONFLICT",
+    "BROKEN_SCHEDULE",
+    "STORE_UNAVAILABLE",
+    "HARNESS_OUTDATED",
+    "function_not_found",
+];
+
+fn changed_nothing(error: &ResultData) -> bool {
+    error.details["error"]["code"]
+        .as_str()
+        .is_some_and(|code| NOT_MADE.contains(&code))
 }
 
 /// Why an `update` or a `resume` would be refused, for the turn loop to say
