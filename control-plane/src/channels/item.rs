@@ -9,7 +9,7 @@ use iii_activity::channel::{CHANNEL_CONTRACT, ChannelAction, ChannelItem, Channe
 
 /// What the item is, read from the store. Titles, descriptions and the
 /// arguments of an approval are not here on purpose: only `question_text`
-/// may carry free text, and only the `answer` level uses it.
+/// may carry free text, and only a question sends it.
 #[derive(Debug, Clone)]
 pub struct Source {
     pub machine: String,
@@ -44,8 +44,7 @@ fn action(id: &str, label: &str) -> ChannelAction {
     }
 }
 
-/// The item a channel gets. `answer` is whether the channel's level lets
-/// questions be answered there.
+/// The item a channel gets.
 pub fn build(item_ref: &str, source: &Source) -> ChannelItem {
     let is_approval = source.kind == "approval";
     let is_question = source.kind == "question";
@@ -65,6 +64,18 @@ pub fn build(item_ref: &str, source: &Source) -> ChannelItem {
         vec![action("approve", "Approve"), action("deny", "Deny")]
     } else if is_question {
         vec![action("answer", "Answer"), action("dismiss", "Dismiss")]
+    } else if source.kind == "terminal_wait" {
+        // What the terminal agent's item offers that a channel can do: opening
+        // its pane needs this machine's screen, so it stays behind.
+        [
+            ("approve", "Approve"),
+            ("deny", "Deny"),
+            ("answer", "Answer"),
+        ]
+        .into_iter()
+        .filter(|(id, _)| source.actions.iter().any(|a| a.id == *id))
+        .map(|(id, label)| action(id, label))
+        .collect()
     } else {
         Vec::new()
     };
@@ -154,11 +165,34 @@ mod tests {
 
     #[test]
     fn what_only_informs_has_no_actions_and_no_function() {
-        for kind in ["action_required", "failure", "orphan", "terminal_wait"] {
+        for kind in ["action_required", "failure", "orphan"] {
             let item = build("r_1", &source(kind));
             assert!(item.actions.is_empty(), "{kind}");
             assert!(item.function_id.is_none() && item.question.is_none());
         }
+    }
+
+    #[test]
+    fn a_terminal_wait_offers_what_a_channel_can_do_and_no_text() {
+        let mut wait = source("terminal_wait");
+        wait.actions = ["approve", "deny", "answer", "open_pane"]
+            .into_iter()
+            .map(|id| AttentionAction {
+                id: id.into(),
+                label: SENTINEL.into(),
+                style: None,
+                input: None,
+                open: None,
+            })
+            .collect();
+        let item = build("r_1", &wait);
+        let ids: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["approve", "deny", "answer"]);
+        assert!(item.question.is_none() && item.function_id.is_none());
+        assert!(!serde_json::to_string(&item).unwrap().contains(SENTINEL));
+        // An item that offers only its pane gives a channel nothing to press.
+        wait.actions.retain(|a| a.id == "open_pane");
+        assert!(build("r_1", &wait).actions.is_empty());
     }
 
     #[test]
