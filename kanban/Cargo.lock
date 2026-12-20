@@ -713,6 +713,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -769,11 +784,12 @@ dependencies = [
 
 [[package]]
 name = "iii-kanban"
-version = "0.2.12"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "iii-activity",
  "iii-config-client",
  "iii-console-ui",
  "iii-native-ui",

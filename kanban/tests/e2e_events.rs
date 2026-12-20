@@ -115,6 +115,7 @@ fn boot_owner(iii: &Arc<IIIClient>, folder: &std::path::Path) -> Arc<Ctx> {
         store: BoardStore::new(config.clone()),
         config,
         dispatch: Default::default(),
+        activities: Default::default(),
     });
     functions::register_functions(&ctx);
     ctx

@@ -88,9 +88,11 @@ async fn main() -> Result<()> {
         store: BoardStore::new(config.clone()),
         config: config.clone(),
         dispatch: Default::default(),
+        activities: Default::default(),
     });
     functions::register_functions(&ctx);
     iii_kanban::dispatch::register(&ctx);
+    iii_kanban::activities::register(&ctx);
 
     configuration::register(&iii, seed)
         .await
