@@ -3,6 +3,12 @@
 //! (`IIIClient::call` / `IIIClient::observe`), the same path every other
 //! worker uses.
 //!
+//! It writes to the engine it runs on, so it runs only against the one
+//! `III_ENGINE_WS_URL` names, never a default, and not on port 49134 unless
+//! `III_E2E_ALLOW_DEFAULT_PORT=1` (see `common::engine`). A test that writes
+//! configuration writes an entry of its own (`e2e-state-*`), never `state`,
+//! and each test deletes the keys of its public scopes at the end.
+//!
 //! Connect-or-skip like every e2e suite (see `common::engine`). Every test
 //! uses a DEDICATED connection (`engine::connect_fresh`), never the shared
 //! one: `boot::start` registers fixed function ids (`state::set`,
@@ -57,6 +63,55 @@ async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Valu
 
 /// Register `target` as a sink that forwards the event of every call it
 /// receives: the envelope's `output`.
+/// A configuration entry of the test's own. Never `state` (nor `default-state`):
+/// that is the entry an engine's own State worker reads, and a compose adopts
+/// a bare `state` entry as its `default-state`. The configuration worker has
+/// no delete, so the entry stays in the engine the test ran on; under this
+/// name nothing reads it.
+fn own_config_entry(what: &str) -> String {
+    unique(&format!("e2e-state-{what}"))
+}
+
+/// Deletes every key the test left in `scopes`, so the engine it ran on keeps
+/// none of them (a scope with no keys is not listed). Best effort, at the end
+/// of a test: a failure is said, not raised.
+async fn forget(iii: &IIIClient, scopes: &[&str]) {
+    for scope in scopes {
+        loop {
+            let page = match call(
+                iii,
+                "state::entries",
+                json!({"scope": scope, "limit": 1000}),
+            )
+            .await
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    eprintln!("[cleanup] could not list {scope}: {error}");
+                    break;
+                }
+            };
+            let keys: Vec<String> = page["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["key"].as_str().map(str::to_string))
+                .collect();
+            if keys.is_empty() {
+                break;
+            }
+            for key in keys {
+                if let Err(error) =
+                    call(iii, "state::delete", json!({"scope": scope, "key": key})).await
+                {
+                    eprintln!("[cleanup] could not delete {scope}/{key}: {error}");
+                    return;
+                }
+            }
+        }
+    }
+}
+
 fn event_sink(iii: &IIIClient, target: &str) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     iii.register_function(
@@ -158,6 +213,7 @@ async fn set_then_get_roundtrip_with_old_value_parity() {
     .expect("get missing");
     assert_eq!(missing, Value::Null);
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -186,6 +242,7 @@ async fn set_accepts_data_alias() {
         .expect("get");
     assert_eq!(got, json!("hello"));
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -224,6 +281,7 @@ async fn delete_returns_old_value_and_missing_is_null() {
         .expect("delete of missing key must not error");
     assert_eq!(deleted_again, Value::Null);
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -282,6 +340,7 @@ async fn update_applies_ops_and_reports_errors() {
     // The failed op leaves the value untouched.
     assert_eq!(failed["new_value"]["count"], "not-a-number");
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -363,6 +422,7 @@ async fn list_and_list_groups() {
     groups.sort();
     assert_eq!(groups, expected, "expected sorted, deduped groups");
 
+    forget(&iii, &[&main_scope, &alpha, &beta, &gamma]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -516,6 +576,7 @@ async fn entries_page_a_scope_and_scopes_count_it() {
     let ledger = iii_state::functions::CLAIMS_SCOPE;
     expect_reserved(&iii, "state::entries", json!({"scope": ledger})).await;
 
+    forget(&iii, &[&scope, &other]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -640,6 +701,7 @@ async fn observers_receive_each_change_event() {
     assert!(forged.is_err(), "a refused call reaches no observer");
 
     observer.dispose().await.expect("dispose observer");
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -735,6 +797,7 @@ async fn the_order_of_an_event_tells_which_write_came_last() {
         }
 
         observer.dispose().await.expect("dispose observer");
+        forget(&iii, &[&scope]).await;
         boot.shutdown().await;
         iii.shutdown_async().await;
     }
@@ -811,6 +874,7 @@ async fn filters_select_events_by_key_and_event_type() {
 
     by_key.dispose().await.expect("dispose observer");
     by_type.dispose().await.expect("dispose observer");
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -1028,6 +1092,7 @@ async fn watchers_tell_who_a_write_reaches() {
     let ledger = iii_state::functions::CLAIMS_SCOPE;
     expect_reserved(&iii, "state::watchers", json!({"scope": ledger})).await;
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -1042,11 +1107,17 @@ async fn max_value_bytes_rejects_oversized_set() {
         .await
         .expect("state worker should boot");
 
-    configuration::register_config(&iii, None)
+    // Its own entry, which the worker under test reads and reloads.
+    let entry = own_config_entry("limits");
+    configuration::register_config_as(&iii, &entry, None)
         .await
         .expect("register state configuration schema");
-    let config_observer =
-        configuration::observe_config_changes(&iii, boot.ctx.clone(), boot.apply_lock.clone());
+    let config_observer = configuration::observe_config_changes_of(
+        &iii,
+        boot.ctx.clone(),
+        boot.apply_lock.clone(),
+        &entry,
+    );
     tokio::time::timeout(Duration::from_secs(5), config_observer.ready())
         .await
         .expect("configuration observer never became active")
@@ -1070,7 +1141,7 @@ async fn max_value_bytes_rejects_oversized_set() {
     call(
         &iii,
         "configuration::set",
-        json!({"id": configuration::config_id(), "value": {"max_value_bytes": 10}}),
+        json!({"id": entry, "value": {"max_value_bytes": 10}}),
     )
     .await
     .expect("configuration::set max_value_bytes");
@@ -1112,7 +1183,7 @@ async fn max_value_bytes_rejects_oversized_set() {
     call(
         &iii,
         "configuration::set",
-        json!({"id": configuration::config_id(), "value": {"events_enabled": false}}),
+        json!({"id": entry, "value": {"events_enabled": false}}),
     )
     .await
     .expect("configuration::set events_enabled=false");
@@ -1139,12 +1210,12 @@ async fn max_value_bytes_rejects_oversized_set() {
         "no event should be emitted while events_enabled=false"
     );
 
-    // Restore defaults so a subsequent run against the same engine process
-    // starts from a clean slate.
+    // Back to the defaults, applied live too; the entry stays (there is no
+    // delete), holding what a fresh one would.
     call(
         &iii,
         "configuration::set",
-        json!({"id": configuration::config_id(), "value": in_memory_config().to_json()}),
+        json!({"id": entry, "value": in_memory_config().to_json()}),
     )
     .await
     .expect("restore default configuration");
@@ -1156,6 +1227,7 @@ async fn max_value_bytes_rejects_oversized_set() {
         .dispose()
         .await
         .expect("dispose configuration observer");
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -1186,7 +1258,7 @@ async fn an_entry_stored_by_an_earlier_release_loads_through_the_configuration_w
     };
 
     // The knob under its earlier name only: it becomes `events_enabled`.
-    let id = unique("state-upgrade");
+    let id = own_config_entry("upgrade");
     store_earlier_release_entry(
         &iii,
         &id,
@@ -1219,7 +1291,7 @@ async fn an_entry_stored_by_an_earlier_release_loads_through_the_configuration_w
     );
 
     // Both names: `events_enabled` wins and the earlier key goes.
-    let both = unique("state-upgrade-both");
+    let both = own_config_entry("upgrade-both");
     store_earlier_release_entry(
         &iii,
         &both,
@@ -1235,7 +1307,7 @@ async fn an_entry_stored_by_an_earlier_release_loads_through_the_configuration_w
     assert_eq!(loaded.events_enabled, Some(false));
 
     // A current entry stays as stored.
-    let current = unique("state-current");
+    let current = own_config_entry("current");
     store_earlier_release_entry(&iii, &current, json!({"events_enabled": false})).await;
     configuration::register_config_as(&iii, &current, None)
         .await
@@ -1275,8 +1347,12 @@ async fn the_readme_lists_every_function_the_worker_registers() {
     let boot = iii_state::boot::start(iii.clone(), in_memory_config())
         .await
         .expect("state worker should boot");
-    let config_observer =
-        configuration::observe_config_changes(&iii, boot.ctx.clone(), boot.apply_lock.clone());
+    let config_observer = configuration::observe_config_changes_of(
+        &iii,
+        boot.ctx.clone(),
+        boot.apply_lock.clone(),
+        &own_config_entry("readme"),
+    );
     // A claim registers the namespace's accessors.
     call(
         &iii,
@@ -1594,6 +1670,7 @@ async fn claim_namespace_lifecycle() {
     );
 
     observer.dispose().await.expect("dispose observer");
+    forget(&iii, &[&visible_scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -1866,6 +1943,7 @@ async fn cas_misses_and_barrier_fan_in_via_bus() {
         "{late}"
     );
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
