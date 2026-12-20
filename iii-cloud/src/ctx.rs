@@ -197,6 +197,8 @@ pub struct Ctx {
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
     /// This machine's link to iii cloud: what the control plane shares and what comes back.
     pub fleet: crate::fleet::Fleet,
+    /// When the session was last asked whether it still holds (`Ctx::verify`).
+    pub verified_at: Mutex<Option<std::time::Instant>>,
 }
 
 impl Ctx {
@@ -240,6 +242,7 @@ impl Ctx {
             store,
             follows: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
+            verified_at: Mutex::new(None),
             fleet: crate::fleet::Fleet::new(
                 tick.map_or(Duration::from_secs(crate::fleet::KEEPALIVE_S), |t| {
                     t * crate::fleet::KEEPALIVE_S as u32

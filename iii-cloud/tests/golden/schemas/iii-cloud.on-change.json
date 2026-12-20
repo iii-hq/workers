@@ -24,6 +24,13 @@
               "alerts"
             ],
             "type": "string"
+          },
+          {
+            "description": "This machine's link to iii cloud changed (removed there, or signed out): the record is `iii-cloud::machine::status`.",
+            "enum": [
+              "machine"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -87,6 +94,13 @@
             "description": "The current alerts changed: the record is `Alerts`.",
             "enum": [
               "alerts"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "This machine's link to iii cloud changed (removed there, or signed out): the record is `iii-cloud::machine::status`.",
+            "enum": [
+              "machine"
             ],
             "type": "string"
           }

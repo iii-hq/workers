@@ -27,7 +27,7 @@ use crate::cloud::{Req, cloud_error};
 use crate::ctx::Ctx;
 use crate::error::{Res, cut};
 use crate::sse::SseEvent;
-use crate::types::{MachineState, MachineStatus};
+use crate::types::{EventKind, MachineState, MachineStatus};
 
 pub const GET_FN: &str = "control-plane::federation::get";
 pub const VIEW_FN: &str = "control-plane::federation::view";
@@ -290,16 +290,29 @@ pub async fn reconcile(ctx: &Arc<Ctx>) {
     }
 }
 
+/// Tells the pages that the link changed state, so the Sharing view follows
+/// without a reload.
+fn tell(ctx: &Ctx, summary: &str) {
+    ctx.emit(EventKind::Machine, "current", true, summary.to_owned(), &status(ctx));
+}
+
 /// What a failure means for the state of the link.
 fn settle(ctx: &Ctx, fail: Fail) {
     match fail {
         Fail::SignedOut => {
             ctx.fleet.stop_stream();
-            ctx.fleet.inner().linked = false;
+            let was = {
+                let mut inner = ctx.fleet.inner();
+                inner.linked = false;
+                inner.state
+            };
             ctx.fleet.set(
                 MachineState::SignedOut,
                 Some("Sign in to iii cloud again (iii-cloud::connect) to keep sharing.".into()),
             );
+            if was != MachineState::SignedOut {
+                tell(ctx, "this machine is signed out of iii cloud");
+            }
         }
         Fail::Offline => ctx.fleet.set(MachineState::Offline, None),
         Fail::Removed => removed(ctx),
@@ -335,6 +348,7 @@ fn removed(ctx: &Ctx) {
     } else {
         ctx.fleet.set(MachineState::Off, None);
     }
+    tell(ctx, "this machine was removed in iii cloud");
 }
 
 /// Sharing is off: what iii cloud has of this machine goes, when it is reachable.

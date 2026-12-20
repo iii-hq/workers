@@ -64,6 +64,10 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     }
     if request.refresh.unwrap_or(false) {
         refresh(ctx).await;
+    } else if ctx.verify().await {
+        // A device removed in iii cloud shows as signed out when someone
+        // looks. A refresh asks iii cloud anyway, and a 401 there expires it.
+        ctx.fleet.wake();
     }
     let cfg = ctx.config().await;
     let connection = ctx.connection(&cfg);

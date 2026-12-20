@@ -221,7 +221,7 @@ it exists whenever the worker runs.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts", "id", "terminal", "summary", "record" }` |
+| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts" \| "machine", "id", "terminal", "summary", "record" }` |
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
 sign-in settled. A `project` event whose `record` is `null` says the project in

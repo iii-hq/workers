@@ -668,6 +668,12 @@ async fn a_machine_the_person_removed_stays_removed_until_sharing_is_turned_off_
     assert_eq!(status.state, MachineState::Removed);
     assert!(status.error.unwrap().contains("Turn sharing off and on"));
     assert_eq!(status.machine_id, None);
+    // The pages hear it at once: the Sharing view follows without a reload.
+    assert!(
+        h.fake.kinds().contains(&"machine:true".to_string()),
+        "{:?}",
+        h.fake.kinds()
+    );
 
     let before = seen(&server).await.len();
     fleet::reconcile(&h.ctx).await;

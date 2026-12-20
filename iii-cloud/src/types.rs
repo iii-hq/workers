@@ -2183,6 +2183,9 @@ pub enum EventKind {
     Deploy,
     /// The current alerts changed: the record is `Alerts`.
     Alerts,
+    /// This machine's link to iii cloud changed (removed there, or signed
+    /// out): the record is `iii-cloud::machine::status`.
+    Machine,
 }
 
 /// `iii-cloud::on-change` event: one record changed.

@@ -244,15 +244,8 @@ impl Ctx {
     /// 401 there means expired; an answer that is not a clear yes or no (the
     /// cloud is down) keeps the connection.
     async fn still_valid(&self, cred: &Credential, original: &Req) -> bool {
-        let probe = match cred.method {
-            Method::Browser => "/me".to_string(),
-            Method::ApiKey => {
-                let cfg = self.config().await;
-                match self.connection(&cfg).api_key {
-                    Some(k) => format!("/teams/{}/environments/{}", k.team_id, k.environment_id),
-                    None => return false,
-                }
-            }
+        let Some(probe) = self.probe(cred).await else {
+            return false;
         };
         if original.path == probe {
             return false;
@@ -261,6 +254,46 @@ impl Ctx {
             Ok((401, _)) => false,
             Ok(_) | Err(_) => true,
         }
+    }
+
+    /// A route the credential can always call.
+    async fn probe(&self, cred: &Credential) -> Option<String> {
+        match cred.method {
+            Method::Browser => Some("/me".to_string()),
+            Method::ApiKey => {
+                let cfg = self.config().await;
+                let k = self.connection(&cfg).api_key?;
+                Some(format!("/teams/{}/environments/{}", k.team_id, k.environment_id))
+            }
+        }
+    }
+
+    /// Asks iii cloud whether the credential still holds, at most once per
+    /// keep-alive: a device removed in iii cloud reads as signed out the next
+    /// time the person looks, not only when this machine next needs iii cloud.
+    /// True when it no longer holds.
+    pub async fn verify(&self) -> bool {
+        let cfg = self.config().await;
+        if self.connection(&cfg).status != ConnStatus::Connected {
+            return false;
+        }
+        {
+            let mut at = self.verified_at.lock().unwrap();
+            if at.is_some_and(|t| t.elapsed() < self.secs(crate::fleet::KEEPALIVE_S)) {
+                return false;
+            }
+            *at = Some(std::time::Instant::now());
+        }
+        let Ok(cred) = self.credential().await else {
+            return false;
+        };
+        let Some(probe) = self.probe(&cred).await else {
+            return false;
+        };
+        // A 401 there expires the connection (`raw`); any other answer keeps it.
+        let _ = self.raw(&Req::get(probe)).await;
+        let cfg = self.config().await;
+        self.connection(&cfg).status != ConnStatus::Connected
     }
 
     /// A 2xx body, or `CLOUD_ERROR` with the cloud's status.
