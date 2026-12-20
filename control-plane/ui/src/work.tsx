@@ -1,594 +1,595 @@
+/**
+ * The Work tab, direction B (work-B.md, empresa.md §1): a count sentence with
+ * the bulk actions, a filter row, the result slot, the briefing slot, Needs
+ * you, the high-CPU panel, one Panel per project with its treegrid, and the
+ * Workers panel.
+ *
+ * Props of `WorkView`:
+ * - `snapshot`, `machine`: what `useWork` / `useMachine` give;
+ * - `handlers`: what a row asks of the page (`WorkPageHandlers`);
+ * - `filters` / `onFilters`: controlled, so the briefing card and the ask bar
+ *   can set the Project filter;
+ * - `selectedId` / `onSelect`: the row with its detail open;
+ * - `columns`: `detail` while the side panel is open (Name, Status, CPU, Memory, ⋯);
+ * - `briefing`, `result`: slots for the briefing panel and the result StatusPanel;
+ * - `blast`: while a preview is open, the effect on each row (tint and tag);
+ * - `dim`, `catchingUp`: the page is unresponsive, or still reconciling;
+ * - `onOpenAttention`, `onShowCompleted`-free: finished rows live in each project's fold.
+ */
+
 import {
-  BottomSheet,
-  BottomSheetContent,
-  BottomSheetDescription,
-  BottomSheetTitle,
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuGroup,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
   EmptyState,
-  type Host,
   IconButton,
+  SearchField,
   SegmentedControl,
+  Select,
   Skeleton,
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
-import { Activity, ChevronDown, ChevronRight, Info, List, Maximize2, Pause, Plus, Minus, Network, Play, RefreshCw } from '@iii-workers/icons'
-import { useMemo, useState } from 'react'
-import { glyphIcon } from './glyphs'
-import { ancestorsOf, layoutMap, type PlacedEdge, relationEdge } from './layout'
-import { useRelations } from './live'
-import { ActivityMapSvg } from './map'
-import { useIsPhone, useWidth } from './media'
-import {
-  actionWord,
-  flatten,
-  fromCloud,
-  glyphOf,
-  groupWork,
-  pinsByActivity,
-  queueEntries,
-  rowActions,
-  stateWord,
-  toneOf,
-  totalsOf,
-  type Totals,
-  type TreeNode,
-  type WorkGroup,
-} from './model'
-import { NeedsYou, type QueueHandlers } from './queue'
+import { Activity, ArrowUpDown, Ellipsis, ListFilter, LoaderCircle, Pause, Plus, Search, SearchX } from '@iii-workers/icons'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkSnapshot } from './api'
-import type { ActivitySummary, PreviewRequest } from './types'
-import { MapDrawing, PinMark } from './ui'
+import { countSentence, STARTED_BY_FILTER } from './company'
+import { useWidth } from './media'
+import { toneOf, type Tone } from './model'
+import {
+  activeFilterCount,
+  bulkCounts,
+  filterActive,
+  type Filters,
+  flagsOf,
+  heavyPanel,
+  isFiltered,
+  isScheduled,
+  isWorker,
+  KIND_FILTER,
+  kindPlural,
+  type KindFilter,
+  NO_FILTERS,
+  noMatch,
+  SORTS,
+  sortRows,
+  workGroups,
+} from './model-work'
+import { NeedsYouPanel } from './needsyou'
+import type { ResourcesSummary, ActivitySummary } from './types'
+import { type BlastEffect, FlatPanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
-export type WorkMode = 'map' | 'list'
+export type { Filters, BlastEffect }
+export { NO_FILTERS }
+/** Kept so page.tsx compiles until the integrator drops the map mode. */
+export type WorkMode = 'tree' | 'map'
+export type WorkPageHandlers = Omit<WorkHandlers, 'onShow' | 'projectName'>
 
 const TONE_DOT = { run: 'accent', wait: 'warn', fail: 'alert', queued: 'ink', unknown: 'ghost', done: 'ok', paused: 'warn' } as const
 
+/** The dot of an activity's state, for the detail and the preview. */
 export function ToneDot({ activity }: { activity: Pick<ActivitySummary, 'observed_state'> }) {
-  const tone = toneOf(activity)
+  const tone: Tone = toneOf(activity)
   return <StatusDot tone={TONE_DOT[tone]} pulse={tone === 'wait'} />
 }
 
-export function totalsText(t: Totals): string {
-  const parts = [`${t.count}`]
-  if (t.hasCpu) parts.push(`${Math.round(t.cpu)}%`)
-  if (t.hasRss) parts.push(formatBytes(t.rss))
-  return parts.join(' · ')
-}
-
-export interface WorkActions {
-  onOpen: (activityId: string) => void
-  onPreview: (request: PreviewRequest) => void
-}
-
-/** What a selected node offers: its record, and its first capability as a command. */
-function nodeAction(activity: ActivitySummary): string | null {
-  return rowActions(activity)[0] ?? null
-}
-
-function previewFor(activity: ActivitySummary, action: string): PreviewRequest {
-  return { action, target: { activity_id: activity.id }, title: activity.name }
-}
-
-function NodeCard({ activity, actions }: { activity: ActivitySummary; actions: WorkActions }) {
-  const action = nodeAction(activity)
-  return (
-    <div className="cp-ui-float-b">
-      <div className="cp-ui-hrow is-tight">
-        <ToneDot activity={activity} />
-        <b className="cp-ui-weight">{activity.label}</b>
-        <span className="cp-ui-mono cp-ui-faint cp-ui-trunc">{activity.name}</span>
-      </div>
-      <div className="cp-ui-cts-inline">
-        <span>
-          <b>{activity.cpu_percent != null ? `${Math.round(activity.cpu_percent)}%` : '—'}</b> CPU
-        </span>
-        <span>
-          <b>{activity.rss_bytes != null ? formatBytes(activity.rss_bytes) : '—'}</b> memory
-        </span>
-        {activity.ports?.[0] != null && <span className="cp-ui-mono">:{activity.ports[0]}</span>}
-      </div>
-      <div className="cp-ui-hrow">
-        <Button size="sm" variant="primary" onClick={() => actions.onOpen(activity.id)}>
-          Details
-        </Button>
-        {action && (
-          <Button size="sm" variant="secondary" onClick={() => actions.onPreview(previewFor(activity, action))}>
-            {actionWord(action)}
-          </Button>
-        )}
-      </div>
-    </div>
-  )
-}
-
-const LEGEND: { tone: keyof typeof TONE_DOT; word: string }[] = [
-  { tone: 'run', word: 'Running' },
-  { tone: 'wait', word: 'Waiting' },
-  { tone: 'fail', word: 'Failed' },
-  { tone: 'queued', word: 'Queued' },
-  { tone: 'unknown', word: 'Unknown' },
-]
-
-function MapPanel({
-  host,
-  groups,
-  entries,
-  selectedId,
-  onSelect,
-  mode,
-  onMode,
-  actions,
-  blast,
-  dim,
-}: {
-  host: Host
-  groups: WorkGroup[]
-  entries: ReturnType<typeof queueEntries>['shown']
+export interface WorkViewProps {
+  snapshot: WorkSnapshot
+  machine: ResourcesSummary | null
+  handlers: WorkPageHandlers
+  filters: Filters
+  onFilters: (next: Filters) => void
   selectedId: string | null
   onSelect: (id: string | null) => void
-  mode: WorkMode
-  onMode: (mode: WorkMode) => void
-  actions: WorkActions
-  blast: null
-  dim: boolean
-}) {
-  const layout = useMemo(() => layoutMap(groups.filter((g) => g.kind !== 'completed')), [groups])
-  const { ref, width } = useWidth()
-  const [zoom, setZoom] = useState(1)
-  const phone = useIsPhone()
-  const graph = useRelations(host, selectedId)
-  const pins = useMemo(() => pinsByActivity(entries), [entries])
-  const fit = Math.max(0.55, Math.min(1.15, (width - 8) / (layout.width + 20 || 1)))
-  const scale = fit * zoom
+  onOpenAttention: () => void
+  columns?: 'full' | 'detail'
+  briefing?: ReactNode
+  result?: ReactNode
+  blast?: ReadonlyMap<string, { effect: BlastEffect; text: string }> | null
+  dim?: boolean
+  catchingUp?: boolean
+}
 
-  const lit = useMemo(() => {
-    if (!selectedId) return undefined
-    const set = new Set(ancestorsOf(layout, selectedId))
-    for (const edge of graph?.edges ?? []) {
-      if (edge.source_id === selectedId) set.add(edge.target_id)
-      if (edge.target_id === selectedId) set.add(edge.source_id)
+// --- the keyboard: one treegrid widget, no document listeners ------------------------------
+
+function rowsIn(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>('[data-row]')].filter((el) => el.offsetParent !== null || el.getClientRects().length > 0)
+}
+
+/** Roving tabindex over every `[data-row]`, and ↑ ↓ → ← Home End Enter on the widget. */
+function useTreeKeys(root: React.RefObject<HTMLDivElement | null>) {
+  const active = useRef<string | null>(null)
+  useEffect(() => {
+    const el = root.current
+    if (!el) return
+    const rows = rowsIn(el)
+    const keep = rows.find((r) => r.dataset.key === active.current) ?? rows[0]
+    for (const r of el.querySelectorAll<HTMLElement>('[data-row]')) r.tabIndex = r === keep ? 0 : -1
+  })
+  const focusRow = (el: HTMLElement | undefined) => {
+    if (!el) return
+    active.current = el.dataset.key ?? null
+    el.focus()
+  }
+  const onFocus = (event: React.FocusEvent<HTMLElement>) => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('[data-row]')
+    if (row) active.current = row.dataset.key ?? null
+  }
+  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement
+    const row = target.closest<HTMLElement>('[data-row]')
+    const el = root.current
+    if (!row || !el || target.closest('input, textarea, [role="menu"]')) return
+    // A key on a control inside the row is the control's.
+    if (target !== row && ['Enter', ' '].includes(event.key)) return
+    const rows = rowsIn(el)
+    const at = rows.indexOf(row)
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault()
+        return focusRow(rows[Math.min(rows.length - 1, at + 1)])
+      case 'ArrowUp':
+        event.preventDefault()
+        return focusRow(rows[Math.max(0, at - 1)])
+      case 'Home':
+        event.preventDefault()
+        return focusRow(rows[0])
+      case 'End':
+        event.preventDefault()
+        return focusRow(rows[rows.length - 1])
+      case 'ArrowRight': {
+        const expanded = row.getAttribute('aria-expanded')
+        event.preventDefault()
+        if (expanded === 'false') row.querySelector<HTMLElement>('[data-toggle]')?.click() ?? row.click()
+        else if (expanded === 'true') focusRow(rows[at + 1])
+        return
+      }
+      case 'ArrowLeft': {
+        const expanded = row.getAttribute('aria-expanded')
+        event.preventDefault()
+        if (expanded === 'true') {
+          row.querySelector<HTMLElement>('[data-toggle]')?.click() ?? row.click()
+          return
+        }
+        const level = Number(row.getAttribute('aria-level') ?? 0)
+        for (let i = at - 1; i >= 0; i -= 1) {
+          const lvl = Number(rows[i]?.getAttribute('aria-level') ?? 0)
+          if (lvl > 0 && lvl < level) return focusRow(rows[i])
+        }
+        return
+      }
+      case 'Enter':
+        event.preventDefault()
+        // On a header or fold line Enter opens or closes it; on a row it opens the detail.
+        if (row.dataset.key?.startsWith('row:')) row.querySelector<HTMLElement>('[data-open]')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        else row.click()
+        return
+      default:
     }
-    return set
-  }, [layout, selectedId, graph])
+  }
+  return { onKeyDown, onFocus }
+}
 
-  const relations = useMemo(() => {
-    const out: PlacedEdge[] = []
-    for (const edge of graph?.edges ?? []) {
-      if (edge.relation !== 'uses' && edge.relation !== 'depends_on') continue
-      const placed = relationEdge(layout, edge.source_id, edge.target_id, edge.relation === 'uses' ? 'uses' : 'depends')
-      if (placed) out.push(placed)
-    }
-    return out
-  }, [layout, graph])
+// --- the count sentence and the bulk actions -------------------------------------------------
 
-  const selected = selectedId ? layout.byId.get(selectedId)?.activity : undefined
-  const background = () =>
-    actions.onPreview({ action: 'pause', target: { selector: 'background' }, title: 'background work' })
-  const unused = () => actions.onPreview({ action: 'stop', target: { selector: 'unused' }, title: 'unused resources' })
-
+function Sentence({ parts, onPart, catchingUp }: { parts: ReturnType<typeof countSentence>; onPart: (id: string) => void; catchingUp?: boolean }) {
   return (
-    <div className={`cp-ui-mapw ${dim ? 'is-dim' : ''}`}>
-      <div className="cp-ui-mapvp" ref={ref}>
-        <div className="cp-ui-map-tl">
-          <ModeSwitch mode={mode} onMode={onMode} />
-        </div>
-        <div className="cp-ui-map-tr">
-          <IconButton label="Zoom in" size="sm" variant="ghost" onClick={() => setZoom((z) => Math.min(3, z * 1.25))}>
-            <Plus size={16} />
-          </IconButton>
-          <IconButton label="Zoom out" size="sm" variant="ghost" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))}>
-            <Minus size={16} />
-          </IconButton>
-          <IconButton label="Fit everything" size="sm" variant="ghost" onClick={() => setZoom(1)}>
-            <Maximize2 size={16} />
-          </IconButton>
-        </div>
-        <div className="cp-ui-mapscroll" tabIndex={-1}>
-          <ActivityMapSvg
-            layout={layout}
-            label="Map of the work on this machine: projects as regions, activities as nodes, what started what as lines"
-            selectedId={selectedId}
-            onSelect={onSelect}
-            pins={pins}
-            blast={blast}
-            lit={lit}
-            relations={relations}
-            scale={scale}
-          />
-        </div>
-        {selected && !phone && (
-          <div className="cp-ui-float" role="dialog" aria-label={selected.label}>
-            <NodeCard activity={selected} actions={actions} />
-          </div>
-        )}
-      </div>
-      <div className="cp-ui-mapbar">
-        {LEGEND.map((l) => (
-          <span key={l.tone} className="cp-ui-lg cp-ui-not-phone">
-            <StatusDot tone={TONE_DOT[l.tone]} />
-            {l.word}
+    <p className="cp-wk-sentence" aria-live="polite">
+      {parts.map((p, i) => {
+        const clickable = p.id === 'need' || p.id === 'running' || p.id === 'heavy'
+        const text = (
+          <>
+            {p.tone && <StatusDot tone={p.tone === 'warn' ? 'warn' : 'ok'} />}
+            <span>{p.text}</span>
+          </>
+        )
+        return (
+          <span key={p.id}>
+            {i > 0 && <span className="cp-ui-ghost cp-wk-sep"> · </span>}
+            {clickable ? (
+              <button type="button" className="cp-wk-part" onClick={() => onPart(p.id)}>
+                {text}
+              </button>
+            ) : (
+              <span className="cp-wk-part">{text}</span>
+            )}
           </span>
-        ))}
-        <span className="cp-ui-lg cp-ui-not-phone">Ring CPU · size memory</span>
-        <span className="cp-ui-sp" />
-        <Button size="sm" variant="secondary" onClick={background}>
-          <Pause size={16} />
-          Pause background work
-        </Button>
-        <Button size="sm" variant="secondary" onClick={unused}>
-          <RefreshCw size={16} />
-          Review unused resources
-        </Button>
-      </div>
-      {selected && phone && (
-        <BottomSheet open onOpenChange={(open) => !open && onSelect(null)}>
-          <BottomSheetContent>
-            <BottomSheetTitle className="cp-ui-vh">{selected.label}</BottomSheetTitle>
-            <BottomSheetDescription className="cp-ui-vh">{selected.name}</BottomSheetDescription>
-            <NodeCard activity={selected} actions={actions} />
-          </BottomSheetContent>
-        </BottomSheet>
+        )
+      })}
+      {catchingUp && (
+        <span className="cp-wk-chip">
+          <LoaderCircle size={16} className="iii-ui-spin" /> Catching up
+        </span>
       )}
-    </div>
+    </p>
   )
 }
 
-export function ModeSwitch({ mode, onMode }: { mode: WorkMode; onMode: (m: WorkMode) => void }) {
-  return (
-    <SegmentedControl<WorkMode>
-      aria-label="Show as"
-      variant="tabs"
-      value={mode}
-      onChange={onMode}
+// --- the filter row ---------------------------------------------------------------------------
+
+function FilterRow({
+  filters,
+  onFilters,
+  projects,
+  needs,
+  narrow,
+}: {
+  filters: Filters
+  onFilters: (f: Filters) => void
+  projects: { id: string; name: string; needs: number }[]
+  needs: number
+  narrow: boolean
+}) {
+  const [searching, setSearching] = useState(false)
+  const set = (patch: Partial<Filters>) => onFilters({ ...filters, ...patch })
+  const projectOptions = [{ value: 'all', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name, description: p.needs > 0 ? `${p.needs} needs you` : undefined }))]
+  const startedOptions = STARTED_BY_FILTER.map((o) => ({ value: o.value as string, label: o.label }))
+  const show = (
+    <SegmentedControl<'all' | 'needs'>
+      aria-label="Show"
+      variant="radio"
+      value={filters.show}
+      onChange={(v) => set({ show: v })}
       options={[
-        { value: 'map', label: 'Map', icon: <Network size={16} /> },
-        { value: 'list', label: 'List', icon: <List size={16} /> },
+        { value: 'all', label: 'All', icon: false },
+        { value: 'needs', label: needs > 0 ? `Needs you ${needs}` : 'Needs you', icon: false },
       ]}
     />
   )
-}
-
-// --- the list (the secondary view) ------------------------------------------------
-
-function TreeRow({
-  node,
-  depth,
-  pin,
-  open,
-  onToggle,
-  actions,
-  selectedId,
-  onSelect,
-}: {
-  node: TreeNode
-  depth: number
-  pin: ReturnType<typeof pinsByActivity>
-  open: boolean
-  onToggle: () => void
-  actions: WorkActions
-  selectedId: string | null
-  onSelect: (id: string | null) => void
-}) {
-  const a = node.activity
-  const Icon = glyphIcon(glyphOf(a.kind))
-  const action = nodeAction(a)
-  const pins = pin.get(a.id) ?? []
-  return (
-    <div
-      className="cp-ui-tr"
-      style={{ ['--d' as string]: depth }}
-      role="treeitem"
-      aria-level={depth + 1}
-      aria-selected={selectedId === a.id}
-      aria-expanded={node.children.length > 0 ? open : undefined}
-      data-selected={selectedId === a.id ? '' : undefined}
-    >
-      {node.children.length > 0 ? (
-        <IconButton label={open ? `Collapse ${a.name}` : `Expand ${a.name}`} size="xs" variant="ghost" onClick={onToggle}>
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+  if (narrow) {
+    const n = activeFilterCount(filters)
+    return (
+      <div className="cp-wk-filters is-narrow" role="group" aria-label="Filter and sort the work">
+        <IconButton label="Search by name" size="lg" variant="ghost" aria-pressed={searching || filters.search !== ''} onClick={() => setSearching(!searching)}>
+          <Search size={16} />
         </IconButton>
-      ) : (
-        <span className="cp-ui-cr" />
-      )}
-      <button type="button" className="cp-ui-trmain" onClick={() => onSelect(selectedId === a.id ? null : a.id)} onDoubleClick={() => actions.onOpen(a.id)}>
-        <ToneDot activity={a} />
-        <span className="cp-ui-gl">
-          <Icon size={16} />
-        </span>
-        <span className="cp-ui-lb">{a.label}</span>
-        <span className={`cp-ui-nm ${glyphOf(a.kind) === 'shell' ? 'is-mono' : ''}`}>{a.name}</span>
-        {fromCloud(a) && <span className="cp-ui-from">From iii cloud</span>}
-        {pins.map((entry) => (
-          <PinMark key={entry.item.id} n={entry.pin} tone={entry.tone} />
-        ))}
-        <span className="cp-ui-mt cp-ui-mono">
-          {[a.cpu_percent != null ? `${Math.round(a.cpu_percent)}%` : null, a.rss_bytes != null ? formatBytes(a.rss_bytes) : null, a.ports?.[0] != null ? `:${a.ports[0]}` : null]
-            .filter(Boolean)
-            .join(' · ') || stateWord(a.observed_state)}
-        </span>
-      </button>
-      <div className="cp-ui-tr-a">
-        <Button size="sm" variant="ghost" onClick={() => actions.onOpen(a.id)}>
-          Details
-        </Button>
-        {action && (
-          <Button size="sm" variant="ghost" onClick={() => actions.onPreview(previewFor(a, action))}>
-            {actionWord(action)}
-          </Button>
+        {show}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant={n > 0 ? 'secondary' : 'ghost'} size="lg" className={n > 0 ? 'is-set' : undefined}>
+              <ListFilter size={16} />
+              {n > 0 ? `Filters · ${n}` : 'Filters'}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Project</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuRadioGroup value={filters.project} onValueChange={(v) => set({ project: v })}>
+                  {projectOptions.map((o) => (
+                    <DropdownMenuRadioItem key={o.value} value={o.value}>
+                      {o.label}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Kind</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuRadioGroup value={filters.kind} onValueChange={(v) => set({ kind: v as KindFilter })}>
+                  {KIND_FILTER.map((o) => (
+                    <DropdownMenuRadioItem key={o.value} value={o.value}>
+                      {o.label}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Started by</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuRadioGroup value={filters.startedBy} onValueChange={(v) => set({ startedBy: v as Filters['startedBy'] })}>
+                  {startedOptions.map((o) => (
+                    <DropdownMenuRadioItem key={o.value} value={o.value}>
+                      {o.label}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton label="Sort" size="lg" variant={filters.sort !== 'tree' ? 'secondary' : 'ghost'}>
+              <ArrowUpDown size={16} />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Sort</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={filters.sort} onValueChange={(v) => set({ sort: v as Filters['sort'] })}>
+                {SORTS.map((o) => (
+                  <DropdownMenuRadioItem key={o.value} value={o.value}>
+                    {o.label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {(searching || filters.search !== '') && (
+          <SearchField className="cp-wk-search-wide" aria-label="Filter by name" placeholder="Filter by name" value={filters.search} onChange={(v) => set({ search: v })} autoFocus />
         )}
       </div>
+    )
+  }
+  return (
+    <div className="cp-wk-filters" role="group" aria-label="Filter and sort the work">
+      <SearchField className="cp-wk-search" aria-label="Filter by name" placeholder="Filter by name" value={filters.search} onChange={(v) => set({ search: v })} />
+      {show}
+      <Select<string> aria-label="Project" className={filters.project !== 'all' ? 'is-set' : undefined} value={filters.project} options={projectOptions} onChange={(v) => set({ project: v })} />
+      <Select<string> aria-label="Kind" className={filters.kind !== 'all' ? 'is-set' : undefined} value={filters.kind} options={KIND_FILTER.map((k) => ({ value: k.value as string, label: k.label }))} onChange={(v) => set({ kind: v as KindFilter })} />
+      <Select<string> aria-label="Started by" className={filters.startedBy !== 'all' ? 'is-set' : undefined} value={filters.startedBy} options={[{ value: 'all', label: 'Started by: All' }, ...startedOptions.slice(1).map((o) => ({ value: o.value, label: o.label }))]} onChange={(v) => set({ startedBy: v as Filters['startedBy'] })} />
+      <span className="cp-ui-sp">
+        <Select<string> aria-label="Sort" className={filters.sort !== 'tree' ? 'is-set' : undefined} value={filters.sort} options={SORTS.map((s) => ({ value: s.value as string, label: s.label }))} onChange={(v) => set({ sort: v as Filters['sort'] })} />
+      </span>
     </div>
   )
 }
 
-function GroupPanel({
-  group,
-  pins,
-  actions,
-  selectedId,
-  onSelect,
-  startOpen,
-}: {
-  group: WorkGroup
-  pins: ReturnType<typeof pinsByActivity>
-  actions: WorkActions
-  selectedId: string | null
-  onSelect: (id: string | null) => void
-  startOpen: boolean
-}) {
-  const [open, setOpen] = useState(startOpen)
-  const [closed, setClosed] = useState<Set<string>>(new Set())
-  const rows = useMemo(() => {
-    const flat: { node: TreeNode; depth: number }[] = []
-    const walk = (list: TreeNode[], depth: number) => {
-      for (const node of list) {
-        flat.push({ node, depth })
-        if (!closed.has(node.activity.id)) walk(node.children, depth + 1)
-      }
-    }
-    walk(group.roots, 0)
-    return flat
-  }, [group.roots, closed])
-  return (
-    <section className="cp-ui-pnl" aria-label={group.title}>
-      <div className="cp-ui-pnl-h">
-        <IconButton label={open ? `Collapse ${group.title}` : `Expand ${group.title}`} size="xs" variant="ghost" onClick={() => setOpen(!open)}>
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-        </IconButton>
-        <span className="cp-ui-pnl-t">{group.title}</span>
-        <span className="cp-ui-meta cp-ui-mono">{totalsText(group.totals)}</span>
-        {group.kind === 'project' && group.projectId && (
-          <Button
-            className="cp-ui-sp"
-            size="sm"
-            variant="ghost"
-            onClick={() => actions.onPreview({ action: 'stop', target: { project_id: group.projectId ?? '' }, title: group.title })}
-          >
-            Stop project
-          </Button>
-        )}
-      </div>
-      {open && (
-        <div className="cp-ui-tree" role="tree" aria-label={group.title}>
-          {rows.map(({ node, depth }) => (
-            <TreeRow
-              key={node.activity.id}
-              node={node}
-              depth={depth}
-              pin={pins}
-              open={!closed.has(node.activity.id)}
-              onToggle={() =>
-                setClosed((c) => {
-                  const next = new Set(c)
-                  if (next.has(node.activity.id)) next.delete(node.activity.id)
-                  else next.add(node.activity.id)
-                  return next
-                })
-              }
-              actions={actions}
-              selectedId={selectedId}
-              onSelect={onSelect}
-            />
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function ListView({
-  groups,
-  entries,
-  actions,
-  selectedId,
-  onSelect,
-  mode,
-  onMode,
-}: {
-  groups: WorkGroup[]
-  entries: ReturnType<typeof queueEntries>['shown']
-  actions: WorkActions
-  selectedId: string | null
-  onSelect: (id: string | null) => void
-  mode: WorkMode
-  onMode: (m: WorkMode) => void
-}) {
-  const pins = useMemo(() => pinsByActivity(entries), [entries])
-  return (
-    <div className="cp-ui-list">
-      <div className="cp-ui-hrow">
-        <ModeSwitch mode={mode} onMode={onMode} />
-      </div>
-      {groups.map((group) => (
-        <GroupPanel
-          key={group.id}
-          group={group}
-          pins={pins}
-          actions={actions}
-          selectedId={selectedId}
-          onSelect={onSelect}
-          startOpen={group.kind !== 'completed'}
-        />
-      ))}
-      <div className="cp-ui-hrow">
-        <Button size="sm" variant="secondary" onClick={() => actions.onPreview({ action: 'pause', target: { selector: 'background' }, title: 'background work' })}>
-          <Pause size={16} />
-          Pause background work
-        </Button>
-        <Button size="sm" variant="secondary" onClick={() => actions.onPreview({ action: 'stop', target: { selector: 'unused' }, title: 'unused resources' })}>
-          <RefreshCw size={16} />
-          Review unused resources
-        </Button>
-      </div>
-    </div>
-  )
-}
-
-// --- the view ---------------------------------------------------------------------
+// --- states ---------------------------------------------------------------------------------------
 
 export function WorkSkeleton() {
   return (
-    <div className="cp-ui-work" role="status" aria-label="Loading the work on this machine">
-      <div className="cp-ui-hrow">
-        <span className="iii-ui-eyebrow">Needs you</span>
-        <Skeleton className="cp-ui-sk" style={{ width: 22, height: 20 }} />
-      </div>
-      <div className="cp-ui-q" aria-hidden="true">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="cp-ui-qc">
-            <div className="cp-ui-qc-h">
-              <Skeleton className="cp-ui-sk" style={{ width: 32, height: 32 }} />
-              <div className="cp-ui-li-x">
-                <Skeleton className="cp-ui-sk" style={{ width: '70%', height: 10 }} />
-                <Skeleton className="cp-ui-sk" style={{ width: '50%' }} />
-              </div>
-            </div>
-            <div className="cp-ui-qc-a">
-              <Skeleton className="cp-ui-sk" style={{ width: 72, height: 28 }} />
-            </div>
-          </div>
+    <div className="cp-wk-work" role="status" aria-label="Loading what runs on this machine">
+      <p className="cp-wk-sentence">
+        <LoaderCircle size={16} className="iii-ui-spin" /> Loading what runs on this machine…
+      </p>
+      <div className="cp-wk-filters is-skeleton" aria-hidden="true">
+        {[220, 120, 120, 100, 120].map((w, i) => (
+          <Skeleton key={i} className="cp-ui-sk" style={{ width: w, height: 32 }} />
         ))}
       </div>
-      <div className="cp-ui-mapw">
-        <div className="cp-ui-mapvp is-center">
-          <div className="cp-ui-state">
-            <MapDrawing kind="assembling" />
-            <p>Building the map…</p>
+      {[0, 1].map((p) => (
+        <div key={p} className="cp-wk-panel" aria-hidden="true">
+          <div className="cp-wk-ph">
+            <Skeleton className="cp-ui-sk" style={{ width: 120, height: 12 }} />
+          </div>
+          <div className="cp-wk-grid">
+            {[0, 1, 2].map((r) => (
+              <div key={r} className="cp-wk-skrow">
+                <Skeleton className="cp-ui-sk" style={{ width: `${40 + r * 12}%`, height: 12 }} />
+                <Skeleton className="cp-ui-sk" style={{ width: 90, height: 12 }} />
+              </div>
+            ))}
           </div>
         </div>
-      </div>
-    </div>
-  )
-}
-
-function WorkEmpty({ hasCompleted, onShowCompleted }: { hasCompleted: boolean; onShowCompleted: () => void }) {
-  return (
-    <div className="cp-ui-mapw">
-      <div className="cp-ui-mapvp is-center">
-        <div className="cp-ui-state">
-          <MapDrawing kind="empty" />
-          <EmptyState
-            icon={Activity}
-            title="Nothing is running"
-            description="Nothing is running on this machine right now. Agent sessions, workflow runs, shell jobs and browser sessions show up here as they start."
-            action={hasCompleted ? { label: 'Show recently completed', onClick: onShowCompleted } : undefined}
-            compact
-          />
-        </div>
-      </div>
+      ))}
     </div>
   )
 }
 
 export function WorkError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="cp-ui-mapw">
-      <div className="cp-ui-mapvp is-center">
-        <div className="cp-ui-state">
-          <MapDrawing kind="broken" />
-          <StatusPanel
-            variant="alert"
-            role="alert"
-            icon={<Info size={16} />}
-            headline="Couldn't load what's running"
-            detail={`${message} Your work keeps running.`}
-            action={
-              <Button size="sm" variant="secondary" onClick={onRetry}>
-                <RefreshCw size={16} />
-                Retry
-              </Button>
-            }
-          />
-        </div>
+    <div className="cp-wk-work">
+      <div className="cp-wk-panel">
+        <EmptyState
+          icon={SearchX}
+          title="Couldn't load what's running"
+          description={`${message ? `${message} ` : ''}iii did not answer. Your work keeps running.`}
+          action={{ label: 'Try again', onClick: onRetry }}
+          compact
+        />
       </div>
     </div>
   )
 }
 
-export function WorkView({
-  host,
-  snapshot,
-  mode,
-  onMode,
-  selectedId,
-  onSelect,
-  actions,
-  handlers,
-  onOpenAttention,
-  dim,
-}: {
-  host: Host
-  snapshot: WorkSnapshot
-  mode: WorkMode
-  onMode: (m: WorkMode) => void
-  selectedId: string | null
-  onSelect: (id: string | null) => void
-  actions: WorkActions
-  handlers: QueueHandlers
-  onOpenAttention: () => void
-  dim: boolean
-}) {
-  const [showCompleted, setShowCompleted] = useState(false)
-  const groups = useMemo(
-    () => groupWork(snapshot.active, snapshot.completed, snapshot.projects),
-    [snapshot.active, snapshot.completed, snapshot.projects],
+// --- the view -----------------------------------------------------------------------------------------
+
+export function WorkView({ snapshot, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, columns = 'full', briefing, result, blast = null, dim, catchingUp }: WorkViewProps) {
+  const { ref: widthRef, width } = useWidth()
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const setRoot = useCallback(
+    (el: HTMLDivElement | null) => {
+      rootRef.current = el
+      widthRef(el)
+    },
+    [widthRef],
   )
-  const queue = useMemo(
-    () => queueEntries(snapshot.attention, snapshot.active, 4),
-    [snapshot.attention, snapshot.active],
+  const narrow = width > 0 && width < 720
+  const keys = useTreeKeys(rootRef)
+  const now = snapshot.at
+  const { active, completed, attention, projects } = snapshot
+  const byId = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
+  const flags = useMemo(() => flagsOf(attention, byId), [attention, byId])
+  const orphanItems = useMemo(() => new Map(attention.filter((i) => i.kind === 'orphan' && i.activity_id).map((i) => [i.activity_id as string, i])), [attention])
+  const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
+  const projectName = useCallback((id: string | null) => (id ? (names.get(id) ?? id) : null), [names])
+  const groups = useMemo(() => workGroups(active, completed, projects, attention), [active, completed, projects, attention])
+  const needItems = useMemo(() => attention.filter((i) => i.kind !== 'resource_warning'), [attention])
+  const needTotal = snapshot.openAttention || needItems.length
+  const filtering = isFiltered(filters)
+  const filtered = useMemo(() => filterActive(active, filters, { byId, flags, projectName }), [active, filters, byId, flags, projectName])
+  const visibleIds = useMemo(() => (filtering ? new Set(filtered.map((a) => a.id)) : null), [filtering, filtered])
+  const heavyRows = useMemo(() => active.filter((a) => flags.heavy.has(a.id)), [active, flags.heavy])
+  const bulk = useMemo(() => bulkCounts(active, flags, byId), [active, flags, byId])
+
+  const scrollTo = useCallback(
+    (id: string) => {
+      onSelect(id)
+      requestAnimationFrame(() => rootRef.current?.querySelector(`[data-key="row:${id}"]`)?.scrollIntoView({ block: 'nearest' }))
+    },
+    [onSelect],
   )
-  const idle = snapshot.active.length === 0
-  const visible = showCompleted || !idle ? groups : groups.filter((g) => g.kind !== 'completed')
+  const full: WorkHandlers = useMemo(() => ({ ...handlers, onShow: scrollTo, projectName }), [handlers, scrollTo, projectName])
+
+  const ctx: TreeCtx = {
+    byId,
+    all: active,
+    flags,
+    orphanItems,
+    now,
+    cpuCount: machine?.machine?.cpu_count ?? null,
+    memTotal: machine?.machine?.memory_total ?? null,
+    selectedId,
+    columns,
+    narrow,
+    blast,
+    handlers: full,
+    onSelect,
+    projectName,
+  }
+
+  const running = active.filter((a) => a.observed_state === 'running' && !isWorker(a) && !isScheduled(a)).length
+  const projectCount = new Set(active.filter((a) => a.observed_state === 'running' && a.project_id).map((a) => a.project_id)).size
+  const parts = countSentence({
+    needYou: needTotal,
+    running,
+    projects: projectCount,
+    heavy: heavyRows.length,
+    filteredProject: filters.project !== 'all' ? projectName(filters.project) : null,
+    kindFilter: filters.kind !== 'all' ? kindPlural(filters.kind) : null,
+    search: filters.search.trim(),
+  })
+  const onPart = (id: string) => {
+    if (id === 'need') onFilters({ ...filters, show: 'needs' })
+    else if (id === 'running') onFilters(NO_FILTERS)
+    else if (id === 'heavy') onFilters({ ...filters, sort: 'cpu' })
+  }
+
+  const background = () => handlers.onPreview({ action: 'pause', target: { selector: 'background' }, title: 'background work' })
+  const unused = () => handlers.onPreview({ action: 'stop', target: { selector: 'unused' }, title: 'unused work' })
+  const bulkWide = (
+    <div className="cp-wk-bulk">
+      {bulk.background > 0 && (
+        <Button size="sm" variant="ghost" onClick={background}>
+          <Pause size={16} />
+          Pause background work ({bulk.background})
+        </Button>
+      )}
+      {bulk.unused > 0 && (
+        <Button size="sm" variant="ghost" onClick={unused}>
+          Review unused ({bulk.unused})
+        </Button>
+      )}
+      <Button size="sm" variant="primary" onClick={handlers.onNewWork}>
+        <Plus size={16} />
+        New work
+      </Button>
+    </div>
+  )
+  const bulkNarrow = (
+    <div className="cp-wk-bulk is-narrow">
+      <Button size="lg" variant="primary" onClick={handlers.onNewWork}>
+        <Plus size={16} />
+        New work
+      </Button>
+      {bulk.background > 0 && (
+        <Button size="lg" variant="secondary" onClick={background}>
+          Pause background work ({bulk.background})
+        </Button>
+      )}
+      {bulk.unused > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton label="More actions" size="lg" variant="secondary">
+              <Ellipsis size={16} />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={unused}>Review unused ({bulk.unused})</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  )
+
+  const heavy = heavyPanel(heavyRows, projectName, machine?.machine?.cpu_percent ?? null)
+  const idle = active.length === 0
+  const sorted = filters.sort !== 'tree'
+  const flatRows = useMemo(() => (sorted ? sortRows(filtered.filter((a) => !isWorker(a) && !isScheduled(a)), filters.sort) : []), [sorted, filtered, filters.sort])
+  const shownGroups = useMemo(() => {
+    const keep = (id: string | null) => !filtering || filtered.some((a) => (a.project_id ?? null) === id)
+    return groups.projects.filter((g) => keep(g.projectId))
+  }, [groups.projects, filtering, filtered])
+  const showOther = groups.other && (!filtering || filtered.some((a) => a.project_id == null))
+  const nothingMatches = filtering && filtered.length === 0
+  const none = nothingMatches ? noMatch(filters, filters.project !== 'all' ? projectName(filters.project) : null) : null
+  const projectOptions = groups.projects.filter((g) => g.projectId).map((g) => ({ id: g.projectId as string, name: g.title, needs: g.needYou }))
+  const sortChip = SORTS.find((s) => s.value === filters.sort)?.chip ?? ''
+  const startOnly = filters.show === 'needs'
+
   return (
-    <div className={`cp-ui-work ${dim ? 'is-dim' : ''}`}>
-      <NeedsYou
-        shown={queue.shown}
-        more={queue.more}
-        total={snapshot.openAttention || snapshot.attention.length}
-        handlers={handlers}
-        onOpenAttention={onOpenAttention}
-      />
-      {idle && !showCompleted ? (
-        <WorkEmpty hasCompleted={snapshot.completed.length > 0} onShowCompleted={() => setShowCompleted(true)} />
-      ) : mode === 'map' && !idle ? (
-        <MapPanel
-          host={host}
-          groups={visible}
-          entries={queue.shown}
-          selectedId={selectedId}
-          onSelect={onSelect}
-          mode={mode}
-          onMode={onMode}
-          actions={actions}
-          blast={null}
-          dim={dim}
+    <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''} ${dim ? 'is-dim' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
+      <div className={`cp-wk-count ${narrow ? 'is-narrow' : ''}`}>
+        <Sentence parts={parts} onPart={onPart} catchingUp={catchingUp} />
+        {narrow ? bulkNarrow : bulkWide}
+      </div>
+      <FilterRow filters={filters} onFilters={onFilters} projects={projectOptions} needs={needTotal} narrow={narrow} />
+      {result}
+      {briefing}
+      {(!filtering || startOnly || needTotal > 0) && (
+        <NeedsYouPanel items={needItems} activities={active} total={needTotal} handlers={full} narrow={narrow} now={now} onOpenAttention={onOpenAttention} dim={catchingUp} />
+      )}
+      {heavy && (
+        <StatusPanel
+          variant="warn"
+          headline={heavy.headline}
+          detail={heavy.detail}
+          action={
+            heavy.single ? (
+              <>
+                <Button size="sm" variant="secondary" onClick={() => scrollTo((heavy.single as ActivitySummary).id)}>
+                  Show
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => handlers.onPreview({ action: 'pause', target: { activity_id: (heavy.single as ActivitySummary).id }, title: (heavy.single as ActivitySummary).name })}>
+                  Pause…
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" variant="secondary" onClick={() => onFilters({ ...filters, sort: 'cpu' })}>
+                Sort by CPU
+              </Button>
+            )
+          }
         />
+      )}
+      {idle && !filtering ? (
+        <>
+          <section className="cp-wk-panel">
+            <EmptyState
+              icon={Activity}
+              title="Nothing is running"
+              description="Nothing is running on this machine right now. Agent sessions, workflow runs, shell jobs and browser sessions show up here as they start."
+              compact
+            />
+          </section>
+          <WorkersPanel rows={groups.workers} ctx={ctx} />
+        </>
+      ) : none ? (
+        <section className="cp-wk-panel">
+          <EmptyState
+            icon={SearchX}
+            title={none.title}
+            description={none.description}
+            action={{ label: none.action, onClick: () => onFilters(none.action === 'Clear search' ? { ...filters, search: '' } : none.action === 'Show all work' ? { ...filters, show: 'all' } : NO_FILTERS) }}
+            compact
+          />
+        </section>
+      ) : sorted ? (
+        <FlatPanel rows={flatRows} ctx={ctx} chip={sortChip} onClear={() => onFilters({ ...filters, sort: 'tree' })} projectNames={projectName} />
       ) : (
-        <ListView groups={visible} entries={queue.shown} actions={actions} selectedId={selectedId} onSelect={onSelect} mode={mode} onMode={onMode} />
+        <>
+          {shownGroups.map((g, i) => (
+            <ProjectPanel key={g.id} group={g} ctx={ctx} index={i} total={shownGroups.length} forceOpen={filtering} visibleIds={visibleIds} />
+          ))}
+          {showOther && groups.other && <ProjectPanel key="other" group={groups.other} ctx={ctx} index={shownGroups.length} total={shownGroups.length + 1} forceOpen={filtering} visibleIds={visibleIds} />}
+          {!filtering && <WorkersPanel rows={groups.workers} ctx={ctx} />}
+        </>
       )}
     </div>
   )
 }
-
