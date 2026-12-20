@@ -5,7 +5,7 @@ import {
   LogOut,
   Play,
 } from '@iii-workers/icons'
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
@@ -205,13 +205,17 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <SignedIn
-      session={session}
-      onSession={setSession}
-      onSignOut={() => void act(cloud.signOut)}
-      busy={busy}
-      onDone={onDone}
-    />
+    <div className="flex flex-col gap-4">
+      {/* A sign-out that failed says so here; the list keeps its own. */}
+      {error ? <PanelAlert message={error} /> : null}
+      <SignedIn
+        session={session}
+        onSession={setSession}
+        onSignOut={() => void act(cloud.signOut)}
+        busy={busy}
+        onDone={onDone}
+      />
+    </div>
   )
 }
 
@@ -293,16 +297,34 @@ function SignedIn({
   const [name, setName] = useState('')
   const [size, setSize] = useState<ComputerSize>('small')
   const [submitting, setSubmitting] = useState(false)
+  // Late answers only count for the team still shown, while still shown.
+  const shownTeam = useRef(teamId)
+  shownTeam.current = teamId
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const current = useCallback(
+    (team: string) => mounted.current && shownTeam.current === team,
+    [],
+  )
 
   const list = useCallback(async () => {
     if (!teamId) return
+    const asked = teamId
     try {
-      setComputers(await cloud.computers(teamId))
+      const found = await cloud.computers(asked)
+      if (!current(asked)) return
+      setComputers(found)
       setError(null)
     } catch (e) {
+      if (!current(asked)) return
       setError(errorText(e))
     }
-  }, [teamId])
+  }, [teamId, current])
 
   useEffect(() => {
     setComputers(null)
@@ -316,9 +338,9 @@ function SignedIn({
     return () => window.clearInterval(timer)
   }, [settling, list])
 
-  const open = (c: CloudComputer) => {
-    if (!teamId) return
-    const saved = engineForComputer(teamId, c)
+  const open = (c: CloudComputer, team = teamId) => {
+    if (!team) return
+    const saved = engineForComputer(team, c)
     upsertSavedEngine(saved)
     onDone()
     void switchEngine(choiceOf(saved), { start: c.state !== 'running' })
@@ -331,15 +353,18 @@ function SignedIn({
       setError('Use small letters, digits and single dashes, like my-dev.')
       return
     }
+    const asked = teamId
     setSubmitting(true)
     setError(null)
     try {
-      const made = await cloud.create(teamId, wanted, size)
-      open(made)
+      const made = await cloud.create(asked, wanted, size)
+      // Panel gone or team changed: the computer is made, but opening it
+      // now would switch engines behind the person's back.
+      if (current(asked)) open(made, asked)
     } catch (e) {
-      setError(errorText(e))
+      if (current(asked)) setError(errorText(e))
     } finally {
-      setSubmitting(false)
+      if (mounted.current) setSubmitting(false)
     }
   }
 

@@ -112,16 +112,19 @@ function read(storage: Storage | undefined, key: string): string | null {
   }
 }
 
+/** Whether the write landed: private mode or a full quota can refuse it. */
 function write(
   storage: Storage | undefined,
   key: string,
   value: string | null,
-): void {
+): boolean {
+  if (!storage) return false
   try {
-    if (value === null) storage?.removeItem(key)
-    else storage?.setItem(key, value)
+    if (value === null) storage.removeItem(key)
+    else storage.setItem(key, value)
+    return true
   } catch {
-    // Private mode or a full quota: the choice lasts this page only.
+    return false
   }
 }
 
@@ -226,10 +229,25 @@ export function activeSavedEngine(): SavedEngine | undefined {
   return loadSavedEngines().find((e) => e.id === id)
 }
 
-/** Make `id` this tab's engine, and the one new tabs open on. Takes effect on reload. */
-export function setActiveEngine(id: string): void {
-  write(tabStore(), TAB_ACTIVE_KEY, id)
+/**
+ * Make `id` this tab's engine, and the one new tabs open on. Takes effect on
+ * reload. `false` when this tab's choice couldn't be saved: a reload would
+ * land on the old engine, so the caller must not report a switch.
+ */
+export function setActiveEngine(id: string): boolean {
+  const tab = write(tabStore(), TAB_ACTIVE_KEY, id)
+  // New tabs following along is a nicety; this tab's choice is the switch.
   write(store(), ACTIVE_KEY, id)
+  return tab
+}
+
+/**
+ * Pin the engine this tab booted on, so another tab's later pick (the
+ * browser default) can't move this one on reload. The default is left alone.
+ */
+export function pinTabEngine(id: string): void {
+  if (read(tabStore(), TAB_ACTIVE_KEY) !== id)
+    write(tabStore(), TAB_ACTIVE_KEY, id)
 }
 
 /** What the next page load should say while it connects. */
@@ -317,8 +335,10 @@ export function parseEngineAddress(input: string): ParsedAddress {
     }
   }
   url.hash = ''
-  // A bare host on plain ws: the engine's own port, as in the iii app.
-  if (!url.port && !/^[a-z]+:\/\//i.test(text)) {
+  // A bare host with no port: the engine's own port, as in the iii app. An
+  // explicit `:80` reads as no port once parsed, so look at what was typed.
+  const typedPort = /^(\[[^\]]*\]|[^/?#:[\]]+):\d+(?:[/?#]|$)/.test(text)
+  if (!url.port && !typedPort && !/^[a-z]+:\/\//i.test(text)) {
     url.port = String(DEFAULT_ENGINE_PORT)
   }
   let href = url.href

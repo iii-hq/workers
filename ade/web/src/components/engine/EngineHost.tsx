@@ -12,6 +12,7 @@ import { getDefaultBackend } from '@/lib/backend'
 import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
 import {
   cancelSwitch,
+  stayAfterSwitch,
   switchEngine,
   useEngineSwitch,
 } from '@/lib/engine-switch'
@@ -139,13 +140,18 @@ export function EngineHost({
         tone="danger"
         onConfirm={() => {
           if (!remove) return
-          removeSavedEngine(remove.id)
-          if (!removingCurrent) forgetEngineStorage(remove.id)
           engineUi.closeRemove()
           if (removingCurrent) {
+            // Kept until the move home succeeds: a failed check leaves this
+            // tab on the engine, still in the list.
             const homeChoice = choices.find((c) => c.id === HOME_ENGINE_ID)
-            if (homeChoice) void switchEngine(homeChoice)
+            if (homeChoice) {
+              void switchEngine(homeChoice, { removing: remove.id })
+            }
+            return
           }
+          removeSavedEngine(remove.id)
+          forgetEngineStorage(remove.id)
         }}
       />
       <EngineSwitchOverlay />
@@ -192,8 +198,23 @@ function EngineSwitchOverlay() {
         overlay="switched"
         activity="finished"
         title={`Connected to ${state.target.name}`}
-        detail="Loading its chats and projects."
-      />
+        detail={
+          state.stuck
+            ? 'The page didn’t reload. Reload it to finish, or stay on this engine.'
+            : 'Loading its chats and projects.'
+        }
+      >
+        {state.stuck ? (
+          <>
+            <Button type="button" variant="secondary" onClick={stayAfterSwitch}>
+              Stay here
+            </Button>
+            <Button type="button" onClick={() => window.location.reload()}>
+              Reload
+            </Button>
+          </>
+        ) : null}
+      </EngineOverlayCard>
     )
   }
   if (state.phase === 'failed') {

@@ -11,7 +11,11 @@ import {
   engineDisplay,
 } from '@/components/workspace/EngineIndicator'
 import { getDefaultBackend } from '@/lib/backend'
-import { useEngineSwitch } from '@/lib/engine-switch'
+import {
+  getSwitchState,
+  subscribeSwitch,
+  useEngineSwitch,
+} from '@/lib/engine-switch'
 import {
   type EngineConnectionInfo,
   getIiiClient,
@@ -27,6 +31,8 @@ export const ENGINE_BACK_RELOAD_MS = 700
 export const ENGINE_PROBE_TIMEOUT_MS = 5_000
 /** Wait between probes while the socket is open but the engine is silent. */
 export const ENGINE_PROBE_RETRY_MS = 2_000
+/** Wait before asking for the client again after a failed bootstrap. */
+export const ENGINE_CLIENT_RETRY_MS = 2_000
 
 /**
  * A call only the engine answers. An open socket is not proof: the ADE
@@ -69,26 +75,43 @@ export function EngineDisconnectOverlay({
     let graceTimer: number | undefined
     let probeTimer: number | undefined
     let reloadTimer: number | undefined
+    let clientTimer: number | undefined
     let probing = false
+    // The engine answered during this outage: no more probes until the next.
+    let recovered = false
+
+    // A switch owns navigation: its own reload goes to the new engine.
+    const switching = () => getSwitchState().phase !== 'idle'
+    const reloadSoon = () => {
+      window.clearTimeout(reloadTimer)
+      if (switching()) return
+      reloadTimer = window.setTimeout(() => {
+        if (!cancelled && recovered && !switching()) reloadRef.current()
+      }, ENGINE_BACK_RELOAD_MS)
+    }
+    const offSwitch = subscribeSwitch(() => {
+      if (switching()) window.clearTimeout(reloadTimer)
+    })
 
     const probe = () => {
-      if (cancelled || !client || probing || !lost) return
+      if (cancelled || !client || probing || !lost || recovered) return
       probing = true
       void client
         .call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
         .then(
           () => {
             probing = false
-            if (cancelled || !lost) return
+            if (cancelled || !lost || recovered) return
+            recovered = true
+            window.clearTimeout(probeTimer)
             setPhase('back')
-            reloadTimer = window.setTimeout(
-              () => reloadRef.current(),
-              ENGINE_BACK_RELOAD_MS,
-            )
+            reloadSoon()
           },
           () => {
             probing = false
-            if (cancelled || !lost || state !== 'connected') return
+            if (cancelled || !lost || recovered || state !== 'connected') {
+              return
+            }
             window.clearTimeout(probeTimer)
             probeTimer = window.setTimeout(probe, ENGINE_PROBE_RETRY_MS)
           },
@@ -104,8 +127,17 @@ export function EngineDisconnectOverlay({
         hasConnected = true
         return
       }
+      // Gone again after it came back: a fresh outage, a fresh recovery.
+      if (lost) {
+        if (recovered) {
+          recovered = false
+          window.clearTimeout(reloadTimer)
+          setPhase('lost')
+        }
+        return
+      }
       // Never connected yet: the boot notice speaks for this.
-      if (!hasConnected || lost || graceTimer !== undefined) return
+      if (!hasConnected || graceTimer !== undefined) return
       graceTimer = window.setTimeout(() => {
         graceTimer = undefined
         if (cancelled || state === 'connected') return
@@ -114,16 +146,22 @@ export function EngineDisconnectOverlay({
       }, ENGINE_LOST_GRACE_MS)
     }
 
-    void getIiiClient()
-      .then((c) => {
-        if (cancelled) return
-        client = c
-        setInfo(c.connection)
-        off = c.addConnectionStateListener(onState)
-      })
-      .catch(() => {
-        // Bootstrap failure: ConnectionNotice shows it.
-      })
+    const attach = () => {
+      void getIiiClient()
+        .then((c) => {
+          if (cancelled) return
+          client = c
+          setInfo(c.connection)
+          off = c.addConnectionStateListener(onState)
+        })
+        .catch(() => {
+          // Bootstrap failure: ConnectionNotice shows it. Keep asking, so a
+          // client that comes up later is still watched.
+          if (cancelled) return
+          clientTimer = window.setTimeout(attach, ENGINE_CLIENT_RETRY_MS)
+        })
+    }
+    attach()
 
     const updateOnline = () => setOffline(navigator.onLine === false)
     updateOnline()
@@ -132,6 +170,8 @@ export function EngineDisconnectOverlay({
     return () => {
       cancelled = true
       off?.()
+      offSwitch()
+      window.clearTimeout(clientTimer)
       window.clearTimeout(graceTimer)
       window.clearTimeout(probeTimer)
       window.clearTimeout(reloadTimer)

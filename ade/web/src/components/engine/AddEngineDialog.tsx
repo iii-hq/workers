@@ -219,7 +219,13 @@ export function AddEngineDialog({
                 className="w-full"
               >
                 {SOURCE_OPTIONS.map(({ value, label, icon: Icon }) => (
-                  <TabsTrigger key={value} value={value}>
+                  <TabsTrigger
+                    key={value}
+                    value={value}
+                    // Locked while an address is checked: leaving would let
+                    // the check finish and switch after the dialog closed.
+                    disabled={checking}
+                  >
                     <Icon aria-hidden />
                     {label}
                   </TabsTrigger>

@@ -267,11 +267,12 @@ impl Cloud {
         let _ = std::fs::remove_file(&self.file);
     }
 
-    async fn save(&self, session: Session) {
-        if let Err(e) = write_session(&self.file, &session) {
+    /// Keep `session` on disk; the caller holds the lock, so a sign-out
+    /// can't land between the write and the install.
+    fn persist(&self, session: &Session) {
+        if let Err(e) = write_session(&self.file, session) {
             tracing::warn!(error = %e, "cannot keep the iii Cloud session on disk");
         }
-        self.inner.lock().await.session = Some(session);
     }
 
     /// Start a device sign-in and poll it in the background.
@@ -376,14 +377,16 @@ impl Cloud {
                     if let Ok(me) = self.call(Method::GET, "me", None, Some(token)).await {
                         apply_me(&mut session, &me);
                     }
-                    {
-                        let mut inner = self.inner.lock().await;
-                        if inner.pending.as_ref().map(|p| p.generation) != Some(generation) {
-                            return;
-                        }
-                        inner.pending = None;
+                    // Check, write and install under one lock: a sign-out or
+                    // cancel either lands first (and this one is dropped) or
+                    // after (and forgets it).
+                    let mut inner = self.inner.lock().await;
+                    if inner.pending.as_ref().map(|p| p.generation) != Some(generation) {
+                        return;
                     }
-                    self.save(session).await;
+                    inner.pending = None;
+                    self.persist(&session);
+                    inner.session = Some(session);
                     return;
                 }
                 Err(f) if f.code == "AUTHORIZATION_PENDING" => {}
@@ -419,21 +422,23 @@ impl Cloud {
 
     /// Read `/me` again for the teams; a 401 has signed out.
     async fn refresh(&self) -> Result<(), Failure> {
-        let me = self.signed_call(Method::GET, "me", None).await?;
+        let token = self.token().await?;
+        let me = self.call(Method::GET, "me", None, Some(&token)).await?;
         let mut inner = self.inner.lock().await;
-        if let Some(session) = inner.session.as_mut() {
+        // A sign-out and a new sign-in while `/me` was out: that answer
+        // belongs to the old account, not this one.
+        if let Some(session) = inner.session.as_mut().filter(|s| s.token == token) {
             apply_me(session, &me);
             let session = session.clone();
-            drop(inner);
-            let _ = write_session(&self.file, &session);
+            self.persist(&session);
         }
         Ok(())
     }
 
     async fn sign_out(&self) {
         let token = self.token().await.ok();
-        self.forget(None).await;
         self.cancel_sign_in().await;
+        self.forget(None).await;
         if let Some(token) = token {
             let _ = self
                 .call(Method::POST, "auth/sign-out", None, Some(&token))
@@ -459,8 +464,7 @@ impl Cloud {
         }
         session.team_id = Some(team.to_string());
         let session = session.clone();
-        drop(inner);
-        let _ = write_session(&self.file, &session);
+        self.persist(&session);
         Ok(())
     }
 
@@ -570,7 +574,11 @@ fn read_session(file: &FsPath) -> Option<Session> {
 fn write_session(file: &FsPath, session: &Session) -> std::io::Result<()> {
     let dir = file.parent().unwrap_or(FsPath::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = file.with_extension("json.tmp");
+    // One temp file per write: two ADE workers share this path, and a
+    // shared temp name lets one rename the other's half-written file.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = file.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     let text = serde_json::to_vec_pretty(session).map_err(std::io::Error::other)?;
     #[cfg(unix)]
     {
@@ -579,15 +587,19 @@ fn write_session(file: &FsPath, session: &Session) -> std::io::Result<()> {
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         let mut f = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
-        f.write_all(&text)?;
+        if let Err(e) = f.write_all(&text) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
     #[cfg(not(unix))]
     std::fs::write(&tmp, &text)?;
-    std::fs::rename(&tmp, file)
+    std::fs::rename(&tmp, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// This machine's name, for the cloud's list of signed-in devices.
@@ -916,9 +928,20 @@ async fn console_handler(
     if let Some(ct) = content_type {
         response.headers_mut().insert(header::CONTENT_TYPE, ct);
     }
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if path.starts_with("ui-files/") {
+        // As `ui_file_handler` serves them locally: these documents exist to
+        // be framed by the injected pages, so allow this origin only.
+        headers.insert(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'self'; object-src 'none'"),
+        );
+    }
     response
 }
 
@@ -969,7 +992,7 @@ mod tests {
 
     #[test]
     fn the_session_goes_only_to_a_secure_engine() {
-        let api = "https://cloud.iii.dev/api/v1";
+        let api = "https://cloud.example.com/api/v1";
         assert!(engine_url_allowed("wss://dev.iii.cloud/_iii/ws", api));
         assert!(!engine_url_allowed("ws://dev.iii.cloud/_iii/ws", api));
         assert!(!engine_url_allowed("https://dev.iii.cloud/_iii/ws", api));
@@ -1038,7 +1061,21 @@ mod tests {
         write_session(&file, &s).unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        assert_eq!(read_session(&file), Some(s));
+        assert_eq!(read_session(&file), Some(s.clone()));
+        // Writers in parallel each use their own temp file and leave none.
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let (file, mut s) = (file.clone(), s.clone());
+                s.token = format!("iiia_{i}");
+                std::thread::spawn(move || write_session(&file, &s))
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
+        assert!(read_session(&file).is_some_and(|s| s.token.starts_with("iiia_")));
+        let left = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
+        assert_eq!(left, 1, "only the session file is left");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

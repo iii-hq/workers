@@ -6,10 +6,13 @@ import {
   __setCloudForTests,
   __setEngineCheckDepsForTests,
   __setReloadForTests,
+  cancelSwitch,
   checkEngine,
+  ENGINE_RELOAD_STUCK_MS,
   ENGINE_SWITCH_SETTLE_MS,
   getSwitchState,
   projectNamespace,
+  stayAfterSwitch,
   switchEngine,
 } from './engine-switch'
 import {
@@ -294,5 +297,44 @@ describe('switching to an iii Cloud computer', () => {
     await switchEngine(choice(), { start: true })
     expect(getSwitchState().phase).toBe('idle')
     expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+  })
+  it('a cancelled start stays cancelled when the computer comes up late', async () => {
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: listed }),
+    })
+    let answer: (c: ReturnType<typeof at>) => void = () => {}
+    __setCloudForTests({
+      power: vi.fn(
+        () => new Promise<ReturnType<typeof at>>((r) => (answer = r)),
+      ),
+    })
+    const pending = switchEngine(choice(), { start: true })
+    cancelSwitch()
+    answer(at('running'))
+    await pending
+    expect(getSwitchState().phase).toBe('idle')
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(opened).toHaveLength(0)
+  })
+
+  it('offers to stay when the reload never comes, and puts the choice back', async () => {
+    __setReloadForTests(() => {})
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({ socket: 'open', list: listed }),
+    })
+    __setCloudForTests({ computer: vi.fn(async () => at('running')) })
+    vi.useFakeTimers()
+    try {
+      await switchEngine(choice())
+      expect(activeEngineId()).toBe(computer.id)
+      vi.advanceTimersByTime(ENGINE_SWITCH_SETTLE_MS + ENGINE_RELOAD_STUCK_MS)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(getSwitchState()).toMatchObject({ phase: 'connected', stuck: true })
+    stayAfterSwitch()
+    expect(getSwitchState().phase).toBe('idle')
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(takeArriving()).toBeNull()
   })
 })

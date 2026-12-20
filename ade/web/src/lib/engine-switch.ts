@@ -20,6 +20,7 @@ import {
   cloud,
   computerSettling,
 } from './cloud'
+import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
 import {
   type EngineChoice,
   engineSocketUrl,
@@ -27,14 +28,21 @@ import {
   loadSavedEngines,
   markArriving,
   mixedContentError,
+  removeSavedEngine,
   type SavedEngine,
   setActiveEngine,
+  takeArriving,
   upsertSavedEngine,
 } from './engines'
 
 export const ENGINE_CHECK_TIMEOUT_MS = 8_000
 /** How long "Connected" shows before the page reloads onto the engine. */
 export const ENGINE_SWITCH_SETTLE_MS = 450
+/**
+ * How long after asking for the reload the page may still be here before
+ * "Stay here" shows: the reload was refused (unsaved edits), or is slow.
+ */
+export const ENGINE_RELOAD_STUCK_MS = 4_000
 
 /** Workers whose namespace is the project's: where an ADE joins. */
 const PROJECT_WORKERS = ['harness', 'ade', 'session-manager', 'llm-router']
@@ -209,7 +217,12 @@ export type SwitchState =
   | { phase: 'checking'; target: EngineChoice }
   /** An iii Cloud computer on its way up. */
   | { phase: 'starting'; target: EngineChoice }
-  | { phase: 'connected'; target: EngineChoice }
+  | {
+      phase: 'connected'
+      target: EngineChoice
+      /** The page didn't reload: offer to stay on the engine it's on. */
+      stuck?: boolean
+    }
   | {
       phase: 'failed'
       target: EngineChoice
@@ -239,11 +252,33 @@ export function useEngineSwitch(): SwitchState {
   return useSyncExternalStore(subscribeSwitch, getSwitchState, getSwitchState)
 }
 
+/**
+ * The switch in flight. Every await re-checks it: a cancelled or newer
+ * switch makes an older one's late answers change nothing.
+ */
+let operation = 0
+
+/** Undo a switch whose reload never came, back to the engine in use. */
+let undoConnected: (() => void) | null = null
+
 /** Leave a failed switch, or stop waiting for a computer to start. */
 export function cancelSwitch(): void {
   if (state.phase === 'failed' || state.phase === 'starting') {
+    operation++
     set({ phase: 'idle' })
   }
+}
+
+/**
+ * The page didn't reload onto the new engine (the person kept unsaved
+ * edits): put this tab's choice back and let them carry on here.
+ */
+export function stayAfterSwitch(): void {
+  if (state.phase !== 'connected') return
+  operation++
+  undoConnected?.()
+  undoConnected = null
+  set({ phase: 'idle' })
 }
 
 let reloadPage = () => window.location.reload()
@@ -283,15 +318,19 @@ async function computerReady(
   target: EngineChoice,
   ref: NonNullable<SavedEngine['cloud']>,
   start: boolean,
+  live: () => boolean,
 ): Promise<SwitchState | null> {
+  const gone: SwitchState = { phase: 'idle' }
   let c: CloudComputer
   try {
     c = start
       ? await cloudApi.power(ref.team, ref.computer, 'start')
       : await cloudApi.computer(ref.team, ref.computer)
   } catch (error) {
+    if (!live()) return gone
     return { phase: 'failed', target, message: cloudMessage(error) }
   }
+  if (!live()) return gone
   if (c.state === 'running') return null
   if (!computerSettling(c.state) || c.state === 'stopping') {
     if (c.state === 'stopping' && start) {
@@ -312,19 +351,23 @@ async function computerReady(
   const until = Date.now() + COMPUTER_START_LIMIT_MS
   while (Date.now() < until) {
     await sleep(COMPUTER_POLL_MS)
-    if (getSwitchState().phase !== 'starting') return { phase: 'idle' }
+    if (!live()) return gone
     try {
       c = await cloudApi.computer(ref.team, ref.computer)
     } catch (error) {
+      if (!live()) return gone
       return { phase: 'failed', target, message: cloudMessage(error) }
     }
+    if (!live()) return gone
     if (c.state === 'running') return null
     if (c.state === 'stopped' && start) {
       try {
         c = await cloudApi.power(ref.team, ref.computer, 'start')
       } catch (error) {
+        if (!live()) return gone
         return { phase: 'failed', target, message: cloudMessage(error) }
       }
+      if (!live()) return gone
     } else if (!computerSettling(c.state) && c.state !== 'stopping') {
       return {
         phase: 'failed',
@@ -348,11 +391,13 @@ async function computerReady(
 /**
  * Move this tab onto `target`: check it, then save the choice and reload.
  * A failed check leaves this tab where it is and says why. An iii Cloud
- * computer must be running first; `start` starts a stopped one.
+ * computer must be running first; `start` starts a stopped one. `removing`
+ * is the saved engine this tab is on and is leaving for good: it is dropped
+ * only once the switch succeeds, so a failed one leaves it in place.
  */
 export async function switchEngine(
   target: EngineChoice,
-  { start = false }: { start?: boolean } = {},
+  { start = false, removing }: { start?: boolean; removing?: string } = {},
 ): Promise<void> {
   if (
     state.phase === 'checking' ||
@@ -361,6 +406,8 @@ export async function switchEngine(
   ) {
     return
   }
+  const mine = ++operation
+  const live = () => operation === mine
   set({ phase: start ? 'starting' : 'checking', target })
   const saved: SavedEngine | undefined = target.home
     ? undefined
@@ -374,7 +421,8 @@ export async function switchEngine(
     return
   }
   if (saved?.cloud) {
-    const blocked = await computerReady(target, saved.cloud, start)
+    const blocked = await computerReady(target, saved.cloud, start, live)
+    if (!live()) return
     if (blocked) {
       if (blocked.phase !== 'idle') set(blocked)
       return
@@ -382,7 +430,7 @@ export async function switchEngine(
     set({ phase: 'checking', target })
   }
   const result = await checkEngine(saved ?? HOME_ENGINE_ID)
-  if (getSwitchState().phase !== 'checking') return
+  if (!live() || getSwitchState().phase !== 'checking') return
   if (!result.ok) {
     set({ phase: 'failed', target, message: result.message })
     return
@@ -391,13 +439,46 @@ export async function switchEngine(
   if (saved && !saved.namespace && result.namespace) {
     upsertSavedEngine({ ...saved, namespace: result.namespace })
   }
-  setActiveEngine(target.id)
+  const previous = bootEngineId()
+  if (!setActiveEngine(target.id)) {
+    set({
+      phase: 'failed',
+      target,
+      message:
+        'This browser wouldn’t save the choice (private mode or full storage), so a reload would stay here.',
+    })
+    return
+  }
+  const dropped = removing
+    ? loadSavedEngines().find((e) => e.id === removing)
+    : undefined
+  if (dropped) {
+    removeSavedEngine(dropped.id)
+    // Its keys go on the next load, once this page stops writing them.
+    forgetEngineStorageLater(dropped.id)
+  }
+  undoConnected = () => {
+    if (dropped) upsertSavedEngine(dropped)
+    setActiveEngine(previous)
+    takeArriving()
+  }
   markArriving(target.name)
   set({ phase: 'connected', target })
-  setTimeout(() => reloadPage(), ENGINE_SWITCH_SETTLE_MS)
+  setTimeout(() => {
+    if (!live()) return
+    reloadPage()
+    // Still here a while later: the reload was refused or is stuck.
+    setTimeout(() => {
+      if (live() && state.phase === 'connected') {
+        set({ phase: 'connected', target, stuck: true })
+      }
+    }, ENGINE_RELOAD_STUCK_MS)
+  }, ENGINE_SWITCH_SETTLE_MS)
 }
 
 /** Test seam. */
 export function __resetSwitchForTests() {
+  operation++
+  undoConnected = null
   set({ phase: 'idle' })
 }

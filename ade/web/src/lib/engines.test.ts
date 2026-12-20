@@ -65,6 +65,11 @@ describe('engine addresses', () => {
     expect(parseEngineAddress('ws://h:1/?tenant=a#x')).toMatchObject({
       url: 'ws://h:1/?tenant=a',
     })
+    // A typed :80 is the person's port, not "no port".
+    expect(parseEngineAddress('localhost:80')).toMatchObject({
+      url: 'ws://localhost',
+    })
+    expect(parseEngineAddress('[::1]:80')).toMatchObject({ ok: true })
   })
 
   it('refuses what cannot be an engine', () => {

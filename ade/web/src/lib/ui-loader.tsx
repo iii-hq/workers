@@ -678,6 +678,8 @@ export function startUiLoader(
     const type =
       served.content_type ??
       (path.endsWith('.css') ? 'text/css' : 'text/javascript')
+    // Stopped while the engine answered: nothing to allocate, nothing left.
+    if (!active) throw new Error('ui loader stopped')
     const url = URL.createObjectURL(new Blob([served.content], { type }))
     releaseBlob(path)
     blobs.set(path, url)
@@ -736,7 +738,14 @@ export function startUiLoader(
     try {
       href = await assetHref(path, hash)
     } catch (err) {
-      console.error(`[iii-ui] failed to read stylesheet ${path}@${hash}`, err)
+      if (active) {
+        console.error(`[iii-ui] failed to read stylesheet ${path}@${hash}`, err)
+      }
+      return
+    }
+    // The loader stopped while this was read: no link outlives its cleanup.
+    if (!active) {
+      if (href.startsWith('blob:')) URL.revokeObjectURL(href)
       return
     }
     const previous = loaded.get(path)
