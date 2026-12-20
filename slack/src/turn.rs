@@ -77,20 +77,27 @@ pub async fn handle_addressed(
         options: Some(options),
     };
 
-    let resp = match harness::send(&deps.iii, req, cfg.timeout_ms).await {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "harness::send failed");
-            let _ = slack::call(
-                deps,
-                "chat.postMessage",
-                json!({ "channel": channel, "thread_ts": thread_ts,
+    // The session this opens says where it came from: this thread, by an
+    // opaque id (never a name or a number in clear).
+    let origin = iii_activity::ExecutionContext::current()
+        .started_from("slack", Some(&origin_ref(team, channel, thread_ts)));
+    let resp =
+        match iii_activity::with_context(&origin, harness::send(&deps.iii, req, cfg.timeout_ms))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "harness::send failed");
+                let _ = slack::call(
+                    deps,
+                    "chat.postMessage",
+                    json!({ "channel": channel, "thread_ts": thread_ts,
                     "text": format!("Could not start a turn: {e}") }),
-            )
-            .await;
-            return Ok(());
-        }
-    };
+                )
+                .await;
+                return Ok(());
+            }
+        };
 
     kv::set_thread_session(deps, team, channel, thread_ts, &resp.session_id, user_id).await?;
 
@@ -103,6 +110,16 @@ pub async fn handle_addressed(
     .await;
 
     Ok(())
+}
+
+/// The first 16 bytes of the SHA-256 of the thread's key, as 32 hex characters.
+pub fn origin_ref(team: Option<&str>, channel: &str, thread_ts: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let key = kv::new_thread_session_id(team, channel, thread_ts);
+    Sha256::digest(key.as_bytes())[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn allowed(cfg: &WorkerConfig, channel: &str, team: Option<&str>) -> bool {
@@ -241,6 +258,16 @@ fn truncate_front(v: &mut Vec<PendingMsg>, max: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_origin_ref_is_32_hex_chars_of_the_thread_key_hash() {
+        let a = origin_ref(Some("T1"), "C1", "1712345678.000100");
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(a, origin_ref(Some("T1"), "C1", "1712345678.000100"));
+        assert_ne!(a, origin_ref(Some("T1"), "C1", "1712345678.000200"));
+        assert!(!a.contains("C1") && !a.contains("T1"));
+    }
 
     #[test]
     fn strip_mention_removes_bot_tag() {

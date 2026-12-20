@@ -141,16 +141,38 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         iii,
         deps,
         ON_PENDING_RESOLVED_ID,
-        "Log approval resolution (button click already cleared the prompt).",
-        |_d, evt: PendingResolvedEvent| async move {
+        "Take the buttons off an approval that was resolved somewhere else.",
+        |d, evt: PendingResolvedEvent| async move {
             tracing::info!(
                 session = %evt.session_id,
                 call = %evt.function_call_id,
                 "approval resolved"
             );
+            clear_prompt(&d, &evt).await;
             Ok::<_, Error>(BindingAck { ok: true })
         },
     );
+}
+
+/// A prompt still holding its callback may have been resolved somewhere else (a click
+/// here removes it, and says the same): edit it so its buttons no longer invite an answer.
+pub async fn clear_prompt(deps: &Deps, evt: &PendingResolvedEvent) {
+    let Some(cb) = kv::load_approval_cb(deps, &evt.function_call_id).await else {
+        return;
+    };
+    let outcome = evt.outcome.as_deref().unwrap_or("resolved");
+    let _ = slack::call(
+        deps,
+        "chat.update",
+        json!({
+            "channel": cb.channel,
+            "ts": cb.message_ts,
+            "text": format!("Approval resolved: {outcome}"),
+            "blocks": [],
+        }),
+    )
+    .await;
+    kv::delete_approval_cb(deps, &evt.function_call_id).await;
 }
 
 /// True when there is no bot token: the bridge posts and streams as the bot, so
