@@ -706,6 +706,7 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
     w.put(job("a", None)).await;
     let answer = ReplyInput {
         option: Some("dev".into()),
+        option_index: None,
         text: None,
     };
     // 1. Only the channel's own worker.
@@ -843,6 +844,7 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
         Some(ReplyInput::default()),
         Some(ReplyInput {
             option: Some("not-offered".into()),
+            option_index: None,
             text: None,
         }),
     ] {
@@ -895,6 +897,7 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
             "answer",
             Some(ReplyInput {
                 option: Some("main".into()),
+                option_index: None,
                 text: None,
             }),
             "U1",

@@ -489,7 +489,14 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
             }
             (
                 item::answer_action(&row.actions),
-                Some(serde_json::to_value(ReplyInput { option, text }).unwrap_or_default()),
+                Some(
+                    serde_json::to_value(ReplyInput {
+                        option,
+                        option_index: None,
+                        text,
+                    })
+                    .unwrap_or_default(),
+                ),
             )
         }
         _ => return Ok(refused("action_not_allowed")),
@@ -843,6 +850,7 @@ async fn withdraw(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
         item_ref: item_ref.to_owned(),
         outcome: outcome(&row.kind, &row.state, row.resolved_by.as_ref()).into(),
         resolved_in: resolved_where(row.resolved_by.as_ref()),
+        answer: None,
     };
     for delivery in sent {
         let Some(found) = channels
