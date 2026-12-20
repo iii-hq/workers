@@ -82,7 +82,9 @@ writes `examples/hello/dist/native.js`. [`examples/catalog2`](examples/catalog2)
 does the same for catalogue 2 (`build:catalog2`, `dist/catalog2.js`), one
 page per new piece, with the testTags a host's instrumented tests use, and
 [`examples/catalog3`](examples/catalog3) for catalogue 3 (`build:catalog3`,
-`dist/catalog3.js`: a dashboard-like overview, then a page per piece).
+`dist/catalog3.js`: a dashboard-like overview, then a page per piece) and
+[`examples/catalog5`](examples/catalog5) for catalogue 5 (`build:catalog5`,
+`dist/catalog5.js`).
 
 ### Pages
 
@@ -103,8 +105,11 @@ added (`Markdown`, `Lanes`, `hue`, `List.dragGroup`/`onDrop`,
 `ListDetail.listFill`), `catalog: 3` for catalogue 3 (`Checkbox`, `Avatar`,
 `Timestamp`, `CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps`,
 `Waveform`, `Card.tone`, `List.anchor`/`onStartReached`, a toast with an
-action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page, and
-give the worker's descriptor the same
+action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
+`catalog: 5` for catalogue 5 (`Slider`, `TimePicker`, `Sentence`,
+`DataGrid`, `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`,
+`Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
+`Divider` and `Meter`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what); an app that needs
@@ -128,7 +133,10 @@ One component per catalogue type, with the catalogue's names: `Column`,
 `Markdown`, `Button`, `IconButton`, `TextField`, `Switch`, `Segmented`,
 `Chip`, `List`, `ListRow`, `Card`, `Lanes`, `Page`, `ListDetail`, `Sheet`,
 `RemoteScreen`; catalogue 3 adds `Checkbox`, `Avatar`, `Timestamp`,
-`CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps` and `Waveform`.
+`CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps` and `Waveform`;
+catalogue 5 adds `Slider`, `TimePicker`, `Sentence`, `DataGrid`,
+`Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`, `Diff`, `Treemap`
+and `Flow`.
 
 - **Props** are typed from the catalogue (`src/generated/props.ts`). Enums
   take their names (`role="title"`, `kind="primary"`); `null`/`undefined`
@@ -140,12 +148,13 @@ One component per catalogue type, with the catalogue's names: `Column`,
 - **Events** are `on<Event>` props (`onPress`, `onLongPress`, `onChange`,
   `onSubmit`, `onSelect`, `onFocus`, `onDismiss`, `onRefresh`,
   `onEndReached`, `onFrame`, `onError`, `onKeyboard`, `onReady`, `onLink`,
-  `onDrop`, `onStartReached`). A handler
+  `onDrop`, `onStartReached`, `onEnd`, `onCommit`, `onEdit`, `onSort`,
+  `onFilter`, `onOpen`). A handler
   subscribes the node; the host only sends subscribed events and only arms
   the gestures behind them (no long-press haptic without `onLongPress`).
 - **Slots**: `children` is slot 0; the other slots are props named after
   them (`actions`, `top`, `bottom`, `leading`, `trailing`, `list`, `detail`,
-  `emptyDetail`, `header`, `empty`, `footer`). Where slot 0 has another name
+  `emptyDetail`, `header`, `empty`, `footer`, `control`). Where slot 0 has another name
   (`EmptyState.actions`, `StatusPanel.action`, `Page.body`,
   `Sheet.content`, `Lanes.lanes`), that prop works too.
 - **Text**: the JSX children of `Text`, `Button`, `Badge`, `Chip`,
@@ -349,6 +358,159 @@ const undo = await iii.ui.toast('Message deleted', { action: 'Undo' })
 if (undo) restore(message)
 ```
 
+### Catalogue 5: time and data
+
+All of these need `defineApp({ catalog: 5, … })`. As in catalogue 3, the
+host draws each piece whole from its props and sends one event when the
+person picks something; new here, it also moves what follows the clock (a
+countdown, a now line, a run in progress, a live chart) without a message.
+The exact rules, which every host follows, are the docs of `catalog.json`:
+the shared ones in `timeAndData` (instants, zones, marks, taps, limits,
+paths, how a value is written), then each type's and prop's.
+[`examples/catalog5`](examples/catalog5) has a page per piece.
+
+Three rules go for all of them:
+
+- **The script sends instants, the host writes times.** `at`, `until`,
+  `from` and `to` are epoch ms; the host writes them in the person's locale
+  and in `zone` (an IANA name; none = the device's). The VM has no `Intl`,
+  so don't work out a time of day or a day's start in the script: ask the
+  worker for them, with `iii.env.timeZone` (the device's zone, new here) or
+  the zone of the schedule.
+- **Send what doesn't change with the clock.** `until` once, not a text a
+  second.
+- **Ids and indexes come back as they went**, and past a limit
+  (`LIMITS.max…`) the host draws the first ones and says how many more.
+
+**`Countdown`** counts down to `until`: `digits` (3:12, 1:02:33), `ring`
+(the digits in a ring that empties from `from` to `until`), `text` (in 3
+minutes) or `bar` (only the bar). It stops at zero; `onEnd` comes once for
+an `until` that passes while it is shown, never for one that had already
+passed.
+
+```tsx
+<Countdown kind="ring" from={job.last_run} until={job.next_run} hue="blue" size={160} role="display"
+  onEnd={refetch} />
+```
+
+**`Timeline`** is lanes over the hours or the days from `from` to `to`, with
+their marks, a `now` line and `highlights` (a span across the lanes). A mark
+`{ id?, at, for?, state? }` is solid once it is past and hollow before, and
+turns by itself; `state` says `failed`, `running` or `missed`. A lane too
+frequent to draw takes a `band: { every }` with only its exceptions as
+marks. `onSelect(track, mark)`; `mark` is null off a mark. `labelWidth` is
+the width of the names, so a Chart can line up under the hours.
+
+```tsx
+<Timeline from={day.start} to={day.end} now zone={zone()} selected={job()} onSelect={setJob}
+  tracks={[
+    { id: 'backup', label: 'Back up Postgres', hue: 'green', marks: [{ at: day.start + 54_000_000, for: 1_260_000 }] },
+    { id: 'sync', label: 'Sync inventory', hue: 'blue', band: { every: 300_000 }, marks: failures() },
+  ]} />
+```
+
+**`Dial`** is a day on a 24-hour face: `marks` at a `minute` (0 to 1439), and
+a hand at `value` (none = the hand follows the clock when `now`). With
+`onChange` or `onCommit` the person turns it, in steps of 5 minutes.
+`onSelect(id)` is a tap on a mark.
+
+**`HeatGrid`** is named `rows` by `columns` with a colour per cell: a `level`
+(0..1), a few `dots` of hues, a `tone`; a cell not in `cells` is empty.
+`label` is what its readout says. `onSelect(row, column)`.
+
+**`Sentence`** is a schedule or a rule in words, with gaps to fill:
+`parts` are texts and `{ id, text, label? }`; `onSelect(id)` opens your
+editor under it (chips, a TimePicker), and `active` marks the gap being
+edited.
+
+```tsx
+<Sentence parts={['Every', { id: 'days', text: 'weekday' }, 'at', { id: 'time', text: time() }]}
+  active={open()} onSelect={setOpen} />
+<Show when={open() === 'time'}>
+  <TimePicker value={time()} step={5} onChange={setTime} />
+</Show>
+```
+
+**`TimePicker`** picks a wall-clock time in place, with no zone in it:
+`value` is `HH:mm` (`kind="time"`), `YYYY-MM-DD` (`date`) or
+`YYYY-MM-DDTHH:mm` (`datetime`), and `onChange` gives the same. The worker
+turns it into an instant, with a zone.
+
+**`Slider`** picks a number from `min` to `max`, by `step`, with `marks` (the
+versions of a value) and a `label` the script writes. `onChange` follows the
+finger (a slow script gets the latest value, not a backlog); `onCommit`
+comes once, when it lets go: save there.
+
+**`ValueView`** shows any JSON `value` as a form, its objects and lists
+opening in place (`expanded`: the paths open at first). With `editable`,
+each field is edited in its own type and `onEdit(path, value)` gives the
+change; `withValueAt` applies it and `valueAt` reads a place. Against a
+`base`, what changed is marked. `hints` say what JSON can't: a field with
+`options`, a number that is a `time`, its `decimals`, a `note`; null in a
+path is every item of a list.
+
+```tsx
+<ValueView value={draft()} base={saved()} editable
+  hints={[
+    { path: ['status'], options: [{ value: 'paid', hue: 'green' }, 'pending'] },
+    { path: ['paid_at'], kind: 'time' },
+    { path: ['items', null, 'price'], decimals: 2 },
+  ]}
+  onEdit={(path, v) => setDraft((d) => withValueAt(d, path, v))} />
+<Diff before={saved()} after={draft()} />
+```
+
+**`Diff`** says what changed between `before` and `after`: a line per field
+(`inline`, at most `max`, 3, then how many more; 0 = all) or a `block` of
+removed and added lines. In both, `undefined` is "not set" (a key created
+or deleted) and `null` is the JSON null.
+
+**`DataGrid`** is a table: its rows are a `createList` (as a List's, so only
+what changed travels), its `columns` an `{ id, title, value? }` each, where
+`value(row)` gives the cell (default: the field `id` of the row). The host
+draws the cell by its JSON type, or by the column's `type`, `options` and
+`decimals`. The header stays put, sorts (`onSort(column)`) and can show a
+column's `summary`, whose parts filter (`onFilter(column, value)`); your
+script does both, on the worker when there are more rows than you hold. In
+a compact window there is no header, and each row is a card with the first
+three columns, so put those first, and the sort and the filters above the
+grid (a menu, a `Meter`) when `iii.env.windowClass === 'compact'`.
+
+```tsx
+const orders = createList<Order>({ key: 'key' })
+
+<DataGrid source={orders} weight={1} sort={sort()} onSort={sortBy} onFilter={filterBy} onSelect={openOrder}
+  onEndReached={more}
+  columns={[
+    { id: 'key', title: 'Key', width: 140 },
+    { id: 'status', title: 'status', type: 'choice', options: statuses, summary: { kind: 'split', parts } },
+    { id: 'total', title: 'total', decimals: 2 },
+    { id: 'city', title: 'customer.city', value: (o) => o.customer.city },
+  ]} />
+```
+
+**`Treemap`** fills an area with tiles by `value`, stronger by `heat` (0..1).
+`onSelect(id)` is a tap; `onOpen(id)` is a second tap on the selected tile
+(or a double click): go inside. **`Flow`** is two or three columns of nodes
+joined by ribbons as wide as their `value`: who writes, where, who listens.
+A `selected` node lights its own links.
+
+What catalogue 5 adds to older pieces:
+
+- **`Chart`** (bars): `tones`, one per bar or per series; `selected`, the bar
+  in view; `stack="opposed"`, the first series up and the others down;
+  `live={{ at, every }}`, counts per stretch of `every` ms, the last one
+  begun at `at`: the host moves the window along with zeros until you send
+  a new `series` and `at`. `onSelect` gives the index in the `series` you
+  sent; a bar the host added comes after its end.
+- **`Stat`**: the slots `control` (a Switch at its end) and `footer` (a
+  Slider, a Meter).
+- **`ListRow`**: `time` (epoch ms, in a column of its own, with `zone` and
+  `timeTone`), `hue` (a dot before the title), `depth`, `expandable` and
+  `expanded` (a tree; the script keeps what is open).
+- **`Divider`**: `now`, the moment's line between what ran and what will.
+- **`Meter`**: `selected` and `onSelect(index)`, for a tap that filters.
+
 ### Home widgets (catalogue 4)
 
 A widget is a small view of the worker on the iii app's Home, next to its
@@ -520,7 +682,7 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme`, `locale`, `online`; reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme`, `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
@@ -603,6 +765,13 @@ for it:
   the window) and `laneWidth`. In columns `onSelect` does not come; keep
   `selected` for the lane you want in view (the card you opened).
 
+- **Never write a time of day in the script.** `new Date(at).getHours()`
+  is the zone of whatever runs the VM (on the iPhone, not the phone), and
+  there is no `Intl`. Send the instant (`Timestamp.at`, `ListRow.time`,
+  `Countdown.until`, `Timeline`'s marks) and let the host write it; for a
+  day's start or a schedule in words, ask the worker, with
+  `iii.env.timeZone`.
+
 ## Build
 
 ```js
@@ -661,13 +830,15 @@ expect(host.tree()).toMatchInlineSnapshot()
 
 Options, with their defaults: `bundle` (required), `ns` (`demo`), `appKey`
 (`worker:<ns>`), `catalog` (the catalogue the host renders, `init.catalog`:
-the SDK's, 4; a bundle whose `ready` needs more fails to load with
+the SDK's, 5; a bundle whose `ready` needs more fails to load with
 `VmFailure` kind `catalog`, as the app shows "Needs a newer iii app"),
 `host` and `engine` (what `init` says: `android 0.1.0`,
 `quickjs-emscripten 0.31.0`), `env` (merged over `DEFAULT_ENV`), `calls`,
 `ui` (the dialogs' answers; without one, `actionMenu` −1, `confirm` false,
 `prompt` null, `openUrl` true), `storage`, `now` (the fake clock's start,
-0), `rawRequests`, `ids` (seeds the SDK's node, request and subscription
+0; given, `Date` in the VM tells the fake clock too, so `Date.now()`, a
+`Countdown` and `tick` agree; not given, `Date` is the machine's),
+`rawRequests`, `ids` (seeds the SDK's node, request and subscription
 counters), `strict` (true), `autoInit` (send `init` with the first action,
 true), `memoryLimit` (64 MiB), `stackSize` (1 MiB), `stepBudgetMs` (250),
 `loadBudgetMs` (2000), `maxMessageBytes` (8 MiB), `log` (every console line).
@@ -706,6 +877,7 @@ the function with that output: resolves with how many of its observers got
 it; their args and filters are recorded, not evaluated), `press`,
 `longPress`, `emit`, `type`,
 `typeWhileBusy`, `submit`, `toggle`, `select`, `link`, `drop`,
+`slide`, `pick`, `edit`, `sort`, `filter`, `open`,
 `itemPress`, `itemLongPress`, `itemEmit`, `find`, `findAll`, `prop`,
 `items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; for widgets,
 `mountWidget(id, params?, surface?)` (resolves with the instance; the
@@ -739,6 +911,27 @@ await host.select('voice', 0.5)                    // a Waveform's fraction
 await host.emit('log', 'startReached')             // a List anchored at the bottom asks for older items
 ```
 
+The catalogue 5 events:
+
+```ts
+await host.select('day', 'backup', 'backup-0')     // a Timeline: select [track, mark]; no mark = null
+await host.select('week', 2, 8)                    // a HeatGrid's cell: select [row, column]
+await host.select('today', 'backup@900')           // the id of a Dial's mark, a Sentence's gap, a Treemap's tile, a Flow's node, a DataGrid's row
+await host.slide('share', [40, 55])                // a Slider or a Dial moved through these: change each, commit at the end
+await host.pick('time', '10:30')                   // a TimePicker: change [value]
+await host.edit('draft', ['items', 0, 'qty'], 4)   // an editable ValueView: shown at once, then edit [path, value]
+await host.sort('orders', 'total')                 // a DataGrid's header; needs env.windowClass 'wide'
+await host.filter('orders', 'status', 'paid')      // a part of a column's summary; wide too
+await host.open('space', 'orders')                 // a Treemap's tile: open [id]
+await host.tick(60_000)                            // a Countdown that passes zero sends end, once
+```
+
+Each one fails when the person could not do it (a disabled Slider, a time
+out of `min`..`max`, a gap that isn't there). A DataGrid's `items()` are its
+rows as the host has them, `{ key, cells }`. In `prop()` and `tree()`, the
+values of ValueView and Diff come in a list of one (`[null]` is the JSON
+null, `undefined` is not set), as they travel.
+
 A toast with an action waits for `ui.toast(args)` (default: `false`, the
 toast went away); `host.toasts` records it with its `action`.
 
@@ -763,8 +956,8 @@ at the end, `host` what else the host did (`droppedWrites`, `toasts`,
 Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
-says `"catalog":1`, as the design writes it); the catalogue 2 and 3 flows
-run on the SDK's (their `init` says its version, 4). `widget` replays a
+says `"catalog":1`, as the design writes it); the later flows run on the
+SDK's (their `init` says its version, 5, and the `timeZone`). `widget` replays a
 widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
@@ -796,6 +989,12 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `list-anchor.json` | Catalogue 3: a List anchored at the bottom; startReached brings older items in at index 0 |
 | `widget.json` | Catalogue 4: a widget declared with a parameter shown only at M and L (`sizes`), mounted in an M cell, resized to S and given new parameters in place |
 | `chart-style.json` | Catalogue 4: Stats with `chart` backdrop (area, line, bars) and under, Charts with `curve` straight and smooth; a press swaps them |
+| `catalog5-time.json` | Catalogue 5: Countdown, Timeline, Dial, HeatGrid, Sentence, TimePicker and Slider, each used once; a Countdown ends |
+| `catalog5-values.json` | Catalogue 5: ValueView read and edited against its base, its Diff, null and not set, a value 40 levels deep |
+| `catalog5-grid.json` | Catalogue 5: a DataGrid sorted, filtered, selected, a row changed and one added |
+| `catalog5-maps.json` | Catalogue 5: a Treemap selected then opened, a Flow's node selected |
+| `catalog5-variants.json` | Catalogue 5: what it added to Chart, Stat, ListRow, Divider and Meter |
+| `catalog5-feed.json` | Catalogue 5: Diff, ValueView and Countdown in a List template, with bound values |
 
 ## The wire, as this SDK writes it
 
@@ -825,13 +1024,13 @@ pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
-pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js
+pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3 and build:catalog5 too)
 ```
 
 Both generators take `--check` (exit 1 when their output is stale), and a
 test (`test/catalog.test.ts`, `test/conformance.test.ts`) fails when
-`src/generated/` or `conformance/` is stale. `examples/hello` and
-`examples/catalog2` are tested by `test/example.test.ts`. A `catalog.json`
+`src/generated/` or `conformance/` is stale. The apps of `examples/`
+are tested by `test/example.test.ts`. A `catalog.json`
 change is orchestrated with the ide copy (`native/catalog/catalog.json`)
 and its generated Kotlin. A new catalogue version also lists what it added
 in `ADDED` of `scripts/gen-catalog.mjs` (catalog.json keeps no history),
