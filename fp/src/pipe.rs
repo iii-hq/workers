@@ -340,26 +340,25 @@ fn forbidden_unprefixed_step(
              call itself — call it from the turn",
         );
     }
-    // Their answers hold every schedule's: the harness takes out what is
-    // another conversation's where the turn calls them.
-    if matches!(
-        function_id,
-        "cron::schedules::list"
-            | "cron::schedules::get"
-            | "cron::schedules::preview"
-            | "cron::schedules::pause"
-            | "cron::runs::list"
-    ) {
-        return Some(
-            "a step would get what other conversations' schedules are called with — call it from \
-             the turn",
-        );
-    }
     // cron's own records, and the list its widget picks from.
     if function_id.starts_with("cron::state::") || function_id == "cron::schedules::options" {
         return Some(
             "the cron worker's private functions are not supported in a pipe — steps run with \
              worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    // The rest answer with schedules, whoever they belong to: the harness takes
+    // out what is another conversation's where the turn calls them. These two
+    // answer with ids and times.
+    if (function_id.starts_with("cron::schedules::") || function_id.starts_with("cron::runs::"))
+        && !matches!(
+            function_id,
+            "cron::schedules::fires" | "cron::schedules::delete"
+        )
+    {
+        return Some(
+            "a step would get what other conversations' schedules are called with — call it from \
+             the turn",
         );
     }
     if function_id.starts_with("mcp-client::") {
@@ -1334,6 +1333,7 @@ mod tests {
             ("cron::schedules::get", "call it from the turn"),
             ("cron::schedules::preview", "call it from the turn"),
             ("cron::schedules::pause", "call it from the turn"),
+            ("cron::schedules::skip", "call it from the turn"),
             ("cron::runs::list", "call it from the turn"),
             ("laptop::cron::runs::list", "call it from the turn"),
             ("cron::schedules::options", "private functions"),

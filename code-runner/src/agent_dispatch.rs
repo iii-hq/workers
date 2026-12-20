@@ -25,15 +25,11 @@ const SCHEDULE_CALLS: [&str; 4] = [
     "cron::schedules::run",
 ];
 
-/// Their answers hold every schedule's: the harness takes out what is another
-/// conversation's where an agent calls them, from its turn.
-const SCHEDULE_READS: [&str; 5] = [
-    "cron::schedules::list",
-    "cron::schedules::get",
-    "cron::schedules::preview",
-    "cron::schedules::pause",
-    "cron::runs::list",
-];
+/// The rest of the cron worker's calls about schedules answer with them,
+/// whoever they belong to: the harness takes out what is another
+/// conversation's where an agent calls them, from its turn. These two answer
+/// with ids and times.
+const SCHEDULE_IDS_ONLY: [&str; 2] = ["cron::schedules::fires", "cron::schedules::delete"];
 
 /// They call the `function_id` in their payload, with their worker's
 /// authority.
@@ -70,7 +66,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
              checked against what the session may call itself. Call it from the turn"
         ));
     }
-    if is_any(function_id, &SCHEDULE_READS) {
+    if is_under(function_id, &["cron::schedules::", "cron::runs::"])
+        && !is_any(function_id, &SCHEDULE_IDS_ONLY)
+    {
         return Err(format!(
             "`{function_id}` is not available through code-runner: it would answer what other \
              conversations' schedules are called with. Call it from the turn"

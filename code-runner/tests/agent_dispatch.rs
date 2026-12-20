@@ -387,6 +387,7 @@ async fn what_the_harness_answers_for_a_session_is_refused_to_guests() {
         "cron::schedules::get",
         "cron::schedules::preview",
         "cron::schedules::pause",
+        "cron::schedules::skip",
         "cron::runs::list",
         "laptop::cron::runs::list",
     ] {
