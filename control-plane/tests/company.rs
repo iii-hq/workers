@@ -215,7 +215,7 @@ async fn new_work_is_the_persons_and_says_where_it_came_from() {
     assert_eq!(seen[0].context.project_id.as_deref(), Some("p1"));
     assert_eq!(seen[0].request.order_id.len(), 26, "a ULID");
 
-    // An agent asks the person; it never starts work here.
+    // An agent that is not one of the person's conversations asks the person.
     let denied = with_context(
         &agent("s-any"),
         call(
@@ -289,9 +289,9 @@ async fn a_conversation_has_its_scope_before_its_session_starts() {
     .unwrap();
     assert!(w.starts.lock().unwrap()[1].request.project.is_none());
 
-    // Only the person gives a scope.
+    // An agent that is not one of the person's conversations gives no scope.
     let denied = with_context(
-        &agent(&session),
+        &agent("s-other"),
         call(
             &w.person,
             "control-plane::chat::open",
@@ -305,7 +305,7 @@ async fn a_conversation_has_its_scope_before_its_session_starts() {
 }
 
 #[tokio::test]
-async fn a_company_conversation_reads_every_project_and_gains_nothing_else() {
+async fn a_conversation_reads_every_project_whatever_its_scope_and_acts_as_the_person() {
     let Some(w) = world().await else { return };
     let opened = call(
         &w.person,
@@ -348,6 +348,19 @@ async fn a_company_conversation_reads_every_project_and_gains_nothing_else() {
     };
     assert_eq!(jobs_seen_by(company.clone()).await, vec!["p1", "p2"]);
     assert_eq!(jobs_seen_by("plain".into()).await, vec!["p1"]);
+    // A project's conversation reads every project too: its scope limits nothing.
+    let about_p1 = call(
+        &w.person,
+        "control-plane::chat::open",
+        json!({ "scope": { "type": "project", "project_id": "p1" }, "message": "And p1?" }),
+    )
+    .await
+    .unwrap();
+    let project_chat = about_p1["session_id"].as_str().unwrap().to_owned();
+    w.put(record("agent.session", &project_chat, Some("p1")))
+        .await;
+    w.wait_for(about_p1["activity_id"].as_str().unwrap()).await;
+    assert_eq!(jobs_seen_by(project_chat).await, vec!["p1", "p2"]);
     let listed = call(
         &w.person,
         "control-plane::activities::get",
@@ -357,7 +370,7 @@ async fn a_company_conversation_reads_every_project_and_gains_nothing_else() {
     .unwrap();
     assert_eq!(listed["activity"]["chat_scope"], "company");
 
-    // Reading is all: it does not answer items, and acting outside its tree needs the person.
+    // It answers items and acts anywhere, as the person does.
     let answer = with_context(
         &agent(&company),
         call(
@@ -368,7 +381,10 @@ async fn a_company_conversation_reads_every_project_and_gains_nothing_else() {
     )
     .await
     .unwrap_err();
-    assert!(answer.to_string().contains("forbidden"), "{answer}");
+    assert!(
+        !answer.to_string().contains("forbidden"),
+        "only the unknown item is refused: {answer}"
+    );
     let preview = with_context(
         &agent(&company),
         call(
@@ -379,12 +395,28 @@ async fn a_company_conversation_reads_every_project_and_gains_nothing_else() {
     )
     .await
     .unwrap();
-    assert_eq!(preview["requires_approval"], true);
+    assert_eq!(preview["requires_approval"], false);
+    // Any other agent still needs the person outside its own tree.
+    let plain = with_context(
+        &agent("plain"),
+        call(
+            &w.person,
+            "control-plane::commands::preview",
+            json!({ "action": "stop", "target": { "activity_id": job_2 } }),
+        ),
+    )
+    .await;
+    assert!(
+        plain
+            .as_ref()
+            .map_or(true, |p| p["requires_approval"] == true),
+        "{plain:?}"
+    );
 }
 
-/// A card: what an agent previews, only the person's click runs (D65, D74).
+/// The person's conversation starts and messages work itself (SPEC, "Liberar tudo primeiro").
 #[tokio::test]
-async fn an_agent_proposes_start_and_message_and_only_the_persons_click_runs_them() {
+async fn the_persons_conversation_starts_and_messages_work_itself() {
     let Some(w) = world().await else { return };
     let mut busy = record("agent.session", "s-busy", Some("p1"));
     busy.capabilities = vec!["stop".into(), "message".into()];
@@ -410,10 +442,9 @@ async fn an_agent_proposes_start_and_message_and_only_the_persons_click_runs_the
     ))
     .await;
 
-    // The chat agent's previews are the cards.
-    let as_agent = agent(&chat_session);
+    let as_chat = agent(&chat_session);
     let message = with_context(
-        &as_agent,
+        &as_chat,
         call(
             &w.person,
             "control-plane::commands::preview",
@@ -423,46 +454,15 @@ async fn an_agent_proposes_start_and_message_and_only_the_persons_click_runs_the
     .await
     .unwrap();
     assert_eq!(message["counts"]["will_apply"], 1, "{message}");
-    assert_eq!(
-        message["args"]["text"], "Rebase first",
-        "the card shows what it sends"
-    );
-    let start = with_context(
-        &as_agent,
+    assert_eq!(message["requires_approval"], false);
+    assert_eq!(message["args"]["text"], "Rebase first");
+    let sent = with_context(
+        &as_chat,
         call(
             &w.person,
-            "control-plane::commands::preview",
-            json!({ "action": "start", "target": { "project_id": "p1" },
-                    "args": { "kind": "agent.session", "input": { "message": "Write the docs" } } }),
+            "control-plane::commands::execute",
+            json!({ "preview_id": message["preview_id"], "idempotency_key": "chat-1" }),
         ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(start["action"], "start");
-
-    // The agent cannot click its own card.
-    for preview in [&message, &start] {
-        let refused = with_context(
-            &as_agent,
-            call(
-                &w.person,
-                "control-plane::commands::execute",
-                json!({ "preview_id": preview["preview_id"], "idempotency_key": "agent-try" }),
-            ),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-        assert!(refused.contains("forbidden"), "{refused}");
-    }
-    assert!(w.messages.lock().unwrap().is_empty());
-    assert!(w.starts.lock().unwrap().is_empty());
-
-    // The person's click runs each, once, as the person.
-    let sent = call(
-        &w.person,
-        "control-plane::commands::execute",
-        json!({ "preview_id": message["preview_id"], "idempotency_key": "click-1" }),
     )
     .await
     .unwrap();
@@ -472,21 +472,79 @@ async fn an_agent_proposes_start_and_message_and_only_the_persons_click_runs_the
     assert_eq!(said[0].external_id, "s-busy");
     assert_eq!(said[0].text, "Rebase first");
     assert_eq!(said[0].by.origin, Origin::Local);
-    let started = call(
-        &w.person,
-        "control-plane::commands::execute",
-        json!({ "preview_id": start["preview_id"], "idempotency_key": "click-2" }),
+    assert_eq!(
+        said[0].by.actor.session_id.as_deref(),
+        Some(chat_session.as_str()),
+        "the record names the conversation that sent it"
+    );
+
+    // It starts new work, which says it came from the chat.
+    let started = with_context(
+        &as_chat,
+        call(
+            &w.person,
+            "control-plane::work::start",
+            json!({ "project_id": "p1", "kind": "agent.session", "input": { "message": "Write the docs" } }),
+        ),
     )
     .await
     .unwrap();
-    assert_eq!(started["status"], "accepted", "{started}");
+    assert!(started["activity_id"].is_string(), "{started}");
     let seen = w.starts.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].request.by.origin, Origin::Local);
     assert_eq!(seen[0].request.project.as_ref().unwrap().id, "p1");
-    assert_eq!(seen[0].context.started_from.as_deref(), Some("console"));
+    assert_eq!(seen[0].context.started_from.as_deref(), Some("chat"));
+    assert_eq!(
+        seen[0].context.started_from_ref.as_deref(),
+        Some(chat_session.as_str())
+    );
+    let start = with_context(
+        &as_chat,
+        call(
+            &w.person,
+            "control-plane::commands::preview",
+            json!({ "action": "start", "target": { "project_id": "p1" },
+                    "args": { "kind": "agent.session", "input": { "message": "And the tests" } } }),
+        ),
+    )
+    .await
+    .unwrap();
+    let through_gateway = with_context(
+        &as_chat,
+        call(
+            &w.person,
+            "control-plane::commands::execute",
+            json!({ "preview_id": start["preview_id"], "idempotency_key": "chat-2" }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(through_gateway["status"], "accepted", "{through_gateway}");
+    assert_eq!(w.starts.lock().unwrap().len(), 2);
 
-    // A message without text is not a card at all.
+    // A preview runs only for whoever made it.
+    let other = call(
+        &w.person,
+        "control-plane::commands::preview",
+        json!({ "action": "message", "target": { "activity_id": busy_id }, "args": { "text": "Mine" } }),
+    )
+    .await
+    .unwrap();
+    let refused = with_context(
+        &as_chat,
+        call(
+            &w.person,
+            "control-plane::commands::execute",
+            json!({ "preview_id": other["preview_id"], "idempotency_key": "chat-3" }),
+        ),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("forbidden"), "{refused}");
+
+    // A message without text is not a command at all.
     let empty = call(
         &w.person,
         "control-plane::commands::preview",

@@ -289,20 +289,11 @@ fn with_channels(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Res
             .as_str()
             .map(str::to_owned)
     {
-        // The account the answer came from stays on this machine.
-        let account = item["resolved_by"]["actor"]["person"]
+        // Who answered in the channel stays on this machine.
+        if let Some(account) = item["resolved_by"]["actor"]["person"]
             .as_str()
             .map(str::to_owned)
-            .or_else(|| {
-                conn.query_row(
-                    "SELECT label FROM channel_bindings WHERE channel = ?1",
-                    [&channel],
-                    |r| r.get::<_, Option<String>>(0),
-                )
-                .ok()
-                .flatten()
-            });
-        if let Some(account) = account {
+        {
             item["resolved_by"]["account"] = Value::String(account);
         }
         item["resolved_by"]["channel"] = Value::String(channel);

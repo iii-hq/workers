@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn an_approval_names_the_function_and_offers_approve_and_deny() {
-        let item = build("r_1", &source("approval"), false);
+        let item = build("r_1", &source("approval"));
         assert_eq!(item.function_id.as_deref(), Some("github::pr::create"));
         assert!(item.question.is_none());
         let ids: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
@@ -141,12 +141,9 @@ mod tests {
     }
 
     #[test]
-    fn a_question_carries_its_text_only_at_the_answer_level() {
-        let notify = build("r_1", &source("question"), false);
-        assert!(notify.question.is_none() && notify.actions.is_empty());
-        assert!(notify.function_id.is_none());
-        assert!(!serde_json::to_string(&notify).unwrap().contains(SENTINEL));
-        let answer = build("r_1", &source("question"), true);
+    fn a_question_carries_its_text_and_options() {
+        let answer = build("r_1", &source("question"));
+        assert!(answer.function_id.is_none());
         let question = answer.question.unwrap();
         assert!(question.text.contains(SENTINEL));
         assert_eq!(question.options, ["main", "dev"]);
@@ -158,17 +155,15 @@ mod tests {
     #[test]
     fn what_only_informs_has_no_actions_and_no_function() {
         for kind in ["action_required", "failure", "orphan", "terminal_wait"] {
-            for level in [false, true] {
-                let item = build("r_1", &source(kind), level);
-                assert!(item.actions.is_empty(), "{kind}");
-                assert!(item.function_id.is_none() && item.question.is_none());
-            }
+            let item = build("r_1", &source(kind));
+            assert!(item.actions.is_empty(), "{kind}");
+            assert!(item.function_id.is_none() && item.question.is_none());
         }
     }
 
     #[test]
     fn the_keys_are_the_closed_list() {
-        let approval = build("r_1", &source("approval"), true);
+        let approval = build("r_1", &source("approval"));
         assert_eq!(
             keys(&approval),
             [
@@ -184,7 +179,7 @@ mod tests {
                 "who"
             ]
         );
-        let question = build("r_1", &source("question"), true);
+        let question = build("r_1", &source("question"));
         assert_eq!(
             keys(&question),
             [
