@@ -3514,6 +3514,185 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     router_iii.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn voices_list_merges_providers_that_declare_voice_listing() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+
+    let provider = register_worker(&engine.url, test_init_options());
+    // Lists voices and says so; answers the language hint itself.
+    provider.register_function(
+        "provider::talker::voices",
+        RegisterFunction::new_async(|input: Value| async move {
+            let all = json!([
+                { "id": "anna", "name": "Anna", "languages": ["de-DE"], "gender": "female" },
+                { "id": "bob", "name": "Bob", "languages": ["en-US"] }
+            ]);
+            let voices: Vec<Value> = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| match input["language"].as_str() {
+                    Some("de") => v["id"] == json!("anna"),
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            Ok::<Value, Error>(json!({ "voices": voices }))
+        }),
+    );
+    // Lists voices but cannot reach its upstream right now.
+    provider.register_function(
+        "provider::keyless::voices",
+        RegisterFunction::new_async(|_: Value| async move {
+            Err::<Value, Error>(Error::Handler("provider/not_configured: no api key".into()))
+        }),
+    );
+    // Has a voices function but declared before the flag: never asked.
+    provider.register_function(
+        "provider::legacy::voices",
+        RegisterFunction::new_async(|_: Value| async move {
+            Ok::<Value, Error>(json!({ "voices": [{ "id": "ghost", "name": "Ghost" }] }))
+        }),
+    );
+    let tts = |id: &str, provider: &str| {
+        json!({ "id": id, "provider": provider, "context_window": 0, "max_output_tokens": 0,
+                "speech": { "modality": "tts" } })
+    };
+    for (id, flag, model) in [
+        ("talker", Some(true), "talk-1"),
+        ("legacy", None, "old-1"),
+        // Declares the flag but registers no voices function.
+        ("mute", Some(true), "mute-1"),
+        // Neither declares the flag nor serves a voices function.
+        ("plain", None, "plain-1"),
+        ("keyless", Some(true), "keyless-1"),
+    ] {
+        let mut declaration = json!({ "id": id, "models": [tts(model, id)] });
+        if let Some(flag) = flag {
+            declaration["supports_voice_listing"] = json!(flag);
+        }
+        let declared = call(&provider, "router::provider::register", declaration)
+            .await
+            .expect("declares");
+        assert_eq!(declared["ok"], json!(true));
+    }
+
+    // Everyone who lists voices is asked; a failure is reported, not fatal.
+    let all = call(&router_iii, "router::voices::list", json!({}))
+        .await
+        .expect("voices");
+    assert_eq!(
+        all["voices"],
+        json!([
+            { "provider": "talker", "id": "anna", "name": "Anna", "languages": ["de-DE"], "gender": "female" },
+            { "provider": "talker", "id": "bob", "name": "Bob", "languages": ["en-US"] }
+        ])
+    );
+    let failed: Vec<&str> = all["errors"]
+        .as_array()
+        .expect("errors")
+        .iter()
+        .filter_map(|e| e["provider"].as_str())
+        .collect();
+    assert_eq!(failed, vec!["keyless", "mute"]);
+    assert!(
+        all["errors"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("provider/not_configured")),
+        "{all}"
+    );
+    assert!(
+        all["errors"][1]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("router/provider_unavailable")),
+        "{all}"
+    );
+
+    // The model and language reach the provider; the model is stamped on.
+    let german = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "model": "talk-1", "language": "de" }),
+    )
+    .await
+    .expect("german voices");
+    assert_eq!(german["voices"].as_array().map(Vec::len), Some(1));
+    assert_eq!(german["voices"][0]["id"], json!("anna"));
+    assert_eq!(german["voices"][0]["model"], json!("talk-1"));
+    assert!(german.get("errors").is_none(), "{german}");
+
+    // A model whose only owner does not list voices says so.
+    let old = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "model": "old-1" }),
+    )
+    .await
+    .expect("old model");
+    assert_eq!(old["voices"], json!([]));
+    assert_eq!(old["errors"][0]["provider"], json!("legacy"));
+
+    // A named provider is asked even without the flag; one without the
+    // surface is the caller's typed error.
+    let legacy = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "legacy" }),
+    )
+    .await
+    .expect("named legacy provider");
+    assert_eq!(legacy["voices"][0]["id"], json!("ghost"));
+    let mute = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "mute" }),
+    )
+    .await
+    .expect_err("declared, but its surface is gone");
+    assert!(
+        format!("{mute:?}").contains("router/provider_unavailable"),
+        "{mute:?}"
+    );
+    let plain = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "plain" }),
+    )
+    .await
+    .expect_err("no voices surface");
+    assert!(
+        format!("{plain:?}").contains("router/no_voice_listing"),
+        "{plain:?}"
+    );
+    // A named provider's own error reaches the caller unchanged.
+    let keyless = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "keyless" }),
+    )
+    .await
+    .expect_err("provider error");
+    assert!(
+        format!("{keyless:?}").contains("provider/not_configured"),
+        "{keyless:?}"
+    );
+    let ghost = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "ghost" }),
+    )
+    .await
+    .expect_err("unknown provider");
+    assert_eq!(remote_code(&ghost), "router/unknown_provider");
+
+    provider.shutdown();
+    router_iii.shutdown();
+}
+
 // ── secret references (`secret://NAME`, `env://NAME`) ──────────────────────
 
 /// Stand-in for the `secrets` worker: `secrets::resolve` answers from a

@@ -18,6 +18,15 @@
   `words` or `characters_billed` in another shape is dropped, not fatal.
 - **`characters_billed` on `router::speak`**, passed through when the
   provider reports what its upstream charged; absent means unknown.
+- **`router::voices::list {provider?, model?, language?}`** lists the voices
+  `router::speak` can use: `{voices: [{provider, model?, id, name,
+  languages, gender?, description?}], errors?}`. It asks every connected
+  provider whose declaration says `supports_voice_listing: true` through
+  `provider::<id>::voices`, merges, filters by model and language, and
+  sorts. Providers declared without the new flag are asked only when named,
+  so existing providers and callers are unchanged. Rust code that builds a
+  `ProviderDeclaration` field by field adds `supports_voice_listing: None`
+  (every provider in this repository does).
 
 ## 1.7.0
 

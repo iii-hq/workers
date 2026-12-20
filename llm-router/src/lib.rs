@@ -24,3 +24,4 @@ pub mod testkit;
 pub mod types;
 #[cfg(feature = "console-ui")]
 pub mod ui;
+pub mod voices;

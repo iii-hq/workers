@@ -79,6 +79,7 @@ same caller-supplied `request_id`.
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
+| `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?}` → `{voices[{provider, model?, id, name, languages, gender?, description?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). |
 
@@ -148,8 +149,9 @@ registration token (every one) or a credential (`resolve`'s output,
 The provider worker itself exposes `provider::<id>::stream` and, when
 capable, `provider::<id>::refresh_models` (model discovery),
 `provider::<id>::count_tokens` (prompt token counting),
-`provider::<id>::embed` (embeddings), and the speech pair
-`provider::<id>::transcribe` / `provider::<id>::speak`.
+`provider::<id>::embed` (embeddings), the speech pair
+`provider::<id>::transcribe` / `provider::<id>::speak`, and
+`provider::<id>::voices` (voice listing).
 
 A worker that serves only embeddings registers `provider::<id>::embed` and
 never calls `router::provider::register`, so it stays out of
@@ -524,6 +526,7 @@ refuses them with a message that names the right door.
 |---|---|---|
 | `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
 | `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
+| `provider::<id>::voices` | `{model?, language?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?}]}` |
 
 `model` arrives as the id the caller named, or `null` for the provider's
 default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
@@ -557,6 +560,24 @@ the provider's part of the contract. `characters_billed` is what the
 provider's upstream charged for the call, when it says; absent means
 unknown, not zero. Either field in another shape (`start_secs` in place of
 `start`, a count as a string) is dropped rather than failing the call.
+
+A provider that can list its voices declares `supports_voice_listing: true`
+and serves `provider::<id>::voices`. `router::voices::list` asks every such
+provider at once (a provider declared without the flag is asked only when a
+caller names it), stamps `provider` on each voice, and sets `model` from
+the voice's own `model` or else from the caller's. `model` and `language`
+are hints a provider may apply; the router applies them again: a voice tied
+to another model is dropped, and so is one whose `languages` all differ
+from the caller's (`de` matches `de-DE`; a voice that lists no languages is
+kept). `id` is what `router::speak` takes as `voice`; a voice without a
+`name` is named by its `id`. Without a named provider, providers that are
+not connected are left out, and one that fails is reported under `errors`
+while the others are still listed, as is an owner of the requested model
+that is not connected or does not list voices; a named provider's failure
+is the caller's error, with the provider's own code
+(`router/no_voice_listing` when it never declared `supports_voice_listing`
+and has no voices surface, `router/provider_unavailable` when it declared
+it but its surface is not registered now). Each provider gets 10 seconds.
 
 The first real provider implementing this protocol is
 [`provider-anthropic/`](https://github.com/iii-hq/workers/tree/main/provider-anthropic) — useful as a reference

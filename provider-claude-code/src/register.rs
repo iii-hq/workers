@@ -43,6 +43,7 @@ pub fn declaration() -> ProviderDeclaration {
         // registration and periodically while the worker is running; a curated
         // fallback covers an OAuth-rejected models endpoint.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (Sonnet, then Opus, then Fable, then
         // Haiku), then the newest version within the variant.
