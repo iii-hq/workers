@@ -4,16 +4,26 @@
  * far, and says so when that is not all of them.
  */
 
-import type { GridColumn, GridSummaryPart } from '@iii-dev/native-ui'
-import { clip, count, decimal, plural, sizeText } from './format'
+import type { GridColumn, GridSummaryPart, JsonObject } from '@iii-dev/native-ui'
+import { clip, count, decimal, plural, type Size, sizeText } from './format'
 import { has, isObject, type Json } from './json'
-import { choicesOf, momentOf, type Neighbours, optionsOf } from './kinds'
+import { choicesOf, type Facts, momentOf, type Neighbours, optionsOf } from './kinds'
 
 export interface Entry {
   key: string
   value: Json
-  /** Set when the worker did not send the value: its size in bytes. */
-  omitted?: number
+  /** Set when the value is not here, because of its size. */
+  omitted?: Size
+}
+
+/** What an object may be called by, the first it has. */
+const LABELS = ['name', 'title', 'label']
+const labelOf = (value: JsonObject): string | null => {
+  for (const field of LABELS) {
+    const text = has(value, field) ? value[field] : null
+    if (typeof text === 'string' && text.trim()) return text
+  }
+  return null
 }
 
 /** A table needs at least this share of its values alike. */
@@ -126,16 +136,22 @@ export interface Table {
   hidden: number
 }
 
-/** One closure per field, kept: a new one would make the grid go over every row. */
+/** One closure per field, kept: a new one would make the grid go over every row. An object goes by its name. */
 const readers = new Map<string, (entry: Entry) => Json | undefined>()
 function reader(field: string) {
   let read = readers.get(field)
   if (!read) {
-    read = (entry: Entry) => (isObject(entry.value) && has(entry.value, field) ? entry.value[field] : undefined)
+    read = (entry: Entry) => {
+      const value = isObject(entry.value) && has(entry.value, field) ? entry.value[field] : undefined
+      return isObject(value) ? (labelOf(value) ?? value) : value
+    }
     readers.set(field, read)
   }
   return read
 }
+
+const different = (facts: Facts): string =>
+  facts.texts.size === 1 ? 'all the same' : `${count(facts.texts.size)} different`
 
 /** The columns of a table over `entries`, with `filter`'s bar picked. */
 export function tableOf(
@@ -146,6 +162,7 @@ export function tableOf(
   complete: boolean,
 ): Table {
   const shown = shape.fields.slice(0, MAX_FIELD_COLUMNS)
+  const say = (text: string) => ({ kind: 'text' as const, text: complete ? text : `${text} so far` })
   const columns = shown.map((field): Column => {
     const facts = neighbours.get([field])
     const value = reader(field)
@@ -179,7 +196,7 @@ export function tableOf(
       // Never 0 % or 100 % when there is one of the other.
       const percent =
         share > 0 && share < 1 ? 'under 1' : share > 99 && share < 100 ? 'over 99' : String(Math.round(share))
-      return { field, grid: { ...base, type: 'toggle', summary: { kind: 'text', text: `${percent}% yes` } }, bars: [] }
+      return { field, grid: { ...base, type: 'toggle', summary: say(`${percent}% yes`) }, bars: [] }
     }
     const numeric =
       facts.times === rest && rest > 0
@@ -200,7 +217,9 @@ export function tableOf(
         bar.part.filter = i
       })
       const grid: GridColumn<Entry> = { ...base, detail: numeric.detail, type: numeric.type }
-      if (facts.numbers.decimals && numeric.detail === 'number') grid.decimals = Math.min(8, facts.numbers.decimals)
+      // Past eight the host writes the number as it is.
+      const { decimals } = facts.numbers
+      if (decimals && decimals <= 8 && numeric.detail === 'number') grid.decimals = decimals
       if (list.length) {
         grid.summary = {
           kind: 'bars',
@@ -208,13 +227,16 @@ export function tableOf(
           parts: list.map((bar) => bar.part),
           selected: picked(list),
         }
-      } else if (values.length) grid.summary = { kind: 'text', text: 'all the same' }
+      } else if (values.length) grid.summary = say('all the same')
       return { field, grid, bars: list }
     }
     if (facts.textCount === rest && rest > 0) {
-      const different = facts.texts.size
-      const text = different === 1 ? 'all the same' : `${count(different)} different`
-      return { field, grid: { ...base, summary: { kind: 'text', text } }, bars: [] }
+      return { field, grid: { ...base, summary: say(different(facts)) }, bars: [] }
+    }
+    const label = LABELS.find((name) => neighbours.get([field, name])?.textCount)
+    const named = label && facts.objects === rest ? neighbours.get([field, label]) : undefined
+    if (named) {
+      return { field, grid: { ...base, detail: label, summary: say(different(named)) }, bars: [] }
     }
     const detail = facts.objects === rest && rest > 0 ? 'object' : rest === 0 ? undefined : 'mixed'
     return { field, grid: { ...base, detail, sortable: detail !== 'object' }, bars: [] }
@@ -227,7 +249,9 @@ export function tableOf(
   return { columns: [{ field: '', grid: key, bars: [] }, ...columns], hidden: shape.fields.length - shown.length }
 }
 
-const keyCell = (entry: Entry) => entry.key
+/** A value without fields has nothing for the columns: its key says what it is. */
+const keyCell = (entry: Entry) =>
+  entry.omitted === undefined && isObject(entry.value) ? entry.key : `${entry.key} · ${preview(entry)}`
 
 // ── Order ───────────────────────────────────────────────────────────────────
 
@@ -236,8 +260,8 @@ interface Sortable {
   entry: Entry
   /** A number, a moment or a list's length. */
   n: number | null
-  /** Anything else; null for nothing there. */
-  text: string | null
+  /** Anything else. */
+  text: string
 }
 
 /** Numbers before texts, nothing last in either direction; equal ones stay as they came. */
@@ -255,46 +279,49 @@ export function sortRows(rows: readonly Entry[], column: string, dir: 'asc' | 'd
       continue
     }
     const n = measure(value, field)
-    some.push({ entry, n, text: n === null ? String(value) : null })
+    some.push({ entry, n, text: n === null && !isObject(value) ? String(value) : '' })
   }
   some.sort((a, b) => {
     if (a.n !== null && b.n !== null) return (a.n - b.n) * sign
     if (a.n !== null || b.n !== null) return a.n !== null ? -sign : sign
-    const [s, t] = [a.text ?? '', b.text ?? '']
-    return s < t ? -sign : s > t ? sign : 0
+    return a.text < b.text ? -sign : a.text > b.text ? sign : 0
   })
   return [...some.map((one) => one.entry), ...nothing]
 }
 
-/** Substring of the key or of a text in the value's first level, whatever the case. */
-export function finds(entry: Entry, text: string): boolean {
+/** Whether a key, or a text or a number anywhere in its value, has `text` in it, whatever the case. */
+export function finder(text: string): (entry: Entry) => boolean {
   const wanted = text.trim().toLowerCase()
-  if (!wanted || entry.key.toLowerCase().includes(wanted)) return true
-  const { value } = entry
-  if (typeof value === 'string') return value.toLowerCase().includes(wanted)
-  return (
-    isObject(value) &&
-    Object.keys(value).some((f) => {
-      const at = value[f]
-      return typeof at === 'string' && at.toLowerCase().includes(wanted)
-    })
-  )
+  if (!wanted) return () => true
+  const digits = /\d/.test(wanted)
+  const holds = (value: Json): boolean => {
+    if (typeof value === 'string') return value.toLowerCase().includes(wanted)
+    if (typeof value === 'number') return digits && String(value).includes(wanted)
+    if (Array.isArray(value)) return value.some(holds)
+    return isObject(value) && Object.keys(value).some((field) => holds(value[field]))
+  }
+  return (entry) => entry.key.toLowerCase().includes(wanted) || holds(entry.value)
 }
 
-/** One line for a key in a list: its first scalars, or what it is. */
+/** One line for a key in a list: up to three of its fields, or what it is. */
 export function preview(entry: Entry): string {
   if (entry.omitted !== undefined) return `Too large to show (${sizeText(entry.omitted)})`
   const { value } = entry
   if (Array.isArray(value)) return plural(value.length, 'item')
   if (!isObject(value)) return clip(scalar(value), 120)
   const keys = Object.keys(value)
-  const parts: string[] = []
+  const main: string[] = []
+  /** Less to know a value by: a yes or no, and a time as it is stored. */
+  const rest: string[] = []
   for (const key of keys) {
     const at = value[key]
-    if (at === null || typeof at === 'object' || at === '') continue
-    parts.push(typeof at === 'boolean' ? `${key}: ${scalar(at)}` : clip(scalar(at), 40))
-    if (parts.length === 3) break
+    const text = isObject(at) ? labelOf(at) : at === null || typeof at === 'object' ? null : scalar(at)
+    if (!text || at === '') continue
+    if (typeof at === 'boolean') rest.push(`${key}: ${text}`)
+    else if (momentOf(at, key) !== null) rest.push(text)
+    else if (main.push(clip(text, 40)) === 3) break
   }
+  const parts = [...main, ...rest].slice(0, 3)
   if (parts.length) return parts.join(' · ')
   return keys.length ? `{ ${keys.slice(0, 3).join(', ')}${keys.length > 3 ? ', …' : ''} }` : 'Empty object'
 }
@@ -307,9 +334,15 @@ const scalar = (value: Json) =>
 /**
  * What stands out in a row against the rows loaded, in words; null when
  * nothing does. The number furthest from its column's average, when it is at
- * least twice it or at most half.
+ * least twice it or at most half. `complete`: the rows are all there are.
  */
-export function comparison(entry: Entry, rows: readonly Entry[], neighbours: Neighbours, table: Table): string | null {
+export function comparison(
+  entry: Entry,
+  rows: readonly Entry[],
+  neighbours: Neighbours,
+  table: Table,
+  complete: boolean,
+): string | null {
   if (!isObject(entry.value) || rows.length < 5) return null
   let best: { field: string; ratio: number; off: number; value: number; average: number } | null = null
   for (const { field, grid } of table.columns) {
@@ -331,9 +364,14 @@ export function comparison(entry: Entry, rows: readonly Entry[], neighbours: Nei
     const other = read(row)
     if (typeof other === 'number' && (above ? other > value : other < value)) further++
   }
-  const size = above ? `${decimal(Math.round(ratio * 10) / 10)} times` : `${decimal(Math.round(ratio * 100))}% of`
-  const others = further === 0 ? 'None is' : further === 1 ? 'Only 1 is' : `${count(further)} are`
-  return `${field} is ${size} the average of ${decimal(average)}. ${others} ${above ? 'larger' : 'smaller'}.`
+  const percent = ratio * 100
+  const size = above
+    ? `${decimal(Math.round(ratio * 10) / 10)} times`
+    : `${percent < 1 ? 'under 1' : decimal(Math.round(percent))}% of`
+  const soFar = `the ${count(rows.length)} keys read so far`
+  const of = complete ? '' : ` of ${soFar}`
+  const others = further === 0 ? `None${of} is` : further === 1 ? `Only 1${of} is` : `${count(further)}${of} are`
+  return `${field} is ${size} the average of ${decimal(average)}${complete ? '' : ` in ${soFar}`}. ${others} ${above ? 'larger' : 'smaller'}.`
 }
 
 /** `214 keys, 7 fields in common`, or how much of it has been read. */

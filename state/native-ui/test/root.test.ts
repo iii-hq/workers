@@ -300,7 +300,7 @@ describe('a wide window', () => {
     const orders = (host.items('scopes') as Row[]).find((r) => r.title === 'orders')
     await host.itemPress('scopes', orders?.key)
     expect(host.prop('keys-total', 'text')).toBe('30 keys')
-    expect((host.items('keys') as Row[])[1]).toMatchObject({ title: '4801', preview: 'paid · 57.5 · gift: no' })
+    expect((host.items('keys') as Row[])[1]).toMatchObject({ title: '4801', preview: 'paid · 57.5 · Customer 1' })
     await host.itemPress('keys', '4801')
     expect(host.prop('panel-title', 'text')).toBe('4801')
     expect(host.findAll('who-listens')).toHaveLength(1)

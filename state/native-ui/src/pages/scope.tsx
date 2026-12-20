@@ -18,7 +18,7 @@ import { setView, viewOf } from '../device'
 import { exportRows } from '../export'
 import { plural } from '../format'
 import { KeysList } from '../keys'
-import { useLive } from '../live'
+import { stale, useLive } from '../live'
 import { KeyPanel } from '../panel'
 import { useScope } from '../scope'
 import { tableLine } from '../shape'
@@ -98,7 +98,7 @@ export function ScopePage() {
   return (
     <Page
       title={scope || '(no name)'}
-      subtitle={line()}
+      subtitle={[line(), stale()].filter(Boolean).join(' · ')}
       actions={
         <>
           <Show when={wide()}>
@@ -107,6 +107,16 @@ export function ScopePage() {
                 Columns
               </Button>
             </Show>
+            <Button
+              testTag="export"
+              small
+              kind="outline"
+              icon="download"
+              enabled={data.entries().length > 0}
+              onPress={() => void save()}
+            >
+              Export
+            </Button>
             <Button testTag="new" small kind="outline" icon="plus" onPress={create}>
               New key
             </Button>

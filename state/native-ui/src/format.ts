@@ -10,11 +10,18 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${count(n)} ${n === 1 ? one : many}`
 }
 
-/** A number for a sentence: at most two decimals, with the thousands apart (`1,204.5`). */
-export function decimal(n: number): string {
-  if (!Number.isFinite(n) || Math.abs(n) >= 1e15) return String(n)
-  const [whole, rest] = String(Math.abs(Math.round(n * 100) / 100)).split('.')
+/** The number as it is, with the thousands apart (`1,204.125`). */
+export function exact(n: number): string {
+  const text = String(Math.abs(n))
+  if (!Number.isFinite(n) || text.includes('e')) return String(n)
+  const [whole, rest] = text.split('.')
   return `${n < 0 ? '-' : ''}${count(Number(whole))}${rest ? `.${rest}` : ''}`
+}
+
+/** A number for a sentence: two decimals, or two digits that count when it is too small for them (`0.0042`). */
+export function decimal(n: number): string {
+  if (!Number.isFinite(n) || Math.abs(n) >= 1e15) return exact(n)
+  return exact(n !== 0 && Math.abs(n) < 0.1 ? Number(n.toPrecision(2)) : Math.round(n * 100) / 100)
 }
 
 /** `a`, `a and b`, `a, b and 2 more`. */
@@ -25,11 +32,19 @@ export function listed(names: readonly string[], most = 3): string {
   return `${shown.join(', ')} and ${last}`
 }
 
-export const clip = (text: string, most: number): string => (text.length > most ? `${text.slice(0, most - 1)}…` : text)
+/** Never between the halves of an emoji. */
+export const clip = (text: string, most: number): string =>
+  text.length > most ? `${text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, '')}…` : text
 
-/** `6.6 MB`, `12 KB`. */
-export function sizeText(bytes: number): string {
-  return bytes >= 1e6
-    ? `${decimal(Math.round(bytes / 1e5) / 10)} MB`
-    : `${count(Math.max(1, Math.round(bytes / 1e3)))} KB`
+/** A size in bytes; `floor`: it is at least this. */
+export interface Size {
+  bytes: number
+  floor?: boolean
+}
+
+/** `6.6 MB`, `12 KB`, `over 200 KB`. */
+export function sizeText({ bytes, floor }: Size): string {
+  const round = floor ? Math.floor : Math.round
+  const text = bytes >= 1e6 ? `${decimal(round(bytes / 1e5) / 10)} MB` : `${count(Math.max(1, round(bytes / 1e3)))} KB`
+  return floor ? `over ${text}` : text
 }

@@ -81,5 +81,6 @@ it('words', () => {
     listed(['a', 'b', 'c']),
     listed(['a', 'b', 'c', 'd', 'e']),
   ]).toEqual(['', 'a', 'a and b', 'a, b and c', 'a, b and 3 more'])
-  expect([sizeText(10), sizeText(12_400), sizeText(6_640_000)]).toEqual(['1 KB', '12 KB', '6.6 MB'])
+  const size = (bytes: number) => sizeText({ bytes })
+  expect([size(10), size(12_400), size(6_640_000)]).toEqual(['1 KB', '12 KB', '6.6 MB'])
 })

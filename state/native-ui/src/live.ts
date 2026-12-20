@@ -48,6 +48,9 @@ export const pages: Channel = {
   },
 }
 
+/** What a page says of itself while what it shows may be old; null while it listens, and before it first could. */
+export const stale = (): string | null => (!iii.env.online ? 'offline' : epoch() && !live() ? 'not live' : null)
+
 let beatTimer: number | undefined
 export function beatSoon(): void {
   if (beatTimer !== undefined) return

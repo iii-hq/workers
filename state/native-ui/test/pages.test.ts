@@ -122,7 +122,7 @@ describe('go to any key', () => {
     }
     const { host } = await start({ page: 'search', fake })
     expect(host.prop('searched', 'text')).toBe(
-      'Searched 7 keys in 7 scopes. 1 scope could not be read here: open one to search it.',
+      'Searched 7 keys in 7 scopes. 1 scope not searched: open one to search it.',
     )
   })
 })
@@ -133,7 +133,7 @@ describe('a new key', () => {
     expect(host.prop('create', 'enabled')).toBe(false)
     await host.type('new-key', 'signups-today')
     await host.select('new-kind', 1)
-    await host.type('new-value', '12,5')
+    await host.type('new-value', '12.5')
     await host.press('create')
     expect(host.prop('problem', 'detail')).toBe('counters already has a key signups-today.')
     expect(fake.get('counters', 'signups-today')).toBe(128)

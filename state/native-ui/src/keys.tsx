@@ -17,11 +17,11 @@ import {
   TextField,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { type Search, useSearch } from './find'
 import { count, plural } from './format'
 import { beat, feed } from './live'
 import { type KeyRow, keyRows } from './rows'
 import type { ScopeData } from './scope'
-import { finds } from './shape'
 import { Failed, Loading } from './ui'
 
 /** A scope with fewer keys than this is read at a glance. */
@@ -33,7 +33,8 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
   const rows = createList<KeyRow>({ key: 'key' })
   const [text, setText] = createSignal('')
   const [shown, setShown] = createSignal(PAGE)
-  const found = createMemo(() => props.data.entries().filter((entry) => finds(entry, text())))
+  const search = useSearch(props.data, text)
+  const { found } = search
   /** When each key last changed, as far as was seen. */
   const seen = createMemo(() => {
     beat()
@@ -46,10 +47,9 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
     if (shown() < found().length) setShown((n) => n + PAGE)
     else props.data.more()
   }
-  const search = (next: string) => {
+  const type = (next: string) => {
     setText(next)
     setShown(PAGE)
-    if (next.trim()) props.data.all()
   }
   return (
     <Show
@@ -70,7 +70,7 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
               leadingIcon="search"
               keyboard="search"
               clearable
-              onChange={search}
+              onChange={type}
             />
           </Column>
         </Show>
@@ -93,27 +93,37 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
           ]}
           empty={
             <Text testTag="keys-none" role="small" tone="muted" align="center" padding={24}>
-              {text() ? `No key or value with \u201c${text()}\u201d` : 'It has no keys'}
+              {!search.asked()
+                ? 'It has no keys'
+                : search.sure()
+                  ? `No key or value with \u201c${text()}\u201d`
+                  : props.data.loading()
+                    ? 'Nothing yet'
+                    : `Nothing with \u201c${text()}\u201d in what was searched`}
             </Text>
           }
-          footer={<Rest data={props.data} found={text().trim() ? found().length : null} />}
+          footer={<Rest data={props.data} search={search} count />}
         />
       </Column>
     </Show>
   )
 }
 
-/** How much of the scope is here: never silent about what is not. */
-export function Rest(props: { data: ScopeData; found: number | null }) {
+/** How much of the scope is here, and what a search left out: never silent about what is not. `count`: how many it found. */
+export function Rest(props: { data: ScopeData; search: Search; count?: boolean }) {
   const line = () => {
-    const { data } = props
+    const { data, search } = props
     const read = data.entries().length
     if (data.error()) return `The rest could not be read. ${data.error()}`
-    if (data.full()) {
-      return `Only the first ${count(read)} of ${plural(data.total(), 'key')} are here. The search finds any key by name.`
+    if (search.asked()) {
+      const found = search.found().length
+      const of = data.complete() ? `${count(found)} of ${plural(read, 'key')}` : `${count(found)} found`
+      return data.loading() ? '' : [props.count ? of : '', search.missed()].filter(Boolean).join('. ')
     }
-    if (data.complete()) return props.found === null ? '' : `${count(props.found)} of ${plural(read, 'key')}`
-    return data.loading() ? '' : `${count(read)} of ${plural(data.total(), 'key')}`
+    if (data.full()) {
+      return `Only the first ${count(read)} of ${plural(data.total(), 'key')} are here. The search finds the others by how their key begins.`
+    }
+    return data.complete() || data.loading() ? '' : `${count(read)} of ${plural(data.total(), 'key')}`
   }
   return (
     <Column align="center" gap={8} padding={16}>

@@ -45,7 +45,16 @@ describe('an event', () => {
 })
 
 describe('what changed', () => {
-  const diff = (before: StateEvent['before'], after: StateEvent['after']) => changeOf(event({ before, after }))
+  const diff = (before: StateEvent['before'], after: StateEvent['after']) => {
+    const { paths, ...change } = changeOf(event({ before, after }))
+    return change
+  }
+
+  it('keeps where, for who wrote a field', () => {
+    const { paths } = changeOf(event({ before: { a: { b: [1, 2] }, c: 1 }, after: { a: { b: [1, 3] } } }))
+    expect(paths).toEqual([['a', 'b', 1], ['c']])
+    expect(changeOf(event({ type: 'created', before: undefined })).paths).toEqual([[]])
+  })
 
   it('is only the fields that differ, and how many more', () => {
     expect(diff({ a: 1, b: 2, c: { d: 3, e: 4 } }, { a: 1, b: 5, c: { d: 6, e: 4 } })).toEqual({
@@ -91,13 +100,13 @@ describe('what changed', () => {
 
   it('says when a value was too large to compare whole, and never that nothing changed', () => {
     const big = (last: number) => ({ list: [...Array(30_000).fill(1), last] })
-    expect(changeOf(event({ before: big(1), after: big(2) }))).toEqual({
+    expect(diff(big(1), big(2))).toEqual({
       before: undefined,
       after: undefined,
       more: 0,
       cut: true,
     })
-    expect(changeOf(event({ before: { n: 1, ...big(1) }, after: { n: 2, ...big(2) } }))).toEqual({
+    expect(diff({ n: 1, ...big(1) }, { n: 2, ...big(2) })).toEqual({
       before: { n: 1 },
       after: { n: 2 },
       more: 0,

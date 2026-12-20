@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import type { Size } from '../src/format'
 import type { Json } from '../src/json'
 import { Neighbours } from '../src/kinds'
 import {
   comparison,
   type Entry,
-  finds,
+  finder,
   passes,
   preview,
   sameFilter,
@@ -54,7 +55,7 @@ describe('a table or a list', () => {
 
   it('a value the worker left out says nothing either way', () => {
     const rows = entries([{ a: 1 }, { a: 1 }])
-    expect(shapeOf([...rows, { key: 'z', value: null, omitted: 9e6 }]).table).toBe(true)
+    expect(shapeOf([...rows, { key: 'z', value: null, omitted: { bytes: 9e6 } }]).table).toBe(true)
   })
 
   it('says how much of the scope it read', () => {
@@ -147,11 +148,12 @@ describe('order and search', () => {
     expect(sortRows(rows, 'field:n', 'desc').map((r) => r.key)).toEqual(['k4', 'k0', 'k2', 'k1', 'k3'])
     expect(sortRows(rows, 'key', 'desc')[0].key).toBe('k4')
   })
-  it('finds in the key and in the first texts, with any characters', () => {
-    const entry = { key: 'Ord/1', value: { name: 'Ana (a+)+', n: 5 } }
-    expect(finds(entry, 'ord/')).toBe(true)
-    expect(finds(entry, '(A+)+')).toBe(true)
-    expect(finds(entry, 'bruno')).toBe(false)
+  it('finds in the key, and in the texts and numbers of the value however deep, with any characters', () => {
+    const value = { name: 'Ana (a+)+', n: 57.5, who: { mail: ['x@example.com'] }, on: true }
+    const finds = (text: string) => finder(text)({ key: 'Ord/1', value })
+    for (const text of ['ord/', '(A+)+', ' ana ', '57.5', 'X@EXAMPLE', '']) expect(finds(text), text).toBe(true)
+    // Not the fields' names, which every key has.
+    for (const text of ['bruno', '58', 'mail', 'true']) expect(finds(text), text).toBe(false)
   })
   it('a filter is told apart from another', () => {
     expect(sameFilter({ field: 's', is: 'a', label: 'a' }, { field: 's', is: 'a', label: 'a' })).toBe(true)
@@ -160,8 +162,12 @@ describe('order and search', () => {
 })
 
 it('one line for a key', () => {
-  const line = (value: Json, omitted?: number) => preview({ key: 'k', value, omitted })
-  expect(line({ id: 1, status: 'paid', customer: { name: 'Ana' }, total: 189.9 })).toBe('1 · paid · 189.9')
+  const line = (value: Json, omitted?: Size) => preview({ key: 'k', value, omitted })
+  expect(line({ id: 1, status: 'paid', customer: { name: 'Ana' }, total: 189.9 })).toBe('1 · paid · Ana')
+  expect(line({ gift: true, at: '2026-12-20T14:00:00Z', status: 'paid', total: 5, to: { label: 'Home' } })).toBe(
+    'paid · 5 · Home',
+  )
+  expect(line({ gift: true, status: 'paid', to: { zip: 1 } })).toBe('paid · gift: yes')
   expect(line({ gift: true })).toBe('gift: yes')
   expect(line({ a: {}, b: [] })).toBe('{ a, b }')
   expect(line({})).toBe('Empty object')
@@ -169,15 +175,21 @@ it('one line for a key', () => {
   expect(line('')).toBe('Empty text')
   expect(line(false)).toBe('no')
   expect(line(null)).toBe('null')
-  expect(line(null, 9_400_000)).toBe('Too large to show (9.4 MB)')
+  expect(line(null, { bytes: 9_400_000 })).toBe('Too large to show (9.4 MB)')
+  expect(line(null, { bytes: 200_400, floor: true })).toBe('Too large to show (over 200 KB)')
 })
 
 it('compares a row with the rest', () => {
   const rows = entries([10, 10, 10, 10, 60].map((total) => ({ total })))
   const t = table(rows)
-  expect(comparison(rows[4], rows, t.n, t)).toBe('total is 3 times the average of 20. None is larger.')
-  expect(comparison(rows[0], rows, t.n, t)).toBe('total is 50% of the average of 20. None is smaller.')
-  expect(comparison(rows[0], rows.slice(0, 4), t.n, t)).toBeNull()
+  const said = (i: number, complete = true, of = rows) => comparison(rows[i], of, t.n, t, complete)
+  expect(said(4)).toBe('total is 3 times the average of 20. None is larger.')
+  expect(said(0)).toBe('total is 50% of the average of 20. None is smaller.')
+  expect(said(0, true, rows.slice(0, 4))).toBeNull()
+  // What was not read may be larger.
+  expect(said(4, false)).toBe(
+    'total is 3 times the average of 20 in the 5 keys read so far. None of the 5 keys read so far is larger.',
+  )
 })
 
 it('a full table is worked out well within one step of the VM', () => {

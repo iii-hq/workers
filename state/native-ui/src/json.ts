@@ -55,24 +55,20 @@ export function byteOrder(a: string, b: string): number {
   return (a.codePointAt(i) ?? 0) - (b.codePointAt(i) ?? 0)
 }
 
-/** About how many bytes of JSON it is; stops counting at `most`. */
-export function roughSize(value: Json, most: number): number {
-  let size = 0
-  const walk = (at: Json) => {
-    if (size >= most) return
-    if (typeof at === 'string') size += at.length + 2
-    else if (Array.isArray(at)) {
-      size += 2
-      for (const item of at) walk(item)
-    } else if (isObject(at)) {
-      size += 2
-      for (const key of Object.keys(at)) {
-        size += key.length + 4
-        walk(at[key])
-        if (size >= most) return
-      }
-    } else size += 5
+/** Whether it has more text than `chars`, or more fields and items than `fields`; stops counting there. */
+export function isOver(value: Json, chars: number, fields: number): boolean {
+  let [text, places] = [0, 0]
+  const walk = (at: Json): boolean => {
+    if (++places > fields) return true
+    if (typeof at === 'string') text += at.length
+    else if (Array.isArray(at)) return at.some(walk)
+    else if (isObject(at)) {
+      return Object.keys(at).some((key) => {
+        text += key.length
+        return walk(at[key])
+      })
+    }
+    return text > chars
   }
-  walk(value)
-  return Math.min(size, most)
+  return walk(value)
 }

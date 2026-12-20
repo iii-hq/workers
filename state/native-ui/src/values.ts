@@ -3,7 +3,8 @@
 import { createEffect, createSignal, on, onCleanup } from '@iii-dev/native-ui'
 import { readable, state } from './api'
 import type { StateEvent } from './feed'
-import { type Json, roughSize } from './json'
+import type { Size } from './format'
+import { isOver, type Json } from './json'
 import type { Channel } from './live'
 import { type Conflict, type Plan, planSave, readSave } from './save'
 import type { Entry } from './shape'
@@ -11,24 +12,25 @@ import type { Entry } from './shape'
 export type Held =
   | { status: 'loading' }
   | { status: 'ready'; value: Json }
-  /** Too large for this app, or for the worker to send: its size in bytes. */
-  | { status: 'large'; bytes: number }
+  /** Too large for this app, or for the worker to send: its size. */
+  | { status: 'large'; size: Size }
   | { status: 'gone' }
   | { status: 'failed'; why: string }
 
 /** Past this a value is not shown nor edited: going over it at each key typed would pass the time of a step. */
 const MAX_SHOWN = 500_000
+const MAX_SHOWN_FIELDS = 3000
 
 const shown = (value: Json): Held =>
-  roughSize(value, MAX_SHOWN) < MAX_SHOWN
-    ? { status: 'ready', value }
-    : { status: 'large', bytes: JSON.stringify(value).length }
+  isOver(value, MAX_SHOWN, MAX_SHOWN_FIELDS)
+    ? { status: 'large', size: { bytes: MAX_SHOWN, floor: true } }
+    : { status: 'ready', value }
 
 const heldOf = (entry: Entry | null): Held =>
   !entry
     ? { status: 'gone' }
     : entry.omitted !== undefined
-      ? { status: 'large', bytes: entry.omitted }
+      ? { status: 'large', size: entry.omitted }
       : shown(entry.value)
 
 export interface KeyValue {

@@ -101,7 +101,7 @@ function Missing(props: { editor: Editor }) {
   }
   const bytes = () => {
     const now = held()
-    return now.status === 'large' ? now.bytes : null
+    return now.status === 'large' ? now.size : null
   }
   return (
     <Show when={held().status !== 'loading'} fallback={<Loading />}>
@@ -117,7 +117,7 @@ function Missing(props: { editor: Editor }) {
             <Nothing
               icon="file"
               title="Too large to show here"
-              description={`It is ${sizeText(bytes() ?? 0)}. Read it with state::get.`}
+              description={`It is ${sizeText(bytes() ?? { bytes: 0 })}. Read it with state::get.`}
             />
           }
         >

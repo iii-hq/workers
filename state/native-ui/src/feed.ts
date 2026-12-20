@@ -61,6 +61,8 @@ export interface Change {
   more: number
   /** Only the first `MAX_COMPARED` fields were compared: there may be more. */
   cut?: boolean
+  /** The places that changed, the ones in `more` aside. */
+  paths: Path[]
 }
 
 /**
@@ -82,7 +84,9 @@ function smallPair(a: Json | undefined, b: Json | undefined): [Json | undefined,
   if (typeof a === 'string' && typeof b === 'string' && Math.max(a.length, b.length) > MAX_TEXT) {
     let same = 0
     while (same < a.length && same < b.length && a[same] === b[same]) same++
-    const from = same > MAX_TEXT / 2 ? same - 20 : 0
+    let from = same > MAX_TEXT / 2 ? same - 20 : 0
+    // Not in the middle of an emoji.
+    if (/^[\udc00-\udfff]/.test(a.slice(from, from + 1))) from--
     const cut = (text: string) => clip(from ? `…${text.slice(from)}` : text, MAX_TEXT)
     return [cut(a), cut(b)]
   }
@@ -131,14 +135,14 @@ export function changedPaths(
 /** The part of an event worth keeping: what its first changed fields were and are. */
 export function changeOf(event: StateEvent): Change {
   const { before, after } = event
-  if (event.type !== 'updated') return { before: small(before), after: small(after), more: 0 }
+  if (event.type !== 'updated') return { before: small(before), after: small(after), more: 0, paths: [[]] }
   const { paths, total, cut } = changedPaths(before, after, MAX_FIELDS, MAX_COMPARED)
-  if (cut && !paths.length) return { before: undefined, after: undefined, more: 0, cut }
+  if (cut && !paths.length) return { before: undefined, after: undefined, more: 0, cut, paths }
   // Written again with the value it had: the host says "No change".
-  if (!paths.length) return { before: null, after: null, more: 0 }
+  if (!paths.length) return { before: null, after: null, more: 0, paths }
   if (!paths[0].length) {
     const [was, is] = smallPair(before, after)
-    return { before: was, after: is, more: 0 }
+    return { before: was, after: is, more: 0, paths }
   }
   const was: JsonObject = {}
   const is: JsonObject = {}
@@ -148,7 +152,7 @@ export function changeOf(event: StateEvent): Change {
     graft(was, path, a)
     graft(is, path, b)
   }
-  return { before: was, after: is, more: total - paths.length, ...(cut ? { cut } : {}) }
+  return { before: was, after: is, more: total - paths.length, paths, ...(cut ? { cut } : {}) }
 }
 
 function stepInto(at: Json | undefined, step: string | number): Json | undefined {

@@ -43,7 +43,7 @@ export const state = {
     if (!isObject(answer) || !Array.isArray(answer.entries)) throw new Error('The answer could not be read')
     const entries = answer.entries.flatMap((item): Entry[] => {
       if (!isObject(item) || typeof item.key !== 'string') return []
-      const omitted = typeof item.omitted_bytes === 'number' ? { omitted: item.omitted_bytes } : {}
+      const omitted = typeof item.omitted_bytes === 'number' ? { omitted: { bytes: item.omitted_bytes } } : {}
       return [{ key: item.key, value: item.value ?? null, ...omitted }]
     })
     return {
@@ -81,6 +81,8 @@ export const state = {
 
   /** Writes a key that is not there yet; false when it is. */
   async create(scope: string, key: string, value: Json): Promise<boolean> {
+    // To a compare-and-set, a key that holds null is not there.
+    if (await state.read(scope, key)) return false
     const answer = await iii.call('state::compare-and-set', { scope, key, value })
     return isObject(answer) && answer.swapped === true
   },
@@ -104,8 +106,9 @@ export const state = {
     return { list, total: Math.max(countOf(answer.total), list.length) }
   },
 
-  async remove(scope: string, key: string): Promise<void> {
-    await iii.call('state::delete', { scope, key })
+  /** What the key held when it went; null also when it was not there. */
+  async remove(scope: string, key: string): Promise<Json> {
+    return (await iii.call('state::delete', { scope, key })) ?? null
   },
 }
 
@@ -139,7 +142,7 @@ export function readable(err: unknown): string {
   if (err instanceof IiiError) {
     if (err.code === 'timeout') return "The engine didn't answer in time."
     if (err.code === 'not_connected' || err.code === 'connection_lost') return 'The engine is not connected.'
-    if (err.code === 'function_not_found') return "The state worker isn't running on the engine."
+    if (err.code === 'function_not_found') return 'This needs a newer state worker on the engine.'
   }
   const text = (err instanceof Error ? err.message : String(err)).replace(/^(?:[A-Za-z]+Error: )?[A-Z_]+: /, '').trim()
   return text || 'Something went wrong.'

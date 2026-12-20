@@ -24,6 +24,7 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { setView, viewOf } from './device'
+import { type Search, useSearch } from './find'
 import { count, plural } from './format'
 import { Rest } from './keys'
 import { KeyPanel } from './panel'
@@ -33,7 +34,6 @@ import {
   type Entry,
   type Filter,
   fieldOf,
-  finds,
   KEY_COLUMN,
   passes,
   sameFilter,
@@ -47,10 +47,11 @@ const PAGE = 100
 
 export interface TableState {
   data: ScopeData
+  search: Search
   rows(): readonly Entry[]
   table(): ReturnType<typeof tableOf>
   text(): string
-  search(text: string): void
+  type(text: string): void
   filter(): Filter | null
   setFilter(filter: Filter | null): void
   sort(): GridSort
@@ -62,23 +63,25 @@ export function useTable(data: ScopeData): TableState {
   const [filter, setFilter] = createSignal<Filter | null>(null)
   const [sort, setSort] = createSignal<GridSort>({ id: KEY_COLUMN, dir: 'asc' })
   const table = createMemo(() => tableOf(data.entries(), data.shape(), data.neighbours(), filter(), data.complete()))
+  const search = useSearch(data, text)
   const rows = createMemo(() => {
     const by = filter()
-    const found = data.entries().filter((entry) => finds(entry, text()) && (!by || passes(entry, by)))
+    const found = by ? search.found().filter((entry) => passes(entry, by)) : search.found()
     const { id, dir } = sort()
     // The worker's order is by key already.
     return id === KEY_COLUMN && dir !== 'desc' ? found : sortRows(found, id, dir ?? 'asc')
   })
-  // An order, a filter or a search over part of the keys would say something false of the rest.
+  // An order or a filter over part of the keys would say something false of the rest.
   createEffect(() => {
-    if (filter() || text().trim() || sort().id !== KEY_COLUMN || sort().dir === 'desc') data.all()
+    if (filter() || sort().id !== KEY_COLUMN || sort().dir === 'desc') data.all()
   })
   return {
     data,
+    search,
     rows,
     table,
     text,
-    search: setText,
+    type: setText,
     filter,
     setFilter: (next) => setFilter(() => next),
     sort,
@@ -119,6 +122,7 @@ export function TableView(props: { state: TableState; picked: string | null; pic
     const found = state.rows().length
     const read = data.entries().length
     const of = data.complete() ? plural(read, 'key') : `the first ${count(read)} of ${plural(data.total(), 'key')}`
+    if (state.search.further()) return `${count(found)} found`
     return found === read ? (data.complete() ? of : `The${of.slice(3)}`) : `${count(found)} of ${of}`
   }
   const hiddenLine = () => {
@@ -127,7 +131,7 @@ export function TableView(props: { state: TableState; picked: string | null; pic
   }
   const compared = createMemo(() => {
     const entry = data.entries().find((e) => e.key === props.picked)
-    return entry ? comparison(entry, data.entries(), data.neighbours(), state.table()) : null
+    return entry ? comparison(entry, data.entries(), data.neighbours(), state.table(), data.complete()) : null
   })
   return (
     <Row weight={1}>
@@ -144,7 +148,7 @@ export function TableView(props: { state: TableState; picked: string | null; pic
             leadingIcon="search"
             keyboard="search"
             clearable
-            onChange={state.search}
+            onChange={state.type}
           />
           <Show when={state.filter()}>
             {(filter) => (
@@ -173,7 +177,7 @@ export function TableView(props: { state: TableState; picked: string | null; pic
           }}
           empty={
             <Text testTag="table-none" role="small" tone="muted" align="center" padding={24}>
-              No key matches
+              {!state.search.asked() || state.search.sure() ? 'No key matches' : 'No key matches in what was searched'}
             </Text>
           }
           footer={
@@ -181,7 +185,7 @@ export function TableView(props: { state: TableState; picked: string | null; pic
               <Text testTag="table-hidden" role="small" tone="muted" padding={16} visible={hiddenLine() !== ''}>
                 {hiddenLine()}
               </Text>
-              <Rest data={data} found={null} />
+              <Rest data={data} search={state.search} />
             </>
           }
         />

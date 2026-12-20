@@ -3,7 +3,7 @@
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from '@iii-dev/native-ui'
 import { readable, state } from './api'
 import type { StateEvent } from './feed'
-import { byteOrder, isObject, type Json, roughSize } from './json'
+import { byteOrder, isObject, isOver, type Json } from './json'
 import { Neighbours } from './kinds'
 import { type Channel, pages } from './live'
 import { type Entry, type Shape, shapeOf } from './shape'
@@ -14,8 +14,9 @@ const NEXT = 500
 /** Kept at most, in keys and in fields: each write goes over them all, in one step of the VM. */
 export const MAX_ENTRIES = 2000
 const MAX_FIELDS = 24_000
-/** A value larger than this is not kept in a list; its page reads it on its own. */
+/** A value with more text or more fields than this is not kept in a list; its page reads it on its own. */
 const MAX_KEPT = 200_000
+const MAX_KEPT_FIELDS = 3000
 
 export interface ScopeData {
   readonly scope: string
@@ -41,11 +42,10 @@ export interface ScopeData {
   reload(): void
 }
 
-const kept = (entry: Entry): Entry => {
-  if (entry.omitted !== undefined) return entry
-  const size = roughSize(entry.value, MAX_KEPT)
-  return size < MAX_KEPT ? entry : { key: entry.key, value: null, omitted: size }
-}
+export const kept = (entry: Entry): Entry =>
+  entry.omitted === undefined && isOver(entry.value, MAX_KEPT, MAX_KEPT_FIELDS)
+    ? { key: entry.key, value: null, omitted: { bytes: JSON.stringify(entry.value).length, floor: true } }
+    : entry
 
 /** The fields an entry adds to what is gone over. */
 const weight = (value: Json): number =>
@@ -97,8 +97,9 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   const apply = (event: StateEvent, quiet = false) => {
     const { key, after } = event
     if (after === undefined) {
-      if (!byKey.delete(key)) return
-      order.splice(place(key), 1)
+      if (byKey.delete(key)) order.splice(place(key), 1)
+      // One not read yet: it was there if it held something, since deleting what is not there is told too.
+      else if (event.before == null) return
       if (!quiet) setTotal((n) => Math.max(0, n - 1))
       return
     }

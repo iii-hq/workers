@@ -150,7 +150,8 @@ export class FakeState {
       }
       case 'compare-and-set': {
         const now = this.get(p.scope, p.key)
-        if (now !== undefined) return { swapped: false, current: clone(now) }
+        // Nothing expected: a stored null is as good as no key.
+        if (now !== undefined && now !== null) return { swapped: false, current: clone(now) }
         void this.tell(this.change(p.scope, p.key, p.value, null))
         return { swapped: true }
       }

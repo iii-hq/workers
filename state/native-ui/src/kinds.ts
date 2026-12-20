@@ -129,9 +129,9 @@ function learnOne(facts: Facts, value: Json): void {
 }
 
 /** Past twelve digits it is what binary made of the number, not its decimals (0.1 + 0.2). */
-function decimalsOf(n: number): number {
-  const text = String(Number(n.toPrecision(12)))
-  return text.includes('e') ? 0 : (text.split('.')[1]?.length ?? 0)
+export function decimalsOf(n: number): number {
+  const [digits, power = '0'] = String(Number(n.toPrecision(12))).split('e')
+  return Math.max(0, (digits.split('.')[1]?.length ?? 0) - Number(power))
 }
 
 interface Place {
@@ -190,19 +190,21 @@ export function choicesOf(facts: Facts | undefined): string[] | null {
 export const commonest = (facts: Facts): string[] =>
   [...facts.texts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([text]) => text)
 
-const STATE_HUES: Record<string, Hue> = {}
+const STATE_HUES = new Map<string, Hue>()
 for (const [hue, words] of [
   ['green', 'paid done ok active success succeeded completed complete passed healthy online approved enabled open'],
   ['blue', 'shipped running in_progress processing started sent delivered live'],
   ['amber', 'pending waiting queued scheduled draft new paused warning on_hold'],
   ['rose', 'cancelled canceled failed error rejected refunded expired blocked offline down deleted'],
 ] as const) {
-  for (const word of words.split(' ')) STATE_HUES[word] = hue
+  for (const word of words.split(' ')) STATE_HUES.set(word, hue)
 }
+/** The colour a status's word suggests. */
+export const hueOf = (text: string): Hue | undefined => STATE_HUES.get(text.toLowerCase().replace(/[\s-]+/g, '_'))
 
 /** Each choice with a colour: the one its word suggests, else the next that no other has. */
 export function optionsOf(choices: readonly string[]): { value: string; hue: Hue }[] {
-  const given = choices.map((text) => STATE_HUES[text.toLowerCase().replace(/[\s-]+/g, '_')])
+  const given = choices.map(hueOf)
   const free = HUES.filter((hue) => !given.includes(hue))
   let next = 0
   return choices.map((value, i) => ({

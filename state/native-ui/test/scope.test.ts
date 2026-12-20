@@ -131,7 +131,7 @@ describe('a larger scope', () => {
     await more.host.type('table-search', 'k1')
     await more.host.tick(500)
     expect(more.host.prop('table-line', 'text')).toBe('The first 2,000 of 3,000 keys')
-    expect(words(more.host, 'rest')[0]).toMatch(/^Only the first 2,000 of 3,000 keys are here/)
+    expect(words(more.host, 'rest')[0]).toMatch(/^Only the first 2,000 of 3,000 keys were searched/)
   })
 
   it('rows of many fields count for more: it reads fewer of them', async () => {
@@ -231,7 +231,7 @@ describe('a scope of different things', () => {
     const fake = acme()
     fake.put('sessions', { huge: 'x'.repeat(300_000) })
     const { host } = await open('sessions', { fake })
-    expect((host.items('keys') as Any[])[0].preview).toBe('Too large to show (200 KB)')
+    expect((host.items('keys') as Any[])[0].preview).toBe('Too large to show (over 300 KB)')
   })
 })
 
