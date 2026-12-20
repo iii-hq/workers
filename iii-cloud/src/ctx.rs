@@ -251,6 +251,16 @@ impl Ctx {
         })
     }
 
+    /// The configured iii cloud address without a trailing slash, for places that can't wait.
+    /// While the config is being replaced, the address of the last link record.
+    pub fn cloud_url_now(&self) -> String {
+        let url = match self.cfg.try_read() {
+            Ok(cfg) => cfg.cloud_url.clone(),
+            Err(_) => self.store.read(|s| s.fleet.cloud_url.clone()),
+        };
+        url.trim_end_matches('/').to_owned()
+    }
+
     /// The live configuration. A changed `cloud_url` signs out first: the
     /// token belongs to one cloud.
     pub async fn config(&self) -> Arc<Config> {

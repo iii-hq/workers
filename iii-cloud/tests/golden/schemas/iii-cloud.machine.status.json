@@ -98,10 +98,15 @@
       },
       "state": {
         "$ref": "#/definitions/MachineState"
+      },
+      "url": {
+        "description": "The iii cloud address of the config, without a trailing slash, in every state.",
+        "type": "string"
       }
     },
     "required": [
-      "state"
+      "state",
+      "url"
     ],
     "title": "MachineStatus",
     "type": "object"
