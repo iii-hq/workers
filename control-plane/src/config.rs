@@ -459,17 +459,10 @@ pub struct AcceptWorkSettings {
 pub struct ChannelSettings {
     #[serde(default)]
     pub enabled: bool,
-    /// `notify` (approvals by their function id, and that a question waits) or
-    /// `answer` (also the text and the options of the questions).
-    #[serde(default = "notify")]
-    pub level: String,
     /// The kinds of item it receives: `approval`, `question`, `action_required`,
     /// `failure`, `orphan`.
     #[serde(default = "channel_kinds")]
     pub kinds: Vec<String>,
-}
-fn notify() -> String {
-    "notify".into()
 }
 fn channel_kinds() -> Vec<String> {
     vec!["approval".into(), "question".into()]
@@ -479,7 +472,6 @@ impl Default for ChannelSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            level: notify(),
             kinds: channel_kinds(),
         }
     }

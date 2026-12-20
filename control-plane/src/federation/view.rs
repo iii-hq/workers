@@ -310,7 +310,8 @@ const DAY_MS: i64 = 86_400_000;
 /// At most this many kinds in `advanced.by_kind`.
 const KINDS_MAX: usize = 50;
 
-/// A project's counts as they leave: no spend (that is `usage`, under its own grant).
+/// A project's counts as they leave, with what it spent today (Q8: whenever
+/// the machine is linked).
 fn summary(counts: crate::summary::Counts) -> Value {
     let mut kinds: Vec<(String, u64)> = counts.advanced.by_kind.into_iter().collect();
     kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -324,6 +325,11 @@ fn summary(counts: crate::summary::Counts) -> Value {
         "stuck": counts.stuck,
         "waiting_on_you": counts.waiting_on_you,
         "running": counts.running,
+        "spend": {
+            "cost_usd": counts.spend.cost_usd,
+            "input_tokens": counts.spend.input_tokens,
+            "output_tokens": counts.spend.output_tokens,
+        },
     })
 }
 

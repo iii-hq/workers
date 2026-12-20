@@ -12,12 +12,11 @@ version: 1
 rules:
   # Gate, state, auth, routing — agents must not call these directly.
   - '!approval::resolve'
-  # The local control plane: it answers items, routes commands to the
-  # providers and keeps resources; an agent never does any of it for itself or
-  # for another. Providers refuse every caller but the control plane, and
-  # these close the agent-callable surface too.
-  - '!control-plane::attention::respond'
-  - '!control-plane::federation::set'
+  # The local control plane routes commands to the providers and keeps
+  # resources. It decides itself who may answer, act and share: the person's
+  # conversations act as the person, other agents only on their own tree.
+  # Providers refuse every caller but the control plane, and these close the
+  # agent-callable surface too.
   - '!control-plane::remote::execute'
   - '!control-plane::resources::request'
   - '!control-plane::resources::release'
@@ -25,21 +24,10 @@ rules:
   - '!*::activities::respond'
   - '!*::activities::inspect'
   # A provider's snapshot lists every project's activities (titles included);
-  # agents read activities through control-plane::activities::*, which keeps
-  # them to their own project. start runs work sent from iii cloud.
+  # agents read activities through control-plane::activities::*. start runs
+  # work sent from iii cloud.
   - '!*::activities::snapshot'
   - '!*::activities::start'
-  # Company view: new work, conversations with a scope, the channels and the
-  # chat keys are the person's; a running agent's messages and transcript go
-  # through the control plane only.
-  - '!control-plane::work::start'
-  - '!control-plane::chat::open'
-  - '!control-plane::channels::*'
-  - '!control-plane::federation::chat_keys'
-  - '!control-plane::federation::others'
-  - '!control-plane::summary::seen'
-  - '!*::activities::message'
-  - '!*::activities::transcript'
   - '!system::processes::stop'
   # Read-only verdict probe. The harness calls it worker-to-worker before
   # an observer calls an ordinary function; an agent probing its own
