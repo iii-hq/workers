@@ -16,11 +16,13 @@ standalone migration of the engine's legacy built-in state service.
 ## Install
 
 Workers can reserve private scopes with `state::claim-namespace`. Their internal
-`<worker>::state::compare-and-set` accessor accepts `durable: true` to flush the
-adapter before acknowledging the operation. It also flushes an unmatched retry,
-so a cleanup that previously changed memory but failed to persist can be retried
-safely. The default is `false`; the public state API is unchanged. Durability
-follows the configured adapter's existing flush guarantees.
+`<worker>::state::compare-and-set` accessor accepts `durable: true` to persist
+the scope before acknowledging the operation. It also persists on an unmatched
+retry, so a cleanup that previously changed memory but failed to persist can be
+retried safely. The default is `false`; the public state API is unchanged. With
+the file-based `kv` adapter the scope's file and its directory are synced to the
+disk first, so an acknowledged write survives a power cut; with `redis`,
+durability is the server's own.
 The private response includes `durable: true` only after a requested flush
 succeeds, allowing callers to detect workers that do not support the option.
 
@@ -162,7 +164,13 @@ The target receives the `Observed` envelope; its `output` is the event:
 | `adapter` | `kv` | Storage adapter: `kv` (in-process; `store_method: file_based` — the default, persisting under `file_path`, default `data/state` relative to `III_COMPOSE_DIR` — or `in_memory`, volatile) or `redis` (`redis_url`, default `redis://localhost:6379`). Restart-tier: a runtime change is logged and takes effect at the next worker start. |
 | `events_enabled` | `true` | Call `state::on-changed` after every committed write. Applied live. |
 | `max_value_bytes` | unset (no limit) | Reject `state::set` writes whose JSON-serialized value exceeds this many bytes (`VALUE_TOO_LARGE`). Minimum `1`. Applied live. |
-| `save_interval_ms` | `5000` | Persistence flush cadence (ms) for the file-backed `kv` adapter. `100`–`3600000`. Applied live by respawning the adapter's save loop (hot-retune; no-op for in-memory/redis). |
+| `save_interval_ms` | `5000` | Persistence flush cadence (ms) for the file-backed `kv` adapter: a rest of this long between two saves. `100`–`3600000`. Applied live by respawning the adapter's save loop (hot-retune; no-op for in-memory/redis). |
+
+A save writes each changed scope to a temporary file, syncs it to the disk and
+only then renames it over the old one: a power cut leaves the old file or the
+new one, whole, never an empty or torn scope. What was written since the last
+save is lost then; a `durable` write is not. Each changed scope costs one disk
+sync a save (a few ms on an SSD), off the request path.
 
 Configuration is owned by the `configuration` worker — edit it from the
 console (**Configuration → Workers → state**) or seed it once via the
@@ -211,7 +219,7 @@ externalized builtin. A formal benchmark was waived by project decision
 | Per-subscriber metadata | forwarded to handlers via call_with_metadata | the observer's `metadata`, delivered by iii as the sidecar |
 | Store adapters | kv (in_memory/file_based), redis, bridge | kv, redis (bridge not ported — see docs/adr/0001) |
 | kv on-disk format | rkyv `.bin` per scope | identical — builtin data loads as-is |
-| `save_interval_ms` | default 5000ms, floor 100ms, hot-retune | same |
+| `save_interval_ms` | default 5000ms, floor 100ms, hot-retune | same; each file is synced to the disk before it replaces the old one |
 | `max_value_bytes` | guards `set` only, `VALUE_TOO_LARGE` | same (code is the message prefix) |
 | Error codes | coded `ErrorBody` (`SET_ERROR`, ...) | code as message prefix (SDK handler errors carry a message) |
 | Durability | store dies with the ENGINE process | store dies with the WORKER process (ADR 0001; file_based/redis unchanged) |

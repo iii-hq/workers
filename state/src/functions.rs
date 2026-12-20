@@ -254,7 +254,7 @@ pub struct CompareAndSetResult {
 pub struct PrivateCompareAndSetInput {
     #[serde(flatten)]
     pub update: CompareAndSetInput,
-    /// Flush the adapter before acknowledging, including an unmatched retry.
+    /// Persist the scope before acknowledging, including an unmatched retry.
     #[serde(default)]
     pub durable: bool,
 }
@@ -288,9 +288,12 @@ async fn private_compare_and_set(
     if input.durable {
         // A previous attempt may have cleared memory but failed to persist it.
         // Flush even when this retry's expected value no longer matches.
-        ctx.adapter.flush().await.map_err(|_| {
-            Error::Handler("FLUSH_ERROR: private state could not be persisted".into())
-        })?;
+        ctx.adapter
+            .flush_durable(&update.scope)
+            .await
+            .map_err(|_| {
+                Error::Handler("FLUSH_ERROR: private state could not be persisted".into())
+            })?;
     }
     Ok(match outcome {
         CompareAndSetOutcome::Swapped { .. } => PrivateCompareAndSetResult {

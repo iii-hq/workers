@@ -88,6 +88,12 @@ pub trait StateAdapter: Send + Sync + 'static {
     async fn flush(&self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// [`StateAdapter::flush`], and what `scope` holds survives a power loss
+    /// when it returns (the `durable: true` path). Default: the plain flush,
+    /// correct where the adapter has nothing on this machine's disk.
+    async fn flush_durable(&self, _scope: &str) -> anyhow::Result<()> {
+        self.flush().await
+    }
     async fn destroy(&self) -> anyhow::Result<()>;
 }
 
@@ -171,6 +177,9 @@ impl StateAdapter for KvStoreAdapter {
     }
     async fn flush(&self) -> anyhow::Result<()> {
         self.storage.flush().await
+    }
+    async fn flush_durable(&self, scope: &str) -> anyhow::Result<()> {
+        self.storage.flush_durable(scope).await
     }
     async fn destroy(&self) -> anyhow::Result<()> {
         Ok(())

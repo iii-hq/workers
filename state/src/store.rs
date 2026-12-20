@@ -146,8 +146,9 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
 }
 
 // Called only by the blocking flush task (or unit tests). Writes a temporary
-// file and renames it over the scope file, so a failed write never replaces
-// the last good file; the temporary file is removed on failure.
+// file, syncs it and renames it over the scope file, so neither a failed write
+// nor a power cut replaces the last good file with less than a whole one. The
+// temporary file is removed on failure.
 fn persist_index_to_disk(dir: &Path, index: &str, value: &Scope) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     let file_name = index_file_name(index);
@@ -175,8 +176,35 @@ fn write_scope_file(temp_path: &Path, path: &Path, json: String) -> anyhow::Resu
     disk_format::write_scope(&mut buffered, json)?;
     // BufWriter::drop hides write failures. Do not publish until flush succeeds.
     buffered.flush()?;
+    // The filesystem may put the rename on the disk before the bytes: without
+    // this, a power cut can leave the scope file empty or torn.
+    sync(buffered.get_ref(), temp_path)?;
     drop(buffered);
     std::fs::rename(temp_path, path)?;
+    Ok(())
+}
+
+/// Waits until `file`, opened at `path`, is on stable storage.
+fn sync(file: &std::fs::File, path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    memory_tests::on_sync(path)?;
+    let _ = path;
+    file.sync_all()
+}
+
+/// Waits until the names in `dir` (its last rename or removal) are on stable
+/// storage. Windows opens no directory for this, and some filesystems refuse to
+/// sync one: there, nothing more can be waited for.
+fn sync_dir(dir: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    match std::fs::File::open(dir).and_then(|file| sync(&file, dir)) {
+        Err(err) if !matches!(err.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) => {
+            return Err(err).with_context(|| format!("failed to sync {}", dir.display()));
+        }
+        _ => {}
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
@@ -207,11 +235,13 @@ pub struct KvStore {
     /// [`KvStore::reconfigure`]. `None` for in-memory stores, which run
     /// no save loop.
     save_loop_stop: Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
-    /// Serialises `flush_dirty` across the periodic save loop and the
-    /// shutdown flush. Both drain the whole dirty map, so without it the
-    /// shutdown flush can find the map already empty while the loop's write
-    /// is still in flight — and process exit then cancels that write,
-    /// losing precisely the update this store is here to keep.
+    /// Held while one scope is written. A scope leaves the dirty map before
+    /// its write starts, so without it the shutdown flush can find the map
+    /// already empty while the save loop's write is still in flight — and
+    /// process exit then cancels that write, losing precisely the update this
+    /// store is here to keep. Taken per scope, and handed out in order: every
+    /// write waits for the disk, and a durable flush waits for the one in
+    /// flight, not for all the save loop has left.
     flush_lock: Arc<tokio::sync::Mutex<()>>,
     /// Retry schedule of scopes whose last disk operation failed. The save
     /// loop skips a scope until its next attempt is due; the shutdown flush
@@ -373,18 +403,21 @@ impl KvStore {
                     // Every failure is already logged and requeued per scope;
                     // the aggregate is only actionable on the shutdown path.
                     let _ = Self::flush_dirty(&store, &dirty, &flush_lock, &backoff, &dir, false).await;
+                    // The interval is the rest between two saves: one that
+                    // outlasts it is not followed by the ticks it missed.
+                    interval.reset();
                 }
             }
         }
     }
 
-    /// Write every dirty scope to disk now. Failed entries are re-marked dirty
-    /// so a later flush retries them, and the count of failures comes back as
-    /// an error so the shutdown path can report that the final persistence
-    /// attempt did not fully succeed. A scope that failed is retried with an
-    /// exponential backoff unless `force` is set (the shutdown flush). Shared
-    /// by the periodic save loop and [`KvStore::flush`], which `flush_lock`
-    /// keeps from overlapping.
+    /// Write the scopes that are dirty now to disk. Failed entries are
+    /// re-marked dirty so a later flush retries them, and the count of failures
+    /// comes back as an error so the shutdown path can report that the final
+    /// persistence attempt did not fully succeed. A scope that failed is
+    /// retried with an exponential backoff unless `force` is set (the shutdown
+    /// flush). Shared by the periodic save loop and [`KvStore::flush`]; two at
+    /// once share the work, scope by scope.
     async fn flush_dirty(
         store: &Store,
         dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>,
@@ -393,92 +426,100 @@ impl KvStore {
         dir: &Path,
         force: bool,
     ) -> anyhow::Result<()> {
-        // Move the lock into the blocking task BEFORE it drains dirty intent.
-        // Aborting this future cannot let another flush overtake the writer or
-        // let shutdown return while a previous write still owns the temp file.
-        let guard = Arc::clone(flush_lock).lock_owned().await;
-        // Serialize with any older writer before checking: shutdown must still
-        // wait for in-flight work even if that writer has drained dirty intent.
+        // Taken before looking: shutdown must still wait for a write in flight,
+        // whose scope has already left the dirty map.
+        let mut first = Some(Arc::clone(flush_lock).lock_owned().await);
         // Empty ticks need neither Arc clones nor a blocking task.
-        if dirty.read().await.is_empty() {
-            return Ok(());
-        }
-        let store = Arc::clone(store);
-        let dirty = Arc::clone(dirty);
-        let backoff = Arc::clone(backoff);
-        let dir = dir.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            Self::flush_dirty_blocking(&store, &dirty, &backoff, &dir, force)
-        })
-        .await?
-    }
-
-    fn flush_dirty_blocking(
-        store: &Store,
-        dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>,
-        backoff: &Backoff,
-        dir: &Path,
-        force: bool,
-    ) -> anyhow::Result<()> {
-        let batch = dirty.blocking_write().drain().collect::<Vec<_>>();
+        let batch: Vec<String> = dirty.read().await.keys().cloned().collect();
         let mut failed = 0usize;
-        for (index, op) in batch {
-            if !force {
-                let now = std::time::Instant::now();
-                let waiting = lock_backoff(backoff)
-                    .get(&index)
-                    .is_some_and(|retry| retry.next_attempt > now);
-                if waiting {
-                    // Not due yet: keep the intent queued without touching disk.
-                    requeue(dirty, index, op);
-                    continue;
-                }
-            }
-            // DirtyOp records work that must be retried; it may be stale by the
-            // time the flush owns the writer. Derive the disk action from the
-            // current scope so a stale delete cannot remove a live scope, and a
-            // stale upsert cannot resurrect an empty or absent one.
-            let snapshot = store.blocking_read().get(&index).cloned();
-            // Drop the read lock before serializing or touching disk.
-            let result = match snapshot {
-                Some(value) if !value.is_empty() => persist_index_to_disk(dir, &index, &value),
-                _ => delete_index_from_disk(dir, &index),
+        for index in batch {
+            let guard = match first.take() {
+                Some(guard) => guard,
+                None => Arc::clone(flush_lock).lock_owned().await,
             };
-            match result {
-                Ok(()) => {
-                    lock_backoff(backoff).remove(&index);
-                }
-                Err(error) => {
-                    let (failures, delay) = {
-                        let mut retries = lock_backoff(backoff);
-                        let retry = retries.entry(index.clone()).or_insert(RetryBackoff {
-                            failures: 0,
-                            next_attempt: std::time::Instant::now(),
-                        });
-                        retry.failures = retry.failures.saturating_add(1);
-                        let delay = retry_delay(retry.failures);
-                        retry.next_attempt = std::time::Instant::now() + delay;
-                        (retry.failures, delay)
-                    };
-                    tracing::error!(
-                        error = format!("{error:#}"),
-                        index = %index,
-                        failures,
-                        retry_in_secs = delay.as_secs(),
-                        "failed to persist index"
-                    );
-                    failed += 1;
-                    // Preserve any newer mutation intent queued after the batch
-                    // was drained; otherwise retry this operation next time.
-                    requeue(dirty, index, op);
-                }
-            }
+            let store = Arc::clone(store);
+            let dirty = Arc::clone(dirty);
+            let backoff = Arc::clone(backoff);
+            let dir = dir.to_path_buf();
+            // The lock moves into the blocking task BEFORE it takes the dirty
+            // intent. Aborting this future cannot let another flush overtake
+            // the writer or let shutdown return while a previous write still
+            // owns the temp file.
+            let written = tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                Self::flush_scope(&store, &dirty, &backoff, &dir, &index, force)
+            })
+            .await?;
+            failed += usize::from(written.is_err());
         }
         if failed > 0 {
             anyhow::bail!("{failed} scope(s) failed to persist and were requeued");
         }
         Ok(())
+    }
+
+    /// Write one scope, if it is still dirty. The caller holds `flush_lock`.
+    fn flush_scope(
+        store: &Store,
+        dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>,
+        backoff: &Backoff,
+        dir: &Path,
+        index: &str,
+        force: bool,
+    ) -> anyhow::Result<()> {
+        if !force {
+            let now = std::time::Instant::now();
+            let waiting = lock_backoff(backoff)
+                .get(index)
+                .is_some_and(|retry| retry.next_attempt > now);
+            if waiting {
+                // Not due yet: the intent stays queued, the disk untouched.
+                return Ok(());
+            }
+        }
+        // Not dirty any more: another flush wrote it first.
+        let Some(op) = dirty.blocking_write().remove(index) else {
+            return Ok(());
+        };
+        // DirtyOp records work that must be retried; it may be stale by the
+        // time the flush owns the writer. Derive the disk action from the
+        // current scope so a stale delete cannot remove a live scope, and a
+        // stale upsert cannot resurrect an empty or absent one.
+        let snapshot = store.blocking_read().get(index).cloned();
+        // Drop the read lock before serializing or touching disk.
+        let result = match snapshot {
+            Some(value) if !value.is_empty() => persist_index_to_disk(dir, index, &value),
+            _ => delete_index_from_disk(dir, index),
+        };
+        match &result {
+            Ok(()) => {
+                lock_backoff(backoff).remove(index);
+            }
+            Err(error) => {
+                let (failures, delay) = {
+                    let mut retries = lock_backoff(backoff);
+                    let retry = retries.entry(index.to_owned()).or_insert(RetryBackoff {
+                        failures: 0,
+                        next_attempt: std::time::Instant::now(),
+                    });
+                    retry.failures = retry.failures.saturating_add(1);
+                    let delay = retry_delay(retry.failures);
+                    retry.next_attempt = std::time::Instant::now() + delay;
+                    (retry.failures, delay)
+                };
+                tracing::error!(
+                    error = format!("{error:#}"),
+                    index = %index,
+                    failures,
+                    retry_in_secs = delay.as_secs(),
+                    "failed to persist index"
+                );
+                // Preserve any newer mutation intent queued since it was taken;
+                // otherwise retry this operation next time.
+                requeue(dirty, index.to_owned(), op);
+            }
+        }
+        result
     }
 
     /// Flush pending dirty scopes to disk immediately — the shutdown path,
@@ -499,6 +540,28 @@ impl KvStore {
             }
             None => Ok(()),
         }
+    }
+
+    /// What `index` holds survives a power cut once this returns: its file is
+    /// synced, by this flush or by the one that wrote it before, and so is the
+    /// directory that names it. The other dirty scopes are left to the save
+    /// loop, and a failure to write one of them is not this caller's.
+    /// No-op for in-memory stores.
+    pub async fn flush_durable(&self, index: &str) -> anyhow::Result<()> {
+        let Some(dir) = self.file_store_dir.clone() else {
+            return Ok(());
+        };
+        let guard = Arc::clone(&self.flush_lock).lock_owned().await;
+        let store = Arc::clone(&self.store);
+        let dirty = Arc::clone(&self.dirty);
+        let backoff = Arc::clone(&self.backoff);
+        let index = index.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            Self::flush_scope(&store, &dirty, &backoff, &dir, &index, true)?;
+            sync_dir(&dir)
+        })
+        .await?
     }
 
     pub async fn set(&self, index: String, key: String, data: Value) -> StreamSetResult {
