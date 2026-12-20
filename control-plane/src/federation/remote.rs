@@ -57,11 +57,18 @@ fn refused_with(code: &str, message: &str) -> Outcome {
     }
 }
 
-/// What a provider says when it refuses the input: `invalid_input: <why>`.
-fn input_refusal(message: &str) -> Option<&str> {
+/// The codes a provider puts before its words when it refuses an order:
+/// the input is wrong, or the machine has no default model to run it on.
+const PROVIDER_REFUSALS: [&str; 2] = ["invalid_input", "no_default_model"];
+
+/// A provider's refusal, `<code>: <why>`, as its code and its words.
+fn provider_refusal(message: &str) -> Option<(&'static str, &str)> {
     let message = message.trim();
     let message = message.strip_prefix("handler error: ").unwrap_or(message);
-    message.strip_prefix("invalid_input: ")
+    PROVIDER_REFUSALS.iter().find_map(|code| {
+        let why = message.strip_prefix(code)?.strip_prefix(": ")?;
+        Some((*code, why))
+    })
 }
 
 fn failed(reason: &str) -> Outcome {
@@ -544,10 +551,11 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
     .await;
     let started = match started {
         Ok(answer) => answer,
-        // The provider looked at the input and said no (e.g. "no default
-        // model"): that is `invalid_input`; its words stay in the local audit.
-        Err(Error::Remote { message, .. }) if input_refusal(&message).is_some() => {
-            return refused_with("invalid_input", input_refusal(&message).unwrap_or_default());
+        // The provider looked at the order and said no: iii cloud gets its
+        // code, its words stay in the local audit.
+        Err(Error::Remote { message, .. }) if provider_refusal(&message).is_some() => {
+            let (code, why) = provider_refusal(&message).unwrap_or_default();
+            return refused_with(code, why);
         }
         Err(_) => return failed("start_failed"),
     };

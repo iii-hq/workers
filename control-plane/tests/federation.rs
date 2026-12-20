@@ -121,6 +121,7 @@ async fn world() -> Option<World> {
     })
     .start(move |request: StartRequest| {
         let refuse = request.input["command"] == "refuse-me";
+        let no_model = request.input["command"] == "no-model";
         let crash = request.input["command"] == "crash-me";
         starts.lock().unwrap().starts.push(request);
         async move {
@@ -129,7 +130,12 @@ async fn world() -> Option<World> {
             }
             if refuse {
                 return Err(Error::Handler(
-                    "invalid_input: this machine has no default model".into(),
+                    "invalid_input: refuse-me is not a command here".into(),
+                ));
+            }
+            if no_model {
+                return Err(Error::Handler(
+                    "no_default_model: this machine has no default model".into(),
                 ));
             }
             Ok::<_, Error>(StartResponse {
@@ -480,6 +486,31 @@ async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provi
     )
     .await
     .unwrap();
+    // Switching the grants off together with sharing is one call, as a person switches them.
+    w.share(json!({ "remote_commands": "respond_and_control", "fleet_budgets": true, "history_sync": true }))
+        .await;
+    let all_off = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({
+            "sharing": false, "remote_commands": "off", "fleet_budgets": false, "history_sync": false,
+            "accept_work": { "enabled": false, "kinds": [] },
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(all_off["sharing"], false, "{all_off}");
+    assert_eq!(all_off["remote_commands"], "off");
+    assert_eq!(all_off["fleet_budgets"], false);
+    // A grant switched on still needs sharing.
+    let err = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": false, "history_sync": true }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("sharing_off"), "{err}");
     // iii cloud is not a person: it cannot call `set`, `budgets` or `execute` as another worker.
     let intruder = call(
         &w.person,
@@ -1032,9 +1063,22 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
     assert_eq!(reason(&refusal), "invalid_input");
     // The provider's words may repeat the input: they stay on this machine (the log's `detail`).
     assert!(refusal["result"].is_null(), "{refusal}");
+    assert!(!refusal.to_string().contains("refuse-me"), "{refusal}");
+    // A machine without a default model says so with its own code, not as a fault of the input.
+    let no_model = w
+        .offer(
+            "w-no-model",
+            "shell.job",
+            "p1",
+            "machine",
+            &json!({ "command": "no-model" }),
+        )
+        .await;
+    assert_eq!(no_model["status"], "refused", "{no_model}");
+    assert_eq!(reason(&no_model), "no_default_model");
     assert!(
-        !refusal.to_string().contains("no default model"),
-        "{refusal}"
+        !no_model.to_string().contains("no default model"),
+        "{no_model}"
     );
     // A provider that crashes is a failure, not a refusal of the input.
     let crash = w
@@ -1063,7 +1107,13 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
     assert_eq!(refused["kind"], "work.offer");
     assert_eq!(refused["result"], "refused");
     assert_eq!(refused["reason"], "invalid_input");
-    assert_eq!(refused["detail"], "this machine has no default model");
+    assert_eq!(refused["detail"], "refuse-me is not a command here");
+    let no_model = rows.iter().find(|r| r["target"] == "w-no-model").unwrap();
+    assert_eq!(no_model["reason"], "no_default_model");
+    assert_eq!(
+        no_model["text"],
+        "This machine has no default model: pick one in its chat settings."
+    );
     assert!(!refused["text"].as_str().unwrap().is_empty());
     assert!(refused["received_at"].as_i64().unwrap() > 0);
     let accepted = rows

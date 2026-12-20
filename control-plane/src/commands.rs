@@ -1083,6 +1083,7 @@ pub fn remote_reason_text(code: &str) -> &'static str {
         "provider_unavailable" => "Nothing connected here can start that kind of work.",
         "cannot_open" => "This machine could not open the work that was sent.",
         "invalid_input" => "The input was refused.",
+        "no_default_model" => "This machine has no default model: pick one in its chat settings.",
         "busy" => "This machine cannot start it now.",
         "budget" => "A budget does not allow it.",
         "start_failed" => "The work could not be started.",
