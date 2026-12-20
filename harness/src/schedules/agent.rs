@@ -439,8 +439,8 @@ pub(crate) fn refused(why: String) -> ResultData {
     )
 }
 
-/// A call whose answer shows schedules ([`super::shows_schedules`]), without
-/// what is not this conversation's to read.
+/// Any other of cron's calls about schedules ([`super::is_schedule_call`]),
+/// answered without what is not this conversation's to read.
 pub(crate) async fn read(
     engine: &EngineClient,
     policy: &CompiledPolicy,

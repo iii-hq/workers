@@ -81,13 +81,13 @@ a fire names its schedule. It stays valid throughout.
 
 ### What an agent sees of the others
 
-Cron answers everybody with every schedule. An agent's `list`, `get`, `preview`,
-`pause`, `update`, `resume` and `cron::runs::list` come back without what is not
-its conversation's (`agent::hide_others`). `owner.session_id` says whose a
-schedule is; any other is hidden, whatever its owner's kind. What stays is the
-id, the name, the times, the function and the state; the input, the prompt,
-every session, the runs' errors (they quote the input) and a chat's title go,
-and `left_out` on the row names them:
+Cron answers everybody with every schedule. Every `cron::schedules::*` and
+`cron::runs::*` call an agent makes comes back without what is not its
+conversation's (`agent::hide_others`), one cron gains later included.
+`owner.session_id` says whose a schedule is; any other is hidden, whatever its
+owner's kind. What stays is the id, the name, the times, the function and the
+state; the input, the prompt, every session, the runs' errors (they quote the
+input) and a chat's title go, and `left_out` on the row names them:
 
 ```jsonc
 {
@@ -190,16 +190,17 @@ answered from settings already purged.
 A schedule call that does not come from a turn would skip all of this, so the
 four are refused as the target, condition or validator of an observer, as the
 target of another schedule, as an `fp::pipe` or `fp::batch` step and to
-`code-runner` guests. The refusal says to call it from the turn. Cron's reads
-are refused to steps and guests too: nothing there takes out what is another
-conversation's.
+`code-runner` guests. The refusal says to call it from the turn. Steps and guests
+are refused cron's other schedule calls too, but `fires` and `delete`: nothing
+there takes out what is another conversation's.
 
 **Carriers.** `engine::queue::enqueue`, `bridge.invoke`, `bridge.invoke_async`
 and `gantry::middleware` call the function their arguments name, with a worker's
 authority. From a turn, an observer, a schedule or a guest, a carrier is refused
-when it carries one of the four, one of cron's reads, anything no agent may call,
-or another carrier, so nothing is hidden one level further down. `fp` takes none
-of them as a step. An observer's is refused when the observer is made if its
+when it carries a `cron::schedules::*` or `cron::runs::*` call (a guest's may
+carry `fires` and `delete`), anything no agent may call, or another carrier, so
+nothing is hidden one level further down. `fp` takes none of them as a step. An
+observer's is refused when the observer is made if its
 payload says what it carries, and at each delivery. A scheduled carrier's
 function must also be one the session could schedule.
 

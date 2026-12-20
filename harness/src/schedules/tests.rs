@@ -22,6 +22,12 @@ use crate::functions::{delete_session_tree as deletion, observe};
 use crate::types::turn::{FunctionPolicy, TurnRecord, TurnStatus};
 
 const NO_REPLY: &str = "__no_reply__";
+const LIST_ID: &str = "cron::schedules::list";
+const PREVIEW_ID: &str = "cron::schedules::preview";
+const PAUSE_ID: &str = "cron::schedules::pause";
+/// One of cron's to come, named nowhere but here: its answer is filtered too.
+const SKIP_ID: &str = "cron::schedules::skip";
+const RUNS_ID: &str = "cron::runs::list";
 /// Deployment policy of the fake gate: these ask, the rest is allowed.
 const ASKS: [&str; 2] = ["jobs::risky", "compose::add"];
 
@@ -222,7 +228,7 @@ impl World {
                 self.runs.push((id.into(), p["authority"].clone()));
                 Ok(json!({ "started": true }))
             }
-            "cron::schedules::pause" => Ok(self.answer(id)),
+            PAUSE_ID | SKIP_ID => Ok(self.answer(id)),
             LIST_ID => {
                 let rows = self.schedules.keys();
                 let rows = rows.map(|id| self.answer(id)["schedule"].clone());
@@ -1819,6 +1825,7 @@ async fn an_agent_is_shown_only_its_own_schedules_whole() {
             LIST_ID,
             PREVIEW_ID,
             PAUSE_ID,
+            SKIP_ID,
             RUNS_ID,
             RESUME_ID,
             "laptop::cron::schedules::pause",

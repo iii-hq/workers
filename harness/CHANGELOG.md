@@ -24,8 +24,7 @@
   nobody could check then waits for a person to take it over. The four are refused as the target
   or condition of an observer, as `fp` steps and to `code-runner` guests. Of a schedule that is
   not its conversation's an agent sees the id, the name, the times, the function and the state
-  (`cron::schedules::list`, `get`, `preview`, `pause`, `update`, `resume`, `cron::runs::list`):
-  `left_out` names what is missing. Agents never reach `cron::state::*`. The default prompt names
+  in any answer of `cron::schedules::*` and `cron::runs::*`: `left_out` names what is missing. Agents never reach `cron::state::*`. The default prompt names
   `cron::schedules::create`.
 - `harness::observers::list { function_id }`: the observers of one function, and without
   `session_id` those of every session, for callers outside a turn (an agent's call still lists its

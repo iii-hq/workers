@@ -32,10 +32,6 @@ pub const UPDATE_ID: &str = "cron::schedules::update";
 pub const RESUME_ID: &str = "cron::schedules::resume";
 pub const RUN_ID: &str = "cron::schedules::run";
 pub const GET_ID: &str = "cron::schedules::get";
-pub const LIST_ID: &str = "cron::schedules::list";
-pub const PREVIEW_ID: &str = "cron::schedules::preview";
-pub const PAUSE_ID: &str = "cron::schedules::pause";
-pub const RUNS_ID: &str = "cron::runs::list";
 
 /// The functions that make a target run later, or now in cron's name: an
 /// agent's call of one is checked against that target, at [`agent::call`].
@@ -59,18 +55,11 @@ pub(crate) fn is_private(function_id: &str) -> bool {
         .any(|prefix| is_under(function_id, prefix))
 }
 
-/// Whether `function_id` answers with schedules, or their runs, whoever they
-/// belong to: an agent gets that answer through [`agent::read`], which takes
-/// out what is not its conversation's.
-pub(crate) fn shows_schedules(function_id: &str) -> bool {
-    [GET_ID, LIST_ID, PREVIEW_ID, PAUSE_ID, RUNS_ID]
-        .iter()
-        .any(|id| is_or_prefixes(function_id, id))
-}
-
-/// Whether `function_id` is one of cron's calls about schedules. Observing one
-/// would show an agent what anybody saves and reads; cron's events
-/// (`cron::on-run`, `cron::on-schedule-changed`) say only what happened.
+/// Whether `function_id` is one of cron's calls about schedules. Most answer
+/// with schedules or their runs, whoever they belong to, so an agent gets any
+/// answer of theirs through [`agent::read`], which takes out what is not its
+/// conversation's, and observes none. Cron's events (`cron::on-run`,
+/// `cron::on-schedule-changed`) say only what happened.
 pub(crate) fn is_schedule_call(function_id: &str) -> bool {
     is_under(function_id, "cron::schedules::") || is_under(function_id, "cron::runs::")
 }
@@ -103,23 +92,17 @@ const CARRIERS: [&str; 4] = [
 /// has to be read.
 pub(crate) fn carried_refusal(function_id: &str, arguments: &Value) -> Option<String> {
     let carried = carried(function_id, arguments)?;
-    if is_checked_in_turn(carried) {
+    if is_schedule_call(carried) {
         return Some(format!(
-            "`{carried}` is checked when an agent calls it from its turn, against what the \
-             session may call itself; through `{function_id}` it would skip that. Call it from \
-             the turn."
+            "`{carried}` is for a turn to call, where the harness checks what a schedule calls \
+             and takes out what is other conversations'; through `{function_id}` it would skip \
+             that. Call it from the turn."
         ));
     }
     if is_carrier(carried) {
         return Some(format!(
             "`{function_id}` cannot hand on a call of `{carried}`, which makes another call in \
              turn: that one would go unchecked."
-        ));
-    }
-    if shows_schedules(carried) {
-        return Some(format!(
-            "`{carried}` through `{function_id}` would answer with other conversations' \
-             schedules. Call it from the turn."
         ));
     }
     agent_call_denied(carried).then(|| {
