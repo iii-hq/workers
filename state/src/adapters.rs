@@ -772,6 +772,25 @@ static SWAP: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Only a value as long as `null` is read, so a large one costs nothing.
+static REMOVE_NULLS: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        local removed = 0
+        for _, field in ipairs(ARGV) do
+            if redis.call('HSTRLEN', KEYS[1], field) == 4
+                and redis.call('HGET', KEYS[1], field) == 'null' then
+                removed = removed + redis.call('HDEL', KEYS[1], field)
+            end
+        end
+        return removed
+        "#,
+    )
+});
+/// Keys gone over in one run of [`REMOVE_NULLS`]: nothing else runs on the
+/// server meanwhile.
+const REMOVE_NULLS_STEP: usize = 500;
+
 /// Evaluate `$call` (an awaited Redis call), and once more when its error
 /// passes `$retry_on`.
 ///
@@ -980,27 +999,24 @@ impl StateAdapter for RedisAdapter {
         )
     }
 
-    /// One script, so a key written in between is not removed.
+    /// Checked and removed in one script, so a key written in between stays;
+    /// in steps, so that a wide scope does not hold the server.
     async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
-        let script = redis::Script::new(
-            r#"
-            local removed = 0
-            local fields = redis.call('HGETALL', KEYS[1])
-            for i = 1, #fields, 2 do
-                if fields[i + 1] == 'null' then
-                    removed = removed + redis.call('HDEL', KEYS[1], fields[i])
-                end
-            end
-            return removed
-            "#,
-        );
-        let mut conn = self.publisher.lock().await;
-        ready(&mut conn).await?;
-        script
-            .key(format!("state:{scope}"))
-            .invoke_async(&mut *conn)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to remove the nulls of a scope from Redis: {e}"))
+        let failed = |e| anyhow::anyhow!("Failed to remove the nulls of a scope from Redis: {e}");
+        let scope_key = format!("state:{scope}");
+        let mut removed = 0;
+        for step in self.list_keys(scope).await?.chunks(REMOVE_NULLS_STEP) {
+            let mut conn = self.publisher.lock().await;
+            ready(&mut conn).await?;
+            let gone: usize = REMOVE_NULLS
+                .key(&scope_key)
+                .arg(step)
+                .invoke_async(&mut *conn)
+                .await
+                .map_err(failed)?;
+            removed += gone;
+        }
+        Ok(removed)
     }
 
     /// Redis has the atomicity for this (a Lua script over the hash field),

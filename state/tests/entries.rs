@@ -245,6 +245,26 @@ async fn changes_have_their_place_on_every_adapter() {
 }
 
 #[tokio::test]
+async fn the_nulls_of_a_wide_scope_go_and_nothing_else() {
+    for (name, adapter) in adapters().await {
+        let scope = unique("nulls");
+        // More than a step, and values as long as `null` among them.
+        for n in 0..1203 {
+            let value = [json!(null), json!(true), json!("no"), json!({ "n": null })];
+            let value = value[n % 4].clone();
+            adapter
+                .set(&scope, &format!("k{n:04}"), value)
+                .await
+                .unwrap();
+        }
+        assert_eq!(adapter.remove_nulls(&scope).await.unwrap(), 301, "{name}");
+        assert_eq!(adapter.remove_nulls(&scope).await.unwrap(), 0, "{name}");
+        assert_eq!(adapter.list_keys(&scope).await.unwrap().len(), 902);
+        clear(&adapter, &scope).await;
+    }
+}
+
+#[tokio::test]
 async fn a_page_is_cut_by_bytes_and_never_inside_a_value() {
     for (name, adapter) in adapters().await {
         let scope = unique("bytes");
