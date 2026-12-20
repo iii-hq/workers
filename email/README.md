@@ -296,6 +296,9 @@ is no pairing code.
   (the `From` address; `verified` is true when the provider's
   `Authentication-Results` says `dkim=pass` aligned with the `From` domain, for
   the record only).
+- **Terminal wait.** An agent waiting in a terminal (`terminal_wait`) arrives
+  as "<agent> waits for you in the terminal." Reply `approve` or `deny` on the
+  first line, or write your answer there (sent as `answer` with `text`).
 - **Withdraw.** A sent mail cannot be taken back, and a closing mail is noise,
   so nothing is sent (a person who answered by mail already got "Your answer was
   applied."). A later reply is told where the item was resolved. The worker
