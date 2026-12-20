@@ -820,6 +820,7 @@ async fn a_refusal_keeps_its_reason_and_the_sealed_input_is_relayed_untouched() 
 #[test]
 fn the_status_has_the_documented_shape_and_the_record_survives_a_restart() {
     let status = iii_cloud::types::MachineStatus {
+        url: "https://cloud.iii.dev".into(),
         state: MachineState::SignedOut,
         machine_id: None,
         last_push_at: None,
@@ -828,7 +829,7 @@ fn the_status_has_the_documented_shape_and_the_record_survives_a_restart() {
     };
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
-        json!({"state": "signed_out"})
+        json!({"url": "https://cloud.iii.dev", "state": "signed_out"})
     );
     let record = FleetRecord {
         cloud_url: "https://cloud.iii.dev".into(),
@@ -868,6 +869,11 @@ const SENTINEL: &str = "SENTINEL-cipher-9f3a";
 
 fn key(id: &str) -> Value {
     json!({"id": id, "public_key": "pk", "label": "Browser", "created_at": 1})
+}
+
+/// What an observer receives: the payload wrapped, as the engine delivers it.
+fn wrapped(payload: Value) -> Value {
+    json!({"input": payload, "function_id": "control-plane::on-chat-frames"})
 }
 
 fn frames(n: usize, sentinel: &str) -> Value {
@@ -961,7 +967,7 @@ async fn frames_go_to_iii_cloud_in_batches_of_fifty() {
         .respond_with(ResponseTemplate::new(204))
         .mount(&server)
         .await;
-    fleet::on_chat_frames(&h.ctx, &frames(51, "x"));
+    fleet::on_chat_frames(&h.ctx, &wrapped(frames(51, "x")));
     for _ in 0..500 {
         if count(&server, "POST", &url).await == 2 {
             break;
@@ -990,7 +996,7 @@ async fn frames_are_not_sent_late_and_not_at_all_without_a_link() {
         .respond_with(ResponseTemplate::new(503))
         .mount(&server)
         .await;
-    fleet::on_chat_frames(&h.ctx, &frames(2, "x"));
+    fleet::on_chat_frames(&h.ctx, &wrapped(frames(2, "x")));
     for _ in 0..500 {
         if count(&server, "POST", &url).await >= 1 {
             break;
@@ -1020,7 +1026,7 @@ async fn frames_are_not_sent_late_and_not_at_all_without_a_link() {
     // Not linked: dropped on arrival.
     let other = MockServer::start().await;
     let (cold, _cp) = setup(&other);
-    fleet::on_chat_frames(&cold.ctx, &frames(3, "x"));
+    fleet::on_chat_frames(&cold.ctx, &wrapped(frames(3, "x")));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(seen(&other).await.is_empty());
 }
@@ -1069,7 +1075,7 @@ async fn the_worker_never_logs_the_ciphertext() {
             )
             .mount(&server)
             .await;
-        fleet::on_chat_frames(&h.ctx, &frames(2, SENTINEL));
+        fleet::on_chat_frames(&h.ctx, &wrapped(frames(2, SENTINEL)));
         for _ in 0..500 {
             if count(&server, "POST", &url).await >= 1 {
                 break;
@@ -1084,4 +1090,86 @@ async fn the_worker_never_logs_the_ciphertext() {
         "the sender logged counts: {log}"
     );
     assert!(!log.contains(SENTINEL), "the ciphertext reached the log");
+}
+
+#[tokio::test]
+async fn the_other_machines_reach_the_control_plane_newest_only_and_are_reset_on_unshare() {
+    let server = MockServer::start().await;
+    let (h, cp) = setup(&server);
+    enroll_ok(&server, 0).await;
+    view_ok(&server).await;
+    Mock::given(method("DELETE"))
+        .and(path(MACHINE))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let event = |m: u64, n: u64| json!({"type": "others", "machines": m, "needing_you": n});
+    let body = format!(
+        "event: others\ndata: {}\n\nevent: others\ndata: {}\n\n",
+        event(2, 1),
+        event(3, 2)
+    );
+    let stream = format!("{MACHINE}/commands/stream");
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(sse(&body))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let up = Arc::new(Mutex::new(false));
+    let taken: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let attempts = Arc::new(Mutex::new(0usize));
+    {
+        let (up, taken, attempts) = (up.clone(), taken.clone(), attempts.clone());
+        h.fake.on("control-plane::federation::others", move |req| {
+            *attempts.lock().unwrap() += 1;
+            if !*up.lock().unwrap() {
+                return Err(iii_cloud::error::CloudError::new("UNAVAILABLE", "away"));
+            }
+            taken.lock().unwrap().push(req);
+            Ok(json!({"ok": true}))
+        });
+    }
+    cp.lock().unwrap().sharing = true;
+    fleet::reconcile(&h.ctx).await;
+    until("both were tried", || *attempts.lock().unwrap() >= 2).await;
+    assert!(taken.lock().unwrap().is_empty());
+
+    *up.lock().unwrap() = true;
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(
+        taken.lock().unwrap().clone(),
+        vec![json!({"machines": 3, "needing_you": 2})]
+    );
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(taken.lock().unwrap().len(), 1, "given once");
+
+    // Sharing off: one reset to zeros.
+    cp.lock().unwrap().sharing = false;
+    fleet::reconcile(&h.ctx).await;
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(
+        taken.lock().unwrap().clone()[1..].to_vec(),
+        vec![json!({"machines": 0, "needing_you": 0})]
+    );
+}
+
+#[tokio::test]
+async fn the_status_carries_the_address_without_a_trailing_slash_in_every_state() {
+    let server = MockServer::start().await;
+    let (h, _cp) = setup(&server);
+    let want = server.uri();
+    assert_eq!(fleet::status(&h.ctx).url, want);
+    let cell = h.ctx.cfg.clone();
+    let mut cfg = (**cell.read().await).clone();
+    cfg.cloud_url = format!("{want}/");
+    *cell.write().await = Arc::new(cfg);
+    assert_eq!(fleet::status(&h.ctx).url, want);
 }

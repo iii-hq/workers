@@ -30,6 +30,8 @@ pub struct Column {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnState {
+    /// The work is planned: not started, waiting for an agent.
+    Pending,
     /// An agent or a person is working on the ticket.
     Running,
     /// The work waits for a review.
@@ -53,8 +55,8 @@ impl ColumnState {
 pub struct ActivityConfig {
     /// Column id to what it means. A column that is not here is not
     /// work: a ticket that was in an active one and is now in it is shown as
-    /// moved back. Default: `in_progress` running, `in_review` in_review,
-    /// `done` completed, `canceled` canceled.
+    /// moved back. Default: `todo` pending, `in_progress` running,
+    /// `in_review` in_review, `done` completed, `canceled` canceled.
     pub columns: BTreeMap<String, ColumnState>,
 }
 
@@ -62,6 +64,7 @@ impl Default for ActivityConfig {
     fn default() -> Self {
         Self {
             columns: [
+                ("todo", ColumnState::Pending),
                 ("in_progress", ColumnState::Running),
                 ("in_review", ColumnState::InReview),
                 ("done", ColumnState::Completed),
@@ -239,8 +242,8 @@ pub fn schema() -> Value {
                 "properties": {
                     "columns": {
                         "type": "object",
-                        "description": "Column id to what it means for work: running, in_review, completed or canceled. Only a ticket that was in a running or in_review column is shown; one in a column listed nowhere is shown as moved back. Default: in_progress running, in_review in_review, done completed, canceled canceled.",
-                        "additionalProperties": { "enum": ["running", "in_review", "completed", "canceled"] }
+                        "description": "Column id to what it means for work: pending, running, in_review, completed or canceled. A ticket in a pending column is shown as waiting to start; any other is shown only if it was in a running or in_review column; one in a column listed nowhere (Backlog) is shown as moved back after that. Default: todo pending, in_progress running, in_review in_review, done completed, canceled canceled.",
+                        "additionalProperties": { "enum": ["pending", "running", "in_review", "completed", "canceled"] }
                     }
                 }
             }

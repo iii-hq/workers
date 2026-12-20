@@ -281,23 +281,32 @@ with `provider: imap`.
 - **Delivery.** A mail to the paired address whose `Message-ID` is
   `<{item_ref}.iii@{domain of the account's from}>`; the subject and body hold
   the machine, the project, the kind and, for an approval, the function id.
-  A question's text goes only when the control plane sends it (level `answer`).
+  A question's text and options go only when the control plane sends them
+  (level `answer`); the options are lettered (`A.`, `B.`, ...). At level
+  `notify` a question reads "... asks you something. Answer it on <machine> or
+  in iii cloud." `email::attention::status` returns `{ready, account}`, the
+  address mail is sent from.
 - **Answer.** Reply to the delivery. The first non-quoted line of the text
-  body is `approve` or `deny` for an approval, and an option or your own words
-  for a question. The worker reports `verified` only when the provider's
+  body is `approve` or `deny` for an approval. For a question, a letter (`A`,
+  `B`, ...) is sent as `option_index` and the control plane maps it to the
+  option; anything else is sent as your own text. The worker reports `verified` only when the provider's
   `Authentication-Results` says `dkim=pass` aligned with the `From` domain
   **and** `In-Reply-To` is the `Message-ID` of a delivery. That the `From` is
   the paired address is the control plane's check.
 - **Pairing.** Mail the account a message with the code (`iii-XXXX-XXXX`),
   from the address to pair. It needs the same DKIM proof as an answer. The
   Console shows the address masked (`a***@example.org`).
-- **Withdraw.** A sent mail cannot be taken back, so nothing is sent. A later
-  reply is told where the item was resolved. The worker remembers the last 256
+- **Withdraw.** A sent mail cannot be taken back, and a closing mail is noise,
+  so nothing is sent (a person who answered by mail already got "Your answer was
+  applied."). A later reply is told where the item was resolved. The worker remembers the last 256
   deliveries and outcomes in memory only.
 
 The worker sends a short answer (applied, not applied, already resolved, or
 the pairing result) only to an address that proved it wrote the mail, so a
-forged `From` never receives anything. A refusal never names the item.
+forged `From` never receives anything. A refusal never names the item and
+always reads "Only the owner of this machine can answer. Nothing was approved."
+(except "Turn on answers for this channel on <machine>: Activity › Sharing ›
+Channels." when answers are off).
 
 ## Local development & testing
 

@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use iii_activity::channel::{
-    ChannelManifest, ChannelReply, DeliverRequest, DeliverResponse, PairRequest, PairSender,
-    ReplyInput, ReplySender, WithdrawRequest, WithdrawResponse,
+    ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest, DeliverResponse, PairRequest,
+    PairSender, ReplyInput, ReplySender, StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_activity::{
     ActivityRecord, AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity,
@@ -29,6 +29,8 @@ struct Channel {
     withdrawn: Vec<WithdrawRequest>,
     /// `ok`, `fail` or `thread` (it says `already_in_thread`).
     mode: String,
+    /// What `status` answers: `ready`, `not_ready` or `fail`.
+    status: String,
 }
 
 struct World {
@@ -52,16 +54,44 @@ async fn channel_worker(
     engine: &Engine,
     name: &str,
     pairing: &str,
+    with_status: bool,
 ) -> (Arc<IIIClient>, Arc<Mutex<Channel>>) {
     let client = connect(&engine.url, &format!("{name}-fake")).await;
     let seen: Arc<Mutex<Channel>> = Arc::new(Mutex::new(Channel {
         mode: "ok".into(),
+        status: "ready".into(),
         ..Channel::default()
     }));
     let (on_deliver, on_withdraw) = (seen.clone(), seen.clone());
+    let mut manifest = ChannelManifest::new(name, name, pairing);
+    if with_status {
+        manifest.status = Some(format!("{name}::attention::status"));
+        let on_status = seen.clone();
+        iii_activity::channel::register_status(&client, &manifest, move |_| {
+            let status = on_status.lock().unwrap().status.clone();
+            async move {
+                match status.as_str() {
+                    "fail" => Err(Error::Handler("down".into())),
+                    "not_ready" => Ok(StatusResponse {
+                        ready: false,
+                        account: None,
+                        window: None,
+                    }),
+                    _ => Ok(StatusResponse {
+                        ready: true,
+                        account: Some("Acme".into()),
+                        window: Some(ChannelWindow {
+                            open: true,
+                            until: Some(9),
+                        }),
+                    }),
+                }
+            }
+        });
+    }
     iii_activity::channel::register(
         &client,
-        &ChannelManifest::new(name, name, pairing),
+        &manifest,
         move |request: DeliverRequest| {
             let mode = {
                 let mut seen = on_deliver.lock().unwrap();
@@ -106,8 +136,10 @@ async fn world() -> Option<World> {
     let items: Arc<Mutex<Vec<AttentionRecord>>> = Arc::default();
     let responds: Arc<Mutex<Vec<RespondRequest>>> = Arc::default();
     let (snapshot, snapshot_items, on_respond) = (held.clone(), items.clone(), responds.clone());
-    let manifest =
-        ProviderManifest::new("shell", "1.0.0").kind(KindManifest::new("shell.job", "Shell job"));
+    let manifest = ProviderManifest::new("shell", "1.0.0")
+        .kind(KindManifest::new("shell.job", "Shell job"))
+        .kind(KindManifest::new("terminal.agent", "Terminal agent"))
+        .kind(KindManifest::new("agent.session", "Agent session"));
     let handlers = Handlers::new(move |_| {
         let activities = snapshot.lock().unwrap().clone();
         let attention = snapshot_items.lock().unwrap().clone();
@@ -124,8 +156,8 @@ async fn world() -> Option<World> {
         async { Ok::<_, Error>(RespondResponse::completed()) }
     });
     let runtime = ProviderRuntime::register(&provider, manifest, handlers);
-    let (slack, slack_seen) = channel_worker(&engine, "slack", "dm").await;
-    let (email, email_seen) = channel_worker(&engine, "email", "email").await;
+    let (slack, slack_seen) = channel_worker(&engine, "slack", "dm", true).await;
+    let (email, email_seen) = channel_worker(&engine, "email", "email", false).await;
     let data = tempfile::tempdir().unwrap();
     let plane = ControlPlane::start(&engine.url, data.path());
     let person = connect(&engine.url, "person").await;
@@ -769,7 +801,6 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
         ("approval", "answer"),
         ("approval", "dismiss"),
         ("approval", "stop"),
-        ("question", "answer"),
         ("question", "dismiss"),
         ("failure", "approve"),
         ("failure", "dismiss"),
@@ -788,6 +819,18 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
         assert_eq!(refused["result"], "refused", "{kind} {action}");
         assert_eq!(reason(&refused), "action_not_allowed", "{kind} {action}");
     }
+    // Q6: at the notify level an answer is refused for its level.
+    let level = w
+        .reply(
+            "slack",
+            &item_ref("question"),
+            "answer",
+            Some(answer.clone()),
+            "U1",
+            true,
+        )
+        .await;
+    assert_eq!(reason(&level), "level");
     assert!(
         w.responds.lock().unwrap().is_empty(),
         "nothing reached the provider"
@@ -909,4 +952,263 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
         "unknown_item",
         "a withdrawn delivery is no longer an item of the channel"
     );
+}
+
+fn row<'a>(listed: &'a Value, channel: &str) -> &'a Value {
+    listed["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["channel"] == channel)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_terminal_wait_names_its_agent_and_nothing_else_needing_action_goes() {
+    let Some(w) = world().await else { return };
+    let mut terminal = ActivityRecord::new("default", "shell", "terminal.agent", "t1", SENTINEL);
+    terminal.attributes.insert("agent".into(), json!("codex"));
+    terminal.context.project_id = Some("p1".into());
+    w.put(terminal).await;
+    let mut unknown = ActivityRecord::new("default", "shell", "terminal.agent", "t2", SENTINEL);
+    unknown.attributes.insert("agent".into(), json!("mystery"));
+    w.put(unknown).await;
+    w.put(job("a", None)).await;
+    let mut parent = ActivityRecord::new("default", "shell", "agent.session", "s1", SENTINEL);
+    parent.context.project_id = Some("p1".into());
+    w.put(parent).await;
+    let mut child = ActivityRecord::new("default", "shell", "agent.session", "s2", SENTINEL);
+    child.parent_id = Some("default:shell:agent.session:s1".into());
+    child.context.project_id = Some("p1".into());
+    w.put(child).await;
+    w.set(
+        "slack",
+        json!({ "enabled": true, "kinds": ["terminal_wait", "failure"] }),
+    )
+    .await
+    .unwrap();
+    w.pair("slack", "U1").await;
+    let mut waiting = item("w1", "action_required", "t1");
+    waiting.activity_id = Some("default:shell:terminal.agent:t1".into());
+    w.raise(waiting).await;
+    // `action_required` of anything else never goes, whatever the person marked.
+    w.raise(item("w2", "action_required", "a")).await;
+    let mut other = item("w3", "action_required", "t2");
+    other.activity_id = Some("default:shell:terminal.agent:t2".into());
+    w.raise(other).await;
+    let mut sub = item("w4", "failure", "s2");
+    sub.activity_id = Some("default:shell:agent.session:s2".into());
+    w.raise(sub).await;
+    let mut top = item("w5", "failure", "s1");
+    top.activity_id = Some("default:shell:agent.session:s1".into());
+    w.raise(top).await;
+    let got = w.delivered("slack", 4).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(w.slack_seen.lock().unwrap().delivered.len(), 4);
+    let who = |kind: &str, who: &str| {
+        got.iter()
+            .any(|r| r.item.kind == kind && r.item.who == who && r.item.actions.is_empty())
+    };
+    assert!(who("terminal_wait", "Codex"));
+    assert!(
+        who("terminal_wait", "Terminal agent"),
+        "an unknown agent keeps the kind's label"
+    );
+    assert!(who("failure", "Subagent"));
+    assert!(who("failure", "Agent session"));
+    assert!(
+        w.item("w2").await["deliveries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_test_goes_only_to_the_paired_account_and_leaves_no_trace() {
+    let Some(w) = world().await else { return };
+    let before = call(
+        &w.person,
+        "control-plane::channels::test",
+        json!({ "channel": "slack" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(before["delivered"], false);
+    assert_eq!(before["reason"], "not_paired");
+    w.pair("slack", "U1").await;
+    let sent = call(
+        &w.person,
+        "control-plane::channels::test",
+        json!({ "channel": "slack" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent["delivered"], true);
+    let got = w.delivered("slack", 1).await;
+    assert_eq!(got[0].item.kind, "test");
+    assert_eq!(got[0].to.sender_id, "U1");
+    assert!(got[0].item.actions.is_empty() && got[0].item.function_id.is_none());
+    assert!(!w.dump().contains(&got[0].item.item_ref), "no delivery row");
+    let open = call(&w.person, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(open["items"], json!([]));
+    w.slack_seen.lock().unwrap().mode = "fail".into();
+    let failed = call(
+        &w.person,
+        "control-plane::channels::test",
+        json!({ "channel": "slack" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(failed["delivered"], false);
+    assert!(failed["reason"].as_str().is_some());
+    let agent = ExecutionContext {
+        session_id: Some("agent-1".into()),
+        ..ExecutionContext::default()
+    };
+    let error = with_context(
+        &agent,
+        call(
+            &w.person,
+            "control-plane::channels::test",
+            json!({ "channel": "slack" }),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(forbidden(&error), "{error}");
+}
+
+#[tokio::test]
+async fn each_channel_row_has_a_state_and_what_its_worker_says() {
+    let Some(w) = world().await else { return };
+    let list = || async {
+        call(&w.person, "control-plane::channels::list", json!({}))
+            .await
+            .unwrap()
+    };
+    let listed = list().await;
+    let slack = row(&listed, "slack");
+    assert_eq!(slack["state"], "not_linked");
+    assert_eq!(slack["account"], "Acme");
+    assert_eq!(slack["window"], json!({ "open": true, "until": 9 }));
+    assert_eq!(
+        row(&listed, "email")["state"],
+        "not_linked",
+        "no status function: what is known"
+    );
+    assert!(row(&listed, "email")["account"].is_null());
+    w.pair("slack", "U1").await;
+    assert_eq!(row(&list().await, "slack")["state"], "off");
+    w.set("slack", json!({ "enabled": true })).await.unwrap();
+    assert_eq!(row(&list().await, "slack")["state"], "on");
+    w.put(job("a", None)).await;
+    w.slack_seen.lock().unwrap().mode = "fail".into();
+    w.raise(item("ap", "approval", "a")).await;
+    until(10, || async {
+        (row(&list().await, "slack")["state"] == "error").then_some(())
+    })
+    .await
+    .expect("error after a failed delivery");
+    w.slack_seen.lock().unwrap().status = "not_ready".into();
+    assert_eq!(row(&list().await, "slack")["state"], "not_set_up");
+    w.slack_seen.lock().unwrap().status = "fail".into();
+    assert_eq!(row(&list().await, "slack")["state"], "disconnected");
+}
+
+#[tokio::test]
+async fn a_refused_sender_is_marked_the_answer_names_its_account_and_only_that_channel_hears_it() {
+    let Some(w) = world().await else { return };
+    w.put(job("a", None)).await;
+    for channel in ["slack", "email"] {
+        w.set(channel, json!({ "enabled": true, "level": "answer" }))
+            .await
+            .unwrap();
+        w.pair(channel, "U1").await;
+    }
+    w.raise(item("q", "question", "a")).await;
+    w.raise(item("ap", "approval", "a")).await;
+    let got = w.delivered("slack", 2).await;
+    w.delivered("email", 2).await;
+    let of = |kind: &str| {
+        got.iter()
+            .find(|r| r.item.kind == kind)
+            .unwrap()
+            .item
+            .item_ref
+            .clone()
+    };
+    let stranger = w
+        .reply("slack", &of("approval"), "approve", None, "U9", true)
+        .await;
+    assert_eq!(reason(&stranger), "wrong_sender");
+    let marked = until(10, || async {
+        w.item("ap").await["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["channel"] == "slack")
+            .and_then(|d| d["refused_at"].as_i64())
+    })
+    .await;
+    assert!(marked.is_some_and(|at| at > 0));
+    let out = ReplyInput {
+        option_index: Some(5),
+        ..ReplyInput::default()
+    };
+    let refused = w
+        .reply("slack", &of("question"), "answer", Some(out), "U1", true)
+        .await;
+    assert_eq!(reason(&refused), "invalid_input");
+    let second = ReplyInput {
+        option_index: Some(1),
+        ..ReplyInput::default()
+    };
+    let applied = w
+        .reply("slack", &of("question"), "answer", Some(second), "U1", true)
+        .await;
+    assert_eq!(applied["result"], "applied", "{applied}");
+    assert_eq!(
+        w.responds
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .input
+            .as_ref()
+            .unwrap()["option"],
+        "dev"
+    );
+    let mut closed = item("q", "question", "a");
+    closed.state = AttentionState::Resolved;
+    closed.resolved_by =
+        Some(json!({ "origin": "channel", "actor": { "type": "user", "id": "slack" } }));
+    w.raise(closed).await;
+    let said = until(10, || async {
+        w.slack_seen
+            .lock()
+            .unwrap()
+            .withdrawn
+            .iter()
+            .find(|r| r.item_ref == of("question"))
+            .cloned()
+    })
+    .await
+    .expect("slack was told");
+    assert_eq!(said.answer.as_deref(), Some("dev"));
+    let heard = until(10, || async {
+        let mail: Vec<_> = w.email_seen.lock().unwrap().withdrawn.clone();
+        mail.into_iter().find(|r| r.resolved_in == "slack")
+    })
+    .await
+    .expect("email was told");
+    assert_eq!(
+        heard.answer, None,
+        "only the channel where it was answered gets the text"
+    );
+    let shown = w.item("q").await;
+    assert_eq!(shown["resolved_by"]["channel"], "slack");
+    assert_eq!(shown["resolved_by"]["account"], "@U1");
 }

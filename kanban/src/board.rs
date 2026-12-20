@@ -940,6 +940,8 @@ pub struct CreateTicketInput {
     /// Release (id or name).
     pub release: Option<String>,
     pub actor: Option<String>,
+    /// The origin of the call that creates the ticket (`iii.started_from`).
+    pub started_from: Option<String>,
 }
 
 pub fn create_ticket(
@@ -991,6 +993,7 @@ pub fn create_ticket(
         updated_at: at.to_string(),
         deleted_at: None,
         created_by: actor.clone(),
+        started_from: input.started_from.clone(),
         comments: Vec::new(),
         activity: Vec::new(),
     };

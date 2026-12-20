@@ -139,6 +139,42 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
             crate::chat::open_for_person(&ctx, req).await
         },
     );
+    register(
+        iii,
+        ctx,
+        "chat::get",
+        "The scope of a conversation, by its session id; null for one without a scope.",
+        |ctx, req: crate::chat::ChatGetRequest| {
+            let scope = read_scope(ctx);
+            crate::chat::get(&ctx.store, &req, scope.as_ref())
+        },
+    );
+    register(
+        iii,
+        ctx,
+        "summary::seen",
+        "Marks the briefing as seen: the next `since_last_look` starts now. People only.",
+        |ctx, _: crate::summary::SeenRequest| crate::summary::seen(ctx),
+    );
+    register_async(
+        iii,
+        ctx,
+        "activities::origin",
+        "Where an activity's work came from, with a link back to it for a root.",
+        |ctx, req: crate::origin::OriginRequest| async move {
+            let scope = read_scope(&ctx);
+            crate::origin::origin(&ctx, req, scope).await
+        },
+    );
+    register_async(
+        iii,
+        ctx,
+        "federation::others",
+        "How many other machines the person has and how many need them, from iii cloud. Only the iii-cloud worker.",
+        |ctx, req: crate::federation::others::OthersRequest| async move {
+            crate::federation::others::others(&ctx, req).await
+        },
+    );
 }
 
 fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {

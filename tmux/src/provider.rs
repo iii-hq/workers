@@ -56,6 +56,9 @@ pub struct Seen {
     pub agent_id: String,
     /// Display name (`Claude Code`).
     pub label: String,
+    /// The session title the agent set on its pane; `None` for tmux's
+    /// default (the host name) or the agent's own name. Local only.
+    pub title: Option<String>,
     pub pid: u32,
     pub start_time: u64,
     pub state: AgentState,
@@ -90,6 +93,7 @@ pub fn seen_in(overview: &Overview, start_time_of: impl Fn(u32) -> Option<u64>) 
                     cwd: pane.cwd.clone(),
                     agent_id: agent.id.clone(),
                     label: agent.label.clone(),
+                    title: agent.title.clone(),
                     pid: agent.pid,
                     start_time,
                     state: agent.state,
@@ -140,8 +144,10 @@ pub fn state_of(state: AgentState) -> (ObservedState, Option<&'static str>) {
     }
 }
 
+/// `<label> · <pane title>`, else `<label> · <session:window.pane>`. Local only.
 fn name_of(seen: &Seen) -> String {
-    format!("{} {}", seen.label, seen.position)
+    let what = seen.title.as_deref().unwrap_or(&seen.position);
+    format!("{} · {}", seen.label, what)
 }
 
 /// The record of an agent, as it is now. `created_at` is kept by the caller
@@ -641,7 +647,7 @@ mod tests {
         let record = record_of("ns", &seen, Some("proj"), 9);
         assert_eq!(record.id, "ns:tmux:terminal.agent:%5-42-420");
         assert_eq!(record.management, Management::Observed);
-        assert_eq!(record.name, "Claude Code work:2.1");
+        assert_eq!(record.name, "Claude Code · secret title");
         assert_eq!(record.label, "Terminal agent");
         assert_eq!(record.context.started_from.as_deref(), Some("terminal"));
         assert_eq!(record.context.project_id.as_deref(), Some("proj"));
@@ -654,8 +660,25 @@ mod tests {
             })
         );
         let text = serde_json::to_string(&record).unwrap();
-        assert!(!text.contains("secret title"));
         assert!(!text.contains("/work/app"));
+    }
+
+    #[test]
+    fn the_name_is_the_pane_title_or_else_the_position() {
+        let titled = one(AgentState::Working);
+        assert_eq!(
+            record_of("ns", &titled, None, 1).name,
+            "Claude Code · secret title"
+        );
+        let mut untitled = titled.clone();
+        untitled.title = None;
+        assert_eq!(
+            record_of("ns", &untitled, None, 1).name,
+            "Claude Code · work:2.1"
+        );
+        // The item title keeps the position, never the pane title.
+        let item = attention_of(&record_of("ns", &titled, None, 1), &titled, 1);
+        assert_eq!(item.title, "Claude Code waits for you in work:2.1");
     }
 
     #[test]

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_activity::{
-    Authority, CommandRequest, CommandResponse, CommandStatus, Origin, ProcessIdentity, now_ms,
+    Authority, CommandRequest, CommandResponse, CommandStatus, MessageRequest, MessageResponse,
+    Origin, ProcessIdentity, now_ms,
 };
 use iii_sdk::{CallRequest, Error};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -27,6 +28,9 @@ type DbResult<T> = Result<T, StoreError>;
 
 const TERMINAL: &str = "('stopped','completed','failed')";
 const DESTRUCTIVE: [&str; 4] = ["stop", "pause", "close", "restart"];
+/// Actions an agent may only propose (D65, D74): its preview is a card, and
+/// only the person's click runs it.
+const PERSON_RUNS: [&str; 2] = ["message", "start"];
 
 fn remote(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
@@ -251,6 +255,16 @@ pub fn plan(
             "Only a person can adopt an activity.".into(),
         ));
     }
+    if action == "start" {
+        return plan_start(scope, request, args);
+    }
+    if action == "message"
+        && args["text"]
+            .as_str()
+            .is_none_or(|text| text.trim().is_empty())
+    {
+        return Err(PlanError::Invalid("Write the message.".into()));
+    }
     let agent_root = (authority.origin == Origin::Agent)
         .then(|| authority.actor.activity_id.clone())
         .flatten();
@@ -278,6 +292,14 @@ pub fn plan(
             }
             if infos.is_empty() && request.target["activity_id"].is_string() {
                 return Ok(None);
+            }
+            // A message goes to the one activity named, never to its children.
+            if action == "message" {
+                let named = request.target["activity_id"].as_str().unwrap_or_default();
+                infos.retain(|i| i.id == named);
+                if infos.is_empty() {
+                    return Ok(None);
+                }
             }
             let set: HashSet<String> = infos.iter().map(|i| i.id.clone()).collect();
             let mut candidates: Vec<Info> = Vec::new();
@@ -377,6 +399,50 @@ pub fn plan(
     })
 }
 
+/// `start` names a project, not activities: nothing is selected, the kind and
+/// the input ride in `args`, and the run takes the path of `work::start`.
+fn plan_start(
+    scope: Option<&Scope>,
+    request: &PreviewRequest,
+    args: Value,
+) -> Result<Plan, PlanError> {
+    let Some(project) = request.target["project_id"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+    else {
+        return Err(PlanError::Invalid(
+            "Name the project to start work in.".into(),
+        ));
+    };
+    if args["ticket_id"].as_str().is_none()
+        && args["kind"].as_str().is_none_or(|kind| kind.is_empty())
+    {
+        return Err(PlanError::Invalid("Name the kind of work to start.".into()));
+    }
+    if let Some(scope) = scope
+        && !scope.allows(Some(project), args["kind"].as_str().unwrap_or_default())
+    {
+        return Err(PlanError::NotFound);
+    }
+    let canonical = json!({ "action": "start", "target": request.target, "args": args });
+    let plan_hash = Sha256::digest(canonical.to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Ok(Plan {
+        action: "start".into(),
+        target: request.target.clone(),
+        include_shared: false,
+        args,
+        will_apply: vec![],
+        kept_shared: vec![],
+        impacted: vec![],
+        skipped: vec![],
+        requires_approval: false,
+        plan_hash,
+    })
+}
+
 impl Plan {
     /// What the activities the command touches hold in memory, as measured; `null`
     /// when none was (no `system` worker, or nothing sampled yet).
@@ -388,7 +454,7 @@ impl Plan {
     pub fn to_json(&self, preview_id: &str, expires_at: i64, authority: &Authority) -> Value {
         json!({
             "preview_id": preview_id, "plan_hash": self.plan_hash, "expires_at": expires_at,
-            "action": self.action, "target": self.target,
+            "action": self.action, "target": self.target, "args": self.args,
             "counts": { "will_apply": self.will_apply.len(), "kept_shared": self.kept_shared.len(),
                         "impacted": self.impacted.len(), "skipped": self.skipped.len() },
             "will_apply": self.will_apply.iter().map(Info::item).collect::<Vec<_>>(),
@@ -479,11 +545,15 @@ fn store_preview(
     Ok(response)
 }
 
-/// The same requester: a person is a person, an agent is its session.
+/// The same requester: a person is a person, an agent is its session. The
+/// person also runs what an agent proposed (a card in the chat, D65): the plan
+/// is computed again with the person's authority.
 fn same_requester(stored: &Authority, now: &Authority) -> bool {
-    stored.origin == now.origin
+    let same = stored.origin == now.origin
         && stored.actor.kind == now.actor.kind
-        && stored.actor.session_id == now.actor.session_id
+        && stored.actor.session_id == now.actor.session_id;
+    let card = stored.origin == Origin::Agent && now.origin == Origin::Local;
+    same || card
 }
 
 pub fn command_json(conn: &Connection, id: &str) -> rusqlite::Result<Option<Value>> {
@@ -572,6 +642,12 @@ pub async fn execute_as(
     }
     let body: Value = serde_json::from_str(&stored.2).map_err(db)?;
     let original: PreviewRequest = serde_json::from_value(body["request"].clone()).map_err(db)?;
+    if PERSON_RUNS.contains(&original.action.as_str()) && authority.origin != Origin::Local {
+        return Err(remote(
+            "forbidden",
+            "Only the person runs this: it waits as a card for their click.",
+        ));
+    }
     // Recompute: if the plan changed, the person decides again.
     let fresh = plan(&ctx.store, &authority, scope.as_ref(), &original).map_err(plan_error)?;
     if fresh.plan_hash != stored.1 {
@@ -733,13 +809,100 @@ async fn call(
 }
 
 pub(crate) fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Option<String> {
+    manifest_function(ctx, namespace, provider, "command")
+}
+
+/// A function the connected provider's manifest names under `key`.
+fn manifest_function(ctx: &Ctx, namespace: &str, provider: &str, key: &str) -> Option<String> {
     ctx.store
         .with_conn(|c| rows::provider_get(c, namespace, provider))
         .ok()
         .flatten()
         .filter(|p| p.status == "connected")
         .and_then(|p| p.manifest)
-        .and_then(|m| m["command"].as_str().map(str::to_owned))
+        .and_then(|m| m[key].as_str().map(str::to_owned))
+}
+
+/// `message`: the provider's own `message` function, once per command.
+async fn message(
+    ctx: &Ctx,
+    command_id: &str,
+    item: &Info,
+    plan: &Plan,
+    authority: &Authority,
+) -> Value {
+    let unavailable = |item: &Info| {
+        result(
+            item,
+            "refused",
+            Some("provider_unavailable"),
+            Some("Its harness is disconnected. Nothing was sent."),
+        )
+    };
+    let Some(function_id) = manifest_function(ctx, &item.namespace, &item.provider, "message")
+    else {
+        return unavailable(item);
+    };
+    let request = MessageRequest {
+        external_id: item.external_id.clone(),
+        message_id: command_id.to_owned(),
+        text: plan.args["text"].as_str().unwrap_or_default().to_owned(),
+        by: authority.clone(),
+    };
+    match call(
+        ctx,
+        &function_id,
+        serde_json::to_value(&request).unwrap_or_default(),
+        30_000,
+    )
+    .await
+    {
+        Ok(answer) => match serde_json::from_value::<MessageResponse>(answer) {
+            Ok(MessageResponse {
+                status: CommandStatus::Completed | CommandStatus::Accepted,
+                ..
+            }) => result(item, "completed", None, None),
+            Ok(response) => result(
+                item,
+                "refused",
+                response.reason.as_deref().or(Some("refused")),
+                None,
+            ),
+            Err(_) => result(item, "failed", Some("bad_response"), None),
+        },
+        Err(Error::Remote { code, .. }) if code == "function_not_found" => unavailable(item),
+        Err(error) => result(
+            item,
+            "failed",
+            Some("call_failed"),
+            Some(&error.to_string()),
+        ),
+    }
+}
+
+/// `start`: the path of `work::start`, run as the person who clicked.
+async fn start(ctx: &Arc<Ctx>, plan: &Plan) -> Value {
+    let request = crate::work::WorkStartRequest {
+        project_id: plan.target["project_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        kind: plan.args["kind"].as_str().unwrap_or_default().to_owned(),
+        input: plan.args.get("input").cloned().unwrap_or_else(|| json!({})),
+        ticket_id: plan.args["ticket_id"].as_str().map(str::to_owned),
+    };
+    match crate::work::start(ctx, request).await {
+        Ok(started) => json!({
+            "activity_id": started.activity_id, "status": started.status.unwrap_or_else(|| "accepted".into()),
+            "reason": null, "message": null, "command_id": started.command_id,
+        }),
+        Err(Error::Remote { code, message, .. }) => json!({
+            "activity_id": null, "status": "refused", "reason": code, "message": message,
+        }),
+        Err(error) => json!({
+            "activity_id": null, "status": "failed", "reason": "call_failed", "message": error.to_string(),
+        }),
+    }
 }
 
 /// A stop that goes through `system::processes::stop` (§4.7).
@@ -839,6 +1002,9 @@ async fn dispatch_one(
             ),
         };
     }
+    if plan.action == "message" {
+        return message(ctx, command_id, item, plan, authority).await;
+    }
     let Some(function_id) = command_function(ctx, &item.namespace, &item.provider) else {
         return result(
             item,
@@ -932,6 +1098,14 @@ async fn completed(ctx: &Ctx, command_id: &str, status: &str, origin: &str) {
 /// Runs a plan: identity check, leaves to root, results, settle.
 pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Authority) {
     let origin = origin_str(authority.origin);
+    if plan.action == "start" {
+        // `start` may delegate a ticket, which runs a command of its own.
+        let results = vec![Box::pin(start(ctx, plan)).await];
+        let status = overall(&results);
+        save(ctx, command_id, status, &results);
+        completed(ctx, command_id, status, origin).await;
+        return;
+    }
     if plan.action == "adopt" {
         let results = adopt(ctx, plan);
         let status = overall(&results);
@@ -1571,5 +1745,102 @@ mod tests {
         assert!(reached("stop", "completed") && !reached("stop", "running"));
         assert!(reached("pause", "paused") && !reached("pause", "running"));
         assert_eq!(desired_for("close"), Some("stopped"));
+    }
+
+    #[test]
+    fn a_message_goes_to_the_one_activity_named_and_needs_text() {
+        let store = Store::open_in_memory().unwrap();
+        put(
+            &store,
+            "s",
+            None,
+            r#"["message","stop"]"#,
+            "running",
+            "managed",
+            "p",
+        );
+        put(
+            &store,
+            "child",
+            Some("s"),
+            r#"["message"]"#,
+            "running",
+            "managed",
+            "p",
+        );
+        let person = Authority::local_user();
+        let mut asked = request("message", json!({ "activity_id": "s" }));
+        assert!(matches!(
+            plan(&store, &person, None, &asked),
+            Err(PlanError::Invalid(_))
+        ));
+        asked.args = Some(json!({ "text": "Rebase first" }));
+        let planned = plan(&store, &person, None, &asked).unwrap();
+        assert_eq!(ids(&planned.will_apply), vec!["s"]);
+        asked.target = json!({ "activity_id": "child" });
+        assert_eq!(
+            ids(&plan(&store, &person, None, &asked).unwrap().will_apply),
+            vec!["child"]
+        );
+    }
+
+    #[test]
+    fn start_names_a_project_and_a_kind_and_selects_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        put(
+            &store,
+            "busy",
+            None,
+            r#"["stop"]"#,
+            "running",
+            "managed",
+            "p",
+        );
+        let person = Authority::local_user();
+        let mut asked = request("start", json!({ "project_id": "p" }));
+        assert!(matches!(
+            plan(&store, &person, None, &asked),
+            Err(PlanError::Invalid(_))
+        ));
+        asked.args = Some(json!({ "kind": "agent.session", "input": { "message": "Docs" } }));
+        let planned = plan(&store, &person, None, &asked).unwrap();
+        assert!(
+            planned.will_apply.is_empty(),
+            "the project's running work is untouched"
+        );
+        assert!(!planned.requires_approval);
+        let ticket = request("start", json!({ "project_id": "p" }));
+        let ticket = PreviewRequest {
+            args: Some(json!({ "ticket_id": "t1" })),
+            ..ticket
+        };
+        assert!(
+            plan(&store, &person, None, &ticket).is_ok(),
+            "a ticket needs no kind"
+        );
+        let elsewhere = Scope::project(Some("other".into()));
+        assert!(matches!(
+            plan(&store, &agent("s"), Some(&elsewhere), &asked),
+            Err(PlanError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn the_person_runs_an_agents_card_and_nobody_else_runs_anothers_preview() {
+        let person = Authority::local_user();
+        let agent = agent("s");
+        assert!(same_requester(&person, &person));
+        assert!(same_requester(&agent, &agent));
+        assert!(
+            same_requester(&agent, &person),
+            "the person clicks the card"
+        );
+        assert!(
+            !same_requester(&person, &agent),
+            "an agent never runs the person's preview"
+        );
+        let mut other = agent.clone();
+        other.actor.session_id = Some("s2".into());
+        assert!(!same_requester(&agent, &other));
     }
 }

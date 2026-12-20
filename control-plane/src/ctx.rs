@@ -24,6 +24,8 @@ pub struct Ctx {
     pub channels: crate::channels::State,
     /// What the chat through iii cloud keeps (company view §3).
     pub chat: crate::federation::chat::State,
+    /// The person's other machines, as iii cloud last counted them.
+    pub others: crate::federation::others::State,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -54,6 +56,7 @@ impl Ctx {
                 federation: crate::federation::State::default(),
                 channels: crate::channels::State::default(),
                 chat: crate::federation::chat::State::default(),
+                others: crate::federation::others::State::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,

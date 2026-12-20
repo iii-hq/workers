@@ -221,12 +221,12 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
 
     let page = eventually("six agents in their states", &w, |page| {
         let states: Vec<(&str, ObservedState)> = [
-            ("Claude Code cw:", ObservedState::Running),
-            ("Claude Code cp:", ObservedState::Waiting),
-            ("Claude Code ci:", ObservedState::Completed),
-            ("Codex xw:", ObservedState::Running),
-            ("Codex xp:", ObservedState::Waiting),
-            ("Codex xi:", ObservedState::Completed),
+            ("Claude Code · cw:", ObservedState::Running),
+            ("Claude Code · cp:", ObservedState::Waiting),
+            ("Claude Code · ci:", ObservedState::Completed),
+            ("Codex · xw:", ObservedState::Running),
+            ("Codex · xp:", ObservedState::Waiting),
+            ("Codex · xi:", ObservedState::Completed),
         ]
         .into();
         states
@@ -255,7 +255,7 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
 
     // The folder of the pane picks the project; a pane elsewhere has none.
     assert_eq!(
-        named(&page, "Claude Code cw:")
+        named(&page, "Claude Code · cw:")
             .unwrap()
             .context
             .project_id
@@ -263,13 +263,16 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
         Some("project-1")
     );
     assert_eq!(
-        named(&page, "Claude Code cp:").unwrap().context.project_id,
+        named(&page, "Claude Code · cp:")
+            .unwrap()
+            .context
+            .project_id,
         None
     );
 
     // Only the agents that wait have an item, and it opens their pane.
     assert_eq!(page.attention.len(), 2);
-    for name in ["Claude Code cp:", "Codex xp:"] {
+    for name in ["Claude Code · cp:", "Codex · xp:"] {
         let record = named(&page, name).unwrap();
         assert_eq!(record.reason.as_deref(), Some("waiting_in_terminal"));
         let item = item_of(&page, record).expect("an item for the waiting agent");
@@ -285,10 +288,10 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
         );
     }
     for name in [
-        "Claude Code cw:",
-        "Claude Code ci:",
-        "Codex xw:",
-        "Codex xi:",
+        "Claude Code · cw:",
+        "Claude Code · ci:",
+        "Codex · xw:",
+        "Codex · xi:",
     ] {
         assert!(item_of(&page, named(&page, name).unwrap()).is_none());
     }
@@ -318,7 +321,7 @@ async fn the_session_file_of_claude_code_wins_over_a_quiet_screen() {
     .await;
 
     let idle = eventually("the idle agent", &w, |page| {
-        named(page, "Claude Code quiet:")
+        named(page, "Claude Code · quiet:")
             .filter(|a| a.observed_state == ObservedState::Completed)
             .cloned()
     })
@@ -335,7 +338,7 @@ async fn the_session_file_of_claude_code_wins_over_a_quiet_screen() {
     )
     .unwrap();
     let waiting = eventually("the session file to ask for the person", &w, |page| {
-        let record = named(page, "Claude Code quiet:")?;
+        let record = named(page, "Claude Code · quiet:")?;
         (record.observed_state == ObservedState::Waiting)
             .then(|| (record.clone(), item_of(page, record).cloned()))
     })
@@ -353,7 +356,7 @@ async fn the_session_file_of_claude_code_wins_over_a_quiet_screen() {
     )
     .unwrap();
     eventually("the item to close", &w, |page| {
-        let record = named(page, "Claude Code quiet:")?;
+        let record = named(page, "Claude Code · quiet:")?;
         (record.observed_state == ObservedState::Completed && page.attention.is_empty())
             .then_some(())
     })
@@ -383,7 +386,7 @@ async fn a_new_process_in_a_pane_is_another_activity_and_the_old_one_stops() {
     )
     .await;
     let first = eventually("the agent", &w, |page| {
-        named(page, "Claude Code gone:").cloned()
+        named(page, "Claude Code · gone:").cloned()
     })
     .await;
     assert_eq!(first.observed_state, ObservedState::Waiting);
@@ -419,7 +422,7 @@ async fn a_new_process_in_a_pane_is_another_activity_and_the_old_one_stops() {
     )
     .await;
     let second = eventually("the new agent", &w, |page| {
-        named(page, "Claude Code again:").cloned()
+        named(page, "Claude Code · again:").cloned()
     })
     .await;
     assert_ne!(second.external_id, first.external_id);

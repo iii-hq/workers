@@ -416,6 +416,8 @@ fn forbidden_unprefixed_step(
             | "control-plane::work::start"
             | "control-plane::chat::open"
             | "control-plane::federation::chat_keys"
+            | "control-plane::federation::others"
+            | "control-plane::summary::seen"
             | "system::processes::stop"
     ) || function_id.starts_with("control-plane::channels::")
         || ACTIVITY_PROVIDER_LEAVES

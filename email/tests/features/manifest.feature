@@ -13,7 +13,7 @@ Feature: --manifest emits the registry payload
 
   Scenario: the manifest lists every function id
     When I run `email --manifest`
-    Then the manifest lists exactly 11 functions
+    Then the manifest lists exactly 12 functions
     And  the manifest lists the function "email::send"
     And  the manifest lists the function "email::accounts::list"
     And  the manifest lists the function "email::list"
@@ -24,6 +24,7 @@ Feature: --manifest emits the registry payload
     And  the manifest lists the function "email::attachment::get"
     And  the manifest lists the function "email::attention::deliver"
     And  the manifest lists the function "email::attention::withdraw"
+    And  the manifest lists the function "email::attention::status"
     And  the manifest lists the function "email::on-new-mail"
 
   Scenario: the manifest declares email::on-new-mail as a private function
