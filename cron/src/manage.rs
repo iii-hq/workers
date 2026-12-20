@@ -13,7 +13,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
-use crate::keeper::{Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, Written};
+use crate::keeper::{
+    ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Written,
+};
 use crate::log::{Hour, Run, RunStatus, Totals};
 use crate::schedules::{Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
 
@@ -63,12 +65,16 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
      one in code or from a chat, runs are the ticks sent since the worker started (status \
      'sent'): they do not say how it went.";
 
-pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, name, \
-     run }. Observe it; only the cron worker calls it.";
+pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
+     status, scheduled_at?, started_at?, took_ms?, late?, count?, until? } }. One without \
+     scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
+     schedule's name, why a run failed or the chat it went to: read those with \
+     cron::schedules::get and cron::runs::list. Only the cron worker calls it.";
 
 pub const ON_SCHEDULE_CHANGED_DESCRIPTION: &str = "A schedule was made, changed or deleted: { change: 'created' | 'updated' | 'paused' | \
-     'resumed' | 'deleted', id, revision? }, or { change: 'ready' } once the saved ones were read. \
-     Observe it; only the cron worker calls it.";
+     'resumed' | 'deleted', id, revision?, enabled?, next_at? }, or { change: 'ready' } once the \
+     saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
+     cron::schedules::get. Only the cron worker calls it.";
 
 const DEFAULT_RUNS: usize = 50;
 const MAX_RUNS: usize = 200;
@@ -265,25 +271,6 @@ pub struct RunsResponse {
     /// Where the next page starts. Absent on the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
-}
-
-/// [`ON_RUN_FN`]'s event.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct RunEvent {
-    pub schedule_id: String,
-    pub name: String,
-    pub run: Run,
-}
-
-/// [`ON_SCHEDULE_CHANGED_FN`]'s event.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ChangeEvent {
-    /// `created`, `updated`, `paused`, `resumed`, `deleted`, or `ready`.
-    pub change: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<u64>,
 }
 
 impl From<Refusal> for Error {

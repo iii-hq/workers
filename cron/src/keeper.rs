@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -27,12 +28,39 @@ use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
 use crate::definition::{Authority, Definition, Missed, Overlap, Refusal, Wanted};
 use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
-use crate::log::{Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
+use crate::log::{Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus};
 use crate::records::{RUNS, Records, SCHEDULES, Unavailable};
 use crate::schedules::Store;
 
 pub const ON_RUN_FN: &str = "cron::on-run";
 pub const ON_SCHEDULE_CHANGED_FN: &str = "cron::on-schedule-changed";
+
+/// [`ON_RUN_FN`]'s event. Any worker, and any agent, may observe the two: they
+/// carry ids, times and states, and no name, text, input or chat. Whoever may
+/// see those reads them.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RunEvent {
+    pub schedule_id: String,
+    pub run: RunNews,
+}
+
+/// [`ON_SCHEDULE_CHANGED_FN`]'s event, under the same rule.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeEvent {
+    /// `created`, `updated`, `paused`, `resumed`, `deleted`, or `ready`.
+    pub change: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A saved one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// A saved one's, while there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Its next fire, epoch ms. Absent when there is none to come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
+}
 
 /// The longest sleep between two looks at the wall clock: a computer that
 /// slept wakes up to another time.
@@ -237,6 +265,14 @@ impl Entry {
             && at > definition.armed_at
             && definition.expires_at.is_none_or(|expires| at < expires)
             && definition.max_fires.is_none_or(|max| log.fired < max)
+    }
+
+    /// Its next fire, if it has one to come.
+    fn next_at(&self) -> Option<i64> {
+        let definition = self.definition();
+        let next = definition.cadence().ok()?.next(Utc::now())?;
+        let at = next.timestamp_millis();
+        self.expects(&definition, &self.log(), at).then_some(at)
     }
 }
 
@@ -494,7 +530,10 @@ impl Keeper {
                 retry.wait().await;
             }
             lock(&self.standing).store = Store::Ready;
-            self.changed("ready", None);
+            self.tell(ChangeEvent {
+                change: "ready".to_string(),
+                ..ChangeEvent::default()
+            });
             self.lost.notified().await;
         }
     }
@@ -960,7 +999,7 @@ impl Keeper {
         let entry = Entry::new(definition, value, log, Value::Null);
         self.insert(entry.clone());
         self.keep_time(&entry);
-        self.changed("created", Some(&entry.definition()));
+        self.changed("created", &entry);
         Ok(Written {
             kept: entry.kept(),
             durable: swap.durable,
@@ -1035,7 +1074,7 @@ impl Keeper {
                     self.release(replaced);
                 }
             }
-            self.changed(what, Some(&entry.definition()));
+            self.changed(what, &entry);
             return Ok(Written {
                 kept: entry.kept(),
                 durable: swap.durable,
@@ -1064,7 +1103,12 @@ impl Keeper {
         };
         let refusal = broken.refusal();
         lock(&self.broken).insert(entry.id.clone(), broken);
-        self.emit_change("updated", Some(&entry.id), None);
+        self.tell(ChangeEvent {
+            change: "updated".to_string(),
+            id: Some(entry.id.clone()),
+            enabled: Some(false),
+            ..ChangeEvent::default()
+        });
         Err(refusal)
     }
 
@@ -1097,7 +1141,7 @@ impl Keeper {
                         self.forget(entry);
                     }
                 } else if !same && self.adopt(entry, stored).is_ok() {
-                    self.changed("updated", Some(&entry.definition()));
+                    self.changed("updated", entry);
                 }
                 return;
             }
@@ -1193,7 +1237,11 @@ impl Keeper {
             if let Some(authority) = broken.authority() {
                 self.release(&authority);
             }
-            self.emit_change("deleted", Some(&broken.id), None);
+            self.tell(ChangeEvent {
+                change: "deleted".to_string(),
+                id: Some(broken.id.clone()),
+                ..ChangeEvent::default()
+            });
             // What stays here is cleared when the records are read again.
             if let Ok(runs) = self.records.get(RUNS, &broken.id).await
                 && !runs.is_null()
@@ -1213,7 +1261,7 @@ impl Keeper {
         if let Some(authority) = &definition.authority {
             self.release(authority);
         }
-        self.changed("deleted", Some(&definition));
+        self.changed("deleted", entry);
         let keeper = self.clone();
         let entry = entry.clone();
         tokio::spawn(async move {
@@ -1290,10 +1338,11 @@ impl Keeper {
     // ── Events ────────────────────────────────────────────────────────────
 
     fn ran(&self, entry: &Entry, run: &Run) {
-        self.bus.emit(
-            ON_RUN_FN,
-            json!({ "schedule_id": entry.id, "name": entry.definition().name, "run": run }),
-        );
+        let event = RunEvent {
+            schedule_id: entry.id.clone(),
+            run: RunNews::from(run),
+        };
+        self.bus.emit(ON_RUN_FN, json!(event));
     }
 
     /// An observer of `cron::on-tick`, which is a schedule too, came or went.
@@ -1309,23 +1358,19 @@ impl Keeper {
         });
     }
 
-    fn changed(&self, change: &'static str, definition: Option<&Definition>) {
-        self.emit_change(
-            change,
-            definition.map(|definition| definition.id.as_str()),
-            definition.map(|definition| definition.revision),
-        );
+    fn changed(&self, change: &str, entry: &Entry) {
+        let definition = entry.definition();
+        self.tell(ChangeEvent {
+            change: change.to_string(),
+            id: Some(entry.id.clone()),
+            revision: Some(definition.revision),
+            enabled: (!entry.is_deleted()).then_some(definition.enabled),
+            next_at: entry.next_at(),
+        });
     }
 
-    fn emit_change(&self, change: &'static str, id: Option<&str>, revision: Option<u64>) {
-        let mut event = json!({ "change": change });
-        if let Some(id) = id {
-            event["id"] = json!(id);
-        }
-        if let Some(revision) = revision {
-            event["revision"] = json!(revision);
-        }
-        self.bus.emit(ON_SCHEDULE_CHANGED_FN, event);
+    fn tell(&self, event: ChangeEvent) {
+        self.bus.emit(ON_SCHEDULE_CHANGED_FN, json!(event));
     }
 }
 

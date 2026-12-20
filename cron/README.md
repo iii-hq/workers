@@ -232,10 +232,18 @@ once says so by its own means, or is run again by hand.
 (`store_method: in_memory`): the schedules end with it. A State from before it
 could say so is taken for a durable one when it accepts a durable write.
 
-**Live.** `cron::on-run` (`{ schedule_id, name, run }`, at the start and the end
-of a run, and for what was skipped or missed) and `cron::on-schedule-changed`
-(`{ change, id?, revision? }`; also when an observer of `cron::on-tick` comes or
-goes) are private functions to observe.
+**Live.** Two private functions to observe:
+
+| Event | When | What it carries |
+|---|---|---|
+| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, late?, count?, until? } }`. One without `scheduled_at` was asked for by hand. |
+| `cron::on-schedule-changed` | A schedule is made, changed or deleted, an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at? }` |
+
+Anybody may observe them, an agent too ("tell me when the backup fails"), so
+they carry ids, times and states only. Details are read, not pushed: the name
+and the target with `cron::schedules::get`, why a run failed and the chat it
+went to with `cron::runs::list`. Filter them to hear of less:
+`{ 'input.schedule_id': { $eq: id }, 'input.run.status': { $eq: 'failed' } }`.
 
 **Agents.** A schedule fires long after whoever made it left. One an agent makes
 from its turn carries an `authority: { via: 'harness', grant }` that the harness

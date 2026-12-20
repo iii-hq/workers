@@ -84,6 +84,49 @@ pub struct Run {
     pub until: Option<i64>,
 }
 
+/// A run as its event tells it, to whoever observes: when it was, and how it
+/// ended. Why it did not go well, and the chat it went to, are for who reads
+/// `cron::runs::list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunNews {
+    /// Also the id of the run's trace.
+    pub id: String,
+    pub status: RunStatus,
+    /// Epoch ms. Absent for a run asked for by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<i64>,
+    /// Epoch ms. Absent when it did not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// From its start to its end. Absent while it is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<u64>,
+    /// The one run made on return for the fires that were missed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
+    /// How many fires this stands for, when more than one was missed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// The last of them, epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+impl From<&Run> for RunNews {
+    fn from(run: &Run) -> Self {
+        Self {
+            id: run.id.clone(),
+            status: run.status,
+            scheduled_at: run.scheduled_at,
+            started_at: run.started_at,
+            took_ms: run.took_ms,
+            late: run.late,
+            count: run.count,
+            until: run.until,
+        }
+    }
+}
+
 impl Run {
     pub fn new(id: String, status: RunStatus, scheduled_at: Option<i64>) -> Self {
         Self {

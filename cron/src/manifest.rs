@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::keeper::{ChangeEvent, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent};
 use crate::on_tick::{CronArgs, CronTick, ON_TICK_DESCRIPTION, ON_TICK_FN};
 use crate::{manage, schedules};
 
@@ -104,15 +105,12 @@ pub fn build_manifest() -> ModuleManifest {
             ),
             FunctionManifest {
                 private: true,
-                ..function::<manage::RunEvent, manage::RunEvent>(
-                    crate::keeper::ON_RUN_FN,
-                    manage::ON_RUN_DESCRIPTION,
-                )
+                ..function::<RunEvent, RunEvent>(ON_RUN_FN, manage::ON_RUN_DESCRIPTION)
             },
             FunctionManifest {
                 private: true,
-                ..function::<manage::ChangeEvent, manage::ChangeEvent>(
-                    crate::keeper::ON_SCHEDULE_CHANGED_FN,
+                ..function::<ChangeEvent, ChangeEvent>(
+                    ON_SCHEDULE_CHANGED_FN,
                     manage::ON_SCHEDULE_CHANGED_DESCRIPTION,
                 )
             },

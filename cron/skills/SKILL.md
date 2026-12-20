@@ -114,6 +114,11 @@ its runs went: `failed` and `blocked` carry the reason in `error`, and
 `interrupted` means nobody knows whether the target did its work: look before
 running it again.
 
+To be told when one fails, observe `cron::on-run` with the filters
+`{ "input.schedule_id": { "$eq": "<id>" }, "input.run.status": { "$eq": "failed" } }`.
+Its event says which run and when, not why: read the reason with
+`cron::runs::list`.
+
 ### See what is scheduled
 
 `cron::schedules::list {}` answers every schedule on the engine, the next to

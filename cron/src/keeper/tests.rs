@@ -969,6 +969,63 @@ async fn a_change_is_made_over_the_revision_it_was_read_at() {
     keeper.shutdown();
 }
 
+/// Any agent may observe the two events, whoever the schedule is of.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_events_say_ids_times_and_states_and_nothing_else() {
+    let secret = "s3cret";
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Err(("DENIED", secret)));
+    world.serves("harness::send", Duration::ZERO, Err(("DENIED", secret)));
+    let keeper = start(&world).await;
+    let named = Wanted {
+        name: Some(secret.to_string()),
+        target: calling(SYNC, json!({ "token": secret })),
+        ..wanted(HOURLY)
+    };
+    let called = create(&keeper, named.clone()).await;
+    let agent = json!({ "agent": { "prompt": secret, "session_id": secret, "model": secret } });
+    let woken = Wanted {
+        target: Some(serde_json::from_value(agent).unwrap()),
+        ..named
+    };
+    let woken = create(&keeper, woken).await;
+    for id in [&called, &woken] {
+        keeper.run_now(id, None).await.unwrap();
+        until("it failed", || log(&keeper, id).totals.failed == 1).await;
+        assert!(log(&keeper, id).latest.as_ref().unwrap().error.is_some());
+        keeper.pause(id).await.unwrap();
+        keeper.delete(id).await.unwrap();
+    }
+    let fields = |event: &Value| -> Vec<String> {
+        let fields = event.as_object().unwrap().keys();
+        fields.cloned().collect()
+    };
+    let runs = world.events_of(ON_RUN_FN);
+    assert_eq!(runs.len(), 4);
+    for (event, ended) in runs.iter().zip([false, true, false, true]) {
+        assert_eq!(fields(event), ["run", "schedule_id"]);
+        let expected: &[&str] = match ended {
+            false => &["id", "started_at", "status"],
+            true => &["id", "started_at", "status", "took_ms"],
+        };
+        assert_eq!(fields(&event["run"]), expected);
+    }
+    let changes = world.events_of(ON_SCHEDULE_CHANGED_FN);
+    for event in &changes {
+        let expected: &[&str] = match event["change"].as_str().unwrap() {
+            "ready" => &["change"],
+            "created" => &["change", "enabled", "id", "next_at", "revision"],
+            "paused" => &["change", "enabled", "id", "revision"],
+            "deleted" => &["change", "id", "revision"],
+            other => panic!("{other}"),
+        };
+        assert_eq!(fields(event), expected);
+    }
+    assert_eq!(changes.len(), 7);
+    assert!(!json!([runs, changes]).to_string().contains(secret));
+    keeper.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_schedule_leaves_nothing_and_stops() {
     let world = World::new();

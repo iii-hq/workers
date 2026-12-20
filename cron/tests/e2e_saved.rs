@@ -148,6 +148,7 @@ async fn a_saved_schedule_runs_and_says_how_it_went() {
     );
     let changes = serve(&acme, "acme::changed", Duration::ZERO, Value::Null);
     let ran = serve(&acme, "acme::ran", Duration::ZERO, Value::Null);
+    let failed = serve(&acme, "acme::failed", Duration::ZERO, Value::Null);
     ready(&live, &acme).await;
     for (event, target) in [
         ("cron::on-schedule-changed", "acme::changed"),
@@ -157,6 +158,12 @@ async fn a_saved_schedule_runs_and_says_how_it_went() {
         observer.ready().await.expect("the event is observed");
         std::mem::forget(observer);
     }
+
+    let only_failures = Source::function("cron::on-run")
+        .filters(json!({ "input.run.status": { "$eq": "failed" } }));
+    let observer = acme.observe(only_failures, "acme::failed");
+    observer.ready().await.expect("the event is observed");
+    std::mem::forget(observer);
 
     let created = call(
         &acme,
@@ -263,6 +270,45 @@ async fn a_saved_schedule_runs_and_says_how_it_went() {
         count(&ran) == 2
     })
     .await;
+    // Anybody may hear of them: not what the schedule is called, or calls.
+    for seen in changes.lock().unwrap().iter().chain(&*ran.lock().unwrap()) {
+        let told = event(&seen.input).to_string();
+        for secret in ["name", "target", "input", "acme"] {
+            assert!(!told.contains(secret), "{told}");
+        }
+    }
+    let ends = ran.lock().unwrap().clone();
+    let end = ends
+        .iter()
+        .map(|seen| event(&seen.input))
+        .find(|event| event["run"]["status"] == "ok")
+        .expect("the end of the run");
+    let took = &last["took_ms"];
+    let started = &last["started_at"];
+    assert_eq!(
+        end,
+        &json!({
+            "schedule_id": id,
+            "run": { "id": last["id"], "status": "ok", "started_at": started, "took_ms": took },
+        })
+    );
+    assert_eq!(count(&failed), 0, "its filter leaves the good ones out");
+    let mut gone = schedule("0 0 9 * * *");
+    gone["target"] = json!({ "function_id": "acme::gone" });
+    let gone = call(&acme, "cron::schedules::create", gone)
+        .await
+        .expect("create");
+    let gone = &gone["schedule"]["id"];
+    call(&acme, "cron::schedules::run", json!({ "id": gone }))
+        .await
+        .expect("run");
+    live.until("the failure was told", || async { count(&failed) == 1 })
+        .await;
+    let told = event(&failed.lock().unwrap()[0].input).clone();
+    assert_eq!(told["schedule_id"], *gone);
+    assert!(told["run"].get("error").is_none());
+    let history = runs(&acme, gone.as_str().unwrap()).await;
+    assert!(history["runs"][0]["error"].is_string());
 
     for (bad, code) in [
         (
