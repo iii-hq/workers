@@ -354,7 +354,7 @@ impl Log {
         Some(next)
     }
 
-    /// Whether older runs were dropped to keep the history short.
+    /// Whether older runs may have been dropped to keep the history short.
     pub fn is_full(&self) -> bool {
         self.runs.len() >= KEPT_RUNS
     }

@@ -11,6 +11,7 @@ pub mod manage;
 pub mod manifest;
 pub mod native_ui;
 pub mod on_tick;
+pub mod past;
 pub mod reader;
 pub mod records;
 pub mod scheduler;

@@ -26,6 +26,8 @@ const SECOND: Duration = Duration::seconds(1);
 /// Past the last match of an expression, a repeated hour can still bring some
 /// of its times back: how far to look for one.
 const REPEAT_HORIZON: Duration = Duration::days(2);
+/// Further than this, a fire is reached in one leap.
+const LEAP: Duration = Duration::days(5);
 
 /// An expression in a timezone.
 pub struct Cadence {
@@ -144,6 +146,11 @@ impl Cadence {
             * u64::from(self.schedule.seconds().count())
     }
 
+    /// And in an hour it fires in.
+    pub fn per_hour(&self) -> u64 {
+        u64::from(self.schedule.minutes().count()) * u64::from(self.schedule.seconds().count())
+    }
+
     /// The first fire after `after`.
     pub fn next(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         // One stretch between two clock changes at a time: from `stretch`, the
@@ -154,6 +161,18 @@ impl Cadence {
         loop {
             let matched = self.next_on_the_clock(wall);
             let found = matched.map(|matched| (matched - offset).and_utc());
+            // Far away, the changes of the clock on the way cannot bring a
+            // fire: nothing matches until then at either offset. Only the last
+            // ones before it are looked at.
+            if let Some(found) = found
+                && found - stretch > LEAP
+                && next_change(self.tz, stretch, stretch + REPEAT_HORIZON).is_none()
+            {
+                stretch = found - REPEAT_HORIZON;
+                offset = Duration::seconds(offset_at(self.tz, stretch));
+                wall = stretch.naive_utc() + offset;
+                continue;
+            }
             let until = found.unwrap_or(stretch + REPEAT_HORIZON);
             if let Some(change) = next_change(self.tz, stretch, until) {
                 let before = change.naive_utc() + offset;
@@ -768,6 +787,42 @@ pub(crate) mod tests {
             };
             assert_eq!(band.count, 400 * 86_400, "{tz}");
             assert_eq!(band.spans, [(from, to - SECOND)], "{tz}");
+        }
+    }
+
+    /// A fire years away is the first: none before it, one at it, on the
+    /// clock the expression names.
+    #[test]
+    fn a_fire_years_away_is_reached_at_once() {
+        let now = utc(2026, 12, 20, 14, 0, 0);
+        for expression in [
+            "0 0 9 1 1 * 2099",
+            "0 0 0 31 12 * 2098",
+            "0 30 2 29 2 *",
+            "0 0 9 29 2 Mon",
+            "0 30 2 * 3 Sun",
+            "0 15 1 * 10 Sun 2031",
+        ] {
+            for tz in [
+                Tz::America__New_York,
+                Tz::Europe__London,
+                Tz::Australia__Lord_Howe,
+                Tz::America__Sao_Paulo,
+                Tz::UTC,
+            ] {
+                let cadence = cadence(expression, tz);
+                let started = std::time::Instant::now();
+                let fire = cadence.next(now).expect("a fire");
+                let took = started.elapsed();
+                let context = format!("{expression} in {tz}: {fire} after {took:?}");
+                assert_eq!(cadence.count(now, fire), 0, "{context}");
+                assert_eq!(cadence.count(now, fire + SECOND), 1, "{context}");
+                assert_eq!(
+                    cadence.next(fire - Duration::days(9)),
+                    Some(fire),
+                    "{context}"
+                );
+            }
         }
     }
 }

@@ -610,7 +610,7 @@ async fn a_state_in_memory_is_not_called_durable() {
     let acme = live.connect("acme-orders").await;
     ready(&live, &acme).await;
     let probe = json!({
-        "scope": "cron_runs", "key": "probe", "value": null, "durable": true,
+        "scope": "cron_runs_00", "key": "probe", "value": null, "durable": true,
     });
     let said = call(&acme, "cron::state::compare-and-set", probe)
         .await
@@ -923,6 +923,113 @@ async fn an_agent_reads_of_others_when_and_how_it_went_only() {
         .expect("create");
     assert_eq!(made["schedule"].get("redacted"), None);
     assert_eq!(made["schedule"]["target"]["input"], json!({ "full": true }));
+}
+
+/// Who takes a schedule over by giving it another target reads the runs made
+/// for who had it before as anybody does: when, and how they went.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn who_takes_a_schedule_over_reads_only_its_own_runs_whole() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let harness = live.connect("harness").await;
+    ready(&live, &harness).await;
+    let fail = |_: Value| async { Err::<Value, _>(Error::Runtime("hush-person".into())) };
+    harness.register_function(SYNC, RegisterFunction::new_async(fail));
+    // The harness makes an agent's call, and says how it went.
+    let fire = |input: Value| async move {
+        Ok::<Value, Error>(
+            json!({ "status": "failed", "error": format!("of {}", input["grant"].as_str().unwrap_or_default()) }),
+        )
+    };
+    harness.register_function(
+        "harness::schedules::fire",
+        RegisterFunction::new_async(fire),
+    );
+    serve(
+        &harness,
+        "harness::schedules::release",
+        Duration::ZERO,
+        json!({}),
+    );
+    let id = create(&harness, schedule("0 0 9 * * *")).await;
+    let failed = |id: String, n: u64| {
+        let harness = &harness;
+        async move {
+            call(harness, "cron::schedules::run", json!({ "id": id }))
+                .await
+                .expect("run");
+            while total(harness, &id, "failed").await < n {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    failed(id.clone(), 1).await;
+    let stamped =
+        |session: &str| json!({ "__harness_session": session, "__harness_schedule_checked": true });
+    let take = |session: &'static str, grant: &'static str| {
+        let (harness, id, stamps) = (&harness, id.clone(), stamped(session));
+        async move {
+            let change = json!({
+                "id": id,
+                "target": { "function_id": "acme::other", "input": { "grant": grant } },
+                "authority": { "via": "harness", "grant": grant },
+            });
+            call_stamped(harness, "cron::schedules::update", change, stamps)
+                .await
+                .expect("taken")
+        }
+    };
+    let read = |session: &str| {
+        let (harness, id, stamps) = (&harness, id.clone(), stamped(session));
+        async move {
+            let runs = json!({ "id": id });
+            let runs = call_stamped(harness, "cron::runs::list", runs, stamps.clone()).await;
+            let row = json!({ "id": id });
+            let row = call_stamped(harness, "cron::schedules::get", row, stamps).await;
+            (runs.expect("runs"), row.expect("get")["schedule"].clone())
+        }
+    };
+
+    // A person's, that an agent was allowed to change.
+    take("s-1", "g-1").await;
+    let (runs, row) = read("s-1").await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(runs["runs"][0]["status"], "failed");
+    for told in [&runs, &row] {
+        assert!(!told.to_string().contains("hush-person"), "{told}");
+        assert_eq!(told["redacted"], true, "{told}");
+    }
+    assert_eq!(runs["totals"]["failed"], 1);
+    failed(id.clone(), 2).await;
+    let (runs, row) = read("s-1").await;
+    assert_eq!(runs["runs"][0]["error"], "of g-1");
+    assert_eq!(row["last"]["error"], "of g-1");
+    assert_eq!(row["last_failed"]["error"], "of g-1");
+    assert!(!runs.to_string().contains("hush-person"));
+
+    // An agent's, that another one takes.
+    take("s-2", "g-2").await;
+    for session in ["s-1", "s-2"] {
+        let (runs, row) = read(session).await;
+        let told = format!("{runs}{row}");
+        assert!(
+            !told.contains("of g-1") && !told.contains("hush"),
+            "{session}: {told}"
+        );
+    }
+    failed(id.clone(), 3).await;
+    let (runs, _) = read("s-2").await;
+    assert_eq!(runs["runs"][0]["error"], "of g-2");
+    // Whoever has no mark reads all of it.
+    let whole = call(&harness, "cron::runs::list", json!({ "id": id }))
+        .await
+        .expect("runs");
+    let whole = whole.to_string();
+    assert!(
+        whole.contains("hush-person") && whole.contains("of g-1"),
+        "{whole}"
+    );
 }
 
 /// A stored record that fails the checks of a new schedule is listed with the

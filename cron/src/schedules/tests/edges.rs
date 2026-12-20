@@ -1,0 +1,283 @@
+//! What an answer must not say when it is not so.
+
+use super::*;
+
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+
+/// Times are UTC, and it was made a month ago.
+fn of(expression: &str, more: Value, log: Value) -> Planned {
+    let mut fields = json!({ "timezone": "UTC" });
+    for (key, value) in more.as_object().unwrap() {
+        fields[key] = value.clone();
+    }
+    saved(definition(expression, fields), log)
+}
+
+fn row(planned: &Planned) -> Value {
+    json!(planned.row(&Viewer::new(Tz::UTC, now()), now()))
+}
+
+fn last_hours(planned: &Planned, hours: i64, max: usize) -> Value {
+    let from = now() - Duration::hours(hours);
+    json!(fires_row(
+        planned,
+        from,
+        now() + Duration::hours(1),
+        now(),
+        max
+    ))
+}
+
+/// The hours from `first` to `last` ago, each with `ran` runs, newest first.
+fn hours(last: i64, first: i64, ran: u64) -> Vec<Value> {
+    let this = ms(now()) / HOUR * HOUR;
+    let each = (last..=first).map(|ago| json!({ "from": this - ago * HOUR, "ok": ran }));
+    each.collect()
+}
+
+fn spans(fires: &Value) -> Vec<(i64, i64)> {
+    let ago = |at: &Value| (ms(now()) - at.as_i64().unwrap()) / MINUTE;
+    let spans = fires["band"]["spans"].as_array().expect("a band");
+    spans
+        .iter()
+        .map(|s| (ago(&s["from"]), ago(&s["to"])))
+        .collect()
+}
+
+#[test]
+fn a_band_stops_where_the_schedule_did() {
+    let six_hours_ago = ms(now() - Duration::hours(6)) / 10_000 * 10_000;
+    // Paused: the last time it dealt with is the last it ran at.
+    let paused = of(
+        "*/10 * * * * *",
+        json!({ "enabled": false }),
+        json!({ "last_scheduled_at": six_hours_ago }),
+    );
+    let fires = last_hours(&paused, 12, 200);
+    assert_eq!(spans(&fires), [(719, 360)]);
+    assert_eq!(fires["band"]["count"], 6 * 360);
+    // Off for five hours, and back since one.
+    let hour_ago = ms(now() - Duration::hours(1)) / 10_000 * 10_000;
+    let was_off = of(
+        "*/10 * * * * *",
+        json!({}),
+        json!({
+            "last_scheduled_at": ms(now()) / 10_000 * 10_000,
+            "runs": [{
+                "id": "m", "status": "missed", "scheduled_at": six_hours_ago, "until": hour_ago,
+                "count": 5 * 360 + 1,
+            }],
+        }),
+    );
+    let fires = last_hours(&was_off, 12, 200);
+    assert_eq!(spans(&fires), [(719, 360), (59, -59)]);
+    assert_eq!(fires["band"]["count"], 8 * 360 - 1);
+    // Each one that ran, when there are few.
+    let just = ms(now()) / 10_000 * 10_000;
+    let few = of(
+        "*/10 * * * * *",
+        json!({}),
+        json!({
+            "last_scheduled_at": just,
+            "runs": [{
+                "id": "m", "status": "missed", "scheduled_at": just - 30_000, "count": 2,
+                "until": just - 20_000,
+            }],
+        }),
+    );
+    let minute = (now() - Duration::seconds(50), now());
+    let fires = json!(fires_row(&few, minute.0, minute.1, now(), 200));
+    assert_eq!(fires["fires"], json!([just - 40_000, just - 10_000, just]));
+}
+
+/// It counts by the hour, for a week: before that nobody knows.
+#[test]
+fn a_dense_one_ran_as_its_hours_say() {
+    let just = ms(now()) / 10_000 * 10_000;
+    // Resumed two hours and some ago, after a day's pause.
+    let resumed = of(
+        "*/10 * * * * *",
+        json!({ "armed_at": ms(now() - Duration::hours(2)) }),
+        json!({
+            "last_scheduled_at": just,
+            "hours": ([hours(0, 2, 360), hours(27, 40, 360)].concat()),
+        }),
+    );
+    let fires = last_hours(&resumed, 48, 48);
+    let minutes = |spans: Vec<(i64, i64)>| -> Vec<_> {
+        spans.iter().map(|(a, b)| (a / 60, b / 60)).collect()
+    };
+    assert_eq!(minutes(spans(&fires)), [(40, 26), (2, 0)]);
+    assert_eq!(fires["known_from"], Value::Null);
+    // Its whole week, and nothing about the one before.
+    let old = of(
+        "*/10 * * * * *",
+        json!({}),
+        json!({ "last_scheduled_at": just, "hours": hours(0, 167, 360) }),
+    );
+    let fires = last_hours(&old, 14 * 24, 200);
+    assert_eq!(minutes(spans(&fires)), [(167, 0)]);
+    assert_eq!(fires["known_from"], ms(now()) / HOUR * HOUR - 167 * HOUR);
+    assert_eq!(last_hours(&old, 24, 200)["known_from"], Value::Null);
+}
+
+/// An every-minute one that failed all night and has been well since: two
+/// hundred runs reach three hours and twenty minutes back.
+#[test]
+fn what_the_history_does_not_reach_is_not_said_to_have_run() {
+    let minute = ms(now()) / MINUTE * MINUTE;
+    let ran = |ago: i64| {
+        let at = minute - ago * MINUTE;
+        json!({ "id": format!("r{ago}"), "status": "ok", "scheduled_at": at })
+    };
+    let runs: Vec<Value> = (0..200).map(ran).collect();
+    let log = json!({ "last_scheduled_at": minute, "fired": 14_000, "runs": runs });
+    let planned = of("0 * * * * *", json!({}), log);
+    let fires = last_hours(&planned, 12, 100);
+    assert_eq!(fires["known_from"], minute - 199 * MINUTE);
+    assert_eq!(spans(&fires), [(199, -59)]);
+    assert_eq!(last_hours(&planned, 2, 100)["known_from"], Value::Null);
+    // One with a short history is known from the start.
+    let young = json!({ "last_scheduled_at": minute, "runs": [ran(0), ran(1)] });
+    let fires = last_hours(&of("0 * * * * *", json!({}), young), 12, 100);
+    assert_eq!(fires["known_from"], Value::Null);
+    assert_eq!(fires["fires"].as_array().unwrap().len(), 2 + 60);
+}
+
+#[test]
+fn the_last_failure_is_said_however_many_went_well_since() {
+    let failed = json!({
+        "id": "r1", "status": "failed", "scheduled_at": 5, "started_at": 6, "took_ms": 7,
+        "error": "disk is full",
+    });
+    let well = json!({ "id": "r2", "status": "ok", "scheduled_at": 8, "started_at": 9 });
+    let log = json!({ "latest": well, "latest_wrong": failed, "runs": [well] });
+    let told = row(&of("0 0 9 * * *", json!({}), log));
+    assert_eq!((&told["last"], &told["last_failed"]), (&well, &failed));
+}
+
+/// When it ends is a time somebody chose, not a guess at its last run.
+#[test]
+fn a_limit_of_fires_is_not_an_end() {
+    let limited = json!({ "max_fires": 3 });
+    let told = row(&of("0 0 9 * * *", limited.clone(), json!({ "fired": 1 })));
+    assert_eq!((&told["max_fires"], &told["fired"]), (&json!(3), &json!(1)));
+    assert_eq!(told["ends_at"], Value::Null);
+    let over = row(&of("0 0 9 * * *", limited, json!({ "fired": 3 })));
+    assert_eq!(
+        (&over["ends_at"], &over["next_at"]),
+        (&Value::Null, &Value::Null)
+    );
+    let expires = ms(now() + Duration::days(3));
+    let until = row(&of(
+        "0 0 9 * * *",
+        json!({ "expires_at": expires }),
+        json!({}),
+    ));
+    assert_eq!(until["ends_at"], expires);
+    let twice = observer("acme::twice", "0 0 9 * * *", json!({ "max_fires": 2 }));
+    assert_eq!(json!(rows(&[twice])[0])["ends_at"], Value::Null);
+}
+
+/// A clock that was a little ahead: what it dealt with does not run again.
+#[test]
+fn the_next_run_is_after_what_was_dealt_with() {
+    let cursor = (ms(now()) / 1000 + 20) * 1000;
+    let planned = of(
+        "* * * * * *",
+        json!({}),
+        json!({ "last_scheduled_at": cursor }),
+    );
+    assert_eq!(row(&planned)["next_at"], cursor + 1000);
+    let ahead = fires_row(
+        &planned,
+        now() + Duration::seconds(1),
+        now() + Duration::seconds(30),
+        now(),
+        200,
+    );
+    assert_eq!(ahead.fires.unwrap()[0], cursor + 1000);
+}
+
+/// The chat somebody chose is theirs to send back; the one it uses is told
+/// apart.
+#[test]
+fn the_chat_a_schedule_makes_is_not_one_that_was_chosen() {
+    let agent = |more: Value| {
+        let mut agent = json!({ "prompt": "Look at the failed runs", "model": "m" });
+        for (key, value) in more.as_object().unwrap() {
+            agent[key] = value.clone();
+        }
+        let target = json!({ "target": { "agent": agent } });
+        row(&of("0 0 9 * * *", target, json!({})))["target"]["agent"].clone()
+    };
+    assert_eq!(agent(json!({})), json!({ "model": "m", "chat": "cron-s1" }));
+    assert_eq!(
+        agent(json!({ "session_id": "s-7" })),
+        json!({ "model": "m", "chat": "s-7", "session_id": "s-7" })
+    );
+}
+
+/// The five times it shows are not the five it could clash at.
+#[test]
+fn a_clash_is_looked_for_beyond_the_times_shown() {
+    let others = [
+        observer("first", "0 0 9 1 * *", json!({})),
+        observer("sundays", "0 0 3,9 * * Sun", json!({})),
+        observer("noon", "0 0 12 * * *", json!({})),
+        observer("yearly", "0 0 9 20 12 *", json!({})),
+    ];
+    let previewed = preview(json!({ "expression": "0 0 9 * * *" }), &others).unwrap();
+    let clashes: Vec<_> = previewed
+        .clashes
+        .iter()
+        .map(|c| (c.name.as_deref(), c.at))
+        .collect();
+    let at = |year, month, day| ms(utc(year, month, day, 9, 0, 0));
+    assert_eq!(
+        clashes,
+        [
+            (Some("sundays"), at(2026, 12, 27)),
+            (Some("first"), at(2027, 1, 1)),
+            (Some("yearly"), at(2027, 12, 20)),
+        ]
+    );
+    // It ends before the two meet.
+    let ends = json!({ "expires_in_ms": 3 * 86_400_000_i64 });
+    let sunday = observer("sundays", "0 0 9 * * Sun", ends);
+    let previewed = preview(json!({ "expression": "0 0 9 * * *" }), &[sunday]).unwrap();
+    assert_eq!(previewed.clashes, []);
+}
+
+#[test]
+fn an_expression_with_nothing_ahead_is_not_a_wrong_one() {
+    let refused = preview(json!({ "expression": "0 0 0 1 1 * 2025" }), &[]);
+    assert_eq!(code(refused), "NO_FUTURE_FIRE");
+}
+
+/// Whoever reads has no timezones: each time listed needs its offset.
+#[test]
+fn the_listed_clock_reaches_every_time_listed() {
+    let far = of("0 0 9 1 7 * 2030", json!({}), json!({}));
+    let old = of(
+        "0 0 9 * * *",
+        json!({ "created_at": ms(utc(2024, 7, 1, 9, 0, 0)) }),
+        json!({}),
+    );
+    let listed = list_at(&[far, old], Tz::America__New_York, now());
+    let offset = |at: i64| {
+        let mut before = listed.clock.offsets.iter().filter(|o| o.from <= at);
+        before.next_back().map(|o| o.seconds / 3600)
+    };
+    assert_eq!(offset(ms(utc(2030, 7, 1, 9, 0, 0))), Some(-4));
+    assert_eq!(offset(ms(utc(2024, 7, 1, 9, 0, 0))), Some(-4));
+    assert_eq!(offset(ms(utc(2025, 1, 1, 9, 0, 0))), Some(-5));
+    let never_ends = of(
+        "0 0 9 * * *",
+        json!({ "expires_at": i64::MAX / 2 }),
+        json!({}),
+    );
+    let clock = list_at(&[never_ends], Tz::America__New_York, now()).clock;
+    assert!(clock.offsets.len() < 500);
+}

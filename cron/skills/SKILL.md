@@ -114,6 +114,11 @@ schedule's `next_at`: that one time does not run and the ones after it do.
 `undo: true` takes it back until the time comes. A pause would stop all of them
 until somebody resumes it.
 
+When an answer is `OUTCOME_UNKNOWN`, the change may have been made: read the
+schedule again before asking for it twice. A `create` with an `id` of yours (a
+new UUID without its hyphens) can be asked again as it is: the same id answers
+the schedule it made.
+
 `cron::schedules::run { id }` runs one now; `cron::runs::list { id }` says how
 its runs went: `failed` and `blocked` carry the reason in `error`, and
 `interrupted` means nobody knows whether the target did its work: look before

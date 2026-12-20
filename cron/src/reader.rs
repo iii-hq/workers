@@ -59,11 +59,25 @@ impl Reader {
         Self::of(metadata.as_ref())
     }
 
-    /// Whether all of a schedule of `session` is theirs to read.
-    fn owns(&self, session: Option<&str>) -> bool {
+    /// Whether the schedule of `owner` is theirs to read.
+    fn owns(&self, owner: &Owner) -> bool {
+        self.is_of(owner.session_id.as_deref())
+    }
+
+    /// Whether what is `session`'s is theirs to read.
+    fn is_of(&self, session: Option<&str>) -> bool {
         match self {
             Self::Anybody => true,
             Self::Agent(own) => own.is_some() && own.as_deref() == session,
+        }
+    }
+
+    /// From when on the runs of one they own are theirs to read. `None` for
+    /// all of them.
+    fn reads_since(&self, owner: &Owner) -> Option<i64> {
+        match self {
+            Self::Anybody => None,
+            Self::Agent(_) => owner.since,
         }
     }
 
@@ -166,11 +180,22 @@ fn owner_of_others(owner: Owner) -> Owner {
         kind,
         name: _,
         session_id: _,
+        since: _,
     } = owner;
     Owner {
         kind,
         name: None,
         session_id: None,
+        since: None,
+    }
+}
+
+/// A run as the agent whose schedule it is now may see it: whole, unless it
+/// was made for who had the schedule before.
+fn run_of_the_owners(run: Run, since: Option<i64>) -> Run {
+    match since.is_some_and(|since| run.started_at.unwrap_or(run.at()) < since) {
+        true => run_of_others(run),
+        false => run,
     }
 }
 
@@ -207,12 +232,14 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
         overlap,
         timeout_ms,
         max_fires: _,
+        fired,
         expires_at: _,
         authority: _,
         created_by: _,
         created_at: _,
         updated_at: _,
         last,
+        last_failed,
         running,
         skipped_at,
         skipped_by: _,
@@ -223,12 +250,14 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
         overlap,
         timeout_ms,
         max_fires: None,
+        fired,
         expires_at: None,
         authority: None,
         created_by: None,
         created_at: None,
         updated_at: None,
         last: last.map(run_of_others),
+        last_failed: last_failed.map(run_of_others),
         running,
         skipped_at,
         skipped_by: None,
@@ -288,11 +317,19 @@ fn row_of_others(row: ScheduleRow) -> ScheduleRow {
 }
 
 impl Told for ScheduleRow {
-    fn told_to(self, reader: &Reader) -> Self {
-        match reader.owns(self.owner.session_id.as_deref()) {
-            true => self,
-            false => row_of_others(self),
+    fn told_to(mut self, reader: &Reader) -> Self {
+        if !reader.owns(&self.owner) {
+            return row_of_others(self);
         }
+        let since = reader.reads_since(&self.owner);
+        if let Some(saved) = &mut self.saved {
+            for run in [&mut saved.last, &mut saved.last_failed] {
+                let told = run.clone().map(|run| run_of_the_owners(run, since));
+                self.redacted |= told != *run;
+                *run = told;
+            }
+        }
+        self
     }
 }
 
@@ -329,8 +366,14 @@ impl Told for ListResponse {
 impl Told for FiresResponse {
     fn told_to(self, reader: &Reader) -> Self {
         let Self { clock, schedules } = self;
-        let told = |row: ScheduleFires| {
-            if reader.owns(row.session.as_deref()) {
+        let told = |mut row: ScheduleFires| {
+            if let Some(owner) = row.owner.as_ref().filter(|owner| reader.owns(owner)) {
+                let since = reader.reads_since(owner);
+                for mark in &mut row.runs {
+                    if since.is_some_and(|since| mark.at < since) {
+                        row.redacted |= mark.skipped_by.take().is_some();
+                    }
+                }
                 return row;
             }
             let ScheduleFires {
@@ -338,16 +381,18 @@ impl Told for FiresResponse {
                 fires,
                 band,
                 runs,
+                known_from,
                 redacted: _,
-                session: _,
+                owner: _,
             } = row;
             ScheduleFires {
                 id,
                 fires,
                 band,
                 runs: runs.into_iter().map(mark_of_others).collect(),
+                known_from,
                 redacted: true,
-                session: None,
+                owner: None,
             }
         };
         Self {
@@ -367,7 +412,7 @@ impl Told for PreviewResponse {
             clashes,
         } = self;
         let told = |clash: Clash| {
-            if reader.owns(clash.owner.session_id.as_deref()) {
+            if reader.owns(&clash.owner) {
                 return clash;
             }
             let Clash {
@@ -398,8 +443,14 @@ impl Told for PreviewResponse {
 }
 
 impl Told for RunsResponse {
-    fn told_to(self, reader: &Reader) -> Self {
-        if reader.owns(self.owner.session_id.as_deref()) {
+    fn told_to(mut self, reader: &Reader) -> Self {
+        if reader.owns(&self.owner) {
+            let since = reader.reads_since(&self.owner);
+            for run in &mut self.runs {
+                let told = run_of_the_owners(run.clone(), since);
+                self.redacted |= told != *run;
+                *run = told;
+            }
             return self;
         }
         let Self {
@@ -427,7 +478,7 @@ impl Told for RunsResponse {
 
 impl Told for RunResponse {
     fn told_to(self, reader: &Reader) -> Self {
-        if reader.owns(self.session.as_deref()) {
+        if reader.is_of(self.session.as_deref()) {
             return self;
         }
         Self {
@@ -494,6 +545,7 @@ mod tests {
             kind: OwnerKind::Agent,
             name: Some(SECRET.into()),
             session_id: Some(session.into()),
+            since: None,
         }
     }
 
@@ -532,12 +584,14 @@ mod tests {
                 overlap: Overlap::Queue,
                 timeout_ms: 13,
                 max_fires: Some(14),
+                fired: 20,
                 expires_at: Some(15),
                 authority: Some(AuthorityRow { via: SECRET.into() }),
                 created_by: Some(SECRET.into()),
                 created_at: Some(16),
                 updated_at: Some(17),
                 last: Some(run()),
+                last_failed: Some(run()),
                 running: 18,
                 skipped_at: Some(19),
                 skipped_by: Some(asker()),
@@ -590,7 +644,7 @@ mod tests {
             &told,
             "id origin name owner target expression timezone description per_day enabled next_at \
              since ends_at fires failed dropped filtered broken redacted revision missed overlap \
-             timeout_ms last running skipped_at",
+             timeout_ms fired last last_failed running skipped_at",
             "max_fires expires_at authority created_by created_at updated_at skipped_by",
         );
         classified(
@@ -626,6 +680,7 @@ mod tests {
             agent: AgentRow {
                 prompt: Some(SECRET.into()),
                 session_id: Some(SECRET.into()),
+                chat: Some(SECRET.into()),
                 profile: Some(SECRET.into()),
                 model: Some(SECRET.into()),
             },
@@ -689,5 +744,44 @@ mod tests {
         assert!(said(Reader::Anybody).contains(SECRET));
         assert!(!said(other()).contains(SECRET));
         assert!(said(other()).contains(BROKEN_SCHEDULE));
+    }
+
+    /// A run made before the schedule was theirs is told as of another's.
+    #[test]
+    fn of_its_runs_an_owner_reads_whole_those_since_it_has_it() {
+        let mut row = row("s-1");
+        row.owner.since = Some(4);
+        let (before, after) = (
+            run(),
+            Run {
+                started_at: Some(4),
+                ..run()
+            },
+        );
+        row.saved.as_mut().unwrap().last = Some(after.clone());
+        row.saved.as_mut().unwrap().last_failed = Some(before.clone());
+        let own = Reader::Agent(Some("s-1".into()));
+        let told = row.clone().told_to(&own).saved.unwrap();
+        assert_eq!(told.last, Some(after.clone()));
+        assert_eq!(told.last_failed, Some(run_of_others(before.clone())));
+        // A person reads every one.
+        let whole = row.told_to(&Reader::Anybody).saved.unwrap();
+        assert_eq!(whole.last_failed, Some(before.clone()));
+        let history = RunsResponse {
+            id: "s-1".into(),
+            origin: Origin::Saved,
+            owner: Owner {
+                since: Some(4),
+                ..owner("s-1")
+            },
+            totals: None,
+            hours: Vec::new(),
+            runs: vec![after.clone(), before.clone()],
+            before: None,
+            redacted: false,
+        };
+        let told = history.told_to(&own);
+        assert_eq!(told.runs, [after, run_of_others(before)]);
+        assert!(told.redacted);
     }
 }

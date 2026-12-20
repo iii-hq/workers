@@ -25,13 +25,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{Authority, Definition, Missed, Overlap, Work};
+use crate::definition::{Authority, Definition, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
-use crate::log::{Asker, MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
+use crate::log::{Asker, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
+use crate::past::past;
 use crate::reader::serve;
 use crate::scheduler::{Scheduler, Sent};
 use crate::zone::{self, Clock};
@@ -47,7 +49,7 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
-     running, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
+     last_failed?, fired, running, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
      'weekdays' | 'weekly' | 'once' | 'custom', … }), on the clock of viewer_timezone (an IANA \
@@ -59,13 +61,14 @@ pub const FIRES_DESCRIPTION: &str = "When each schedule fires in [from, to) (epo
      to }] }, runs? } for one with more than max_per_schedule (default 200). Past fires start \
      where this worker began to run the schedule. runs: what happened to a saved one in the \
      window and did not simply go well, [{ id, at, status, count?, until?, skipped_by? }]. A time \
-     somebody asked to skip is not one of fires.";
+     somebody asked to skip is not one of fires. known_from: what a saved one did before it is \
+     not known any more.";
 
 pub const PREVIEW_DESCRIPTION: &str = "What an expression would do, read in a timezone (default \
      UTC): { clock, fires: [ms], description, per_day, clashes: [{ id, origin, name?, owner, at \
      }] }, the next count fires (default 5) and the schedules that start in the same second as \
-     one of them. Creates nothing. INVALID_CRON_EXPRESSION when it does not parse or never fires \
-     again.";
+     it in the next 400 days. Creates nothing. INVALID_CRON_EXPRESSION when it does not parse, \
+     NO_FUTURE_FIRE when it never fires again.";
 
 pub const OPTIONS_DESCRIPTION: &str = "The saved schedules a widget of the iii app can show, by name: \
      { options: [{ value, label, detail? }] }, value 'any' first, for whichever runs. The app \
@@ -88,6 +91,8 @@ const HARNESS_TIMEOUT_MS: u64 = 1_500;
 /// What [`LIST_FN`]'s clock covers, around now.
 const CLOCK_BEHIND: Duration = Duration::days(35);
 const CLOCK_AHEAD: Duration = Duration::days(400);
+/// How far, at either side, a listed time may stretch it.
+const CLOCK_FARTHEST: Duration = Duration::days(100 * 366);
 
 const DEFAULT_MAX_PER_SCHEDULE: usize = 200;
 const MAX_PER_SCHEDULE: usize = 2000;
@@ -103,6 +108,11 @@ pub const PER_DAY_TOO_OFTEN_TO_CLASH: u64 = 24;
 /// How many fires are tried against an observer's filters before giving up on
 /// finding one they accept.
 const FILTER_SCAN: usize = 2000;
+
+/// How far ahead, and in how many of their fires, two schedules are looked at
+/// for one they share.
+const CLASH_AHEAD: Duration = Duration::days(400);
+const CLASH_SCAN: usize = 400;
 
 pub mod codes {
     /// The timezone is not an IANA name.
@@ -128,7 +138,8 @@ pub struct ListResponse {
     /// first write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub durable: Option<bool>,
-    /// The reader's clock, from 35 days ago to 400 days ahead.
+    /// The reader's clock, from 35 days ago to 400 days ahead, and over every
+    /// time in `schedules`.
     pub clock: Clock,
     /// The next to run first, then the ones with nothing to come.
     pub schedules: Vec<ScheduleRow>,
@@ -172,6 +183,10 @@ pub struct Owner {
     /// The session of the chat, or of the chat whose agent it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Since when, epoch ms, if another had it before: its runs until then
+    /// were theirs. For who may read what.
+    #[serde(skip)]
+    pub(crate) since: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -209,10 +224,13 @@ pub struct AgentRow {
     /// Only in `cron::schedules::get`'s answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
-    /// The chat that gets the message: the schedule's own by default, which
-    /// exists from its first run on.
+    /// The chat chosen for it. Absent when it makes one of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The chat that gets the message, chosen or its own, which exists from
+    /// its first run on. Not to be sent back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,6 +255,9 @@ pub struct SavedRow {
     pub timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_fires: Option<u64>,
+    /// Of its scheduled times, how many ran: what `max_fires` counts. A run
+    /// asked for by hand is none.
+    pub fired: u64,
     /// Epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
@@ -253,6 +274,10 @@ pub struct SavedRow {
     /// The latest run that ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<Run>,
+    /// The latest that went wrong (`failed`, `blocked` or `interrupted`),
+    /// however many went well since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failed: Option<Run>,
     /// Runs in progress.
     pub running: u64,
     /// The next time, when somebody asked to skip it
@@ -274,6 +299,7 @@ impl SavedRow {
             overlap: definition.overlap,
             timeout_ms: definition.timeout_ms,
             max_fires: definition.max_fires,
+            fired: log.fired,
             expires_at: definition.expires_at,
             authority: definition.authority.as_ref().map(|_| AuthorityRow {
                 via: "harness".to_string(),
@@ -282,6 +308,7 @@ impl SavedRow {
             created_at: Some(definition.created_at),
             updated_at: Some(definition.updated_at),
             last: log.latest.clone(),
+            last_failed: log.latest_wrong.clone(),
             running: log.active.len() as u64,
             skipped_at,
             skipped_by,
@@ -314,13 +341,14 @@ pub struct ScheduleRow {
     /// away.
     pub enabled: bool,
     /// The next fire that will run, epoch ms. Absent when there is none to
-    /// come, or not enabled.
+    /// come, it is not enabled, or it is a saved one and `store` is `none`:
+    /// without State it does not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_at: Option<i64>,
     /// When this worker began to run it, or it was saved, epoch ms: nothing
     /// fired before.
     pub since: i64,
-    /// When it ends by itself, epoch ms.
+    /// When it ends by itself, epoch ms, whatever `max_fires` is left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<i64>,
     /// Runs started since it was made: a saved one's as this worker counts
@@ -343,6 +371,16 @@ pub struct ScheduleRow {
     pub redacted: bool,
     #[serde(flatten)]
     pub saved: Option<SavedRow>,
+}
+
+impl ScheduleRow {
+    /// Every time in it, epoch ms. Its runs are between the first and now.
+    fn times(&self) -> impl Iterator<Item = i64> + use<> {
+        let skipped_at = self.saved.as_ref().and_then(|saved| saved.skipped_at);
+        [Some(self.since), self.next_at, self.ends_at, skipped_at]
+            .into_iter()
+            .flatten()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -384,12 +422,17 @@ pub struct ScheduleFires {
     /// well, in order: anything but `ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<Mark>,
+    /// Of a saved schedule, what it did before this, epoch ms, is not known
+    /// any more: its history is not that long. Absent when the whole window
+    /// is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_from: Option<i64>,
     /// As in `cron::schedules::list`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redacted: bool,
-    /// The chat whose it is, for who may read what.
+    /// For who may read what.
     #[serde(skip)]
-    pub(crate) session: Option<String>,
+    pub(crate) owner: Option<Owner>,
 }
 
 /// A run worth a mark of its own.
@@ -461,9 +504,9 @@ pub struct PreviewResponse {
     pub description: Description,
     /// How many times it fires on a day it fires on.
     pub per_day: u64,
-    /// The schedules that start in the same second as one of `fires`, the
-    /// first time they do. Those that fire 24 times a day or more are left
-    /// out, and an expression that does has none.
+    /// The schedules that start in the same second as it at some time in the
+    /// next 400 days, with the first one. Those that fire 24 times a day or
+    /// more are left out, and an expression that does has none.
     pub clashes: Vec<Clash>,
 }
 
@@ -624,8 +667,12 @@ struct Planned {
     /// The fire to come that somebody asked to skip.
     skipped: Option<DateTime<Utc>>,
     enabled: bool,
+    /// There is no State to write its fires in, so none runs.
+    stopped: bool,
     since: DateTime<Utc>,
-    /// Nothing fires from here on.
+    /// When it ends by itself.
+    expires: Option<DateTime<Utc>>,
+    /// Nothing fires from here on: it expired, or used up its fires.
     ends: Option<DateTime<Utc>>,
     fires: u64,
     failed: u64,
@@ -636,7 +683,7 @@ struct Planned {
 
 /// Whose a saved schedule is: the agent's that chose what it calls, or a
 /// person's.
-pub(crate) fn owner_of(authority: Option<&Authority>) -> Owner {
+pub(crate) fn owner_of(authority: Option<&Authority>, since: Option<i64>) -> Owner {
     Owner {
         kind: match authority {
             Some(_) => OwnerKind::Agent,
@@ -644,6 +691,7 @@ pub(crate) fn owner_of(authority: Option<&Authority>) -> Owner {
         },
         name: None,
         session_id: authority.and_then(|by| by.session_id().map(str::to_string)),
+        since,
     }
 }
 
@@ -654,30 +702,32 @@ impl Planned {
         let cadence = definition.cadence().ok()?;
         let totals = &log.totals;
         let failed = totals.failed + totals.blocked + totals.interrupted;
-        let fired = log.fired;
-        let max_fires = definition.max_fires;
+        let left = definition
+            .max_fires
+            .map(|max| max.saturating_sub(log.fired));
+        let expires = definition.expires_at.and_then(instant);
         let mut planned = Self {
             id: definition.id.clone(),
             origin: Origin::Saved,
             name: Some(definition.name.clone()),
-            owner: owner_of(definition.authority.as_ref()),
+            owner: owner_of(definition.authority.as_ref(), definition.owned_since),
             target: Some(target_row(definition, false)),
             expression: definition.expression.clone(),
             cadence,
             filter: None,
             skipped: kept.skipped_at(now).and_then(instant),
             enabled: definition.enabled,
+            stopped: false,
             since: instant(definition.created_at)?,
-            ends: definition.expires_at.and_then(instant),
+            expires,
+            ends: expires,
             fires: totals.ok + failed + log.active.len() as u64,
             failed,
             dropped: totals.skipped + totals.missed,
             kept: Some(kept),
         };
-        if let Some(max_fires) = max_fires {
-            let expires = planned.ends;
-            planned.end_after(max_fires.saturating_sub(fired), now);
-            planned.ends = planned.ends.min(expires.or(planned.ends));
+        if let Some(left) = left {
+            planned.end_after(left, now);
         }
         Some(planned)
     }
@@ -703,6 +753,7 @@ impl Planned {
                 kind: OwnerKind::Chat,
                 name: title.clone(),
                 session_id: chat.map(|chat| chat.session_id.clone()),
+                since: None,
             };
             (Origin::Chat, label.or(title), owner, None)
         } else {
@@ -710,11 +761,16 @@ impl Planned {
                 kind: OwnerKind::Worker,
                 name: observer.worker.worker_name.or(observer.worker.worker_id),
                 session_id: None,
+                since: None,
             };
             let name = Some(observer.target.function_id.clone());
             let target = Some(RowTarget::Function(observer.target));
             (Origin::Code, name, owner, target)
         };
+        let expires = observer
+            .expires_in_ms
+            .and_then(Duration::try_milliseconds)
+            .and_then(|lifetime| created_at.checked_add_signed(lifetime));
         let mut planned = Self {
             id: observer.id,
             origin,
@@ -728,11 +784,10 @@ impl Planned {
                 .filter(|filter| !filter.is_match_all()),
             skipped: None,
             enabled: observer.state == "active",
+            stopped: false,
             since: created_at.max(retained_at),
-            ends: observer
-                .expires_in_ms
-                .and_then(Duration::try_milliseconds)
-                .and_then(|lifetime| created_at.checked_add_signed(lifetime)),
+            expires,
+            ends: expires,
             fires: observer.fires,
             failed: observer.activation_failures.values().sum(),
             dropped: observer.dropped.values().sum(),
@@ -744,12 +799,12 @@ impl Planned {
         Some(planned)
     }
 
-    /// The engine disposes of the observer after `left` more runs.
+    /// It ends after `left` more runs.
     fn end_after(&mut self, left: u64, now: DateTime<Utc>) {
         if left > FILTER_SCAN as u64 {
             return;
         }
-        let mut last = now;
+        let mut last = self.dealt_with(now);
         for _ in 0..left {
             let Some(fire) = self.next(last) else {
                 return;
@@ -786,6 +841,11 @@ impl Planned {
         })
     }
 
+    /// No fire at or before it runs any more.
+    fn dealt_with(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.kept.as_ref().map_or(now, |kept| kept.dealt_with(now))
+    }
+
     /// The first fire after `after` that runs.
     fn next(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let mut at = after;
@@ -802,8 +862,31 @@ impl Planned {
         None
     }
 
-    fn runs_at(&self, fire: DateTime<Utc>) -> bool {
-        self.enabled && self.next(fire - Duration::seconds(1)) == Some(fire)
+    /// Whether its fires run.
+    fn runs(&self) -> bool {
+        self.enabled && !self.stopped
+    }
+
+    /// The first time after now that it and `cadence` both fire at.
+    fn meets(&self, cadence: &Cadence, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let last = now + CLASH_AHEAD;
+        let mut mine = self.next_run(now)?;
+        for _ in 0..CLASH_SCAN {
+            // From one of mine to the first of its own that is not before it,
+            // and back: what either does in between does not matter.
+            let theirs = cadence.next(mine - Duration::seconds(1))?;
+            if theirs == mine {
+                return Some(mine);
+            }
+            mine = self.next(theirs - Duration::seconds(1))?;
+            if theirs == mine {
+                return Some(mine);
+            }
+            if mine > last {
+                return None;
+            }
+        }
+        None
     }
 
     /// Its fires in `[from, to)`, none of them before this worker ran it and
@@ -815,9 +898,6 @@ impl Planned {
         now: DateTime<Utc>,
         max: usize,
     ) -> Fires {
-        if let Some(kept) = &self.kept {
-            return self.saved_fires(kept, from, to, now, max);
-        }
         let from = from.max(self.since);
         let mut to = self.ends.map_or(to, |ends| to.min(ends));
         if !self.enabled {
@@ -842,9 +922,8 @@ impl Planned {
         }
     }
 
-    /// A saved schedule's: behind now the runs it made, ahead of now the ones
-    /// its expression names. Runs older than the history come from the
-    /// expression too, since it last changed.
+    /// A saved schedule's: behind now the runs it made, as far as its history
+    /// reaches, and ahead of now the ones its expression names.
     fn saved_fires(
         &self,
         kept: &Kept,
@@ -852,56 +931,27 @@ impl Planned {
         to: DateTime<Utc>,
         now: DateTime<Utc>,
         max: usize,
-    ) -> Fires {
-        let Kept { definition, log } = kept;
-        let one_by_one = self.cadence.per_day() <= MAX_PER_DAY_ONE_BY_ONE;
-        let mut ran: Vec<DateTime<Utc>> = Vec::new();
-        if one_by_one {
-            ran = log
-                .active
-                .iter()
-                .chain(&log.runs)
-                .filter(|run| run.status.started())
-                .filter_map(|run| instant(run.at()))
-                .filter(|at| from <= *at && *at < to)
-                .collect();
-            ran.sort_unstable();
-            ran.dedup();
-        }
-        // What the history does not reach.
-        let armed = instant(definition.armed_at).unwrap_or(self.since);
-        let known_from = if !one_by_one {
-            now
-        } else if log.is_full() {
-            log.runs
-                .last()
-                .and_then(|run| instant(run.at()))
-                .unwrap_or(armed)
-        } else {
-            armed
-        };
-        let stretch = |from: DateTime<Utc>, to: DateTime<Utc>| {
-            if to <= from {
-                return Fires::Each(Vec::new());
-            }
-            let mut fires = self.cadence.fires(from, to, max);
+    ) -> (Fires, Option<DateTime<Utc>>) {
+        let armed = instant(kept.definition.armed_at).unwrap_or(self.since);
+        let just = Duration::milliseconds(1);
+        let mut past = past(
+            &self.cadence,
+            armed,
+            &kept.log,
+            (from, to.min(now + just)),
+            max,
+        );
+        let ahead = from.max(self.dealt_with(now) + just);
+        let end = self.ends.map_or(to, |ends| to.min(ends));
+        if self.runs() && ahead < end {
+            let mut fires = self.cadence.fires(ahead, end, max);
             if let Fires::Each(each) = &mut fires {
                 each.retain(|fire| self.accepts(*fire));
             }
-            fires
-        };
-        let before = stretch(from.max(armed), to.min(known_from).min(now));
-        let ahead = if self.enabled {
-            let end = self.ends.map_or(to, |ends| to.min(ends));
-            stretch(from.max(now), end)
-        } else {
-            Fires::Each(Vec::new())
-        };
-        Fires::join(
-            vec![before, Fires::Each(ran), ahead],
-            widest_gap(from, to, max),
-            max,
-        )
+            past.parts.push(fires);
+        }
+        let fires = Fires::join(past.parts, widest_gap(from, to, max), max);
+        (fires, past.known_from)
     }
 
     /// The runs of a saved schedule in `[from, to)` that did not simply go
@@ -944,7 +994,7 @@ impl Planned {
             enabled: self.enabled,
             next_at: self.next_run(now).map(|next| next.timestamp_millis()),
             since: self.since.timestamp_millis(),
-            ends_at: self.ends.map(|ends| ends.timestamp_millis()),
+            ends_at: self.expires.map(|expires| expires.timestamp_millis()),
             fires: self.fires,
             failed: self.failed,
             dropped: self.dropped,
@@ -956,7 +1006,7 @@ impl Planned {
     }
 
     fn next_run(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        self.next(now).filter(|_| self.enabled)
+        self.next(self.dealt_with(now)).filter(|_| self.runs())
     }
 }
 
@@ -967,7 +1017,7 @@ fn broken_row(broken: &Broken) -> ScheduleRow {
         id: broken.id.clone(),
         origin: Origin::Saved,
         name: text("name"),
-        owner: owner_of(broken.authority().as_ref()),
+        owner: owner_of(broken.authority().as_ref(), None),
         target: None,
         expression: text("expression").unwrap_or_default(),
         timezone: text("timezone").unwrap_or_else(|| "UTC".to_string()),
@@ -998,7 +1048,8 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
         Work::Agent { agent } => RowTarget::Agent {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
-                session_id: chat_of(definition),
+                session_id: agent.session_id.clone(),
+                chat: chat_of(definition),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
             },
@@ -1010,7 +1061,7 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
 /// answer this worker runs, the next to fire first. An entry it cannot read
 /// is left out, alone.
 fn plan(
-    saved: Vec<Kept>,
+    (saved, store): (Vec<Kept>, Store),
     listing: &Value,
     running: &HashMap<String, DateTime<Utc>>,
     chats: &HashMap<String, Chat>,
@@ -1027,7 +1078,11 @@ fn plan(
         .chain(
             saved
                 .into_iter()
-                .filter_map(|kept| Planned::saved(kept, now)),
+                .filter_map(|kept| Planned::saved(kept, now))
+                .map(|schedule| Planned {
+                    stopped: store == Store::None,
+                    ..schedule
+                }),
         )
         .collect();
     planned.sort_by_cached_key(|schedule| {
@@ -1079,7 +1134,8 @@ impl Schedules {
         } else {
             HashMap::new()
         };
-        Ok(plan(self.keeper.all(), &listing, &running, &chats, now))
+        let (saved, store) = (self.keeper.all(), self.keeper.store());
+        Ok(plan((saved, store), &listing, &running, &chats, now))
     }
 
     /// Whose each chat's schedule is. Empty with a harness that does not say,
@@ -1105,8 +1161,15 @@ impl Schedules {
     pub fn saved_row(&self, kept: &Kept, viewer: Option<&str>) -> Result<ScheduleRow, Error> {
         let viewer = timezone(viewer, Tz::UTC)?;
         let now = Utc::now();
+        let stopped = self.keeper.store() == Store::None;
         let mut row = Planned::saved(kept.clone(), now)
-            .map(|schedule| schedule.row(&Viewer::new(viewer, now), now))
+            .map(|schedule| {
+                Planned {
+                    stopped,
+                    ..schedule
+                }
+                .row(&Viewer::new(viewer, now), now)
+            })
             .ok_or_else(|| {
                 refused(
                     tick_codes::INVALID_CRON_EXPRESSION,
@@ -1192,6 +1255,16 @@ impl Schedules {
         choices(self.keeper.all())
     }
 
+    pub async fn agents(&self) -> AgentsResponse {
+        let saved: Vec<_> = self
+            .keeper
+            .all()
+            .into_iter()
+            .map(|kept| kept.definition)
+            .collect();
+        agents::ask(&self.iii, &saved).await
+    }
+
     pub async fn preview(&self, request: PreviewRequest) -> Result<PreviewResponse, Error> {
         let now = Utc::now();
         let previewed = Previewed::of(&request, now)?;
@@ -1206,14 +1279,20 @@ impl Schedules {
 
 fn list_at(planned: &[Planned], viewer: Tz, now: DateTime<Utc>) -> ListResponse {
     let reader = Viewer::new(viewer, now);
+    let schedules: Vec<_> = planned
+        .iter()
+        .map(|schedule| schedule.row(&reader, now))
+        .collect();
+    let listed = || schedules.iter().flat_map(ScheduleRow::times);
+    let first = listed().min().and_then(instant).unwrap_or(now);
+    let last = listed().max().and_then(instant).unwrap_or(now);
+    let first = first.clamp(now - CLOCK_FARTHEST, now - CLOCK_BEHIND);
+    let last = last.clamp(now + CLOCK_AHEAD, now + CLOCK_FARTHEST);
     ListResponse {
         store: Store::None,
         durable: None,
-        clock: Clock::over(viewer, now, now - CLOCK_BEHIND, now + CLOCK_AHEAD),
-        schedules: planned
-            .iter()
-            .map(|schedule| schedule.row(&reader, now))
-            .collect(),
+        clock: Clock::over(viewer, now, first, last),
+        schedules,
     }
 }
 
@@ -1241,7 +1320,11 @@ fn fires_row(
     now: DateTime<Utc>,
     max: usize,
 ) -> ScheduleFires {
-    let (fires, band) = match schedule.fires_in(from, to, now, max) {
+    let (fires, known_from) = match &schedule.kept {
+        Some(kept) => schedule.saved_fires(kept, from, to, now, max),
+        None => (schedule.fires_in(from, to, now, max), None),
+    };
+    let (fires, band) = match fires {
         Fires::Each(each) => (
             Some(each.iter().map(DateTime::timestamp_millis).collect()),
             None,
@@ -1267,8 +1350,9 @@ fn fires_row(
         fires,
         band,
         runs: schedule.marks(from, to),
+        known_from: known_from.map(|known| known.timestamp_millis()),
         redacted: false,
-        session: schedule.owner.session_id.clone(),
+        owner: Some(schedule.owner.clone()),
     }
 }
 
@@ -1294,10 +1378,11 @@ impl Previewed {
             .take(count)
             .collect();
         if fires.is_empty() {
-            return Err(invalid(format!(
+            let why = format!(
                 "cron expression '{}' has no future fire",
                 request.expression
-            )));
+            );
+            return Err(refused(NO_FUTURE_FIRE, why));
         }
         Ok(Self {
             cadence,
@@ -1318,7 +1403,7 @@ impl Previewed {
             .filter(|other| other.cadence.per_day() < PER_DAY_TOO_OFTEN_TO_CLASH)
             .filter(|other| Some(other.id.as_str()) != except)
             .filter_map(|other| {
-                let at = self.fires.iter().find(|fire| other.runs_at(**fire))?;
+                let at = other.meets(&self.cadence, now)?;
                 Some(Clash {
                     id: other.id.clone(),
                     origin: other.origin,
@@ -1341,11 +1426,21 @@ impl Previewed {
     }
 }
 
-/// Registers [`LIST_FN`], [`FIRES_FN`], [`PREVIEW_FN`] and [`OPTIONS_FN`].
+/// Registers [`LIST_FN`], [`FIRES_FN`], [`PREVIEW_FN`], [`OPTIONS_FN`] and
+/// [`AGENTS_FN`].
 pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<FunctionRef> {
     let (list, fires, preview) = (schedules.clone(), schedules.clone(), schedules.clone());
-    let options = schedules;
+    let (options, agents) = (schedules.clone(), schedules);
     vec![
+        serve(
+            iii,
+            AGENTS_FN,
+            AGENTS_DESCRIPTION,
+            move |_: AgentsRequest| {
+                let schedules = agents.clone();
+                async move { Ok(schedules.agents().await) }
+            },
+        ),
         serve(iii, LIST_FN, LIST_DESCRIPTION, move |request| {
             let schedules = list.clone();
             async move { schedules.list(request).await }
@@ -1371,6 +1466,8 @@ pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<Function
 mod tests {
     use super::*;
     use crate::cadence::tests::utc;
+
+    mod edges;
 
     const ENGINE_START: DateTime<Utc> = DateTime::UNIX_EPOCH;
 
@@ -1414,7 +1511,7 @@ mod tests {
             .filter_map(|row| Some((row["id"].as_str()?.to_string(), ENGINE_START)))
             .collect();
         plan(
-            Vec::new(),
+            (Vec::new(), Store::Ready),
             &json!({ "observers": observers }),
             &running,
             &HashMap::new(),
@@ -1512,7 +1609,7 @@ mod tests {
         let of = |chats: &HashMap<String, Chat>| {
             let running = HashMap::from([(row["id"].as_str().unwrap().to_string(), ENGINE_START)]);
             let listing = json!({ "observers": [row] });
-            let planned = plan(Vec::new(), &listing, &running, chats, now());
+            let planned = plan((Vec::new(), Store::Ready), &listing, &running, chats, now());
             let row = &list_at(&planned, Tz::UTC, now()).schedules[0];
             (row.name.clone(), serde_json::to_value(&row.owner).unwrap())
         };
@@ -1604,8 +1701,6 @@ mod tests {
                 "enabled": true,
                 "next_at": nine(21),
                 "since": definition.created_at,
-                // The tenth fire from now is the fortieth.
-                "ends_at": nine(30) + 1000,
                 "fires": 30,
                 "failed": 3,
                 "dropped": 2,
@@ -1615,6 +1710,7 @@ mod tests {
                 "overlap": "queue",
                 "timeout_ms": 600_000,
                 "max_fires": 40,
+                "fired": 30,
                 "authority": { "via": "harness" },
                 "created_by": "acme-app",
                 "created_at": definition.created_at,
@@ -1706,9 +1802,9 @@ mod tests {
         // Nothing starts together with what does not start.
         let request = json!({ "expression": "0 0 18 * * *", "count": 1 });
         let previewed = Previewed::of(&serde_json::from_value(request).unwrap(), now()).unwrap();
-        let clashes = |planned: Planned| previewed.against(&[planned], None, now()).clashes.len();
-        assert_eq!(clashes(of(json!({}), &four_a_day)), 1);
-        assert_eq!(clashes(planned), 0);
+        let clashes = |planned: Planned| previewed.against(&[planned], None, now()).clashes[0].at;
+        assert_eq!(clashes(of(json!({}), &four_a_day)), at(20, 18));
+        assert_eq!(clashes(planned), at(21, 18));
         // It ends after as many runs, one later.
         let mut limited = four_a_day.clone();
         limited["max_fires"] = json!(1);
@@ -1749,7 +1845,10 @@ mod tests {
                 "*/10 * * * * *",
                 json!({ "armed_at": ms(now() - Duration::hours(2)) }),
             ),
-            json!({ "runs": [{ "id": "r1", "status": "failed", "scheduled_at": ms(now()) - 8000 }] }),
+            json!({
+                "last_scheduled_at": ms(now()) - 8000,
+                "runs": [{ "id": "r1", "status": "failed", "scheduled_at": ms(now()) - 8000 }],
+            }),
         );
         let day = (now() - Duration::hours(12), now() + Duration::hours(12));
         let row = fires_row(&planned, day.0, day.1, now(), 200);
@@ -1795,7 +1894,7 @@ mod tests {
         let listing = json!({ "observers": [observer("pending", "0 0 18 * * *", json!({}))] });
         assert!(
             plan(
-                Vec::new(),
+                (Vec::new(), Store::Ready),
                 &listing,
                 &HashMap::new(),
                 &HashMap::new(),
@@ -2039,7 +2138,7 @@ mod tests {
 
     #[test]
     fn a_refusal_has_a_code() {
-        for expression in ["", "0 9 * * *", "not cron", "0 0 0 1 1 * 2025"] {
+        for expression in ["", "0 9 * * *", "not cron"] {
             let refused = preview(json!({ "expression": expression }), &[]);
             assert_eq!(code(refused), "INVALID_CRON_EXPRESSION", "{expression}");
         }

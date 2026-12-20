@@ -35,9 +35,11 @@ pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it
      (redacted: true).";
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
-     { name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, model?, \
-     profile?, session_id? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
-     timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. The expression has 6 fields \
+     { id?, name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, \
+     model?, profile?, session_id? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
+     timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
+     digits in lower case), asking again answers the schedule it made: safe after \
+     OUTCOME_UNKNOWN. The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \
      scheduled time runs at most once. durable is false when State keeps everything in memory. \
@@ -506,7 +508,7 @@ impl Manager {
         Ok(RunsResponse {
             id: request.id,
             origin: Origin::Saved,
-            owner: owner_of(definition.authority.as_ref()),
+            owner: owner_of(definition.authority.as_ref(), definition.owned_since),
             totals: Some(log.totals.clone()),
             hours: if before.is_none() {
                 log.hours.clone()
@@ -601,7 +603,7 @@ pub fn register(
             Ok::<_, Error>(RunResponse {
                 run,
                 redacted: false,
-                session: owner_of(authority.as_ref()).session_id,
+                session: authority.and_then(|by| by.session_id().map(str::to_string)),
             })
         }),
         serve!(

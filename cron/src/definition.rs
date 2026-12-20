@@ -195,9 +195,9 @@ pub struct Definition {
     /// Since when its fires count: when it was made, resumed, or last given
     /// other times. Nothing before it was missed.
     pub armed_at: i64,
-    /// Since when it is paused. Absent while it is not.
+    /// Since when its owner has it, when another had it before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paused_at: Option<i64>,
+    pub owned_since: Option<i64>,
     /// The revision that gave it the expression and the timezone it has.
     #[serde(default)]
     pub times_revision: u64,
@@ -273,13 +273,18 @@ impl Definition {
             created_at: now_ms,
             updated_at: now_ms,
             armed_at: now_ms,
-            paused_at: None,
+            owned_since: None,
             times_revision: 1,
         };
-        definition.paused_at = (!definition.enabled).then_some(now_ms);
         definition.tidy();
         definition.check()?;
         Ok(definition)
+    }
+
+    /// The agent's chat that chose what it calls, as far as it is known.
+    /// `None` for a person's.
+    fn owner(&self) -> Option<Option<&str>> {
+        self.authority.as_ref().map(Authority::session_id)
     }
 
     /// Whether `other` was asked for as this one was, whoever checks it: the
@@ -298,18 +303,14 @@ impl Definition {
             timeout_ms,
             max_fires,
             expires_at,
-            authority,
+            authority: _,
             created_by: _,
             created_at: _,
             updated_at: _,
             armed_at: _,
-            paused_at: _,
+            owned_since: _,
             times_revision: _,
         } = self;
-        let whose = |authority: &Option<Authority>| {
-            let by = authority.as_ref()?;
-            Some(by.session_id().map(str::to_string))
-        };
         *id == other.id
             && *name == other.name
             && *expression == other.expression
@@ -321,7 +322,7 @@ impl Definition {
             && *timeout_ms == other.timeout_ms
             && *max_fires == other.max_fires
             && *expires_at == other.expires_at
-            && whose(authority) == whose(&other.authority)
+            && self.owner() == other.owner()
     }
 
     /// Armed `now`, when it was after `latest`: the clock that wrote it was
@@ -394,10 +395,9 @@ impl Definition {
         if other_times || goes_on || (next.enabled && !self.enabled) {
             next.armed_at = at;
         }
-        next.paused_at = match next.enabled {
-            true => None,
-            false => self.paused_at.or(Some(at)),
-        };
+        if self.owner() != next.owner() {
+            next.owned_since = Some(at);
+        }
         next
     }
 
@@ -817,5 +817,46 @@ mod tests {
         };
         let free = limited.changed(free, 0, now()).unwrap();
         assert_eq!((free.max_fires, free.expires_at), (None, None));
+    }
+
+    /// Its owner changes with a change of target only, and when it does the
+    /// schedule says since when.
+    #[test]
+    fn a_new_owner_is_one_from_now_on() {
+        let persons = made(wanted()).unwrap();
+        let as_agent = |name: &str, session: &str| Wanted {
+            target: Some(Work::Function(FunctionWork {
+                function_id: "acme::other".into(),
+                namespace: None,
+                input: json!({ "for": name }),
+            })),
+            authority: Some(Some(Authority::Harness {
+                grant: name.into(),
+                session_id: Some(session.into()),
+            })),
+            ..Wanted::default()
+        };
+        let at = |minutes: i64| now() + chrono::Duration::minutes(minutes);
+        let renamed = Wanted {
+            name: Some("Renamed".into()),
+            ..Wanted::default()
+        };
+        assert_eq!(
+            persons.changed(renamed, 0, at(1)).unwrap().owned_since,
+            None
+        );
+        let taken = persons.changed(as_agent("g-1", "s-1"), 0, at(2)).unwrap();
+        assert_eq!(taken.owned_since, Some(at(2).timestamp_millis()));
+        // The same chat with another grant is the same owner.
+        let again = taken.changed(as_agent("g-2", "s-1"), 0, at(3)).unwrap();
+        assert_eq!(again.owned_since, taken.owned_since);
+        let other = again.changed(as_agent("g-3", "s-2"), 0, at(4)).unwrap();
+        assert_eq!(other.owned_since, Some(at(4).timestamp_millis()));
+        let back = Wanted {
+            authority: Some(None),
+            ..Wanted::default()
+        };
+        let back = other.changed(back, 0, at(5)).unwrap();
+        assert_eq!(back.owned_since, Some(at(5).timestamp_millis()));
     }
 }
