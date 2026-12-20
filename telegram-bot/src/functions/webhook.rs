@@ -112,8 +112,9 @@ async fn handle_message(
     let chat_id = message.chat.id;
     let cfg = deps.cfg().await;
 
-    // A pairing code, or a reply to an item that needs the person, belongs to
-    // the attention channel, not to the harness.
+    // A reply to an item that needs the person belongs to the attention
+    // channel, not to the harness; a `/start` or the first message also says
+    // where the channel sends.
     if crate::channel::on_message(deps, &message).await {
         return Ok(());
     }
@@ -491,14 +492,6 @@ async fn handle_callback(
             ..cb
         };
         crate::channel::on_callback(deps, &cb).await;
-        return Ok(());
-    }
-
-    // Once the channel is paired, only the paired person approves here too.
-    let approval_button = ["a:", "d:", "w:"].iter().any(|p| data.starts_with(p));
-    if approval_button && !crate::channel::thread_button_allowed(deps, cb.from.as_ref()).await {
-        telegram::answer_callback_query(deps, &cb.id, Some(crate::channel::only_paired_text()))
-            .await?;
         return Ok(());
     }
 
