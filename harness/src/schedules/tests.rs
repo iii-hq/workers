@@ -40,6 +40,11 @@ struct World {
     calls: Vec<(String, Value)>,
     /// The metadata of each call, in the same order.
     stamps: Vec<Value>,
+    /// Cron leaves out of an agent's answer the input of what is not its
+    /// conversation's.
+    redacts: bool,
+    /// And of everybody's, of every schedule.
+    redacts_all: bool,
     sessions: BTreeMap<String, Value>,
     /// No approval gate on the bus.
     no_gate: bool,
@@ -197,7 +202,19 @@ impl World {
                 Ok(self.answer(&id))
             }
             GET_ID if !self.schedules.contains_key(id) => Err("no such schedule".into()),
-            GET_ID => Ok(self.answer(id)),
+            GET_ID => {
+                let mut answer = self.answer(id);
+                let session = &stamp["__harness_session"];
+                let schedule = &mut answer["schedule"];
+                let others = !session.is_null() && schedule["owner"]["session_id"] != *session;
+                if self.redacts_all || (self.redacts && others) {
+                    schedule["redacted"] = json!(true);
+                    if let Some(target) = schedule["target"].as_object_mut() {
+                        target.remove("input");
+                    }
+                }
+                Ok(answer)
+            }
             UPDATE_ID | RESUME_ID => {
                 let stored = self.schedules.get_mut(id).ok_or("no such schedule")?;
                 if !p["revision"].is_null() && p["revision"] != stored["revision"] {
@@ -1593,6 +1610,29 @@ async fn a_fire_during_a_deletion_is_blocked() {
     assert!(stack.calls("jobs::sync").is_empty());
 }
 
+/// Cron leaves out of an agent's answer what is another conversation's. The
+/// check reads for the harness itself, and takes no answer with a part missing.
+#[tokio::test]
+async fn a_stored_target_is_checked_whole() {
+    let stack = Stack::new().await;
+    stack.world().redacts = true;
+    let danger = json!({ "function_id": "jobs::sync", "input": { "danger": true } });
+    let dangerous = stack.a_persons(danger);
+    let fine = stack.a_persons(sync());
+    for function in [RUN_ID, RESUME_ID] {
+        let refused = why(&stack.agent(function, json!({ "id": dangerous })).await);
+        assert!(refused.contains("needs_approval"), "{function}: {refused}");
+        let made = stack.agent(function, json!({ "id": fine })).await;
+        assert!(!made.is_error, "{function}: {:?}", made.details);
+    }
+    stack.world().redacts_all = true;
+    for function in [RUN_ID, RESUME_ID] {
+        let refused = why(&stack.agent(function, json!({ "id": fine })).await);
+        assert!(refused.contains("did not say all"), "{function}: {refused}");
+        assert_eq!(stack.calls(function).len(), 1, "{function}");
+    }
+}
+
 /// Cron refuses an agent's call that lacks the stamp: an older harness puts
 /// the session on it and checks nothing.
 #[tokio::test]
@@ -1615,6 +1655,10 @@ async fn only_a_call_that_was_checked_says_so() {
     let crons = world.calls.iter().zip(&world.stamps);
     let mut seen = BTreeSet::new();
     for ((function, _), stamp) in crons.filter(|((f, _), _)| f.starts_with("cron::")) {
+        // The harness reads what it checks for itself.
+        if function == GET_ID && stamp.is_null() {
+            continue;
+        }
         let expected = if CHECKED.contains(&function.as_str()) {
             json!({ "__harness_session": "s", "__harness_schedule_checked": true })
         } else {

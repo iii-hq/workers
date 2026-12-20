@@ -78,7 +78,7 @@ pub(crate) async fn call(
     // A `run` may last as long as its target.
     let engine = match op {
         Op::Run => engine.clone(),
-        _ => cron(deps, session_id).await,
+        _ => cron(deps).await.for_session(session_id),
     };
     let store = grants(deps).await;
     if let Some(grant) = &grant {
@@ -164,9 +164,9 @@ pub(crate) async fn refused_before_asking(
 }
 
 /// The client for what cron answers by itself.
-async fn cron(deps: &Deps, session_id: &str) -> EngineClient {
+async fn cron(deps: &Deps) -> EngineClient {
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms.min(CRON_TIMEOUT_MS);
-    EngineClient::new(deps.iii.clone(), timeout_ms).for_session(session_id)
+    EngineClient::new(deps.iii.clone(), timeout_ms)
 }
 
 /// The checked call: the grant to write, when it chooses a target, and the
@@ -231,7 +231,9 @@ async fn prepare(
     let target = match (requested, &schedule_id) {
         (Some(target), _) => target,
         (None, id) => {
-            let reply = cron(deps, session_id)
+            // For no session: cron leaves out of an agent's answer what is
+            // another conversation's, and the check needs the whole target.
+            let reply = cron(deps)
                 .await
                 .dispatch(GET_ID, None, json!({ "id": id }))
                 .await
@@ -335,6 +337,11 @@ fn hold_revision(sent: &mut Map<String, Value>, read: &Value) -> Result<(), Resu
 
 /// The target a schedule already has, as `cron::schedules::get` reports it.
 fn stored_target(schedule: &Value) -> Result<Target, ResultData> {
+    if schedule["redacted"] == true {
+        return Err(refused(
+            "cron did not say all of what the schedule calls, so it could not be checked".into(),
+        ));
+    }
     let fields = schedule["target"]
         .as_object()
         .ok_or_else(|| refused("the schedule's target could not be read".into()))?;

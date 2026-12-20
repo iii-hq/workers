@@ -30,6 +30,11 @@ target.
 | `cron::schedules::update` with `target` | the one in the payload | yes |
 | `cron::schedules::update` without it, `resume` | the stored one | no |
 
+The stored one is read for the harness itself, without the session's stamp: cron
+may leave out of an agent's answer what is another conversation's, and a target
+checked without its input is not checked. An answer that says `redacted` is
+refused.
+
 The target passes the checks an observer's target passes
 (`functions/unattended.rs`, shared with `harness::observe` and its delivery):
 
