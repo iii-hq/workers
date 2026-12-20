@@ -16,6 +16,7 @@ import {
   Button,
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -183,8 +184,8 @@ function ScopeMenu({ scope, onScope, onCollapse }: { scope: BriefingScope; onSco
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        <DropdownMenuLabel>Briefing since</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={scope} onValueChange={(v) => onScope(v as BriefingScope)}>
+          <DropdownMenuLabel>Briefing since</DropdownMenuLabel>
           {BRIEFING_SCOPES.map((s) => (
             <DropdownMenuRadioItem key={s.value} value={s.value}>
               {s.label}

@@ -17,6 +17,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -160,10 +161,12 @@ export function ContextMenu({ state, projects }: { state: ChatState; projects: r
   const agent = selected.kind === 'agent' || selected.kind === 'ticket' || selected.kind === 'terminal' ? selected : null
   return (
     <DropdownMenuContent align="start">
-      <DropdownMenuLabel>Context</DropdownMenuLabel>
-      <DropdownMenuCheckboxItem checked={state.follow && !state.pinned} onCheckedChange={() => followSelection()}>
-        Follow my selection
-      </DropdownMenuCheckboxItem>
+      <DropdownMenuGroup>
+        <DropdownMenuLabel>Context</DropdownMenuLabel>
+        <DropdownMenuCheckboxItem checked={state.follow && !state.pinned} onCheckedChange={() => followSelection()}>
+          Follow my selection
+        </DropdownMenuCheckboxItem>
+      </DropdownMenuGroup>
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={() => chooseContext(MACHINE_CONTEXT)}>This machine</DropdownMenuItem>
       {projects.map((p) => (
