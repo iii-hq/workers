@@ -23,6 +23,8 @@ pub(crate) mod exact_file;
 pub(crate) mod handoff;
 #[cfg(target_os = "linux")]
 pub(crate) mod inherited;
+#[cfg(target_os = "linux")]
+pub(crate) mod landlock_abi;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod limits;
 pub(crate) mod manifest;
