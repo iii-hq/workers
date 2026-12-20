@@ -33,7 +33,7 @@ pub const CHANGED: &str = "control-plane::on-federation-changed";
 const STATUS_FN: &str = IIICLOUD_REFERENCE;
 const STATUS_TIMEOUT_MS: u64 = 1_500;
 
-const SHARED: &str = "shared_projects";
+pub(crate) const SHARED: &str = "shared_projects";
 const HISTORY_SINCE: &str = "history_since_seq";
 const NAME: &str = "machine_name";
 /// When sharing was last turned on (ms): the iii-cloud worker reads a later one as "turned off

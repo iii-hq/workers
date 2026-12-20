@@ -233,11 +233,30 @@ pub fn fleet_limits(conn: &Connection, config: &PolicyConfig, asking: &Asking, n
     else {
         return Fleet::default();
     };
+    // An all-projects budget counts every shared project, as iii cloud adds it
+    // up: what this machine's other shared projects use is used elsewhere too.
+    let others: Vec<String> = read(crate::federation::SHARED)
+        .and_then(|v| serde_json::from_str::<serde_json::Map<String, Value>>(&v).ok())
+        .into_iter()
+        .flat_map(|shared| shared.into_iter().map(|(id, _)| id))
+        .filter(|id| Some(id.as_str()) != asking.project_id.as_deref())
+        .collect();
+    let day_start = usage::day_start(now, config.resources.day_offset_minutes);
+    let used_here_by_others = |kind: &str| -> f64 {
+        others
+            .iter()
+            .map(|id| match kind {
+                "daily_cost_usd" => usage::totals(conn, Some(id), day_start).map_or(0.0, |t| t.usd),
+                _ => agents_running(conn, id, &asking.activity_id).map_or(0.0, |n| n as f64),
+            })
+            .sum()
+    };
     let mut fleet = Fleet::default();
     for budget in allowance["budgets"].as_array().into_iter().flatten() {
         let scope = budget["scope"].as_str().unwrap_or_default();
+        let kind = budget["kind"].as_str().unwrap_or_default();
         let applies = scope == "*" || asking.project_name.as_deref() == Some(scope);
-        let (Some(limit), Some(elsewhere)) =
+        let (Some(limit), Some(mut elsewhere)) =
             (budget["limit"].as_f64(), budget["used_elsewhere"].as_f64())
         else {
             continue;
@@ -245,8 +264,11 @@ pub fn fleet_limits(conn: &Connection, config: &PolicyConfig, asking: &Asking, n
         if !applies {
             continue;
         }
+        if scope == "*" {
+            elsewhere += used_here_by_others(kind);
+        }
         // Several entries for one machine: the tighter wins.
-        match budget["kind"].as_str() {
+        match Some(kind) {
             Some("daily_cost_usd") => {
                 let tighter = fleet
                     .daily_cost
@@ -1042,6 +1064,52 @@ mod tests {
         // Without the grant nothing limits.
         config.federation.fleet_budgets = false;
         assert_eq!(at(&config, 1_000_000 + 1000), Fleet::default());
+    }
+
+    #[test]
+    fn an_all_projects_budget_counts_this_machines_other_shared_projects() {
+        let store = Store::open_in_memory().unwrap();
+        let allowance = json!({"at": 1, "timezone": "UTC", "budgets": [
+            {"scope": "*", "kind": "daily_cost_usd", "limit": 1.0, "used_elsewhere": 0.6},
+            {"scope": "*", "kind": "max_concurrent_agents", "limit": 2.0, "used_elsewhere": 1.0},
+            {"scope": "docs", "kind": "daily_cost_usd", "limit": 5.0, "used_elsewhere": 0.0},
+        ]});
+        let config = with_allowance(&store, 1_000_000, allowance);
+        store
+            .set_setting(
+                crate::federation::SHARED,
+                &json!({
+                    "p": {"name": "docs", "since_seq": 0},
+                    "q": {"name": "pipeline", "since_seq": 0},
+                })
+                .to_string(),
+            )
+            .unwrap();
+        // Today this machine spent 0.5 and runs an agent in its other shared project.
+        store
+            .with_conn(|c| {
+                c.execute("INSERT INTO usage_events VALUES ('s9','q',5,1,1,500000)", [])?;
+                c.execute("INSERT INTO activities (id, kind, project_id, observed_state) VALUES ('s9','agent.session','q','running')", [])?;
+                Ok(())
+            })
+            .unwrap();
+        let mut a = asking("x", "agent.session", Some("agent"), Some("p"));
+        a.project_name = Some("docs".into());
+        let fleet = store
+            .with_conn(|c| Ok(fleet_limits(c, &config, &a, 1_000_000 + 1000)))
+            .unwrap();
+        assert_eq!(fleet.daily_cost, Some((1.0, 1.1)));
+        assert_eq!(fleet.max_agents, Some((2, 2)));
+        let m = Measured {
+            machine_available: None,
+            project_rss: None,
+            day_start: 0,
+        };
+        assert_eq!(
+            decide_in(&store, &config, &a, &m, &fleet),
+            Verdict::Approval("daily_cost"),
+            "0.6 elsewhere and 0.5 here pass the 1.0 for all projects"
+        );
     }
 
     #[test]

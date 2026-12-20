@@ -216,7 +216,8 @@ back. When this worker does not answer, the provider goes on (D14).
 lets the project's next request pass the cost check once.
 
 Limits across machines (`federation.fleet_budgets`) arrive in the allowance iii cloud sends and only ever
-tighten: `local use + used elsewhere >= limit` holds a request, and a stale allowance limits nothing.
+tighten: `local use + used elsewhere >= limit` holds a request, and a stale allowance limits nothing. For a
+budget on all projects, local use is what every shared project here uses, as iii cloud adds it up.
 
 **Policies** (`policies::get` shows `effective`, `enforceable` and `warnings`): rules `when` an event
 happens, `do` something. `notify` and `ask` raise an item (`ask` offers Pause and Stop as previews); `pause`
