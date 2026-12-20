@@ -2,7 +2,13 @@
 version: 1
 
 rules:
-  # Reading what is scheduled, and what an expression would do, is safe.
+  # The saved schedules and their runs as the state worker keeps them: cron's
+  # own, whoever reaches for them. A write there would skip every check.
+  - '!cron::state::*'
+  # Reading what is scheduled, what it did, and what an expression would do,
+  # is safe. `create`, `run`, `update`, `pause`, `resume` and `delete` ask.
   - cron::schedules::list
+  - cron::schedules::get
   - cron::schedules::fires
   - cron::schedules::preview
+  - cron::runs::list

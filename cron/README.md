@@ -1,9 +1,14 @@
 # cron
 
-Runs functions on cron schedules. A function runs on a schedule when it
-observes `cron::on-tick` with a cron expression as args: this worker calls
-`cron::on-tick` once per fire of that expression, at the next matching UTC
-time, and every observer of the expression receives the tick.
+Runs functions on cron schedules. There are two ways to have one:
+
+- **In code.** A function observes `cron::on-tick` with a cron expression as
+  args: this worker calls `cron::on-tick` once per fire of that expression, at
+  the next matching UTC time, and every observer of the expression receives
+  the tick. The schedule lasts as long as the worker that observes.
+- **Saved**, with `cron::schedules::create`. This worker keeps it in the
+  [state](../state) worker, calls its target at each time and records how it
+  went. It survives restarts, has a timezone, and needs no code.
 
 ## Install
 
@@ -82,6 +87,9 @@ its `input` and `output` and the observer's id as `observer_id`.
 | Function | Args | What it is |
 |---|---|---|
 | `cron::on-tick` | `{ expression }` | One call per fire of a cron expression. Observers observe the tick; each observer receives the ticks of its own expression. |
+| `cron::schedules::create`, `get`, `update`, `pause`, `resume`, `delete`, `run` | — | [Saved schedules](#saved-schedules). |
+| `cron::runs::list` | — | What a schedule did. |
+| `cron::on-run`, `cron::on-schedule-changed` | none | Private events of the above. |
 | `cron::schedules::list` | — | Every schedule this worker runs, the next to fire first. |
 | `cron::schedules::fires` | — | When each schedule fires in a window of time. |
 | `cron::schedules::preview` | — | What an expression would do, before it exists. |
@@ -120,7 +128,8 @@ The event, the function's input and what its observers observe:
   form the worker emits: RFC 3339 with `+00:00`.
 - **Metadata.** The observer's `metadata` arrives as each delivery's sidecar.
 - **Missed fires.** Fires while the worker is stopped, or disconnected from
-  the engine, are skipped; there is no catch-up replay.
+  the engine, are skipped; there is no catch-up replay. A saved schedule
+  records them, and may run once for them.
 - **Day of week.** Write it as a name (`Mon` ... `Sun`). Numerically the crate
   counts Sunday as 1, so `0 0 9 * * 1` fires on Sunday, not Monday.
 - **Private.** Only this worker calls `cron::on-tick`; a call from another
@@ -135,36 +144,136 @@ The event, the function's input and what its observers observe:
 A target that needs to know which schedule fired reads `observer_id` from the
 envelope, or observes with its own target per schedule.
 
+### Saved schedules
+
+```bash
+iii call cron::schedules::create --json '{
+  "name": "Back up Postgres",
+  "expression": "0 0 3 * * *",
+  "timezone": "America/Sao_Paulo",
+  "target": { "function_id": "backup::snapshot", "input": { "database": "main" } }
+}'
+```
+
+| Field of `create` | Default | Description |
+|---|---|---|
+| `name` | required | Up to 120 characters. |
+| `expression` | required | As for `cron::on-tick`. |
+| `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
+| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given. Or `{ agent: { prompt, model?, profile?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. |
+| `enabled` | `true` | |
+| `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
+| `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. |
+| `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, from a second to a day. |
+| `max_fires`, `expires_at` | none | It ends after that many scheduled runs, or at that time (epoch ms, not in it). |
+
+| Function | Answers |
+|---|---|
+| `cron::schedules::create { … }` | `{ schedule, durable }` |
+| `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. With `revision`, refused if the schedule changed since it was read. |
+| `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. |
+| `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on. |
+| `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not. |
+| `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input`, which `list` leaves out. |
+| `cron::runs::list { id, limit?, before? }` | `{ id, origin, totals?, hours?, runs, before? }`, the newest first. |
+
+| Code | When |
+|---|---|
+| `STORE_UNAVAILABLE` | The state worker is not there, or did not answer. The message says whether the change may have been made. |
+| `SCHEDULE_NOT_FOUND` | No saved schedule has that id. |
+| `REVISION_CONFLICT` | It changed since `revision`. |
+| `ALREADY_RUNNING` | `run`, while a run is in progress. |
+| `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
+| `INVALID_SCHEDULE` | Another field is missing, unknown, too large (64 KB in all) or out of range. |
+| `TOO_MANY_SCHEDULES` | There are 500. |
+| `INVALID_CRON_EXPRESSION`, `INVALID_TIMEZONE` | As for `preview`. |
+
+**Runs.** Each has an `id`, which is also the id of its trace, and a `status`:
+
+| `status` | What happened |
+|---|---|
+| `running`, `ok` | |
+| `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
+| `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
+| `interrupted` | This worker or the engine stopped before the answer. The target may have done its work or not. |
+| `skipped` | The fire came while the run before it was in progress. |
+| `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
+
+`runs` keeps the last 200. A schedule that fires more than once a minute keeps
+its failures there and counts the rest in `hours`, for a week. For a schedule in
+code or from a chat, `runs` are the ticks sent since this worker started, with
+status `sent`: an observer's target does not say how it went.
+
+**At most once.** A scheduled time never runs twice. Before the target is
+called, the fire is claimed in State with a compare-and-set that is on disk when
+it answers (a schedule of more than one fire a minute claims in memory, since
+after a restart it only runs times still to come). A crash after that leaves an
+`interrupted` run, not a second one. A target whose work must be done at least
+once says so by its own means, or is run again by hand.
+
+**What stops, and what happens:**
+
+| What stops | What happens |
+|---|---|
+| This worker, or the engine | The schedules are on disk and are read at the next start. A run in progress becomes `interrupted`. |
+| State, or it starts late | Schedules in code do not notice. `store` is `starting`, then `none` after half a minute. A saved schedule's fire waits a minute for it, and is `missed` after that. |
+| The target's worker | The run is `failed`. A run that makes up for missed ones waits a minute for it first: after a restart, workers come back one by one. |
+| The harness, for a schedule an agent made | The run is `failed`. It is never called unchecked. |
+
+**`durable`** is `false` when State keeps everything in memory
+(`store_method: in_memory`): the schedules end with it. A State from before it
+could say so is taken for a durable one when it accepts a durable write.
+
+**Live.** `cron::on-run` (`{ schedule_id, name, run }`, at the start and the end
+of a run, and for what was skipped or missed) and `cron::on-schedule-changed`
+(`{ change, id?, revision? }`; also when an observer of `cron::on-tick` comes or
+goes) are private functions to observe.
+
+**Agents.** A schedule fires long after whoever made it left. One an agent makes
+from its turn carries an `authority: { via: 'harness', grant }` that the harness
+writes, and its fires go through `harness::schedules::fire`, which checks the
+agent's permissions again and makes the call. The authority follows the target: a
+change to anything else keeps it, whoever makes the change; another target
+brings its own, or none; `authority: null` drops it. Answers say `{ via }` and
+never the grant. Only a schedule without one can start an agent.
+
 ### Reading the schedules
 
 Three functions, for a screen that shows what runs and when. They change
 nothing. Every instant is in epoch milliseconds.
 
 `cron::schedules::list { viewer_timezone? }` answers `{ store, clock,
-schedules }`, the next to fire first:
+schedules, durable? }`, the next to fire first:
 
 | Field | Description |
 |---|---|
-| `id` | The observer's id. A worker that restarts observes again under a new one. |
-| `origin` | `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
-| `name`, `owner`, `target` | The function it runs, and `{ kind: 'worker' \| 'chat', name?, session_id? }`. A chat schedule has no target: its ticks go to the chat. |
+| `id` | A saved one's own. Otherwise the observer's: a worker that restarts observes again under a new one. |
+| `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
+| `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
+| `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`. |
+| `target` | `{ function_id, namespace? }` or `{ agent }`. A chat schedule has none: its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
-| `enabled` | `false` while its worker is away: none of its fires run. |
+| `enabled` | `false` while it is paused, or its worker is away: none of its fires run. |
 | `next_at` | Its next fire. Absent when there is none to come. |
-| `since`, `ends_at` | When this worker began to run it, and when its `policy` ends it. |
-| `fires`, `failed`, `dropped` | Runs started, the ones that did not complete, and the ticks that started none, as the engine counts them. |
+| `since`, `ends_at` | When this worker began to run it, or it was made, and when its limits end it. |
+| `fires`, `failed`, `dropped` | Runs started, the ones that did not go well, and the fires that started none. |
 | `filtered` | Its filters leave some fires out. `next_at` and listed fires leave them out too; a band does not. |
 
-`store` is `none`: this worker keeps no schedules of its own. Each one belongs
-to the worker or the chat that made it.
+A saved one also has `last?` (its latest run), `running`, `revision`, `missed`,
+`overlap`, `timeout_ms`, `max_fires?`, `expires_at?`, `authority?`,
+`created_by`, `created_at` and `updated_at`.
+
+`store` says whether schedules can be saved: `ready`, `starting` while the state
+worker has not answered, `none` when it is not on the engine.
 
 `cron::schedules::fires { from, to, max_per_schedule?, ids?, viewer_timezone? }`
 answers `{ clock, schedules: [{ id, fires }] }`, for a window of up to 400
 days. A schedule with more than `max_per_schedule` fires in it (default 200, at
 most 2000) comes as `band: { every_ms, count, spans: [{ from, to }] }`, the
 stretches they fill, worked out without computing each one. No fire is listed
-from before `since`.
+from before `since`. Behind now, a saved schedule's are the runs it made, and
+`runs: [{ id, at, status, count?, until? }]` has those of any status but `ok`.
 
 `cron::schedules::preview { expression, timezone?, count?, except?,
 viewer_timezone? }` answers `{ clock, fires, description, per_day, clashes }`:
@@ -207,7 +316,11 @@ runs the first time.
 
 ### Agents' permissions
 
-`iii-permissions.yaml` allows the three functions: they read. `cron::on-tick`
+`iii-permissions.yaml` allows the functions that read: `cron::schedules::list`,
+`get`, `fires`, `preview` and `cron::runs::list`. It has no rule for the ones
+that write, so a person is asked, except where the harness checks the target
+itself (`create` and `run`, in its own rules). It denies `cron::state::*`, the
+records behind them: State serves those to any worker that calls. `cron::on-tick`
 is private to the worker; an agent observes it with `harness::observe`.
 
 ## Configuration

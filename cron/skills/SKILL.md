@@ -3,15 +3,25 @@ name: cron
 tags: cron, scheduling, observers, jobs
 description: >-
   Run any registered function on a 6- or 7-field cron expression with the
-  standalone cron worker. A function runs on a schedule by observing
-  `cron::on-tick` with `{ expression }` as args.
+  standalone cron worker: from code, by observing `cron::on-tick` with
+  `{ expression }` as args, or saved with `cron::schedules::create`, which
+  survives restarts, has a timezone and records each run.
 ---
 
 # cron
 
-The `cron` worker runs registered functions on recurring cron expressions. A
-schedule is an observer of `cron::on-tick`: the args hold the expression, and
-the target is the function that runs on it:
+The `cron` worker runs registered functions on recurring cron expressions, in
+two ways.
+
+**Saved**: `cron::schedules::create { name, expression, timezone, target: {
+function_id, input } }`. The worker keeps it, calls the function at each time
+with `input`, and records how each run went (`cron::runs::list`). Use it when a
+person, or you, want something to happen on a schedule and the function already
+exists.
+
+**In code**: a schedule is an observer of `cron::on-tick`: the args hold the
+expression, and the target is the function that runs on it. Use it when the
+schedule is part of a worker you write:
 `iii.observe({ function_id: 'cron::on-tick', args: { expression }, capture: ['output'] }, target)`;
 the target reads the tick at `payload.output`.
 
@@ -49,8 +59,10 @@ fires a day early. Names avoid the whole question.
 - Never call `cron::on-tick`: it is private to the cron worker, and a call from
   another worker is refused with `FORBIDDEN`. Observe it with one of your own
   functions as the target.
-- The worker does not catch up missed runs after downtime. It schedules the
-  next upcoming UTC fire from the time it is running.
+- A schedule in code does not catch up missed runs after downtime. A saved one
+  records them, and with `missed: 'run_once'` runs once for all of them.
+- A scheduled time runs at most once, whatever crashes. Make a target that must
+  not lose one able to see what is left to do.
 - Five-field crontab expressions are refused (`INVALID_CRON_EXPRESSION`).
   Include the seconds field.
 - `cron::on-tick` has one host per namespace, so each expression fires once
@@ -73,6 +85,33 @@ Reach for it when:
   emits them, RFC 3339 with `+00:00`.
 - One function should be driven by several schedules; observe once per
   expression and branch on the tick's `expression`.
+
+### Save a schedule
+
+1. `cron::schedules::preview { expression, timezone }` and read the dates: they
+   are what the person asked for, or the expression is wrong.
+2. `cron::schedules::create`. Write the person's hours in their own `timezone`
+   (an IANA name), never converted to UTC: it follows daylight saving.
+
+```json
+{
+  "name": "Back up Postgres",
+  "expression": "0 0 3 * * *",
+  "timezone": "America/Sao_Paulo",
+  "target": { "function_id": "backup::snapshot", "input": { "database": "main" } },
+  "missed": "run_once"
+}
+```
+
+You may schedule only what you may call without asking: the target is checked
+when you save it and again at each run. A target that needs approval is refused,
+since nobody is there to approve it at 3 am. To be woken yourself, use
+`harness::observe` on `cron::on-tick`. `update`, `pause`, `resume` and `delete`
+change a schedule that may be a person's, so the person is asked.
+
+`cron::schedules::run { id }` runs one now; `cron::runs::list { id }` says how
+its runs went: `failed` and `blocked` carry the reason in `error`, and
+`interrupted` means nobody knows whether the target did its work.
 
 ### See what is scheduled
 
