@@ -269,6 +269,30 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
+/// What the channels did with the item (`deliveries`), and, when a channel
+/// answered it, which one (`resolved_by.channel`), company view §1.7.
+fn with_channels(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Result<()> {
+    let id = item["id"].as_str().unwrap_or_default().to_owned();
+    let mut statement = conn.prepare(
+        "SELECT channel, state, at FROM channel_deliveries
+         WHERE item_id = ?1 AND state IN ('sent', 'failed', 'withdrawn') ORDER BY at, channel",
+    )?;
+    let deliveries = statement
+        .query_map([&id], |r| {
+            Ok(json!({ "channel": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)? }))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    item["deliveries"] = Value::Array(deliveries);
+    if item["resolved_by"]["origin"] == "channel"
+        && let Some(channel) = item["resolved_by"]["actor"]["id"]
+            .as_str()
+            .map(str::to_owned)
+    {
+        item["resolved_by"]["channel"] = Value::String(channel);
+    }
+    Ok(())
+}
+
 const ATTENTION_SELECT: &str = "SELECT t.id, t.activity_id, t.source, t.kind, t.severity, t.title, t.description,
     t.subject, t.actions, t.state, t.created_at, t.resolved_at, t.resolved_by, t.cp_rev, a.project_id, a.kind,
     a.label
@@ -302,7 +326,11 @@ pub fn attention_list(
             .collect();
         let open = visible.iter().filter(|i| i["state"] == "open").count() as u32;
         let next = (visible.len() > offset + limit).then(|| (offset + limit).to_string());
-        Ok((visible.into_iter().skip(offset).take(limit).collect(), open, next))
+        let mut page: Vec<Value> = visible.into_iter().skip(offset).take(limit).collect();
+        for item in &mut page {
+            with_channels(conn, item)?;
+        }
+        Ok((page, open, next))
     })
 }
 
@@ -315,14 +343,18 @@ pub fn attention_get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<O
                 attention_json,
             )
             .optional()?;
-        Ok(item.filter(|item| {
+        let mut item = item.filter(|item| {
             scope.is_none_or(|s| {
                 s.allows(
                     item["project_id"].as_str(),
                     item["activity_kind"].as_str().unwrap_or_default(),
                 )
             })
-        }))
+        });
+        if let Some(item) = item.as_mut() {
+            with_channels(conn, item)?;
+        }
+        Ok(item)
     })
 }
 

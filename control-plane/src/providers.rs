@@ -134,7 +134,7 @@ pub fn validate(function: &Value, all: &[Value]) -> (Verdict, Option<ProviderMan
     (verdict, Some(manifest))
 }
 
-async fn list_functions(iii: &IIIClient) -> Result<Vec<Value>, iii_sdk::Error> {
+pub(crate) async fn list_functions(iii: &IIIClient) -> Result<Vec<Value>, iii_sdk::Error> {
     let answer = iii
         .call(CallRequest {
             function_id: "engine::functions::list".into(),
