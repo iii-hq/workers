@@ -114,6 +114,11 @@ fn refuse_unknown(unknown: &Unknown) -> Result<(), Error> {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateRequest {
+    /// An id for it, so that asking again after an answer that was lost does
+    /// not make two: 32 hexadecimal digits in lower case, a new UUID without
+    /// its hyphens. Default one made here.
+    #[serde(default)]
+    pub id: Option<String>,
     /// What to call it, up to 120 characters.
     pub name: String,
     /// Cron expression (6 fields: sec min hour day month weekday; a 7th year
@@ -425,7 +430,7 @@ impl Manager {
             expires_at: Some(request.expires_at),
             authority: Some(request.authority.map(|by| by.of_session(session))),
         };
-        let written = self.keeper.create(wanted, created_by).await?;
+        let written = self.keeper.create(request.id, wanted, created_by).await?;
         self.answer(written, viewer.as_deref())
     }
 

@@ -1,7 +1,7 @@
 //! This worker's private records in the State worker.
 //!
-//! `state::claim-namespace` reserves two scopes for the worker named `cron`:
-//! they leave the public `state::*` functions and `state::on-changed`, and
+//! `state::claim-namespace` reserves scopes for the worker named `cron`: they
+//! leave the public `state::*` functions and `state::on-changed`, and
 //! State serves them through `cron::state::get`, `list` and
 //! `compare-and-set`. The last is the only way to write, so two writers never
 //! overwrite each other, and with `durable` it answers once the scope is on
@@ -13,34 +13,70 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
 use crate::bus::{Bus, Outgoing};
 
 /// The schedules, by id. Written when a person (or an agent) changes one.
 pub const SCHEDULES: &str = "cron_schedules";
-/// What each schedule did, by the schedule's id. Apart from the schedules
-/// because State's `kv` adapter writes a whole scope at a time: a run never
-/// rewrites a schedule.
-pub const RUNS: &str = "cron_runs";
+/// What each schedule did, by the schedule's id, in [`runs_of`] its scope.
+/// Apart from the schedules, and in many scopes, because State's `kv` adapter
+/// writes a whole scope at a time: a run rewrites no schedule, and the runs of
+/// few others.
+const RUNS: &str = "cron_runs";
+const RUN_SCOPES: u32 = 64;
+
+/// The scope that has the runs of the schedule `id`. Where they are is written
+/// in State: neither this nor [`RUN_SCOPES`] may change.
+pub fn runs_of(id: &str) -> String {
+    // FNV-1a.
+    let hash = id.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    runs_scope(hash % RUN_SCOPES)
+}
+
+fn runs_scope(nth: u32) -> String {
+    format!("{RUNS}_{nth:02}")
+}
 
 /// The namespace is named after this worker: State gives it to no other.
 const PREFIX: &str = "cron";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// State did not do what it was asked. The write may have been made all the
-/// same: whoever asked reads the record again, or repeats the write.
+/// State did not do what it was asked, or did not say so.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unavailable(pub String);
+pub struct Unavailable {
+    why: String,
+    /// Whether a write may have been made all the same: whoever asked reads
+    /// the record again, or repeats the write.
+    pub perhaps_done: bool,
+}
+
+impl Unavailable {
+    /// Nothing was written.
+    pub fn nothing_done(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            perhaps_done: false,
+        }
+    }
+}
 
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.why)
     }
 }
 
 impl From<Error> for Unavailable {
     fn from(error: Error) -> Self {
-        Self(error.to_string())
+        // Only a State that is not there is known to have done nothing.
+        let absent = matches!(&error, Error::Remote { code, .. } if code == "function_not_found");
+        Self {
+            why: error.to_string(),
+            perhaps_done: !absent,
+        }
     }
 }
 
@@ -80,9 +116,11 @@ impl Records {
             .await?)
     }
 
-    /// Reserves the two scopes. Harmless when they already are.
+    /// Reserves every scope. Harmless when they already are.
     pub async fn claim(&self) -> Result<(), Unavailable> {
-        let request = json!({ "functions_prefix": PREFIX, "scopes": [SCHEDULES, RUNS] });
+        let runs = (0..RUN_SCOPES).map(runs_scope);
+        let scopes: Vec<_> = runs.chain([SCHEDULES.to_string()]).collect();
+        let request = json!({ "functions_prefix": PREFIX, "scopes": scopes });
         self.ask("state::claim-namespace", request).await?;
         Ok(())
     }
@@ -95,8 +133,26 @@ impl Records {
         match listed {
             Value::Array(values) => Ok(values.into_iter().filter(|v| !v.is_null()).collect()),
             Value::Null => Ok(Vec::new()),
-            other => Err(Unavailable(format!("cron::state::list answered {other}"))),
+            other => {
+                let why = format!("cron::state::list answered {other}");
+                Err(Unavailable::nothing_done(why))
+            }
         }
+    }
+
+    /// What every schedule did.
+    pub async fn list_runs(&self) -> Result<Vec<Value>, Unavailable> {
+        let mut scopes = JoinSet::new();
+        for nth in 0..RUN_SCOPES {
+            let records = self.clone();
+            scopes.spawn(async move { records.list(&runs_scope(nth)).await });
+        }
+        let mut runs = Vec::new();
+        while let Some(scope) = scopes.join_next().await {
+            let scope = scope.map_err(|error| Unavailable::nothing_done(error.to_string()))?;
+            runs.extend(scope?);
+        }
+        Ok(runs)
     }
 
     /// The record of `key`, `null` when there is none.
@@ -127,5 +183,22 @@ impl Records {
             current: answer["current"].clone(),
             durable: flag("durable") && !flag("volatile"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs are found where they were written: the scope of an id is for good.
+    #[test]
+    fn the_runs_of_a_schedule_stay_in_their_scope() {
+        let scopes = [
+            "41fa4e2fed7499bd8868437aef4d36dd",
+            "ea71de13b870ee47d62f84c9181a86fa",
+            "",
+        ]
+        .map(runs_of);
+        assert_eq!(scopes, ["cron_runs_07", "cron_runs_36", "cron_runs_05"]);
     }
 }

@@ -149,7 +149,10 @@ async fn only_the_next_time_can_be_skipped() {
     );
     keeper.pause(&id).await.ok().unwrap();
     assert_eq!(code(skip(&keeper, &id, next).await), codes::INVALID_SKIP);
-    assert!(world.record(RUNS, &id).is_null(), "nothing was written");
+    assert!(
+        world.record(&runs_of(&id), &id).is_null(),
+        "nothing was written"
+    );
     keeper.resume(&id, None).await.ok().unwrap();
     skip(&keeper, &id, next).await.ok().unwrap();
     // One at a time: the one after it waits until this one is past.
@@ -331,7 +334,7 @@ async fn a_skip_state_did_not_answer_is_read_again_and_counts() {
     let id = create(&keeper, wanted(&expression)).await;
     world.state_is(StateIs::Mute);
     let refused = skip(&keeper, &id, at).await;
-    assert_eq!(code(refused), codes::STORE_UNAVAILABLE);
+    assert_eq!(code(refused), codes::OUTCOME_UNKNOWN);
     // Its time comes with State away: it waits to be written, and is not
     // missed.
     world.state_is(StateIs::Away);
@@ -378,7 +381,7 @@ async fn a_skip_and_the_run_of_the_same_time_never_both_win() {
     // Read in State: each worker knows only what it last wrote or read.
     until("every run ended", || {
         ids.iter().all(|id| {
-            let stored = world.record(RUNS, id);
+            let stored = world.record(&runs_of(id), id);
             stored["active"] == json!([]) && stored["last_scheduled_at"] == json!(at)
         })
     })
@@ -390,7 +393,7 @@ async fn a_skip_and_the_run_of_the_same_time_never_both_win() {
         .filter_map(|call| call.trace_id)
         .collect();
     for (id, told) in answers {
-        let stored = world.record(RUNS, &id);
+        let stored = world.record(&runs_of(&id), &id);
         let log = read_log(&id, &stored).unwrap();
         let rows = rows_of(&log, at);
         assert_eq!(rows.len(), 1, "{log:?}");

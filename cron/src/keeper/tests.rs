@@ -21,6 +21,10 @@ enum StateIs {
     Away,
     /// It does what it is asked, and the answer never comes.
     Mute,
+    /// [`Self::Mute`], of what is written only.
+    MuteToWrites,
+    /// It never hears what it is asked.
+    Deaf,
 }
 
 type Target = Arc<dyn Fn(usize) -> (Duration, Result<Value, Error>) + Send + Sync>;
@@ -214,6 +218,14 @@ impl Bus for Wire {
                         let _ = world.answer_of_state(&id, &call.payload);
                         Err(Error::Timeout)
                     }
+                    StateIs::MuteToWrites => {
+                        let answer = world.answer_of_state(&id, &call.payload);
+                        match id == "cron::state::compare-and-set" {
+                            true => Err(Error::Timeout),
+                            false => answer,
+                        }
+                    }
+                    StateIs::Deaf => Err(Error::Timeout),
                 };
             }
             if id == crate::fire::FUNCTION_INFO_FN {
@@ -302,7 +314,7 @@ fn grant(name: &str) -> Authority {
 }
 
 async fn create(keeper: &Arc<Keeper>, wanted: Wanted) -> String {
-    let written = keeper.create(wanted, "Acme".to_string()).await;
+    let written = keeper.create(None, wanted, "Acme".to_string()).await;
     written
         .unwrap_or_else(|e| panic!("{e:?}"))
         .kept
@@ -369,7 +381,7 @@ fn left_behind(world: &World, wanted: Wanted, ago: TimeDelta, log: Option<Log>) 
             ..log
         };
         let value = serde_json::to_value(&log).unwrap();
-        stored.insert((RUNS.to_string(), id.clone()), value);
+        stored.insert((runs_of(&id), id.clone()), value);
     }
     id
 }
@@ -614,11 +626,15 @@ async fn state_may_start_after_the_worker() {
     world.state_is(StateIs::Away);
     let keeper = Worker::new(&world);
     assert_eq!(keeper.store(), Store::Starting);
-    let refused = keeper.create(wanted(HOURLY), "Acme".to_string()).await;
+    let refused = keeper
+        .create(None, wanted(HOURLY), "Acme".to_string())
+        .await;
     assert_eq!(code(refused), codes::STORE_UNAVAILABLE);
     // After a while it is not starting, it is not there.
     until("given up on", || keeper.store() == Store::None).await;
-    let refused = keeper.create(wanted(HOURLY), "Acme".to_string()).await;
+    let refused = keeper
+        .create(None, wanted(HOURLY), "Acme".to_string())
+        .await;
     let refusal = refused.err().unwrap();
     assert_eq!(refusal.code, codes::STORE_UNAVAILABLE);
     assert!(
@@ -703,9 +719,9 @@ async fn a_claim_whose_answer_was_lost_runs_once() {
     let at = Utc::now() + TimeDelta::milliseconds(2200);
     let once = at.format("%-S %-M %-H %-d %-m * %Y").to_string();
     let id = create(&keeper, wanted(&once)).await;
-    world.state_is(StateIs::Mute);
+    world.state_is(StateIs::MuteToWrites);
     until("the claim is written", || {
-        world.record(RUNS, &id)["active"][0]["id"].is_string()
+        world.record(&runs_of(&id), &id)["active"][0]["id"].is_string()
     })
     .await;
     assert!(world.calls_of(SYNC).is_empty(), "not before it knows");
@@ -714,7 +730,7 @@ async fn a_claim_whose_answer_was_lost_runs_once() {
     let log = log(&keeper, &id);
     assert_eq!(world.calls_of(SYNC).len(), 1);
     assert_eq!((log.fired, log.totals.missed), (1, 0));
-    assert_eq!(world.record(RUNS, &id)["active"], json!([]));
+    assert_eq!(world.record(&runs_of(&id), &id)["active"], json!([]));
     keeper.shutdown();
 }
 
@@ -724,12 +740,15 @@ async fn a_claim_nobody_waited_for_is_interrupted_when_state_is_back() {
     world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
-    world.state_is(StateIs::Mute);
+    world.state_is(StateIs::MuteToWrites);
     assert_eq!(
         code(keeper.run_now(&id, None).await),
         codes::STORE_UNAVAILABLE
     );
-    assert_eq!(world.record(RUNS, &id)["active"][0]["status"], "running");
+    assert_eq!(
+        world.record(&runs_of(&id), &id)["active"][0]["status"],
+        "running"
+    );
     world.state_is(StateIs::Up);
     until("it is settled", || {
         log(&keeper, &id).totals.interrupted == 1
@@ -740,43 +759,19 @@ async fn a_claim_nobody_waited_for_is_interrupted_when_state_is_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_create_whose_answer_was_lost_leaves_nothing() {
-    let world = World::new();
-    let keeper = start(&world).await;
-    world.state_is(StateIs::Mute);
-    let refused = keeper
-        .create(wanted(EVERY_SECOND), "Acme".to_string())
-        .await;
-    assert_eq!(code(refused), codes::STORE_UNAVAILABLE);
-    let written = |world: &World| {
-        lock(&world.stored)
-            .values()
-            .filter(|value| !value.is_null())
-            .count()
-    };
-    world.state_is(StateIs::Up);
-    until("undone", || written(&world) == 0).await;
-    until("found again", || keeper.store() == Store::Ready).await;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(written(&world), 0);
-    assert!(keeper.all().is_empty() && world.calls_of(SYNC).is_empty());
-    keeper.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_change_whose_answer_was_lost_is_read_again() {
     let world = World::new();
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
     world.state_is(StateIs::Mute);
-    assert_eq!(code(keeper.pause(&id).await), codes::STORE_UNAVAILABLE);
+    assert_eq!(code(keeper.pause(&id).await), codes::OUTCOME_UNKNOWN);
     world.state_is(StateIs::Up);
     until("it is as State has it", || {
         !keeper.get(&id).unwrap().definition.enabled
     })
     .await;
     world.state_is(StateIs::Mute);
-    assert_eq!(code(keeper.delete(&id).await), codes::STORE_UNAVAILABLE);
+    assert_eq!(code(keeper.delete(&id).await), codes::OUTCOME_UNKNOWN);
     world.state_is(StateIs::Up);
     until("it is gone", || keeper.all().is_empty()).await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -796,7 +791,9 @@ async fn a_state_in_memory_is_said_to_be_one() {
         *lock(&world.says) = says;
         let keeper = start(&world).await;
         assert_eq!(keeper.durable(), None);
-        let written = keeper.create(wanted(HOURLY), "Acme".to_string()).await;
+        let written = keeper
+            .create(None, wanted(HOURLY), "Acme".to_string())
+            .await;
         assert_eq!(written.ok().unwrap().durable, durable);
         assert_eq!(keeper.durable(), Some(durable));
         keeper.shutdown();
@@ -822,7 +819,10 @@ async fn a_state_that_lost_everything_gets_it_back() {
     }
     never_twice(&world, &log(&keeper, &id));
 
-    // It may restart without being missed: the next write finds nothing.
+    // One in memory may restart without being missed: the next write finds
+    // nothing.
+    *lock(&world.says) = json!({ "durable": false });
+    keeper.resume(&quiet, None).await.unwrap();
     lock(&world.stored).clear();
     keeper.pause(&quiet).await.unwrap();
     assert_eq!(world.record(SCHEDULES, &quiet)["enabled"], json!(false));
@@ -1052,7 +1052,9 @@ async fn a_deleted_schedule_leaves_nothing_and_stops() {
         assert_eq!(code(keeper.delete(&id).await), codes::SCHEDULE_NOT_FOUND);
         tokio::time::sleep(Duration::from_millis(2200)).await;
         assert_eq!(world.calls_of(SYNC).len(), called);
-        assert!(world.record(SCHEDULES, &id).is_null() && world.record(RUNS, &id).is_null());
+        assert!(
+            world.record(SCHEDULES, &id).is_null() && world.record(&runs_of(&id), &id).is_null()
+        );
         keeper.kill();
         // Nor does it come back with a restart.
         let again = start(&world).await;
@@ -1079,9 +1081,11 @@ async fn a_record_that_is_no_schedule_is_broken_and_left_as_it_is() {
     let (newer, odd, looping, timeless) = (left(), left(), left(), left());
     let good = left_behind(&world, wanted(HOURLY), TimeDelta::zero(), None);
     tamper(&world, SCHEDULES, &newer, |it| it["colour"] = json!("red"));
-    tamper(&world, RUNS, &newer, |it| it["colour"] = json!("red"));
+    tamper(&world, &runs_of(&newer), &newer, |it| {
+        it["colour"] = json!("red")
+    });
     // Its cursor is unknown: it could run a time again.
-    tamper(&world, RUNS, &odd, |it| it["cursor"] = json!(5));
+    tamper(&world, &runs_of(&odd), &odd, |it| it["cursor"] = json!(5));
     tamper(&world, SCHEDULES, &looping, |it| {
         it["target"]["function_id"] = json!("cron::schedules::run");
         it["authority"] = json!({ "via": "harness", "grant": "made" });
@@ -1093,7 +1097,7 @@ async fn a_record_that_is_no_schedule_is_broken_and_left_as_it_is() {
     // Two records that say they are the same schedule.
     let twin = world.record(SCHEDULES, &good);
     tamper(&world, SCHEDULES, "twin", |it| *it = twin.clone());
-    tamper(&world, RUNS, "gone", |_| ());
+    tamper(&world, &runs_of("gone"), "gone", |_| ());
     let before = lock(&world.stored).clone();
 
     let keeper = start(&world).await;
@@ -1134,13 +1138,13 @@ async fn a_record_that_is_no_schedule_is_broken_and_left_as_it_is() {
     tokio::time::sleep(Duration::from_millis(1300)).await;
     assert!(world.calls_of(SYNC).is_empty());
     assert!(
-        world.record(RUNS, "gone").is_null(),
+        world.record(&runs_of("gone"), "gone").is_null(),
         "a deleted schedule's runs"
     );
     for id in why.keys() {
-        for scope in [SCHEDULES, RUNS] {
-            let was = before.get(&(scope.to_string(), id.clone()));
-            assert_eq!(&world.record(scope, id), was.unwrap_or(&Value::Null));
+        for scope in [SCHEDULES.to_string(), runs_of(id)] {
+            let was = before.get(&(scope.clone(), id.clone()));
+            assert_eq!(&world.record(&scope, id), was.unwrap_or(&Value::Null));
         }
     }
 
@@ -1148,7 +1152,10 @@ async fn a_record_that_is_no_schedule_is_broken_and_left_as_it_is() {
     for id in why.keys() {
         keeper.delete(id).await.unwrap();
         assert!(world.record(SCHEDULES, id).is_null());
-        until("its runs are gone", || world.record(RUNS, id).is_null()).await;
+        until("its runs are gone", || {
+            world.record(&runs_of(id), id).is_null()
+        })
+        .await;
     }
     assert!(keeper.broken().is_empty());
     until("its grant is released", || released(&world) == ["made"]).await;
@@ -1513,3 +1520,6 @@ async fn a_target_change_racing_a_resume_never_mixes_them_up() {
         keeper.shutdown();
     }
 }
+
+#[path = "tests/edges.rs"]
+mod edges;

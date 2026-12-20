@@ -196,6 +196,18 @@ pub struct Totals {
 }
 
 impl Totals {
+    fn all(&self) -> u64 {
+        let Self {
+            ok,
+            failed,
+            blocked,
+            interrupted,
+            skipped,
+            missed,
+        } = self;
+        ok + failed + blocked + interrupted + skipped + missed
+    }
+
     fn add(&mut self, status: RunStatus, count: u64) {
         match status {
             RunStatus::Ok => self.ok += count,
@@ -250,6 +262,9 @@ pub struct Log {
     /// The latest run that ended: an hourly count does not keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<Run>,
+    /// The latest one that went wrong, however many went well since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_wrong: Option<Run>,
     #[serde(default)]
     pub runs: Vec<Run>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -270,6 +285,22 @@ impl Log {
             id: id.to_string(),
             ..Self::default()
         }
+    }
+
+    /// Whether more was dealt with, or ended, here than in `other`.
+    pub fn is_ahead_of(&self, other: &Self) -> bool {
+        let reach = |log: &Self| (log.last_scheduled_at, log.totals.all());
+        reach(self) > reach(other)
+    }
+
+    /// With its cursor at `now`, when it is after `latest`: the clock that
+    /// wrote it was ahead, and what it passed over is still to come.
+    pub fn put_right(&self, now: i64, latest: i64) -> Option<Self> {
+        self.last_scheduled_at.filter(|at| *at > latest)?;
+        Some(Self {
+            last_scheduled_at: Some(now),
+            ..self.clone()
+        })
     }
 
     /// Moves the cursor to `at`.
@@ -329,7 +360,7 @@ impl Log {
     }
 
     /// Whether the run `id` is in it, answered or not.
-    fn holds(&self, id: &str) -> bool {
+    pub fn holds(&self, id: &str) -> bool {
         self.active.iter().chain(&self.runs).any(|run| run.id == id)
     }
 
@@ -415,6 +446,9 @@ impl Log {
         self.totals.add(run.status, 1);
         run.error = run.error.map(|error| cut(&error));
         self.latest = Some(run.clone());
+        if run.status.went_wrong() {
+            self.latest_wrong = Some(run.clone());
+        }
         if !one_by_one {
             let took = run.took_ms.unwrap_or(0);
             let failed = run.status.went_wrong();

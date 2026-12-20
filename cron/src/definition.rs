@@ -34,6 +34,8 @@ pub mod codes {
     pub const INVALID_TARGET: &str = "INVALID_TARGET";
     /// Another field is missing, too long or out of range.
     pub const INVALID_SCHEDULE: &str = "INVALID_SCHEDULE";
+    /// Its expression has no fire to come.
+    pub const NO_FUTURE_FIRE: &str = "NO_FUTURE_FIRE";
     /// An agent's call came from a harness that does not check schedules.
     pub const HARNESS_OUTDATED: &str = "HARNESS_OUTDATED";
 }
@@ -193,6 +195,9 @@ pub struct Definition {
     /// Since when its fires count: when it was made, resumed, or last given
     /// other times. Nothing before it was missed.
     pub armed_at: i64,
+    /// Since when it is paused. Absent while it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
     /// The revision that gave it the expression and the timezone it has.
     #[serde(default)]
     pub times_revision: u64,
@@ -220,6 +225,18 @@ pub struct Wanted {
 impl Definition {
     /// A new schedule, checked.
     pub fn new(
+        id: String,
+        wanted: Wanted,
+        created_by: String,
+        now: DateTime<Utc>,
+    ) -> Result<Self, Refusal> {
+        let definition = Self::draft(id, wanted, created_by, now)?;
+        definition.check_future(now)?;
+        Ok(definition)
+    }
+
+    /// [`Self::new`], also of one whose times have all passed.
+    pub fn draft(
         id: String,
         wanted: Wanted,
         created_by: String,
@@ -256,12 +273,73 @@ impl Definition {
             created_at: now_ms,
             updated_at: now_ms,
             armed_at: now_ms,
+            paused_at: None,
             times_revision: 1,
         };
+        definition.paused_at = (!definition.enabled).then_some(now_ms);
         definition.tidy();
         definition.check()?;
-        definition.check_future(now)?;
         Ok(definition)
+    }
+
+    /// Whether `other` was asked for as this one was, whoever checks it: the
+    /// same request, made twice.
+    pub fn asks_as(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            name,
+            revision: _,
+            expression,
+            timezone,
+            target,
+            enabled,
+            missed,
+            overlap,
+            timeout_ms,
+            max_fires,
+            expires_at,
+            authority,
+            created_by: _,
+            created_at: _,
+            updated_at: _,
+            armed_at: _,
+            paused_at: _,
+            times_revision: _,
+        } = self;
+        let whose = |authority: &Option<Authority>| {
+            let by = authority.as_ref()?;
+            Some(by.session_id().map(str::to_string))
+        };
+        *id == other.id
+            && *name == other.name
+            && *expression == other.expression
+            && *timezone == other.timezone
+            && *target == other.target
+            && *enabled == other.enabled
+            && *missed == other.missed
+            && *overlap == other.overlap
+            && *timeout_ms == other.timeout_ms
+            && *max_fires == other.max_fires
+            && *expires_at == other.expires_at
+            && whose(authority) == whose(&other.authority)
+    }
+
+    /// Armed `now`, when it was after `latest`: the clock that wrote it was
+    /// ahead, and its fires are still to come.
+    pub fn put_right(&self, now: i64, latest: i64) -> Option<Self> {
+        (self.armed_at > latest).then(|| Self {
+            armed_at: now,
+            ..self.clone()
+        })
+    }
+
+    /// Whether its limits ended it, once `fired` of its fires ran.
+    pub fn is_over(&self, fired: u64, now: i64) -> bool {
+        self.max_fires.is_some_and(|max| fired >= max) || self.is_past_its_end(now)
+    }
+
+    pub fn is_past_its_end(&self, now: i64) -> bool {
+        self.expires_at.is_some_and(|expires| expires <= now)
     }
 
     /// The schedule of a stored record, checked as a new one is: this worker
@@ -282,7 +360,10 @@ impl Definition {
     /// authority it has, so an agent that only moves the hour does not free
     /// its schedule from the check, and one that resumes a person's does not
     /// take it.
-    fn with(&self, wanted: Wanted, now: DateTime<Utc>) -> Self {
+    ///
+    /// Its fires count anew from a change of its times, a resume, and an end
+    /// put off after it came: nothing was missed before.
+    fn with(&self, wanted: Wanted, fired: u64, now: DateTime<Utc>) -> Self {
         let mut next = Self {
             name: wanted.name.unwrap_or_else(|| self.name.clone()),
             revision: self.revision + 1,
@@ -308,15 +389,22 @@ impl Definition {
         if other_times {
             next.times_revision = next.revision;
         }
-        if other_times || (next.enabled && !self.enabled) {
-            next.armed_at = next.updated_at;
+        let at = next.updated_at;
+        let goes_on = self.is_over(fired, at) && !next.is_over(fired, at);
+        if other_times || goes_on || (next.enabled && !self.enabled) {
+            next.armed_at = at;
         }
+        next.paused_at = match next.enabled {
+            true => None,
+            false => self.paused_at.or(Some(at)),
+        };
         next
     }
 
-    /// [`Self::with`], checked.
-    pub fn changed(&self, wanted: Wanted, now: DateTime<Utc>) -> Result<Self, Refusal> {
-        let next = self.with(wanted, now);
+    /// The schedule, of which `fired` fires ran, with `wanted` over it,
+    /// checked.
+    pub fn changed(&self, wanted: Wanted, fired: u64, now: DateTime<Utc>) -> Result<Self, Refusal> {
+        let next = self.with(wanted, fired, now);
         next.check()?;
         // One that is over may still be renamed.
         if next.armed_at != self.armed_at {
@@ -331,7 +419,7 @@ impl Definition {
             enabled: Some(false),
             ..Wanted::default()
         };
-        self.with(off, now)
+        self.with(off, 0, now)
     }
 
     fn tidy(&mut self) {
@@ -348,10 +436,10 @@ impl Definition {
         }
     }
 
-    fn check_future(&self, now: DateTime<Utc>) -> Result<(), Refusal> {
+    pub fn check_future(&self, now: DateTime<Utc>) -> Result<(), Refusal> {
         if self.cadence()?.next(now).is_none() {
             return refuse(
-                INVALID_CRON_EXPRESSION,
+                codes::NO_FUTURE_FIRE,
                 format!("cron expression '{}' has no future fire", self.expression),
             );
         }
@@ -556,7 +644,7 @@ mod tests {
             ),
             (
                 |w| w.expression = Some("0 0 0 1 1 * 2025".into()),
-                "INVALID_CRON_EXPRESSION",
+                "NO_FUTURE_FIRE",
             ),
             (
                 |w| w.timezone = Some("Mars/Olympus".into()),
@@ -651,7 +739,7 @@ mod tests {
         let definition = made(wanted()).unwrap();
         let later = now() + chrono::TimeDelta::days(1);
         let armed = |change: Wanted| {
-            let next = definition.changed(change, later).unwrap();
+            let next = definition.changed(change, 0, later).unwrap();
             assert_eq!(
                 (next.revision, next.updated_at),
                 (2, later.timestamp_millis())
@@ -678,13 +766,13 @@ mod tests {
             expression: Some("0 0 10 * * Mon-Fri".to_string()),
             ..Wanted::default()
         };
-        let moved = paused.changed(moved, later).unwrap();
+        let moved = paused.changed(moved, 0, later).unwrap();
         assert_eq!((paused.times_revision, moved.times_revision), (1, 3));
         let on = Wanted {
             enabled: Some(true),
             ..Wanted::default()
         };
-        let resumed = paused.changed(on, later).unwrap();
+        let resumed = paused.changed(on, 0, later).unwrap();
         assert!(resumed.enabled && resumed.armed_at == later.timestamp_millis());
     }
 
@@ -700,13 +788,13 @@ mod tests {
             name: Some("Was once".to_string()),
             ..Wanted::default()
         };
-        assert_eq!(once.changed(rename, after).unwrap().name, "Was once");
+        assert_eq!(once.changed(rename, 1, after).unwrap().name, "Was once");
         let paused = once.paused(after);
         let on = Wanted {
             enabled: Some(true),
             ..Wanted::default()
         };
-        assert_eq!(code(paused.changed(on, after)), "INVALID_CRON_EXPRESSION");
+        assert_eq!(code(paused.changed(on, 1, after)), "NO_FUTURE_FIRE");
     }
 
     #[test]
@@ -717,7 +805,7 @@ mod tests {
             ..wanted()
         })
         .unwrap();
-        let same = limited.changed(Wanted::default(), now()).unwrap();
+        let same = limited.changed(Wanted::default(), 0, now()).unwrap();
         assert_eq!(
             (same.max_fires, same.expires_at),
             (Some(5), limited.expires_at)
@@ -727,7 +815,7 @@ mod tests {
             expires_at: Some(None),
             ..Wanted::default()
         };
-        let free = limited.changed(free, now()).unwrap();
+        let free = limited.changed(free, 0, now()).unwrap();
         assert_eq!((free.max_fires, free.expires_at), (None, None));
     }
 }
