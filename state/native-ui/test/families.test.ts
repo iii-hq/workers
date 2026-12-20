@@ -17,7 +17,7 @@ describe('machine-made scopes', () => {
   it('differ by a uuid, a hash, a number or a date', () => {
     const uuid = (i: number) => `3f2b1c4d-5e6f-4a1b-8c2d-00000000000${i}`
     expect(rows(...[1, 2, 3].map((i) => `session:${uuid(i)}`))).toEqual(['session:… ×3'])
-    expect(rows('run-10412', 'run-10413', 'run-10999')).toEqual(['run-… ×3'])
+    expect(rows('run-104120', 'run-104130', 'run-109990')).toEqual(['run-… ×3'])
     expect(rows('daily-2026-12-01', 'daily-2026-12-02', 'daily-2026-12-03')).toEqual(['daily-… ×3'])
     expect(rows('log.2026-12-01T10:00:00Z', 'log.2026-12-01T11:00:00Z', 'log.2026-12-02T10:00:00Z')).toEqual([
       'log.… ×3',
@@ -25,19 +25,20 @@ describe('machine-made scopes', () => {
   })
 
   it('may have more than one such part', () => {
-    expect(rows('run-10412/step-501', 'run-10413/step-777', 'run-10999/step-502')).toEqual(['run-…/step-… ×3'])
+    expect(rows('run-104120/step-501', 'run-104130/step-777', 'run-109990/step-502')).toEqual(['run-…/step-… ×3'])
     // What they have in common stays in the name.
-    expect(rows('run-10412/step-501', 'run-10412/step-777', 'run-10412/step-502')).toEqual(['run-10412/step-… ×3'])
+    const steps = Array.from({ length: 10 }, (_, i) => `run-104120/step-${i + 1}`)
+    expect(rows(...steps)).toEqual(['run-104120/step-… ×10'])
   })
 
   it('keep the keys and members of the family, where its first member was', () => {
-    const groups = groupScopes(of('a', 'run-10412', 'b', 'run-10413', 'run-10999'))
+    const groups = groupScopes(of('a', 'run-104120', 'b', 'run-104130', 'run-109990'))
     expect(groups.map((g) => g.kind)).toEqual(['scope', 'family', 'scope'])
     const family = groups[1]
     expect(family.kind === 'family' && family.members.map((m) => m.name)).toEqual([
-      'run-10412',
-      'run-10413',
-      'run-10999',
+      'run-104120',
+      'run-104130',
+      'run-109990',
     ])
     expect(family.keys).toBe(6)
   })
@@ -48,6 +49,10 @@ describe("a person's names stay on their own", () => {
     ['plain words', ['orders', 'orders-archive', 'orders-eu']],
     ['small numbers', ['board-1', 'board-2', 'board-3']],
     ['years', ['budget-2024', 'budget-2025', 'budget-2026']],
+    ['rooms', ['room-101', 'room-102', 'room-203']],
+    ['error codes', ['error-404', 'error-500', 'error-503']],
+    ['standards', ['iso-9001', 'iso-27001', 'iso-14001']],
+    ['two such numbers', ['room-101-floor-1', 'room-102-floor-1', 'room-203-floor-2']],
     ['versions', ['checkout-v1', 'checkout-v2', 'checkout-v3']],
     ['words that are hex', ['menu-defaced', 'menu-effaced', 'menu-acceded']],
     ['digits glued to a word', ['run1041', 'run1042', 'run1043']],

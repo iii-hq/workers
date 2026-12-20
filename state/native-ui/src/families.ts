@@ -6,7 +6,7 @@
  * separators. What a person named is never hidden, so whatever is doubtful
  * stays out: a name with nothing before the part, digits glued to a word
  * (`v2`, `run1041`), a short hex, and a number a person could have picked
- * (`board-1`, `sprint-2026`), which needs many more of its kind.
+ * (`board-1`, `room-101`), which needs many more of its kind.
  */
 
 export interface Scope {
@@ -46,9 +46,8 @@ type Strength = 'strong' | 'weak' | null
 /** How sure it is that a machine made this part. */
 function strength(part: string): Strength {
   if (/^\d+$/.test(part)) {
-    // `board-12`, `q4-2026`: numbers people use.
-    const year = part.length === 4 && /^(?:19|20)/.test(part)
-    return part.length < 3 || year ? 'weak' : 'strong'
+    // `board-12`, `room-101`, `q4-2026`, `iso-27001`: numbers people use.
+    return part.length <= 5 ? 'weak' : 'strong'
   }
   if (part.includes('-')) return 'strong' // a uuid or a date
   // A hash has digits among its letters: `feedbac` and `defaced` are words.
