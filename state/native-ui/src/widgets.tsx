@@ -240,6 +240,8 @@ export const flags = defineWidget({
 
 /** Its name and its state in words, beside the switch. */
 const FLAG_ROW = 56
+/** A body measured in pixels comes back a fraction of a dp under the rows that fill it exactly. */
+const SLACK = 1
 
 function FlagsView() {
   void loadDevice()
@@ -247,8 +249,9 @@ function FlagsView() {
   const all = mapArray(pins, (mine) => ({ pin: mine, pinned: usePinned(mine) }))
   const switches = createMemo(() => all().filter((one) => one.pinned.control()?.kind === 'switch'))
   const reading = () => all().some((one) => one.pinned.value.held().status === 'loading')
-  // Whole rows only: a widget never shows half of one.
-  const fit = () => Math.floor(w.box().h / FLAG_ROW)
+  // Whole rows only: a widget never shows half of one. They share the body, with no gap.
+  const fit = () => Math.floor((w.box().h + SLACK) / FLAG_ROW)
+  const row = () => (fit() > 0 ? Math.min(FLAG_ROW, w.box().h / fit()) : FLAG_ROW)
   const left = () => switches().length - fit()
   return (
     <Widget testTag="flags-widget" badge={left() > 0 ? `${count(left())} more` : undefined} open="root">
@@ -267,7 +270,7 @@ function FlagsView() {
                 <Show when={i() > 0}>
                   <Divider />
                 </Show>
-                <Column height={FLAG_ROW - 1} justify="center">
+                <Column testTag="flag-row" height={row() - 1} justify="center">
                   <Flag pin={one.pin} pinned={one.pinned} name />
                 </Column>
               </Column>

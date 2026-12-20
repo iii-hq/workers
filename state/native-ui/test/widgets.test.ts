@@ -122,6 +122,21 @@ describe('the switches', () => {
     expect(host.prop('flags-widget', 'badge') ?? null).toBeNull()
   })
 
+  it('two to a body of 112 dp, the rows sharing it, though a host measures it a fraction under', async () => {
+    const { host, inst } = await widget('flags', 'M', {}, some)
+    for (const h of [112, 111.6, 111.11]) {
+      await host.resizeWidget(inst, { ...CELLS.M, h })
+      expect(host.findAll('flag')).toHaveLength(2)
+      expect(host.prop('flags-widget', 'badge')).toBe('1 more')
+      // Each row and the hairline between them: never more than the body.
+      const rows = host.findAll('flag-row').map((n) => Number(n.props?.height))
+      expect(rows.reduce((sum, one) => sum + one, 0) + rows.length - 1).toBeLessThanOrEqual(h)
+    }
+    await host.resizeWidget(inst, { ...CELLS.M, h: 100 })
+    expect(host.findAll('flag')).toHaveLength(1)
+    expect(host.prop('flags-widget', 'badge')).toBe('2 more')
+  })
+
   it('ask in their place when marked so', async () => {
     const { host, fake } = await widget('flags', 'M', {}, some)
     expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual(['On for 25%', 'Asks before turning on'])
