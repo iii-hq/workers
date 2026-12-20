@@ -37,6 +37,10 @@ use crate::call::{self, ResultData};
 use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::unattended::{
+    COMPOSE_ADD_ID, Target, Unattended, Verdict, approval_allows_unattended, approval_verdict,
+    validate_target,
+};
 use crate::policy::CompiledPolicy;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
@@ -51,10 +55,6 @@ pub const OBSERVE_ID: &str = "harness::observe";
 /// harness intercepts it so it resolves the caller's binding, enforces
 /// ownership, and disposes the observer.
 pub const UNOBSERVE_ID: &str = "harness::unobserve";
-
-/// Side-effect-free "what would the gate decide" probe. Absent when the
-/// deployment runs no approval worker — see [`approval_allows_unattended`].
-const APPROVAL_EVALUATE_ID: &str = "approval::evaluate";
 
 /// Compose reports each operation's progress as calls of this function, in
 /// the supervisor namespace rather than the project namespace where the
@@ -572,7 +572,7 @@ fn is_harness_event(function_id: &str) -> bool {
 /// id: the harness created every binding's observer, so its authority would
 /// dispose any session's. Console/operator calls bypass this agent boundary;
 /// ordinary provider and public state calls remain valid.
-fn agent_call_forbidden(function_id: &str) -> bool {
+pub(crate) fn agent_call_forbidden(function_id: &str) -> bool {
     function_id.starts_with("harness::delete-session-tree")
         || function_id == crate::ask_store::ANSWER_ID
         || function_id == crate::ask_store::DISMISS_ID
@@ -1891,142 +1891,10 @@ fn validate_post_turn_scope(
     Ok(patterns)
 }
 
-/// Gate a call binding's target. `harness::*` is refused outright — a binding
-/// can wake its owner or call a plain function, never start an agent or
-/// re-enter the harness control plane (the observe controls included) — and
-/// everything else must be callable by the OBSERVER: the delivered call runs
-/// with worker authority outside the turn loop, so without this a narrowed
-/// session could wire a reaction to any function on the bus.
+/// Gate a call binding's target: [`validate_target`] for an observer, which
+/// always delivers in the target's implicit namespace.
 fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), String> {
-    if target.is_empty() {
-        return Err("`function_id` must name the function to call".into());
-    }
-    if target.starts_with("harness::") {
-        return Err(format!(
-            "`{target}` is not a binding target: a binding can wake you (omit `target`) or \
-             call a plain non-harness function — it never starts an agent. Spawn children \
-             directly from a turn and observe what they write."
-        ));
-    }
-    if agent_call_forbidden(target) {
-        return Err(format!(
-            "`{target}` is not available to agents, including through bindings"
-        ));
-    }
-    if let Some(e) = unstamped_target_refusal(target) {
-        return Err(e);
-    }
-    if !policy.allows(target) {
-        return Err(format!(
-            "`{target}` is not permitted by this session's dispatch policy — a reaction can \
-             only call functions you can call yourself"
-        ));
-    }
-    // A reaction's payload is fixed or projected only at delivery time, where
-    // `start: true` would run compose::add with the ide's authority; so the
-    // target needs compose::add whatever the payload says now.
-    if target == crate::clients::engine::SCAFFOLD_WORKER && !policy.allows("compose::add") {
-        return Err(format!(
-            "`{target}` as a reaction needs compose::add as well: its `start: true` runs \
-             compose::add, and a delivered payload can set it. Call it from a turn instead"
-        ));
-    }
-    Ok(())
-}
-
-/// The dispatch policy is only HALF the gate: it says what this turn may call,
-/// not whether the deployment wants a human to approve each call. A call an
-/// observer delivers runs with worker authority outside any turn, so it never
-/// reaches `approval::gate` and can never prompt — binding a `needs_approval`
-/// target would silently convert "a human approves each call" into "it runs
-/// unattended, forever".
-///
-/// So ask the approval-gate what it WOULD decide (`approval::evaluate` is
-/// side-effect-free — probing must not write a pending record nobody asked
-/// for) and bind only what it allows outright.
-///
-/// Fail-open ONLY when the gate is absent: with no approval worker registered,
-/// a direct call needs no approval either, so the reaction grants nothing the
-/// session did not already have. Any other failure fails CLOSED — an
-/// undetermined verdict must not become a standing unattended call.
-pub(crate) async fn approval_allows_unattended(
-    deps: &Deps,
-    target: &str,
-    session_id: &str,
-    arguments: &Value,
-) -> Result<(), String> {
-    match approval_verdict(deps, target, session_id, arguments).await {
-        Ok(Verdict::Allow) => Ok(()),
-        Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
-            "`{target}` is `{verdict}` for this session: {reason}. A call an observer delivers \
-             runs outside any turn and cannot ask for approval, so it cannot be bound. Call it \
-             yourself on a woken turn, or have an operator allow it."
-        )),
-        Err(problem) => {
-            tracing::warn!(target, error = %problem, "approval probe failed; refusing the binding");
-            Err(format!(
-                "could not check whether `{target}` needs approval ({problem}); refusing to \
-                 bind a reaction that would run unattended"
-            ))
-        }
-    }
-}
-
-/// What the approval gate would decide, without a pending record.
-enum Verdict {
-    /// `allow`, or no approval gate on the bus.
-    Allow,
-    Withheld {
-        verdict: String,
-        reason: String,
-    },
-}
-
-/// Ask `approval::evaluate` (side-effect-free). Open ONLY when the gate is
-/// absent; an undetermined verdict is an `Err`, which callers fail closed.
-async fn approval_verdict(
-    deps: &Deps,
-    target: &str,
-    session_id: &str,
-    arguments: &Value,
-) -> Result<Verdict, String> {
-    // No approval gate on this stack: the same verdict as its absence below,
-    // without an engine error per observe.
-    if deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
-        return Ok(Verdict::Allow);
-    }
-    let resp = deps
-        .iii
-        .call(CallRequest {
-            function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, arguments),
-            action: None,
-            timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
-        })
-        .await;
-    let resp = match resp {
-        Ok(v) => v,
-        Err(e) => {
-            let msg = e.to_string();
-            if is_function_absent(&msg) {
-                tracing::debug!(target, "approval-gate absent; no approval probe");
-                return Ok(Verdict::Allow);
-            }
-            return Err(msg);
-        }
-    };
-    match resp.get("verdict").and_then(Value::as_str) {
-        Some("allow") => Ok(Verdict::Allow),
-        Some(other) => Ok(Verdict::Withheld {
-            verdict: other.to_string(),
-            reason: resp
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("no reason given")
-                .to_string(),
-        }),
-        None => Err("the approval gate returned no verdict".to_string()),
-    }
+    validate_target(Unattended::Observer, Target::implicit(target), policy)
 }
 
 /// A scaffold that starts runs compose::add inside the ide, where no approval
@@ -2045,7 +1913,13 @@ pub(crate) async fn scaffold_start_approval(
     if !call::scaffold_starts(function_id, arguments) || !policy.allows(COMPOSE_ADD_ID) {
         return call::StartGate::Pass;
     }
-    let verdict = approval_verdict(deps, COMPOSE_ADD_ID, session_id, &json!({})).await;
+    let verdict = approval_verdict(
+        deps,
+        Target::implicit(COMPOSE_ADD_ID),
+        session_id,
+        &json!({}),
+    )
+    .await;
     start_after_approval(arguments, verdict)
 }
 
@@ -2053,7 +1927,7 @@ pub(crate) async fn scaffold_start_approval(
 /// said about its compose::add.
 fn start_after_approval(arguments: &Value, verdict: Result<Verdict, String>) -> call::StartGate {
     let why = match verdict {
-        Ok(Verdict::Allow) => return call::StartGate::Pass,
+        Ok(Verdict::Allow | Verdict::NoGate) => return call::StartGate::Pass,
         Ok(Verdict::Withheld { verdict, reason }) => {
             format!("its compose::add is `{verdict}` for this session ({reason})")
         }
@@ -2067,33 +1941,6 @@ fn start_after_approval(arguments: &Value, verdict: Result<Verdict, String>) -> 
         "Then send its compose_add to compose::add yourself: that call goes through approval, \
          where a human can allow it.",
     )
-}
-
-/// The function a starting `coder::scaffold-worker` runs inside the ide.
-pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
-
-/// An observer-delivered call runs with no namespace, so both namespace fields
-/// are its implicit one: a grant stored with a namespace still matches.
-fn approval_probe_payload(session_id: &str, target: &str, arguments: &Value) -> Value {
-    let namespace = crate::clients::engine::resolve_namespace(target, None);
-    json!({
-        "session_id": session_id,
-        "function_id": target,
-        "arguments": arguments,
-        "namespace": namespace,
-        "implicit_namespace": namespace,
-    })
-}
-
-/// Distinguish "no approval worker registered" from a real failure. The engine
-/// reports an unregistered id rather than a transport problem, and only that
-/// case is safe to treat as open.
-fn is_function_absent(error: &str) -> bool {
-    let e = error.to_ascii_lowercase();
-    e.contains("function_not_found")
-        || e.contains("not found")
-        || e.contains("no worker")
-        || e.contains("unregistered")
 }
 
 /// The Compose supervisor's namespace (`III_COMPOSE_NAMESPACE`), if set.
@@ -3977,32 +3824,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Only a genuinely absent approval worker may fail open: with no gate,
-    /// a direct call needs no approval either. A transport or state failure
-    /// must fail closed, or an outage silently becomes a permission grant.
-    #[test]
-    fn only_an_absent_approval_worker_reads_as_open() {
-        for absent in [
-            "function_not_found: approval::evaluate",
-            "engine: no worker registered for approval::evaluate",
-            "call failed: unregistered function",
-            "approval::evaluate not found",
-        ] {
-            assert!(is_function_absent(absent), "must read as absent: {absent}");
-        }
-        for real_failure in [
-            "approval/state_unavailable: state::get timed out",
-            "timeout waiting for approval::evaluate",
-            "connection reset",
-            "approval/invalid_payload: session_id must be non-empty",
-        ] {
-            assert!(
-                !is_function_absent(real_failure),
-                "must fail closed: {real_failure}"
-            );
-        }
-    }
-
     #[test]
     fn a_call_target_rejects_sub_agent_keys_and_bad_pointers() {
         // A `task` here means the caller wanted a spawn binding; refusing it
@@ -4151,18 +3972,6 @@ pub(crate) mod tests {
             registration_dedup_key(&r, true),
             registration_dedup_key(&different, true)
         );
-    }
-
-    #[test]
-    fn approval_probe_carries_the_arguments_it_authorizes() {
-        let arguments = json!({ "command": "rm", "path": "/tmp/x" });
-        let payload = approval_probe_payload("s_1", "shell::exec", &arguments);
-        assert_eq!(payload["session_id"], "s_1");
-        assert_eq!(payload["function_id"], "shell::exec");
-        assert_eq!(payload["arguments"], arguments);
-        let implicit = crate::clients::engine::resolve_namespace("shell::exec", None);
-        assert_eq!(payload["namespace"], implicit);
-        assert_eq!(payload["implicit_namespace"], implicit);
     }
 
     #[test]

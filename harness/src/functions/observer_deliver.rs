@@ -41,6 +41,7 @@ use crate::bindings::Binding;
 use crate::clients::engine::{SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
+use crate::functions::unattended::{Scope, Target, Unattended, authorize};
 use crate::policy::CompiledPolicy;
 use crate::subscriptions::fired;
 use crate::types::message::AgentMessage;
@@ -639,7 +640,7 @@ async fn call_target(
     deps: &Deps,
     binding: &Binding,
     target: &str,
-    mut payload: Value,
+    payload: Value,
 ) -> (Value, Result<(), String>) {
     if let Err(e) = call_allowed(binding, target) {
         return (payload, Err(e));
@@ -669,35 +670,21 @@ async fn call_target(
     let root = turn
         .as_ref()
         .and_then(|record| record.options.filesystem_root());
-    payload = crate::filesystem_scope::inject(
-        target,
-        payload,
+    let scope = Scope {
         root,
-        &grants,
-        deps.filesystem_boundary(target).await,
-    );
-    // Argument-constrained approval rules must see the payload that will
-    // actually run, after event projection and trusted filesystem stamping.
-    if let Err(e) = crate::functions::observe::approval_allows_unattended(
+        grants: &grants,
+        boundary: deps.filesystem_boundary(target).await,
+    };
+    let (payload, allowed) = authorize(
         deps,
-        target,
+        Unattended::Observer,
+        Target::implicit(target),
         &binding.owner.session_id,
-        &payload,
+        payload,
+        scope,
     )
-    .await
-    {
-        return (payload, Err(e));
-    }
-    // A starting scaffold runs compose::add inside the ide, unseen by approval.
-    if crate::call::scaffold_starts(target, &payload)
-        && let Err(e) = crate::functions::observe::approval_allows_unattended(
-            deps,
-            crate::functions::observe::COMPOSE_ADD_ID,
-            &binding.owner.session_id,
-            &serde_json::json!({}),
-        )
-        .await
-    {
+    .await;
+    if let Err(e) = allowed {
         return (payload, Err(e));
     }
     // AWAITED, not fire-and-forget. A void dispatch reports success the moment

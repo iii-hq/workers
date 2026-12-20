@@ -972,19 +972,22 @@ pub(crate) fn project_wide_compose_denial(
     function_id: &str,
     arguments: &Value,
 ) -> Option<ResultData> {
+    project_wide_compose_refusal(function_id, arguments).map(|message| {
+        invocation_error_result(Some("compose_project_scope_denied".to_string()), message)
+    })
+}
+
+/// Why a project-wide compose operation is refused; `None` for any other call.
+pub(crate) fn project_wide_compose_refusal(function_id: &str, arguments: &Value) -> Option<String> {
     if !PROJECT_WIDE_COMPOSE_OPS.contains(&function_id) || compose_has_target(arguments) {
         return None;
     }
     let op = function_id.trim_start_matches("compose::");
-    let message = format!(
+    Some(format!(
         "{function_id} without a target acts on every container in this project, including the \
          harness running this session: the turn would be lost mid-flight and the session left \
          with an unanswered call. Pass `container` (or `worker` / `workers`) to {op} one worker, \
          or ask the user to run `iii call {function_id}` from their own terminal."
-    );
-    Some(invocation_error_result(
-        Some("compose_project_scope_denied".to_string()),
-        message,
     ))
 }
 

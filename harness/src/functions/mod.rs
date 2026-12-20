@@ -32,6 +32,7 @@ pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
+pub(crate) mod unattended;
 
 use std::future::Future;
 use std::sync::Arc;

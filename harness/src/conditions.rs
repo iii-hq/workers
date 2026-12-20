@@ -109,7 +109,7 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             "binding": { "id": binding.id, "fires": binding.fires },
             "context": { "owner_session_id": binding.owner.session_id },
         });
-        if let Err(e) = crate::functions::observe::approval_allows_unattended(
+        if let Err(e) = crate::functions::unattended::approval_allows_unattended(
             deps,
             &condition.function_id,
             &binding.owner.session_id,
