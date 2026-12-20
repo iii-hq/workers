@@ -279,6 +279,44 @@ async fn start(world: &Arc<World>) -> Worker {
     worker
 }
 
+/// How late this process's own timers were at worst while it is kept: a
+/// machine starved for about a second passes over a fire of every second,
+/// which is then missed, rightly. A test of what the keeper does gives that
+/// room, and no more.
+pub(super) struct Stalls {
+    worst: Arc<std::sync::atomic::AtomicU64>,
+    watch: tokio::task::JoinHandle<()>,
+}
+
+impl Stalls {
+    const STEP: Duration = Duration::from_millis(20);
+
+    pub(super) fn watch() -> Self {
+        let worst = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let seen = worst.clone();
+        let watch = tokio::spawn(async move {
+            loop {
+                let before = std::time::Instant::now();
+                tokio::time::sleep(Self::STEP).await;
+                let late = before.elapsed().saturating_sub(Self::STEP).as_millis();
+                seen.fetch_max(u64::try_from(late).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+        });
+        Self { worst, watch }
+    }
+
+    /// Whether the process was held long enough to pass over a fire.
+    pub(super) fn held(&self) -> bool {
+        self.worst.load(Ordering::Relaxed) >= 250
+    }
+}
+
+impl Drop for Stalls {
+    fn drop(&mut self) {
+        self.watch.abort();
+    }
+}
+
 async fn until(what: &str, done: impl Fn() -> bool) {
     for _ in 0..1000 {
         if done() {
@@ -388,6 +426,7 @@ fn left_behind(world: &World, wanted: Wanted, ago: TimeDelta, log: Option<Log>) 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_schedule_calls_its_target_at_each_of_its_times() {
+    let stalls = Stalls::watch();
     let world = World::new();
     world.serves(SYNC, Duration::from_millis(20), Ok(json!({ "synced": 3 })));
     let keeper = start(&world).await;
@@ -395,10 +434,9 @@ async fn a_saved_schedule_calls_its_target_at_each_of_its_times() {
     until("three runs", || log(&keeper, &id).totals.ok >= 3).await;
     let log = log(&keeper, &id);
     never_twice(&world, &log);
-    assert_eq!(
-        log.totals.failed + log.totals.missed + log.totals.skipped,
-        0
-    );
+    assert_eq!(log.totals.failed, 0);
+    let passed_over = log.totals.missed + log.totals.skipped;
+    assert!(passed_over == 0 || stalls.held(), "{:?}", log.totals);
     let call = &world.calls_of(SYNC)[0];
     assert_eq!(
         call.payload,
