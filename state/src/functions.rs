@@ -267,7 +267,14 @@ pub struct PrivateCompareAndSetResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<Value>,
     /// Explicitly acknowledge the requested flush; older workers omit this field.
+    /// It says the flush succeeded, not that the adapter keeps anything:
+    /// callers refuse a write without it, in memory too. See `volatile`.
     pub durable: bool,
+    /// `true` when the adapter keeps nothing past the worker's process (`kv`
+    /// with `store_method: in_memory`), so this write dies with it whatever
+    /// `durable` says. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub volatile: bool,
 }
 
 async fn private_compare_and_set(
@@ -297,17 +304,15 @@ async fn private_compare_and_set(
                 Error::Handler("FLUSH_ERROR: private state could not be persisted".into())
             })?;
     }
-    Ok(match outcome {
-        CompareAndSetOutcome::Swapped { .. } => PrivateCompareAndSetResult {
-            swapped: true,
-            current: None,
-            durable: input.durable,
-        },
-        CompareAndSetOutcome::NotSwapped { current } => PrivateCompareAndSetResult {
-            swapped: false,
-            current: Some(current),
-            durable: input.durable,
-        },
+    let (swapped, current) = match outcome {
+        CompareAndSetOutcome::Swapped { .. } => (true, None),
+        CompareAndSetOutcome::NotSwapped { current } => (false, Some(current)),
+    };
+    Ok(PrivateCompareAndSetResult {
+        swapped,
+        current,
+        durable: input.durable,
+        volatile: ctx.adapter.is_volatile(),
     })
 }
 
@@ -1197,6 +1202,38 @@ mod private_namespace_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn private_cas_says_when_the_write_lives_in_memory_only() {
+        let dir = std::env::temp_dir().join(format!("state-volatile-{}", uuid::Uuid::new_v4()));
+        for (config, volatile) in [
+            (serde_json::json!({"store_method": "in_memory"}), true),
+            (
+                serde_json::json!({"store_method": "file_based", "file_path": dir}),
+                false,
+            ),
+        ] {
+            let ctx = test_ctx(Arc::new(crate::adapters::KvStoreAdapter::new(Some(config))));
+            ctx.private.claim("cron", &["cron_schedules".into()]);
+            let answer = async |durable: bool| {
+                let input = serde_json::from_value(serde_json::json!({
+                    "scope": "cron_schedules", "key": "nightly", "value": 1, "durable": durable,
+                }))
+                .unwrap();
+                let result = private_compare_and_set(&ctx, "cron", input).await.unwrap();
+                serde_json::to_value(result).unwrap()
+            };
+            let mut swapped = serde_json::json!({"swapped": true, "durable": true});
+            let mut missed = serde_json::json!({"swapped": false, "current": 1, "durable": false});
+            if volatile {
+                swapped["volatile"] = true.into();
+                missed["volatile"] = true.into();
+            }
+            assert_eq!(answer(true).await, swapped);
+            assert_eq!(answer(false).await, missed);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn scopes(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
     }
@@ -1263,6 +1300,9 @@ mod private_namespace_tests {
                     current: current.clone().unwrap_or(Value::Null),
                 })
             }
+        }
+        fn is_volatile(&self) -> bool {
+            false
         }
         async fn flush(&self) -> anyhow::Result<()> {
             self.flush_calls

@@ -93,6 +93,8 @@ pub trait StateAdapter: Send + Sync + 'static {
     async fn flush(&self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Whether what the adapter holds dies with this process, flushed or not.
+    fn is_volatile(&self) -> bool;
     /// [`StateAdapter::flush`], and what `scope` holds survives a power loss
     /// when it returns (the `durable: true` path). Default: the plain flush,
     /// correct where the adapter has nothing on this machine's disk.
@@ -191,6 +193,9 @@ impl StateAdapter for KvStoreAdapter {
     }
     async fn flush_durable(&self, scope: &str) -> anyhow::Result<()> {
         self.storage.flush_durable(scope).await
+    }
+    fn is_volatile(&self) -> bool {
+        self.storage.is_volatile()
     }
     async fn destroy(&self) -> anyhow::Result<()> {
         Ok(())
@@ -1162,6 +1167,11 @@ impl StateAdapter for RedisAdapter {
                 Some(StateScope { name, keys })
             })
             .collect())
+    }
+
+    /// The data is the server's, and outlives this process.
+    fn is_volatile(&self) -> bool {
+        false
     }
 
     async fn destroy(&self) -> anyhow::Result<()> {

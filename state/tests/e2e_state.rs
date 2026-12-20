@@ -1199,6 +1199,69 @@ async fn claim_namespace_lifecycle() {
     iii.shutdown_async().await;
 }
 
+/// A claimant reads `durable` and `volatile` apart: the first acknowledges the
+/// flush it asked for, whatever the adapter; the second says the adapter keeps
+/// nothing past the process.
+#[tokio::test]
+#[serial]
+async fn a_private_write_is_acknowledged_by_every_adapter_and_only_memory_is_volatile() {
+    let dir = std::env::temp_dir().join(unique("state-e2e-volatile"));
+    let redis = common::redis::connect().await.is_some();
+    let adapters = [
+        (
+            json!({"name": "kv", "config": {"store_method": "in_memory"}}),
+            true,
+        ),
+        (
+            json!({"name": "kv", "config": {"store_method": "file_based", "file_path": dir}}),
+            false,
+        ),
+        (
+            json!({"name": "redis", "config": {"redis_url": common::redis::redis_url()}}),
+            false,
+        ),
+    ];
+    for (adapter, volatile) in adapters {
+        if adapter["name"] == "redis" && !redis {
+            continue;
+        }
+        let name = unique("e2e-volatile");
+        let Some(iii) = engine::connect_fresh_named(&name).await else {
+            return;
+        };
+        let config = serde_json::from_value(json!({ "adapter": adapter })).expect("config");
+        let boot = iii_state::boot::start(iii.clone(), config)
+            .await
+            .expect("state worker should boot");
+        let scope = unique("volatile");
+        call(
+            &iii,
+            "state::claim-namespace",
+            json!({"functions_prefix": name, "scopes": [scope]}),
+        )
+        .await
+        .expect("claim");
+
+        let answer = call(
+            &iii,
+            &format!("{name}::state::compare-and-set"),
+            json!({"scope": scope, "key": "k", "value": 1, "durable": true}),
+        )
+        .await
+        .expect("durable write");
+        let expected = if volatile {
+            json!({"swapped": true, "durable": true, "volatile": true})
+        } else {
+            json!({"swapped": true, "durable": true})
+        };
+        assert_eq!(answer, expected, "{adapter}");
+
+        boot.shutdown().await;
+        iii.shutdown_async().await;
+    }
+    std::fs::remove_dir_all(dir).expect("remove the store");
+}
+
 #[tokio::test]
 #[serial]
 async fn claims_survive_a_state_restart() {

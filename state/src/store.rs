@@ -565,6 +565,11 @@ impl KvStore {
         .await?
     }
 
+    /// An in-memory store keeps nothing past the process.
+    pub fn is_volatile(&self) -> bool {
+        self.file_store_dir.is_none()
+    }
+
     pub async fn set(&self, index: String, key: String, data: Value) -> StreamSetResult {
         let old = {
             let mut store = self.store.write().await;

@@ -22,6 +22,7 @@ async fn redis_cas_swaps_only_on_match() {
     let Some(adapter) = connect().await else {
         return;
     };
+    assert!(!adapter.is_volatile(), "the server keeps the data");
     // Redis outlives the test process — a unique scope isolates reruns.
     let scope = format!("e2e-redis-cas-{}", Uuid::new_v4());
 
