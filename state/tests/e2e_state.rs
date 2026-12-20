@@ -394,8 +394,15 @@ async fn entries_page_a_scope_and_scopes_count_it() {
         .expect("seed");
     }
 
+    // The place of the read is this moment's: every page says one.
+    let timeless = |mut page: Value| {
+        let order = page.as_object_mut().and_then(|page| page.remove("order"));
+        assert!(order.is_some_and(|order| order.is_u64()), "{page}");
+        page
+    };
     let first = call(&iii, "state::entries", json!({"scope": scope, "limit": 2}))
         .await
+        .map(timeless)
         .expect("first page");
     assert_eq!(
         first,
@@ -414,6 +421,7 @@ async fn entries_page_a_scope_and_scopes_count_it() {
         json!({"scope": scope, "limit": 2, "cursor": first["next_cursor"]}),
     )
     .await
+    .map(timeless)
     .expect("last page");
     assert_eq!(
         last,
@@ -428,6 +436,32 @@ async fn entries_page_a_scope_and_scopes_count_it() {
     .expect("a page has at least one entry");
     assert_eq!(by_prefix["entries"].as_array().unwrap().len(), 1);
     assert_eq!(by_prefix["total"], 2);
+
+    let named = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "keys": ["order/2", "gone", "note"], "prefix": "x", "limit": 1}),
+    )
+    .await
+    .map(timeless)
+    .expect("keys by name");
+    assert_eq!(
+        named,
+        json!({
+            "entries": [{"key": "note", "value": null}, {"key": "order/2", "value": {"total": 2}}],
+            "total": 3,
+        })
+    );
+    let many: Vec<String> = (0..501).map(|n| n.to_string()).collect();
+    let err = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "keys": many}),
+    )
+    .await
+    .expect_err("more keys than a page holds")
+    .to_string();
+    assert!(err.contains("INVALID_KEYS"), "{err}");
 
     let scopes = call(&iii, "state::scopes", json!({}))
         .await
@@ -577,6 +611,102 @@ async fn observers_receive_each_change_event() {
     observer.dispose().await.expect("dispose observer");
     boot.shutdown().await;
     iii.shutdown_async().await;
+}
+
+/// Writes awaited one after the other are delivered in any order: `order` is
+/// what tells which came last, on every adapter.
+#[tokio::test]
+#[serial]
+async fn the_order_of_an_event_tells_which_write_came_last() {
+    let redis = match common::redis::connect().await {
+        Some(_) => vec![json!({
+            "name": "redis", "config": {"redis_url": common::redis::redis_url()}
+        })],
+        None => vec![],
+    };
+    let kv = json!({"name": "kv", "config": {"store_method": "in_memory"}});
+    for adapter in std::iter::once(kv).chain(redis) {
+        let Some(iii) = engine::connect_fresh().await else {
+            return;
+        };
+        let config = StateConfig {
+            adapter: Some(serde_json::from_value(adapter.clone()).expect("adapter config")),
+            ..StateConfig::default()
+        };
+        let boot = iii_state::boot::start(iii.clone(), config)
+            .await
+            .expect("state worker should boot");
+        let scope = unique("order");
+        let mut rx = event_sink(&iii, "e2e::on_order");
+        let observer = observe_changes(
+            &iii,
+            json!({"input.scope": {"$eq": scope}}),
+            "e2e::on_order",
+        )
+        .await;
+
+        // Every way to write, each awaited before the next, over two keys.
+        let key = |n: usize| format!("k{}", n % 2);
+        let mut wrote = Vec::new();
+        for n in 0..60 {
+            let (function, payload) = match n % 10 {
+                // The key is there by now, also after its deletion.
+                8 | 9 => ("state::delete", json!({})),
+                3 | 6 => (
+                    "state::update",
+                    json!({"ops": [{"type": "set", "path": "", "value": n}]}),
+                ),
+                4 | 5 => (
+                    "state::compare-and-set",
+                    json!({"value": n, "expected": wrote[n - 2]}),
+                ),
+                _ => ("state::set", json!({"value": n})),
+            };
+            let mut payload = payload;
+            payload["scope"] = json!(scope);
+            payload["key"] = json!(key(n));
+            let answer = call(&iii, function, payload).await.expect(function);
+            if function == "state::compare-and-set" {
+                assert_eq!(answer["swapped"], true, "{n}: {answer}");
+            }
+            wrote.push(if n % 10 > 7 { Value::Null } else { json!(n) });
+        }
+        // A read after them has them all, and says up to where.
+        let read = call(&iii, "state::entries", json!({"scope": scope}))
+            .await
+            .expect("entries");
+
+        let mut heard = Vec::new();
+        for _ in 0..wrote.len() {
+            let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("event delivery timed out")
+                .expect("channel closed");
+            heard.push(event);
+        }
+        let place = |event: &Value| {
+            event["order"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("no order on {}: {event}", adapter["name"]))
+        };
+        heard.sort_by_key(place);
+        let values: Vec<Value> = heard.iter().map(|e| e["new_value"].clone()).collect();
+        assert_eq!(values, wrote, "{}", adapter["name"]);
+        let places: Vec<u64> = heard.iter().map(place).collect();
+        assert!(places.windows(2).all(|two| two[0] < two[1]), "{places:?}");
+        // Microseconds since the epoch, which JavaScript holds exactly.
+        assert!(places[0] > 1_767_225_600_000_000 && places[59] < (1 << 53) - 1);
+        assert!(read["order"].as_u64().expect("the read's order") >= places[59]);
+
+        // What each change begins from is where the one before it ended.
+        for n in 2..heard.len() {
+            assert_eq!(heard[n]["old_value"], wrote[n - 2], "{n}: {}", heard[n]);
+        }
+
+        observer.dispose().await.expect("dispose observer");
+        boot.shutdown().await;
+        iii.shutdown_async().await;
+    }
 }
 
 #[tokio::test]

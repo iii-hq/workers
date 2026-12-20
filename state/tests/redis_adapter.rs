@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::redis::{connect, redis_url};
 use iii_helpers::stream::UpdateOp;
-use iii_state::adapters::CompareAndSetOutcome;
+use iii_state::adapters::{CompareAndSetOutcome, RedisAdapter, StateAdapter};
 use iii_state::entries::EntriesPage;
 use serde_json::json;
 use serial_test::serial;
@@ -31,7 +31,13 @@ async fn redis_cas_swaps_only_on_match() {
         .compare_and_set(&scope, "slot", None, Some(json!({"owner": "a", "n": 1})))
         .await
         .expect("set-if-absent");
-    assert_eq!(claimed, CompareAndSetOutcome::Swapped { old_value: None });
+    assert!(matches!(
+        claimed,
+        CompareAndSetOutcome::Swapped {
+            old_value: None,
+            order: Some(_)
+        }
+    ));
 
     // A second set-if-absent loses and returns the current value.
     let lost = adapter
@@ -57,7 +63,7 @@ async fn redis_cas_swaps_only_on_match() {
         .await
         .expect("reordered-expectation CAS");
     assert!(
-        matches!(swapped, CompareAndSetOutcome::Swapped { old_value: Some(v) } if v == json!({"owner": "a", "n": 1}))
+        matches!(swapped, CompareAndSetOutcome::Swapped { old_value: Some(v), .. } if v == json!({"owner": "a", "n": 1}))
     );
 
     // A stored null counts as absent — in both directions.
@@ -79,30 +85,18 @@ async fn redis_cas_swaps_only_on_match() {
     // A swap to nothing removes the key, and only on a match.
     let filled = json!("filled");
     for (key, expected, outcome) in [
-        (
-            "nulled",
-            json!("other"),
-            CompareAndSetOutcome::NotSwapped {
-                current: filled.clone(),
-            },
-        ),
-        (
-            "nulled",
-            filled.clone(),
-            CompareAndSetOutcome::Swapped {
-                old_value: Some(filled.clone()),
-            },
-        ),
-        (
-            "never",
-            serde_json::Value::Null,
-            CompareAndSetOutcome::Swapped { old_value: None },
-        ),
+        ("nulled", json!("other"), Err(filled.clone())),
+        ("nulled", filled.clone(), Ok(Some(filled.clone()))),
+        ("never", serde_json::Value::Null, Ok(None)),
     ] {
         let swapped = adapter
             .compare_and_set(&scope, key, Some(&expected), None)
             .await
             .expect("CAS that removes");
+        let swapped = match swapped {
+            CompareAndSetOutcome::Swapped { old_value, .. } => Ok(old_value),
+            CompareAndSetOutcome::NotSwapped { current } => Err(current),
+        };
         assert_eq!(swapped, outcome);
     }
     assert_eq!(adapter.list_keys(&scope).await.unwrap(), ["slot"]);
@@ -245,4 +239,68 @@ async fn redis_commands_survive_a_dropped_connection() {
         .await
         .expect("delete after drop");
     assert_eq!(adapter.get(&scope, "k").await.expect("get"), None);
+}
+
+/// A server may let this worker write and not read its clock: nothing fails
+/// for that, and nothing claims an order it does not have.
+#[tokio::test]
+#[serial]
+async fn a_redis_user_without_the_clock_still_writes() {
+    if connect().await.is_none() {
+        return;
+    }
+    let mut admin = redis::Client::open(redis_url())
+        .expect("redis url")
+        .get_multiplexed_async_connection()
+        .await
+        .expect("admin connection");
+    let user = format!("noclock-{}", Uuid::new_v4());
+    let made = redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&user)
+        .arg(&["on", ">pw", "~*", "+@all", "-time"])
+        .query_async::<()>(&mut admin)
+        .await;
+    if let Err(error) = made {
+        // A server older than 6 has no users to limit.
+        eprintln!("[skip] no user that may not run TIME: {error}");
+        return;
+    }
+    let url = redis_url().replacen("redis://", &format!("redis://{user}:pw@"), 1);
+    let adapter = RedisAdapter::new(url).await.expect("connect as that user");
+    let scope = format!("e2e-redis-noclock-{}", Uuid::new_v4());
+
+    let set = adapter.set(&scope, "k", json!(1)).await.unwrap();
+    assert_eq!((&set.new_value, set.order), (&json!(1), None));
+    let add = vec![UpdateOp::increment("", 1)];
+    let updated = adapter.update(&scope, "k", add).await.unwrap();
+    assert_eq!((&updated.new_value, updated.order), (&json!(2), None));
+    let swapped = adapter
+        .compare_and_set(&scope, "k", Some(&json!(2)), Some(json!(3)))
+        .await
+        .unwrap();
+    assert_eq!(
+        swapped,
+        CompareAndSetOutcome::Swapped {
+            old_value: Some(json!(2)),
+            order: None
+        }
+    );
+    let page = EntriesPage {
+        after: None,
+        prefix: None,
+        keys: None,
+        limit: 10,
+    };
+    let read = adapter.entries(&scope, &page).await.unwrap();
+    assert_eq!((read.total, read.order), (1, None));
+    let gone = adapter.delete(&scope, "k").await.unwrap();
+    assert_eq!((gone.as_deref(), gone.order), (Some(&json!(3)), None));
+
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&user)
+        .query_async::<()>(&mut admin)
+        .await
+        .expect("cleanup");
 }

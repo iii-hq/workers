@@ -7,7 +7,8 @@ mod common;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use iii_state::adapters::{KvStoreAdapter, StateAdapter};
+use iii_helpers::stream::UpdateOp;
+use iii_state::adapters::{CompareAndSetOutcome, KvStoreAdapter, StateAdapter};
 use iii_state::entries::{EntriesPage, MAX_PAGE_BYTES, MAX_VALUE_BYTES};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -33,6 +34,7 @@ fn page(after: Option<String>, limit: usize) -> EntriesPage {
     EntriesPage {
         after,
         prefix: None,
+        keys: None,
         limit,
     }
 }
@@ -117,6 +119,7 @@ async fn a_prefix_selects_keys_and_total_counts_them() {
         let read = |prefix: &str, after: Option<&str>, limit| EntriesPage {
             after: after.map(str::to_owned),
             prefix: Some(prefix.to_owned()),
+            keys: None,
             limit,
         };
         let first = adapter
@@ -146,6 +149,98 @@ async fn a_prefix_selects_keys_and_total_counts_them() {
         assert!(missing.entries.is_empty(), "{name}");
         assert_eq!((missing.next_cursor, missing.total), (None, 0), "{name}");
         clear(&adapter, &scope).await;
+    }
+}
+
+#[tokio::test]
+async fn named_keys_are_read_without_the_others() {
+    for (name, adapter) in adapters().await {
+        let scope = unique("named");
+        for key in ["a", "b", "c", ""] {
+            adapter.set(&scope, key, json!(key)).await.unwrap();
+        }
+        adapter.set(&scope, "null", Value::Null).await.unwrap();
+        let named = |keys: &[&str], after: Option<&str>| EntriesPage {
+            after: after.map(str::to_owned),
+            prefix: None,
+            keys: Some(keys.iter().map(|key| key.to_string()).collect()),
+            limit: keys.len().max(1),
+        };
+        let read = |page: EntriesPage| {
+            let (adapter, scope) = (adapter.clone(), scope.clone());
+            async move {
+                let page = adapter.entries(&scope, &page).await.unwrap();
+                let keys: Vec<_> = page
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.key.clone(), (*entry.value).clone()))
+                    .collect();
+                (keys, page.next_cursor, page.total)
+            }
+        };
+        // One that is not there is left out, also one another starts with; a
+        // stored null is there; one named twice comes once.
+        let (found, next, total) = read(named(&["c", "a", "nul", "null", "", "a"], None)).await;
+        let own = |key: &str| (key.to_owned(), json!(key));
+        let null = ("null".to_owned(), Value::Null);
+        assert_eq!(found, [own(""), own("a"), own("c"), null], "{name}");
+        assert_eq!(next, None, "{name}");
+        assert_eq!(total, 5, "{name}: the scope's keys, not the ones named");
+
+        assert_eq!(read(named(&["gone"], None)).await, (vec![], None, 5));
+        assert_eq!(read(named(&[], None)).await, (vec![], None, 5));
+
+        // Cut by bytes like any page, and the rest is asked for the same way.
+        for key in ["big1", "big2"] {
+            let value = json!("x".repeat(MAX_PAGE_BYTES - 1000));
+            adapter.set(&scope, key, value).await.unwrap();
+        }
+        let wanted = ["a", "big1", "big2", "c"];
+        let (found, next, _) = read(named(&wanted, None)).await;
+        assert_eq!(found.len(), 2, "{name}");
+        assert_eq!(next.as_deref(), Some("big1"), "{name}");
+        let (found, next, _) = read(named(&wanted, next.as_deref())).await;
+        assert_eq!(found[0].0, "big2", "{name}");
+        assert_eq!((found.len(), next), (2, None), "{name}");
+        clear(&adapter, &scope).await;
+    }
+}
+
+/// Every write has a later place than the one before, a read is between the
+/// writes before it and those after, and a deletion tells what it removed.
+#[tokio::test]
+async fn changes_have_their_place_on_every_adapter() {
+    for (name, adapter) in adapters().await {
+        let scope = unique("places");
+        let mut last = 0;
+        let mut later = |order: Option<u64>, what: &str| {
+            let order = order.unwrap_or_else(|| panic!("{name}: no order for {what}"));
+            assert!(order > last, "{name}: {what} {order} after {last}");
+            last = order;
+        };
+        for n in 0..200 {
+            let set = adapter.set(&scope, "k", json!(n)).await.unwrap();
+            later(set.order, "set");
+            let page = adapter.entries(&scope, &page(None, 1)).await.unwrap();
+            assert!(page.order >= set.order, "{name}: {page:?} {set:?}");
+            let add = vec![UpdateOp::increment("", 1)];
+            let updated = adapter.update(&scope, "k", add).await.unwrap();
+            assert_eq!(updated.new_value, json!(n + 1), "{name}");
+            assert!(updated.order > page.order, "{name}: {updated:?} {page:?}");
+            later(updated.order, "update");
+            let swapped = adapter
+                .compare_and_set(&scope, "k", Some(&json!(n + 1)), Some(json!("swapped")))
+                .await
+                .unwrap();
+            let CompareAndSetOutcome::Swapped { order, .. } = swapped else {
+                panic!("{name}: {swapped:?}");
+            };
+            later(order, "compare-and-set");
+            let gone = adapter.delete(&scope, "k").await.unwrap();
+            assert_eq!(gone.as_deref(), Some(&json!("swapped")), "{name}");
+            later(gone.order, "delete");
+            assert_eq!(adapter.delete(&scope, "k").await.unwrap().result, None);
+        }
     }
 }
 

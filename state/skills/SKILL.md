@@ -35,7 +35,7 @@ State does not push updates to SDK clients. After every successful mutation the 
 - `state::delete` — remove a key and emit `state:deleted` with the prior value.
 - `state::update` — apply ordered atomic ops (`set`, `merge`, `increment`, `decrement`, `append`, `remove`) to the stored value.
 - `state::list` — enumerate every value stored in a scope, without the keys.
-- `state::entries` — read a scope's keys with their values, one page at a time in key order; pass `next_cursor` back as `cursor` until it is absent. Takes `prefix` and `limit` (100 by default, at most 500). Prefer it to `state::list` for a large scope.
+- `state::entries` — read a scope's keys with their values, one page at a time in key order; pass `next_cursor` back as `cursor` until it is absent. Takes `prefix` and `limit` (100 by default, at most 500), or `keys` to read only the ones it names. Prefer it to `state::list` for a large scope.
 - `state::list_groups` — enumerate which scopes currently contain data.
 - `state::scopes` — the same scopes, each with how many keys it holds.
 - `state::watchers` — who reacts when a key of a scope changes (any key, without `key`): `{ watchers: [{ target, worker?, label?, exact }], total }`. `exact: false` means it only may react, because that depends on what is written or by whom. Ask it before changing a flag other workers act on.
@@ -73,4 +73,6 @@ iii.observe(
 
 Filters take explicit operators (`$eq`, `$in`, `$ne`, …). To watch several specific keys, use `{ 'input.key': { $in: ['status', 'total'] } }`. Mutations that emit: `state::set`, `state::update`, `state::delete`, a swapped `state::compare-and-set`.
 
-The handler receives the `Observed` envelope; with `capture: ['output']` its `output` is the event `{ type: "state", event_type, scope, key, old_value, new_value, writer? }`, where `event_type` is one of `state:created`, `state:updated`, or `state:deleted`, and `writer` is `{ function_id?, worker_name? }`, the function and worker that wrote. Pass `{ metadata }` as the third argument of `iii.observe` to hand the handler a sidecar with every event.
+The handler receives the `Observed` envelope; with `capture: ['output']` its `output` is the event `{ type: "state", event_type, scope, key, old_value, new_value, writer?, order? }`, where `event_type` is one of `state:created`, `state:updated`, or `state:deleted`, and `writer` is `{ function_id?, worker_name? }`, the function and worker that wrote. Pass `{ metadata }` as the third argument of `iii.observe` to hand the handler a sidecar with every event.
+
+Events of writes made close together arrive in any order, also when each write was awaited before the next. `order` is a number that grows with each change of the store: when the handler keeps the last value of a key, keep its `order` too and ignore an event with a smaller one. `state::entries` answers an `order` as well: every change up to it is in that page.

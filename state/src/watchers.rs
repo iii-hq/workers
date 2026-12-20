@@ -161,7 +161,15 @@ impl Writes {
     fn of(scope: &str, key: Option<&str>) -> Self {
         let write = |kind| {
             let key = key.unwrap_or_default().to_owned();
-            event_json(event(kind, scope.to_owned(), key, None, Value::Null, None))
+            event_json(event(
+                kind,
+                scope.to_owned(),
+                key,
+                None,
+                Value::Null,
+                None,
+                None,
+            ))
         };
         Self {
             events: [
@@ -427,6 +435,7 @@ mod tests {
                             key.into(),
                             None,
                             value,
+                            None,
                             None,
                         ));
                         let caller = json!({ "parent": { "worker_name": worker } });

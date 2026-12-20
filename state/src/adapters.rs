@@ -6,10 +6,11 @@
 //! hash keys, same atomic Lua scripts).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
+use crate::order::{Order, Ordered};
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use async_trait::async_trait;
 use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
@@ -35,21 +36,34 @@ pub(crate) fn cas_matches(expected: Option<&Value>, current: Option<&Value>) -> 
 
 #[derive(Debug, PartialEq)]
 pub enum CompareAndSetOutcome {
-    Swapped { old_value: Option<Value> },
-    NotSwapped { current: Value },
+    Swapped {
+        old_value: Option<Value>,
+        order: Option<u64>,
+    },
+    NotSwapped {
+        current: Value,
+    },
 }
 
+/// Every write gives its change a place among the store's (see
+/// [`crate::order`]), taken where the change is made.
 #[async_trait]
 pub trait StateAdapter: Send + Sync + 'static {
-    async fn set(&self, scope: &str, key: &str, value: Value) -> anyhow::Result<StreamSetResult>;
+    async fn set(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<Ordered<StreamSetResult>>;
     async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>>;
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<()>;
+    /// Remove a key; what it held when it went, `None` when it was not there.
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>>;
     async fn update(
         &self,
         scope: &str,
         key: &str,
         ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<StreamUpdateResult>;
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>>;
     /// Swap `scope/key` from `expected` to `value` atomically. `expected:
     /// None` means "expect absent", and `value: None` removes the key. Returns
     /// the observed old value when the swap happened, or the current value when
@@ -122,7 +136,12 @@ impl KvStoreAdapter {
 
 #[async_trait]
 impl StateAdapter for KvStoreAdapter {
-    async fn set(&self, scope: &str, key: &str, value: Value) -> anyhow::Result<StreamSetResult> {
+    async fn set(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<Ordered<StreamSetResult>> {
         Ok(self
             .storage
             .set(scope.to_string(), key.to_string(), value)
@@ -131,18 +150,22 @@ impl StateAdapter for KvStoreAdapter {
     async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>> {
         Ok(self.storage.get(scope.to_string(), key.to_string()).await)
     }
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<()> {
-        self.storage
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>> {
+        let removed = self
+            .storage
             .remove_shared(scope.to_string(), key.to_string())
             .await;
-        Ok(())
+        Ok(Ordered {
+            result: removed.result.map(StateValue),
+            order: removed.order,
+        })
     }
     async fn update(
         &self,
         scope: &str,
         key: &str,
         ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<StreamUpdateResult> {
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
         Ok(self
             .storage
             .update(scope.to_string(), key.to_string(), ops)
@@ -685,16 +708,69 @@ const JSON_UPDATE_SCRIPT: &str = r#"
     redis.call('HSET', key, field, new_value_str)
 
     -- Return tuple shape:
-    --   {'true', old_value_str, new_value_str, errors_json}
-    -- errors_json is omitted (4 elements only when present) when no
-    -- errors occurred, preserving backward compatibility with adapters
-    -- that expect 3 elements.
-    if #errors == 0 then
-        return {'true', old_value_str or '', new_value_str}
-    else
-        return {'true', old_value_str or '', new_value_str, json_encode(errors)}
+    --   {'true', old_value_str, new_value_str, errors_json, clock}
+    -- errors_json is '' when no errors occurred.
+    return {
+        'true',
+        old_value_str or '',
+        new_value_str,
+        #errors > 0 and json_encode(errors) or '',
+        clock(),
+    }
+"#;
+
+/// Goes before every script that writes. `clock()` is the server's time in
+/// microseconds, which gives the change its place (see `RedisAdapter::place`).
+/// Called after the write: a server older than 5 refuses a write that follows
+/// it. Never a reason to fail one: `''` when this Redis user may not run `TIME`.
+const CLOCK: &str = r#"
+    local function clock()
+        local now = redis.pcall('TIME')
+        if now.err then return '' end
+        return now[1] .. string.format('%06d', now[2])
     end
 "#;
+
+/// A script that writes, with [`CLOCK`] before it.
+fn write_script(body: &str) -> redis::Script {
+    redis::Script::new(&format!("{CLOCK}{body}"))
+}
+
+static SET: LazyLock<redis::Script> = LazyLock::new(|| {
+    write_script(
+        r#"
+        local old_value = redis.call('HGET', KEYS[1], ARGV[1])
+        redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+        return {old_value, clock()}
+        "#,
+    )
+});
+
+static DELETE: LazyLock<redis::Script> = LazyLock::new(|| {
+    write_script(
+        r#"
+        local old_value = redis.call('HGET', KEYS[1], ARGV[1])
+        redis.call('HDEL', KEYS[1], ARGV[1])
+        return {old_value, clock()}
+        "#,
+    )
+});
+
+static UPDATE: LazyLock<redis::Script> = LazyLock::new(|| write_script(JSON_UPDATE_SCRIPT));
+
+/// The write of a compare-and-set, sent whole inside its `MULTI`.
+static SWAP: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"{CLOCK}
+        if ARGV[2] then
+            redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+        else
+            redis.call('HDEL', KEYS[1], ARGV[1])
+        end
+        return clock()
+        "#
+    )
+});
 
 /// Evaluate `$call` (an awaited Redis call), and once more when its error
 /// passes `$retry_on`.
@@ -722,6 +798,8 @@ macro_rules! retry_once {
 
 pub struct RedisAdapter {
     publisher: Arc<Mutex<ConnectionManager>>,
+    /// Moves only with `publisher` locked.
+    order: Order,
 }
 
 /// A connection the server dropped (a restart, an idle timeout), the one case
@@ -793,8 +871,31 @@ impl RedisAdapter {
             .map_err(|e| anyhow::anyhow!("Failed to connect to Redis at {}: {}", redis_url, e))?;
 
         let publisher = Arc::new(Mutex::new(manager));
-        Ok(Self { publisher })
+        Ok(Self {
+            publisher,
+            order: Order::default(),
+        })
     }
+
+    /// The place of a change whose script told the server's `clock`. Call it
+    /// before the connection is let go: then this worker's changes are in
+    /// order whatever the server's clock does. Those of several workers on one
+    /// Redis are as long as nobody sets that clock back.
+    fn place(&self, clock: &str) -> Option<u64> {
+        clock.parse().ok().map(|clock| self.order.of_change(clock))
+    }
+
+    /// The place of a read about to begin.
+    async fn read_place(&self, conn: &mut ConnectionManager) -> Option<u64> {
+        let (seconds, micros): (u64, u64) =
+            retry_once!(dropped, redis::cmd("TIME").query_async(&mut *conn).await).ok()?;
+        Some(self.order.of_read(seconds * 1_000_000 + micros))
+    }
+}
+
+/// What a script read of a key before it wrote over it.
+fn old_value(encoded: Option<String>) -> Option<Value> {
+    encoded.map(|s| serde_json::from_str(&s).unwrap_or(Value::Null))
 }
 
 #[async_trait]
@@ -810,8 +911,8 @@ impl StateAdapter for RedisAdapter {
         value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome> {
         let scope_key = format!("state:{}", scope);
-        let mut write = redis::cmd(if value.is_some() { "HSET" } else { "HDEL" });
-        write.arg(&scope_key).arg(key);
+        let mut write = redis::cmd("EVAL");
+        write.arg(SWAP.as_str()).arg(1).arg(&scope_key).arg(key);
         if let Some(value) = &value {
             let next = serde_json::to_string(value)
                 .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
@@ -861,14 +962,17 @@ impl StateAdapter for RedisAdapter {
 
             // Not retried: a lost EXEC reply may hide our own commit, and the
             // retry would then report our write as someone else's.
-            let committed: Option<(usize,)> = redis::pipe()
+            let committed: Option<(String,)> = redis::pipe()
                 .atomic()
                 .add_command(write.clone())
                 .query_async(&mut *conn)
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to compare-and-set value in Redis: {e}"))?;
-            if committed.is_some() {
-                return Ok(CompareAndSetOutcome::Swapped { old_value: current });
+            if let Some((clock,)) = committed {
+                return Ok(CompareAndSetOutcome::Swapped {
+                    old_value: current,
+                    order: self.place(&clock),
+                });
             }
         }
         anyhow::bail!(
@@ -919,24 +1023,19 @@ impl StateAdapter for RedisAdapter {
         )
     }
 
-    async fn set(&self, scope: &str, key: &str, value: Value) -> anyhow::Result<StreamSetResult> {
+    async fn set(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<Ordered<StreamSetResult>> {
         let scope_key: String = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
         let serialized = serde_json::to_string(&value)
             .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
 
-        // Use Lua script for atomic get-and-set operation
-        // This script atomically gets the old value and sets the new value
-        let script = redis::Script::new(
-            r#"
-                local old_value = redis.call('HGET', KEYS[1], ARGV[1])
-                redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-                return old_value
-            "#,
-        );
-
         ready(&mut conn).await?;
-        let old_value_str: Option<String> = script
+        let (old, clock): (Option<String>, String) = SET
             .key(&scope_key)
             .arg(key)
             .arg(&serialized)
@@ -944,11 +1043,12 @@ impl StateAdapter for RedisAdapter {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to atomically set value in Redis: {}", e))?;
 
-        let old_value = old_value_str.map(|s| serde_json::from_str(&s).unwrap_or(Value::Null));
-
-        Ok(StreamSetResult {
-            old_value,
-            new_value: value,
+        Ok(Ordered {
+            result: StreamSetResult {
+                old_value: old_value(old),
+                new_value: value,
+            },
+            order: self.place(&clock),
         })
     }
 
@@ -973,7 +1073,7 @@ impl StateAdapter for RedisAdapter {
         scope: &str,
         key: &str,
         ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<StreamUpdateResult> {
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
         let mut conn = self.publisher.lock().await;
         let scope_key = format!("state:{}", scope);
 
@@ -981,11 +1081,9 @@ impl StateAdapter for RedisAdapter {
         let ops_json = serde_json::to_string(&ops)
             .map_err(|e| anyhow::anyhow!("Failed to serialize update operations: {}", e))?;
 
-        // Use a single Lua script that atomically gets, applies operations, and sets.
-        let script = redis::Script::new(JSON_UPDATE_SCRIPT);
-
+        // A single Lua script atomically gets, applies operations, and sets.
         ready(&mut conn).await?;
-        let result: RedisResult<Vec<String>> = script
+        let result: RedisResult<Vec<String>> = UPDATE
             .key(&scope_key)
             .arg(key)
             .arg(&ops_json)
@@ -1002,7 +1100,7 @@ impl StateAdapter for RedisAdapter {
                     ));
                 }
 
-                if values.len() == 3 || values.len() == 4 {
+                if values.len() == 5 {
                     let old_value = if values[1].is_empty() {
                         None
                     } else {
@@ -1014,7 +1112,7 @@ impl StateAdapter for RedisAdapter {
                     let new_value = serde_json::from_str(&values[2])
                         .map_err(|e| anyhow::anyhow!("Failed to deserialize new value: {}", e))?;
 
-                    let errors = if values.len() == 4 && !values[3].is_empty() {
+                    let errors = if !values[3].is_empty() {
                         serde_json::from_str(&values[3]).map_err(|e| {
                             anyhow::anyhow!("Failed to deserialize update errors: {}", e)
                         })?
@@ -1022,14 +1120,17 @@ impl StateAdapter for RedisAdapter {
                         Vec::new()
                     };
 
-                    Ok(StreamUpdateResult {
-                        old_value,
-                        new_value,
-                        errors,
+                    Ok(Ordered {
+                        result: StreamUpdateResult {
+                            old_value,
+                            new_value,
+                            errors,
+                        },
+                        order: self.place(&values[4]),
                     })
                 } else {
                     Err(anyhow::anyhow!(
-                        "Unexpected return value from update script: expected 3 or 4 values, got {}",
+                        "Unexpected return value from update script: expected 5 values, got {}",
                         values.len()
                     ))
                 }
@@ -1041,15 +1142,21 @@ impl StateAdapter for RedisAdapter {
         }
     }
 
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<()> {
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>> {
         let scope_key = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
 
         ready(&mut conn).await?;
-        conn.hdel::<_, _, ()>(&scope_key, key)
+        let (old, clock): (Option<String>, String) = DELETE
+            .key(&scope_key)
+            .arg(key)
+            .invoke_async(&mut *conn)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to delete value from Redis: {}", e))?;
-        Ok(())
+        Ok(Ordered {
+            result: old_value(old).map(StateValue::from),
+            order: self.place(&clock),
+        })
     }
 
     async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>> {
@@ -1092,18 +1199,28 @@ impl StateAdapter for RedisAdapter {
         let scope_key = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
 
-        let keys = retry_once!(dropped, conn.hkeys::<_, Vec<String>>(&scope_key).await)
-            .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))?;
+        // Before anything is read: a change made after this may not be here.
+        let order = self.read_place(&mut conn).await;
+        let keys = match &page.keys {
+            Some(named) => named.iter().cloned().collect::<Vec<_>>(),
+            None => retry_once!(dropped, conn.hkeys(&scope_key).await)
+                .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))?,
+        };
         let Selection {
             picked,
             mut more,
-            total,
+            mut total,
         } = page.select(keys.iter().map(|key| (key.as_str(), ())));
+        if page.keys.is_some() {
+            total = retry_once!(dropped, conn.hlen(&scope_key).await)
+                .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
+        }
         if picked.is_empty() {
             return Ok(StateEntriesResult {
                 entries: Vec::new(),
                 next_cursor: None,
                 total: total as u64,
+                order,
             });
         }
 
@@ -1116,7 +1233,10 @@ impl StateAdapter for RedisAdapter {
 
         let mut budget = PageBudget::default();
         let mut wanted = Vec::with_capacity(picked.len());
-        for ((key, ()), bytes) in picked.into_iter().zip(lengths) {
+        // No value is empty text: a key asked by name that measures nothing is
+        // not there.
+        let there = picked.into_iter().zip(lengths).filter(|(_, n)| *n > 0);
+        for ((key, ()), bytes) in there {
             match budget.fit(key, bytes) {
                 Fit::Send => wanted.push((key, None)),
                 Fit::Omit => wanted.push((key, Some(bytes as u64))),
@@ -1168,6 +1288,7 @@ impl StateAdapter for RedisAdapter {
             entries,
             next_cursor,
             total: total as u64,
+            order,
         })
     }
 
@@ -1252,10 +1373,11 @@ mod tests {
 
     #[test]
     fn redis_exec_result_distinguishes_watch_abort() {
-        let committed: Option<(usize,)> =
-            redis::from_redis_value(redis::Value::Array(vec![redis::Value::Int(1)])).unwrap();
-        let aborted: Option<(usize,)> = redis::from_redis_value(redis::Value::Nil).unwrap();
-        assert_eq!(committed, Some((1,)));
+        let clock = redis::Value::BulkString(b"1".to_vec());
+        let committed: Option<(String,)> =
+            redis::from_redis_value(redis::Value::Array(vec![clock])).unwrap();
+        let aborted: Option<(String,)> = redis::from_redis_value(redis::Value::Nil).unwrap();
+        assert_eq!(committed, Some(("1".to_owned(),)));
         assert_eq!(aborted, None);
     }
 

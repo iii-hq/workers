@@ -10,6 +10,7 @@ fn directory() -> PathBuf {
 pub(super) fn manual_store(dir: &Path) -> KvStore {
     KvStore {
         store: Arc::new(RwLock::new(HashMap::new())),
+        order: Order::default(),
         file_store_dir: Some(dir.to_path_buf()),
         dirty: Arc::new(RwLock::new(HashMap::new())),
         save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
@@ -311,7 +312,7 @@ async fn last_response_drop_releases_replaced_and_deleted_values() {
         weak.iter().all(|w| w.upgrade().is_none()),
         "no cache or hidden Arc should retain old records"
     );
-    assert_eq!(old_set.old_value.unwrap()["generation"], 0);
+    assert_eq!(old_set.result.old_value.unwrap()["generation"], 0);
     assert_eq!(old_delete.old_value.unwrap()["generation"], 0);
 }
 
@@ -486,7 +487,7 @@ async fn update_reuses_old_tree_unless_a_snapshot_still_owns_it() {
             .as_ptr() as usize,
         pointer
     );
-    assert_eq!(result.old_value.unwrap(), original);
+    assert_eq!(result.old_value, Some(original));
     assert_eq!(result.new_value["count"], 1);
     let snapshot = store.list("s".into()).await;
     let weak = Arc::downgrade(&snapshot[0].0);
@@ -499,7 +500,7 @@ async fn update_reuses_old_tree_unless_a_snapshot_still_owns_it() {
         .await;
     assert!(result.errors.is_empty());
     assert_eq!(snapshot[0].0["count"], 1);
-    assert_eq!(result.old_value.unwrap()["count"], 1);
+    assert_eq!(result.old_value.as_ref().unwrap()["count"], 1);
     assert_eq!(result.new_value["count"], 2);
     assert_eq!(weak.strong_count(), 1);
     drop(snapshot);
@@ -810,6 +811,7 @@ async fn shared_removal_preserves_held_snapshot_without_cloning() {
     let removed = store
         .remove_shared("s".into(), "k".into())
         .await
+        .result
         .expect("existing key must be removed");
 
     assert!(Arc::ptr_eq(&held.0, &removed));
@@ -839,6 +841,7 @@ async fn delete_can_return_its_shared_pre_delete_value_with_unchanged_event_fiel
         old_value: before.as_deref().cloned(),
         new_value: Value::Null,
         writer: None,
+        order: None,
     };
     assert_eq!(serde_json::to_value(event).unwrap()["old_value"], expected);
 }

@@ -9,6 +9,7 @@ pub mod functions;
 pub mod manifest;
 pub mod native_ui;
 pub mod on_changed;
+pub mod order;
 pub mod store;
 pub mod structs;
 pub mod ui;

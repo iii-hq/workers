@@ -56,7 +56,7 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::list` | `{ scope }` | flat array of every value in the scope | — |
 | `state::list_keys` | `{ scope }` | `{ keys }` — the keys stored in the scope, adapter order (additive; no builtin counterpart — added for the console state UI, whose per-item navigation `state::list`'s values-only shape cannot drive) | — |
 | `state::list_groups` | `{}` | `{ groups }` — sorted, deduplicated scope names | — |
-| `state::entries` | `{ scope, cursor?, limit?, prefix? }` — `cursor` is the previous page's `next_cursor`; `limit` defaults to 100, at most 500; `prefix` selects the keys that start with it | `{ entries: [{ key, value }], next_cursor?, total }` — one page in byte order of the keys (see [Reading a scope](#reading-a-scope)) | — |
+| `state::entries` | `{ scope, cursor?, limit?, prefix?, keys? }` — `cursor` is the previous page's `next_cursor`; `limit` defaults to 100, at most 500; `prefix` selects the keys that start with it; `keys` names them, at most 500 | `{ entries: [{ key, value }], next_cursor?, total, order? }` — one page in byte order of the keys (see [Reading a scope](#reading-a-scope)) | — |
 | `state::scopes` | `{}` | `{ scopes: [{ name, keys }] }` — every scope with its number of keys, sorted by name | — |
 | `state::watchers` | `{ scope, key? }` — without `key`, whoever listens to any key of the scope | `{ watchers: [{ target, worker?, label?, exact }], total }` — the functions a write would reach, at most 100 (see [Who reacts to a key](#who-reacts-to-a-key)) | — |
 | `state::scope-options` | `{}` | `{ options: [{ value, label, detail }] }` — the 64 scopes with the most keys, as the options of a widget's parameter (internal; see [Native app](#native-app)) | — |
@@ -84,6 +84,15 @@ group listings, and never emit their bookkeeping writes as state events.
   `{ key, value: null, omitted_bytes }`.
 - `next_cursor` is absent on the last page. `total` counts the scope's keys
   now, or those that match `prefix`.
+- `keys` reads the ones it names, without going over the others: the cost is
+  theirs, not the scope's. It leaves out the ones that are not there, which
+  tells a missing key from one that holds `null` (`state::get` answers `null`
+  for both), and `total` counts the whole scope. `prefix` and `limit` do not
+  apply; more than 500 is refused with `INVALID_KEYS`.
+- `order` places the page among the changes: every change whose event has an
+  `order` up to it is in the page (see
+  [Observing changes](#observing-changes)). So a reader that observes first
+  and reads after knows, for each key, whether the event or the page is newer.
 
 ### Who reacts to a key
 
@@ -211,11 +220,11 @@ observers see it as the call's `input` and `output`.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
-| `state::on-changed` | none; filter on `input.scope`, `input.key`, `input.event_type` | iii delivers every call to each observer whose filters match | `{ type: "state", event_type, scope, key, old_value, new_value, writer? }` |
+| `state::on-changed` | none; filter on `input.scope`, `input.key`, `input.event_type` | iii delivers every call to each observer whose filters match | `{ type: "state", event_type, scope, key, old_value, new_value, writer?, order? }` |
 
 ```typescript
 iii.registerFunction('orders::on-status-change', ({ output: event }: { output: StateEvent }) => {
-  // event: { type, event_type, scope, key, old_value, new_value, writer? }
+  // event: { type, event_type, scope, key, old_value, new_value, writer?, order? }
 })
 
 const observer = iii.observe(
@@ -239,7 +248,8 @@ The target receives the `Observed` envelope; its `output` is the event:
   "key": "status",
   "old_value": { "status": "pending" },
   "new_value": { "status": "shipped" },
-  "writer": { "function_id": "checkout::confirm", "worker_name": "checkout" }
+  "writer": { "function_id": "checkout::confirm", "worker_name": "checkout" },
+  "order": 1797793257148795
 }
 ```
 
@@ -264,9 +274,17 @@ The target receives the `Observed` envelope; its `output` is the event:
 - Delivery is asynchronous: targets run after the write completes, and a
   target's failure never rolls the write back. With nobody observing,
   nothing is built or called.
-- Writes of one key made within milliseconds of each other can be delivered in
-  any order. A target that keeps a copy of the value compares `old_value` with
-  it, and reads the key again when they differ.
+- Writes made within milliseconds of each other can be delivered in any order,
+  also when each was awaited before the next. `order` tells which came last: a
+  number that grows with each change of the store, taken where the change is
+  made. A target that keeps a copy of a value keeps the `order` it came with,
+  and ignores an event with a smaller one. It is a count that follows the clock
+  (microseconds since the epoch), so it goes on growing after a restart; it is
+  not a sequence without gaps, and compares only changes of one store.
+- With `redis`, `order` comes from the server's clock, inside the write. The
+  changes one worker makes are in order whatever that clock does. Those of
+  several workers on one Redis are, as long as the clock is not set back; and a
+  Redis user that may not run `TIME` gets events without `order`.
 - The function is private: any call from another worker is refused with
   `FORBIDDEN`, so its observers see real changes only. The observer's
   metadata reaches the target as the call's metadata sidecar.

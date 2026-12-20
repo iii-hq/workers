@@ -5,6 +5,8 @@
 //! covered. Keys written or deleted between two pages therefore never move the
 //! others: a key that is there the whole time comes exactly once.
 
+use std::collections::BTreeSet;
+
 /// Entries per page when the caller names no `limit`, and the most one page
 /// holds.
 pub const DEFAULT_LIMIT: usize = 100;
@@ -28,6 +30,8 @@ const ENTRY_OVERHEAD: usize = 18;
 pub struct EntriesPage {
     pub after: Option<String>,
     pub prefix: Option<String>,
+    /// Only these, found without going over the scope's other keys.
+    pub keys: Option<BTreeSet<String>>,
     pub limit: usize,
 }
 
@@ -111,6 +115,7 @@ mod tests {
         EntriesPage {
             after: after.map(str::to_owned),
             prefix: prefix.map(str::to_owned),
+            keys: None,
             limit,
         }
     }

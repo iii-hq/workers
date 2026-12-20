@@ -30,9 +30,9 @@ pub const ON_CHANGED_FN: &str = "state::on-changed";
 
 pub const ON_CHANGED_DESCRIPTION: &str = "One call per committed state change (state::set, state::update, state::delete, a \
      swapped state::compare-and-set). The handler returns the change event it is called \
-     with, { type, event_type, scope, key, old_value, new_value }, so observers observe it \
-     as input and output. Observe it with no args and filter on input.scope / input.key / \
-     input.event_type; caller.function_id is the state function that wrote, and \
+     with, { type, event_type, scope, key, old_value, new_value, writer, order }, so \
+     observers observe it as input and output. Observe it with no args and filter on \
+     input.scope / input.key / input.event_type; caller.function_id is the state function that wrote, and \
      caller.parent the worker that called it. Private: only the state worker calls it. \
      Private namespaces never emit, and `events_enabled: false` silences it.";
 
@@ -127,6 +127,9 @@ pub(crate) fn event_json(event: StateEventData) -> Value {
     if let Some(writer) = event.writer {
         object.insert("writer".into(), serde_json::json!(writer));
     }
+    if let Some(order) = event.order {
+        object.insert("order".into(), order.into());
+    }
     Value::Object(object)
 }
 
@@ -161,6 +164,7 @@ mod tests {
             old_value: Some(serde_json::json!({"status": "pending"})),
             new_value: serde_json::json!({"status": "shipped"}),
             writer: None,
+            order: None,
         }
     }
 
@@ -206,10 +210,14 @@ mod tests {
                 worker_name: Some("checkout".into()),
             })
         };
-        for (kind, writer) in [
-            (StateEventType::Created, writer(Some("checkout::confirm"))),
-            (StateEventType::Updated, writer(None)),
-            (StateEventType::Deleted, None),
+        for (kind, writer, order) in [
+            (
+                StateEventType::Created,
+                writer(Some("checkout::confirm")),
+                Some(1_767_225_600_000_001),
+            ),
+            (StateEventType::Updated, writer(None), None),
+            (StateEventType::Deleted, None, Some(0)),
         ] {
             let e = StateEventData {
                 message_type: "state".into(),
@@ -219,6 +227,7 @@ mod tests {
                 old_value: Some(serde_json::json!({"a":[null,true,"中文"]})),
                 new_value: Value::Null,
                 writer,
+                order,
             };
             let expected = serde_json::to_value(&e).unwrap();
             assert_eq!(event_json(e), expected);

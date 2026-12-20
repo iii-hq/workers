@@ -12,6 +12,7 @@ use indexmap::IndexMap;
 
 use crate::disk_format;
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
+use crate::order::{Order, Ordered, clock};
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use anyhow::Context as _;
 use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
@@ -327,6 +328,8 @@ fn requeue(dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>, index: String, op: Dir
 
 pub struct KvStore {
     store: Store,
+    /// Moves only with `store` locked.
+    order: Order,
     file_store_dir: Option<PathBuf>,
     dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
     /// Stop signal for the current save-loop instance. Replaced (and the prior
@@ -593,6 +596,7 @@ impl KvStore {
 
         let kv = Self {
             store,
+            order: Order::default(),
             file_store_dir,
             dirty,
             save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
@@ -739,20 +743,24 @@ impl KvStore {
         self.file_store_dir.is_none()
     }
 
-    pub async fn set(&self, index: String, key: String, data: Value) -> StreamSetResult {
-        let old = {
+    pub async fn set(&self, index: String, key: String, data: Value) -> Ordered<StreamSetResult> {
+        let (old, order) = {
             let mut store = self.store.write().await;
-            store
+            let old = store
                 .entry(index.clone())
                 .or_default()
-                .insert(key, Arc::new(data.clone()))
+                .insert(key, Arc::new(data.clone()));
+            (old, self.order.of_change(clock()))
         };
         if self.file_store_dir.is_some() {
             self.dirty.write().await.insert(index, DirtyOp::Upsert);
         }
-        StreamSetResult {
-            old_value: old.map(Arc::unwrap_or_clone),
-            new_value: data,
+        Ordered {
+            result: StreamSetResult {
+                old_value: old.map(Arc::unwrap_or_clone),
+                new_value: data,
+            },
+            order: Some(order),
         }
     }
 
@@ -767,8 +775,12 @@ impl KvStore {
             .map(|value| StateValue(Arc::clone(value)))
     }
 
-    pub(crate) async fn remove_shared(&self, index: String, key: String) -> Option<Arc<Value>> {
-        let (removed, dirty_op) = {
+    pub(crate) async fn remove_shared(
+        &self,
+        index: String,
+        key: String,
+    ) -> Ordered<Option<Arc<Value>>> {
+        let (removed, dirty_op, order) = {
             let mut store = self.store.write().await;
             let removed = store
                 .get_mut(&index)
@@ -776,11 +788,14 @@ impl KvStore {
             let dirty_op = removed
                 .is_some()
                 .then(|| settle_removal(&mut store, &index));
-            (removed, dirty_op)
+            (removed, dirty_op, self.order.of_change(clock()))
         };
 
         self.mark_dirty(index, dirty_op).await;
-        removed
+        Ordered {
+            result: removed,
+            order: Some(order),
+        }
     }
 
     /// Queue a scope for the save loop, when there is one and it changed.
@@ -809,7 +824,7 @@ impl KvStore {
     }
 
     pub async fn delete(&self, index: String, key: String) -> StreamDeleteResult {
-        let removed = self.remove_shared(index, key).await;
+        let removed = self.remove_shared(index, key).await.result;
         StreamDeleteResult {
             old_value: removed.map(Arc::unwrap_or_clone),
         }
@@ -858,10 +873,14 @@ impl KvStore {
                 .and_then(|index_map| index_map.shift_remove(&key))
                 .map(|_| settle_removal(&mut store, &index)),
         };
+        let order = self.order.of_change(clock());
         drop(store);
 
         self.mark_dirty(index, dirty_op).await;
-        crate::adapters::CompareAndSetOutcome::Swapped { old_value: current }
+        crate::adapters::CompareAndSetOutcome::Swapped {
+            old_value: current,
+            order: Some(order),
+        }
     }
 
     /// Apply one barrier arrival under the SAME write lock `update` uses.
@@ -911,7 +930,7 @@ impl KvStore {
         index: String,
         key: String,
         ops: Vec<UpdateOp>,
-    ) -> StreamUpdateResult {
+    ) -> Ordered<StreamUpdateResult> {
         let mut store = self.store.write().await;
 
         // Automatically create index_map if it doesn't exist
@@ -924,6 +943,7 @@ impl KvStore {
         let (updated_value, errors) = crate::update_ops::apply_update_ops(current, &ops);
         let previous = index_map.insert(key, Arc::new(updated_value.clone()));
 
+        let order = self.order.of_change(clock());
         drop(store);
 
         if self.file_store_dir.is_some() {
@@ -933,10 +953,13 @@ impl KvStore {
                 .insert(index.clone(), DirtyOp::Upsert);
         }
 
-        StreamUpdateResult {
-            old_value: previous.map(Arc::unwrap_or_clone),
-            new_value: updated_value,
-            errors,
+        Ordered {
+            result: StreamUpdateResult {
+                old_value: previous.map(Arc::unwrap_or_clone),
+                new_value: updated_value,
+                errors,
+            },
+            order: Some(order),
         }
     }
 
@@ -974,22 +997,33 @@ impl KvStore {
         index: &str,
         page: &EntriesPage,
     ) -> anyhow::Result<StateEntriesResult> {
-        let (picked, mut more, total) = {
+        let (picked, mut more, total, order) = {
             let store = self.store.read().await;
-            let keys = store
-                .get(index)
-                .into_iter()
-                .flat_map(|scope| scope.iter().map(|(key, value)| (key.as_str(), value)));
+            let order = self.order.of_read(clock());
+            let scope = store.get(index);
             let Selection {
                 picked,
                 more,
                 total,
-            } = page.select(keys);
+            } = match &page.keys {
+                Some(keys) => Selection {
+                    total: scope.map_or(0, |scope| scope.len()),
+                    ..page.select(keys.iter().filter_map(|key| {
+                        let value = scope?.get(key)?;
+                        Some((key.as_str(), value))
+                    }))
+                },
+                None => page.select(
+                    scope
+                        .into_iter()
+                        .flat_map(|scope| scope.iter().map(|(key, value)| (key.as_str(), value))),
+                ),
+            };
             let picked: Vec<(String, StateValue)> = picked
                 .into_iter()
                 .map(|(key, value)| (key.to_owned(), StateValue(Arc::clone(value))))
                 .collect();
-            (picked, more, total)
+            (picked, more, total, order)
         };
 
         let mut budget = PageBudget::default();
@@ -1017,6 +1051,7 @@ impl KvStore {
                 .map(|entry| entry.key.clone()),
             entries,
             total: total as u64,
+            order: Some(order),
         })
     }
 
@@ -1390,12 +1425,15 @@ mod cas_tests {
     async fn a_swap_happens_only_when_the_expectation_holds() {
         let store = in_memory_store();
         // Absent → set-if-absent succeeds.
-        assert_eq!(
+        assert!(matches!(
             store
                 .compare_and_set("s".into(), "k".into(), None, Some(json!(1)))
                 .await,
-            Swapped { old_value: None }
-        );
+            Swapped {
+                old_value: None,
+                ..
+            }
+        ));
         // Absent again → now occupied, so the same call reports what is there.
         assert_eq!(
             store
@@ -1404,14 +1442,12 @@ mod cas_tests {
             NotSwapped { current: json!(1) }
         );
         // Correct expectation swaps.
-        assert_eq!(
+        assert!(matches!(
             store
                 .compare_and_set("s".into(), "k".into(), Some(&json!(1)), Some(json!(2)))
                 .await,
-            Swapped {
-                old_value: Some(json!(1))
-            }
-        );
+            Swapped { old_value: Some(old), .. } if old == json!(1)
+        ));
         // Stale expectation does not, and hands back the current value so the
         // caller can recompute instead of re-reading.
         assert_eq!(
@@ -1544,14 +1580,15 @@ mod cas_tests {
         // set-if-absent would refuse forever after the first delete.
         let store = in_memory_store();
         store.set("s".into(), "k".into(), Value::Null).await;
-        assert_eq!(
+        assert!(matches!(
             store
                 .compare_and_set("s".into(), "k".into(), None, Some(json!("claimed")))
                 .await,
             Swapped {
-                old_value: Some(Value::Null)
+                old_value: Some(Value::Null),
+                ..
             }
-        );
+        ));
     }
 }
 

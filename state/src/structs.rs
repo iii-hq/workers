@@ -114,6 +114,10 @@ pub struct StateEntriesInput {
     /// Read only the keys that start with this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// Read only these keys, at most 500, without going over the others. The
+    /// ones that are not there are left out; `prefix` and `limit` do not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<String>>,
 }
 
 /// One key of a scope with its value.
@@ -137,6 +141,11 @@ pub struct StateEntriesResult {
     pub next_cursor: Option<String>,
     /// Keys in the scope now, or those that match `prefix`, on every page.
     pub total: u64,
+    /// The last change that is surely in this page, as the `order` of its
+    /// event: one with a greater `order` may be newer than what is here.
+    /// Absent where the events have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
 }
 
 /// A scope and how many keys it holds.
@@ -246,6 +255,12 @@ pub struct StateEventData {
     /// Who wrote. Absent when the engine did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer: Option<StateWriter>,
+    /// The place of the change among all of the store's: a later one has a
+    /// greater number, whatever order their events arrive in. Microseconds
+    /// since the epoch, or one more than the last. Absent when the store could
+    /// not tell (a Redis user that may not run `TIME`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
 }
 
 #[cfg(test)]
@@ -308,6 +323,7 @@ mod tests {
             old_value: None,
             new_value: json!({"name": "Alice"}),
             writer: None,
+            order: None,
         };
 
         let json = serde_json::to_value(data).unwrap();
