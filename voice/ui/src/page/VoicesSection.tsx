@@ -47,7 +47,7 @@ import { PresetEditor } from './PresetEditor'
 
 const SAMPLE = 'The build finished. Three tests failed in the billing module; the rest passed.'
 
-/** The preset being edited, the record version it was opened at, and the ids taken then. */
+/** The preset being edited, the record version it was opened at, and the ids taken then (checked while its save is in flight, when the record already holds it). */
 type Editing = { id: string | null; preset: Preset; version: number; taken: string[] } | null
 
 export function VoicesSection({
@@ -185,7 +185,7 @@ export function VoicesSection({
       <PresetEditor
         id={editing.id}
         preset={editing.preset}
-        takenIds={editing.taken}
+        takenIds={busy ? editing.taken : presetIds}
         models={models}
         voices={voices}
         busy={busy}
