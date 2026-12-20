@@ -30,6 +30,8 @@ clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
 cron = "0.12"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The tz database, compiled in: previews and descriptions in a timezone.
+chrono-tz = "0.10"
 
 [dev-dependencies]
 serial_test = "3"
