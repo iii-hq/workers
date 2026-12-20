@@ -10,6 +10,7 @@ import {
   Card,
   Chip,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Divider,
@@ -24,6 +25,7 @@ import {
   Show,
   StatusDot,
   Text,
+  untrack,
 } from '@iii-dev/native-ui'
 import { open, reschedule } from '../actions'
 import type { Schedule } from '../model/api'
@@ -52,6 +54,11 @@ export function WeekPage() {
     const l = listing()
     const w = window()
     return l && w ? week(l, w, hues(), off(), now()) : null
+  })
+  // It opens at an hour that tells something: the grid scrolls to the one selected.
+  createEffect(() => {
+    const v = view()
+    if (v && untrack(cell) === null) setCell([Math.floor(v.first / 24), v.first % 24])
   })
   const hour = createMemo((): Cell | null => {
     const at = cell()

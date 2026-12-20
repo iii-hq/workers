@@ -33,10 +33,10 @@ import { runNow } from './actions'
 import type { Schedule } from './model/api'
 import { boardWindow, comingUp, type Departures, departures, failures, type Next, withText } from './model/departures'
 import { momentOf } from './model/fires'
-import { barsOf, storyOf } from './model/runs'
-import { count, listText, tookText, whenText } from './model/time'
+import { barsOf, hoursOf, storyOf } from './model/runs'
+import { count, grouped, listText, tookText, whenText } from './model/time'
 import { dialMarks, leftToday, tracks, zoomWindow } from './model/tracks'
-import { cadenceOf, detailOf, isBad, isFrequent, nameOf, stateOf, toneOf, wentText } from './model/words'
+import { cadenceOf, detailOf, isBad, isDense, isFrequent, nameOf, stateOf, toneOf, wentText } from './model/words'
 import {
   canSave,
   clock,
@@ -121,7 +121,8 @@ function NextView() {
   const { view, error } = useBoard(id)
   const run = () => view()?.next ?? null
   const of = () => run()?.schedule ?? schedule(id())
-  const ring = () => Math.max(64, Math.min(w.box().w, w.box().h) - (w.size() === 'S' ? 44 : 36))
+  // The box is the body's, under the header.
+  const ring = () => Math.max(64, Math.min(w.box().w, w.box().h))
   return (
     <Widget
       testTag="next"
@@ -259,10 +260,16 @@ function TodayView() {
     const win = window()
     if (!l || !win) return null
     const { left, failed } = leftToday(l, win, now())
-    return failed ? `${failed} failed, ${left} left` : `${count(left, 'run')} left`
+    return failed ? `${grouped(failed)} failed` : `${count(left, 'run')} left`
+  }
+  /** The column of names as wide as the longest needs; the lanes never leave it more than 40 %. */
+  const labelWidth = () => {
+    const longest = Math.max(0, ...lanes().map((t) => t.label.length))
+    return Math.round(Math.min(w.box().w * 0.4, Math.max(84, 24 + 7 * longest)))
   }
   return (
-    <Widget testTag="today" badge={badge()} tone={badge()?.includes('failed') ? 'danger' : 'default'}>
+    // The lanes say what failed: the badge counts it, and the frame stays calm.
+    <Widget testTag="today" badge={badge()} tone={badge()?.includes('failed') ? 'warning' : 'default'}>
       <Ready when={view()} error={error()}>
         <Show when={lanes().length} fallback={<Nothing text="Nothing runs today" />}>
           <Timeline
@@ -273,6 +280,7 @@ function TodayView() {
             to={view()?.to}
             zone={clock().timezone}
             tracks={lanes().slice(0, Math.max(1, Math.floor(w.box().h / LANE)))}
+            labelWidth={labelWidth()}
             highlights={view()?.highlights ?? []}
           />
         </Show>
@@ -377,6 +385,29 @@ function LastView() {
     const answer = runs()
     return answer?.runs.length ? barsOf(answer, 24, clock(), now()) : null
   })
+  /**
+   * What the bars draw. One that fires more than once a minute keeps only the
+   * runs that went wrong, one by one: its bars are its hours, so they agree
+   * with its last run.
+   */
+  const chart = createMemo(() => {
+    const s = of()
+    const answer = runs()
+    if (s && isDense(s)) {
+      const hours = hoursOf(answer?.hours ?? [], now(), 12)
+      if (!hours.length) return null
+      const ok = hours.reduce((n, h) => n + h.ok, 0)
+      const all = hours.reduce((n, h) => n + h.ok + h.failed, 0)
+      return {
+        series: hours.map((h) => (h.counted ? h.ok + h.failed : null)),
+        tones: hours.map((h) => (h.failed ? ('danger' as const) : null)),
+        max: undefined,
+        passed: `${grouped(ok)} of ${grouped(all)} passed in the last ${count(hours.length, 'hour')}`,
+      }
+    }
+    const b = bars()
+    return b && { series: b.seconds, tones: b.tones, max: b.max, passed: b.passed }
+  })
   const headline = () => {
     const r = run()
     if (!r) return ''
@@ -423,26 +454,25 @@ function LastView() {
             >
               {story()}
             </Text>
-            <Show when={w.size() !== 'S' && bars()}>
+            <Show when={w.size() !== 'S' && chart()}>
               <Chart
                 testTag="last-bars"
                 weight={1}
                 kind="bar"
-                series={bars()?.seconds ?? []}
-                tones={bars()?.tones ?? []}
+                series={chart()?.series ?? []}
+                tones={chart()?.tones ?? []}
                 hues={[barHue(hues().get(of()?.id ?? ''))]}
                 min={0}
-                max={bars()?.max}
+                max={chart()?.max}
               />
-              <Text role="small" tone="muted">
-                {bars()?.passed ?? ''}
+              <Text testTag="last-passed" role="small" tone="muted">
+                {chart()?.passed ?? ''}
               </Text>
             </Show>
             <Show when={w.size() === 'L' && of()?.saved}>
               <Button
                 testTag="last-run"
-                kind="outline"
-                small
+                kind="primary"
                 icon="circle-play"
                 enabled={canSave()}
                 loading={!!of() && isStarting(of()?.id ?? '')}

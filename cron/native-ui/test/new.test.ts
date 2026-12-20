@@ -146,6 +146,14 @@ describe('before it is saved', () => {
     expect(visible('five-later')).toBe(false)
   })
 
+  it('the expression beside its next runs is in the code face; Create is as wide as the page', async () => {
+    await page({ line: 'weekdays at 9, summarise open PRs' })
+    const aside = host.find('next-runs-aside')
+    expect(aside.props?.role).toBe('codeSmall')
+    expect(read(host, 'next-runs-aside')).toEqual(['0 0 9 * * Mon-Fri · America/Sao_Paulo'])
+    expect(host.prop('save-bar', 'align') ?? 'stretch').toBe('stretch')
+  })
+
   it('one that starts with it past the next runs shown says when', async () => {
     const clash = [{ id: 'certs', origin: 'saved', name: 'Check the certificates', at: at(14, 9) }]
     const world = cron({ clashes: (e) => (e.startsWith('0 0 9') ? clash : []) })

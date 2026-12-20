@@ -77,6 +77,8 @@ describe('next run', () => {
     await home('next', 'S')
     expect(frame('next')).toMatchObject({ title: 'Sync inventory', open: 'schedule', openParams: { id: 'inventory' } })
     expect([host.prop('next-ring', 'from'), host.prop('next-ring', 'until')]).toEqual([at(0, 14, 15), at(0, 14, 30)])
+    // The box is the body's, under the header: the ring takes all of its height.
+    expect(host.prop('next-ring', 'size')).toBe(CELLS.S.h)
     await host.tick(at(0, 14, 30) - NOW + SECOND)
     expect(host.prop('next-ring', 'until')).toBe(at(0, 14, 45))
   })
@@ -100,8 +102,17 @@ describe('next run', () => {
 describe('today', () => {
   it('as many lanes as fit, and what is left to run', async () => {
     const inst = await home('today', 'M')
-    expect(frame('today')).toMatchObject({ badge: '1 failed, 43 left', tone: 'danger' })
+    // The lanes say what failed; the badge counts it, and the frame stays calm.
+    expect(frame('today')).toMatchObject({ badge: '1 failed', tone: 'warning' })
     expect(host.prop('lanes', 'tracks')).toHaveLength(4)
+    // The names fit, up to the 40 % of the width the lanes leave them.
+    const names = (host.prop('lanes', 'tracks') as { label: string }[]).map((t) => t.label)
+    const width = host.prop('lanes', 'labelWidth') as number
+    expect(width).toBeGreaterThan(84)
+    expect(width).toBeLessThanOrEqual(Math.round(CELLS.M.w * 0.4))
+    expect(width).toBeGreaterThanOrEqual(
+      Math.min(Math.round(CELLS.M.w * 0.4), 24 + 7 * Math.max(...names.map((n) => n.length))),
+    )
     expect([host.prop('lanes', 'from'), host.prop('lanes', 'to')]).toEqual([at(0), at(1)])
     await host.resizeWidget(inst, CELLS.L)
     const labels = (host.prop('lanes', 'tracks') as { label: string }[]).map((t) => t.label)
@@ -199,5 +210,47 @@ describe('around the clock', () => {
     await home('day', 'L', {}, cron({ ids: ['poll', 'inventory'] }))
     expect(host.prop('dial', 'marks') ?? []).toEqual([])
     expect(read(host, 'dial-said')).toEqual(['payments::poll and Sync inventory run all day'])
+  })
+})
+
+describe('the last run of one that fires every few seconds', () => {
+  it('draws its hours, which agree with the last run, and opens it or runs it at L', async () => {
+    const ok = {
+      id: 'g'.padEnd(32, '0'),
+      status: 'ok',
+      scheduled_at: at(0, 14, 26, 40),
+      started_at: at(0, 14, 26, 40),
+      took_ms: 200,
+    }
+    const world = cron({
+      ids: ['backup'],
+      over: {
+        backup: {
+          per_day: 8640,
+          expression: '*/10 * * * * *',
+          description: { kind: 'every', every_ms: 10 * SECOND, phase_ms: 0 },
+          last: ok,
+        },
+      },
+      runs: {
+        backup: {
+          hours: [0, 1, 2].map((h) => ({
+            from: at(0, 14 - h),
+            ok: 358,
+            failed: h === 1 ? 2 : 0,
+            skipped: 0,
+            took_ms: 50,
+          })),
+          runs: [{ id: 'f'.repeat(32), status: 'failed', scheduled_at: at(0, 13, 12), error: 'disk is full' }],
+        },
+      },
+    })
+    await home('last', 'L', { schedule: 'backup' }, world)
+    expect(read(host, 'last-headline')).toEqual(['Passed in 0.2 s'])
+    expect(host.prop('last-bars', 'series')).toEqual([358, 360, 358])
+    expect(host.prop('last-bars', 'tones')).toEqual([null, 'danger', null])
+    expect(read(host, 'last-passed')).toEqual(['1,074 of 1,076 passed in the last 3 hours'])
+    expect(visible('last-run')).toBe(true)
+    expect(host.prop('last-run', 'kind')).toBe('primary')
   })
 })

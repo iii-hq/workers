@@ -31,9 +31,18 @@ describe('the week', () => {
     expect(called(host, 'cron::schedules::fires')).toHaveLength(1)
   })
 
+  it('opens at the first hour ahead where two start together, else at now', async () => {
+    await week()
+    expect(host.prop('grid', 'selected')).toEqual([0, 21])
+    expect(read(host, 'hour-title')).toEqual(['Friday 18, 21:00'])
+    host.dispose()
+    await week(cron({ ids: ['cleanup'] }))
+    expect(host.prop('grid', 'selected')).toEqual([0, 14])
+  })
+
   it('an hour says what starts in it, and opens it', async () => {
     await week()
-    expect(visible('no-hour')).toBe(true)
+    expect(visible('no-hour')).toBe(false)
     await host.select('grid', 3, 8)
     expect(read(host, 'hour').slice(0, 5)).toEqual([
       'Monday 21, 08:00',

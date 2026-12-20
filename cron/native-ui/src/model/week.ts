@@ -57,6 +57,8 @@ export interface Week {
   clashes: ReadonlySet<number>
   quiet: Quiet | null
   quietText: string
+  /** Where it opens: the first hour from now on where two start together, else this hour. */
+  first: number
 }
 
 /** The hours in which nothing starts, the longest stretch from this hour on; null under two hours. */
@@ -179,6 +181,7 @@ export function week(
     skips,
     clashes,
     quiet,
+    first: [...clashes].filter((h) => h >= nowHour).sort((a, b) => a - b)[0] ?? nowHour,
     quietText: !quiet
       ? 'No quiet stretch with these schedules'
       : quiet.from === nowHour && quiet.from + quiet.hours === hours.length

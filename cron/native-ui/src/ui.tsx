@@ -36,14 +36,27 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 }
 
 /** A small heading over a part of a page, with a few words at its end. */
-export function Section(props: { title: string; aside?: string | null; testTag?: string; children?: JSX.Element }) {
+export function Section(props: {
+  title: string
+  aside?: string | null
+  /** The aside is code, an expression: in the code face. */
+  code?: boolean
+  testTag?: string
+  children?: JSX.Element
+}) {
   return (
     <Column gap={8} testTag={props.testTag}>
       <Row gap={12} align="center">
         <Text role="micro" tone="muted" weight={1}>
           {props.title}
         </Text>
-        <Text role="small" tone="muted" maxLines={1} visible={!!props.aside}>
+        <Text
+          role={props.code ? 'codeSmall' : 'small'}
+          tone="muted"
+          maxLines={1}
+          visible={!!props.aside}
+          testTag={props.testTag && `${props.testTag}-aside`}
+        >
           {props.aside ?? ''}
         </Text>
       </Row>

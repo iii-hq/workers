@@ -415,7 +415,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
       title={s ? 'Edit schedule' : 'New schedule'}
       subtitle={s ? nameOf(s) : null}
       bottom={
-        <Column gap={6} padding={[10, 16]}>
+        <Column gap={6} padding={[10, 16]} testTag="save-bar">
           <Text
             role="small"
             tone={cantSave() ? 'warning' : 'muted'}
@@ -497,6 +497,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
 
           <Section
             title="NEXT RUNS"
+            code
             testTag="next-runs"
             aside={
               'expression' in written() ? `${(written() as { expression: string }).expression} · ${timezone()}` : null
