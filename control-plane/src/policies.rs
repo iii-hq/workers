@@ -100,15 +100,8 @@ pub fn validate(config: &PolicyConfig) -> Result<(), String> {
     config.policies.iter().find_map(refusal).map_or(Ok(()), Err)
 }
 
-/// A channel's level is `notify` or `answer`, and it receives only kinds that
-/// can reach a channel (company view §1.7).
+/// A channel receives only kinds that can reach a channel (company view §1.7).
 fn channel_refusal(id: &str, channel: &crate::config::ChannelSettings) -> Option<String> {
-    if !matches!(channel.level.as_str(), "notify" | "answer") {
-        return Some(format!(
-            "`channels.{id}.level` is `notify` or `answer`, not `{}`.",
-            channel.level
-        ));
-    }
     channel
         .kinds
         .iter()
@@ -358,13 +351,6 @@ mod tests {
             .channels
             .insert("slack".into(), crate::config::ChannelSettings::default());
         assert_eq!(validate(&config), Ok(()));
-        config.channels.get_mut("slack").unwrap().level = "all".into();
-        assert!(
-            validate(&config)
-                .unwrap_err()
-                .contains("channels.slack.level")
-        );
-        config.channels.get_mut("slack").unwrap().level = "answer".into();
         config.channels.get_mut("slack").unwrap().kinds = vec!["approval".into(), "chat".into()];
         assert!(
             validate(&config)

@@ -588,7 +588,7 @@ fn finish_command(ctx: &Ctx, command_id: &str, status: &str, reason: &str) {
 }
 
 pub async fn respond(ctx: &Arc<Ctx>, request: AttentionRespondRequest) -> Result<Value, Error> {
-    respond_as(ctx, request, crate::authority::current(), false).await
+    respond_as(ctx, request, crate::authority::current_in(ctx), false).await
 }
 
 /// `remote` is set only by the federation, after it checked the grant, the
