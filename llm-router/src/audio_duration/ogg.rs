@@ -75,7 +75,7 @@ impl OggStream {
     }
 
     /// RFC 7845 §4.5. An excerpt can retain the original file's granules.
-    /// Recover the offset from packets ending on the first audio page.
+    /// Recover the offset when the first playable packet ends.
     fn observe(&mut self, b: &[u8], at: usize, page: &OggPage) -> Option<()> {
         if let Some(start) = &mut self.opus_start {
             if !start.tags_done {
@@ -88,7 +88,8 @@ impl OggStream {
             }
             // An excerpt can start mid-packet. Skip its tail unless we
             // already read the TOC on a preceding page (RFC 7845 §3).
-            let mut skip_tail = page.continued && start.pending_samples.is_none();
+            let orphan = page.continued && start.pending_samples.is_none();
+            let mut skip_tail = orphan;
             let mut decoded = 0;
             let mut pos = page.payload;
             for &len in &b[at + 27..page.payload] {
@@ -107,13 +108,20 @@ impl OggStream {
                 pos = end;
             }
             if decoded == 0 {
+                if orphan && !skip_tail && page.granule >= 0 && !page.last_of_stream {
+                    // The orphan ended here. Keep its boundary for end
+                    // trimming, but wait for a playable packet (RFC 7845 §4.4).
+                    self.origin = page.granule;
+                    return Some(());
+                }
                 return (page.granule == -1).then_some(());
             }
             // Only an end-of-stream page can trim the decoded samples.
-            if page.granule < decoded && (!page.last_of_stream || page.granule < self.pre_skip) {
+            let available = page.granule.checked_sub(self.origin)?;
+            if available < decoded && (!page.last_of_stream || available < self.pre_skip) {
                 return None;
             }
-            self.origin = (page.granule - decoded).max(0);
+            self.origin = (page.granule - decoded).max(self.origin);
             self.opus_start = None;
         }
         if page.granule >= 0 {
@@ -346,6 +354,30 @@ mod tests {
         ]
         .concat();
         close(duration(&b), 840.0 / 48_000.0);
+    }
+
+    #[test]
+    fn opus_excerpt_can_start_playing_on_the_page_after_an_orphaned_tail() {
+        let mut tail = ogg_page_bytes(false, 1, 48_000, &[0x18]);
+        tail[5] = 0x01;
+        let mut b = [
+            ogg_page_bytes(true, 1, 0, &opus_head(120)),
+            ogg_page_bytes(false, 1, 0, b"OpusTags"),
+            tail,
+        ]
+        .concat();
+        assert_eq!(duration(&b), None);
+        let start = b.len();
+        let mut last = ogg_page_bytes(false, 1, 48_960, &[0x08]);
+        last[5] = 0x04;
+        b.extend(last);
+        close(duration(&b), 840.0 / 48_000.0);
+
+        // The final page can trim the packet, but cannot go backwards.
+        b[start + 6..start + 14].copy_from_slice(&48_800i64.to_le_bytes());
+        close(duration(&b), 680.0 / 48_000.0);
+        b[start + 6..start + 14].copy_from_slice(&47_999i64.to_le_bytes());
+        assert_eq!(duration(&b), None);
     }
 
     #[test]
