@@ -30,8 +30,9 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
-| Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `remote::execute` |
-| Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed` |
+| Company view | `summary::get`, `work::start`, `chat::open`, `channels::list`, `::set`, `::pair_start`, `::unpair`, `::pair`, `::reply` |
+| Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
+| Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
 `control-plane::status` is also the reference function of the "only the control plane may call this"
 check that providers and `system::processes::stop` apply.
@@ -226,3 +227,27 @@ and only for an activity that is managed, able, alone, not an orphan and not obs
 rule that could never work (for example `stop` on `failed`, `stop` for `pressure`, no kinds for a limit) is
 refused with a message naming the rule and why, and the previous configuration stays in force. No model is
 involved.
+
+## Company view and chat
+
+**Where work came from.** A provider puts `started_from` (`console`, `chat`, `terminal`, `slack`, `telegram`,
+`email`, `whatsapp`, `kanban`, `cron`, `cloud`) and an opaque `started_from_ref` on the root it creates, from the
+baggage keys `iii.started_from` and `iii.started_from.ref`. Every activity shows its root's origin
+(`ActivitySummary.started_from`), and `explain` says it in a sentence (`reason.code = started_from`). Only the type
+leaves the machine; the ref never does.
+
+**The briefing** (`summary::get {window: "24h" | "7d"}`): per project, and for the work without one, what
+advanced (activities that reached `completed` in the window, by kind, without workflow steps, worker instances
+and listeners), what is stuck (failed in the window and not running again, `unknown`, open orphan items, queued
+leases), what waits for the person (open items by kind), what runs, and what was spent today. All of it is a
+count of local rows. An agent counts its own project only. The shared view carries the same counts, without the
+spend, for the shared projects.
+
+**New work** (`work::start`, people only): starts an agent session in a project with the origin `console`, or,
+with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command).
+
+**Conversations with a scope** (`chat::open`, people only): `company`, a `project` or an `activity`. The scope is
+written before the session starts; an agent of a company conversation reads every project, any other reads its
+own. Reading is all a scope gives: the agent still cannot answer items, start work or touch sharing and channels.
+A kind whose provider says `adoptable: false` is never adopted.
+

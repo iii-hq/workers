@@ -53,6 +53,17 @@ pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Valu
         // What the map shows of it, under the names its summary uses.
         row["cpu_percent"] = json!(row["cpu_permille"].as_f64().map(|p| p / 10.0));
         row["ports"] = row["listening_ports"].clone();
+        // Where the work came from is its root's; a conversation shows its scope.
+        row["started_from"] = json!(started_from(conn, id, &row));
+        if let Some(object) = row.as_object_mut() {
+            object.remove("started_from_ref");
+        }
+        row["chat_scope"] = json!(
+            conn.query_row("SELECT scope FROM chat_scopes WHERE activity_id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        );
         let outgoing = relation_rows(
             conn,
             "SELECT source_id, target_id, relation, origin, created_at FROM relations WHERE source_id = ?1",
@@ -833,5 +844,55 @@ mod tests {
         assert!(add_relation(&store, "a", "b", "uses", 1).unwrap().is_some());
         assert!(!remove_relation(&store, "a", "b", "depends_on", 2).unwrap());
         assert!(remove_relation(&store, "a", "b", "uses", 2).unwrap());
+    }
+
+    #[test]
+    fn a_child_shows_where_its_root_came_from() {
+        let store = Store::open_in_memory().unwrap();
+        put(&store, "root", "Session", None, "running", "[]", "{}");
+        put(&store, "run", "Run", Some("root"), "running", "[]", "{}");
+        put(&store, "job", "Job", Some("run"), "running", "[]", "{}");
+        put(&store, "alone", "Alone", None, "running", "[]", "{}");
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE activities SET started_from = 'slack', started_from_ref = 'abc' WHERE id = 'root'",
+                    [],
+                )?;
+                // A child that carries another value keeps its root's: only the root decides.
+                c.execute(
+                    "UPDATE activities SET root_id = 'root', started_from = 'chat' WHERE id IN ('run','job')",
+                    [],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+        let job = get(&store, "job", None).unwrap().unwrap();
+        assert_eq!(job["activity"]["started_from"], "slack");
+        assert!(
+            job["activity"].get("started_from_ref").is_none(),
+            "the ref is not shown"
+        );
+        let listed = store
+            .with_conn(|c| {
+                c.query_row(
+                    &format!("SELECT {SUMMARY_COLUMNS} FROM activities WHERE id = 'job'"),
+                    [],
+                    summary_row,
+                )
+            })
+            .unwrap();
+        assert_eq!(listed.started_from.as_deref(), Some("slack"));
+        let root = explain(&store, "root", None, 2000).unwrap().unwrap();
+        assert_eq!(root["reason"]["code"], "started_from");
+        assert_eq!(root["reason"]["text"], "Started from Slack by you.");
+        assert_eq!(root["activity"]["started_from"], "slack");
+        // A child is still explained by its parent, and carries the origin.
+        let run = explain(&store, "run", None, 2000).unwrap().unwrap();
+        assert_eq!(run["reason"]["code"], "spawned_by");
+        assert_eq!(run["activity"]["started_from"], "slack");
+        let alone = explain(&store, "alone", None, 2000).unwrap().unwrap();
+        assert_eq!(alone["reason"]["code"], "started_by_user");
+        assert_eq!(started_from_text("something-new"), "Started outside iii.");
     }
 }

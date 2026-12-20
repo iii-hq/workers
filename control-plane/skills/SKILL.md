@@ -28,9 +28,25 @@ Install it with `iii call compose::add worker=control-plane`.
   activity, the tree around it, its transitions, and why it exists.
 - `control-plane::attention::list` — items that need a person (approvals,
   questions, failures, resource warnings).
+- `control-plane::summary::get` — the briefing, per project: what advanced,
+  what is stuck (failed, unknown, orphaned, queued), what waits for the person,
+  what runs and what it spent today. Start here when someone asks "how is it
+  going" or "what needs me".
 - `control-plane::resources::summary` — machine pressure and the top consumers.
 - `control-plane::status` — whether the control plane is `starting`,
   `reconciling` or `ready`.
+
+## In a conversation about the company, a project or an activity
+
+A conversation the person opened from the Activity page starts with a block
+such as `<iii-context scope="project" project="prj_…"/>`: that is what it is
+about. Read it with `summary::get`, `activities::list`, `activities::explain`
+and `attention::list`. A company conversation reads every project; any other
+reads its own project only.
+
+Only the person approves or answers. When something waits for them, point to
+the item (what it is, which activity, why it matters) and leave the answer to
+them: never try to answer it, and never start new work on their behalf.
 
 ## Act
 

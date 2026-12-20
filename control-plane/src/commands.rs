@@ -115,6 +115,17 @@ pub fn info(conn: &Connection, id: &str) -> rusqlite::Result<Option<Info>> {
     .optional()
 }
 
+/// Whether the kind lets a person adopt it: a kind whose provider says
+/// `adoptable: false` (an agent in a terminal) stays observed.
+fn adoptable(conn: &Connection, item: &Info) -> rusqlite::Result<bool> {
+    let manifest =
+        rows::provider_get(conn, &item.namespace, &item.provider)?.and_then(|p| p.manifest);
+    Ok(!manifest
+        .iter()
+        .flat_map(|m| m["kinds"].as_array().into_iter().flatten())
+        .any(|k| k["kind"] == item.kind.as_str() && k["adoptable"] == false))
+}
+
 fn has_capability(action: &str, capabilities: &[String]) -> bool {
     let has = |c: &str| capabilities.iter().any(|x| x == c);
     match action {
@@ -273,10 +284,12 @@ pub fn plan(
             let mut skipped: Vec<(Info, &'static str)> = Vec::new();
             for found in infos.iter().cloned() {
                 if action == "adopt" {
-                    if found.management == "observed" && !found.terminal() {
-                        candidates.push(found);
-                    } else {
+                    if found.management != "observed" || found.terminal() {
                         skipped.push((found, "not_observed"));
+                    } else if !adoptable(conn, &found)? {
+                        skipped.push((found, "not_adoptable"));
+                    } else {
+                        candidates.push(found);
                     }
                 } else if found.terminal() {
                     skipped.push((found, "terminal"));
