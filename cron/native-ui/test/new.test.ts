@@ -156,11 +156,26 @@ describe('before it is saved', () => {
     expect(host.find('next-runs-title').props?.weight ?? 0).toBe(0)
     // A Button keeps its own width in a stretching Column: the save one asks to go edge to edge, as the board draws it.
     expect(host.prop('save', 'alignSelf')).toBe('stretch')
-    // In a compact window the next runs keep their natural width, and go on a second line when they don't fit.
+  })
+
+  it('in a compact window, as many next runs as fit the width, side by side', async () => {
+    const cards = () =>
+      host.findAll({ type: 'Card' }).filter((n) => String(n.props?.testTag ?? '').startsWith('next-day'))
+    const line = { line: 'weekdays at 9, summarise open PRs' }
+    // The desktop's narrowest page: four, sharing the row.
+    await page(line, cron(), { env: { width: 306 } })
+    expect(cards()).toHaveLength(4)
+    expect(cards().every((n) => n.props?.weight === 1)).toBe(true)
+    expect(host.prop('next-days', 'wrap') ?? false).toBe(false)
+    host.dispose()
+    await page(line, cron(), { env: { width: 412 } })
+    expect(cards()).toHaveLength(5)
+    host.dispose()
+    // A host that doesn't say its width: their own width, and a second line when they don't fit.
+    await page(line, cron(), { env: { width: 0 } })
     expect(host.prop('next-days', 'wrap')).toBe(true)
-    const cards = host.findAll({ type: 'Card' }).filter((n) => String(n.props?.testTag ?? '').startsWith('next-day'))
-    expect(cards).toHaveLength(5)
-    expect(cards.every((n) => !n.props?.weight)).toBe(true)
+    expect(cards()).toHaveLength(5)
+    expect(cards().every((n) => !n.props?.weight)).toBe(true)
   })
 
   it('after a sentence the card of what it set stays open: the days can still go back to weekdays', async () => {

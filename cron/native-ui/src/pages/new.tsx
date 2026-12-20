@@ -511,9 +511,10 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
               </Text>
             </Show>
             <Show when={preview()?.fires.length}>
-              {/* The width of the page is the host's to know: in a compact window the cards keep theirs, and wrap. */}
-              <Row gap={6} align="stretch" wrap={!isWide()} testTag="next-days">
-                <For each={preview()?.fires ?? []}>{(at, i) => <Day at={at} index={i()} />}</For>
+              <Row gap={6} align="stretch" wrap={fitting() === 0} testTag="next-days">
+                <For each={(preview()?.fires ?? []).slice(0, fitting() || undefined)}>
+                  {(at, i) => <Day at={at} index={i()} shared={fitting() !== 0} />}
+                </For>
               </Row>
             </Show>
             <Show when={timezone() !== clock().timezone && preview()?.fires.length}>
@@ -657,10 +658,26 @@ const agentHint = (target: Target | null) =>
     : 'In a chat of its own, that each run goes on with.'
 
 /** One of the next times: the day of the week, the date, the time. */
-function Day(props: { at: number; index: number }) {
+/** The narrowest a next run's card reads at ("Wed", "23", "09:00"), and the gap and the page's padding around them. */
+const DAY_CARD = 64
+const DAY_GAP = 6
+const PAGE_PADDING = 16
+
+/**
+ * How many next runs go side by side, sharing the row: all of them in a wide window, as many as fit the page's width
+ * in a compact one, and 0 when the host doesn't say its width (each card keeps its own, and they wrap).
+ */
+function fitting(): number {
+  if (isWide()) return Number.POSITIVE_INFINITY
+  const width = iii.env.width
+  if (!width) return 0
+  return Math.max(1, Math.floor((width - 2 * PAGE_PADDING + DAY_GAP) / (DAY_CARD + DAY_GAP)))
+}
+
+function Day(props: { at: number; index: number; shared: boolean }) {
   const p = () => parts(clock(), props.at)
   return (
-    <Card weight={isWide() ? 1 : 0} gap={2} testTag={`next-day:${props.index}`}>
+    <Card weight={props.shared ? 1 : 0} gap={2} testTag={`next-day:${props.index}`}>
       <Text role="small" tone="muted" align="center">
         {WEEKDAYS[p().weekday]}
       </Text>
