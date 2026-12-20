@@ -489,7 +489,7 @@ hints:
 
 Give each client a different cryptographically random 32-byte bearer,
 encoded as 64 lowercase hex characters. Keep it in the client's credential
-store. Supply a trusted `clients_function` that accepts an empty object
+store. Supply a trusted `clients_function` that accepts `{supports_functions: true}`
 from this worker only, with observation and trace payloads disabled. It
 returns `{clients: [{id, digest}]}` for active clients only. The digest is
 the lowercase SHA-256 hex string of the ASCII bearer. Authentication runs
@@ -502,6 +502,25 @@ can occupy at most half the shared session limit, rounded up, and 16 of
 connection and rate limits at the trusted proxy as well.
 The audit log records the account id, tool, known function id and outcome.
 Policies see an opaque per-session id. Use non-sensitive account ids.
+
+Clients may have an optional `functions` list of up to 256 exact function ids.
+For example, `functions: ["books::list"]` restricts a client to that one
+read if the operator also included it in `reads`. Omitting the field keeps
+the full operator list for legacy clients. An empty list permits no reads.
+Each id must match `^[a-z0-9][a-z0-9_-]*(::[a-z0-9][a-z0-9_-]*)+$` and
+be at most 128 characters. A malformed list or an unsupported `scope`
+field refuses authentication for that client.
+
+Search filters the results before pagination. Describe and call check the
+same intersection before looking up a function. Existing sessions use
+the current grant on each fresh lookup. Clients with a function list do
+not receive the `skills` tool because a worker's instructions can describe
+other functions. Function lists do not restrict accounts or arguments.
+
+Only return clients with function lists when the caller sends
+`supports_functions: true`. Older servers send `{}` and cannot enforce
+these limits. Keep restricted records out of any legacy store that
+could drop the field on rollback. Never remove a restriction in place.
 
 Restricted mode requires rbac-proxy even in local development. Give the
 worker only exact `allowed_functions` for the reads, both configured
@@ -566,7 +585,7 @@ The guard and gate still check the corresponding `directory::skills::list`
 and `directory::skills::get` operations. Leave both out of the proxy grants.
 The worker never queries the directory for skill content.
 
-The four tools are `search` (query, optional worker namespace and offset),
+The four tools for legacy clients are `search` (query, optional worker namespace and offset),
 `describe` (function_id), `skills` (list, or read a listed id) and `call`
 (function_id and input). Search combines the directory's installed results
 with optional phrase hints and a worker fallback. Directory settings govern

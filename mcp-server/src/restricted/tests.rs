@@ -3,6 +3,17 @@ use crate::bus::{BusError, fake::FakeBus};
 use axum::body::Body;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod grants;
+
+async fn legacy_run(
+    bus: &FakeBus,
+    policy: &Policy,
+    session: &str,
+    params: &Value,
+) -> Result<Value, &'static str> {
+    tools::run(bus, policy, &Grant::Legacy, session, params).await
+}
+
 fn policy() -> Policy {
     Policy {
         port: 8000,
@@ -43,7 +54,7 @@ fn request() -> Value {
 #[tokio::test]
 async fn each_read_goes_through_both_checks_in_order() {
     let b = base();
-    let result = tools::run(&b, &policy(), "session", &request())
+    let result = legacy_run(&b, &policy(), "session", &request())
         .await
         .unwrap();
     assert_eq!(result, json!({"books":[]}));
@@ -83,7 +94,7 @@ async fn a_missing_hook_deny_hold_or_unknown_verdict_never_dispatches() {
             Ok(json!({"decision":"continue","mutations":{}}))
         }),
     ] {
-        let e = tools::run(&bus, &policy(), "session", &request())
+        let e = legacy_run(&bus, &policy(), "session", &request())
             .await
             .unwrap_err();
         assert!(!e.contains("private detail"));
@@ -107,7 +118,7 @@ async fn stale_grants_and_unsafe_metadata_refuse() {
             .extend(change.as_object().unwrap().clone());
         let b = base().on("engine::functions::info", move |_| Ok(item.clone()));
         assert!(
-            tools::run(&b, &policy(), "session", &request())
+            legacy_run(&b, &policy(), "session", &request())
                 .await
                 .is_err()
         );
@@ -119,7 +130,7 @@ async fn discovery_intersects_ranked_ids_and_hints_with_live_grants() {
     let b = base().on("directory::search_functions", |_| {
         Ok(json!({"workers":[{"functions":[{"function_id":"other::hidden"}]}]}))
     });
-    let found = tools::run(
+    let found = legacy_run(
         &b,
         &policy(),
         "s",
@@ -129,7 +140,13 @@ async fn discovery_intersects_ranked_ids_and_hints_with_live_grants() {
     .unwrap();
     assert_eq!(found["items"][0]["input"]["page"], "integer");
     assert!(!found.to_string().contains("hidden"));
-    assert_eq!(tools::list()["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        tools::list(&Grant::Legacy)["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
     for bad in [
         json!({"name":"iii_call"}),
         json!({"name":"call","arguments":{"function_id":"books::list","void":true}}),
@@ -137,7 +154,7 @@ async fn discovery_intersects_ranked_ids_and_hints_with_live_grants() {
         json!({"name":"call","arguments":{"function_id":"books::list","input":{"apiKey":"private"}}}),
     ] {
         let b = base();
-        assert!(tools::run(&b, &policy(), "s", &bad).await.is_err());
+        assert!(legacy_run(&b, &policy(), "s", &bad).await.is_err());
         assert!(b.calls().is_empty());
     }
 }
@@ -239,10 +256,10 @@ async fn credentials_stop_at_transport_and_sessions_require_the_same_active_acco
 #[tokio::test]
 async fn directory_failure_keeps_the_manifest_fallback_but_policy_failure_does_not() {
     let query = json!({"name":"search","arguments":{"query":"books"}});
-    let result = tools::run(&base(), &policy(), "s", &query).await.unwrap();
+    let result = legacy_run(&base(), &policy(), "s", &query).await.unwrap();
     assert_eq!(result["items"][0]["function_id"], "books::list");
     let denied = base().on("policy::guard", |_| Ok(json!({"decision":"deny"})));
-    assert!(tools::run(&denied, &policy(), "s", &query).await.is_err());
+    assert!(legacy_run(&denied, &policy(), "s", &query).await.is_err());
     assert!(
         !denied
             .calls()
@@ -425,15 +442,15 @@ async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
     let get = |id: &str| json!({"name":"skills","arguments":{"id":id}});
     let list = json!({"name":"skills"});
     assert_eq!(
-        tools::run(&b, &p, "s", &list).await.unwrap(),
+        legacy_run(&b, &p, "s", &list).await.unwrap(),
         json!({"skills":["books"]})
     );
     assert_eq!(
-        tools::run(&b, &p, "s", &get("books")).await.unwrap()["body"],
+        legacy_run(&b, &p, "s", &get("books")).await.unwrap()["body"],
         "packed"
     );
     for bad in ["..", "../books", "books/../books", "absent", "books/index"] {
-        assert!(tools::run(&b, &p, "s", &get(bad)).await.is_err());
+        assert!(legacy_run(&b, &p, "s", &get(bad)).await.is_err());
     }
     assert!(
         !b.calls()
@@ -441,7 +458,7 @@ async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
             .any(|(id, _)| id.starts_with("directory::"))
     );
     let denied = base().on("policy::guard", |_| Ok(json!({"decision":"deny"})));
-    assert!(tools::run(&denied, &p, "s", &get("books")).await.is_err());
+    assert!(legacy_run(&denied, &p, "s", &get("books")).await.is_err());
     let file = bundle.join("skills/books/SKILL.md");
     for contents in [
         "---\ndisable-model-invocation: true\n---\nprivate",

@@ -1,6 +1,6 @@
 //! Each tool has a closed input shape. Only a read from the operator's
 //! manifest can be a target. Discovery cannot grant permission to call it.
-use super::Policy;
+use super::{Grant, Policy};
 use crate::bus::Bus;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ const HELD: &str =
 const INFO: &str = "engine::functions::info";
 const PRE: &str = "harness::hook::on-pre-call";
 
-pub(super) fn list() -> Value {
+pub(super) fn list(grant: &Grant) -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
             "name":name,"description":description,"annotations":{"readOnlyHint":true},
@@ -21,12 +21,36 @@ pub(super) fn list() -> Value {
         })
     };
     let string = json!({"type":"string","minLength":1});
-    json!({"tools":[
-        tool("search","Find reads by capability or worker name. Returns exact function ids and input fields.",json!({"query":string,"namespace":string,"offset":{"type":"integer","minimum":0}}),&[]),
-        tool("describe","Read the input and output schemas of an available function.",json!({"function_id":string}),&["function_id"]),
-        tool("call","Call one read by exact function id. No writes, observers, background calls or credentials.",json!({"function_id":string,"input":{"type":"object"}}),&["function_id"]),
-        tool("skills","List worker instructions, or read one listed skill by exact id.",json!({"id":string}),&[]),
-    ]})
+    let mut tools = vec![
+        tool(
+            "search",
+            "Find reads by capability or worker name. Returns exact function ids and input fields.",
+            json!({"query":string,"namespace":string,"offset":{"type":"integer","minimum":0}}),
+            &[],
+        ),
+        tool(
+            "describe",
+            "Read the input and output schemas of an available function.",
+            json!({"function_id":string}),
+            &["function_id"],
+        ),
+        tool(
+            "call",
+            "Call one read by exact function id. No writes, observers, background calls or credentials.",
+            json!({"function_id":string,"input":{"type":"object"}}),
+            &["function_id"],
+        ),
+        tool(
+            "skills",
+            "List worker instructions, or read one listed skill by exact id.",
+            json!({"id":string}),
+            &[],
+        ),
+    ];
+    if !grant.offers_skills() {
+        tools.retain(|tool| tool["name"] != "skills");
+    }
+    json!({"tools":tools})
 }
 
 pub(super) fn sensitive(v: &Value) -> bool {
@@ -111,6 +135,7 @@ pub(super) async fn status<B: Bus>(bus: &B, policy: &Policy) -> Value {
 struct Reader<'a, B> {
     bus: &'a B,
     policy: &'a Policy,
+    grant: &'a Grant,
     session: &'a str,
 }
 
@@ -163,7 +188,7 @@ impl<B: Bus> Reader<'_, B> {
         let Some(id) = row["function_id"].as_str() else {
             return false;
         };
-        let Some(owner) = self.policy.reads.get(id) else {
+        let Some(owner) = self.grant.owner(self.policy, id) else {
             return false;
         };
         let m = &row["metadata"];
@@ -181,7 +206,7 @@ impl<B: Bus> Reader<'_, B> {
     }
 
     async fn info(&self, id: &str) -> Reply {
-        if !self.policy.reads.contains_key(id) {
+        if self.grant.owner(self.policy, id).is_none() {
             return Err(DENIED);
         }
         let row = self.read(INFO, json!({"function_id":id})).await?;
@@ -194,13 +219,18 @@ impl<B: Bus> Reader<'_, B> {
     }
 
     async fn search(&self, args: &Value) -> Reply {
+        if let Grant::Only(ids) = self.grant
+            && !ids.iter().any(|id| self.policy.reads.contains_key(id))
+        {
+            return Ok(json!({"items":[],"next_offset":null}));
+        }
         let q = args["query"].as_str().unwrap_or("").trim().to_lowercase();
         let ns = args["namespace"].as_str();
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
         let mut add = |id: &str| {
-            if let Some(worker) = self.policy.reads.get(id)
+            if let Some(worker) = self.grant.owner(self.policy, id)
                 && ns.is_none_or(|n| n == worker)
                 && seen.insert(id.to_owned())
             {
@@ -281,16 +311,23 @@ impl<B: Bus> Reader<'_, B> {
     }
 }
 
-pub(super) async fn run<B: Bus>(bus: &B, policy: &Policy, session: &str, params: &Value) -> Reply {
+pub(super) async fn run<B: Bus>(
+    bus: &B,
+    policy: &Policy,
+    grant: &Grant,
+    session: &str,
+    params: &Value,
+) -> Reply {
     let r = Reader {
         bus,
         policy,
+        grant,
         session,
     };
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
     let raw = args.as_object().ok_or(DENIED)?;
-    let shape = list();
+    let shape = list(grant);
     let tool = shape["tools"]
         .as_array()
         .unwrap()
@@ -317,9 +354,6 @@ pub(super) async fn run<B: Bus>(bus: &B, policy: &Policy, session: &str, params:
         Some("call") => {
             let id = args["function_id"].as_str().ok_or(DENIED)?;
             let input = args.get("input").unwrap_or(&empty);
-            if !policy.reads.contains_key(id) {
-                return Err(DENIED);
-            }
             r.info(id).await?;
             r.read(id, input.clone()).await
         }

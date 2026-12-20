@@ -1,11 +1,13 @@
 //! An opt-in read-only transport. The client bearer terminates here, before
 //! any engine request. The normal gateway and observer routes are never
 //! registered in this mode.
+mod grant;
 mod skills;
 #[cfg(test)]
 mod tests;
 mod tools;
 
+use self::grant::Grant;
 use crate::bus::Bus;
 use crate::config::McpConfig;
 use crate::handler::{PROTOCOL_VERSION, SESSION_HEADER};
@@ -141,14 +143,18 @@ impl<B: Bus> Server<B> {
         }
         let answer = Arc::new(
             self.bus
-                .call(&self.policy.clients_function, json!({}), Some(3000))
+                .call(
+                    &self.policy.clients_function,
+                    json!({"supports_functions": true}),
+                    Some(3000),
+                )
                 .await
                 .unwrap_or(Value::Null),
         );
         *slot = Some((Instant::now(), answer.clone()));
         answer
     }
-    async fn authenticate(&self, raw: &str) -> Option<Principal> {
+    async fn authenticate(&self, raw: &str) -> Option<(Principal, Grant)> {
         let digest = format!("{:x}", Sha256::digest(raw.as_bytes()));
         let result = self.clients(Instant::now()).await;
         let mut found = None;
@@ -164,10 +170,11 @@ impl<B: Bus> Server<B> {
                 {
                     return None;
                 }
-                found = Some(id.to_owned());
+                found = Some((id.to_owned(), Grant::from_client(client)?));
             }
         }
-        Some(Principal { id: found?, digest })
+        let (id, grant) = found?;
+        Some((Principal { id, digest }, grant))
     }
 }
 
@@ -185,7 +192,7 @@ async fn endpoint<B: Bus + 'static>(
     let Some(token) = bearer(&parts.headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some(principal) = server.authenticate(token).await else {
+    let Some((principal, grant)) = server.authenticate(token).await else {
         tracing::warn!("MCP authentication refused");
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -265,10 +272,15 @@ async fn endpoint<B: Bus + 'static>(
         let sid = Uuid::new_v4().to_string();
         tracing::info!(client_id=%principal.id,"restricted MCP session opened");
         sessions.insert(sid.clone(), (principal, Instant::now()));
+        let instructions = if grant.offers_skills() {
+            "Search for available reads, describe an exact id before calling, and use skills for worker guidance. Refusals are final. Never supply credentials."
+        } else {
+            "Search for available reads and describe an exact id before calling. Refusals are final. Never supply credentials."
+        };
         return ([(SESSION_HEADER,sid)],Json(json_rpc_success(id,json!({
             "protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{}},
             "serverInfo":{"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")},
-            "instructions":"Search for available reads, describe an exact id before calling, and use skills for worker guidance. Refusals are final. Never supply credentials."
+            "instructions":instructions
         })))).into_response();
     }
     // Do not pass the transport session capability into logs or hook payloads.
@@ -279,10 +291,16 @@ async fn endpoint<B: Bus + 'static>(
     let value = match rpc.method.as_str() {
         "ping" => json!({}),
         "mcp::status" => tools::status(server.bus.as_ref(), &server.policy).await,
-        "tools/list" => tools::list(),
+        "tools/list" => tools::list(&grant),
         "tools/call" => {
-            let result =
-                tools::run(server.bus.as_ref(), &server.policy, &session, &rpc.params).await;
+            let result = tools::run(
+                server.bus.as_ref(),
+                &server.policy,
+                &grant,
+                &session,
+                &rpc.params,
+            )
+            .await;
             let (text, error) = match result {
                 Ok(value) if !tools::sensitive(&value) => {
                     let text = value.to_string();
