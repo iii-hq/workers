@@ -837,6 +837,7 @@ async fn delete_can_return_its_shared_pre_delete_value_with_unchanged_event_fiel
         key: "k".into(),
         old_value: before.as_deref().cloned(),
         new_value: Value::Null,
+        writer: None,
     };
     assert_eq!(serde_json::to_value(event).unwrap()["old_value"], expected);
 }

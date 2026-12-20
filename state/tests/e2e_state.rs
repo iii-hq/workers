@@ -483,15 +483,50 @@ async fn observers_receive_each_change_event() {
         .await
         .expect("delete");
 
+    // Written from inside a function: the event names it as the writer.
+    let name = unique("e2e-writer");
+    let Some(writer) = engine::connect_fresh_named(&name).await else {
+        return;
+    };
+    let write_id = format!("{name}::write");
+    writer.register_function(
+        &write_id,
+        RegisterFunction::new_async({
+            let client = writer.clone();
+            move |payload: Value| {
+                let client = client.clone();
+                async move { call(&client, "state::set", payload).await }
+            }
+        }),
+    );
+    // Called on its own connection, which registered it first.
+    call(
+        &writer,
+        &write_id,
+        json!({"scope": scope, "key": "nested", "value": 1}),
+    )
+    .await
+    .expect("write from a function");
+    writer.shutdown_async().await;
+
     let mut by_type = std::collections::HashMap::new();
-    for _ in 0..3 {
+    let mut nested = None;
+    for _ in 0..4 {
         let payload = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("event delivery timed out")
             .expect("channel closed");
+        if payload["key"] == "nested" {
+            nested = Some(payload);
+            continue;
+        }
         let event_type = payload["event_type"].as_str().unwrap().to_string();
         by_type.insert(event_type, payload);
     }
+    assert_eq!(
+        nested.expect("the function's write")["writer"],
+        json!({"function_id": write_id, "worker_name": name})
+    );
 
     let created = &by_type["state:created"];
     assert_eq!(created["type"], "state");
@@ -499,6 +534,9 @@ async fn observers_receive_each_change_event() {
     assert_eq!(created["key"], key);
     assert_eq!(created["old_value"], Value::Null);
     assert_eq!(created["new_value"], Value::Null);
+    // This test writes from no function: only its worker has a name.
+    assert!(created["writer"]["worker_name"].is_string(), "{created}");
+    assert_eq!(created["writer"].get("function_id"), None);
 
     let updated = &by_type["state:updated"];
     assert_eq!(updated["old_value"], Value::Null);

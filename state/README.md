@@ -123,11 +123,11 @@ observers see it as the call's `input` and `output`.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
-| `state::on-changed` | none; filter on `input.scope`, `input.key`, `input.event_type` | iii delivers every call to each observer whose filters match | `{ type: "state", event_type, scope, key, old_value, new_value }` |
+| `state::on-changed` | none; filter on `input.scope`, `input.key`, `input.event_type` | iii delivers every call to each observer whose filters match | `{ type: "state", event_type, scope, key, old_value, new_value, writer? }` |
 
 ```typescript
 iii.registerFunction('orders::on-status-change', ({ output: event }: { output: StateEvent }) => {
-  // event: { type, event_type, scope, key, old_value, new_value }
+  // event: { type, event_type, scope, key, old_value, new_value, writer? }
 })
 
 const observer = iii.observe(
@@ -150,13 +150,18 @@ The target receives the `Observed` envelope; its `output` is the event:
   "scope": "orders",
   "key": "status",
   "old_value": { "status": "pending" },
-  "new_value": { "status": "shipped" }
+  "new_value": { "status": "shipped" },
+  "writer": { "function_id": "checkout::confirm", "worker_name": "checkout" }
 }
 ```
 
 - `event_type` is one of `state:created`, `state:updated`, `state:deleted`;
   `old_value` is `null` for created keys and `new_value` is `null` for
   deleted keys.
+- `writer` is who called the `state::*` function: `function_id` is the
+  function the write was made from, absent for a call made outside any
+  function (a script, the iii app, `iii call`). The whole field is absent
+  when the engine does not say.
 - Filters read any field of the event: `input.scope`, `input.key`,
   `input.event_type`, `input.old_value.*`, `input.new_value.*`. With no
   filters an observer receives every change.
@@ -232,7 +237,7 @@ externalized builtin. A formal benchmark was waived by project decision
 |---|---|---|
 | Function ids | `state::set/get/delete/update/list/list_groups` | same (exact) |
 | `set` input | `{scope, key, value}` (`data` alias) | same |
-| Events | `state:created`/`updated`/`deleted`, payload `{type:"state", event_type, scope, key, old_value, new_value}` | same, as the input and output of `state::on-changed` |
+| Events | `state:created`/`updated`/`deleted`, payload `{type:"state", event_type, scope, key, old_value, new_value}` | same plus `writer`, as the input and output of `state::on-changed` |
 | Selecting events | `scope` / `key` equality, `condition_function_id` | observer filters on any event field (`input.scope`, `input.key`, `input.event_type`, …) |
 | Per-subscriber metadata | forwarded to handlers via call_with_metadata | the observer's `metadata`, delivered by iii as the sidecar |
 | Store adapters | kv (in_memory/file_based), redis, bridge | kv, redis (bridge not ported — see docs/adr/0001) |

@@ -20,7 +20,7 @@ use crate::on_changed::{ChangeEmitter, emit_lazy};
 use crate::structs::{
     StateDeleteInput, StateEntriesInput, StateEventData, StateEventType, StateGetGroupInput,
     StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult,
-    StateScopesInput, StateScopesResult, StateSetInput, StateUpdateInput,
+    StateScopesInput, StateScopesResult, StateSetInput, StateUpdateInput, StateWriter,
 };
 
 pub type ConfigCell = Arc<RwLock<Arc<StateConfig>>>;
@@ -355,6 +355,7 @@ impl StateCtx {
                 key.to_owned(),
                 old_value.cloned(),
                 new_value.clone(),
+                writer(),
             )
         };
         // A fire-and-forget local call, and a no-op unless someone observes
@@ -390,6 +391,7 @@ fn event(
     key: String,
     old_value: Option<Value>,
     new_value: Value,
+    writer: Option<StateWriter>,
 ) -> StateEventData {
     StateEventData {
         message_type: "state".to_string(),
@@ -398,7 +400,21 @@ fn event(
         key,
         old_value,
         new_value,
+        writer,
     }
+}
+
+/// Who called the state function running now. An observer can capture the same
+/// from the envelope's `caller.parent`, but the iii app's native UI receives a
+/// function's output alone, so the event carries it. Reads the task-local
+/// invocation: call it from the writing handler's own future.
+fn writer() -> Option<StateWriter> {
+    let caller = iii_sdk::current_invocation()?.caller?;
+    let writer = StateWriter {
+        function_id: caller.function_id,
+        worker_name: caller.worker_name,
+    };
+    (writer.function_id.is_some() || writer.worker_name.is_some()).then_some(writer)
 }
 
 pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
@@ -1397,6 +1413,37 @@ mod private_namespace_tests {
         assert_eq!(emitted[1]["event_type"], "state:deleted");
         assert_eq!(emitted[1]["old_value"], Value::Null);
         assert_eq!(emitted[1]["new_value"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn an_event_names_the_function_that_wrote() {
+        let emitter = Arc::new(RecordingEmitter::default());
+        emitter
+            .observed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ctx = ctx_with(Arc::new(FailFirstAdapter::default()), emitter.clone());
+        let v = serde_json::json!(1);
+        let emit = || ctx.emit_change(StateEventType::Created, "orders", "o1", None, &v);
+
+        let mut from_a_function = invocation(Some("w-1"));
+        let caller = from_a_function.caller.as_mut().unwrap();
+        caller.worker_name = Some("checkout".into());
+        caller.function_id = Some("checkout::confirm".into());
+        iii_sdk::scope(from_a_function, emit()).await;
+        // A call made outside any function, then one nobody is named for.
+        iii_sdk::scope(invocation(Some("w-2")), emit()).await;
+        emit().await;
+
+        let emitted = emitter.emitted.lock().await;
+        assert_eq!(
+            emitted[0]["writer"],
+            serde_json::json!({"function_id": "checkout::confirm", "worker_name": "checkout"})
+        );
+        assert_eq!(
+            emitted[1]["writer"],
+            serde_json::json!({"worker_name": "harness"})
+        );
+        assert!(emitted[2].get("writer").is_none());
     }
 
     #[tokio::test]

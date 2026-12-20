@@ -165,6 +165,19 @@ pub enum StateEventType {
     Deleted,
 }
 
+/// Who called the state function that made a change. Either field may be
+/// missing: a call made outside any function (a script, the iii app, `iii
+/// call`) has only its worker's name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StateWriter {
+    /// The function the write was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
+    /// The worker that function runs in, as the engine knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_name: Option<String>,
+}
+
 /// One committed state change: the input and output of `state::on-changed`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StateEventData {
@@ -181,6 +194,9 @@ pub struct StateEventData {
     pub old_value: Option<Value>,
     /// The value after the change; `null` for a deleted key.
     pub new_value: Value,
+    /// Who wrote. Absent when the engine did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<StateWriter>,
 }
 
 #[cfg(test)]
@@ -242,11 +258,13 @@ mod tests {
             key: "user-1".to_string(),
             old_value: None,
             new_value: json!({"name": "Alice"}),
+            writer: None,
         };
 
         let json = serde_json::to_value(data).unwrap();
         assert_eq!(json["type"], "state");
         assert_eq!(json["event_type"], "state:created");
+        assert!(json.get("writer").is_none(), "an unknown writer is absent");
     }
 
     #[test]
