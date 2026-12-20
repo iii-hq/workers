@@ -30,7 +30,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
-| Company view | `summary::get`, `work::start`, `chat::open`, `channels::list`, `::set`, `::pair_start`, `::unpair`, `::pair`, `::reply` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::pair_start`, `::unpair`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
@@ -234,20 +234,32 @@ involved.
 `email`, `whatsapp`, `kanban`, `cron`, `cloud`) and an opaque `started_from_ref` on the root it creates, from the
 baggage keys `iii.started_from` and `iii.started_from.ref`. Every activity shows its root's origin
 (`ActivitySummary.started_from`), and `explain` says it in a sentence (`reason.code = started_from`). Only the type
-leaves the machine; the ref never does.
+leaves the machine; the ref never does. `activities::origin {activity_id}` gives a root's way back: the chat
+session (`{page_id: "chat", context: {session_id}}`), the ticket on the kanban page, the tmux pane, the Slack or
+Telegram thread (the channel worker's optional `<c>::origin::link` turns its ref into an address), or iii cloud
+(`CloudLink.url`, which the `iii-cloud` worker's status carries). A child shows its parent instead.
 
-**The briefing** (`summary::get {window: "24h" | "7d"}`): per project, and for the work without one, what
+**The briefing** (`summary::get {window}`, where `window` is `since_last_look` by default, `today`, `24h` or
+`7d`; `summary::seen` marks the person's last look, and without a mark the window is a day): per project, and for the work without one, what
 advanced (activities that reached `completed` in the window, by kind, without workflow steps, worker instances
 and listeners), what is stuck (failed in the window and not running again, `unknown`, open orphan items, queued
-leases), what waits for the person (open items by kind), what runs, and what was spent today. All of it is a
+leases), what waits for the person (open items by kind), what runs, the active schedules, the tickets in
+progress and those without an agent, and what was spent today with the daily budget that covers it. At the top,
+`other_machines` counts the person's other machines and how many need them, as iii cloud last sent it through
+`federation::others` (only the `iii-cloud` worker calls it; counts come in, nothing goes out). All of it is a
 count of local rows. An agent counts its own project only. The shared view carries the same counts, without the
 spend, for the shared projects.
 
 **New work** (`work::start`, people only): starts an agent session in a project with the origin `console`, or,
-with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command).
+with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command). The gateway also
+takes `start` (target `{project_id}`, args `{kind, input, ticket_id?}`, the path of `work::start`) and `message`
+(target `{activity_id}`, args `{text}`, the provider's `message` function). An agent may preview them, which is
+how the chat proposes a card, but only the person executes them; the person may execute a preview an agent made,
+and the plan is computed again with the person's authority.
 
 **Conversations with a scope** (`chat::open`, people only): `company`, a `project` or an `activity`. The scope is
 written before the session starts; an agent of a company conversation reads every project, any other reads its
 own. Reading is all a scope gives: the agent still cannot answer items, start work or touch sharing and channels.
+`chat::get {session_id}` returns a conversation's scope (`{scope, project_id?, activity_id?}`), or `null`.
 A kind whose provider says `adoptable: false` is never adopted.
 

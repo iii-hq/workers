@@ -1,0 +1,34 @@
+{
+  "browser": {
+    "private_key": "SDHX58dd9lloDaFOhaA2B9ias99nIc9pyMJalYgXYHM",
+    "public_key": "rn24WENPNbj5mVVcgSMKNoWvRWcFnv3usMURrGvUPlE",
+    "fingerprint": "778a 3f7e 2f73 a02f"
+  },
+  "frame": {
+    "aad": "frame:e2b4a6c8-1d3f-4a5b-9c7e-0f1a2b3c4d5e:0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a:5d1f8a40-0c1e-4c6e-9a55-9a3b1d0f7e11",
+    "frame_id": "e2b4a6c8-1d3f-4a5b-9c7e-0f1a2b3c4d5e",
+    "plaintext": "{\"at\":1766096352000,\"conversation\":\"conversation-1\",\"cursor\":\"1\",\"frame_id\":\"e2b4a6c8-1d3f-4a5b-9c7e-0f1a2b3c4d5e\",\"in_reply_to\":\"7f3c2a10-5b9d-4e21-8a47-1c6d9e0b3f55\",\"key_id\":\"5d1f8a40-0c1e-4c6e-9a55-9a3b1d0f7e11\",\"machine_id\":\"0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a\",\"messages\":[{\"at\":1766096352000,\"calls\":[\"shell::fs::read\"],\"id\":\"m1\",\"role\":\"agent\",\"text\":\"Hello from the machine\"}],\"seq\":812,\"type\":\"messages\",\"v\":1}",
+    "sealed": {
+      "ct": "Yq_VslUGgVIGfk0zAsn5nwwL3sRx4eIJmvDSQAAxJewNK-QTV-JEYdQbpF8qUyAYdzl7vq3taW2TgjBdYjdTJxKV3ATGU7Alh3dRYaQsNofwTAKB5poAy0WIie9Qtdsnsoyu9_8Tl5H_Z_QFfJHvTHFFqyhYB31LH29ZEfF1A6Y0O79xm9F7vSlJt3Op7NFd-lzOn90IhWad7qqONAAjDbPAd1R7OUD0KE2-WKe8jualvsEkWzcFgEG0xm25VEigHFuSe6VmLVlKqVuU-ZFYIGT6-sNv3JejGegJt-eOSaHw-F9R1Wua1hPseSMGgX2OFJs8zM5PChyr7PAn_s86o_sXhkl3CzccC2fn1ktezUUJvVfSC1jsyJYH97qpN4ojB3Xnm9foFYg9Wc7sxDdrnfgO81seyLCrUP9x0HcKHzFcZe1jVK1iOKyyhZKsnwHJm-lKXPs8gcu_CL9LDnhFtHU_YRFywGkKfHeAj5KtuRgaeJ1z3RfJeYSrLhen5DU8fA47AMHA4mlttgpo072BBg9P0TSxfzCcuoer1chwSA6VOXZ4bdG2deualxRGB0l3nChopAw",
+      "enc": "XZWhm0MiB89kBcagFh9zvS8tU9z4Krx50RgLJtIp5xg"
+    }
+  },
+  "info": "iii-fleet-chat-v1",
+  "key_id": "5d1f8a40-0c1e-4c6e-9a55-9a3b1d0f7e11",
+  "machine": {
+    "private_key": "OO95gPVWSNW0QWcSgKJ9yGKWiJVURxzkJ7Q9TCBJLG4",
+    "public_key": "E4yPUZ46QHp0aE7syApL665TY40_DRJMFjEmpyAINU0",
+    "fingerprint": "4265 327f 9200 4ce9"
+  },
+  "machine_id": "0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a",
+  "note": "Test keys only. `request` is what a browser seals for the machine (the web must produce one the machine opens); `frame` is what the machine sealed for the browser (the web must open it).",
+  "request": {
+    "aad": "chat:7f3c2a10-5b9d-4e21-8a47-1c6d9e0b3f55:0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a:5d1f8a40-0c1e-4c6e-9a55-9a3b1d0f7e11",
+    "msg_id": "7f3c2a10-5b9d-4e21-8a47-1c6d9e0b3f55",
+    "plaintext": "{\"conversation\":\"conversation-1\",\"expires_at\":1766096411000,\"issued_at\":1766096351000,\"key_id\":\"5d1f8a40-0c1e-4c6e-9a55-9a3b1d0f7e11\",\"machine_id\":\"0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a\",\"msg_id\":\"7f3c2a10-5b9d-4e21-8a47-1c6d9e0b3f55\",\"op\":\"send\",\"text\":\"Hello from the browser\",\"v\":1}",
+    "sealed": {
+      "ct": "ccORfZxjkgL_f7LfzrNpYENtEIXjws_a5hVpXURds6Ke5m7lRKvO4yIWKXfb4-iU6evL759gwVVGf786QU-gpaTE286iB88E-F-uR6OyXVBQo7SEads_m4g4ff5Do61bUUIxsInup43bi-QeToQyf6o1f7Eq4k6WmvHauNrgS41GSnkMdGcPBsZS6LoFXJdpXaBk8e7mbk1s9Fks9lXje-CnB5gQNn8qJC6tGuOrvli1K6cvOiJsAuXd0VhXt4FcdZhkuA51hxGO3JrRHsXdOgvgyP-nX4LLYuWyd6gjs_F8FunTMYk__nmjWWXUt-29VLVIFu1MK77b_YvKS2dDKnCmCEZTq9pVvTLuyd03ja3ia2L_JSZsP-rAKcyukaDNBd7Sig3kGLeCwMcz",
+      "enc": "qpLUbaQUTOAtsexue1LfsMoRnlaM0pvJ1j7wlgDFw3w"
+    }
+  }
+}

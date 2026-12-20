@@ -19,11 +19,24 @@ use crate::store::rows::TERMINAL;
 const NOT_WORK: &str = "('workflow.node','worker.instance','process.listener')";
 const DAY_MS: i64 = 86_400_000;
 
+/// The setting where the person's last look at the briefing is kept.
+pub const SEEN_AT: &str = "summary_seen_at";
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SummaryRequest {
-    /// `24h` (default) or `7d`.
+    /// `since_last_look` (default: since the person last left Activity after
+    /// seeing the briefing, 24 hours without a mark), `today` (the machine's
+    /// day), `7d` or `24h`.
     #[serde(default)]
     pub window: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SeenRequest {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SeenResponse {
+    pub seen_at: i64,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq)]
@@ -66,6 +79,18 @@ pub struct Spend {
     pub cost_usd: Option<f64>,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The project's daily cost budget, or the one across machines that
+    /// covers it; absent without a budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+}
+
+/// Tickets on the board that are work now (To do and In progress).
+#[derive(Debug, Default, Clone, Serialize, JsonSchema, PartialEq)]
+pub struct Tickets {
+    pub in_progress: u64,
+    /// Open tickets without an active agent session below them.
+    pub no_agent: u64,
 }
 
 /// One project's counts (or the counts of the work without a project).
@@ -76,6 +101,9 @@ pub struct Counts {
     pub waiting_on_you: WaitingOnYou,
     pub running: u64,
     pub spend: Spend,
+    /// Active schedules.
+    pub scheduled: u64,
+    pub tickets: Tickets,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -101,14 +129,26 @@ pub struct SummaryResponse {
     pub projects: Vec<ProjectSummary>,
     pub other_work: Counts,
     pub machine: MachineSummary,
+    /// The person's other machines, as iii cloud counted them; `null`
+    /// without a link or without other machines.
+    pub other_machines: Option<crate::federation::others::OtherMachines>,
 }
 
-/// The window's length: 24 hours unless `7d` is asked.
-pub fn window_ms(window: Option<&str>) -> Result<i64, String> {
-    match window.unwrap_or("24h") {
-        "24h" => Ok(DAY_MS),
-        "7d" => Ok(7 * DAY_MS),
-        other => Err(format!("`window` is `24h` or `7d`, not `{other}`")),
+/// Where the window starts. `seen_at` is the person's last look.
+pub fn window_from(
+    window: Option<&str>,
+    now: i64,
+    day_start: i64,
+    seen_at: Option<i64>,
+) -> Result<i64, String> {
+    match window.unwrap_or("since_last_look") {
+        "since_last_look" => Ok(seen_at.filter(|at| *at <= now).unwrap_or(now - DAY_MS)),
+        "today" => Ok(day_start),
+        "24h" => Ok(now - DAY_MS),
+        "7d" => Ok(now - 7 * DAY_MS),
+        other => Err(format!(
+            "`window` is `since_last_look`, `today`, `24h` or `7d`, not `{other}`"
+        )),
     }
 }
 
@@ -200,6 +240,43 @@ pub fn counts(
             c.running += 1;
         }
     }
+    for (project, kind) in pairs(
+        &format!(
+            "SELECT project_id, kind FROM activities WHERE kind = 'schedule' AND observed_state NOT IN {TERMINAL}"
+        ),
+        &[],
+    )? {
+        if let Some(c) = bump(&mut out, scope, project, &kind) {
+            c.scheduled += 1;
+        }
+    }
+    // Tickets: To do is `pending`, In progress `running` (D66). An agent is a
+    // live agent session anywhere below the ticket.
+    let mut statement = conn.prepare(&format!(
+        "SELECT t.project_id, t.observed_state, EXISTS (
+            SELECT 1 FROM activities s WHERE s.kind = 'agent.session' AND s.observed_state NOT IN {TERMINAL}
+              AND (s.parent_id = t.id OR s.root_id = t.id))
+         FROM activities t WHERE t.kind = 'ticket' AND t.observed_state NOT IN {TERMINAL}"
+    ))?;
+    let tickets = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (project, state, has_agent) in tickets {
+        if let Some(c) = bump(&mut out, scope, project, "ticket") {
+            if state == "running" {
+                c.tickets.in_progress += 1;
+            }
+            if !has_agent {
+                c.tickets.no_agent += 1;
+            }
+        }
+    }
     // Open items, by their kind; an orphan item counts as stuck.
     let mut statement = conn.prepare(
         "SELECT a.project_id, COALESCE(a.kind, ''), t.kind FROM attention t
@@ -270,12 +347,23 @@ pub async fn get(
     request: SummaryRequest,
     scope: Option<Scope>,
 ) -> Result<SummaryResponse, Error> {
-    let length = window_ms(request.window.as_deref())
-        .map_err(|why| crate::functions::remote("invalid_request", why))?;
     let now = iii_activity::now_ms();
-    let from = now - length;
-    let offset = config::current(&ctx.policy).resources.day_offset_minutes;
-    let day_start = usage::day_start(now, offset);
+    let policy = config::current(&ctx.policy);
+    let day_start = usage::day_start(now, policy.resources.day_offset_minutes);
+    let seen_at = ctx
+        .store
+        .setting(SEEN_AT)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok());
+    let from = window_from(request.window.as_deref(), now, day_start, seen_at)
+        .map_err(|why| crate::functions::remote("invalid_request", why))?;
+    let allowance = ctx
+        .store
+        .setting(crate::federation::ALLOWANCE)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
     let mut counts = ctx
         .store
         .with_conn(|conn| counts(conn, scope.as_ref(), from, now, day_start))
@@ -294,10 +382,15 @@ pub async fn get(
     }
     let mut projects: Vec<ProjectSummary> = ids
         .into_iter()
-        .map(|id| ProjectSummary {
-            name: names.get(&id).cloned().unwrap_or_else(|| id.clone()),
-            counts: counts.remove(&Some(id.clone())).unwrap_or_default(),
-            project_id: id,
+        .map(|id| {
+            let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
+            let mut counts = counts.remove(&Some(id.clone())).unwrap_or_default();
+            counts.spend.budget_usd = budget(&policy, allowance.as_ref(), &id, &name);
+            ProjectSummary {
+                name,
+                counts,
+                project_id: id,
+            }
         })
         .collect();
     projects.sort_by_key(|a| a.name.to_lowercase());
@@ -307,7 +400,52 @@ pub async fn get(
         projects,
         other_work,
         machine,
+        other_machines: ctx.others.current(),
     })
+}
+
+/// The project's daily cost budget: its own, else the tightest across
+/// machines that covers it (its name or every project).
+fn budget(
+    policy: &config::PolicyConfig,
+    allowance: Option<&serde_json::Value>,
+    id: &str,
+    name: &str,
+) -> Option<f64> {
+    let projects = &policy.budgets.projects;
+    if let Some(limit) = projects
+        .get(id)
+        .or_else(|| projects.get(name))
+        .and_then(|b| b.daily_cost_usd)
+    {
+        return Some(limit);
+    }
+    allowance?["budgets"]
+        .as_array()?
+        .iter()
+        .filter(|b| b["kind"] == "daily_cost_usd")
+        .filter(|b| {
+            let scope = b["scope"].as_str().unwrap_or_default();
+            scope == "*" || scope.eq_ignore_ascii_case(name)
+        })
+        .filter_map(|b| b["limit"].as_f64())
+        .reduce(f64::min)
+}
+
+/// `control-plane::summary::seen`: the person left Activity after seeing the
+/// briefing; the next `since_last_look` starts here.
+pub fn seen(ctx: &Ctx) -> Result<SeenResponse, Error> {
+    if crate::authority::current().origin != iii_activity::Origin::Local {
+        return Err(crate::functions::remote(
+            "forbidden",
+            "Only the person marks the briefing as seen.",
+        ));
+    }
+    let now = iii_activity::now_ms();
+    ctx.store
+        .set_setting(SEEN_AT, &now.to_string())
+        .map_err(crate::functions::db)?;
+    Ok(SeenResponse { seen_at: now })
 }
 
 #[cfg(test)]
@@ -417,7 +555,8 @@ mod tests {
             Spend {
                 cost_usd: None,
                 input_tokens: 11,
-                output_tokens: 22
+                output_tokens: 22,
+                budget_usd: None,
             }
         );
         let other = &counted[&None];
@@ -451,9 +590,88 @@ mod tests {
     }
 
     #[test]
-    fn the_window_is_a_day_or_a_week() {
-        assert_eq!(window_ms(None), Ok(DAY_MS));
-        assert_eq!(window_ms(Some("7d")), Ok(7 * DAY_MS));
-        assert!(window_ms(Some("1h")).is_err());
+    fn the_window_starts_at_the_last_look_the_day_or_a_fixed_length() {
+        let now = 10 * DAY_MS;
+        let day = now - 3_600_000;
+        assert_eq!(
+            window_from(None, now, day, None),
+            Ok(now - DAY_MS),
+            "no mark: a day"
+        );
+        assert_eq!(
+            window_from(None, now, day, Some(now - 60_000)),
+            Ok(now - 60_000)
+        );
+        assert_eq!(
+            window_from(Some("since_last_look"), now, day, Some(now + 5)),
+            Ok(now - DAY_MS),
+            "a mark ahead of the clock is ignored"
+        );
+        assert_eq!(window_from(Some("today"), now, day, None), Ok(day));
+        assert_eq!(
+            window_from(Some("24h"), now, day, Some(1)),
+            Ok(now - DAY_MS)
+        );
+        assert_eq!(
+            window_from(Some("7d"), now, day, None),
+            Ok(now - 7 * DAY_MS)
+        );
+        assert!(window_from(Some("1h"), now, day, None).is_err());
+    }
+
+    #[test]
+    fn schedules_and_tickets_are_counted_with_the_tickets_that_have_no_agent() {
+        let store = Store::open_in_memory().unwrap();
+        let counted = store
+            .with_conn(|c| {
+                activity(c, "s1", Some("p"), "schedule", "running", None);
+                activity(c, "s2", Some("p"), "schedule", "stopped", Some(1));
+                activity(c, "t1", Some("p"), "ticket", "pending", None);
+                activity(c, "t2", Some("p"), "ticket", "running", None);
+                activity(c, "t3", Some("p"), "ticket", "running", None);
+                activity(c, "a3", Some("p"), "agent.session", "running", None);
+                c.execute(
+                    "UPDATE activities SET parent_id = 't3', root_id = 't3' WHERE id = 'a3'",
+                    [],
+                )?;
+                counts(c, None, 0, 100, 0)
+            })
+            .unwrap();
+        let p = &counted[&Some("p".to_string())];
+        assert_eq!(p.scheduled, 1);
+        assert_eq!(
+            p.tickets,
+            Tickets {
+                in_progress: 2,
+                no_agent: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_projects_budget_is_its_own_or_the_tightest_across_machines() {
+        let mut policy = config::PolicyConfig::default();
+        let allowance = serde_json::json!({ "budgets": [
+            { "scope": "*", "kind": "daily_cost_usd", "limit": 20.0, "used_elsewhere": 1.0 },
+            { "scope": "Payments", "kind": "daily_cost_usd", "limit": 8.0, "used_elsewhere": 1.0 },
+            { "scope": "*", "kind": "max_concurrent_agents", "limit": 2.0, "used_elsewhere": 0.0 },
+        ]});
+        assert_eq!(budget(&policy, None, "p1", "payments"), None);
+        assert_eq!(
+            budget(&policy, Some(&allowance), "p1", "payments"),
+            Some(8.0)
+        );
+        assert_eq!(budget(&policy, Some(&allowance), "p2", "web"), Some(20.0));
+        policy.budgets.projects.insert(
+            "p1".into(),
+            config::ProjectBudget {
+                daily_cost_usd: Some(3.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            budget(&policy, Some(&allowance), "p1", "payments"),
+            Some(3.0)
+        );
     }
 }

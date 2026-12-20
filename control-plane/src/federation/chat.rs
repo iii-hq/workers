@@ -1,25 +1,1769 @@
 //! The chat through iii cloud, encrypted end to end (company view §3): the
 //! `chat` kind of `remote::execute`, the browsers' keys and the frames sealed
-//! for them. iii cloud carries only ciphertext.
+//! for them. iii cloud carries only ciphertext: a request opens here, with the
+//! key of the browser that sealed it, and every answer leaves sealed for that
+//! browser alone. Nothing the person wrote or the agent answered is stored in
+//! this machine's database or written to the log.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use iii_sdk::IIIClient;
+use iii_activity::{
+    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority,
+    CallerCheck, IIICLOUD_REFERENCE, MessageRequest, Origin, TranscriptRequest, now_ms,
+};
+use iii_sdk::{
+    CallAction, CallRequest, Error, IIIClient, ObserverHandle, RegisterFunction, Source,
+};
+use rusqlite::{OptionalExtension, params};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
 
-use super::remote::{Command, Outcome, refused};
+use super::remote::{Command, Outcome, completed, failed, refused};
+use super::{Control, Grants, SharedProject, grants, seal, shared};
+use crate::admission::{self, Asking, Verdict};
+use crate::chat::{Conversation, SESSION_KIND};
+use crate::config;
 use crate::ctx::Ctx;
+use crate::functions::{event, register_async};
+use crate::store::{Store, StoreError};
+use crate::types::{AppliedFlag, AttentionRespondRequest, ChatKeyRow};
+use crate::work::LaunchError;
+
+/// The private event the `iii-cloud` worker observes: ciphertext only.
+pub const FRAMES: &str = "control-plane::on-chat-frames";
+/// Where `session::on-message-added` is observed into, only while a watch lives.
+const WAKE: &str = "control-plane::on-chat-message";
+const MESSAGE_ADDED: &str = "session::on-message-added";
+/// The prefix of the item raised for a key that is new on this machine.
+pub const KEY_ITEM_PREFIX: &str = "control-plane:chat-key:";
+
+/// How long a `watch` lasts unless the browser renews it.
+const WATCH_MS: i64 = 5 * 60 * 1000;
+/// The most conversations one browser looks at.
+const MAX_WATCHES: i64 = 16;
+/// How often watched conversations are read while someone looks, in case an event is lost.
+const POLL: Duration = Duration::from_secs(3);
+/// How long a request id is remembered against replay.
+const SEEN_MS: i64 = 24 * 60 * 60 * 1000;
+/// A request lives at most this long from `issued_at`.
+const REQUEST_TTL_MS: i64 = 60_000;
+/// The settings key of iii cloud's id for this machine, as the last request said it.
+const CLOUD_MACHINE: &str = "chat_cloud_machine_id";
+/// What the `conversations` frame lists at most.
+const MAX_CONVERSATIONS: usize = 100;
+/// Where a frame's list of messages is cut so that its plaintext stays under the seal's ceiling.
+const FRAME_BUDGET: usize = 40 * 1024;
+const MAX_MESSAGE_TEXT: usize = 24 * 1024;
+const PAGE: u32 = 100;
+/// The `chat_watches.conversation` of the watch of the list of conversations.
+const LIST_WATCH: &str = "@conversations";
 
 /// What the chat keeps between requests.
 #[derive(Default)]
-pub struct State {}
-
-/// The `chat` kind of `remote::execute`: the checks of §3.7, in order.
-pub(super) async fn judge(_ctx: &Arc<Ctx>, _command: &Command) -> (String, Outcome) {
-    (String::new(), refused("unknown_kind"))
+pub struct State {
+    /// Wakes the watcher: a watch began, or a message was added.
+    wake: Notify,
+    /// The observer of `session::on-message-added`, while a watch is alive.
+    observer: Mutex<Option<ObserverHandle>>,
+    /// The `(key, item)` pairs already sent as `item` frames.
+    sent_items: Mutex<HashSet<(String, String)>>,
 }
 
-/// Seals frames for the browsers that watch a conversation, while one does.
-pub async fn run(_ctx: Arc<Ctx>) {}
+impl State {
+    fn wake(&self) {
+        self.wake.notify_one();
+    }
 
-/// `control-plane::federation::chat_keys` and `control-plane::on-chat-frames`.
-pub fn register(_iii: &IIIClient, _ctx: &Arc<Ctx>) {}
+    fn sent(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String)>> {
+        self.sent_items.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+// --- the types iii cloud's worker sees ----------------------------------------------------
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChatKeyIn {
+    pub id: String,
+    pub public_key: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<Value>,
+}
+
+/// `control-plane::federation::chat_keys`: every live key of the person's browsers.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChatKeysRequest {
+    pub keys: Vec<ChatKeyIn>,
+}
+
+/// One sealed frame for one browser: the only thing the chat sends out.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FrameCipher {
+    pub frame_id: String,
+    pub key_id: String,
+    pub enc: String,
+    pub ct: String,
+}
+
+/// `control-plane::on-chat-frames`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ChatFramesEvent {
+    pub frames: Vec<FrameCipher>,
+}
+
+// --- the keys -------------------------------------------------------------------------------
+
+struct Key {
+    id: String,
+    public_key: String,
+    blocked: bool,
+}
+
+fn key_row(store: &Store, id: &str) -> Option<Key> {
+    store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT id, public_key, blocked_at IS NOT NULL FROM chat_keys WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(Key {
+                        id: r.get(0)?,
+                        public_key: r.get(1)?,
+                        blocked: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+}
+
+/// The browsers' keys as Sharing lists them (never the public key).
+pub fn keys(store: &Store) -> Result<Vec<ChatKeyRow>, StoreError> {
+    store.with_conn(|c| {
+        let mut statement = c.prepare(
+            "SELECT id, label, created_at, blocked_at, public_key FROM chat_keys ORDER BY created_at, id",
+        )?;
+        statement
+            .query_map([], |r| {
+                Ok(ChatKeyRow {
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                    created_at: r.get(2)?,
+                    blocked_at: r.get(3)?,
+                    fingerprint: seal::fingerprint(&r.get::<_, String>(4)?).unwrap_or_default(),
+                })
+            })?
+            .collect()
+    })
+}
+
+fn clean_label(label: Option<&str>) -> Option<String> {
+    let text: String = label?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    let text = text.trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn valid_key_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The item of a key that is new here (Q7, variant A): the key already works; the person may
+/// look at it or block it.
+fn key_item(id: &str, label: Option<&str>, public_key: &str) -> AttentionRecord {
+    let name = label.unwrap_or("an unnamed browser");
+    let fingerprint = seal::fingerprint(public_key).unwrap_or_default();
+    let mut block = AttentionAction::new("block", "Block");
+    block.style = Some("danger".into());
+    AttentionRecord {
+        id: format!("{KEY_ITEM_PREFIX}{id}"),
+        activity_id: None,
+        project_id: None,
+        source: "control-plane".into(),
+        kind: "action_required".into(),
+        severity: AttentionSeverity::Info,
+        title: "A new browser can chat with this machine".into(),
+        description: format!(
+            "{name}, key {fingerprint}. It signed in to iii cloud with your account. Block it if it is not yours."
+        ),
+        subject: None,
+        actions: vec![AttentionAction::new("review", "Review…"), block],
+        state: AttentionState::Open,
+        created_at: now_ms(),
+        resolved_at: None,
+        resolved_by: None,
+    }
+}
+
+/// What "Review…" shows: the key of a browser, to compare with the one its own screen shows.
+pub fn review_key(store: &Store, id: &str) -> Option<Value> {
+    let (label, public_key, blocked): (Option<String>, String, bool) = store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT label, public_key, blocked_at IS NOT NULL FROM chat_keys WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()?;
+    Some(json!({
+        "id": id, "label": label, "fingerprint": seal::fingerprint(&public_key), "blocked": blocked,
+    }))
+}
+
+/// `control-plane::federation::chat_keys`: replaces the list with iii cloud's, keeping what the
+/// person blocked. A key that is not on the list is revoked.
+pub async fn apply_keys(ctx: &Arc<Ctx>, request: ChatKeysRequest) -> Result<AppliedFlag, Error> {
+    CallerCheck::new(IIICLOUD_REFERENCE)
+        .require(&ctx.iii)
+        .await?;
+    let mut listed: Vec<(String, String, Option<String>, Option<i64>)> = Vec::new();
+    for key in request.keys {
+        if valid_key_id(&key.id)
+            && seal::is_public_key(&key.public_key)
+            && !listed.iter().any(|(id, ..)| *id == key.id)
+        {
+            listed.push((
+                key.id,
+                key.public_key,
+                clean_label(key.label.as_deref()),
+                key.created_at.as_ref().and_then(Value::as_i64),
+            ));
+        }
+    }
+    let now = now_ms();
+    let (added, removed) = ctx
+        .store
+        .with_tx(|conn| {
+            let mut known: Vec<String> = Vec::new();
+            {
+                let mut statement = conn.prepare("SELECT id FROM chat_keys")?;
+                for id in statement.query_map([], |r| r.get::<_, String>(0))? {
+                    known.push(id?);
+                }
+            }
+            let mut added = Vec::new();
+            for (id, public_key, label, created_at) in &listed {
+                conn.execute(
+                    "INSERT INTO chat_keys (id, public_key, label, created_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(id) DO UPDATE SET public_key = excluded.public_key, label = excluded.label",
+                    params![id, public_key, label, created_at.unwrap_or(now)],
+                )?;
+                if !known.contains(id) {
+                    added.push((id.clone(), label.clone(), public_key.clone()));
+                }
+            }
+            let removed: Vec<String> = known
+                .into_iter()
+                .filter(|id| !listed.iter().any(|(listed_id, ..)| listed_id == id))
+                .collect();
+            for id in &removed {
+                conn.execute("DELETE FROM chat_watches WHERE key_id = ?1", [id])?;
+                conn.execute("DELETE FROM chat_keys WHERE id = ?1", [id])?;
+            }
+            Ok((added, removed))
+        })
+        .map_err(db)?;
+    ctx.chat
+        .sent()
+        .retain(|(key, _)| !removed.iter().any(|gone| gone == key));
+    let system = crate::attention::itself();
+    for id in &removed {
+        crate::attention::close_and_tell(
+            ctx,
+            &format!("{KEY_ITEM_PREFIX}{id}"),
+            &system,
+            "dismissed",
+        )
+        .await;
+    }
+    for (id, label, public_key) in added {
+        let _ = crate::attention::raise(ctx, key_item(&id, label.as_deref(), &public_key)).await;
+    }
+    Ok(AppliedFlag { applied: true })
+}
+
+/// Blocks, or allows again, one browser's key (only the person asks: `federation::set` and
+/// the answer to the item of a new key).
+pub async fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error> {
+    let changed = ctx
+        .store
+        .with_tx(|conn| {
+            let changed = conn.execute(
+                "UPDATE chat_keys SET blocked_at = CASE WHEN ?2 THEN COALESCE(blocked_at, ?3) ELSE NULL END
+                 WHERE id = ?1",
+                params![id, blocked, now_ms()],
+            )?;
+            if blocked {
+                conn.execute("DELETE FROM chat_watches WHERE key_id = ?1", [id])?;
+            }
+            Ok(changed)
+        })
+        .map_err(db)?;
+    if changed == 0 {
+        return Err(remote("not_found", "no such browser key"));
+    }
+    if blocked {
+        ctx.chat.sent().retain(|(key, _)| key.as_str() != id);
+        crate::attention::close_and_tell(
+            ctx,
+            &format!("{KEY_ITEM_PREFIX}{id}"),
+            &Authority::local_user(),
+            "resolved",
+        )
+        .await;
+    }
+    Ok(())
+}
+
+fn remote(code: &str, message: impl Into<String>) -> Error {
+    crate::functions::remote(code, message)
+}
+
+fn db(error: impl std::fmt::Display) -> Error {
+    remote("database_error", error.to_string())
+}
+
+// --- the check of §3.7 ------------------------------------------------------------------------
+
+/// What an operation decided: where the audit points, how it ended, and the frames the
+/// browser gets (the `refused` frame of a refusal is made by [`answer`]).
+struct Done {
+    target: String,
+    outcome: Outcome,
+    frames: Vec<Value>,
+}
+
+/// A completed outcome: iii cloud gets the status and nothing else.
+fn ok() -> Outcome {
+    let mut outcome = completed(json!({}));
+    outcome.result = None;
+    outcome
+}
+
+impl Done {
+    fn new(target: impl Into<String>, outcome: Outcome) -> Self {
+        Self {
+            target: target.into(),
+            outcome,
+            frames: Vec::new(),
+        }
+    }
+
+    fn refused(target: impl Into<String>, reason: &str) -> Self {
+        Self::new(target, refused(reason))
+    }
+
+    fn with(mut self, frame: Value) -> Self {
+        self.frames.push(frame);
+        self
+    }
+}
+
+/// Everything an operation needs about the request it answers.
+struct Asked<'a> {
+    ctx: &'a Arc<Ctx>,
+    key: &'a Key,
+    request: &'a Value,
+    msg_id: &'a str,
+    grants: &'a Grants,
+}
+
+/// The authority of §3.7 point 8.
+fn authority(key_id: &str, grant: &str) -> Authority {
+    Authority {
+        origin: Origin::Cloud,
+        actor: Actor {
+            kind: "cloud_user".into(),
+            id: Some(key_id.to_owned()),
+            session_id: None,
+            activity_id: None,
+            person: None,
+            machine_grant: Some(grant.to_owned()),
+        },
+        via: None,
+    }
+}
+
+fn audited(mut outcome: Outcome, op: Option<&str>) -> Outcome {
+    outcome.audit_kind = Some(match op {
+        Some(op) => format!("chat.{op}"),
+        None => "chat".into(),
+    });
+    outcome
+}
+
+fn early(reason: &str) -> (String, Outcome) {
+    (String::new(), audited(refused(reason), None))
+}
+
+/// The chat has its own grant, which rides on the work of agent sessions (D69).
+fn chat_on(grants: &Grants) -> bool {
+    grants.chat && grants.accept_work_on && grants.accept_work.iter().any(|k| k == SESSION_KIND)
+}
+
+/// The `chat` kind of `remote::execute`: the checks of §3.7, in order.
+pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome) {
+    // 1 (the caller) and 2 (sharing) were checked by `remote::execute` and `remote::judge`.
+    let grants = grants(&config::current(&ctx.policy));
+    // 3.
+    if !chat_on(&grants) {
+        return early("grant_off");
+    }
+    let payload = &command.payload;
+    let key_id = payload["key_id"].as_str().unwrap_or_default();
+    let msg_id = payload["msg_id"].as_str().unwrap_or_default();
+    // 4.
+    let Some(key) = key_row(&ctx.store, key_id) else {
+        return early("key_unknown");
+    };
+    if key.blocked {
+        return early("key_blocked");
+    }
+    // 5.
+    let (Some(enc), Some(ct)) = (
+        payload["sealed"]["enc"].as_str(),
+        payload["sealed"]["ct"].as_str(),
+    ) else {
+        return early("cannot_open");
+    };
+    if msg_id.is_empty() || msg_id.len() > 128 {
+        return early("cannot_open");
+    }
+    let Ok(opened) = seal::open_chat_request(
+        &ctx.store,
+        &key.public_key,
+        (msg_id, &command.machine_id, key_id),
+        enc,
+        ct,
+    ) else {
+        return early("cannot_open");
+    };
+    // The opened request lives in this call only.
+    let Ok(request) = serde_json::from_slice::<Value>(&opened) else {
+        return early("cannot_open");
+    };
+    drop(opened);
+    // 6.
+    if request["v"] != 1
+        || request["msg_id"] != msg_id
+        || request["machine_id"] != command.machine_id.as_str()
+        || request["key_id"] != key_id
+    {
+        return early("cannot_open");
+    }
+    let op = request["op"].as_str().unwrap_or_default().to_owned();
+    let skew = i64::from(config::current(&ctx.policy).federation.clock_skew_s) * 1000;
+    let now = now_ms();
+    let (Some(issued), Some(expires)) = (
+        request["issued_at"].as_i64(),
+        request["expires_at"].as_i64(),
+    ) else {
+        return early("cannot_open");
+    };
+    let refuse = |reason: &str| Done::refused("", reason);
+    if expires + skew < now {
+        return answer(ctx, command, &key, msg_id, &op, refuse("expired")).await;
+    }
+    // A request that outlives a minute could outlive the memory of its id.
+    if expires - issued > REQUEST_TTL_MS || issued > now + skew {
+        return answer(ctx, command, &key, msg_id, &op, refuse("invalid_input")).await;
+    }
+    if !remember(ctx, msg_id, key_id, now) {
+        return answer(ctx, command, &key, msg_id, &op, refuse("duplicate")).await;
+    }
+    let _ = ctx.store.set_setting(CLOUD_MACHINE, &command.machine_id);
+    // 7.
+    let asked = Asked {
+        ctx,
+        key: &key,
+        request: &request,
+        msg_id,
+        grants: &grants,
+    };
+    let done = match op.as_str() {
+        "conversations" => conversations(&asked),
+        "open" => open(&asked).await,
+        "send" => send(&asked).await,
+        "read" => read(&asked).await,
+        "watch" => watch(&asked),
+        "item" => item_op(&asked).await,
+        "respond" => respond(&asked).await,
+        _ => refuse("invalid_input"),
+    };
+    answer(ctx, command, &key, msg_id, &op, done).await
+}
+
+/// Seals the frames of an answer and sends them; what iii cloud gets back is the status and the
+/// reason only.
+async fn answer(
+    ctx: &Arc<Ctx>,
+    command: &Command,
+    key: &Key,
+    msg_id: &str,
+    op: &str,
+    done: Done,
+) -> (String, Outcome) {
+    let Done {
+        target,
+        outcome,
+        mut frames,
+    } = done;
+    let reason = outcome.reason.as_deref().unwrap_or_default();
+    // A repeat or a stale request gets no frame: the original was answered.
+    let silent = matches!(reason, "duplicate" | "expired");
+    if outcome.status != "completed" {
+        let code = if reason.is_empty() {
+            outcome.status
+        } else {
+            reason
+        };
+        frames = vec![json!({ "type": "refused", "reason": code })];
+    } else if frames.is_empty() {
+        frames.push(json!({ "type": "ack" }));
+    }
+    if !silent {
+        emit(ctx, &command.machine_id, key, Some(msg_id), frames);
+    }
+    let op = matches!(
+        op,
+        "conversations" | "open" | "send" | "read" | "watch" | "item" | "respond"
+    )
+    .then_some(op);
+    (target, audited(outcome, op))
+}
+
+/// Records the request id against replay; `false` when it was seen.
+fn remember(ctx: &Ctx, msg_id: &str, key_id: &str, now: i64) -> bool {
+    ctx.store
+        .with_tx(|conn| {
+            conn.execute("DELETE FROM chat_seen WHERE at < ?1", [now - SEEN_MS])?;
+            Ok(conn.execute(
+                "INSERT OR IGNORE INTO chat_seen (msg_id, key_id, at) VALUES (?1, ?2, ?3)",
+                params![msg_id, key_id, now],
+            )? == 1)
+        })
+        .unwrap_or(false)
+}
+
+// --- frames ------------------------------------------------------------------------------------
+
+/// The next `seq` of a key: one counter per (machine, key) (A1).
+fn next_seq(ctx: &Ctx, key_id: &str) -> Option<i64> {
+    ctx.store
+        .with_conn(|c| {
+            c.query_row(
+                "UPDATE chat_keys SET seq = seq + 1 WHERE id = ?1 RETURNING seq",
+                [key_id],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+}
+
+/// Seals each body as a frame for `key` and returns the ciphertexts.
+fn seal_frames(
+    ctx: &Ctx,
+    machine_id: &str,
+    key: &Key,
+    in_reply_to: Option<&str>,
+    bodies: Vec<Value>,
+) -> Vec<FrameCipher> {
+    let mut sealed = Vec::new();
+    for body in bodies {
+        let Some(seq) = next_seq(ctx, &key.id) else {
+            break;
+        };
+        let frame_id = uuid::Uuid::new_v4().to_string();
+        let mut frame = json!({
+            "v": 1, "frame_id": frame_id, "machine_id": machine_id, "key_id": key.id,
+            "seq": seq, "at": now_ms(),
+        });
+        if let Some(msg) = in_reply_to {
+            frame["in_reply_to"] = json!(msg);
+        }
+        if let (Some(into), Some(from)) = (frame.as_object_mut(), body.as_object()) {
+            for (name, value) in from {
+                into.insert(name.clone(), value.clone());
+            }
+        }
+        let Ok(bytes) = serde_json::to_vec(&frame) else {
+            continue;
+        };
+        if let Ok((enc, ct)) = seal::seal_chat_frame(
+            &ctx.store,
+            &key.public_key,
+            (&frame_id, machine_id, &key.id),
+            &bytes,
+        ) {
+            sealed.push(FrameCipher {
+                frame_id,
+                key_id: key.id.clone(),
+                enc,
+                ct,
+            });
+        }
+    }
+    sealed
+}
+
+/// Seals and sends the answer to a request. Nothing is sealed when nobody observes the frames:
+/// the sequence numbers are not spent on frames that go nowhere.
+fn emit(
+    ctx: &Arc<Ctx>,
+    machine_id: &str,
+    key: &Key,
+    in_reply_to: Option<&str>,
+    bodies: Vec<Value>,
+) {
+    if !ctx.iii.is_observed(FRAMES) {
+        return;
+    }
+    send_frames(ctx, seal_frames(ctx, machine_id, key, in_reply_to, bodies));
+}
+
+fn send_frames(ctx: &Arc<Ctx>, frames: Vec<FrameCipher>) {
+    if frames.is_empty() {
+        return;
+    }
+    let iii: Arc<IIIClient> = ctx.iii.clone();
+    tokio::spawn(async move {
+        let request = CallRequest {
+            function_id: FRAMES.to_owned(),
+            payload: json!(ChatFramesEvent { frames }),
+            action: Some(CallAction::Void),
+            timeout_ms: None,
+        };
+        if let Err(error) = iii.call(request).await {
+            tracing::warn!(%error, "chat frames event failed");
+        }
+    });
+}
+
+/// Splits messages into frame bodies whose plaintext stays under the seal's ceiling. A text
+/// that is too long is cut at a character boundary.
+fn messages_frames(conversation: &str, messages: Vec<Value>, cursor: Option<&str>) -> Vec<Value> {
+    let mut groups: Vec<Vec<Value>> = vec![Vec::new()];
+    let mut size = 0;
+    for mut message in messages {
+        if let Some(text) = message["text"].as_str()
+            && text.len() > MAX_MESSAGE_TEXT
+        {
+            let cut = (0..=MAX_MESSAGE_TEXT)
+                .rev()
+                .find(|i| text.is_char_boundary(*i))
+                .unwrap_or(0);
+            message["text"] = json!(&text[..cut]);
+        }
+        let bytes = message.to_string().len();
+        if size + bytes > FRAME_BUDGET && !groups.last().is_some_and(Vec::is_empty) {
+            groups.push(Vec::new());
+            size = 0;
+        }
+        size += bytes;
+        if let Some(group) = groups.last_mut() {
+            group.push(message);
+        }
+    }
+    let last = groups.len() - 1;
+    groups
+        .into_iter()
+        .enumerate()
+        .map(|(i, group)| {
+            let mut body =
+                json!({ "type": "messages", "conversation": conversation, "messages": group });
+            if i == last
+                && let Some(cursor) = cursor
+            {
+                body["cursor"] = json!(cursor);
+            }
+            body
+        })
+        .collect()
+}
+
+// --- conversations -------------------------------------------------------------------------------
+
+/// A conversation this machine lets iii cloud talk to.
+struct Allowed {
+    activity_id: String,
+    namespace: String,
+    provider: String,
+    external_id: String,
+}
+
+/// The conversation of §3.7: one iii cloud opened, or a root session with `message` in a shared
+/// project.
+fn allowed(ctx: &Ctx, conversation: &str) -> Result<Allowed, &'static str> {
+    let info = ctx
+        .store
+        .with_conn(|c| crate::commands::info(c, conversation))
+        .ok()
+        .flatten()
+        .filter(|i| i.kind == SESSION_KIND)
+        .ok_or("not_allowed")?;
+    let by_cloud: Option<(String, Option<String>)> = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT scope, project_id FROM chat_scopes WHERE activity_id = ?1 AND created_by = 'cloud'",
+                [conversation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    let chosen = shared(&ctx.store);
+    match by_cloud {
+        // What the person stopped sharing is not read any more (D61).
+        Some((scope, project)) => {
+            if scope == "project" && !project.as_ref().is_some_and(|p| chosen.contains_key(p)) {
+                return Err("project_not_shared");
+            }
+        }
+        None => {
+            let in_shared = info
+                .project_id
+                .as_ref()
+                .is_some_and(|p| chosen.contains_key(p));
+            let messages = info.capabilities.iter().any(|c| c == "message");
+            if info.parent_id.is_some() || !in_shared || !messages {
+                return Err("not_allowed");
+            }
+        }
+    }
+    Ok(Allowed {
+        activity_id: info.id,
+        namespace: info.namespace,
+        provider: info.provider,
+        external_id: info.external_id,
+    })
+}
+
+/// The function a connected provider registered for `what` (`message` or `transcript`).
+fn provider_function(ctx: &Ctx, conversation: &Allowed, what: &str) -> Option<String> {
+    ctx.store
+        .with_conn(|c| {
+            crate::store::rows::provider_get(c, &conversation.namespace, &conversation.provider)
+        })
+        .ok()
+        .flatten()
+        .filter(|p| p.status == "connected")
+        .and_then(|p| p.manifest)
+        .and_then(|m| m[what].as_str().map(str::to_owned))
+}
+
+fn conversation_of<'a>(asked: &'a Asked<'_>) -> &'a str {
+    asked.request["conversation"].as_str().unwrap_or_default()
+}
+
+type SessionRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    bool,
+);
+
+/// What the `conversations` frame lists: the conversations iii cloud opened and the root sessions
+/// of the shared projects that take messages, each with whether an item waits on the person.
+fn list_conversations(ctx: &Ctx) -> Vec<Value> {
+    let chosen = shared(&ctx.store);
+    let rows: Vec<SessionRow> = ctx
+        .store
+        .with_conn(|c| {
+            let mut statement = c.prepare(
+                "SELECT a.id, COALESCE(a.name, a.label, ''), a.project_id, COALESCE(a.observed_state, ''),
+                        a.started_from, COALESCE(a.capabilities, '[]'), s.scope,
+                        EXISTS (SELECT 1 FROM attention t JOIN activities x ON x.id = t.activity_id
+                                WHERE t.state = 'open' AND (x.id = a.id OR x.root_id = a.id))
+                 FROM activities a
+                 LEFT JOIN chat_scopes s ON s.activity_id = a.id AND s.created_by = 'cloud'
+                 WHERE a.kind = ?1 AND a.parent_id IS NULL
+                 ORDER BY COALESCE(a.updated_at, 0) DESC, a.id LIMIT 400",
+            )?;
+            statement
+                .query_map([SESSION_KIND], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                })?
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut listed = Vec::new();
+    for (id, title, project, state, started_from, capabilities, cloud_scope, waits) in rows {
+        let project_shared = project.as_ref().is_some_and(|p| chosen.contains_key(p));
+        let visible = match &cloud_scope {
+            Some(scope) => scope != "project" || project_shared,
+            None => project_shared && capabilities.contains("\"message\""),
+        };
+        if !visible {
+            continue;
+        }
+        let mut entry = json!({
+            "conversation": id,
+            "title": title.chars().take(120).collect::<String>(),
+            "state": state,
+            "started_from": started_from.or_else(|| cloud_scope.as_ref().map(|_| "cloud".to_owned())),
+            "waits": waits,
+        });
+        if let Some(name) = project.as_ref().and_then(|p| chosen.get(p)) {
+            entry["project"] = json!(name.name);
+        }
+        listed.push(entry);
+        if listed.len() == MAX_CONVERSATIONS {
+            break;
+        }
+    }
+    listed
+}
+
+fn conversations(asked: &Asked<'_>) -> Done {
+    let listed = list_conversations(asked.ctx);
+    Done::new("", ok()).with(json!({ "type": "conversations", "conversations": listed }))
+}
+
+async fn open(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let request = asked.request;
+    let text = request["text"].as_str().unwrap_or_default();
+    let chosen = shared(&ctx.store);
+    let (scope, project) = match request["scope"]["type"].as_str() {
+        Some("machine") => ("shared", None),
+        Some("project") => ("project", request["scope"]["project_id"].as_str()),
+        _ => return Done::refused("", "invalid_input"),
+    };
+    if text.trim().is_empty() {
+        return Done::refused("", "invalid_input");
+    }
+    let target = project.unwrap_or("machine").to_owned();
+    // A project must be shared; the machine's scope needs at least one shared project (D61).
+    if chosen.is_empty() || project.is_some_and(|p| !chosen.contains_key(p)) {
+        return Done::refused(target, "project_not_shared");
+    }
+    // Admission, as work of iii cloud: it can start now, or it is refused (D44).
+    let cfg = config::current(&ctx.policy);
+    let asking = Asking {
+        activity_id: String::new(),
+        kind: SESSION_KIND.to_owned(),
+        class: admission::classify(&cfg.classes, SESSION_KIND, None, None),
+        project_id: project.map(str::to_owned),
+        project_name: project
+            .and_then(|p| chosen.get(p))
+            .map(|p| p.name.to_lowercase()),
+        priority: "user_initiated".into(),
+        person: false,
+    };
+    match admission::check(ctx, &asking) {
+        Ok(Verdict::Granted) => {}
+        Ok(Verdict::Approval(_) | Verdict::Denied(_)) => return Done::refused(target, "budget"),
+        Ok(Verdict::Queued(_)) => return Done::refused(target, "busy"),
+        Err(_) => return Done::new(target, failed("failed")),
+    }
+    let launched = crate::chat::open(
+        ctx,
+        Conversation {
+            scope: scope.into(),
+            project_id: project.map(str::to_owned),
+            activity_id: None,
+            created_by: "cloud".into(),
+            message: text.to_owned(),
+            title: None,
+            agent: None,
+            by: authority(&asked.key.id, "accept_work"),
+            started_from: "cloud".into(),
+            started_from_ref: Some(asked.msg_id.to_owned()),
+        },
+    )
+    .await;
+    match launched {
+        Ok(launched) => {
+            let mut outcome = ok();
+            outcome.activity_id = Some(launched.activity_id.clone());
+            Done::new(target, outcome)
+                .with(json!({ "type": "ack", "conversation": launched.activity_id }))
+        }
+        // Only the code leaves; the provider's words may repeat what the person wrote.
+        Err(LaunchError::Refused(code, _)) => Done::refused(target, &code),
+        Err(LaunchError::Unavailable) => Done::refused(target, "provider_unavailable"),
+        Err(LaunchError::Failed(_)) => Done::new(target, failed("start_failed")),
+    }
+}
+
+/// A reason a provider gave, when it is a short code and not words.
+fn code_of(reason: Option<&str>) -> Option<String> {
+    reason
+        .filter(|r| {
+            !r.is_empty()
+                && r.len() <= 40
+                && r.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+        .map(str::to_owned)
+}
+
+async fn send(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let id = conversation_of(asked).to_owned();
+    let text = asked.request["text"].as_str().unwrap_or_default();
+    let conversation = match allowed(ctx, &id) {
+        Ok(c) => c,
+        Err(code) => return Done::refused(id, code),
+    };
+    if text.trim().is_empty() {
+        return Done::refused(id, "invalid_input");
+    }
+    let Some(function) = provider_function(ctx, &conversation, "message") else {
+        return Done::refused(id, "not_allowed");
+    };
+    let message = MessageRequest {
+        external_id: conversation.external_id,
+        message_id: asked.msg_id.to_owned(),
+        text: text.to_owned(),
+        by: authority(&asked.key.id, "accept_work"),
+    };
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: function,
+            payload: json!(message),
+            action: None,
+            timeout_ms: Some(30_000),
+        })
+        .await;
+    match answer {
+        Ok(answer) if matches!(answer["status"].as_str(), Some("completed" | "accepted")) => {
+            Done::new(id.clone(), ok()).with(json!({ "type": "ack", "conversation": id }))
+        }
+        Ok(answer) => Done::refused(
+            id,
+            &code_of(answer["reason"].as_str()).unwrap_or_else(|| "not_allowed".into()),
+        ),
+        Err(_) => Done::new(id, failed("send_failed")),
+    }
+}
+
+/// The messages after `after`, and the cursor to read on from.
+async fn transcript(
+    ctx: &Ctx,
+    conversation: &Allowed,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<(Vec<Value>, Option<String>), ()> {
+    let function = provider_function(ctx, conversation, "transcript").ok_or(())?;
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: function,
+            payload: json!(TranscriptRequest {
+                external_id: conversation.external_id.clone(),
+                after: after.map(str::to_owned),
+                limit: Some(limit),
+            }),
+            action: None,
+            timeout_ms: Some(30_000),
+        })
+        .await
+        .map_err(|_| ())?;
+    let messages = answer["messages"].as_array().cloned().unwrap_or_default();
+    // A provider that gives no cursor is read on from the id of the last message.
+    let cursor = answer["cursor"].as_str().map(str::to_owned).or_else(|| {
+        messages
+            .last()
+            .and_then(|m| m["id"].as_str().map(str::to_owned))
+    });
+    Ok((messages, cursor))
+}
+
+async fn read(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let id = conversation_of(asked).to_owned();
+    let conversation = match allowed(ctx, &id) {
+        Ok(c) => c,
+        Err(code) => return Done::refused(id, code),
+    };
+    let limit = asked.request["limit"]
+        .as_u64()
+        .map_or(50, |l| l.clamp(1, 200)) as u32;
+    let after = asked.request["after"].as_str().filter(|a| !a.is_empty());
+    let Ok((messages, cursor)) = transcript(ctx, &conversation, after, limit).await else {
+        return Done::new(id, failed("read_failed"));
+    };
+    // With no new message the cursor stays where the browser had it.
+    let cursor = if messages.is_empty() {
+        after.map(str::to_owned)
+    } else {
+        cursor
+    };
+    let mut done = Done::new(id.clone(), ok());
+    done.frames = messages_frames(&id, messages, cursor.as_deref());
+    done
+}
+
+fn watch(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let id = conversation_of(asked).to_owned();
+    // `conversation: null` watches the list of conversations (the live chips of the agents).
+    if id.is_empty() {
+        return watch_row(asked, LIST_WATCH, None);
+    }
+    let conversation = match allowed(ctx, &id) {
+        Ok(c) => c,
+        Err(code) => return Done::refused(id, code),
+    };
+    if provider_function(ctx, &conversation, "transcript").is_none() {
+        return Done::refused(id, "not_allowed");
+    }
+    let after = asked.request["after"].as_str().filter(|a| !a.is_empty());
+    watch_row(asked, &id, after)
+}
+
+/// Starts or renews a watch of `id`, a conversation or [`LIST_WATCH`].
+fn watch_row(asked: &Asked<'_>, id: &str, after: Option<&str>) -> Done {
+    let ctx = asked.ctx;
+    let id = id.to_owned();
+    let now = now_ms();
+    let kept = ctx.store.with_tx(|conn| {
+        // A watch that is alive is renewed and keeps its cursor; a new one starts at `after`
+        // (the beginning without it).
+        let renewed = conn.execute(
+            "UPDATE chat_watches SET expires_at = ?3 WHERE key_id = ?1 AND conversation = ?2 AND expires_at >= ?4",
+            params![asked.key.id, id, now + WATCH_MS, now],
+        )?;
+        if renewed == 1 {
+            return Ok(true);
+        }
+        let open: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM chat_watches WHERE key_id = ?1 AND expires_at >= ?2 AND conversation != ?3",
+            params![asked.key.id, now, id],
+            |r| r.get(0),
+        )?;
+        if open >= MAX_WATCHES {
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO chat_watches (key_id, conversation, cursor, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            params![asked.key.id, id, after, now + WATCH_MS],
+        )?;
+        Ok(true)
+    });
+    match kept {
+        Ok(true) => {
+            ctx.chat.wake();
+            let mut ack = json!({ "type": "ack" });
+            if id != LIST_WATCH {
+                ack["conversation"] = json!(id);
+            }
+            Done::new(id, ok()).with(ack)
+        }
+        Ok(false) => Done::refused(id, "busy"),
+        Err(_) => Done::new(id, failed("failed")),
+    }
+}
+
+// --- item --------------------------------------------------------------------------------------------
+
+/// What an item says it was answered in, for the words "Answered on the machine".
+fn resolved_in(resolved_by: Option<&str>) -> Option<String> {
+    let by: Value = serde_json::from_str(resolved_by?).ok()?;
+    Some(match by["origin"].as_str()? {
+        "local" => "Answered on the machine".to_owned(),
+        "cloud" => "Answered in iii cloud".to_owned(),
+        "channel" => format!(
+            "Answered in {}",
+            by["actor"]["id"].as_str().unwrap_or("a channel")
+        ),
+        _ => "Closed on the machine".to_owned(),
+    })
+}
+
+/// `item {item_id}`: one approval or question as it stands, open or done.
+async fn item_op(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let item = asked.request["item_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    #[allow(clippy::type_complexity)]
+    let found: Option<(String, String, String, Option<String>, Option<String>, bool, String, Option<String>)> = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COALESCE(t.kind, ''), COALESCE(t.state, ''), COALESCE(t.actions, '[]'), t.subject, a.project_id,
+                        EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = COALESCE(a.root_id, a.id)
+                                AND s.created_by = 'cloud' AND s.scope = 'shared'),
+                        COALESCE(a.external_id, ''), t.resolved_by
+                 FROM attention t LEFT JOIN activities a ON a.id = t.activity_id WHERE t.id = ?1",
+                [&item],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    let Some((kind, state, actions, subject, project, machine_wide, external_id, resolved_by)) =
+        found
+    else {
+        return Done::refused(item, "item_closed");
+    };
+    if !matches!(kind.as_str(), "approval" | "question") {
+        return Done::refused(item, "action_not_allowed");
+    }
+    let in_shared = match &project {
+        Some(p) => shared(&ctx.store).contains_key(p),
+        None => machine_wide,
+    };
+    if !in_shared {
+        return Done::refused(item, "project_not_shared");
+    }
+    let body = if state == "open" {
+        let conversation = Allowed {
+            activity_id: String::new(),
+            namespace: String::new(),
+            provider: String::new(),
+            external_id,
+        };
+        match item_body(
+            ctx,
+            &conversation,
+            &item,
+            &kind,
+            subject.as_deref(),
+            &actions,
+        )
+        .await
+        {
+            Some(mut body) => {
+                body["state"] = json!("open");
+                body
+            }
+            None => return Done::new(item, failed("item_unavailable")),
+        }
+    } else {
+        let mut body = json!({ "item_id": item, "kind": kind, "state": "done" });
+        if let Some(words) = resolved_in(resolved_by.as_deref()) {
+            body["resolved_in"] = json!(words);
+        }
+        body
+    };
+    Done::new(item, ok()).with(json!({ "type": "item", "item": body }))
+}
+
+// --- respond ---------------------------------------------------------------------------------------
+
+async fn respond(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let item = asked.request["item_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let action_id = asked.request["action_id"].as_str().unwrap_or_default();
+    if asked.grants.remote_commands < Control::Respond {
+        return Done::refused(item, "grant_off");
+    }
+    let found: Option<(String, String, Option<String>, bool)> = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COALESCE(t.kind, ''), COALESCE(t.state, ''), a.project_id,
+                        EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = COALESCE(a.root_id, a.id)
+                                AND s.created_by = 'cloud' AND s.scope = 'shared')
+                 FROM attention t LEFT JOIN activities a ON a.id = t.activity_id WHERE t.id = ?1",
+                [&item],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    let Some((kind, state, project, machine_wide)) = found else {
+        return Done::refused(item, "item_closed");
+    };
+    if state != "open" {
+        return Done::refused(item, "item_closed");
+    }
+    let permitted = match kind.as_str() {
+        "approval" => matches!(action_id, "approve" | "deny"),
+        "question" => matches!(action_id, "answer" | "dismiss"),
+        _ => false,
+    };
+    if !permitted {
+        return Done::refused(item, "action_not_allowed");
+    }
+    let in_shared = match &project {
+        Some(p) => shared(&ctx.store).contains_key(p),
+        None => machine_wide,
+    };
+    if !in_shared {
+        return Done::refused(item, "project_not_shared");
+    }
+    let input = if action_id == "answer" {
+        let Some(input) = answer_input(&asked.request["input"]) else {
+            return Done::refused(item, "invalid_input");
+        };
+        Some(input)
+    } else {
+        None
+    };
+    let request = AttentionRespondRequest {
+        item_id: item.clone(),
+        action_id: action_id.to_owned(),
+        input,
+    };
+    let by = authority(&asked.key.id, "respond");
+    match crate::attention::respond_as(ctx, request, by, true).await {
+        Ok(done) => match done["status"].as_str() {
+            Some("refused" | "failed") => Done::refused(
+                item,
+                &code_of(done["reason"].as_str()).unwrap_or_else(|| "action_not_allowed".into()),
+            ),
+            _ => Done::new(item, ok()).with(json!({ "type": "ack" })),
+        },
+        Err(Error::Remote { code, .. }) if code == "not_open" || code == "not_found" => {
+            Done::refused(item, "item_closed")
+        }
+        Err(_) => Done::new(item, failed("failed")),
+    }
+}
+
+/// What a question's answer carries to the provider: the chosen option, a list of them, or
+/// the person's own words (`input = {option?, text?}`).
+fn answer_input(input: &Value) -> Option<Value> {
+    let mut given: Vec<String> = match &input["option"] {
+        Value::String(option) => vec![option.clone()],
+        Value::Array(options) => options
+            .iter()
+            .filter_map(|o| o.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if let Some(text) = input["text"].as_str() {
+        given.push(text.to_owned());
+    }
+    given.retain(|g| !g.trim().is_empty());
+    match given.len() {
+        0 => None,
+        1 => Some(json!(given[0])),
+        _ => Some(json!(given)),
+    }
+}
+
+// --- watching ---------------------------------------------------------------------------------------
+
+/// The watches alive now, after the expired ones were dropped.
+fn live_watches(ctx: &Ctx) -> i64 {
+    let now = now_ms();
+    ctx.store
+        .with_conn(|c| {
+            c.execute("DELETE FROM chat_watches WHERE expires_at < ?1", [now])?;
+            c.query_row("SELECT COUNT(*) FROM chat_watches", [], |r| r.get(0))
+        })
+        .unwrap_or(0)
+}
+
+fn ensure_observer(ctx: &Ctx) {
+    let mut observer = ctx.chat.observer.lock().unwrap_or_else(|e| e.into_inner());
+    if observer.is_none() {
+        *observer = Some(ctx.iii.observe(Source::function(MESSAGE_ADDED), WAKE));
+    }
+}
+
+async fn drop_observer(ctx: &Ctx) {
+    let handle = ctx
+        .chat
+        .observer
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(handle) = handle {
+        let _ = handle.dispose().await;
+    }
+}
+
+/// Seals frames for the browsers that watch a conversation, while one does. With nobody
+/// watching nothing is observed, read, sealed or sent (D62).
+pub async fn run(ctx: Arc<Ctx>) {
+    loop {
+        if live_watches(&ctx) == 0 {
+            drop_observer(&ctx).await;
+            ctx.chat.wake.notified().await;
+        } else {
+            ensure_observer(&ctx);
+            tokio::select! {
+                () = ctx.chat.wake.notified() => {}
+                () = tokio::time::sleep(POLL) => {}
+            }
+        }
+        if live_watches(&ctx) > 0 {
+            ensure_observer(&ctx);
+            tick(&ctx).await;
+        }
+    }
+}
+
+struct Watch {
+    key: Key,
+    conversation: String,
+    cursor: Option<String>,
+}
+
+fn watches(ctx: &Ctx) -> Vec<Watch> {
+    ctx.store
+        .with_conn(|c| {
+            let mut statement = c.prepare(
+                "SELECT k.id, k.public_key, w.conversation, w.cursor FROM chat_watches w
+                 JOIN chat_keys k ON k.id = w.key_id
+                 WHERE w.expires_at >= ?1 AND k.blocked_at IS NULL ORDER BY w.key_id, w.conversation",
+            )?;
+            statement
+                .query_map([now_ms()], |r| {
+                    Ok(Watch {
+                        key: Key {
+                            id: r.get(0)?,
+                            public_key: r.get(1)?,
+                            blocked: false,
+                        },
+                        conversation: r.get(2)?,
+                        cursor: r.get(3)?,
+                    })
+                })?
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn drop_watch(ctx: &Ctx, watch: &Watch) {
+    let _ = ctx.store.with_conn(|c| {
+        c.execute(
+            "DELETE FROM chat_watches WHERE key_id = ?1 AND conversation = ?2",
+            params![watch.key.id, watch.conversation],
+        )
+        .map(|_| ())
+    });
+}
+
+/// One look at every watched conversation.
+async fn tick(ctx: &Arc<Ctx>) {
+    if !chat_on(&grants(&config::current(&ctx.policy))) {
+        let _ = ctx
+            .store
+            .with_conn(|c| c.execute("DELETE FROM chat_watches", []).map(|_| ()));
+        ctx.chat.sent().clear();
+        return;
+    }
+    if !ctx.iii.is_observed(FRAMES) {
+        return;
+    }
+    let Some(machine_id) = ctx.store.setting(CLOUD_MACHINE).ok().flatten() else {
+        return;
+    };
+    let mut open_items: HashSet<(String, String)> = HashSet::new();
+    for watch in watches(ctx) {
+        if watch.conversation == LIST_WATCH {
+            watch_list(ctx, &machine_id, &watch);
+            continue;
+        }
+        let Ok(conversation) = allowed(ctx, &watch.conversation) else {
+            drop_watch(ctx, &watch);
+            continue;
+        };
+        let mut cursor = watch.cursor.clone();
+        for _ in 0..4 {
+            let Ok((messages, next)) =
+                transcript(ctx, &conversation, cursor.as_deref(), PAGE).await
+            else {
+                break;
+            };
+            if messages.is_empty() {
+                break;
+            }
+            let count = messages.len();
+            let bodies = messages_frames(&watch.conversation, messages, next.as_deref());
+            let frames = seal_frames(ctx, &machine_id, &watch.key, None, bodies);
+            if frames.is_empty() {
+                break;
+            }
+            send_frames(ctx, frames);
+            cursor = next;
+            let _ = ctx.store.with_conn(|c| {
+                c.execute(
+                    "UPDATE chat_watches SET cursor = ?3 WHERE key_id = ?1 AND conversation = ?2",
+                    params![watch.key.id, watch.conversation, cursor],
+                )
+                .map(|_| ())
+            });
+            if count < PAGE as usize {
+                break;
+            }
+        }
+        items(ctx, &machine_id, &watch, &conversation, &mut open_items).await;
+    }
+    ctx.chat.sent().retain(|pair| open_items.contains(pair));
+}
+
+/// The list of conversations, sent when it differs from what this browser last got. The cursor
+/// of the watch keeps only a digest of it.
+fn watch_list(ctx: &Arc<Ctx>, machine_id: &str, watch: &Watch) {
+    use sha2::{Digest, Sha256};
+    let listed = list_conversations(ctx);
+    let digest: String = Sha256::digest(json!(listed).to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if watch.cursor.as_deref() == Some(digest.as_str()) {
+        return;
+    }
+    let body = json!({ "type": "conversations", "conversations": listed });
+    let frames = seal_frames(ctx, machine_id, &watch.key, None, vec![body]);
+    if frames.is_empty() {
+        return;
+    }
+    send_frames(ctx, frames);
+    let _ = ctx.store.with_conn(|c| {
+        c.execute(
+            "UPDATE chat_watches SET cursor = ?3 WHERE key_id = ?1 AND conversation = ?2",
+            params![watch.key.id, watch.conversation, digest],
+        )
+        .map(|_| ())
+    });
+}
+
+type ItemRow = (String, String, Option<String>, String);
+
+/// The open approvals and questions of a conversation, in the projects shared now. A
+/// conversation iii cloud opened for the whole machine has no project of its own: its own items
+/// are listed too.
+fn open_items_of(
+    ctx: &Ctx,
+    conversation: &Allowed,
+    chosen: &BTreeMap<String, SharedProject>,
+) -> Vec<ItemRow> {
+    let all: Vec<(ItemRow, Option<String>, bool)> = ctx
+        .store
+        .with_conn(|c| {
+            let mut statement = c.prepare(
+                "SELECT t.id, t.kind, t.subject, COALESCE(t.actions, '[]'), a.project_id,
+                        EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = COALESCE(a.root_id, a.id)
+                                AND s.created_by = 'cloud' AND s.scope = 'shared')
+                 FROM attention t JOIN activities a ON a.id = t.activity_id
+                 WHERE t.state = 'open' AND t.kind IN ('approval', 'question')
+                   AND (a.id = ?1 OR a.root_id = ?1) ORDER BY t.created_at, t.id",
+            )?;
+            statement
+                .query_map([&conversation.activity_id], |r| {
+                    Ok((
+                        (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?),
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?
+                .collect()
+        })
+        .unwrap_or_default();
+    all.into_iter()
+        .filter(|(_, project, machine_wide)| match project {
+            Some(p) => chosen.contains_key(p),
+            None => *machine_wide,
+        })
+        .map(|(row, ..)| row)
+        .collect()
+}
+
+/// The open approvals and questions of a watched conversation, once each per browser (§3.8).
+async fn items(
+    ctx: &Arc<Ctx>,
+    machine_id: &str,
+    watch: &Watch,
+    conversation: &Allowed,
+    open_items: &mut HashSet<(String, String)>,
+) {
+    let chosen = shared(&ctx.store);
+    for (id, kind, subject, actions) in open_items_of(ctx, conversation, &chosen) {
+        let pair = (watch.key.id.clone(), id.clone());
+        open_items.insert(pair.clone());
+        if ctx.chat.sent().contains(&pair) {
+            continue;
+        }
+        let Some(mut item) =
+            item_body(ctx, conversation, &id, &kind, subject.as_deref(), &actions).await
+        else {
+            continue;
+        };
+        item["state"] = json!("open");
+        let body = json!({ "type": "item", "conversation": watch.conversation, "item": item });
+        let frames = seal_frames(ctx, machine_id, &watch.key, None, vec![body]);
+        if !frames.is_empty() {
+            ctx.chat.sent().insert(pair);
+            send_frames(ctx, frames);
+        }
+    }
+}
+
+/// The `item` of a frame: what the approval gate already redacted, or the question as the
+/// harness holds it. `None` while it cannot be told yet.
+async fn item_body(
+    ctx: &Ctx,
+    conversation: &Allowed,
+    id: &str,
+    kind: &str,
+    subject: Option<&str>,
+    actions: &str,
+) -> Option<Value> {
+    if kind == "approval" {
+        let function_id = subject
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .filter(|s| s["kind"] == "function_id")
+            .and_then(|s| s["value"].as_str().map(str::to_owned));
+        let mut item = json!({ "item_id": id, "kind": "approval" });
+        if let Some(function_id) = function_id {
+            item["function_id"] = json!(function_id);
+        }
+        if let Some((session, call)) = approval_ids(id)
+            && let Ok(answer) = ctx
+                .iii
+                .call(CallRequest {
+                    function_id: "approval::get-pending".into(),
+                    payload: json!({ "session_id": session, "function_call_id": call }),
+                    action: None,
+                    timeout_ms: Some(5_000),
+                })
+                .await
+        {
+            let excerpt = &answer["pending"]["arguments_excerpt"];
+            if !excerpt.is_null() && excerpt != &json!({}) {
+                item["arguments_excerpt"] =
+                    json!(excerpt.to_string().chars().take(4_000).collect::<String>());
+            }
+            if item["function_id"].is_null()
+                && let Some(function_id) = answer["pending"]["function_id"].as_str()
+            {
+                item["function_id"] = json!(function_id);
+            }
+        }
+        return Some(item);
+    }
+    // A question that has no `answer` action is answered on the machine.
+    let answerable = serde_json::from_str::<Value>(actions)
+        .ok()
+        .is_some_and(|a| {
+            a.as_array()
+                .is_some_and(|a| a.iter().any(|x| x["id"] == "answer"))
+        });
+    if !answerable {
+        return None;
+    }
+    let question_id = id.rsplit_once(":ask:").and_then(|(_, rest)| {
+        rest.strip_prefix(conversation.external_id.as_str())?
+            .strip_prefix(':')
+    })?;
+    let listed = ctx
+        .iii
+        .call(CallRequest {
+            function_id: "harness::ask::list".into(),
+            payload: json!({ "session_id": conversation.external_id, "state": "open" }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .ok()?;
+    let entry = listed["entries"]
+        .as_array()?
+        .iter()
+        .find(|e| e["question_id"] == question_id)?;
+    let question = entry["questions"].as_array()?.first()?;
+    Some(json!({
+        "item_id": id, "kind": "question",
+        "question": {
+            "text": question["question"].as_str()?,
+            "options": question["options"].as_array().into_iter().flatten()
+                .filter_map(|o| o["label"].as_str()).collect::<Vec<_>>(),
+            "multiple": question["multi_select"].as_bool().unwrap_or(false),
+        }
+    }))
+}
+
+/// `(session_id, function_call_id)` of a held call's attention id
+/// (`…:attention:needs-you:ny_a_<n>_<session_id>.<call_id>`, `<n>` the session id's length).
+fn approval_ids(attention_id: &str) -> Option<(String, String)> {
+    let (_, item) = attention_id.rsplit_once(":needs-you:")?;
+    let rest = item.strip_prefix("ny_a_")?;
+    let (len, rest) = rest.split_once('_')?;
+    let len: usize = len.parse().ok()?;
+    let session = rest.get(..len)?;
+    let call = rest.get(len..)?.strip_prefix('.')?;
+    Some((session.to_owned(), call.to_owned()))
+}
+
+/// `control-plane::federation::chat_keys`, `control-plane::on-chat-frames` and the private
+/// target of the observer that wakes the watcher.
+pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    register_async(
+        iii,
+        ctx,
+        "federation::chat_keys",
+        "The browsers whose keys may read the chat through iii cloud (the whole list). Only the iii-cloud worker.",
+        |ctx, request: ChatKeysRequest| async move { apply_keys(&ctx, request).await },
+    );
+    event::<ChatFramesEvent>(
+        iii,
+        "on-chat-frames",
+        "Frames of the chat sealed for one browser each (ciphertext only).",
+    );
+    let wake = ctx.clone();
+    iii.register_function(
+        WAKE,
+        RegisterFunction::new(move |_: Value| {
+            wake.chat.wake();
+            Ok::<_, Error>(json!({}))
+        })
+        .description("A message was added to a session someone watches.")
+        .private(),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_calls_ids_come_from_its_attention_id() {
+        assert_eq!(
+            approval_ids("default:harness:attention:needs-you:ny_a_3_s_1.call_9"),
+            Some(("s_1".into(), "call_9".into()))
+        );
+        assert_eq!(approval_ids("default:harness:attention:ask:s_1:q"), None);
+        assert_eq!(
+            approval_ids("x:needs-you:ny_a_99_short.call"),
+            None,
+            "a length past the id is not an id"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_the_option_the_options_or_the_words() {
+        assert_eq!(
+            answer_input(&json!({ "option": "Yes" })),
+            Some(json!("Yes"))
+        );
+        assert_eq!(
+            answer_input(&json!({ "option": ["A", "B"] })),
+            Some(json!(["A", "B"]))
+        );
+        assert_eq!(
+            answer_input(&json!({ "text": "my own" })),
+            Some(json!("my own"))
+        );
+        assert_eq!(
+            answer_input(&json!({ "option": "A", "text": "and more" })),
+            Some(json!(["A", "and more"]))
+        );
+        assert_eq!(answer_input(&json!({ "text": "  " })), None);
+        assert_eq!(answer_input(&json!({})), None);
+    }
+
+    #[test]
+    fn a_closed_item_says_where_it_was_answered() {
+        let by = |origin: &str, actor: &str| {
+            json!({ "origin": origin, "actor": { "type": "user", "id": actor } }).to_string()
+        };
+        assert_eq!(
+            resolved_in(Some(&by("local", "local"))).as_deref(),
+            Some("Answered on the machine")
+        );
+        assert_eq!(
+            resolved_in(Some(&by("cloud", "k"))).as_deref(),
+            Some("Answered in iii cloud")
+        );
+        assert_eq!(
+            resolved_in(Some(&by("channel", "slack"))).as_deref(),
+            Some("Answered in slack")
+        );
+        assert_eq!(resolved_in(None), None);
+    }
+
+    #[test]
+    fn a_provider_reason_leaves_only_as_a_code() {
+        assert_eq!(code_of(Some("not_running")).as_deref(), Some("not_running"));
+        assert_eq!(code_of(Some("it said SENTINEL words")), None);
+        assert_eq!(code_of(Some("")), None);
+        assert_eq!(code_of(None), None);
+    }
+
+    #[test]
+    fn messages_are_cut_into_frames_that_fit_and_the_cursor_ends_the_last() {
+        let long = "é".repeat(MAX_MESSAGE_TEXT);
+        let messages: Vec<Value> = (0..6)
+            .map(|i| json!({ "id": format!("m{i}"), "role": "agent", "text": long, "at": i }))
+            .collect();
+        let frames = messages_frames("act", messages, Some("c9"));
+        assert!(frames.len() > 1);
+        for (i, frame) in frames.iter().enumerate() {
+            assert!(frame.to_string().len() <= seal::MAX_INPUT, "{i}");
+            assert_eq!(frame["cursor"].is_string(), i == frames.len() - 1);
+            for message in frame["messages"].as_array().unwrap() {
+                assert!(message["text"].as_str().unwrap().len() <= MAX_MESSAGE_TEXT);
+            }
+        }
+        let none = messages_frames("act", Vec::new(), None);
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0]["messages"], json!([]));
+    }
+
+    #[test]
+    fn labels_and_ids_of_keys_are_cleaned() {
+        assert_eq!(
+            clean_label(Some("  Chrome\n on Mac ")).as_deref(),
+            Some("Chrome on Mac")
+        );
+        assert_eq!(clean_label(Some("   ")), None);
+        assert_eq!(
+            clean_label(Some(&"x".repeat(100))).map(|l| l.len()),
+            Some(64)
+        );
+        assert!(valid_key_id("0b6c2a9e-4f1d"));
+        assert!(!valid_key_id(""));
+        assert!(!valid_key_id("a b"));
+        assert!(!valid_key_id("a:b"));
+    }
+}

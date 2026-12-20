@@ -705,6 +705,7 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         ".machine.control_plane_version",
         ".machine.remote_commands",
         ".machine.accept_work",
+        ".machine.chat",
         ".machine.fleet_budgets",
         ".machine.history_sync",
         ".machine.public_key",

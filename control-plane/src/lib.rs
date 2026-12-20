@@ -17,6 +17,7 @@ pub mod ingest;
 pub mod leases;
 pub mod legacy;
 pub mod manifest;
+pub mod origin;
 pub mod policies;
 pub mod providers;
 pub mod queries;

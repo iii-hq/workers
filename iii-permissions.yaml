@@ -36,6 +36,8 @@ rules:
   - '!control-plane::chat::open'
   - '!control-plane::channels::*'
   - '!control-plane::federation::chat_keys'
+  - '!control-plane::federation::others'
+  - '!control-plane::summary::seen'
   - '!*::activities::message'
   - '!*::activities::transcript'
   - '!system::processes::stop'

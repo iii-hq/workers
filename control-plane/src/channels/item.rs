@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn what_only_informs_has_no_actions_and_no_function() {
-        for kind in ["action_required", "failure", "orphan"] {
+        for kind in ["action_required", "failure", "orphan", "terminal_wait"] {
             for level in [false, true] {
                 let item = build("r_1", &source(kind), level);
                 assert!(item.actions.is_empty(), "{kind}");
