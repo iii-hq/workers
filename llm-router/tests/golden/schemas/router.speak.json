@@ -1,5 +1,5 @@
 {
-  "description": "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, language?, speed?, words?} to {provider, model, audio_base64, mime, voice?, duration_secs?, words?, characters_billed?}. Resolves the provider from the catalog's tts models when none is named.",
+  "description": "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, duration_secs?, words?, characters_billed?}. Resolves the provider from the catalog's tts models when none is named.",
   "function_id": "router::speak",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -33,6 +33,15 @@
         "description": "Provider id; resolved from the model's catalog owner when omitted.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "settings": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Provider-specific voice settings, forwarded as a nested `voice_settings` object.",
+        "type": [
+          "object",
           "null"
         ]
       },

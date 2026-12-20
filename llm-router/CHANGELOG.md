@@ -18,6 +18,9 @@
   `words` or `characters_billed` in another shape is dropped, not fatal.
 - **`characters_billed` on `router::speak`**, passed through when the
   provider reports what its upstream charged; absent means unknown.
+- **Voice settings on `router::speak`.** The router passes a nonempty
+  `settings` object to `provider::<id>::speak` as `voice_settings`, keeping
+  its fields separate from the rest of the request.
 - **`router::voices::list {provider?, model?, language?}`** lists the voices
   `router::speak` can use: `{voices: [{provider, model?, id, name,
   languages, gender?, description?}], errors?}`. It asks every connected

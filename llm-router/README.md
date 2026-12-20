@@ -78,7 +78,7 @@ same caller-supplied `request_id`.
 | `router::models::supports` | Check one capability flag for one model. |
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
-| `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
+| `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?}` → `{voices[{provider, model?, id, name, languages, gender?, description?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). |
@@ -525,7 +525,7 @@ refuses them with a message that names the right door.
 | Function | Request | Response |
 |---|---|---|
 | `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
-| `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
+| `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
 | `provider::<id>::voices` | `{model?, language?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?}]}` |
 
 `model` arrives as the id the caller named, or `null` for the provider's
@@ -547,6 +547,13 @@ the start); raw PCM only when `mime` carries the rate
 anything malformed, gets no `duration_secs` rather than a guess; raw PCM
 without a rate is the common case, so a provider that answers `pcm16`
 should name its rate in `mime`.
+
+A caller can pass provider-specific `settings` to `router::speak`. For
+example, `"settings": {"stability": 1.0, "similarity_boost": 1.0}` reaches
+the provider as `"voice_settings": {"stability": 1.0, "similarity_boost": 1.0}`.
+The router keeps the object intact, so a nested `speed` leaves the top-level
+`speed` unchanged. The provider decides how to use them. Missing, null or
+empty settings leave `voice_settings` off the request.
 
 `words: true` arrives only when the caller asked for word timings; a
 provider that has them answers `words`, one entry per word of the input

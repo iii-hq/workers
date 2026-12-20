@@ -66,9 +66,9 @@ pub const TRANSCRIBE_DESC: &str = "Speech to text through provider::<id>::transc
 
 pub const SPEAK_ID: &str = "router::speak";
 pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, \
-     language?, speed?, words?} to {provider, model, audio_base64, mime, voice?, duration_secs?, \
-     words?, characters_billed?}. Resolves the provider from the catalog's tts models when none \
-     is named.";
+     language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, \
+     duration_secs?, words?, characters_billed?}. Resolves the provider from the catalog's tts \
+     models when none is named.";
 
 pub const VOICES_LIST_ID: &str = "router::voices::list";
 pub const VOICES_LIST_DESC: &str = "List the voices router::speak can use: {provider?, model?, language?} to {voices: \

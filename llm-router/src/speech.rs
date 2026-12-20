@@ -108,6 +108,9 @@ pub struct RouterSpeakRequest {
     /// Ask for word timings; returned as `words` when the provider has them.
     #[serde(default)]
     pub words: Option<bool>,
+    /// Provider-specific voice settings, forwarded as a nested `voice_settings` object.
+    #[serde(default)]
+    pub settings: Option<serde_json::Map<String, Value>>,
 }
 
 /// When one word of the input text is spoken, in seconds from the start of
@@ -431,6 +434,9 @@ pub fn make_speak(
             let words = req.words.unwrap_or(false);
             if words {
                 payload["words"] = json!(true);
+            }
+            if let Some(settings) = req.settings.filter(|s| !s.is_empty()) {
+                payload["voice_settings"] = Value::Object(settings);
             }
             let reply = forward(
                 &iii,

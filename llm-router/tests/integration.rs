@@ -3353,17 +3353,10 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
             }))
         }),
     );
+    let (sink, requests) = std::sync::mpsc::channel();
     provider.register_function(
         "provider::speech::speak",
-        RegisterFunction::new_async(|input: Value| async move {
-            // Old callers' requests reach the provider unchanged: `words`
-            // appears only when a caller asked for timings.
-            if input.get("words").is_some_and(|w| w != &json!(true)) {
-                return Err(Error::Handler(format!(
-                    "unexpected words: {}",
-                    input["words"]
-                )));
-            }
+        RegisterFunction::new(move |input: Value| {
             let model = input["model"].as_str().unwrap_or("say-1");
             // Half a second of 16 kHz mono silence, with no duration_secs:
             // the router measures it. Word timings only when asked.
@@ -3377,6 +3370,7 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
             if input["words"] == json!(true) {
                 reply["words"] = json!([{ "text": "hello", "start": 0.05, "end": 0.45 }]);
             }
+            sink.send(input).unwrap();
             Ok::<Value, Error>(reply)
         }),
     );
@@ -3460,23 +3454,70 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     let declined = call(
         &router_iii,
         "router::speak",
-        json!({ "provider": "speech", "text": "hello", "words": false }),
+        json!({ "provider": "speech", "text": "hello", "words": false, "settings": null }),
     )
     .await
     .expect("words: false is not sent on");
     assert!(declined.get("words").is_none(), "{declined}");
 
+    // Old requests and explicit opt-outs leave both optional fields off the wire.
+    for request in [requests.try_recv().unwrap(), requests.try_recv().unwrap()] {
+        assert!(request.get("words").is_none(), "{request}");
+        assert!(request.get("voice_settings").is_none(), "{request}");
+        assert!(request.get("settings").is_none(), "{request}");
+    }
+
     // words: true reaches the provider and its timings reach the caller.
     let timed = call(
         &router_iii,
         "router::speak",
-        json!({ "provider": "speech", "text": "hello", "format": "wav", "words": true }),
+        json!({
+            "provider": "speech", "text": "hello", "format": "wav", "words": true,
+            "settings": {}
+        }),
     )
     .await
     .expect("speak with words");
     assert_eq!(
         timed["words"],
         json!([{ "text": "hello", "start": 0.05, "end": 0.45 }])
+    );
+
+    assert!(requests.try_recv().unwrap().get("voice_settings").is_none());
+
+    // Voice settings also work independently of word timings.
+    let mut settings = json!({ "stability": 1.0, "similarity_boost": 1.0 });
+    call(
+        &router_iii,
+        "router::speak",
+        json!({ "provider": "speech", "text": "hello", "settings": settings }),
+    )
+    .await
+    .expect("speak with voice settings");
+    let request = requests.try_recv().unwrap();
+    assert_eq!(request["voice_settings"], settings);
+    assert!(request.get("words").is_none());
+
+    // Even keys shared with the outer request stay inside voice_settings.
+    settings["speed"] = json!(0.9);
+    settings["words"] = json!(false);
+    let tuned = call(
+        &router_iii,
+        "router::speak",
+        json!({
+            "model": "say-1", "text": "hello", "voice": "v1", "format": "opus",
+            "language": "en", "speed": 1.1, "words": true, "settings": settings
+        }),
+    )
+    .await
+    .expect("speak with words and voice settings");
+    assert_eq!(tuned["words"], timed["words"]);
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        json!({
+            "model": "say-1", "text": "hello", "voice": "v1", "format": "opus",
+            "language": "en", "speed": 1.1, "words": true, "voice_settings": settings
+        })
     );
 
     // The wrong family and an absent surface are typed errors, not silence.
