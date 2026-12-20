@@ -435,7 +435,7 @@ fn budget(
 /// `control-plane::summary::seen`: the person left Activity after seeing the
 /// briefing; the next `since_last_look` starts here.
 pub fn seen(ctx: &Ctx) -> Result<SeenResponse, Error> {
-    if crate::authority::current().origin != iii_activity::Origin::Local {
+    if crate::authority::current_in(ctx).origin != iii_activity::Origin::Local {
         return Err(crate::functions::remote(
             "forbidden",
             "Only the person marks the briefing as seen.",

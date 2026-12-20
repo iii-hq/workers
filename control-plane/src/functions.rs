@@ -81,7 +81,7 @@ pub(crate) fn register_async<Req, Res, F, Fut>(
 
 /// What the caller of the current invocation may read.
 pub(crate) fn read_scope(ctx: &Ctx) -> Option<Scope> {
-    let mut authority = authority::current();
+    let mut authority = authority::current_in(ctx);
     authority::scope(ctx, &mut authority)
 }
 
@@ -331,7 +331,7 @@ fn check_relation(ctx: &Ctx, req: &RelationRequest) -> Result<(), Error> {
             "A relation declared by hand is `uses` or `depends_on`.",
         ));
     }
-    let mut who = authority::current();
+    let mut who = authority::current_in(ctx);
     if who.origin == iii_activity::Origin::Agent {
         authority::resolve_agent(&ctx.store, &mut who);
         let tree_root = who.actor.activity_id.clone().unwrap_or_default();

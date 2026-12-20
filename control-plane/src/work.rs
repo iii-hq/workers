@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use iii_activity::{
-    Actor, Authority, ExecutionContext, Origin, StartProject, StartRequest, StartResponse,
-    activity_id, with_context,
+    Authority, ExecutionContext, Origin, StartProject, StartRequest, StartResponse, activity_id,
+    with_context,
 };
 use iii_sdk::{CallRequest, Error};
 use schemars::JsonSchema;
@@ -174,8 +174,8 @@ pub async fn launch(ctx: &Ctx, launch: Launch) -> Result<Launched, LaunchError> 
     })
 }
 
-fn person_only() -> Result<(), Error> {
-    if crate::authority::current().origin == Origin::Local {
+fn person_only(ctx: &Ctx) -> Result<(), Error> {
+    if crate::authority::current_in(ctx).origin == Origin::Local {
         Ok(())
     } else {
         Err(remote(
@@ -187,13 +187,20 @@ fn person_only() -> Result<(), Error> {
 
 /// `control-plane::work::start`.
 pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStartResponse, Error> {
-    person_only()?;
+    person_only(ctx)?;
     if let Some(ticket) = request.ticket_id {
         return delegate(ctx, &ticket, &request.input).await;
     }
+    // The person's conversation starts work as the person; the work says it
+    // came from that conversation.
+    let by = crate::authority::current_in(ctx);
+    let (started_from, started_from_ref) = match &by.actor.session_id {
+        Some(session) => ("chat", Some(session.clone())),
+        None => ("console", None),
+    };
     let person = Authority {
         origin: Origin::Local,
-        actor: Actor::user(),
+        actor: by.actor,
         via: None,
     };
     let launched = launch(
@@ -205,8 +212,8 @@ pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStar
             input: request.input,
             order_id: ulid(),
             by: person,
-            started_from: "console".into(),
-            started_from_ref: None,
+            started_from: started_from.into(),
+            started_from_ref,
         },
     )
     .await

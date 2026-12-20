@@ -30,7 +30,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
-| Company view | `summary::get`, `summary::seen`, `work::start`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::pair_start`, `::unpair`, `::pair`, `::reply`, `federation::others` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::unpair`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
@@ -81,7 +81,10 @@ cargo test --locked --all-features                      # III_ENGINE_WS_URL=ws:/
 * **Internal provider `engine`**: one `worker.instance` per worker, from `engine::workers::list/info`
   and `compose::status`.
 * **Read authority.** A call born in an agent's chain (baggage `iii.session.id` or the harness's
-  `__harness_session` stamp) reads its own project and infrastructure only.
+  `__harness_session` stamp) reads its own project and infrastructure only, unless the agent is one of the
+  person's conversations: a session whose root came from the person's Chat or terminal, or that has a
+  conversation scope (`chat::open`, iii cloud). Such a conversation is the person: it reads and does everything
+  the person may (a conversation iii cloud opened reads what is shared).
 
 ## Control (phase 2)
 
@@ -191,7 +194,7 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 | `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
 
 A shell job that fails inside an agent's work raises nothing: the agent handles it. Only a person
-answers (`local` origin); an agent is refused. `on-attention-required` carries every set and clear.
+answers (`local` origin, the person's conversations included); any other agent is refused. `on-attention-required` carries every set and clear.
 
 ## Autonomy (phase 6)
 
@@ -247,19 +250,29 @@ leases), what waits for the person (open items by kind), what runs, the active s
 progress and those without an agent, and what was spent today with the daily budget that covers it. At the top,
 `other_machines` counts the person's other machines and how many need them, as iii cloud last sent it through
 `federation::others` (only the `iii-cloud` worker calls it; counts come in, nothing goes out). All of it is a
-count of local rows. An agent counts its own project only. The shared view carries the same counts, without the
-spend, for the shared projects.
+count of local rows. An agent counts its own project only. The shared view carries the same counts, with what
+each project spent today, for the shared projects.
 
-**New work** (`work::start`, people only): starts an agent session in a project with the origin `console`, or,
+**New work** (`work::start`, the person and their conversations): starts an agent session in a project with the origin `console`, or,
 with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command). The gateway also
 takes `start` (target `{project_id}`, args `{kind, input, ticket_id?}`, the path of `work::start`) and `message`
-(target `{activity_id}`, args `{text}`, the provider's `message` function). An agent may preview them, which is
-how the chat proposes a card, but only the person executes them; the person may execute a preview an agent made,
-and the plan is computed again with the person's authority.
+(target `{activity_id}`, args `{text}`, the provider's `message` function).
 
-**Conversations with a scope** (`chat::open`, people only): `company`, a `project` or an `activity`. The scope is
-written before the session starts; an agent of a company conversation reads every project, any other reads its
-own. Reading is all a scope gives: the agent still cannot answer items, start work or touch sharing and channels.
+**Conversations with a scope** (`chat::open`): `company`, a `project` or an `activity`. The scope is written
+before the session starts and says what the conversation is about; it limits nothing. The conversation acts as
+the person: it answers items, starts, stops and messages work, delegates tickets and changes sharing and
+channels.
 `chat::get {session_id}` returns a conversation's scope (`{scope, project_id?, activity_id?}`), or `null`.
 A kind whose provider says `adoptable: false` is never adopted.
 
+**Channels** (`channels::*`): Slack, Telegram, WhatsApp and e-mail carry what needs the person, every project,
+with the question's text and options. A channel's worker says where it sends with `channels::pair` (Telegram
+and WhatsApp: the chat of `/start` or of the first message; e-mail: the configured address; Slack: the channel
+the installed app posts to); `channels::unpair` forgets it until the worker says it again. Anybody in the
+channel may answer an item it was sent; the record names who answered. `channels::set` turns a channel on or
+off and chooses the kinds it receives; `channels::test` sends a test notice.
+
+**Sharing defaults.** Turning sharing on (`federation::set {sharing: true}`) also turns on, unless the same
+request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
+the chat from iii cloud, and every project. Each one is switched off in Sharing. A browser's chat key is valid
+as soon as iii cloud hands it over; the machine raises an item to review or block it.

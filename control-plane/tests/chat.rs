@@ -379,8 +379,19 @@ impl Rig {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
 
+    /// Sharing on with only the grants named: turning sharing on would turn
+    /// every grant on, so the first turn-on switches the others off.
     async fn share(&self, grants: Value) -> Value {
+        let on = call(&self.person, "control-plane::federation::get", json!({}))
+            .await
+            .unwrap()["sharing"]
+            == true;
         let mut request = json!({ "sharing": true, "projects": { "p1": true } });
+        if !on {
+            request["remote_commands"] = json!("off");
+            request["accept_work"] = json!({ "enabled": false, "kinds": [] });
+            request["chat"] = json!(false);
+        }
         for (key, value) in grants.as_object().cloned().unwrap_or_default() {
             request[key] = value;
         }

@@ -98,6 +98,47 @@ pub fn current() -> Authority {
     build(context.session_id.or(stamped), context.activity_id, via)
 }
 
+/// Where the person talks to an agent: a conversation they opened there acts
+/// as they do (SPEC, "Liberar tudo primeiro").
+const PERSON_CLIENTS: [&str; 2] = ["chat", "terminal"];
+
+/// The authority of the invocation, where a conversation of the person counts
+/// as the person: an agent whose session came from the person's chat or
+/// terminal, or that runs a conversation with a scope (`chat::open`, iii
+/// cloud), may do whatever the person may. Its actor still names the session.
+pub fn current_in(ctx: &Ctx) -> Authority {
+    let mut authority = current();
+    if authority.origin == Origin::Agent && is_conversation(&ctx.store, &mut authority) {
+        authority.origin = Origin::Local;
+    }
+    authority
+}
+
+/// Whether the agent's session is one of the person's conversations.
+fn is_conversation(store: &Store, authority: &mut Authority) -> bool {
+    resolve_agent(store, authority);
+    let Some(session) = authority.actor.activity_id.clone() else {
+        return false;
+    };
+    if chat_scope(store, &session).is_some() {
+        return true;
+    }
+    store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT r.started_from FROM activities a JOIN activities r ON r.id = COALESCE(a.root_id, a.id)
+                 WHERE a.id = ?1",
+                [&session],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .flatten()
+        .is_some_and(|from| PERSON_CLIENTS.contains(&from.as_str()))
+}
+
 /// The agent's session activity and project, from the store. The session id
 /// alone is what the caller proved; the rest is looked up.
 pub fn resolve_agent(store: &Store, authority: &mut Authority) -> Option<String> {
@@ -127,12 +168,17 @@ pub fn resolve_agent(store: &Store, authority: &mut Authority) -> Option<String>
     }
 }
 
-/// What the caller may read: nothing is hidden from the person. An agent
-/// reads its project, unless its conversation has a scope the person gave
-/// (`chat_scopes`, company view §2): `company` reads everything, like the
-/// person; one iii cloud opened reads only what is shared now.
+/// What the caller may read: nothing is hidden from the person, nor from the
+/// person's conversations, whatever their scope; a conversation iii cloud
+/// opened reads only what is shared now. Any other agent reads its project.
 pub fn scope(ctx: &Ctx, authority: &mut Authority) -> Option<Scope> {
     match authority.origin {
+        Origin::Local if authority.actor.session_id.is_some() => authority
+            .actor
+            .activity_id
+            .as_deref()
+            .and_then(|session| chat_scope(&ctx.store, session))
+            .and_then(|chat| chat.reads(ctx)),
         Origin::Agent => {
             let from_store = resolve_agent(&ctx.store, authority);
             if let Some(chat) = authority
@@ -161,7 +207,9 @@ pub struct ChatScope {
 }
 
 impl ChatScope {
-    /// What an agent of this conversation reads.
+    /// What an agent of this conversation reads: a scope says what the
+    /// conversation is about and limits nothing, but what reaches iii cloud
+    /// is what the person shares.
     fn reads(&self, ctx: &Ctx) -> Option<Scope> {
         if self.created_by == "cloud" {
             let sharing = crate::config::current(&ctx.policy).federation.sharing;
@@ -170,20 +218,12 @@ impl ChatScope {
             } else {
                 Vec::new()
             };
-            return Some(match &self.project_id {
-                Some(project) if self.scope != "shared" => {
-                    Scope::project(shared.contains(project).then(|| project.clone()))
-                }
-                _ => Scope {
-                    project_id: None,
-                    projects: shared,
-                },
+            return Some(Scope {
+                project_id: None,
+                projects: shared,
             });
         }
-        match self.scope.as_str() {
-            "company" => None,
-            _ => Some(Scope::project(self.project_id.clone())),
-        }
+        None
     }
 }
 
