@@ -16,6 +16,8 @@ use super::context::{self, KIND, PROVIDER};
 
 /// Label of the kind: the only name that may leave the machine.
 pub const LABEL: &str = "Agent session";
+/// Label of a session another session started.
+pub const SUBAGENT_LABEL: &str = "Subagent";
 /// Attributes a record may carry (§3.2, C3).
 pub const ATTRIBUTES: [&str; 5] = [
     "harness",
@@ -180,10 +182,19 @@ pub fn build_record(session_id: &str, facts: &Facts, waiting: Waiting) -> Activi
         session_id,
         display_name(&facts.title),
     );
-    record.label = LABEL.to_owned();
-
     let creator = context::stored(&facts.metadata);
     let lineage = context::lineage(session_id, &creator);
+    // An activity id is `<namespace>:<provider>:<kind>:<external id>`.
+    let under_a_session = lineage
+        .parent_id
+        .as_deref()
+        .is_some_and(|parent| parent.split(':').nth(2) == Some(KIND));
+    record.label = if under_a_session {
+        SUBAGENT_LABEL
+    } else {
+        LABEL
+    }
+    .to_owned();
     record.parent_id = lineage.parent_id;
     record.root_id = Some(lineage.root_id);
     record.context = iii_activity::RecordContext {
@@ -371,6 +382,27 @@ mod tests {
         let name = display_name(&long);
         assert_eq!(name.chars().count(), 80);
         assert!(name.ends_with('…'));
+    }
+
+    #[test]
+    fn a_session_another_session_started_is_a_subagent() {
+        let mut child = facts("working", None);
+        child.metadata = json!({ "activity_context": {
+            "activity_id": "maquina-a:harness:agent.session:s_lead",
+            "root_activity_id": "maquina-a:harness:agent.session:s_lead",
+        } })
+        .as_object()
+        .cloned()
+        .unwrap();
+        assert_eq!(
+            build_record("s_child", &child, Waiting::default()).label,
+            "Subagent"
+        );
+        let root = facts("working", None);
+        assert_eq!(
+            build_record("s_lead", &root, Waiting::default()).label,
+            "Agent session"
+        );
     }
 
     #[test]
