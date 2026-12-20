@@ -107,19 +107,24 @@ impl Default for Vault {
 }
 
 impl Vault {
-    /// Whether `key` opens a stored value. A header without a key check
+    /// Whether `key` opens a value sealed here. A header without a key check
     /// (written before the header had one, or edited by hand) is checked
     /// this way, in memory, before its key is trusted. Any one value will
     /// do: each is authenticated, so a wrong key opens none, and one corrupt
-    /// record does not make the right key look wrong. `true` when nothing is
-    /// stored; an error when no stored value can even be read, since that
-    /// says nothing about the key.
+    /// record does not make the right key look wrong. A record whose value
+    /// another worker keeps (`backend`) has nothing sealed here and is
+    /// skipped. `true` when no value is sealed here, since none can be opened
+    /// with a wrong key; an error when values are sealed here but none can
+    /// even be read, since that says nothing about the key.
     pub fn opens_with(&self, key: &crate::crypto::MasterKey) -> Result<bool, SecretsError> {
-        if self.secrets.is_empty() {
-            return Ok(true);
-        }
+        let mut sealed_here = false;
         let mut readable = false;
-        for record in self.secrets.values() {
+        for record in self
+            .secrets
+            .values()
+            .filter(|record| record.backend.is_none())
+        {
+            sealed_here = true;
             let Ok(sealed) = record.sealed() else {
                 continue;
             };
@@ -128,12 +133,12 @@ impl Vault {
                 return Ok(true);
             }
         }
-        if readable {
-            Ok(false)
-        } else {
-            Err(SecretsError::vault(
-                "no value stored in this vault can be read to check the master key against",
-            ))
+        match (sealed_here, readable) {
+            (false, _) => Ok(true),
+            (true, true) => Ok(false),
+            (true, false) => Err(SecretsError::vault(
+                "no value sealed in this vault can be read to check the master key against",
+            )),
         }
     }
 

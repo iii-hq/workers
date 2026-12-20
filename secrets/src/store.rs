@@ -2208,6 +2208,95 @@ mod tests {
         );
     }
 
+    /// Drop the header's key check from the vault at `fx`, as a vault written
+    /// before it had one; the file's bytes afterwards.
+    fn drop_key_check(fx: &Fixture) -> Vec<u8> {
+        let path = fx.paths.vault_path();
+        let mut vault: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        vault.as_object_mut().unwrap().remove("key_check");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        std::fs::read(&path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_vault_of_remote_references_opens() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        for name in ["A", "B"] {
+            store
+                .set(name, &VALUE.into(), Some(vec!["w".into()]), None)
+                .await
+                .unwrap();
+        }
+        let before = drop_key_check(&fx);
+
+        // No value is sealed here, so none can check the key, and none can
+        // be opened with a wrong one: the vault opens, status writes nothing.
+        let reopened = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in);
+        reopened.set_backend(Some(keeper("vault-keeper"))).await;
+        let key = reopened.status().await.unwrap().key;
+        assert!(key.ok, "{key:?}");
+        assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+        // A write needs the key: it opens, and the key is recorded then.
+        reopened
+            .set("C", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fx.paths.vault_path()).unwrap()).unwrap();
+        assert!(raw["key_check"].is_string(), "{raw}");
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_mixed_vault_is_checked_against_its_sealed_values() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("REMOTE", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(None).await;
+        store
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let before = drop_key_check(&fx);
+        let path = fx.paths.vault_path();
+
+        // The right key opens the sealed value.
+        let right = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in.clone());
+        assert!(right.status().await.unwrap().key.ok);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Another key opens nothing sealed: refused, and not pinned.
+        let other = MasterKey::generate().unwrap().to_base64().to_string();
+        let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)))
+            .with_caller(stand_in.clone());
+        assert!(!wrong.status().await.unwrap().key.ok);
+        assert_eq!(
+            wrong.resolve("LOCAL", Some("w")).await.unwrap_err().code,
+            codes::KEY_MISMATCH
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Its only sealed value unreadable: still the vault's fault, though a
+        // remote reference sits beside it.
+        let mut vault: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        vault["secrets"]["LOCAL"]["nonce"] = serde_json::json!("AAAA");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        let unreadable = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in);
+        assert!(!unreadable.status().await.unwrap().key.ok);
+        assert_eq!(
+            unreadable
+                .set("C", &VALUE.into(), None, None)
+                .await
+                .unwrap_err()
+                .code,
+            codes::VAULT_ERROR
+        );
+    }
+
     #[tokio::test]
     async fn a_lost_key_of_an_unchecked_vault_is_missing_and_never_replaced() {
         let fx = fixture();
