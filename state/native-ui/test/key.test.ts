@@ -304,16 +304,18 @@ describe('who listens', () => {
     expect(words(host).join(' ')).not.toContain('harness')
   })
 
-  it('is nobody yet, and nothing at all when the worker cannot tell', async () => {
+  it('claims of nobody only what was looked at, and nothing when the worker cannot tell', async () => {
     const { host } = await open()
     expect(host.findAll('who-listens')).toHaveLength(1)
-    expect(words(host)).toContain('Nobody yet')
+    expect(words(host, 'no-listeners')).toEqual([
+      'No function observes its changes, or the calls that write it. One that reads it now and then is not seen here.',
+    ])
 
     const fake = acme()
     fake.listeners = null
     const older = await open({ fake })
     expect(older.host.findAll('who-listens')).toHaveLength(0)
-    expect(words(older.host)).not.toContain('Nobody yet')
+    expect(older.host.findAll('no-listeners')).toHaveLength(0)
   })
 
   it('is cut when they are many, and read again when the app comes back', async () => {
@@ -321,13 +323,20 @@ describe('who listens', () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => ({ target: `w${i}::react`, worker: `w${i}`, exact: true }))
     fake.listeners = { 'orders/4801': many(240) }
-    const { host } = await open({ fake })
+    const follow = (args: Json) => (args as Any).actions.findIndex((a: Any) => a.label === 'Follow the scope live')
+    const { host } = await open({ fake, ui: { actionMenu: follow } })
     expect(rows(host)).toHaveLength(10)
     expect(host.prop('more-listeners', 'text')).toBe('And 230 more')
     fake.listeners = { 'orders/4801': many(1) }
     await host.env({ visible: false })
     await host.env({ visible: true })
     expect(rows(host)).toEqual([['w0::react', undefined]])
+    // And when the person comes back from another page of the app.
+    fake.listeners = { 'orders/4801': many(2) }
+    await host.press('more')
+    expect(host.deck.map((card) => card.name)).toEqual(['key', 'live'])
+    await host.back()
+    expect(rows(host)).toHaveLength(2)
     // What was known and cannot be told any more is not shown as true.
     fake.listeners = null
     await host.env({ visible: false })

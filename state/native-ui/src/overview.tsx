@@ -8,7 +8,6 @@ import {
   createMemo,
   createSignal,
   For,
-  iii,
   ListRow,
   Row,
   Show,
@@ -19,6 +18,7 @@ import { pins, pinsReady } from './device'
 import { draftList } from './editor'
 import { rateText } from './feed'
 import { beat, feed, live, pages } from './live'
+import { go } from './nav'
 import type { Pin } from './pins'
 import { Heading } from './ui'
 
@@ -37,12 +37,12 @@ export function Overview() {
     }
     return out.map((row) => before.find((old) => old.length === row.length && old.every((p, i) => p === row[i])) ?? row)
   }, [])
-  const open = (pin: Pin) => () => void iii.nav.push('key', { scope: pin.scope, key: pin.key })
+  const open = (pin: Pin) => () => go('key', { scope: pin.scope, key: pin.key })
   return (
     <Column gap={20} padding={16}>
       <For each={draftList()}>
         {(draft) => (
-          <Card tone="attention" onPress={() => void iii.nav.push('key', { scope: draft.scope, key: draft.key })}>
+          <Card tone="attention" onPress={() => go('key', { scope: draft.scope, key: draft.key })}>
             <Text testTag="unsaved" role="strong" maxLines={1} overflow="middle">
               {`Changes to ${draft.key} are not saved`}
             </Text>
@@ -55,7 +55,7 @@ export function Overview() {
       <Column gap={12}>
         <Heading title="PINNED">
           <Show when={pins().length}>
-            <Button testTag="pins-edit" small kind="ghost" onPress={() => void iii.nav.push('pins')}>
+            <Button testTag="pins-edit" small kind="ghost" onPress={() => go('pins')}>
               Edit
             </Button>
           </Show>
@@ -119,13 +119,13 @@ export function Activity() {
             title="Live"
             subtitle={live() ? 'Every write, as it happens' : 'Not listening right now'}
             chevron
-            onPress={() => void iii.nav.push('live')}
+            onPress={() => go('live')}
           />
         </Column>
       }
     >
       {(now) => (
-        <Card testTag="activity" gap={12} onPress={() => void iii.nav.push('live')}>
+        <Card testTag="activity" gap={12} onPress={() => go('live')}>
           <Row align="center" justify="spaceBetween" gap={12}>
             <Text testTag="rate" role="strong">
               {rate()}

@@ -27,6 +27,7 @@ import {
 import { count, plural } from '../format'
 import { KeysList } from '../keys'
 import { beat, feed, groups, live, loadScopes, MAX_GROUPED, scopes, scopesError, useLive } from '../live'
+import { go } from '../nav'
 import { Overview } from '../overview'
 import { KeyPanel } from '../panel'
 import { byActivity, type ScopeRow, scopeRows } from '../rows'
@@ -81,8 +82,8 @@ export function RootPage() {
     const now = live() ? 'live' : iii.env.online ? 'not live' : 'offline'
     return list ? [plural(list.length, 'scope'), ...(wide() ? [plural(tally(), 'key')] : []), now].join(' · ') : now
   }
-  const search = () => void iii.nav.push('search')
-  const create = () => void iii.nav.push('new')
+  const search = () => go('search')
+  const create = () => go('new')
   return (
     <Page
       title="State"
@@ -121,7 +122,7 @@ function CompactHome() {
   })
   const press = (row: ScopeRow) => {
     if (row.scope === null) toggle(row.key)
-    else void iii.nav.push('scope', { scope: row.scope })
+    else go('scope', { scope: row.scope })
   }
   return (
     <List
@@ -289,7 +290,7 @@ function ScopeColumns(props: { scope: string }) {
             testTag="open-scope"
             icon={data.table() ? 'table-2' : 'maximize-2'}
             label={data.table() ? 'Open as a table' : 'Open the scope'}
-            onPress={() => void iii.nav.push('scope', { scope: props.scope })}
+            onPress={() => go('scope', { scope: props.scope })}
           />
         </Row>
         <Divider />

@@ -197,6 +197,10 @@ describe('the pinned keys', () => {
       expect(words(one.host)).toContain('1 function may react to this. Turn it on?')
       const both = await start({ fake: on(acme(), sure('web::reload'), may, may), storage: flag })
       expect(both.host.prop('pin-flag', 'detail')).toBe('1 function reacts to this, 2 more may')
+      // Of a list cut short, what is in it.
+      const all = Array.from({ length: 250 }, (_, i) => sure(`w${i}::react`))
+      const cut = await start({ fake: on(acme(), ...all), storage: flag })
+      expect(cut.host.prop('pin-flag', 'detail')).toBe('At least 100 functions react to this')
     })
 
     it('asks about who began to listen after the card was drawn', async () => {

@@ -14,7 +14,6 @@ import {
   EmptyState,
   For,
   Icon,
-  iii,
   List,
   ListRow,
   Page,
@@ -28,6 +27,7 @@ import {
 import { MAX_ROWS, rateText } from '../feed'
 import { count, plural } from '../format'
 import { beat, beatSoon, feed, live, useLive } from '../live'
+import { go } from '../nav'
 import { type ChangeRow, changeRows } from '../rows'
 
 /** Scopes offered as a filter: the most active ones. */
@@ -72,7 +72,7 @@ export function LivePage() {
     [],
     { equals: (a, b) => a.length === b.length && a.every((name, i) => name === b[i]) },
   )
-  const open = (row: ChangeRow) => void iii.nav.push('key', { scope: row.scope, key: row.name })
+  const open = (row: ChangeRow) => go('key', { scope: row.scope, key: row.name })
   return (
     <Page title="Live" subtitle={live() ? 'Every change, as it happens' : 'Not listening right now'}>
       <Column gap={12} padding={[16, 16, 8, 16]}>

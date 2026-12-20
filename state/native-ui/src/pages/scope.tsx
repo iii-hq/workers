@@ -19,6 +19,7 @@ import { exportRows } from '../export'
 import { plural } from '../format'
 import { KeysList } from '../keys'
 import { stale, useLive } from '../live'
+import { go } from '../nav'
 import { KeyPanel } from '../panel'
 import { useScope } from '../scope'
 import { tableLine } from '../shape'
@@ -41,12 +42,12 @@ export function ScopePage() {
   }
   const pick = (key: string | null) => {
     if (wide()) setPicked(key)
-    else if (key !== null) void iii.nav.push('key', { scope, key })
+    else if (key !== null) go('key', { scope, key })
   }
   const turn = () => {
     setView(scope, { as: asTable() ? 'list' : 'table' })
   }
-  const create = () => void iii.nav.push('new', { scope })
+  const create = () => go('new', { scope })
   const line = () => {
     if (!data.loaded()) return 'State'
     return asTable() ? tableLine(data.shape(), data.entries().length, data.total()) : plural(data.total(), 'key')
@@ -63,7 +64,7 @@ export function ScopePage() {
       },
       { label: 'Columns', icon: 'columns-3', on: asTable(), run: () => setColumns(true) },
       { label: 'New key', icon: 'plus', on: true, run: create },
-      { label: 'Follow it live', icon: 'activity', on: true, run: () => void iii.nav.push('live', { scope }) },
+      { label: 'Follow it live', icon: 'activity', on: true, run: () => go('live', { scope }) },
       { label: 'Export what is shown', icon: 'download', on: data.entries().length > 0, run: () => void save() },
     ].filter((action) => action.on)
     const at = await iii.ui.actionMenu(anchor ?? null, {

@@ -31,6 +31,7 @@ import { count, plural, sizeText } from './format'
 import { hasUnsafeNumber, type Json, pathText } from './json'
 import { hintsFor, type Neighbours } from './kinds'
 import { pages } from './live'
+import { go } from './nav'
 import { writeLine } from './rows'
 import { Failed, Loading, Nothing } from './ui'
 import { useWatchers } from './watchers'
@@ -395,8 +396,9 @@ export function WhoListens(props: { editor: Editor }) {
           <For
             each={known().list.slice(0, MAX_LISTENERS)}
             fallback={
-              <Text role="small" tone="secondary" padding={[8, 0]}>
-                Nobody yet
+              <Text testTag="no-listeners" role="small" tone="secondary" padding={[8, 0]}>
+                No function observes its changes, or the calls that write it. One that reads it now and then is not seen
+                here.
               </Text>
             }
           >
@@ -441,7 +443,7 @@ export async function keyMenu(anchor: NodeRef | null, editor: Editor, gone: () =
     { label: pinned ? 'Unpin' : 'Pin', icon: pinned ? 'pin-off' : 'pin', run: () => togglePin(scope, key) },
     { label: 'Copy the value', icon: 'copy', run: () => copyValue(editor) },
     { label: 'Copy the key', icon: 'key', run: () => void iii.clipboard.writeText(key) },
-    { label: 'Follow the scope live', icon: 'activity', run: () => void iii.nav.push('live', { scope }) },
+    { label: 'Follow the scope live', icon: 'activity', run: () => go('live', { scope }) },
     { label: 'Delete', icon: 'trash-2', destructive: true, run: () => void deleteKey(editor, gone) },
   ]
   const at = await iii.ui.actionMenu(anchor, {
