@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use iii_activity::channel::{
     CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, DeliverRequest, DeliverTo,
-    WithdrawRequest,
+    LinkRequest, WithdrawRequest,
 };
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -92,6 +92,9 @@ async fn rig(pair_ok: bool) -> Rig {
         "/api/users.info" => Response::json(
             json!({ "ok": true, "user": { "name": "ana.s", "profile": { "display_name": "ana" } } }),
         ),
+        "/api/chat.getPermalink" => Response::json(
+            json!({ "ok": true, "permalink": "https://acme.slack.com/archives/D1/p71" }),
+        ),
         "/api/conversations.replies" => Response::json(json!({ "ok": true, "messages": [] })),
         _ => Response::json(json!({ "ok": true })),
     })
@@ -134,7 +137,9 @@ async fn rig(pair_ok: bool) -> Rig {
             }),
             "control-plane::channels::reply" => {
                 let applied = data["sender"]["id"] == PAIRED && data["sender"]["verified"] == true;
-                Ok(if applied {
+                Ok(if data["item_ref"] == "r_notify" {
+                    json!({ "result": "refused", "reason": "level" })
+                } else if applied {
                     json!({ "result": "applied" })
                 } else {
                     json!({ "result": "refused", "reason": "not_paired" })
@@ -292,6 +297,7 @@ async fn withdrawing_takes_the_buttons_away_and_says_where() {
             item_ref: "r_1".into(),
             outcome: "approved".into(),
             resolved_in: "console".into(),
+            answer: None,
         },
     )
     .await
@@ -301,7 +307,7 @@ async fn withdrawing_takes_the_buttons_away_and_says_where() {
     assert_eq!(update["channel"], "D1");
     assert_eq!(update["ts"], "100.1");
     let shown = serde_json::to_string(&update["blocks"]).unwrap();
-    assert!(shown.contains("Approved in the Console."), "{shown}");
+    assert!(shown.contains("Approved on the Console."), "{shown}");
     assert!(!shown.contains("actions"), "no buttons are left");
     assert!(rig.stored("channel:item:r_1").is_none());
     // A second withdraw has nothing left to edit.
@@ -311,6 +317,7 @@ async fn withdrawing_takes_the_buttons_away_and_says_where() {
             item_ref: "r_1".into(),
             outcome: "closed".into(),
             resolved_in: "console".into(),
+            answer: None,
         },
     )
     .await
@@ -396,7 +403,7 @@ async fn an_option_button_answers_with_that_option() {
     slack::dispatch::process_interaction(&rig.deps, click("UANA", "iii_option_1", "r_2")).await;
     let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
     assert_eq!(reply["action_id"], "answer");
-    assert_eq!(reply["input"], json!({ "option": "dev" }));
+    assert_eq!(reply["input"], json!({ "option_index": 1 }));
     assert_eq!(reply["sender"], json!({ "id": PAIRED, "verified": true }));
 }
 
@@ -422,7 +429,10 @@ async fn a_text_reply_in_the_items_thread_answers_it_and_starts_no_turn() {
     let posts = rig.slack_calls("chat.postMessage");
     let last = posts.last().unwrap();
     assert_eq!(last["thread_ts"], "100.1");
-    assert!(last["text"].as_str().unwrap().contains("Only the person"));
+    assert_eq!(
+        last["text"],
+        "Only the owner of this machine can answer. Nothing was approved."
+    );
 }
 
 #[tokio::test]
@@ -449,7 +459,12 @@ async fn the_buttons_of_a_session_thread_follow_the_paired_person() {
         rig.stored("cb:c_2").is_some(),
         "the buttons stay for the right person"
     );
-    assert_eq!(rig.slack_calls("chat.postEphemeral")[0]["user"], "UBOB");
+    let told = &rig.slack_calls("chat.postEphemeral")[0];
+    assert_eq!(told["user"], "UBOB");
+    assert_eq!(
+        told["text"],
+        "Only the owner of this machine can answer. Nothing was approved."
+    );
     slack::dispatch::process_interaction(&rig.deps, click("UANA", "slack_approve", "c_2")).await;
     assert_eq!(rig.calls_of("approval::resolve").len(), 2);
 }
@@ -514,7 +529,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     ));
     channel::register(&iii, &deps);
     let mut seen = HashMap::new();
-    while seen.len() < 2 {
+    while seen.len() < 4 {
         let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("registered")
@@ -526,5 +541,135 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     assert_eq!(manifest["pairing"], "dm");
     assert_eq!(manifest["withdraw"], "slack::attention::withdraw");
     assert!(seen.contains_key("slack::attention::withdraw"));
+    assert_eq!(manifest["status"], "slack::attention::status");
+    assert_eq!(manifest["link"], "slack::origin::link");
+    assert!(seen.contains_key("slack::attention::status"));
+    assert!(seen.contains_key("slack::origin::link"));
     iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
+    let rig = rig(true).await;
+    channel::deliver(&rig.deps, approval("r_1")).await;
+    channel::withdraw(
+        &rig.deps,
+        WithdrawRequest {
+            item_ref: "r_1".into(),
+            outcome: "approved".into(),
+            resolved_in: "slack".into(),
+            answer: None,
+        },
+    )
+    .await
+    .unwrap();
+    channel::deliver(&rig.deps, question("r_2")).await;
+    channel::withdraw(
+        &rig.deps,
+        WithdrawRequest {
+            item_ref: "r_2".into(),
+            outcome: "answered".into(),
+            resolved_in: "slack".into(),
+            answer: Some("dev".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let updates = rig.slack_calls("chat.update");
+    assert!(
+        serde_json::to_string(&updates[0]["blocks"])
+            .unwrap()
+            .contains("Approved by you.")
+    );
+    assert!(
+        serde_json::to_string(&updates[1]["blocks"])
+            .unwrap()
+            .contains("You answered dev.")
+    );
+}
+
+#[tokio::test]
+async fn at_the_notify_level_a_question_has_no_text_no_buttons_and_a_reply_says_how_to_turn_answers_on()
+ {
+    let rig = rig(true).await;
+    let mut request = question("r_notify");
+    request.item.question = None;
+    request.item.actions = vec![];
+    assert!(channel::deliver(&rig.deps, request).await.delivered);
+    let posted = &rig.slack_calls("chat.postMessage")[0];
+    let shown = serde_json::to_string(&posted["blocks"]).unwrap();
+    assert!(
+        shown.contains("in my-app asks you something. Answer it on Work laptop or in iii cloud."),
+        "{shown}"
+    );
+    assert!(!shown.contains("\"actions\""));
+
+    slack::dispatch::process_event(&rig.deps, message("UANA", "dev", "100.2", Some("100.1"))).await;
+    let posts = rig.slack_calls("chat.postMessage");
+    assert_eq!(
+        posts.last().unwrap()["text"],
+        "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels."
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_wait_and_a_test_are_delivered_without_buttons() {
+    let rig = rig(true).await;
+    let mut wait = approval("r_t");
+    wait.item.kind = "terminal_wait".into();
+    wait.item.who = "Claude Code".into();
+    wait.item.function_id = None;
+    wait.item.actions = vec![];
+    assert!(channel::deliver(&rig.deps, wait).await.delivered);
+    let mut test = approval("r_x");
+    test.item.kind = "test".into();
+    test.item.actions = vec![];
+    assert!(channel::deliver(&rig.deps, test).await.delivered);
+    let posts = rig.slack_calls("chat.postMessage");
+    let first = serde_json::to_string(&posts[0]["blocks"]).unwrap();
+    assert!(
+        first.contains("Claude Code")
+            && first.contains("waits for you in a terminal on Work laptop")
+    );
+    let second = serde_json::to_string(&posts[1]["blocks"]).unwrap();
+    assert!(second.contains("A test from Work laptop.") && second.contains("come back to it"));
+    assert!(!first.contains("\"actions\"") && !second.contains("\"actions\""));
+}
+
+#[tokio::test]
+async fn status_names_the_workspace_and_link_gives_the_threads_permalink() {
+    let rig = rig(true).await;
+    *rig.deps.identity.write().await = Some(slack::deps::Identity {
+        team: Some("Acme".into()),
+        ..Default::default()
+    });
+    let status = channel::status(&rig.deps).await;
+    assert_eq!(
+        (status.ready, status.account.as_deref()),
+        (true, Some("Acme"))
+    );
+
+    slack::dispatch::process_event(&rig.deps, message("UANA", "fix the build", "7.1", None)).await;
+    settle().await;
+    let reference = slack::turn::origin_ref(Some("T1"), "D1", "7.1");
+    let linked = channel::link(
+        &rig.deps,
+        LinkRequest {
+            origin_ref: reference,
+        },
+    )
+    .await;
+    assert_eq!(
+        linked.url.as_deref(),
+        Some("https://acme.slack.com/archives/D1/p71")
+    );
+    assert_eq!(rig.slack_calls("chat.getPermalink")[0]["message_ts"], "7.1");
+    let unknown = channel::link(
+        &rig.deps,
+        LinkRequest {
+            origin_ref: "0".repeat(32),
+        },
+    )
+    .await;
+    assert_eq!(unknown.url, None);
 }
