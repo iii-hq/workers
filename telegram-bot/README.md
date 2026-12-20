@@ -144,6 +144,51 @@ Persisted at `./data/configuration/telegram-bot.yaml` when using the default fs 
 
 Final assistant messages are rendered as Telegram HTML (LLM markdown converted to bold, code, links, lists). Live streaming edits stay plain text until finalization to avoid broken partial markup.
 
+## Attention channel
+
+The worker is a channel for the control plane's "needs you" (an approval or a
+question that waits for the person). It registers
+`telegram-bot::attention::deliver` and `telegram-bot::attention::withdraw`
+(callable only by the control plane), with the channel manifest in the first
+one's metadata. The channel id is `telegram` (label "Telegram", pairing by
+private message): that is the id the control plane, `started_from` and the
+Console use, while the functions keep this worker's `telegram-bot::` prefix.
+
+- **Pairing.** The person asks the control plane for a code (`iii-XXXX-XXXX`) and
+  sends it to the bot in a private chat. A private message that carries a code is
+  never a harness turn: the worker calls `control-plane::channels::pair` with the
+  sender Telegram reported, `from.id`, and a label (`@username`, else the first
+  name), and answers with the machine's name, or says the code did not work and
+  where to get another. A code in a group is not a pairing.
+- **Delivery.** `deliver` sends a message to the private chat with the paired
+  person (the chat id is their `from.id`), with an inline keyboard whose
+  `callback_data` is `i:<action>:<item_ref>` (`a` approve, `d` deny, `x` dismiss,
+  `o<n>` the question's n-th option). Telegram caps `callback_data` at 64 bytes:
+  an item whose reference does not fit is refused with `item_ref_too_long`, never
+  cut. The message shows only what the control plane's item carries: the machine,
+  the project (or "Other work"), the kind's label, the function id of an approval,
+  and the question's text and options when the channel is set to answer.
+- **Answers.** A button press, or a text message that replies to the item's
+  message (`reply_to_message`), goes to `control-plane::channels::reply` with the
+  sender's `from.id` and `verified: true`. When it is refused, the person gets a
+  short note that names nothing of the item.
+- **Withdrawal.** `withdraw` edits the message to "Approved in the Console.",
+  "Answered in Slack.", and so on, and takes the keyboard away.
+- **Webhook needs its secret.** `from.id` proves who wrote only when the update
+  came from Telegram. With the `webhook` adapter, `updates.webhook.config.secret`
+  is mandatory for the channel: without it `deliver` answers
+  `webhook_secret_required`, a pairing code is not read (the bot says why) and a
+  press on an item's button is not an answer. Long polling needs nothing more.
+- **Session chats.** Once a person is paired, the approval buttons in the chats of
+  harness sessions (`a:`, `d:`, `w:`) accept only that person (the sender of the
+  last accepted pairing, refreshed by every `deliver`); unpaired, they accept
+  anyone, as before. Unpairing in the Console does not reach the worker, so the
+  buttons stay tied to the last paired person until a new pairing. An approval
+  resolved somewhere else already edits its prompt and removes its buttons.
+- **Where sessions come from.** The `harness::send` that opens a session carries
+  `iii.started_from=telegram` and `iii.started_from.ref`, the first 16 bytes of
+  the SHA-256 of `chat:{id}` as 32 hex characters.
+
 ## Trace correlation
 
 Telegram ingress and the observer handlers share OpenTelemetry baggage so the console can group traces by session and turn:

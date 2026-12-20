@@ -23,6 +23,12 @@ pub struct TelegramUpdate {
 pub struct TelegramMessage {
     pub message_id: i64,
     pub chat: TelegramChat,
+    /// Who wrote it (absent on some channel posts).
+    #[serde(default)]
+    pub from: Option<TelegramUser>,
+    /// The message this one answers.
+    #[serde(default)]
+    pub reply_to_message: Option<Box<TelegramMessage>>,
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]
@@ -55,6 +61,9 @@ pub struct TelegramVoice {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TelegramChat {
     pub id: i64,
+    /// `private`, `group`, `supergroup` or `channel`.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -70,6 +79,10 @@ pub struct TelegramCallbackQuery {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TelegramUser {
     pub id: i64,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub first_name: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
