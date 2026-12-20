@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MINUTE, SECOND } from '../src/model/time'
 import { at, NOW } from './data'
-import { app, type Cron, called, cron, FAILED, INVENTORY_RUNS, read } from './fake'
+import { app, type Cron, called, cron, FAILED, INVENTORY_RUNS, read, runs } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -58,23 +58,50 @@ describe('a saved schedule', () => {
   })
 
   it('a run started now is seen running, then as the last bar', async () => {
-    await schedule({ id: 'inventory' })
+    const world = cron()
+    await schedule({ id: 'inventory' }, world)
     await host.press('run')
     const run = { id: 'n'.repeat(32), status: 'running', started_at: NOW }
-    const tell = (r: object) =>
-      host.emitObserved('cron::on-run', { schedule_id: 'inventory', name: 'Sync inventory', run: r } as never)
+    const tell = (r: Record<string, unknown>) => runs(host, world, 'inventory', r)
     await tell(run)
     expect(visible('running')).toBe(true)
     expect(host.find('schedule').props?.subtitle).toBe('Running · Made by hand')
     await tell({ ...run, status: 'ok', took_ms: 900 })
     expect(visible('running')).toBe(false)
     // The events said it all: nothing was read again.
+    await host.tick(10 * SECOND)
     for (const fn of ['cron::runs::list', 'cron::schedules::get', 'cron::schedules::list']) {
       expect(called(host, fn), fn).toHaveLength(1)
     }
     expect(read(host, 'history')[1]).toBe('47 of 48 passed')
     await host.select('bars', 47)
     expect(read(host, 'run-card').slice(0, 3)).toEqual(['Passed', '0.9 s', 'Asked for by hand. Usually takes 1.2 s.'])
+  })
+
+  it('why one failed is read after its event, once for a burst, and only for the schedule on screen', async () => {
+    const world = cron()
+    await schedule({ id: 'inventory' }, world)
+    const fail = (id: string, n: number) =>
+      runs(host, world, id, {
+        id: `x${n}`.padEnd(32, '0'),
+        status: 'failed',
+        started_at: NOW + n,
+        took_ms: 5,
+        error: `reason ${n}`,
+      })
+    for (let n = 0; n < 10; n++) await fail('backup', n)
+    await host.tick(5 * SECOND)
+    expect(called(host, 'cron::runs::list')).toHaveLength(1)
+    for (let n = 0; n < 10; n++) await fail('inventory', n)
+    await host.select('bars', 47)
+    expect(read(host, 'run-card').slice(0, 3)).toEqual(['Failed', 'under 0.1 s', 'Reading why…'])
+    await host.tick(SECOND)
+    expect(read(host, 'run-card').slice(0, 3)).toEqual(['Failed', 'under 0.1 s', 'reason 9.'])
+    expect(called(host, 'cron::runs::list')).toEqual([
+      { id: 'inventory', limit: 60 },
+      { id: 'inventory', limit: 60 },
+    ])
+    expect(called(host, 'cron::schedules::list')).toHaveLength(1)
   })
 
   it('the next three, with what starts then', async () => {
@@ -233,6 +260,19 @@ describe('the tracks, and the column beside them', () => {
     host = await app(world, { ...options, env: { windowClass: 'wide' } })
     await host.mount('root')
   }
+  it('one that cannot run says why beside the axis', async () => {
+    const broken = {
+      broken: 'no expression',
+      enabled: false,
+      next_at: undefined,
+      revision: undefined,
+      target: undefined,
+    }
+    await wide(cron({ over: { backup: broken } }))
+    await host.select('tracks', 'backup', null)
+    expect(read(host, 'beside')).toEqual(expect.arrayContaining(['This schedule can’t run', 'no expression']))
+    expect(visible('run')).toBe(false)
+  })
   it('every schedule on today’s hours, and the one that runs next', async () => {
     await wide()
     expect(host.find('cron').props?.subtitle).toBe('Friday 18 December · 9 schedules · São Paulo time')
@@ -268,14 +308,11 @@ describe('the tracks, and the column beside them', () => {
   })
 
   it('a failure while it is open turns its mark red at once', async () => {
-    await wide()
+    const world = cron()
+    await wide(world)
     const run = { id: 'z'.repeat(32), scheduled_at: at(0, 14, 30), started_at: at(0, 14, 30) }
     await host.tick(4 * MINUTE)
-    await host.emitObserved('cron::on-run', {
-      schedule_id: 'inventory',
-      name: 'Sync inventory',
-      run: { ...run, status: 'failed', took_ms: 5 },
-    })
+    await runs(host, world, 'inventory', { ...run, status: 'failed', took_ms: 5 })
     const tracks = host.prop('tracks', 'tracks') as { id: string; marks: { at: number; state?: string }[] }[]
     const marks = tracks.find((t) => t.id === 'inventory')?.marks.filter((m) => m.at === at(0, 14, 30))
     expect(marks).toEqual([{ id: run.id, at: at(0, 14, 30), state: 'failed' }])

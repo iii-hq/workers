@@ -9,6 +9,7 @@
 
 import {
   type Accessor,
+  createContext,
   createEffect,
   createMemo,
   createRoot,
@@ -17,6 +18,7 @@ import {
   type JsonObject,
   onCleanup,
   untrack,
+  useContext,
 } from '@iii-dev/native-ui'
 import {
   type Listing,
@@ -30,11 +32,11 @@ import {
   type Schedule,
   type Window,
 } from './model/api'
-import { isSpent, nextOf, withMark, withRun } from './model/fires'
+import { isSpent, nextOf, withMark, withReason, withRun } from './model/fires'
 import { huesOf } from './model/hues'
 import { withRunIn } from './model/runs'
 import { type Clock, HOUR, midnight, SECOND, UTC } from './model/time'
-import { isDense, why } from './model/words'
+import { isDense, isUntold, why } from './model/words'
 
 export const FN = {
   list: 'cron::schedules::list',
@@ -51,6 +53,19 @@ export const FN = {
   onRun: 'cron::on-run',
   onChanged: 'cron::on-schedule-changed',
 } as const
+
+/** Whether the calling view is on screen: not under another page. Widgets always are. */
+export const OnScreen = createContext<Accessor<boolean>>(() => true)
+/** The pages open now, the one on top last. */
+const [pages, setPages] = createSignal<readonly symbol[]>([])
+
+/** In a page: whether it is the one on top. */
+export function usePlace(): Accessor<boolean> {
+  const me = Symbol()
+  setPages((all) => [...all, me])
+  onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
+  return () => pages()[pages().length - 1] === me
+}
 
 const [listing, setListing] = createSignal<Listing | null>(null)
 const [loadError, setLoadError] = createSignal('')
@@ -237,48 +252,103 @@ export function useWindow(
 
 // ── Runs ────────────────────────────────────────────────────────────────────
 
+/** Between two reads of why runs went wrong, for a schedule that keeps failing. */
+const REST = 10 * SECOND
+
+/** Calls `read` soon after it is asked to: once for all the times it was asked meanwhile, and only on screen. */
+function useSoon(read: () => void): () => void {
+  const onScreen = useContext(OnScreen)
+  const [asked, setAsked] = createSignal(false)
+  let last = Number.NEGATIVE_INFINITY
+  createEffect(() => {
+    if (!asked() || !onScreen()) return
+    const timer = setTimeout(
+      () => {
+        last = Date.now()
+        setAsked(false)
+        read()
+      },
+      Math.max(SECOND, last + REST - Date.now()),
+    )
+    onCleanup(() => clearTimeout(timer))
+  })
+  return () => setAsked(true)
+}
+
 /** A schedule's newest runs while the calling scope lives. */
 export function useRuns(
   id: Accessor<string | null>,
   limit: number,
-): { runs: Accessor<Runs | null>; error: Accessor<string>; latest: Accessor<Run | null> } {
+): { runs: Accessor<Runs | null>; error: Accessor<string> } {
   const [runs, setRuns] = createSignal<Runs | null>(null)
   const [error, setError] = createSignal('')
-  const [latest, setLatest] = createSignal<Run | null>(null)
-  // A run changes the schedule, not its id: what the event carries is enough.
+  // A run changes the schedule, not its id: most of what it did comes with its event.
   const stable = createMemo(id)
+  const [again, setAgain] = createSignal(0)
+  const askWhy = useSoon(() => setAgain((n) => n + 1))
   let mine = 0
   let shown: string | null = null
+  /** The events since a question that is not answered yet: the answer may be from before them. */
+  let heard: Run[] | null = null
   createEffect(() => {
     const of = stable()
     const v = version()
+    again()
     const turn = ++mine
     if (of !== shown) {
       setRuns(null)
       shown = of
     }
     if (!of || !v) return
+    heard = []
     iii.call(FN.runs, { id: of, limit }, { timeoutMs: 15_000 }).then(
       (raw) => {
         if (turn !== mine) return
-        setRuns(readRuns(raw))
+        setRuns((heard ?? []).reduce(withRunIn, readRuns(raw)))
+        heard = null
         setError('')
       },
-      (e: unknown) => turn === mine && setError(why(e)),
+      (e: unknown) => {
+        if (turn !== mine) return
+        setError(why(e))
+        if (untrack(runs)?.runs.some(isUntold)) askWhy()
+      },
     )
   })
   const add = (event: RunEvent) => {
     if (event.scheduleId !== untrack(stable)) return
+    heard?.push(event.run)
     const current = untrack(runs)
     if (current) setRuns(withRunIn(current, event.run))
-    setLatest(event.run)
+    if (isUntold(event.run)) askWhy()
   }
   runHandlers.add(add)
   onCleanup(() => {
     mine++
     runHandlers.delete(add)
   })
-  return { runs, error, latest }
+  return { runs, error }
+}
+
+/** In a view that says why the latest runs went wrong: what their events left out, read for all of them at once. */
+export function useReasons(): void {
+  const untold = createMemo(() => listing()?.schedules.some((s) => s.saved?.last && isUntold(s.saved.last)) ?? false)
+  const askWhy = useSoon(() => {
+    void read(FN.list, {})
+      .then(
+        (raw) => {
+          const told = new Map(readListing(raw).schedules.map((s) => [s.id, s.saved?.last]))
+          setListing((l) => l && { ...l, schedules: l.schedules.map((s) => withReason(s, told.get(s.id))) })
+        },
+        // The failure is on screen without its reason meanwhile.
+        () => undefined,
+      )
+      // Another one went wrong meanwhile, or it could not be read.
+      .then(() => untrack(untold) && askWhy())
+  })
+  createEffect(() => {
+    if (untold()) askWhy()
+  })
 }
 
 // ── Failures that were opened ───────────────────────────────────────────────

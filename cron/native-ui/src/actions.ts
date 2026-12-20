@@ -37,6 +37,9 @@ export async function resume(s: Schedule): Promise<void> {
   if (await act(`resume ${nameOf(s)}`, FN.resume, { id: s.id })) toast(`${nameOf(s)} runs again`)
 }
 
+/** One that cannot run is deleted too: there is nothing else to do with it. */
+export const canDelete = (s: Schedule): boolean => canSave() && (s.saved !== null || s.broken !== null)
+
 /** Resolves true when it is gone. */
 export async function remove(s: Schedule): Promise<boolean> {
   const sure = await iii.ui.confirm({
@@ -83,9 +86,9 @@ export async function scheduleMenu(s: Schedule, anchor: NodeRef | null): Promise
       ['Run now', 'circle-play', () => runNow(s)],
       s.enabled ? ['Pause', 'pause', () => pause(s)] : ['Resume', 'play', () => resume(s)],
       ['Edit', 'pencil', () => iii.nav.push('new', { id: s.id })],
-      ['Delete', 'trash-2', () => remove(s), true],
     )
   }
+  if (canDelete(s)) items.push(['Delete', 'trash-2', () => remove(s), true])
   const choice = await iii.ui.actionMenu(anchor, {
     title: nameOf(s),
     subtitle: s.expression,

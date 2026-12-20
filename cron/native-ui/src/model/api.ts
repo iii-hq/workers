@@ -68,7 +68,8 @@ export interface Run {
   startedAt: number | null
   tookMs: number | null
   error: string | null
-  sessionId: string | null
+  /** Known from its event, which never says why a run went wrong: `error` is still to be read. */
+  brief: boolean
   late: boolean
   /** How many fires it stands for. */
   count: number
@@ -109,6 +110,8 @@ export interface Schedule {
   failed: number
   dropped: number
   filtered: boolean
+  /** Why a saved one cannot run. Nothing else of it counts: it can only be deleted. */
+  broken: string | null
   saved: Saved | null
 }
 
@@ -192,7 +195,7 @@ export function readRun(v: unknown): Run | null {
     startedAt: num(o.started_at),
     tookMs: num(o.took_ms),
     error: str(o.error),
-    sessionId: str(o.session_id),
+    brief: false,
     late: o.late === true,
     count: num(o.count) ?? 1,
     until: num(o.until),
@@ -202,9 +205,10 @@ export function readRun(v: unknown): Run | null {
 export function readSchedule(v: unknown): Schedule | null {
   const o = obj(v)
   const id = str(o?.id)
-  const expression = str(o?.expression)
+  const broken = str(o?.broken)
+  const expression = str(o?.expression) ?? (broken ? '' : null)
   const origin = among(o?.origin, ['saved', 'code', 'chat'] as const)
-  if (!o || !id || !expression || !origin) return null
+  if (!o || !id || expression === null || !origin) return null
   const owner = obj(o.owner)
   const revision = num(o.revision)
   return {
@@ -229,6 +233,7 @@ export function readSchedule(v: unknown): Schedule | null {
     failed: num(o.failed) ?? 0,
     dropped: num(o.dropped) ?? 0,
     filtered: o.filtered === true,
+    broken,
     saved:
       origin !== 'saved' || revision === null
         ? null
@@ -396,5 +401,5 @@ export function readRunEvent(v: unknown): RunEvent | null {
   const o = obj(v)
   const scheduleId = str(o?.schedule_id)
   const run = readRun(o?.run)
-  return scheduleId && run ? { scheduleId, run } : null
+  return scheduleId && run ? { scheduleId, run: { ...run, brief: true } } : null
 }

@@ -32,14 +32,26 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { pause, remove, resume, runNow } from '../actions'
-import { type Preview, readPreview, readSchedule, type Schedule } from '../model/api'
-import { nextOf } from '../model/fires'
+import { canDelete, pause, remove, resume, runNow } from '../actions'
+import { type Preview, type Run, readPreview, readSchedule, type Schedule } from '../model/api'
+import { momentOf, nextOf } from '../model/fires'
 import { keyOf } from '../model/hues'
 import { barsOf, lateText, storyOf } from '../model/runs'
 import { dateText, daysAway, dayText, grouped, MINUTE, tookText, whenText } from '../model/time'
-import { cadenceOf, doesOf, isBad, isDense, nameOf, ownerOf, toneOf, why } from '../model/words'
-import { canSave, clock, FN, hues, listing, markSeen, now, read, schedule, toast, useCron, useRuns } from '../store'
+import {
+  cadenceOf,
+  doesOf,
+  isBad,
+  isDense,
+  isUntold,
+  nameOf,
+  noteOf,
+  ownerOf,
+  stateOf,
+  toneOf,
+  why,
+} from '../model/words'
+import { canSave, clock, FN, hues, listing, markSeen, now, read, schedule, toast, useRuns } from '../store'
 import { barHue, Fact, originText, Section, Until, Waiting } from '../ui'
 
 const copy = (text: string, said: string) => {
@@ -49,19 +61,7 @@ const copy = (text: string, said: string) => {
   )
 }
 
-const stateText = (s: Schedule) =>
-  s.enabled
-    ? s.nextAt === null
-      ? 'Ended'
-      : (s.saved?.running ?? 0) > 0
-        ? 'Running'
-        : 'Active'
-    : s.saved
-      ? 'Paused'
-      : 'Its worker is away'
-
 export function SchedulePage(props: { params: JsonObject }) {
-  useCron()
   const page = usePage()
   const id = String(props.params.id ?? '')
   // One in code gets a new id when its worker comes back: it is the same schedule still.
@@ -77,8 +77,8 @@ export function SchedulePage(props: { params: JsonObject }) {
     const items: [string, string, () => unknown, boolean?][] = [
       ['Copy its id', 'copy', () => copy(s.id, 'Copied the id')],
     ]
-    if (s.saved && canSave()) {
-      items.unshift(['Edit', 'pencil', () => iii.nav.push('new', { id: s.id })])
+    if (s.saved && canSave()) items.unshift(['Edit', 'pencil', () => iii.nav.push('new', { id: s.id })])
+    if (canDelete(s)) {
       items.push([
         'Delete',
         'trash-2',
@@ -98,7 +98,7 @@ export function SchedulePage(props: { params: JsonObject }) {
     <Page
       testTag="schedule"
       title={found() ? nameOf(found() as Schedule) : 'Schedule'}
-      subtitle={found() ? `${stateText(found() as Schedule)} · ${ownerOf(found() as Schedule)}` : null}
+      subtitle={found() ? `${stateOf(found() as Schedule)} · ${ownerOf(found() as Schedule)}` : null}
       actions={
         <IconButton
           testTag="schedule-menu"
@@ -134,7 +134,9 @@ export function SchedulePage(props: { params: JsonObject }) {
         }
       >
         <Scroll weight={1}>
-          <View schedule={found() as Schedule} run={typeof props.params.run === 'string' ? props.params.run : null} />
+          <Show when={!found()?.broken} fallback={<Broken schedule={found() as Schedule} />}>
+            <View schedule={found() as Schedule} run={typeof props.params.run === 'string' ? props.params.run : null} />
+          </Show>
         </Scroll>
       </Show>
     </Page>
@@ -149,7 +151,7 @@ export function Beside(props: { schedule: Schedule; opened: boolean }) {
         <Row gap={8}>
           <StatusDot hue={hues().get(props.schedule.id)} tone="ink" />
           <Text role="small" tone="muted" weight={1} maxLines={1}>
-            {`${ownerOf(props.schedule)} · ${stateText(props.schedule)}`}
+            {`${ownerOf(props.schedule)} · ${stateOf(props.schedule)}`}
           </Text>
           <IconButton
             testTag="beside-open"
@@ -164,7 +166,26 @@ export function Beside(props: { schedule: Schedule; opened: boolean }) {
       <Show when={props.schedule.saved}>
         <Buttons schedule={props.schedule} small />
       </Show>
-      <View schedule={props.schedule} run={null} compact opened={props.opened} />
+      <Show when={!props.schedule.broken} fallback={<Broken schedule={props.schedule} compact />}>
+        <View schedule={props.schedule} run={null} compact opened={props.opened} />
+      </Show>
+    </Column>
+  )
+}
+
+/** What is stored for it is no schedule: why, and the way out. */
+function Broken(props: { schedule: Schedule; compact?: boolean }) {
+  return (
+    <Column padding={props.compact ? 0 : 16}>
+      <Card tone="danger" gap={8} testTag="broken">
+        <Text role="strong">This schedule can’t run</Text>
+        <Text tone="secondary" selectable>
+          {props.schedule.broken ?? ''}
+        </Text>
+        <Text role="small" tone="muted">
+          Something other than this cron worker wrote it, or a newer version did. It stays as it is until it is deleted.
+        </Text>
+      </Card>
     </Column>
   )
 }
@@ -441,10 +462,12 @@ function RunCard(props: { schedule: Schedule; bars: ReturnType<typeof barsOf>; i
 function ByHour(props: { schedule: Schedule }) {
   const { runs, error } = useRuns(() => props.schedule.id, 20)
   const hours = () => [...(runs()?.hours ?? [])].slice(0, 24).reverse()
-  const bad = () => runs()?.runs.find((r) => isBad(r.status))
+  const failures = () => (runs()?.runs ?? []).filter((r) => isBad(r.status))
+  /** The last one whose reason is known, while a later one's is being read. */
+  const bad = () => failures().find((r) => !isUntold(r)) ?? failures()[0]
   createEffect(() => {
-    const last = bad()
-    if (last) markSeen(props.schedule.id, last.scheduledAt ?? last.startedAt ?? 0)
+    const [last] = failures()
+    if (last) markSeen(props.schedule.id, momentOf(last))
   })
   const failed = () => hours().reduce((n, h) => n + h.failed, 0)
   return (
@@ -473,9 +496,9 @@ function ByHour(props: { schedule: Schedule }) {
       </Show>
       <Show when={bad()}>
         <Card tone="danger" gap={6} testTag="last-bad">
-          <Text role="strong">{`Failed at ${whenText(clock(), bad()?.scheduledAt ?? 0, now()).replace(/^Today at /, '')}`}</Text>
+          <Text role="strong">{`Failed at ${whenText(clock(), momentOf(bad() as Run), now()).replace(/^Today at /, '')}`}</Text>
           <Text tone="secondary" selectable maxLines={8}>
-            {bad()?.error ?? 'It answered with an error and no reason.'}
+            {noteOf(bad() as Run, clock())}
           </Text>
         </Card>
       </Show>
@@ -523,7 +546,7 @@ function NextThree(props: { schedule: Schedule; compact?: boolean }) {
     <Section title="NEXT" testTag="next">
       <Show
         when={fires().length}
-        fallback={<Text tone="muted">{s().enabled ? 'Nothing left to run.' : `${stateText(s())}: nothing runs.`}</Text>}
+        fallback={<Text tone="muted">{s().enabled ? 'Nothing left to run.' : `${stateOf(s())}: nothing runs.`}</Text>}
       >
         <Show
           when={!props.compact}

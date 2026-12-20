@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SECOND } from '../src/model/time'
 import { at, NOW } from './data'
-import { app, type Cron, called, cron, FAILED, read } from './fake'
+import { app, type Cron, called, cron, FAILED, read, runs } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -131,22 +131,116 @@ describe('a failure', () => {
     const storage = Object.fromEntries(host.storage)
     expect(storage).toEqual({ seen: { inventory: at(0, 11, 30) } })
     host.dispose()
-    await board(cron(), { storage })
+    const world = cron()
+    await board(world, { storage })
     expect(visible('failures')).toBe(false)
     // Another one is news.
-    await host.emitObserved('cron::on-run', {
-      schedule_id: 'inventory',
-      name: 'Sync inventory',
-      run: {
-        id: 'b'.repeat(32),
-        status: 'failed',
-        scheduled_at: at(0, 14, 15),
-        started_at: at(0, 14, 15),
-        took_ms: 9,
-        error: 'no stock',
-      },
-    })
+    const failed = { status: 'failed', scheduled_at: at(0, 14, 15), started_at: at(0, 14, 15), took_ms: 9 }
+    await runs(host, world, 'inventory', { ...failed, id: 'b'.repeat(32), error: 'no stock' })
+    expect(read(host, 'failures')).toEqual(['Sync inventory failed at 14:15'])
+    await host.tick(SECOND)
     expect(read(host, 'failures')).toEqual(['Sync inventory failed at 14:15', 'no stock'])
+  })
+})
+
+describe('why a run failed', () => {
+  const fail = (world: Cron, id: string, n: number) =>
+    runs(host, world, id, {
+      id: `${id}${n}x`.padEnd(32, '0'),
+      status: 'failed',
+      started_at: host.clock + n / 100,
+      took_ms: 9,
+      error: `reason ${n} of ${id}`,
+    })
+  const lists = () => called(host, 'cron::schedules::list').length
+
+  it('is read once for a burst of them', async () => {
+    const world = cron()
+    await board(world)
+    for (let n = 0; n < 20; n++) await fail(world, n % 2 ? 'backup' : 'cleanup', n)
+    expect(lists()).toBe(1)
+    await host.tick(SECOND)
+    expect(lists()).toBe(2)
+    expect(read(host, 'failures')).toEqual(expect.arrayContaining(['reason 19 of backup', 'reason 18 of cleanup']))
+    expect(called(host, 'cron::schedules::fires')).toHaveLength(1)
+    await host.tick(60 * SECOND)
+    expect(lists()).toBe(2)
+  })
+
+  it('each one counts as it comes, before the clock on screen moves', async () => {
+    const world = cron()
+    await board(world)
+    for (const n of [1, 2, 3]) {
+      await host.tick(SECOND)
+      await fail(world, 'backup', n)
+      const [first] = read(host, 'failures')
+      expect(first).toBe(`Back up Postgres failed ${n > 1 ? `${n} times, last ` : ''}at 14:26:${48 + n}`)
+    }
+  })
+
+  it('is read every ten seconds at most for one that fails all the time', async () => {
+    const world = cron({ over: { backup: { per_day: 86_400 } } })
+    await board(world)
+    for (let n = 0; n < 35; n++) {
+      await fail(world, 'backup', n)
+      await host.tick(SECOND)
+      if (n > 1)
+        expect(
+          read(host, 'failures').some((text) => text.startsWith('reason')),
+          String(n),
+        ).toBe(true)
+    }
+    expect(lists()).toBe(5)
+  })
+
+  it('is not read under another page, and is when that one closes', async () => {
+    const world = cron()
+    await board(world)
+    await host.press('next-open')
+    const asked = called(host, 'cron::runs::list').length
+    await fail(world, 'backup', 1)
+    await host.tick(10 * SECOND)
+    expect([lists(), called(host, 'cron::runs::list').length]).toEqual([1, asked])
+    await host.back()
+    await host.tick(SECOND)
+    expect(lists()).toBe(2)
+    expect(read(host, 'failures')).toContain('reason 1 of backup')
+  })
+
+  it('one that cannot be read is a failure all the same', async () => {
+    const world = cron()
+    await board(world)
+    world.broken['cron::schedules::list'] = new HostError('TIMEOUT', 'no answer')
+    await fail(world, 'backup', 1)
+    await host.tick(SECOND)
+    expect(lists()).toBe(2)
+    expect(read(host, 'failures')).toContain('Back up Postgres failed at 14:26:48')
+    expect(read(host, 'failures')).not.toContain('reason 1 of backup')
+    world.broken = {}
+    await host.tick(10 * SECOND)
+    expect(lists()).toBe(3)
+    expect(read(host, 'failures')).toContain('reason 1 of backup')
+  })
+})
+
+describe('a record that is no schedule', () => {
+  it('is shown as it is, and can only be deleted', async () => {
+    const broken = { broken: 'unknown field `colour`', enabled: false, next_at: undefined, revision: undefined }
+    const world = cron({ over: { cleanup: { ...broken, target: undefined, per_day: 0, expression: '' } } })
+    const picks = [1]
+    await board(world, { ui: { actionMenu: () => picks.shift() ?? -1, confirm: () => true } })
+    const row = rows().find((r) => r.title === 'Nightly cleanup')
+    expect(row?.detail).toBe('Can’t run: unknown field `colour`')
+    await host.itemPress('board', row?.key ?? '')
+    expect(read(host, 'broken').slice(0, 2)).toEqual(['This schedule can’t run', 'unknown field `colour`'])
+    for (const tag of ['run', 'pause', 'words', 'history']) expect(visible(tag)).toBe(false)
+    await host.press('schedule-menu')
+    expect((host.menus.at(-1) as { actions: { label: string }[] }).actions.map((a) => a.label)).toEqual([
+      'Copy its id',
+      'Delete',
+    ])
+    expect(world.ids).not.toContain('cleanup')
+    expect(host.deck).toHaveLength(1)
   })
 })
 

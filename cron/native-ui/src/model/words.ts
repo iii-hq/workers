@@ -29,6 +29,14 @@ export function nameOf(s: Schedule): string {
   return s.origin === 'chat' ? 'A chat’s schedule' : 'Unnamed schedule'
 }
 
+/** Whether its fires run, in a word or two. */
+export function stateOf(s: Schedule): string {
+  if (s.broken) return 'Can’t run'
+  if (!s.enabled) return s.origin === 'saved' ? 'Paused' : 'Its worker is away'
+  if (s.nextAt === null) return 'Ended'
+  return s.saved?.running ? 'Running' : 'Active'
+}
+
 export function ownerOf(s: Schedule): string {
   const { kind, name } = s.owner
   if (kind === 'worker') return name ? `${name} worker` : 'A worker'
@@ -125,10 +133,14 @@ export const toneOf = (status: RunStatus): Tone =>
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1).replace(/\.$/, '')
 
+/** It went wrong, and why is still to be read. */
+export const isUntold = (run: Run): boolean => run.brief && isBad(run.status)
+
 /** Why a run did not go well, or how it went, in a sentence or two. */
 export function noteOf(run: Run, clock: Clock): string {
   const times =
     run.count > 1 && run.until !== null ? ` (${count(run.count, 'time')}, until ${stamp(clock, run.until)})` : ''
+  if (isUntold(run) && !run.error) return 'Reading why…'
   switch (run.status) {
     case 'blocked':
       return `The agent that made this schedule may not make this call any more: ${run.error ?? 'the harness refused it'}. Nothing was called.`

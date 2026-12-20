@@ -4,11 +4,13 @@ import {
   type Accessor,
   Button,
   Column,
+  type Component,
   Countdown,
   EmptyState,
   type Hue,
   iii,
   type JSX,
+  type JsonObject,
   Row,
   Show,
   Spinner,
@@ -18,7 +20,17 @@ import {
 } from '@iii-dev/native-ui'
 import type { Schedule } from './model/api'
 import { type Clock, daysAway, whenText, zoneText } from './model/time'
-import { canSave, listing, load, loadError, now } from './store'
+import { canSave, listing, load, loadError, now, OnScreen, useCron, usePlace } from './store'
+
+/** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
+export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
+  useCron()
+  return (
+    <OnScreen.Provider value={usePlace()}>
+      <View params={props.params} />
+    </OnScreen.Provider>
+  )
+}
 
 /** A small heading over a part of a page, with a few words at its end. */
 export function Section(props: { title: string; aside?: string | null; testTag?: string; children?: JSX.Element }) {

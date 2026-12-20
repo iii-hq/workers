@@ -8,7 +8,7 @@ import type { Hue } from '@iii-dev/native-ui'
 import type { Fires, Listing, Schedule, Window } from './api'
 import { countIn, firstIn, momentOf, nextOf, rarestFirst, togetherIn } from './fires'
 import { type Clock, count, DAY, dateText, daysAway, dayText, midnight, parts, WEEKDAYS } from './time'
-import { detailOf, isBad, isDense, nameOf } from './words'
+import { detailOf, isBad, isDense, nameOf, stateOf } from './words'
 
 /** More fires than this of one schedule in a section are one row and a count. */
 export const REPEATS = 4
@@ -72,8 +72,7 @@ function waitFrom(s: Schedule, f: Fires | undefined, at: number, clock: Clock): 
 const farDay = (clock: Clock, at: number, now: number) =>
   at - now < 6 * DAY ? `${WEEKDAYS[parts(clock, at).weekday]} ${parts(clock, at).day}` : dateText(clock, at, now)
 
-const idleText = (s: Schedule) =>
-  s.enabled ? 'Ended: nothing left to run' : s.origin === 'saved' ? 'Paused' : 'Its worker is away'
+const idleText = (s: Schedule) => (s.enabled ? 'Ended: nothing left to run' : stateOf(s))
 
 export function departures(
   listing: Listing,
@@ -193,7 +192,7 @@ export function departures(
         at: null,
         ids: [s.id],
         title: nameOf(s),
-        detail: `${idleText(s)} · ${detailOf(s, clock, now)}`,
+        detail: s.broken ? `${stateOf(s)}: ${s.broken}` : `${idleText(s)} · ${detailOf(s, clock, now)}`,
         hue: hues.get(s.id) ?? 'none',
         together: false,
       })),
@@ -257,8 +256,9 @@ export function failures(
   for (const schedule of listing.schedules) {
     if (!schedule.saved) continue
     const unseen = seen[schedule.id] ?? 0
+    // A run is never ahead of the time: `now` may be behind it.
     const marks = (window.fires.get(schedule.id)?.marks ?? []).filter(
-      (m) => isBad(m.status) && m.at > unseen && m.at > now - DAY && m.at <= now,
+      (m) => isBad(m.status) && m.at > unseen && m.at > now - DAY,
     )
     const latest = marks.reduce<(typeof marks)[number] | null>((a, b) => (a && a.at >= b.at ? a : b), null)
     if (latest) {

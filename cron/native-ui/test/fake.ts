@@ -54,6 +54,15 @@ export function cron(more: Partial<Cron> = {}): Cron {
   }
 }
 
+/** A run happens: the worker knows all of it, and its event says only ids, times and states. */
+export async function runs(host: TestHost, world: Cron, id: string, run: Json): Promise<void> {
+  const before = (world.runs[id]?.runs ?? []) as Json[]
+  world.runs[id] = { ...world.runs[id], runs: [run, ...before.filter((r) => r.id !== run.id)] }
+  if (run.status !== 'running') world.over[id] = { ...world.over[id], last: run }
+  const { error: _, session_id: __, ...news } = run
+  await host.emitObserved('cron::on-run', { schedule_id: id, run: news } as never)
+}
+
 const notFound = (id: unknown) => new HostError('SCHEDULE_NOT_FOUND', `there is no saved schedule '${id}'`)
 
 /** The app over `world`, at 14:26:48 on Friday 18 December 2026, in São Paulo. */

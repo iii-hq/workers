@@ -31,14 +31,13 @@ import { moved, whenOf } from '../model/sentence'
 import { WEEKDAYS } from '../model/time'
 import { type Cell, cellOf, HOURS, offAtFirst, week, weekWindow } from '../model/week'
 import { nameOf } from '../model/words'
-import { canSave, clock, hues, listing, now, useCron, useWindow } from '../store'
+import { canSave, clock, hues, listing, now, useWindow } from '../store'
 import { isWide, Waiting, zoneLine } from '../ui'
 
 /** Switches for this many schedules; the ones past it stay on. */
 const CHIPS = 40
 
 export function WeekPage() {
-  useCron()
   const { window, error } = useWindow(() => (listing() ? weekWindow(clock(), now()) : null), 200)
   /** What the person turned; the others are as they start. */
   const [turned, setTurned] = createSignal<ReadonlyMap<string, boolean>>(new Map())

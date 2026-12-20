@@ -14,15 +14,16 @@ import { NewPage } from './pages/new'
 import { RootPage } from './pages/root'
 import { SchedulePage } from './pages/schedule'
 import { WeekPage } from './pages/week'
+import { screen } from './ui'
 import { day, last, next, soon, today } from './widgets'
 
 defineApp({
   catalog: 5,
   pages: {
-    root: RootPage,
-    schedule: SchedulePage,
-    week: WeekPage,
-    new: { component: NewPage, modal: true },
+    root: screen(RootPage),
+    schedule: screen(SchedulePage),
+    week: screen(WeekPage),
+    new: { component: screen(NewPage), modal: true },
   },
   // In the gallery's order.
   widgets: { next, today, soon, last, day },

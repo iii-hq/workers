@@ -36,7 +36,7 @@ import { boardWindow, departures, type Failure, failures, type Next, withText } 
 import { LIVE_MINUTES, liveBars } from '../model/runs'
 import { grouped, MINUTE, SECOND } from '../model/time'
 import { cadenceOf, detailOf, nameOf, stamp } from '../model/words'
-import { canSave, clock, hues, listing, load, now, schedule, seen, useWindow } from '../store'
+import { canSave, clock, hues, listing, load, now, schedule, seen, useReasons, useWindow } from '../store'
 import { Moment, Waiting } from '../ui'
 
 /** More failures than this are a count until asked for. */
@@ -270,6 +270,7 @@ function LiveRow(props: { schedule: Schedule; window: Window }) {
 
 /** The runs that went wrong and nobody opened. */
 function Failures(props: { window: Window }) {
+  useReasons()
   const [all, setAll] = createSignal(false)
   const list = createMemo(() => {
     const l = listing()

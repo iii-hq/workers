@@ -115,10 +115,14 @@ export function lateText(ms: number | null): string | null {
     : `Starts about ${tookText(ms)} late`
 }
 
-/** The answer after a run started, changed or ended. */
+/** Runs kept of a schedule that is followed for hours: as many as one answer brings at most. */
+const MOST = 200
+
+/** The answer after a run started, changed or ended. What was read of it stands: an event says less. */
 export function withRunIn(answer: Runs, run: Run): Runs {
   const at = answer.runs.findIndex((r) => r.id === run.id)
-  if (at < 0) return { ...answer, runs: [run, ...answer.runs] }
+  if (at < 0) return { ...answer, runs: [run, ...answer.runs].slice(0, MOST) }
+  if (run.brief && !answer.runs[at].brief && answer.runs[at].status === run.status) return answer
   return { ...answer, runs: answer.runs.map((r, i) => (i === at ? run : r)) }
 }
 

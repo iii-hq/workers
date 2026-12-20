@@ -17,13 +17,12 @@ import type { Schedule } from '../model/api'
 import { count, MONTH_NAMES, parts, WEEKDAY_NAMES } from '../model/time'
 import { ZOOMS, type Zoom } from '../model/tracks'
 import { doesOf, nameOf, ownerOf } from '../model/words'
-import { clock, listing, load, now, restore, useCron } from '../store'
+import { clock, listing, load, now, restore } from '../store'
 import { isWide, StoreNotice, zoneLine } from '../ui'
 import { Axis, setZoom, zoom } from './axis'
 import { Board } from './board'
 
 export function RootPage() {
-  useCron()
   void restore()
   const [searching, setSearching] = createSignal(false)
   const [query, setQuery] = createSignal('')

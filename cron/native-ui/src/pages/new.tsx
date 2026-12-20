@@ -58,7 +58,7 @@ import {
 } from '../model/sentence'
 import { dateText, listText, parts, spanText, two, WEEKDAY_NAMES, WEEKDAYS, whenText, zoneText } from '../model/time'
 import { nameOf, why } from '../model/words'
-import { canSave, clock, FN, listing, load, read, schedule, toast, useCron, viewerZone } from '../store'
+import { canSave, clock, FN, listing, load, read, schedule, toast, viewerZone } from '../store'
 import { cantSave, Section, Waiting } from '../ui'
 
 const FUNCTION = /^[A-Za-z0-9_.-]+(::[A-Za-z0-9_.-]+)+$/
@@ -66,7 +66,6 @@ const PREVIEWS = 5
 const sentenceCase = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export function NewPage(props: { params: JsonObject }) {
-  useCron()
   const id = typeof props.params.id === 'string' ? props.params.id : null
   const [editing, setEditing] = createSignal<Schedule | null>(null)
   const [error, setError] = createSignal('')

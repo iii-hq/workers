@@ -388,6 +388,8 @@ it needs a newer one.
 
 Times are the device's, from the `clock` the functions answer. The app
 follows `cron::on-run` and `cron::on-schedule-changed` while it is on screen.
+They do not say why a run failed: the app reads it for the view on top, once
+for the failures of one second, and every ten seconds at most.
 
 For hot reload, run `pnpm --dir cron/native-ui watch` and start the worker
 with `III_CRON_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir cron/native-ui

@@ -1,7 +1,7 @@
 /** Questions about the fires of a window: how many, which is next, what starts in the same second. */
 
 import type { Fires, Run, RunEvent, Schedule, Window } from './api'
-import { isBad, isFrequent, nameOf } from './words'
+import { isBad, isDense, isFrequent, isUntold, nameOf } from './words'
 
 /** The fires of a band's stretch inside `from` (included) to `to` (not): how many, and the first. */
 function inBand(span: { from: number; to: number }, every: number, from: number, to: number): [number, number | null] {
@@ -92,12 +92,21 @@ export function withRun(schedule: Schedule, event: RunEvent): Schedule {
     return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, running: saved.running + 1 } }
   }
   const ran = run.startedAt !== null
+  // One that fails every few seconds keeps the reason that was read until the next is.
+  const error = isDense(schedule) && isUntold(run) && saved.last && isBad(saved.last.status) ? saved.last.error : null
   return {
     ...schedule,
     failed: schedule.failed + (isBad(run.status) ? 1 : 0),
     dropped: schedule.dropped + (ran ? 0 : run.count),
-    saved: { ...saved, last: run, running: Math.max(0, saved.running - (ran ? 1 : 0)) },
+    saved: { ...saved, last: error ? { ...run, error } : run, running: Math.max(0, saved.running - (ran ? 1 : 0)) },
   }
+}
+
+/** The schedule with what was read of its last run, unless a later one ended meanwhile. */
+export function withReason(schedule: Schedule, read: Run | null | undefined): Schedule {
+  const { saved } = schedule
+  if (!saved?.last?.brief || !read || momentOf(read) < momentOf(saved.last)) return schedule
+  return { ...schedule, saved: { ...saved, last: read } }
 }
 
 /** The window after the event: a mark appears, changes, or goes when the run ended well. */

@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SECOND } from '../src/model/time'
 import { at, NOW } from './data'
-import { app, type Cron, called, cron, read } from './fake'
+import { app, type Cron, called, cron, read, runs } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -160,13 +160,16 @@ describe('last run', () => {
   })
 
   it('is run from Home, and turns as the run ends', async () => {
-    await home('last', 'L', { schedule: 'inventory' }, cron({ over: { inventory: { last: last('ok') } } }))
+    const world = cron({ over: { inventory: { last: last('ok') } } })
+    await home('last', 'L', { schedule: 'inventory' }, world)
     await host.press('last-run')
     expect(called(host, 'cron::schedules::run')).toEqual([{ id: 'inventory' }])
     const run = last('failed', { id: 'q'.repeat(32), scheduled_at: undefined, started_at: NOW, error: 'no stock' })
-    await host.emitObserved('cron::on-run', { schedule_id: 'inventory', name: 'Sync inventory', run } as never)
+    await runs(host, world, 'inventory', run)
     expect(read(host, 'last-headline')).toEqual(['Failed after 1.2 s'])
     expect(frame('last').tone).toBe('danger')
+    await host.tick(SECOND)
+    expect(read(host, 'last-note')).toEqual(['no stock.'])
   })
 
   it('none yet, or none saved', async () => {

@@ -36,7 +36,7 @@ import { momentOf } from './model/fires'
 import { barsOf, storyOf } from './model/runs'
 import { count, tookText, whenText } from './model/time'
 import { dialMarks, leftToday, tracks, zoomWindow } from './model/tracks'
-import { cadenceOf, detailOf, isBad, nameOf, toneOf, wentText } from './model/words'
+import { cadenceOf, detailOf, isBad, nameOf, stateOf, toneOf, wentText } from './model/words'
 import {
   canSave,
   clock,
@@ -137,7 +137,7 @@ function NextView() {
                   : of()?.enabled
                     ? cadenceOf(of() as Schedule, clock(), now())
                     : of()
-                      ? 'Paused'
+                      ? stateOf(of() as Schedule)
                       : 'Nothing is scheduled'
               }
             />
