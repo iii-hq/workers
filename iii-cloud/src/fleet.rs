@@ -35,6 +35,7 @@ pub const HISTORY_FN: &str = "control-plane::federation::history";
 pub const BUDGETS_FN: &str = "control-plane::federation::budgets";
 pub const EXECUTE_FN: &str = "control-plane::remote::execute";
 pub const CHANGED_FN: &str = "control-plane::on-federation-changed";
+pub const OTHERS_FN: &str = "control-plane::federation::others";
 pub const CHAT_KEYS_FN: &str = "control-plane::federation::chat_keys";
 /// The control plane's private event with frames sealed for the browsers.
 pub const CHAT_FRAMES_FN: &str = "control-plane::on-chat-frames";
@@ -101,6 +102,10 @@ struct Inner {
     failures: u32,
     /// The newest browser key list from the stream that the control plane has not taken yet.
     chat_keys: Option<Value>,
+    /// The newest count of the person's other machines the control plane has not taken yet.
+    others: Option<Value>,
+    /// The control plane may still show counts from this link: zeros must reach it once.
+    others_shown: bool,
     /// Sealed frames waiting for iii cloud, with when they came. Held in memory only.
     frames: VecDeque<(Instant, Value)>,
     /// A task is sending `frames`.
@@ -152,6 +157,17 @@ impl Fleet {
         }
         inner.state = state;
         inner.error = error;
+    }
+
+    /// The link is gone (sharing off, signed out, removed): the control plane must stop showing
+    /// the other machines' counts.
+    fn reset_others(&self) {
+        let mut inner = self.inner();
+        if inner.others_shown {
+            inner.others = Some(json!({ "machines": 0, "needing_you": 0 }));
+        } else {
+            inner.others = None;
+        }
     }
 
     fn stop_stream(&self) {
@@ -252,6 +268,11 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 /// One pass: read what the control plane says about sharing, and make iii cloud agree.
 pub async fn reconcile(ctx: &Arc<Ctx>) {
+    pass(ctx).await;
+    give_others(ctx).await;
+}
+
+async fn pass(ctx: &Arc<Ctx>) {
     let get = match ctx.plat.call(GET_FN, json!({})).await {
         Ok(get) => get,
         Err(e) => {
@@ -324,6 +345,7 @@ fn settle(ctx: &Ctx, fail: Fail) {
     match fail {
         Fail::SignedOut => {
             ctx.fleet.stop_stream();
+            ctx.fleet.reset_others();
             let was = {
                 let mut inner = ctx.fleet.inner();
                 inner.linked = false;
@@ -347,6 +369,7 @@ fn settle(ctx: &Ctx, fail: Fail) {
 /// iii cloud has no such machine any more: stop, and do not enroll again until sharing is turned off.
 fn removed(ctx: &Ctx) {
     ctx.fleet.stop_stream();
+    ctx.fleet.reset_others();
     {
         let mut inner = ctx.fleet.inner();
         inner.linked = false;
@@ -379,6 +402,7 @@ fn removed(ctx: &Ctx) {
 /// Sharing is off: what iii cloud has of this machine goes, when it is reachable.
 async fn unshare(ctx: &Arc<Ctx>, get: &Value) -> Result<(), Fail> {
     ctx.fleet.stop_stream();
+    ctx.fleet.reset_others();
     {
         let mut inner = ctx.fleet.inner();
         inner.linked = false;
@@ -729,6 +753,18 @@ async fn on_event(ctx: &Arc<Ctx>, machine_id: &str, event: SseEvent) {
                 give_budgets(ctx, allowance).await;
             }
         }
+        "others" => {
+            let count = |k: &str| event.data.get(k).and_then(Value::as_u64);
+            if let (Some(machines), Some(needing_you)) = (count("machines"), count("needing_you")) {
+                {
+                    let mut inner = ctx.fleet.inner();
+                    inner.others =
+                        Some(json!({ "machines": machines, "needing_you": needing_you }));
+                    inner.others_shown = true;
+                }
+                give_others(ctx).await;
+            }
+        }
         "chat_keys" => {
             let keys = event.data.get("keys").filter(|k| k.is_array()).cloned();
             if let Some(keys) = keys {
@@ -738,6 +774,23 @@ async fn on_event(ctx: &Arc<Ctx>, machine_id: &str, event: SseEvent) {
             }
         }
         _ => {}
+    }
+}
+
+/// Hand the other machines' counts to the control plane; kept for the next pass when it is away.
+async fn give_others(ctx: &Ctx) {
+    let Some(counts) = ctx.fleet.inner().others.clone() else {
+        return;
+    };
+    match ctx.plat.call(OTHERS_FN, counts.clone()).await {
+        Ok(_) => {
+            let mut inner = ctx.fleet.inner();
+            if inner.others.as_ref() == Some(&counts) {
+                inner.others = None;
+                inner.others_shown = counts["machines"] != 0 || counts["needing_you"] != 0;
+            }
+        }
+        Err(e) => tracing::debug!(code = %e.code, "control plane did not take the other machines"),
     }
 }
 
@@ -771,8 +824,11 @@ async fn give_chat_keys(ctx: &Ctx) {
 /// send them. Without a link, or signed out, they are dropped. Only counts and codes are logged:
 /// `enc` and `ct` are never read here.
 pub fn on_chat_frames(ctx: &Arc<Ctx>, input: &Value) {
+    // The observer gets the payload wrapped as `{input: {frames}, function_id, ...}`.
     let frames = input
-        .get("frames")
+        .get("input")
+        .and_then(|i| i.get("frames"))
+        .or_else(|| input.get("frames"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
@@ -960,6 +1016,7 @@ pub fn status(ctx: &Ctx) -> MachineStatus {
         pending.push("history_deletion".to_string());
     }
     MachineStatus {
+        url: ctx.cloud_url_now(),
         state: inner.state,
         machine_id: record.machine_id,
         last_push_at: inner.last_push_at.clone(),

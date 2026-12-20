@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use iii_activity::{
-    ActivityRecord, CommandRequest, CommandResponse, ExecutionContext, Handlers, KindManifest,
-    ObservedState, Origin, ProviderManifest, ProviderRuntime, SnapshotPage, StartRequest,
-    StartResponse, with_context,
+    ActivityRecord, CommandRequest, CommandResponse, CommandStatus, ExecutionContext, Handlers,
+    KindManifest, MessageRequest, MessageResponse, ObservedState, Origin, ProviderManifest,
+    ProviderRuntime, SnapshotPage, StartRequest, StartResponse, with_context,
 };
 use iii_sdk::{Error, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
@@ -34,6 +34,7 @@ struct World {
     runtime: ProviderRuntime,
     held: Arc<Mutex<Vec<ActivityRecord>>>,
     starts: Arc<Mutex<Vec<Started>>>,
+    messages: Arc<Mutex<Vec<MessageRequest>>>,
     _provider: Arc<IIIClient>,
 }
 
@@ -66,7 +67,8 @@ async fn world() -> Option<World> {
     let provider = connect(&engine.url, "harness-provider").await;
     let held: Arc<Mutex<Vec<ActivityRecord>>> = Arc::default();
     let starts: Arc<Mutex<Vec<Started>>> = Arc::default();
-    let (snapshot, seen) = (held.clone(), starts.clone());
+    let messages: Arc<Mutex<Vec<MessageRequest>>> = Arc::default();
+    let (snapshot, seen, said) = (held.clone(), starts.clone(), messages.clone());
     let manifest = ProviderManifest::new("harness", "1.0.0")
         .kind(
             KindManifest::new("agent.session", "Agent session")
@@ -85,6 +87,15 @@ async fn world() -> Option<World> {
         }
     })
     .command(|_: CommandRequest| async { Ok::<_, Error>(CommandResponse::completed()) })
+    .message(move |request: MessageRequest| {
+        said.lock().unwrap().push(request);
+        async {
+            Ok::<_, Error>(MessageResponse {
+                status: CommandStatus::Completed,
+                reason: None,
+            })
+        }
+    })
     .start(move |request: StartRequest| {
         let no_model = request.input["message"] == "no-model";
         let external = request
@@ -124,6 +135,7 @@ async fn world() -> Option<World> {
         runtime,
         held,
         starts,
+        messages,
         _provider: provider,
     })
 }
@@ -368,4 +380,215 @@ async fn a_company_conversation_reads_every_project_and_gains_nothing_else() {
     .await
     .unwrap();
     assert_eq!(preview["requires_approval"], true);
+}
+
+/// A card: what an agent previews, only the person's click runs (D65, D74).
+#[tokio::test]
+async fn an_agent_proposes_start_and_message_and_only_the_persons_click_runs_them() {
+    let Some(w) = world().await else { return };
+    let mut busy = record("agent.session", "s-busy", Some("p1"));
+    busy.capabilities = vec!["stop".into(), "message".into()];
+    w.put(busy).await;
+    // The person's company conversation: its agent reads every project.
+    let opened = call(
+        &w.person,
+        "control-plane::chat::open",
+        json!({ "scope": { "type": "company" }, "message": "What needs me?" }),
+    )
+    .await
+    .unwrap();
+    let chat_session = opened["session_id"].as_str().unwrap().to_owned();
+    w.starts.lock().unwrap().clear();
+    w.put(record("agent.session", &chat_session, None)).await;
+    let busy_id = iii_activity::activity_id("default", "harness", "agent.session", "s-busy");
+    w.wait_for(&busy_id).await;
+    w.wait_for(&iii_activity::activity_id(
+        "default",
+        "harness",
+        "agent.session",
+        &chat_session,
+    ))
+    .await;
+
+    // The chat agent's previews are the cards.
+    let as_agent = agent(&chat_session);
+    let message = with_context(
+        &as_agent,
+        call(
+            &w.person,
+            "control-plane::commands::preview",
+            json!({ "action": "message", "target": { "activity_id": busy_id }, "args": { "text": "Rebase first" } }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(message["counts"]["will_apply"], 1, "{message}");
+    assert_eq!(
+        message["args"]["text"], "Rebase first",
+        "the card shows what it sends"
+    );
+    let start = with_context(
+        &as_agent,
+        call(
+            &w.person,
+            "control-plane::commands::preview",
+            json!({ "action": "start", "target": { "project_id": "p1" },
+                    "args": { "kind": "agent.session", "input": { "message": "Write the docs" } } }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(start["action"], "start");
+
+    // The agent cannot click its own card.
+    for preview in [&message, &start] {
+        let refused = with_context(
+            &as_agent,
+            call(
+                &w.person,
+                "control-plane::commands::execute",
+                json!({ "preview_id": preview["preview_id"], "idempotency_key": "agent-try" }),
+            ),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("forbidden"), "{refused}");
+    }
+    assert!(w.messages.lock().unwrap().is_empty());
+    assert!(w.starts.lock().unwrap().is_empty());
+
+    // The person's click runs each, once, as the person.
+    let sent = call(
+        &w.person,
+        "control-plane::commands::execute",
+        json!({ "preview_id": message["preview_id"], "idempotency_key": "click-1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent["status"], "completed", "{sent}");
+    let said = w.messages.lock().unwrap().clone();
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].external_id, "s-busy");
+    assert_eq!(said[0].text, "Rebase first");
+    assert_eq!(said[0].by.origin, Origin::Local);
+    let started = call(
+        &w.person,
+        "control-plane::commands::execute",
+        json!({ "preview_id": start["preview_id"], "idempotency_key": "click-2" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["status"], "accepted", "{started}");
+    let seen = w.starts.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].request.by.origin, Origin::Local);
+    assert_eq!(seen[0].request.project.as_ref().unwrap().id, "p1");
+    assert_eq!(seen[0].context.started_from.as_deref(), Some("console"));
+
+    // A message without text is not a card at all.
+    let empty = call(
+        &w.person,
+        "control-plane::commands::preview",
+        json!({ "action": "message", "target": { "activity_id": busy_id }, "args": { "text": " " } }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(empty.contains("Write the message"), "{empty}");
+}
+
+#[tokio::test]
+async fn a_conversation_says_its_scope_and_work_says_where_it_came_from() {
+    let Some(w) = world().await else { return };
+    let opened = call(
+        &w.person,
+        "control-plane::chat::open",
+        json!({ "scope": { "type": "project", "project_id": "p2" }, "message": "How is it going?" }),
+    )
+    .await
+    .unwrap();
+    let session = opened["session_id"].as_str().unwrap().to_owned();
+    let scope = call(
+        &w.person,
+        "control-plane::chat::get",
+        json!({ "session_id": session }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(scope, json!({ "scope": "project", "project_id": "p2" }));
+    let none = call(
+        &w.person,
+        "control-plane::chat::get",
+        json!({ "session_id": "plain-chat" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(none, Value::Null, "a conversation without a scope");
+
+    // The session appears: the chat links back to it; a child shows no link.
+    let mut root = record("agent.session", &session, Some("p2"));
+    root.context.started_from = Some("chat".into());
+    w.put(root).await;
+    let mut child = record("shell.job", "job-1", Some("p2"));
+    child.parent_id = Some(iii_activity::activity_id(
+        "default",
+        "harness",
+        "agent.session",
+        &session,
+    ));
+    w.put(child).await;
+    let root_id = iii_activity::activity_id("default", "harness", "agent.session", &session);
+    let child_id = iii_activity::activity_id("default", "harness", "shell.job", "job-1");
+    w.wait_for(&child_id).await;
+    let origin = call(
+        &w.person,
+        "control-plane::activities::origin",
+        json!({ "activity_id": root_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        origin,
+        json!({ "started_from": "chat", "link": { "page_id": "chat", "context": { "session_id": session } } })
+    );
+    let below = call(
+        &w.person,
+        "control-plane::activities::origin",
+        json!({ "activity_id": child_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(below, json!({ "started_from": "chat" }));
+
+    // The mark of the last look is the person's.
+    let refused = with_context(
+        &agent("s-any"),
+        call(&w.person, "control-plane::summary::seen", json!({})),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("forbidden"), "{refused}");
+    let seen = call(&w.person, "control-plane::summary::seen", json!({}))
+        .await
+        .unwrap();
+    let briefing = call(&w.person, "control-plane::summary::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(briefing["window"]["from"], seen["seen_at"]);
+    assert_eq!(briefing["other_machines"], Value::Null);
+    // Only the iii-cloud worker counts the other machines.
+    let stranger = call(
+        &w.person,
+        "control-plane::federation::others",
+        json!({ "machines": 3, "needing_you": 1 }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        stranger.contains("forbidden") || stranger.contains("FORBIDDEN"),
+        "{stranger}"
+    );
 }

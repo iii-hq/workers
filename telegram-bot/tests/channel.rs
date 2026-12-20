@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use iii_activity::channel::{
     CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, DeliverRequest, DeliverTo,
-    WithdrawRequest,
+    LinkRequest, WithdrawRequest,
 };
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -77,6 +77,11 @@ impl Rig {
 async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
     let telegram = standin::start(|r| match r.method() {
         "sendMessage" => json!({ "ok": true, "result": { "message_id": 500 } }),
+        "getMe" => json!({ "ok": true, "result": { "username": "iii_bot" } }),
+        "getChat" => {
+            let public = r.body["chat_id"] == 555;
+            json!({ "ok": true, "result": if public { json!({ "username": "teamchat" }) } else { json!({}) } })
+        }
         _ => json!({ "ok": true, "result": true }),
     })
     .await;
@@ -121,7 +126,9 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
                     .as_str()
                     .and_then(|id| id.parse::<i64>().ok());
                 let applied = sender == Some(PAIRED) && data["sender"]["verified"] == true;
-                Ok(if applied {
+                Ok(if data["item_ref"] == "r_notify" {
+                    json!({ "result": "refused", "reason": "level" })
+                } else if applied {
                     json!({ "result": "applied" })
                 } else {
                     json!({ "result": "refused", "reason": "not_paired" })
@@ -305,6 +312,7 @@ async fn withdrawing_takes_the_keyboard_away_and_says_where() {
             item_ref: "r_1".into(),
             outcome: "answered".into(),
             resolved_in: "slack".into(),
+            answer: None,
         },
     )
     .await
@@ -318,7 +326,7 @@ async fn withdrawing_takes_the_keyboard_away_and_says_where() {
         edit["text"]
             .as_str()
             .unwrap()
-            .ends_with("Answered in Slack.")
+            .ends_with("Answered on Slack.")
     );
     assert_eq!(
         rig.telegram.calls("editMessageReplyMarkup")[0]["reply_markup"],
@@ -420,9 +428,9 @@ async fn another_persons_press_is_refused_and_the_item_stays_unnamed() {
                 "sender": { "id": "88", "verified": true } })
     );
     let told = answered_with(&rig);
-    assert!(
-        told.contains("Only the person") && !told.contains("github"),
-        "{told}"
+    assert_eq!(
+        told,
+        "Only the owner of this machine can answer. Nothing was approved."
     );
 
     webhook::process_update(&rig.deps, press(PAIRED, "i:d:r_1"))
@@ -441,7 +449,7 @@ async fn an_option_button_answers_with_that_option() {
         .unwrap();
     let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
     assert_eq!(reply["action_id"], "answer");
-    assert_eq!(reply["input"], json!({ "option": "dev" }));
+    assert_eq!(reply["input"], json!({ "option_index": 1 }));
 }
 
 #[tokio::test]
@@ -470,11 +478,9 @@ async fn a_text_reply_to_the_items_message_answers_it_and_starts_no_turn() {
     webhook::process_update(&rig.deps, intruder).await.unwrap();
     let sent = rig.telegram.calls("sendMessage");
     assert_eq!(sent.len(), before + 1);
-    assert!(
-        sent.last().unwrap()["text"]
-            .as_str()
-            .unwrap()
-            .contains("Only the person")
+    assert_eq!(
+        sent.last().unwrap()["text"],
+        "Only the owner of this machine can answer. Nothing was approved."
     );
 }
 
@@ -501,7 +507,10 @@ async fn the_approval_buttons_of_a_session_chat_follow_the_paired_person() {
         1,
         "a colleague's press is refused"
     );
-    assert!(answered_with(&rig).contains("Only the person"));
+    assert_eq!(
+        answered_with(&rig),
+        "Only the owner of this machine can answer. Nothing was approved."
+    );
     assert!(
         rig.stored("cb:t2").is_some(),
         "the buttons stay for the right person"
@@ -563,7 +572,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     ));
     channel::register(&iii, &deps);
     let mut seen = HashMap::new();
-    while seen.len() < 2 {
+    while seen.len() < 4 {
         let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("registered")
@@ -577,5 +586,171 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     assert_eq!(manifest["deliver"], "telegram-bot::attention::deliver");
     assert_eq!(manifest["withdraw"], "telegram-bot::attention::withdraw");
     assert!(seen.contains_key("telegram-bot::attention::withdraw"));
+    assert_eq!(manifest["status"], "telegram-bot::attention::status");
+    assert_eq!(manifest["link"], "telegram-bot::origin::link");
+    assert!(seen.contains_key("telegram-bot::attention::status"));
+    assert!(seen.contains_key("telegram-bot::origin::link"));
     iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
+    let rig = rig(true, polling()).await;
+    channel::deliver(&rig.deps, approval("r_1")).await;
+    channel::withdraw(
+        &rig.deps,
+        WithdrawRequest {
+            item_ref: "r_1".into(),
+            outcome: "approved".into(),
+            resolved_in: "telegram".into(),
+            answer: None,
+        },
+    )
+    .await
+    .unwrap();
+    channel::deliver(&rig.deps, question("r_2")).await;
+    channel::withdraw(
+        &rig.deps,
+        WithdrawRequest {
+            item_ref: "r_2".into(),
+            outcome: "answered".into(),
+            resolved_in: "telegram".into(),
+            answer: Some("dev".into()),
+        },
+    )
+    .await
+    .unwrap();
+    channel::deliver(&rig.deps, approval("r_3")).await;
+    channel::withdraw(
+        &rig.deps,
+        WithdrawRequest {
+            item_ref: "r_3".into(),
+            outcome: "answered".into(),
+            resolved_in: "console".into(),
+            answer: None,
+        },
+    )
+    .await
+    .unwrap();
+    let edits = rig.telegram.calls("editMessageText");
+    let ends: Vec<_> = edits
+        .iter()
+        .map(|e| {
+            e["text"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            "Approved by you.",
+            "You answered dev.",
+            "Answered on the Console."
+        ]
+    );
+}
+
+#[tokio::test]
+async fn at_the_notify_level_a_question_has_no_text_no_buttons_and_a_reply_says_how_to_turn_answers_on()
+ {
+    let rig = rig(true, polling()).await;
+    let mut request = question("r_notify");
+    request.item.question = None;
+    request.item.actions = vec![];
+    assert!(channel::deliver(&rig.deps, request).await.delivered);
+    let sent = &rig.telegram.calls("sendMessage")[0];
+    assert!(
+        sent["text"].as_str().unwrap().starts_with(
+            "Agent session in my-app asks you something. Answer it on Work laptop or in iii cloud."
+        ),
+        "{sent}"
+    );
+    assert!(sent.get("reply_markup").is_none());
+
+    webhook::process_update(&rig.deps, private_message(PAIRED, "dev", Some(500)))
+        .await
+        .unwrap();
+    let sent = rig.telegram.calls("sendMessage");
+    assert_eq!(
+        sent.last().unwrap()["text"],
+        "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels."
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_wait_and_a_test_are_delivered_without_buttons() {
+    let rig = rig(true, polling()).await;
+    let mut wait = approval("r_t");
+    wait.item.kind = "terminal_wait".into();
+    wait.item.who = "Claude Code".into();
+    wait.item.function_id = None;
+    let mut test = approval("r_x");
+    test.item.kind = "test".into();
+    assert!(channel::deliver(&rig.deps, wait).await.delivered);
+    assert!(channel::deliver(&rig.deps, test).await.delivered);
+    let sent = rig.telegram.calls("sendMessage");
+    assert_eq!(
+        sent[0]["text"],
+        "Claude Code waits for you in a terminal on Work laptop."
+    );
+    assert_eq!(
+        sent[1]["text"],
+        "A test from Work laptop. Answers you send here come back to it."
+    );
+    assert!(sent[0].get("reply_markup").is_none() && sent[1].get("reply_markup").is_none());
+}
+
+#[tokio::test]
+async fn status_names_the_bot_and_link_gives_the_conversation() {
+    let rig = rig(true, polling()).await;
+    let status = channel::status(&rig.deps).await;
+    assert_eq!(
+        (status.ready, status.account.as_deref()),
+        (true, Some("@iii_bot"))
+    );
+    let rig_no_secret = self::rig(true, webhook_with(None)).await;
+    assert!(!channel::status(&rig_no_secret.deps).await.ready);
+
+    let model = ModelRef {
+        provider: "p".into(),
+        id: "m".into(),
+    };
+    let cfg = rig.deps.cfg().await;
+    // A chat without a public username links to the chat with the bot.
+    webhook::send_user_message(&rig.deps, 123, None, "hi", Some(1), &cfg, &model)
+        .await
+        .unwrap();
+    let linked = channel::link(
+        &rig.deps,
+        LinkRequest {
+            origin_ref: webhook::origin_ref(123),
+        },
+    )
+    .await;
+    assert_eq!(linked.url.as_deref(), Some("https://t.me/iii_bot"));
+    // A chat with one links to it.
+    webhook::send_user_message(&rig.deps, 555, None, "hi", Some(2), &cfg, &model)
+        .await
+        .unwrap();
+    let linked = channel::link(
+        &rig.deps,
+        LinkRequest {
+            origin_ref: webhook::origin_ref(555),
+        },
+    )
+    .await;
+    assert_eq!(linked.url.as_deref(), Some("https://t.me/teamchat"));
+    let unknown = channel::link(
+        &rig.deps,
+        LinkRequest {
+            origin_ref: "0".repeat(32),
+        },
+    )
+    .await;
+    assert_eq!(unknown.url, None);
 }

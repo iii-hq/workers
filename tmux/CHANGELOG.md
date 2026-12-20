@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+### Changed
+
+- A `terminal.agent` activity is named `<label> · <pane title>` (local only), or
+  `<label> · <session:window.pane>` when the pane has no title of its own.
+
 ## 0.5.0
 
 ### Added

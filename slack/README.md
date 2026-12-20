@@ -278,6 +278,16 @@ channel manifest (`slack`, "Slack", pairing by DM) in the first one's metadata.
   as before. Unpairing in the Console does not reach the worker, so the buttons
   stay tied to the last paired person until a new pairing. An approval resolved
   somewhere else also loses its buttons in the thread.
+- **Status, link and more kinds.** `slack::attention::status` answers
+  `{ready, account}` (the workspace name); `slack::origin::link {ref}` answers the
+  `url` of the thread or conversation that started a session (no url for an
+  unknown ref; it never leaves the machine). Both are declared in the manifest as
+  `status` and `link`. `terminal_wait` and `test` items are drawn without buttons.
+  A question at the default `notify` level arrives with no text and no buttons
+  ("... asks you something. Answer it on <machine> or in iii cloud."); a reply to
+  it is told how to turn answers on. A message ends "Approved by you", "You
+  answered <answer>" or "Answered on <where>". Every refusal of someone else reads
+  "Only the owner of this machine can answer. Nothing was approved."
 - **Where sessions come from.** The `harness::send` that opens a session for a
   thread carries `iii.started_from=slack` and `iii.started_from.ref`, the first
   16 bytes of the SHA-256 of the thread key as 32 hex characters.

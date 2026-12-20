@@ -168,7 +168,7 @@ async fn delegating_a_ticket_starts_a_session_under_it() {
     );
     harness.register_function(
         "harness::status",
-        RegisterFunction::new(|_: Value| Ok::<_, Error>(Value::Null)),
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "status": "running" }))),
     );
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -289,6 +289,57 @@ async fn delegating_a_ticket_starts_a_session_under_it() {
         .await
         .unwrap();
     assert_eq!(running["status"], "refused");
+    assert_eq!(running["reason"], "has_agent");
+    assert!(
+        running["message"]
+            .as_str()
+            .unwrap()
+            .contains("already has an agent")
+    );
+    assert_eq!(sends.lock().unwrap().len(), 1, "nothing started");
+
+    // A ticket created by work that came from the chat shows that origin;
+    // one made on the board shows the console.
+    let chat = ExecutionContext::default().started_from("chat", None);
+    let by_chat = iii_activity::with_context(
+        &chat,
+        call(
+            &harness,
+            "kanban::ticket::create",
+            json!({ "title": "From chat", "status": "todo" }),
+        ),
+    )
+    .await
+    .unwrap();
+    let chat_activity = activity_id(
+        &namespace,
+        "kanban",
+        "ticket",
+        by_chat["id"].as_str().unwrap(),
+    );
+    let todo = call(&owner, "kanban::activities::snapshot", json!({}))
+        .await
+        .unwrap();
+    let todo: SnapshotResponse = serde_json::from_value(todo).unwrap();
+    let origin = |id: &str| {
+        todo.activities
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("{id} is published"))
+    };
+    assert_eq!(
+        origin(&chat_activity).context.started_from.as_deref(),
+        Some("chat")
+    );
+    assert_eq!(
+        origin(&chat_activity).observed_state,
+        iii_activity::ObservedState::Pending
+    );
+    let by_person = activity_id(&namespace, "kanban", "ticket", &loose);
+    assert_eq!(
+        origin(&by_person).context.started_from.as_deref(),
+        Some("console")
+    );
 
     // It is published: in the snapshot and as an upsert event.
     let snapshot: SnapshotResponse = serde_json::from_value(
@@ -307,9 +358,11 @@ async fn delegating_a_ticket_starts_a_session_under_it() {
         iii_activity::ObservedState::Running
     );
     assert_eq!(published.context.project_id.as_deref(), Some("prj_1"));
-    assert!(
-        snapshot.activities.iter().all(|r| r.external_id != loose),
-        "a ticket that never ran is not published"
+    let pending = snapshot.activities.iter().find(|r| r.external_id == loose);
+    assert_eq!(
+        pending.map(|r| (r.observed_state, r.reason.as_deref())),
+        Some((iii_activity::ObservedState::Pending, Some("to_do"))),
+        "a ticket in To do is published, pending"
     );
     let mut upsert = None;
     for _ in 0..40 {

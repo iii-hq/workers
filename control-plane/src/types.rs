@@ -408,6 +408,9 @@ pub struct CloudLink {
     /// What the `iii-cloud` worker says (`signed_out`, `off`, `linking`, `linked`,
     /// `offline`, `removed`, `error`), or `worker_missing` when it is not installed.
     pub state: String,
+    /// iii cloud's address, as the `iii-cloud` worker is configured: the
+    /// Console's "Open in iii cloud" links start here.
+    pub url: Option<String>,
     pub machine_id: Option<String>,
     pub last_push_at: Option<String>,
     pub error: Option<String>,
@@ -431,12 +434,35 @@ pub struct FederationResponse {
     /// `off`, `respond` or `respond_and_control`.
     pub remote_commands: String,
     pub accept_work: AcceptWork,
+    /// The chat from iii cloud is on (needs `accept_work` with `agent.session`).
+    pub chat: bool,
     pub fleet_budgets: bool,
     pub history_sync: bool,
     /// While sharing: when it was last turned on (ms since the epoch).
     pub sharing_since: Option<i64>,
     pub fleet_allowance: Option<Value>,
+    /// The browsers that may read the chat through iii cloud (never their public keys).
+    pub chat_keys: Vec<ChatKeyRow>,
     pub link: CloudLink,
+}
+
+/// A browser's key for the chat through iii cloud, as Sharing lists it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ChatKeyRow {
+    pub id: String,
+    pub label: Option<String>,
+    pub created_at: Option<i64>,
+    /// When the person blocked it on this machine.
+    pub blocked_at: Option<i64>,
+    /// First 8 bytes of SHA-256 over the raw public key, hex, in four groups of four.
+    pub fingerprint: String,
+}
+
+/// Blocks (or allows again) one browser's key on this machine.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChatKeyChange {
+    pub id: String,
+    pub blocked: bool,
 }
 
 /// A project of the harness, and whether it is shown to iii cloud.
@@ -462,6 +488,10 @@ pub struct FederationSetRequest {
     pub accept_work: Option<AcceptWorkChange>,
     pub fleet_budgets: Option<bool>,
     pub history_sync: Option<bool>,
+    /// The chat from iii cloud; refused while `accept_work` lacks `agent.session`.
+    pub chat: Option<bool>,
+    /// Block or allow one browser's chat key.
+    pub chat_key: Option<ChatKeyChange>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

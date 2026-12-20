@@ -21,6 +21,7 @@ type fakeLink struct {
 	replies  []attentionReplyRequest
 	paired   bool
 	applied  bool
+	reason   string
 	notified chan struct{}
 }
 
@@ -38,6 +39,9 @@ func (l *fakeLink) Reply(_ context.Context, request attentionReplyRequest) (atte
 	l.signal()
 	if l.applied {
 		return attentionReplyResponse{Result: "applied"}, nil
+	}
+	if l.reason != "" {
+		return attentionReplyResponse{Result: "refused", Reason: l.reason}, nil
 	}
 	return attentionReplyResponse{Result: "refused", Reason: "not_open"}, nil
 }
@@ -63,13 +67,14 @@ type sentNative struct {
 type attentionFixture struct {
 	service *attentionService
 	link    *fakeLink
+	clock   time.Time
 	mu      sync.Mutex
 	cloud   []sentCloud
 	native  []sentNative
 }
 
 func newAttentionFixture(applied, paired bool) *attentionFixture {
-	f := &attentionFixture{link: &fakeLink{applied: applied, paired: paired, notified: make(chan struct{}, 16)}}
+	f := &attentionFixture{link: &fakeLink{applied: applied, paired: paired, notified: make(chan struct{}, 16)}, clock: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
 	f.service = &attentionService{
 		link:   f.link,
 		config: func(context.Context) (Config, error) { return cloudTestConfig(), nil },
@@ -86,7 +91,11 @@ func newAttentionFixture(applied, paired bool) *attentionFixture {
 			f.native = append(f.native, sentNative{session, to, text})
 			return "NATIVE" + string(rune('A'+len(f.native))), nil
 		},
+		nativeAccount: func(string) string { return "5511999990000" },
+		now:           func() time.Time { return f.clock },
 	}
+	// The person wrote to the Cloud number just now: the window is open.
+	f.service.lastSeen.put("15551234567", f.clock)
 	return f
 }
 
@@ -165,7 +174,7 @@ func TestAttentionMetadataIsTheDocumentedManifest(t *testing.T) {
 	}
 	manifest := metadata["iii.attention_channel"].(map[string]any)
 	if metadata["internal"] != true || manifest["contract"] != float64(1) || manifest["channel"] != "whatsapp" || manifest["label"] != "WhatsApp" ||
-		manifest["deliver"] != "whatsapp::attention::deliver" || manifest["withdraw"] != "whatsapp::attention::withdraw" || manifest["pairing"] != "message" || len(manifest) != 6 {
+		manifest["deliver"] != "whatsapp::attention::deliver" || manifest["withdraw"] != "whatsapp::attention::withdraw" || manifest["status"] != "whatsapp::attention::status" || manifest["pairing"] != "message" || len(manifest) != 7 {
 		t.Fatalf("unexpected manifest: %v", metadata)
 	}
 }
@@ -189,23 +198,36 @@ func TestCloudDeliveryUsesButtonsWhoseIdsCarryTheItemAndTheAction(t *testing.T) 
 	}
 }
 
-func TestCloudDeliveryUsesAListForMoreThanThreeOptions(t *testing.T) {
+func TestCloudDeliverySendsAtMostThreeButtonsAndNumbersTheRest(t *testing.T) {
 	f := newAttentionFixture(true, true)
-	f.service.deliver(context.Background(), deliverTo(questionItem("r_q1", "main", "staging", "release/2", "hotfix"), "15551234567"))
-	message := f.cloud[0].Message
-	if len(message.Buttons) != 0 || len(message.List) != 4 || message.List[2].ID != "iii:r_q1:answer:2" {
-		t.Fatalf("unexpected list: %+v", message)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(questionItem("r_q0", "main", "staging", "hotfix"), "15551234567"))
+	if got := f.cloud[0].Message; len(got.Buttons) != 3 || got.Buttons[2].ID != "iii:r_q0:answer:2" {
+		t.Fatalf("three options are buttons: %+v", got)
 	}
-	if _, err := cloudOutboundPayload("15551234567", message); err != nil {
-		t.Fatalf("the list does not build: %v", err)
+	f.service.deliver(ctx, deliverTo(questionItem("r_q1", "main", "staging", "release/2", "hotfix"), "15551234567"))
+	message := f.cloud[1].Message
+	if len(message.Buttons) != 0 || !strings.Contains(message.Text, "1. main") || !strings.Contains(message.Text, "4. hotfix") || !strings.Contains(message.Text, "replying to this message with a number") {
+		t.Fatalf("more than three options are numbered text: %+v", message)
 	}
-	f.service.deliver(context.Background(), deliverTo(questionItem("r_q2", "main", "a very long option title for a button"), "15551234567"))
-	if len(f.cloud[1].Message.Buttons) != 0 || len(f.cloud[1].Message.List) != 2 {
-		t.Fatalf("a long title cannot be a button: %+v", f.cloud[1].Message)
+	f.service.deliver(ctx, deliverTo(questionItem("r_q2", "main", "a very long option title for a button"), "15551234567"))
+	if len(f.cloud[2].Message.Buttons) != 0 || !strings.Contains(f.cloud[2].Message.Text, "2. a very long") {
+		t.Fatalf("a long title cannot be a button: %+v", f.cloud[2].Message)
 	}
-	f.service.deliver(context.Background(), deliverTo(questionItem("r_q3"), "15551234567"))
-	if len(f.cloud[2].Message.Buttons)+len(f.cloud[2].Message.List) != 0 || !strings.Contains(f.cloud[2].Message.Text, "replying") {
-		t.Fatalf("a free question is text: %+v", f.cloud[2].Message)
+	f.service.deliver(ctx, deliverTo(questionItem("r_q3"), "15551234567"))
+	if len(f.cloud[3].Message.Buttons) != 0 || !strings.Contains(f.cloud[3].Message.Text, "replying") {
+		t.Fatalf("a free question is text: %+v", f.cloud[3].Message)
+	}
+	for _, sent := range f.cloud {
+		if _, err := cloudOutboundPayload("15551234567", sent.Message); err != nil {
+			t.Fatalf("the message does not build: %v", err)
+		}
+	}
+	// A number quoting the numbered message picks the option by its place.
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "3", QuotedID: "wamid.OUTC"})
+	got := f.link.replies[0]
+	if got.ItemRef != "r_q1" || got.ActionID != "answer" || got.Input == nil || got.Input.OptionIndex == nil || *got.Input.OptionIndex != 2 || got.Input.Option != nil || got.Input.Text != nil {
+		t.Fatalf("unexpected reply: %+v", got)
 	}
 }
 
@@ -269,10 +291,10 @@ func TestNativeAnswersToAQuestionAreOptionsOrText(t *testing.T) {
 	if len(f.link.replies) != 3 {
 		t.Fatalf("replies: %+v", f.link.replies)
 	}
-	if got := f.link.replies[0]; got.ActionID != "answer" || got.Input == nil || *got.Input.Option != "staging" {
-		t.Fatalf("option: %+v", got)
+	if got := f.link.replies[0]; got.ActionID != "answer" || got.Input == nil || got.Input.OptionIndex == nil || *got.Input.OptionIndex != 1 || got.Input.Option != nil {
+		t.Fatalf("number: %+v", got)
 	}
-	if got := f.link.replies[1]; got.Input == nil || *got.Input.Text != "release/2" {
+	if got := f.link.replies[1]; got.Input == nil || got.Input.Text == nil || *got.Input.Text != "release/2" {
 		t.Fatalf("text: %+v", got)
 	}
 }
@@ -293,7 +315,7 @@ func TestAWithdrawnItemIsAnsweredWithWhereItWasResolved(t *testing.T) {
 	f := newAttentionFixture(true, true)
 	ctx := context.Background()
 	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "15551234567"))
-	f.service.withdraw(attentionWithdrawRequest{ItemRef: "r_abc123", Outcome: "approved", Where: "console"})
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_abc123", Outcome: "approved", Where: "console"})
 	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_abc123:approve", QuotedID: "wamid.OUTB"})
 	if len(f.link.replies) != 0 {
 		t.Fatal("a resolved item was answered")
@@ -413,19 +435,12 @@ func TestCloudButtonFromAnotherNumberIsRefusedLocally(t *testing.T) {
 	}
 }
 
-func TestCloudListRowAnswersAQuestionByItsOption(t *testing.T) {
+func TestCloudButtonAnswersAQuestionByTheOptionsPlace(t *testing.T) {
 	f := newAttentionFixture(true, true)
 	ctx := context.Background()
-	f.service.deliver(ctx, deliverTo(questionItem("r_q1", "main", "staging", "release/2", "hotfix"), "15551234567"))
-	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_q1:answer:1", ButtonRow: "staging", QuotedID: "wamid.OUTB"})
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_q1:answer:1", ButtonRow: "staging"})
 	got := f.link.replies[0]
-	if got.ActionID != "answer" || got.Input == nil || got.Input.Option == nil || *got.Input.Option != "staging" {
-		t.Fatalf("unexpected reply: %+v", got)
-	}
-	// After a restart the ledger is gone: the row's title stands in as text.
-	fresh := newAttentionFixture(true, true)
-	fresh.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_q1:answer:1", ButtonRow: "staging"})
-	if got := fresh.link.replies[0]; got.Input == nil || got.Input.Text == nil || *got.Input.Text != "staging" {
+	if got.ActionID != "answer" || got.Input == nil || got.Input.OptionIndex == nil || *got.Input.OptionIndex != 1 || got.Input.Option != nil || got.Input.Text != nil {
 		t.Fatalf("unexpected reply: %+v", got)
 	}
 }
@@ -468,5 +483,99 @@ func TestTheLedgerForgetsTheOldestFirst(t *testing.T) {
 	}
 	if len(ledger.items) != attentionRemembers {
 		t.Fatalf("size %d", len(ledger.items))
+	}
+}
+
+func TestAnswersAreDrawnAndRefusedInTheGuidesWords(t *testing.T) {
+	ctx := context.Background()
+	// Notify level: a question has no text and no options.
+	f := newAttentionFixture(false, true)
+	notify := questionItem("r_n1")
+	notify.Question = nil
+	project := "my-app"
+	notify.Project = &project
+	f.service.deliver(ctx, deliverTo(notify, "15551234567"))
+	text := f.cloud[0].Message.Text
+	if text != "Agent session in my-app asks you something. Answer it on Work laptop or in iii cloud." {
+		t.Fatalf("unexpected notify text: %q", text)
+	}
+	// Level refusal.
+	f.link.reason = "level"
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "main", QuotedID: "wamid.OUTB"})
+	if got := f.cloud[len(f.cloud)-1].Message.Text; got != "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels." {
+		t.Fatalf("level: %q", got)
+	}
+	// Any other refusal.
+	f.link.reason = "wrong_sender"
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "main", QuotedID: "wamid.OUTB"})
+	if got := f.cloud[len(f.cloud)-1].Message.Text; got != "Only the owner of this machine can answer. Nothing was approved." {
+		t.Fatalf("refusal: %q", got)
+	}
+	// terminal_wait and test have no buttons.
+	for _, kind := range []string{"terminal_wait", "test"} {
+		item := approvalItem("r_" + kind)
+		item.Kind, item.FunctionID, item.Actions = kind, "", nil
+		before := len(f.cloud)
+		if !f.service.deliver(ctx, deliverTo(item, "15551234567")).Delivered {
+			t.Fatalf("%s was not delivered", kind)
+		}
+		if message := f.cloud[before].Message; len(message.Buttons) != 0 || !strings.Contains(message.Text, attentionPhrase(kind)) {
+			t.Fatalf("%s: %+v", kind, message)
+		}
+	}
+}
+
+func TestTheWindowClosesTwentyFourHoursAfterThePersonsLastMessage(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	status := f.service.status(ctx)
+	wantUntil := f.clock.Add(24 * time.Hour).UnixMilli()
+	if !status.Ready || status.Account != "456" || status.Window == nil || !status.Window.Open || status.Window.Until != wantUntil {
+		t.Fatalf("open window: %+v", status)
+	}
+	f.clock = f.clock.Add(24*time.Hour + time.Second)
+	if status = f.service.status(ctx); status.Window == nil || status.Window.Open {
+		t.Fatalf("closed window: %+v", status)
+	}
+	got := f.service.deliver(ctx, deliverTo(approvalItem("r_w1"), "15551234567"))
+	if got.Delivered || got.Reason != "window_closed" || len(f.cloud) != 0 {
+		t.Fatalf("a closed window delivered: %+v", got)
+	}
+	// A new message from the person reopens it.
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "hello"})
+	if got = f.service.deliver(ctx, deliverTo(approvalItem("r_w2"), "15551234567")); !got.Delivered {
+		t.Fatalf("a reopened window did not deliver: %+v", got)
+	}
+	// Native mode has no window.
+	native := newAttentionFixture(true, true)
+	native.service.config = func(context.Context) (Config, error) { return DefaultConfig(), nil }
+	if status = native.service.status(ctx); !status.Ready || status.Account != "5511999990000" || status.Window != nil {
+		t.Fatalf("native status: %+v", status)
+	}
+	if got = native.service.deliver(ctx, deliverTo(approvalItem("r_w3"), "5511999990000@s.whatsapp.net")); !got.Delivered {
+		t.Fatalf("native delivery needs no window: %+v", got)
+	}
+}
+
+func TestWithdrawingClosesTheConversationWithAShortLine(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(approvalItem("r_c1"), "15551234567"))
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_c1", Outcome: "answered", Where: "slack", Answer: "Ship it"})
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_c1", Outcome: "answered", Where: "slack", Answer: "Ship it"})
+	if len(f.cloud) != 2 || f.cloud[1].Message.Text != "You answered Ship it." || f.cloud[1].To != "15551234567" {
+		t.Fatalf("closing line: %+v", f.cloud)
+	}
+	f.service.deliver(ctx, deliverTo(approvalItem("r_c2"), "5511999990000@s.whatsapp.net"))
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_c2", Outcome: "approved", Where: "console"})
+	if last := f.native[len(f.native)-1]; last.Text != "Answered on the Console." {
+		t.Fatalf("native closing line: %+v", last)
+	}
+	// What was answered here is not repeated here.
+	f.service.deliver(ctx, deliverTo(approvalItem("r_c3"), "15551234567"))
+	before := len(f.cloud)
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_c3", Outcome: "approved", Where: "whatsapp"})
+	if len(f.cloud) != before {
+		t.Fatal("a closing line repeated the confirmation")
 	}
 }

@@ -11,8 +11,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::authority::Scope;
 use crate::ctx::Ctx;
 use crate::functions::{db, remote};
+use crate::store::Store;
 use crate::work::{Launch, LaunchError, Launched, launch, ulid};
 
 pub const SESSION_KIND: &str = "agent.session";
@@ -96,9 +98,17 @@ pub async fn open(ctx: &Ctx, conversation: Conversation) -> Result<Launched, Lau
     ctx.store
         .with_conn(|c| {
             c.execute(
-                "INSERT OR REPLACE INTO chat_scopes (activity_id, scope, project_id, created_by, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![activity, conversation.scope, conversation.project_id, conversation.created_by, now],
+                "INSERT OR REPLACE INTO chat_scopes (activity_id, scope, project_id, focus_activity_id,
+                                                     created_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    activity,
+                    conversation.scope,
+                    conversation.project_id,
+                    conversation.activity_id,
+                    conversation.created_by,
+                    now
+                ],
             )
             .map(|_| ())
         })
@@ -139,6 +149,53 @@ pub async fn open(ctx: &Ctx, conversation: Conversation) -> Result<Launched, Lau
         });
     }
     launched
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChatGetRequest {
+    pub session_id: String,
+}
+
+/// A conversation's scope, as the Console's chip and context section read it.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct ChatGetResponse {
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_id: Option<String>,
+}
+
+/// `control-plane::chat::get`: the scope of the conversation whose session is
+/// `session_id`, or `null` for a conversation without one.
+pub fn get(
+    store: &Store,
+    request: &ChatGetRequest,
+    read: Option<&Scope>,
+) -> Result<Option<ChatGetResponse>, Error> {
+    let suffix = format!(":{SESSION_KIND}:{}", request.session_id);
+    let found = store
+        .with_conn(|c| {
+            use rusqlite::OptionalExtension;
+            c.query_row(
+                "SELECT scope, project_id, focus_activity_id FROM chat_scopes
+                 WHERE substr(activity_id, -length(?1)) = ?1",
+                [&suffix],
+                |r| {
+                    Ok(ChatGetResponse {
+                        scope: r.get(0)?,
+                        project_id: r.get(1)?,
+                        activity_id: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+        })
+        .map_err(db)?;
+    Ok(
+        found
+            .filter(|f| read.is_none_or(|read| read.allows(f.project_id.as_deref(), SESSION_KIND))),
+    )
 }
 
 /// `control-plane::chat::open`. Only the person grants a scope (D57).

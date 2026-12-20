@@ -47,6 +47,16 @@ pub struct ChannelManifest {
     pub withdraw: String,
     /// How the person sends the pairing code: `dm`, `message` or `email`.
     pub pairing: String,
+    /// Optional `<c>::attention::status`: whether the channel is ready, its
+    /// account and, on WhatsApp's Cloud API, the 24-hour window
+    /// ([`StatusResponse`]). A worker without it shows only what the control
+    /// plane knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Optional `<c>::origin::link`: the address of the thread or conversation
+    /// that started a piece of work, from its `started_from_ref` ([`LinkRequest`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 impl ChannelManifest {
@@ -58,6 +68,8 @@ impl ChannelManifest {
             deliver: format!("{channel}::attention::deliver"),
             withdraw: format!("{channel}::attention::withdraw"),
             pairing: pairing.to_owned(),
+            status: None,
+            link: None,
         }
     }
 
@@ -109,11 +121,14 @@ pub struct ChannelItem {
     /// The project's name; `None` for "Other work".
     #[serde(default)]
     pub project: Option<String>,
-    /// `approval`, `question`, `action_required`, `failure` or `orphan`.
+    /// `approval`, `question`, `failure`, `orphan`, `terminal_wait` (an agent
+    /// in a terminal waits for the person) or `test` (the person's "Send a test").
     pub kind: String,
     /// `info`, `warning` or `critical`.
     pub severity: String,
-    /// The label of the activity's kind ("Agent session"), never its name.
+    /// The label of the activity's kind ("Agent session", "Subagent"), or on a
+    /// `terminal_wait` the agent's fixed name ("Claude Code", "Codex"); never
+    /// the activity's name.
     pub who: String,
     /// Only on an approval: the function asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +174,11 @@ pub struct WithdrawRequest {
     /// `console`, `iii_cloud`, `slack`, `telegram`, ... where it was resolved.
     #[serde(rename = "where")]
     pub resolved_in: String,
+    /// The option the person chose, sent only to the channel where they
+    /// answered and only when it is set to `answer`, so the message can say
+    /// "You answered <answer>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -194,6 +214,10 @@ pub struct PairResponse {
 pub struct ReplyInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option: Option<String>,
+    /// The option by its place, from 0 ("A" or "1" in the reply); the control
+    /// plane turns it into the item's option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_index: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
@@ -225,6 +249,47 @@ pub struct ReplyResponse {
     /// Why it was refused: the worker answers in the channel without naming the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// The input of `<c>::attention::status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StatusRequest {}
+
+/// A messaging window the platform imposes (WhatsApp's 24 hours since the
+/// person last wrote): while closed, `deliver` answers `window_closed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelWindow {
+    pub open: bool,
+    /// When it closes, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+/// What `<c>::attention::status` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StatusResponse {
+    /// The worker can deliver now (configured and connected).
+    pub ready: bool,
+    /// The workspace or account it sends from ("Acme", "bot@acme.dev").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<ChannelWindow>,
+}
+
+/// The input of `<c>::origin::link`: the `started_from_ref` the worker wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkRequest {
+    #[serde(rename = "ref")]
+    pub origin_ref: String,
+}
+
+/// The address of the thread or conversation; `None` when the worker no
+/// longer knows the ref. It never leaves the machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// The shape of a pairing code: `iii-` and two groups of four letters or digits.
@@ -291,6 +356,64 @@ pub fn register<D, DFut, W, WFut>(
     );
 }
 
+/// Registers the manifest's optional `status` function (when it names one);
+/// only the control plane may call it.
+pub fn register_status<S, SFut>(iii: &IIIClient, manifest: &ChannelManifest, status: S)
+where
+    S: Fn(StatusRequest) -> SFut + Send + Sync + 'static,
+    SFut: Future<Output = Result<StatusResponse, Error>> + Send + 'static,
+{
+    let Some(id) = manifest.status.clone() else {
+        return;
+    };
+    let check = Arc::new(CallerCheck::new(CONTROL_PLANE_REFERENCE));
+    let status = Arc::new(status);
+    let client = iii.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: StatusRequest| {
+            let (client, gate, status) = (client.clone(), check.clone(), status.clone());
+            async move {
+                gate.require(&client).await?;
+                status(req).await
+            }
+        })
+        .description(
+            "Says whether the channel can deliver now; only the control plane may call it.",
+        )
+        .metadata(internal_metadata()),
+    );
+}
+
+/// Registers the manifest's optional `link` function (when it names one);
+/// only the control plane may call it.
+pub fn register_link<L, LFut>(iii: &IIIClient, manifest: &ChannelManifest, link: L)
+where
+    L: Fn(LinkRequest) -> LFut + Send + Sync + 'static,
+    LFut: Future<Output = Result<LinkResponse, Error>> + Send + 'static,
+{
+    let Some(id) = manifest.link.clone() else {
+        return;
+    };
+    let check = Arc::new(CallerCheck::new(CONTROL_PLANE_REFERENCE));
+    let link = Arc::new(link);
+    let client = iii.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: LinkRequest| {
+            let (client, gate, link) = (client.clone(), check.clone(), link.clone());
+            async move {
+                gate.require(&client).await?;
+                link(req).await
+            }
+        })
+        .description(
+            "The address of the thread that started a piece of work; only the control plane may call it.",
+        )
+        .metadata(internal_metadata()),
+    );
+}
+
 async fn call<Req: Serialize, Resp: serde::de::DeserializeOwned>(
     iii: &IIIClient,
     function_id: &str,
@@ -336,6 +459,44 @@ mod tests {
         assert_eq!(metadata["iii.attention_channel"]["pairing"], "dm");
         assert_eq!(ChannelManifest::from_metadata(&metadata), Some(manifest));
         assert_eq!(ChannelManifest::from_metadata(&serde_json::json!({})), None);
+        // The optional functions stay out of the metadata until a worker names them.
+        assert!(metadata["iii.attention_channel"].get("status").is_none());
+        let mut full = ChannelManifest::new("telegram", "Telegram", "message");
+        full.deliver = "telegram-bot::attention::deliver".into();
+        full.status = Some("telegram-bot::attention::status".into());
+        full.link = Some("telegram-bot::origin::link".into());
+        assert_eq!(
+            ChannelManifest::from_metadata(&full.to_metadata()),
+            Some(full)
+        );
+    }
+
+    #[test]
+    fn a_reply_by_place_and_an_answered_withdrawal_keep_their_wire_names() {
+        let input: ReplyInput =
+            serde_json::from_value(serde_json::json!({"option_index": 1})).unwrap();
+        assert_eq!(input.option_index, Some(1));
+        let withdraw = WithdrawRequest {
+            item_ref: "r_1".into(),
+            outcome: "answered".into(),
+            resolved_in: "slack".into(),
+            answer: Some("Ship it".into()),
+        };
+        let wire = serde_json::to_value(&withdraw).unwrap();
+        assert_eq!(wire["where"], "slack");
+        assert_eq!(wire["answer"], "Ship it");
+        let link: LinkRequest = serde_json::from_value(serde_json::json!({"ref": "abc"})).unwrap();
+        assert_eq!(link.origin_ref, "abc");
+        let status: StatusResponse =
+            serde_json::from_value(serde_json::json!({"ready": true, "window": {"open": false}}))
+                .unwrap();
+        assert_eq!(
+            status.window,
+            Some(ChannelWindow {
+                open: false,
+                until: None
+            })
+        );
     }
 
     #[test]
@@ -360,6 +521,7 @@ mod tests {
             item_ref: "r_1".into(),
             outcome: "approved".into(),
             resolved_in: "console".into(),
+            answer: None,
         };
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["where"], "console");

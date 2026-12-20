@@ -399,6 +399,9 @@ pub struct FederationSettings {
     pub remote_commands: String,
     #[serde(default)]
     pub accept_work: AcceptWorkSettings,
+    /// The chat from iii cloud (company view §3, D69): needs `accept_work` with `agent.session`.
+    #[serde(default)]
+    pub chat: bool,
     #[serde(default)]
     pub fleet_budgets: bool,
     #[serde(default)]
@@ -433,6 +436,7 @@ impl Default for FederationSettings {
             sharing: false,
             remote_commands: off(),
             accept_work: AcceptWorkSettings::default(),
+            chat: false,
             fleet_budgets: false,
             history_sync: false,
             fleet_budgets_stale_s: stale_s(),
