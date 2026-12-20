@@ -177,6 +177,8 @@ export interface DecisionChatHandle {
 /** Props the host passes to every registered page render component. */
 export interface PageRenderProps {
   panelSide: PanelSide
+  /** Whether the workspace shows this page. Always true in the standalone shell. */
+  visible: boolean
   /**
    * Stable id of the workspace tab whose pane hosts this render — the key
    * for per-tab UI state (workspace tabs persist across reloads). Empty
