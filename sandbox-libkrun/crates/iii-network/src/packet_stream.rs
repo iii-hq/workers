@@ -251,8 +251,17 @@ mod tests {
                 .unwrap();
             peer.write_all(frame).await.unwrap();
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The third frame is counted before its push: the relay holds it.
+        timeout(FRAME_TIME, async {
+            while shared.tx_bytes() < 3 * 60 && !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!task.is_finished(), "relay ended on a full queue");
+        assert_eq!(shared.tx_ring.len(), 2);
         let mut got = Vec::new();
         timeout(FRAME_TIME, async {
             while got.len() < frames.len() {
