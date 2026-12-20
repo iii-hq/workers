@@ -630,6 +630,9 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
              skip that"
         ));
     }
+    if crate::schedules::is_private(target) {
+        return Err(format!("`{target}` is not available to agents"));
+    }
     if !CompiledPolicy::from(binding.capability.as_ref()).allows(target) {
         return Err(format!(
             "`{target}` is outside the policy this binding was created with"
@@ -1738,6 +1741,7 @@ mod tests {
             let err = call_allowed(&b, id).unwrap_err();
             assert!(err.contains("from its turn"), "{id}: {err}");
         }
+        assert!(call_allowed(&b, "cron::state::compare-and-set").is_err());
         assert!(call_allowed(&b, "cron::schedules::list").is_ok());
     }
 

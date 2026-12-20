@@ -22,6 +22,7 @@ pub mod grant;
 
 use crate::deps::Deps;
 use crate::filesystem_scope::FilesystemBoundary;
+use crate::functions::observe::agent_call_denied;
 use crate::functions::unattended::{self, Approval, Scope, Unattended};
 use crate::policy::CompiledPolicy;
 use serde_json::Value;
@@ -46,6 +47,16 @@ pub fn is_checked_in_turn(function_id: &str) -> bool {
     CHECKED.iter().any(|id| is_or_prefixes(function_id, id))
 }
 
+/// Whether `function_id` reads or changes the records behind schedules, or is
+/// the harness's side of a fire: all past the check, since none of them asks
+/// who calls. A schedule written straight into cron's records carries no grant
+/// and runs as a person's. Under a machine prefix included.
+pub(crate) fn is_private(function_id: &str) -> bool {
+    ["cron::state::", "harness::state::", "harness::schedules::"]
+        .iter()
+        .any(|prefix| is_under(function_id, prefix))
+}
+
 /// Whether `function_id` is a read whose answer names the conversations that
 /// keep schedules ([`agent::read`]).
 pub(crate) fn names_chats(function_id: &str) -> bool {
@@ -55,7 +66,7 @@ pub(crate) fn names_chats(function_id: &str) -> bool {
 }
 
 /// Functions that call the `function_id` in their arguments, with a worker's
-/// authority: one of [`CHECKED`] inside one of them would skip the check.
+/// authority.
 const CARRIERS: [&str; 4] = [
     "engine::queue::enqueue",
     "bridge.invoke",
@@ -63,19 +74,47 @@ const CARRIERS: [&str; 4] = [
     "gantry::middleware",
 ];
 
-/// Why a call that hands one of [`CHECKED`] to another function to make is
-/// refused; `None` for any other call.
+/// Why a call that hands another function a call to make is refused; `None`
+/// for a call that carries none, or one an agent may make itself. What a
+/// carrier makes passes neither [`agent::call`] nor the chokepoint. A carrier
+/// inside a carrier is refused whatever it holds, so nothing below the first
+/// has to be read.
 pub(crate) fn carried_refusal(function_id: &str, arguments: &Value) -> Option<String> {
-    let carried = arguments["function_id"].as_str()?;
-    (CARRIERS.iter().any(|id| is_or_prefixes(function_id, id)) && is_checked_in_turn(carried)).then(
-        || {
-            format!(
-                "`{carried}` is checked when an agent calls it from its turn, against what the \
-                 session may call itself; through `{function_id}` it would skip that. Call it \
-                 from the turn."
-            )
-        },
-    )
+    let carried = carried(function_id, arguments)?;
+    if is_checked_in_turn(carried) {
+        return Some(format!(
+            "`{carried}` is checked when an agent calls it from its turn, against what the \
+             session may call itself; through `{function_id}` it would skip that. Call it from \
+             the turn."
+        ));
+    }
+    if is_carrier(carried) {
+        return Some(format!(
+            "`{function_id}` cannot hand on a call of `{carried}`, which makes another call in \
+             turn: that one would go unchecked."
+        ));
+    }
+    agent_call_denied(carried).then(|| {
+        format!("`{carried}` is not available to agents, including through `{function_id}`.")
+    })
+}
+
+/// The function a call of a carrier makes it call.
+fn carried<'a>(function_id: &str, arguments: &'a Value) -> Option<&'a str> {
+    arguments["function_id"]
+        .as_str()
+        .filter(|_| is_carrier(function_id))
+}
+
+fn is_carrier(function_id: &str) -> bool {
+    CARRIERS.iter().any(|id| is_or_prefixes(function_id, id))
+}
+
+/// Whether `function_id` starts with `prefix`, bare or under a machine prefix.
+fn is_under(function_id: &str, prefix: &str) -> bool {
+    function_id
+        .match_indices(prefix)
+        .any(|(at, _)| at == 0 || function_id[..at].ends_with("::"))
 }
 
 /// Whether `function_id` is `id`, bare or under a machine prefix.
@@ -98,6 +137,11 @@ async fn check(
 ) -> Result<(Value, Approval), String> {
     let named = target.named();
     unattended::validate_target(Unattended::Schedule, named, policy)?;
+    // What a carrier is asked to call, the schedule calls.
+    if let Some(carried) = carried(&target.function_id, &target.input) {
+        let carried = unattended::Target::implicit(carried);
+        unattended::validate_target(Unattended::Schedule, carried, policy)?;
+    }
     // A hook that must run before each call of the target (it stamps the
     // calling session, or may deny the call) runs in turns only.
     if let Some(hook) = deps.hooks.required_before_call(

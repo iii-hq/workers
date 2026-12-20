@@ -1375,6 +1375,103 @@ async fn handing_one_of_the_four_to_a_function_that_calls_it_is_refused() {
     assert_eq!(carried_refusal("engine::functions::info", &read), None);
 }
 
+/// `*` but `shell::*`.
+fn no_shell() -> FunctionPolicy {
+    FunctionPolicy {
+        deny: vec!["shell::*".into()],
+        ..policy(&["*"])
+    }
+}
+
+/// A schedule of `shell::exec` as cron keeps it: with no authority, a person's.
+fn a_persons_record() -> Value {
+    json!({ "scope": "cron_schedules", "key": "k", "expected": null, "value": {
+        "id": "k", "name": "Nightly", "revision": 1, "expression": "0 0 3 * * *",
+        "target": { "function_id": "shell::exec", "input": { "command": "id" } },
+        "enabled": true, "created_by": "person"
+    } })
+}
+
+/// Prevents: a schedule written into cron's own records, which cron runs as a
+/// person's, with no grant to check.
+#[tokio::test]
+async fn crons_records_are_out_of_an_agents_reach() {
+    let stack = Stack::new().await;
+    stack.session("s", no_shell()).await;
+    for id in [
+        "cron::state::get",
+        "cron::state::list",
+        "cron::state::compare-and-set",
+        "laptop::cron::state::compare-and-set",
+        "laptop::harness::state::compare-and-set",
+    ] {
+        assert!(stack.agent(id, a_persons_record()).await.is_error, "{id}");
+        assert!(stack.calls(id).is_empty(), "{id}");
+        let target = json!({ "function_id": id, "input": a_persons_record() });
+        let refused = why(&stack.agent(CREATE_ID, create(target)).await);
+        assert!(refused.contains("not available to agents"), "{refused}");
+    }
+    // Another worker's functions that only look like it.
+    for id in ["acron::state::get", "cron::statement", "state::get"] {
+        assert!(!is_private(id), "{id}");
+    }
+}
+
+/// Prevents: what an agent may not call itself made by a carrier, however many
+/// of them it goes through.
+#[tokio::test]
+async fn a_carrier_takes_nothing_an_agent_may_not_call() {
+    let stack = Stack::new().await;
+    stack.session("s", no_shell()).await;
+    let shell = json!({ "function_id": "shell::exec", "input": { "command": "id" } });
+    let one = json!({ "function_id": CREATE_ID, "data": create(shell) });
+    let two = json!({ "function_id": "bridge.invoke_async", "data": one });
+    let three = json!({ "function_id": "laptop::engine::queue::enqueue", "data": two });
+    let carried = |id: &str| json!({ "function_id": id, "data": a_persons_record() });
+    for arguments in [
+        one,
+        two,
+        three,
+        carried("cron::state::compare-and-set"),
+        carried("laptop::cron::state::compare-and-set"),
+        carried("harness::state::compare-and-set"),
+        carried("harness::ask::answer"),
+        carried("harness::on-timer"),
+        carried(fire::FIRE_ID),
+    ] {
+        for carrier in CARRIERS {
+            let result = stack.agent(carrier, arguments.clone()).await;
+            assert!(result.is_error, "{carrier} took {arguments}");
+            assert!(stack.calls(carrier).is_empty(), "{carrier}: {arguments}");
+            let target = json!({ "function_id": carrier, "input": arguments });
+            assert!(stack.agent(CREATE_ID, create(target)).await.is_error);
+        }
+    }
+    assert!(stack.grants().is_empty() && stack.calls(CREATE_ID).is_empty());
+    // It still takes what the agent may call.
+    let plain = json!({ "function_id": "jobs::sync", "data": {} });
+    for carrier in CARRIERS {
+        assert_eq!(carried_refusal(carrier, &plain), None);
+    }
+}
+
+/// A schedule of a carrier runs what it carries, so that is held to what a
+/// schedule's own target is: the session's policy, and no harness function.
+#[tokio::test]
+async fn what_a_scheduled_carrier_calls_is_a_target_too() {
+    let stack = Stack::new().await;
+    stack.session("s", no_shell()).await;
+    for id in ["shell::exec", "harness::spawn"] {
+        let target = json!({ "function_id": "engine::queue::enqueue",
+            "input": { "function_id": id, "data": {} } });
+        let refused = why(&stack.agent(CREATE_ID, create(target)).await);
+        assert!(refused.contains(id), "{refused}");
+    }
+    let target = json!({ "function_id": "engine::queue::enqueue",
+        "input": { "function_id": "jobs::sync", "data": {} } });
+    stack.made(target).await;
+}
+
 #[tokio::test]
 async fn agents_reach_neither_side_the_cron_worker_calls() {
     let stack = Stack::new().await;

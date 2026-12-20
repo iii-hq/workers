@@ -411,7 +411,7 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
+    if agent_call_denied(function_id) {
         return call::denied_result(function_id);
     }
     // Every dispatch below is made for this session and says so.
@@ -652,10 +652,10 @@ pub(crate) fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // This harness's records and cron's, and cron's side of a schedule an
+        // agent made.
+        || crate::schedules::is_private(function_id)
         || [
-            "harness::state::",
-            // The cron worker's side of a schedule an agent made.
-            "harness::schedules::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
@@ -672,6 +672,12 @@ pub(crate) fn agent_call_forbidden(function_id: &str) -> bool {
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
+}
+
+/// What no agent's call reaches, whatever its policy: [`agent_call_forbidden`],
+/// and the events and hooks agents may only observe.
+pub(crate) fn agent_call_denied(function_id: &str) -> bool {
+    agent_call_forbidden(function_id) || is_harness_event(function_id)
 }
 
 /// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
@@ -3102,6 +3108,13 @@ pub(crate) mod tests {
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
         "harness::schedules::fire",
         "harness::schedules::release",
+        "laptop::harness::schedules::fire",
+        "laptop::harness::state::compare-and-set",
+        // The schedules cron keeps: a write there is a schedule nobody checked.
+        "cron::state::get",
+        "cron::state::list",
+        "cron::state::compare-and-set",
+        "laptop::cron::state::compare-and-set",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",

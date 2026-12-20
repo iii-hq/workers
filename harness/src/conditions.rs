@@ -180,6 +180,9 @@ fn condition_allowed(policy: &CompiledPolicy, target: &str) -> Result<(), String
     if crate::schedules::is_checked_in_turn(target) {
         return Err("schedules are made from a turn, never by a condition".into());
     }
+    if crate::schedules::is_private(target) {
+        return Err("a worker's private records are not available to agents".into());
+    }
     if !policy.allows(target) {
         return Err("outside the policy this binding was registered with".into());
     }
@@ -255,5 +258,6 @@ mod tests {
         for id in crate::schedules::CHECKED {
             assert!(condition_allowed(&policy, id).is_err(), "{id}");
         }
+        assert!(condition_allowed(&policy, "cron::state::compare-and-set").is_err());
     }
 }
