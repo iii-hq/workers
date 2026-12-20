@@ -385,6 +385,13 @@ func (m *Manager) handleNativeEvent(s *Session, client *whatsmeow.Client, captur
 			return true
 		}
 		err = capture.Record([]MessageView{view})
+		if err == nil && m.attention != nil && !view.FromMe {
+			go func(session, text, quoted string, chat, sender types.JID) {
+				attentionCtx, cancel := attentionContext()
+				defer cancel()
+				m.attention.onNative(attentionCtx, session, chat, sender, false, text, quoted)
+			}(s.meta.SessionID, view.Text, view.Context.GetStanzaID(), e.Info.Chat, e.Info.Sender)
+		}
 		if err == nil {
 			err = m.emit(s, "message.received", nativeMessageEvent(e, view, client.Store.GetJID(), client.Store.GetLID()))
 		}

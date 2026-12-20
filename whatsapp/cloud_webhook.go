@@ -191,6 +191,15 @@ func receiveCloudWebhook(parent context.Context, manager *Manager, client *iii.C
 		}
 		return cloudHTTPText(503, "Unable to store delivery; retry later")
 	}
+	// The signature is verified and the delivery stored: only now may a
+	// message act as an answer, once, however often Meta retries before this.
+	if manager.attention != nil {
+		go func(config CloudConfig) {
+			attentionCtx, cancel := attentionContext()
+			defer cancel()
+			manager.attention.onCloudDelivery(attentionCtx, config, raw)
+		}(config.Cloud)
+	}
 	return cloudHTTPText(200, "Accepted")
 }
 

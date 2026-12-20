@@ -1,0 +1,472 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	iii "github.com/iii-hq/iii/sdk/packages/go/iii"
+	"go.mau.fi/whatsmeow/types"
+)
+
+type fakeLink struct {
+	mu       sync.Mutex
+	pairs    []attentionPairRequest
+	replies  []attentionReplyRequest
+	paired   bool
+	applied  bool
+	notified chan struct{}
+}
+
+func (l *fakeLink) Pair(_ context.Context, request attentionPairRequest) (attentionPairResponse, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pairs = append(l.pairs, request)
+	l.signal()
+	return attentionPairResponse{Paired: l.paired, MachineName: "Work laptop"}, nil
+}
+func (l *fakeLink) Reply(_ context.Context, request attentionReplyRequest) (attentionReplyResponse, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.replies = append(l.replies, request)
+	l.signal()
+	if l.applied {
+		return attentionReplyResponse{Result: "applied"}, nil
+	}
+	return attentionReplyResponse{Result: "refused", Reason: "not_open"}, nil
+}
+func (l *fakeLink) signal() {
+	if l.notified != nil {
+		select {
+		case l.notified <- struct{}{}:
+		default:
+		}
+	}
+}
+
+type sentCloud struct {
+	To      string
+	Message cloudOutbound
+}
+type sentNative struct {
+	Session string
+	To      types.JID
+	Text    string
+}
+
+type attentionFixture struct {
+	service *attentionService
+	link    *fakeLink
+	mu      sync.Mutex
+	cloud   []sentCloud
+	native  []sentNative
+}
+
+func newAttentionFixture(applied, paired bool) *attentionFixture {
+	f := &attentionFixture{link: &fakeLink{applied: applied, paired: paired, notified: make(chan struct{}, 16)}}
+	f.service = &attentionService{
+		link:   f.link,
+		config: func(context.Context) (Config, error) { return cloudTestConfig(), nil },
+		cloudSend: func(_ context.Context, _ Config, to string, message cloudOutbound) (string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.cloud = append(f.cloud, sentCloud{to, message})
+			return "wamid.OUT" + string(rune('A'+len(f.cloud))), nil
+		},
+		nativeSessions: func() []string { return []string{"main"} },
+		nativeSend: func(_ context.Context, session string, to types.JID, text string) (string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.native = append(f.native, sentNative{session, to, text})
+			return "NATIVE" + string(rune('A'+len(f.native))), nil
+		},
+	}
+	return f
+}
+
+func approvalItem(ref string) attentionItem {
+	project := "my-app"
+	return attentionItem{Contract: 1, ItemRef: ref, Machine: "Work laptop", Project: &project, Kind: "approval", Severity: "warning", Who: "Agent session", FunctionID: "github::pr::create",
+		Actions: []attentionAction{{ID: "approve", Label: "Approve"}, {ID: "deny", Label: "Deny"}}}
+}
+func questionItem(ref string, options ...string) attentionItem {
+	return attentionItem{Contract: 1, ItemRef: ref, Machine: "Work laptop", Kind: "question", Severity: "info", Who: "Agent session",
+		Question: &attentionQuestion{Text: "Which branch?", Options: options}, Actions: []attentionAction{{ID: "answer", Label: "Answer"}}}
+}
+func deliverTo(item attentionItem, to string) attentionDeliverRequest {
+	request := attentionDeliverRequest{Item: item}
+	request.To.SenderID = to
+	return request
+}
+
+func TestAttentionGateAcceptsOnlyTheControlPlane(t *testing.T) {
+	lookups := 0
+	controlPlane := `{"worker":{"id":"w1","name":"control-plane"},"functions":[{"function_id":"control-plane::status","namespace":"default"}]}`
+	gate := &controlPlaneGate{namespace: "default", trusted: map[string]bool{}, lookup: func(_ context.Context, payload any) (json.RawMessage, error) {
+		lookups++
+		if payload.(map[string]any)["name"] == "no-reference" {
+			return json.RawMessage(`{"worker":{"id":"w1"},"functions":[{"function_id":"other::fn"}]}`), nil
+		}
+		return json.RawMessage(controlPlane), nil
+	}}
+	caller := func(id, name string) iii.Invocation {
+		return iii.Invocation{Caller: &iii.Caller{WorkerID: id, WorkerName: name}}
+	}
+	ctx := context.Background()
+	for name, refused := range map[string]struct {
+		invocation iii.Invocation
+		known      bool
+	}{
+		"outside any handler":     {iii.Invocation{}, false},
+		"no caller":               {iii.Invocation{}, true},
+		"an observer activation":  {iii.Invocation{Caller: &iii.Caller{WorkerID: "w1", WorkerName: "control-plane"}, Activation: &iii.Activation{ObserverID: "o"}}, true},
+		"a caller without a name": {caller("w1", ""), true},
+		"another connection":      {caller("w2", "control-plane"), true},
+		"no reference function":   {caller("w1", "no-reference"), true},
+	} {
+		if gate.allowed(ctx, refused.invocation, refused.known) {
+			t.Fatalf("%s was accepted", name)
+		}
+	}
+	if !gate.allowed(ctx, caller("w1", "control-plane"), true) {
+		t.Fatal("the control plane was refused")
+	}
+	before := lookups
+	if !gate.allowed(ctx, caller("w1", "control-plane"), true) || lookups != before {
+		t.Fatal("a trusted connection was looked up again")
+	}
+	if registersReference(json.RawMessage(controlPlane), "w1", "team", attentionReference) {
+		t.Fatal("another namespace was accepted")
+	}
+}
+
+func TestAttentionGateRefusesWithForbiddenOutsideAnInvocation(t *testing.T) {
+	gate := &controlPlaneGate{namespace: "default", trusted: map[string]bool{}, lookup: func(context.Context, any) (json.RawMessage, error) {
+		t.Fatal("no lookup without a caller")
+		return nil, nil
+	}}
+	err := gate.require(context.Background())
+	invocationErr, ok := err.(*iii.InvocationError)
+	if !ok || invocationErr.Code != "FORBIDDEN" {
+		t.Fatalf("want FORBIDDEN, got %v", err)
+	}
+}
+
+func TestAttentionMetadataIsTheDocumentedManifest(t *testing.T) {
+	var metadata map[string]any
+	if err := json.Unmarshal(attentionMetadata(), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	manifest := metadata["iii.attention_channel"].(map[string]any)
+	if metadata["internal"] != true || manifest["contract"] != float64(1) || manifest["channel"] != "whatsapp" || manifest["label"] != "WhatsApp" ||
+		manifest["deliver"] != "whatsapp::attention::deliver" || manifest["withdraw"] != "whatsapp::attention::withdraw" || manifest["pairing"] != "message" || len(manifest) != 6 {
+		t.Fatalf("unexpected manifest: %v", metadata)
+	}
+}
+
+func TestCloudDeliveryUsesButtonsWhoseIdsCarryTheItemAndTheAction(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	response := f.service.deliver(context.Background(), deliverTo(approvalItem("r_abc123"), "15551234567"))
+	if !response.Delivered || len(f.cloud) != 1 {
+		t.Fatalf("not delivered: %+v", response)
+	}
+	message := f.cloud[0].Message
+	if len(message.Buttons) != 2 || message.Buttons[0].ID != "iii:r_abc123:approve" || message.Buttons[1].ID != "iii:r_abc123:deny" {
+		t.Fatalf("unexpected buttons: %+v", message.Buttons)
+	}
+	if !strings.Contains(message.Text, "github::pr::create") || !strings.Contains(message.Text, "Work laptop / my-app") {
+		t.Fatalf("unexpected text: %q", message.Text)
+	}
+	body, err := cloudOutboundPayload("15551234567", message)
+	if err != nil || body["type"] != "interactive" {
+		t.Fatalf("the message does not build: %v", err)
+	}
+}
+
+func TestCloudDeliveryUsesAListForMoreThanThreeOptions(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	f.service.deliver(context.Background(), deliverTo(questionItem("r_q1", "main", "staging", "release/2", "hotfix"), "15551234567"))
+	message := f.cloud[0].Message
+	if len(message.Buttons) != 0 || len(message.List) != 4 || message.List[2].ID != "iii:r_q1:answer:2" {
+		t.Fatalf("unexpected list: %+v", message)
+	}
+	if _, err := cloudOutboundPayload("15551234567", message); err != nil {
+		t.Fatalf("the list does not build: %v", err)
+	}
+	f.service.deliver(context.Background(), deliverTo(questionItem("r_q2", "main", "a very long option title for a button"), "15551234567"))
+	if len(f.cloud[1].Message.Buttons) != 0 || len(f.cloud[1].Message.List) != 2 {
+		t.Fatalf("a long title cannot be a button: %+v", f.cloud[1].Message)
+	}
+	f.service.deliver(context.Background(), deliverTo(questionItem("r_q3"), "15551234567"))
+	if len(f.cloud[2].Message.Buttons)+len(f.cloud[2].Message.List) != 0 || !strings.Contains(f.cloud[2].Message.Text, "replying") {
+		t.Fatalf("a free question is text: %+v", f.cloud[2].Message)
+	}
+}
+
+func TestDeliveryRefusesWhatIsNotAnAddressOrAnItem(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	for to, reason := range map[string]string{"not a number": "bad_address", "12@s.whatsapp.net@x": "bad_address", "123": "bad_address"} {
+		if got := f.service.deliver(context.Background(), deliverTo(approvalItem("r_1"), to)); got.Delivered || got.Reason != reason {
+			t.Fatalf("%q: %+v", to, got)
+		}
+	}
+	if got := f.service.deliver(context.Background(), deliverTo(approvalItem("r 1"), "15551234567")); got.Reason != "bad_item" {
+		t.Fatalf("bad item: %+v", got)
+	}
+	if len(f.cloud)+len(f.native) != 0 {
+		t.Fatal("something was sent")
+	}
+}
+
+func TestNativeDeliveryNumbersTheOptionsAndAnAnswerQuotesTheMessage(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	if got := f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net")); !got.Delivered {
+		t.Fatalf("not delivered: %+v", got)
+	}
+	text := f.native[0].Text
+	if !strings.Contains(text, "1. Approve") || !strings.Contains(text, "2. Deny") || strings.Contains(text, "r_abc123") {
+		t.Fatalf("unexpected text: %q", text)
+	}
+	person := types.NewJID("5511999990000", types.DefaultUserServer)
+	other := types.NewJID("5511888880000", types.DefaultUserServer)
+
+	// Without quoting the message, a number is not an answer.
+	f.service.onNative(ctx, "main", person, person, false, "2", "")
+	// Another JID quoting the message is refused, and the control plane is not asked.
+	f.service.onNative(ctx, "main", other, other, false, "1", "NATIVEB")
+	if len(f.link.replies) != 0 || len(f.native) != 2 || f.native[1].Text != attentionRefused || f.native[1].To != other {
+		t.Fatalf("a stranger was not refused: replies=%d native=%+v", len(f.link.replies), f.native)
+	}
+	f.service.onNative(ctx, "main", person, person, true, "2", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, false, "2", "NATIVEB")
+	if len(f.link.replies) != 1 {
+		t.Fatalf("the quoted number was not sent: %+v", f.link.replies)
+	}
+	reply := f.link.replies[0]
+	if reply.Channel != "whatsapp" || reply.ItemRef != "r_abc123" || reply.ActionID != "deny" || reply.Sender.ID != "5511999990000@s.whatsapp.net" || !reply.Sender.Verified || reply.Input != nil {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	if last := f.native[len(f.native)-1]; last.Text != attentionApplied || last.To != person {
+		t.Fatalf("unexpected confirmation: %+v", last)
+	}
+}
+
+func TestNativeAnswersToAQuestionAreOptionsOrText(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(questionItem("r_q1", "main", "staging"), "5511999990000@s.whatsapp.net"))
+	person := types.NewJID("5511999990000", types.DefaultUserServer)
+	f.service.onNative(ctx, "main", person, person, false, "2", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, false, "release/2", "NATIVEB")
+	f.service.onNative(ctx, "main", person, person, false, "approve", "NATIVEB")
+	if len(f.link.replies) != 3 {
+		t.Fatalf("replies: %+v", f.link.replies)
+	}
+	if got := f.link.replies[0]; got.ActionID != "answer" || got.Input == nil || *got.Input.Option != "staging" {
+		t.Fatalf("option: %+v", got)
+	}
+	if got := f.link.replies[1]; got.Input == nil || *got.Input.Text != "release/2" {
+		t.Fatalf("text: %+v", got)
+	}
+}
+
+func TestARefusalAnswersWithoutNamingTheItem(t *testing.T) {
+	f := newAttentionFixture(false, true)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net"))
+	person := types.NewJID("5511999990000", types.DefaultUserServer)
+	f.service.onNative(ctx, "main", person, person, false, "1", "NATIVEB")
+	last := f.native[len(f.native)-1]
+	if last.Text != attentionRefused || strings.Contains(last.Text, "r_abc123") {
+		t.Fatalf("unexpected answer: %q", last.Text)
+	}
+}
+
+func TestAWithdrawnItemIsAnsweredWithWhereItWasResolved(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "15551234567"))
+	f.service.withdraw(attentionWithdrawRequest{ItemRef: "r_abc123", Outcome: "approved", Where: "console"})
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_abc123:approve", QuotedID: "wamid.OUTB"})
+	if len(f.link.replies) != 0 {
+		t.Fatal("a resolved item was answered")
+	}
+	if got := f.cloud[len(f.cloud)-1].Message.Text; got != "This was already resolved in the Console." {
+		t.Fatalf("unexpected text: %q", got)
+	}
+}
+
+func TestPairingByMessageSendsTheCodeAndAMaskedNumber(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "Here: iii-ab12-cd34."})
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "just hello"})
+	person := types.NewJID("5511999990000", types.DefaultUserServer)
+	f.service.onNative(ctx, "main", person, person, false, "`III-XY99-ZZ00`", "")
+	if len(f.link.pairs) != 2 {
+		t.Fatalf("pairs: %+v", f.link.pairs)
+	}
+	cloud, native := f.link.pairs[0], f.link.pairs[1]
+	if cloud.Channel != "whatsapp" || cloud.Code != "iii-AB12-CD34" || cloud.Sender.ID != "15551234567" || *cloud.Sender.Label != "***4567" {
+		t.Fatalf("cloud pair: %+v", cloud)
+	}
+	if native.Code != "iii-XY99-ZZ00" || native.Sender.ID != "5511999990000@s.whatsapp.net" || *native.Sender.Label != "***0000" {
+		t.Fatalf("native pair: %+v", native)
+	}
+	if got := f.cloud[0].Message.Text; !strings.Contains(got, "paired with Work laptop") || attentionPairingCode(got) != "" {
+		t.Fatalf("confirmation: %q", got)
+	}
+	refused := newAttentionFixture(true, false)
+	refused.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "iii-AB12-CD34"})
+	if got := refused.cloud[0].Message.Text; got != "That code did not work. Ask for a new one." {
+		t.Fatalf("refusal: %q", got)
+	}
+}
+
+func cloudButtonDelivery(id, title string) []byte {
+	message := map[string]any{"id": "wamid.IN", "from": "15551234567", "timestamp": "1700000000", "type": "interactive",
+		"context":     map[string]any{"id": "wamid.OUTB"},
+		"interactive": map[string]any{"type": "button_reply", "button_reply": map[string]any{"id": id, "title": title}}}
+	raw, _ := json.Marshal(cloudTestPayload(cloudTestChange(message)))
+	return raw
+}
+
+// serveChannel stands in for the engine's stream channel carrying raw.
+func serveChannel(t *testing.T, raw []byte) (*iii.Client, *iii.StreamChannelRef) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		_ = conn.Write(ctx, websocket.MessageBinary, raw)
+		_ = conn.Close(websocket.StatusNormalClosure, "done")
+	}))
+	t.Cleanup(server.Close)
+	client := iii.New("ws" + strings.TrimPrefix(server.URL, "http"))
+	t.Cleanup(func() { _ = client.Close() })
+	return client, &iii.StreamChannelRef{ChannelID: "test-channel", AccessKey: "test-key", Direction: iii.ChannelRead}
+}
+
+func TestCloudButtonAnswerNeedsTheSignedWebhookAndReadsTheButtonId(t *testing.T) {
+	config := cloudTestConfig()
+	config.DataDir = t.TempDir()
+	manager, err := newTestManager(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
+	f := newAttentionFixture(true, true)
+	manager.attention = f.service
+	f.service.deliver(context.Background(), deliverTo(approvalItem("r_abc123"), "15551234567"))
+
+	raw := cloudButtonDelivery("iii:r_abc123:approve", "Approve")
+	client, ref := serveChannel(t, raw)
+	forged := cloudReceiveRequest{Headers: map[string]string{"X-Hub-Signature-256": "sha256=" + strings.Repeat("0", 64)}, RequestBody: ref}
+	if status := receiveCloudWebhook(context.Background(), manager, client, forged).StatusCode; status != 403 {
+		t.Fatalf("a false HMAC was accepted: %d", status)
+	}
+	select {
+	case <-f.link.notified:
+		t.Fatal("a false HMAC reached the control plane")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	client, ref = serveChannel(t, raw)
+	signed := cloudReceiveRequest{Headers: map[string]string{"X-Hub-Signature-256": cloudTestSignature(raw)}, RequestBody: ref}
+	if status := receiveCloudWebhook(context.Background(), manager, client, signed).StatusCode; status != 200 {
+		t.Fatalf("a signed delivery was refused: %d", status)
+	}
+	select {
+	case <-f.link.notified:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the signed button reached no one")
+	}
+	f.link.mu.Lock()
+	defer f.link.mu.Unlock()
+	if len(f.link.replies) != 1 {
+		t.Fatalf("replies: %+v", f.link.replies)
+	}
+	reply := f.link.replies[0]
+	if reply.ItemRef != "r_abc123" || reply.ActionID != "approve" || reply.Sender.ID != "15551234567" || !reply.Sender.Verified {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+}
+
+func TestCloudButtonFromAnotherNumberIsRefusedLocally(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "15551234567"))
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15550000000", ButtonID: "iii:r_abc123:approve", QuotedID: "wamid.OUTB"})
+	if len(f.link.replies) != 0 || f.cloud[len(f.cloud)-1].Message.Text != attentionRefused || f.cloud[len(f.cloud)-1].To != "15550000000" {
+		t.Fatalf("a stranger's button: replies=%+v cloud=%+v", f.link.replies, f.cloud)
+	}
+}
+
+func TestCloudListRowAnswersAQuestionByItsOption(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(questionItem("r_q1", "main", "staging", "release/2", "hotfix"), "15551234567"))
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_q1:answer:1", ButtonRow: "staging", QuotedID: "wamid.OUTB"})
+	got := f.link.replies[0]
+	if got.ActionID != "answer" || got.Input == nil || got.Input.Option == nil || *got.Input.Option != "staging" {
+		t.Fatalf("unexpected reply: %+v", got)
+	}
+	// After a restart the ledger is gone: the row's title stands in as text.
+	fresh := newAttentionFixture(true, true)
+	fresh.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_q1:answer:1", ButtonRow: "staging"})
+	if got := fresh.link.replies[0]; got.Input == nil || got.Input.Text == nil || *got.Input.Text != "staging" {
+		t.Fatalf("unexpected reply: %+v", got)
+	}
+}
+
+func TestParseCloudAttentionReadsOnlyOurNumberAndPrivateChats(t *testing.T) {
+	config := cloudTestConfig().Cloud
+	text := cloudTestMessage("t1")
+	group := cloudTestMessage("g1")
+	group["group_id"] = "120363000000000000"
+	other := cloudTestChange(cloudTestMessage("w1"))
+	other["value"].(map[string]any)["metadata"] = map[string]any{"phone_number_id": "999"}
+	raw, _ := json.Marshal(cloudTestPayload(cloudTestChange(text, group), other))
+	got := parseCloudAttention(config, raw)
+	if len(got) != 1 || got[0].Sender != "15551234567" || got[0].Text != "Local test café" || got[0].Transport != "cloud" {
+		t.Fatalf("unexpected messages: %+v", got)
+	}
+	if parseCloudAttention(config, []byte("not json")) != nil {
+		t.Fatal("garbage was read")
+	}
+}
+
+func TestPairingCodeAndMask(t *testing.T) {
+	for text, want := range map[string]string{"iii-ab12-cd34": "iii-AB12-CD34", "see `III-XY99-ZZ00`.": "iii-XY99-ZZ00", "iii-AB12CD34": "", "no code": "", "iii-AB1-CD345": ""} {
+		if got := attentionPairingCode(text); got != want {
+			t.Fatalf("%q: got %q want %q", text, got, want)
+		}
+	}
+	if attentionMask("+55 11 99999-0000") != "***0000" || attentionMask("12") != "***" {
+		t.Fatal("unexpected mask")
+	}
+}
+
+func TestTheLedgerForgetsTheOldestFirst(t *testing.T) {
+	var ledger attentionLedger[int]
+	for n := 0; n < attentionRemembers+5; n++ {
+		ledger.put("k"+string(rune('a'+n%26))+strings.Repeat("x", n/26), n)
+	}
+	if _, ok := ledger.get("ka"); ok {
+		t.Fatal("the oldest was kept")
+	}
+	if len(ledger.items) != attentionRemembers {
+		t.Fatalf("size %d", len(ledger.items))
+	}
+}

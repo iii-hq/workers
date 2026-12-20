@@ -219,6 +219,17 @@ These functions carry a credential in their input or output. They are registered
 | `whatsapp::cloud::webhook::verify` | input: Meta's `hub.verify_token`, which equals the configured verify token |
 | `whatsapp::on-config-change` | input: the `configuration::on-updated` event, whose `new_value` holds the access token, app secret, verify token and Flow private key |
 
+## Attention channel
+
+The worker is also a channel for what needs the person (the control plane's "needs you"). `whatsapp::attention::deliver` and `whatsapp::attention::withdraw` answer only the control plane: the engine stamps the caller's worker id and name, and the worker accepts it only when `engine::workers::info` shows that same connection registering `control-plane::status`. An observer activation never passes. The control plane decides when to deliver, what goes and who may answer; this worker carries it and says who answered.
+
+- **Cloud API.** The item arrives as an interactive message: buttons (up to three short options) or a list (up to ten). Each button id is `iii:<item_ref>:<action>` (`iii:<item_ref>:answer:<n>` for the n-th option). The webhook's `X-Hub-Signature-256` is verified before anything is read, and the sender is the message's `wa_id`. Free text answers a question when the person replies quoting the message.
+- **Native (linked phone).** The item arrives as text with numbered options. The person replies with a number (or, for a question, their own words) quoting that message. The sender is the sender's JID, and a message from another JID is refused. The worker sends from the first connected session.
+- **Pairing.** Send the number a message with the code (`iii-XXXX-XXXX`). The Console shows the number masked (`***1234`). A number paired through the Cloud API receives on the Cloud API, and a JID on the native session.
+- **Withdraw.** A message cannot be taken back, so its buttons stay; a later answer is told where the item was resolved. The worker remembers the last 256 deliveries and outcomes in memory only.
+
+Messages sent through this channel are not stored in the inbox archive, and a refusal never names the item.
+
 ## Limits and differences from OpenWA
 
 Use this worker's typed functions and inspect their contracts with `iii call engine::workers::info name=whatsapp`. It is not an HTTP-compatible OpenWA deployment. The [native API boundaries](https://github.com/iii-hq/workers/blob/main/whatsapp/docs/native-api.md#limits-and-differences-from-openwa) list unsupported operations and nullable metadata.

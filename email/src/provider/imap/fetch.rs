@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::Session;
+use crate::events::auth::{self, Authentication};
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct HeaderSummary {
@@ -23,6 +24,37 @@ pub struct HeaderSummary {
     pub ts: Option<DateTime<Utc>>,
     pub seen: bool,
     pub flagged: bool,
+    /// What the account's own provider verified about the sender.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub authentication: Authentication,
+    /// The ids in `In-Reply-To`, without brackets.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub in_reply_to: Vec<String>,
+    /// A bounded prefix of the text body, decoded.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub body_head: String,
+}
+
+/// How much of the body the attention channel reads, in characters.
+const BODY_HEAD_CHARS: usize = 2048;
+
+/// The start of the text body, decoded: the header block and the fetched
+/// prefix of the text are parsed together so a transfer encoding and a
+/// multipart boundary are read the way the sender declared them.
+fn decoded_body_head(header: &[u8], text: &[u8]) -> String {
+    let mut whole = header.to_vec();
+    if !whole.ends_with(b"\r\n\r\n") && !whole.ends_with(b"\n\n") {
+        whole.extend_from_slice(b"\r\n");
+    }
+    whole.extend_from_slice(text);
+    MessageParser::default()
+        .parse(&whole)
+        .and_then(|parsed| parsed.body_text(0).map(|body| body.into_owned()))
+        .map(|body| body.chars().take(BODY_HEAD_CHARS).collect())
+        .unwrap_or_default()
 }
 
 pub async fn uids_above(session: &mut Session, high_water: u32) -> Result<Vec<u32>> {
@@ -37,7 +69,7 @@ pub async fn uids_above(session: &mut Session, high_water: u32) -> Result<Vec<u3
 }
 
 pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSummary> {
-    let query = "(UID FLAGS INTERNALDATE RFC822.HEADER BODY.PEEK[TEXT]<0.512>)";
+    let query = "(UID FLAGS INTERNALDATE RFC822.HEADER BODY.PEEK[TEXT]<0.4096>)";
     let mut stream = session
         .uid_fetch(uid.to_string(), query)
         .await
@@ -52,6 +84,9 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
         ts: None,
         seen: false,
         flagged: false,
+        authentication: Authentication::default(),
+        in_reply_to: Vec::new(),
+        body_head: String::new(),
     };
 
     while let Some(msg) = stream.next().await {
@@ -80,6 +115,14 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
                 .and_then(|addrs| addrs.first())
                 .and_then(|a| a.address.as_ref().map(|s| s.to_string()));
             summary.subject = parsed.subject().map(|s| s.to_string());
+            let from_domain = summary.from.as_deref().and_then(auth::domain_of);
+            summary.authentication = auth::dkim_result(
+                auth::first_header(header_bytes, "Authentication-Results").as_deref(),
+                from_domain.as_deref(),
+            );
+            summary.in_reply_to = auth::first_header(header_bytes, "In-Reply-To")
+                .map(|value| auth::message_ids(&value))
+                .unwrap_or_default();
         }
         // BODY.PEEK[TEXT]<0.512> — short snippet.
         if let Some(text_section) = msg.text() {
@@ -87,6 +130,9 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
             let trimmed = s.trim();
             if !trimmed.is_empty() {
                 summary.snippet = Some(trimmed.chars().take(200).collect());
+            }
+            if let Some(header_bytes) = msg.header() {
+                summary.body_head = decoded_body_head(header_bytes, text_section);
             }
         }
     }

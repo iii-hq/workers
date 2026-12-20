@@ -250,15 +250,54 @@ The event (`NewMailEvent`), once per inbound message:
   "from":       "sender@example.com",
   "subject":    "Ticket #42",
   "snippet":    "first ~200 chars of body",
-  "ts":         "2026-05-28T10:14:00+00:00"
+  "ts":         "2026-05-28T10:14:00+00:00",
+  "authentication": { "dkim": "pass", "domain": "example.com", "aligned": true }
 }
 ```
+
+`authentication` is what the account's own provider verified about the
+sender: the DKIM result read from the topmost `Authentication-Results`
+header (the one the receiving server added; any instance below it is never
+read). `dkim` is `pass`, `fail` or `none`; `aligned` is true when a passing
+signature's domain is the `From` domain or its parent.
 
 The call is event-driven off the server's `EXISTS` push, within
 milliseconds of a new message landing in the watched folder. The worker
 watches every folder listed in an account's `imap.folders`; an observer of a
 folder no account lists receives nothing. While nothing observes the
 function, the worker builds no event.
+
+## Attention channel
+
+The worker is also a channel for what needs the person (the control plane's
+"needs you"): `email::attention::deliver` and `email::attention::withdraw`,
+which answer only the control plane (the worker that registers
+`control-plane::status`). The control plane decides when to deliver, what goes
+and who may answer; the worker transports and says who answered.
+
+The channel uses the first account (by name) that has both `smtp` and `imap`
+with `provider: imap`.
+
+- **Delivery.** A mail to the paired address whose `Message-ID` is
+  `<{item_ref}.iii@{domain of the account's from}>`; the subject and body hold
+  the machine, the project, the kind and, for an approval, the function id.
+  A question's text goes only when the control plane sends it (level `answer`).
+- **Answer.** Reply to the delivery. The first non-quoted line of the text
+  body is `approve` or `deny` for an approval, and an option or your own words
+  for a question. The worker reports `verified` only when the provider's
+  `Authentication-Results` says `dkim=pass` aligned with the `From` domain
+  **and** `In-Reply-To` is the `Message-ID` of a delivery. That the `From` is
+  the paired address is the control plane's check.
+- **Pairing.** Mail the account a message with the code (`iii-XXXX-XXXX`),
+  from the address to pair. It needs the same DKIM proof as an answer. The
+  Console shows the address masked (`a***@example.org`).
+- **Withdraw.** A sent mail cannot be taken back, so nothing is sent. A later
+  reply is told where the item was resolved. The worker remembers the last 256
+  deliveries and outcomes in memory only.
+
+The worker sends a short answer (applied, not applied, already resolved, or
+the pairing result) only to an address that proved it wrote the mail, so a
+forged `From` never receives anything. A refusal never names the item.
 
 ## Local development & testing
 
@@ -270,7 +309,7 @@ iii
 cargo run --release -- --url ws://127.0.0.1:49134 --config ./docs/examples/config.yaml
 ```
 
-The worker registers 8 functions plus `email::on-new-mail`, then spawns one
+The worker registers 8 functions, the two `email::attention::*` functions and `email::on-new-mail`, then spawns one
 persistent IMAP+IDLE supervisor per `(account, folder)` configured with
 `provider: imap`. Reads (`list`/`get`/`search`/`flag`/`move`/`attachment::get`)
 borrow an on-demand session from a separate pool so the half-duplex IMAP
