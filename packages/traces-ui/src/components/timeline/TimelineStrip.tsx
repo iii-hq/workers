@@ -128,7 +128,7 @@ const FREEZE_MARGIN_MS = 1_500
 /** exponential catch-up time constant — a 30s gap whooshes in well under 1s */
 const CATCH_UP_TAU_MS = 100
 
-interface PlacedSpan {
+export interface PlacedSpan {
   span: TimelineSpan
   /** vertical line index (0 = top) */
   line: number
@@ -209,7 +209,7 @@ function packSubtrees(
  * lines until it settles. Spans stranded by malformed parent chains are
  * appended on their own lines at the bottom.
  */
-function buildHierarchyLayout(spans: readonly TimelineSpan[]): HierarchyLayout {
+export function buildHierarchyLayout(spans: readonly TimelineSpan[]): HierarchyLayout {
   const byId = new Map(spans.map((s) => [s.id, s]))
   const childrenOf = new Map<string, TimelineSpan[]>()
   const roots: TimelineSpan[] = []
@@ -326,7 +326,7 @@ interface TimelineProps {
   className?: string
 }
 
-interface BarRect {
+export interface BarRect {
   left: number
   width: number
 }
@@ -335,6 +335,85 @@ interface LiveBarEntry {
   el: HTMLElement
   /** track-coordinate left edge — fixed by the hierarchy; only width grows */
   left: number
+}
+
+/**
+ * Bar geometry in emission order, track coordinates (`timeBase` = x 0).
+ *
+ * Forward pass: a bar's left edge is its start time, but never closer than
+ * DEPTH_INDENT to its parent's and never overlapping the previous bar on
+ * its line (MIN_BAR_WIDTH inflates tiny spans). Those pixel floors only
+ * push RIGHT, so a burst of short sequential or nested spans cascades past
+ * its real end — at 60s per strip a millisecond span is 8px, and a turn of
+ * thirty of them in one second reaches ~20s to the right. Near the live
+ * edge that lands the burst past `now`, off-screen, where nothing ever
+ * shows it.
+ *
+ * Backward pass: every root subtree is held to the now-edge. Roots are
+ * walked newest first; a subtree that overflows the edge (or the left
+ * edge of a later subtree sharing one of its lines) slides left as a block
+ * by exactly the overflow, keeping its internal shape, and the lines it
+ * occupies tighten for the roots before it. A subtree that fits isn't
+ * moved, so settled history stays time-true; an inflated burst sits ending
+ * at the edge and drifts into its true place as the window slides.
+ * Live bars keep riding the edge: their width is re-derived after the shift.
+ */
+export function placeBars(
+  placed: readonly PlacedSpan[],
+  timeBase: number,
+  pxPerMs: number,
+  now: number,
+): BarRect[] {
+  const out: BarRect[] = []
+  const lineRight = new Map<number, number>()
+  for (const p of placed) {
+    let left = (p.span.startTime - timeBase) * pxPerMs
+    if (p.parentIndex != null) {
+      left = Math.max(left, out[p.parentIndex].left + DEPTH_INDENT)
+    }
+    const prevRight = lineRight.get(p.line)
+    if (prevRight != null) left = Math.max(left, prevRight + SIBLING_GAP)
+    const right = (effectiveEnd(p.span, now) - timeBase) * pxPerMs
+    const width = Math.max(right - left, MIN_BAR_WIDTH)
+    out.push({ left, width })
+    lineRight.set(p.line, left + width)
+  }
+  if (pxPerMs <= 0) return out
+
+  const edge = (now - timeBase) * pxPerMs
+  // Pre-order emission: each root is followed by its whole subtree.
+  const rootStarts: number[] = []
+  placed.forEach((p, i) => {
+    if (p.parentIndex == null) rootStarts.push(i)
+  })
+  const lineLimit = new Map<number, number>()
+  for (let r = rootStarts.length - 1; r >= 0; r--) {
+    const from = rootStarts[r]
+    const to = r + 1 < rootStarts.length ? rootStarts[r + 1] : placed.length
+    let shift = 0
+    for (let i = from; i < to; i++) {
+      const limit = lineLimit.get(placed[i].line) ?? edge
+      // a live bar's right edge rides `now`; only its minimum width counts
+      const right =
+        placed[i].span.endTime == null
+          ? out[i].left + MIN_BAR_WIDTH
+          : out[i].left + out[i].width
+      if (right - limit > shift) shift = right - limit
+    }
+    for (let i = from; i < to; i++) {
+      const bar = out[i]
+      if (shift > 0) {
+        bar.left -= shift
+        if (placed[i].span.endTime == null) {
+          bar.width = Math.max(edge - bar.left, MIN_BAR_WIDTH)
+        }
+      }
+      const line = placed[i].line
+      const limit = bar.left - SIBLING_GAP
+      if (limit < (lineLimit.get(line) ?? edge)) lineLimit.set(line, limit)
+    }
+  }
+  return out
 }
 
 /** Lines and pixels kept rendered beyond the viewport while culling. */
@@ -518,28 +597,12 @@ function Timeline({
   // 4Hz structural tick.
   const layout = useMemo(() => buildHierarchyLayout(spans), [spans])
 
-  // Bar geometry in emission order, track coordinates. A child's left edge
-  // is time-positioned but never closer than DEPTH_INDENT to its parent's;
-  // bars sharing a line never overlap the previous bar (MIN_BAR_WIDTH can
-  // inflate tiny spans). Live widths refresh at 4Hz here and per-frame in
-  // `applyMotion`.
-  const rects = useMemo(() => {
-    const out: BarRect[] = []
-    const lineRight = new Map<number, number>()
-    for (const p of layout.placed) {
-      let left = (p.span.startTime - timeBase) * pxPerMs
-      if (p.parentIndex != null) {
-        left = Math.max(left, out[p.parentIndex].left + DEPTH_INDENT)
-      }
-      const prevRight = lineRight.get(p.line)
-      if (prevRight != null) left = Math.max(left, prevRight + SIBLING_GAP)
-      const right = (effectiveEnd(p.span, structureNow) - timeBase) * pxPerMs
-      const width = Math.max(right - left, MIN_BAR_WIDTH)
-      out.push({ left, width })
-      lineRight.set(p.line, left + width)
-    }
-    return out
-  }, [layout, pxPerMs, timeBase, structureNow])
+  // Bar geometry in track coordinates (see `placeBars`). Live widths
+  // refresh at 4Hz here and per-frame in `applyMotion`.
+  const rects = useMemo(
+    () => placeBars(layout.placed, timeBase, pxPerMs, structureNow),
+    [layout, pxPerMs, timeBase, structureNow],
+  )
 
   // Elbow connectors: one rail dropping from each parent's left edge down
   // to its lowest child line, and one horizontal stub reaching the FIRST
