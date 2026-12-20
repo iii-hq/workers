@@ -1,7 +1,7 @@
 /** The widgets on the iii app's Home. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { acme, type FakeState, type Json, start, words } from './fake'
+import { acme, FakeState, type Json, NOW, start, words } from './fake'
 
 type Any = Record<string, any>
 const CELLS = {
@@ -50,7 +50,7 @@ describe('a pinned key', () => {
   it('the second one, a flag with its share', async () => {
     const two = pins(['counters', 'signups-today'], ['feature-flags', 'checkout-v2'])
     const { host, fake } = await widget('pin', 'M', { pin: 2 }, two)
-    expect(host.prop('flag-said', 'text')).toBe('On for 25%')
+    expect(host.prop('flag-said', 'text')).toBe('enabled · On for 25%')
     await host.slide('flag-share', 60)
     expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: true, rollout: 60 })
     await host.toggle('flag')
@@ -59,14 +59,33 @@ describe('a pinned key', () => {
 
   it('a value of several fields, and a key that is gone', async () => {
     const { host } = await widget('pin', 'M', {}, pins(['sessions', 'u_19be']))
-    expect(host.prop('pin-fields', 'dense')).toBe(true)
+    expect([host.prop('pin-title', 'text'), host.prop('pin-at', 'at')]).toEqual(['ana', NOW + 3_600_000])
+    const fake = new FakeState().put('s', { point: { x: 1, y: 2 } })
+    const fields = await widget('pin', 'M', {}, { fake, ...pins(['s', 'point']) })
+    expect(fields.host.prop('pin-fields', 'dense')).toBe(true)
     const gone = await widget('pin', 'S', {}, pins(['sessions', 'nope']))
     expect(words(gone.host, 'pin-quiet')).toEqual(['It is no longer there'])
   })
 
-  it('a place past the last pinned key', async () => {
+  it('a number no pinned key has', async () => {
     const { host } = await widget('pin', 'S', { pin: 5 }, pins(['counters', 'signups-today']))
-    expect(words(host, 'hint')).toEqual(['Only 1 key pinned so far.'])
+    expect(words(host, 'hint')).toEqual([
+      'No pinned key has the number 5. Edit the pinned keys in State to see theirs.',
+    ])
+  })
+
+  it('stays the key it was when others go, move and come', async () => {
+    const pin = (key: string, n: number) => ({ scope: 'feature-flags', key, n })
+    const storage = (last: number, ...list: Json[]) => ({ storage: { pins: { last, pins: list } } })
+    // Number 1 went, and the others moved up.
+    const left = storage(3, pin('maintenance', 3), pin('checkout-v2', 2))
+    const { host } = await widget('pin', 'S', { pin: 2 }, left)
+    expect(host.prop('pin-widget', 'title')).toBe('checkout-v2')
+    const gone = await widget('pin', 'S', { pin: 1 }, left)
+    expect(gone.host.findAll('flag')).toHaveLength(0)
+    expect(words(gone.host, 'hint')).toEqual([
+      "Key 1 was removed from the pinned keys. Choose another one in the widget's settings.",
+    ])
   })
 })
 
@@ -80,7 +99,7 @@ describe('the switches', () => {
 
   it('are the pinned ones, as many as fit', async () => {
     const { host, inst } = await widget('flags', 'M', {}, some)
-    expect(host.findAll('flag').map((n) => n.props?.label)).toEqual(['checkout-v2', 'maintenance'])
+    expect(host.findAll('flag').map((n) => n.props?.label)).toEqual(['checkout-v2, enabled', 'maintenance'])
     expect(host.prop('flags-widget', 'badge')).toBe('1 more')
     await host.resizeWidget(inst, CELLS.L)
     expect(host.findAll('flag')).toHaveLength(3)
@@ -89,7 +108,10 @@ describe('the switches', () => {
 
   it('ask in their place when marked so', async () => {
     const { host, fake } = await widget('flags', 'M', {}, some)
-    expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual(['On for 25%', 'Asks before turning on'])
+    expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual([
+      'enabled · On for 25%',
+      'Asks before turning on',
+    ])
     await host.toggle(host.findAll('flag')[1].id)
     expect(fake.calls('update')).toHaveLength(0)
     await host.press('flag-confirm')
@@ -106,14 +128,14 @@ describe('the switches', () => {
     }
     const { host } = await widget('flags', 'L', {}, { fake, ...some })
     expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual([
-      'On for 25%',
+      'enabled · On for 25%',
       'Asks before turning on',
-      'Asks before turning on',
+      'enabled · Asks before turning on',
     ])
     await host.toggle(host.findAll('flag')[2].id)
     expect(fake.calls('update')).toHaveLength(0)
     expect(host.prop('flag-reaction', 'text')).toBe('2 functions react to this')
-    expect(words(host)).toContain('Turn on new-search?')
+    expect(words(host)).toContain('Turn on new-search, enabled?')
     await host.press('flag-confirm')
     expect(fake.get('feature-flags', 'new-search')).toEqual({ enabled: true, owner: 'search' })
     // Only the switches ask who listens, each of its own key.
@@ -197,9 +219,14 @@ describe('the breakdown', () => {
     expect(host.prop('of', 'text')).toBe('keys, 1 without status')
   })
 
-  it('takes the first field of few values when none is named', async () => {
-    const { host } = await widget('breakdown', 'L', { scope: 'orders' })
-    expect(host.prop('breakdown-widget', 'title')).toBe('orders, by status')
+  it('shows nothing of a scope until the person chose the field', async () => {
+    const keys = Array.from({ length: 12 }, (_, i) => [`u${i}`, { api_key: `sk-live-${i % 3}`, n: i }])
+    const fake = new FakeState().put('users', Object.fromEntries(keys))
+    const { host } = await widget('breakdown', 'L', { scope: 'users', field: ' ' }, { fake })
+    expect(words(host, 'hint')).toEqual(["Choose the field to count by in the widget's settings."])
+    expect(host.prop('breakdown-widget', 'title')).toBe('users')
+    expect(words(host).join(' ')).not.toContain('sk-live')
+    expect(fake.calls('entries')).toHaveLength(0)
   })
 
   it('says what is missing', async () => {
@@ -207,12 +234,13 @@ describe('the breakdown', () => {
       words((await widget('breakdown', 'M', params, fake ? { fake } : {})).host, 'hint')
     expect(await why({})).toEqual(["Choose a scope in the widget's settings."])
     expect(await why({ scope: 'orders', field: 'total' })).toEqual(['total holds no texts to count here.'])
-    expect(await why({ scope: 'counters' })).toEqual(['No field here takes a few values.'])
-    expect(await why({ scope: 'nope' })).toEqual(['It has no keys.'])
+    expect(await why({ scope: 'nope', field: 'x' })).toEqual(['It has no keys.'])
     const bad = acme()
     bad.overrides.entries = () => {
       throw new Error('ENTRIES_ERROR: Failed to read entries: io')
     }
-    expect(await why({ scope: 'orders' }, bad)).toEqual(['It could not be read. Failed to read entries: io'])
+    expect(await why({ scope: 'orders', field: 'status' }, bad)).toEqual([
+      'It could not be read. Failed to read entries: io',
+    ])
   })
 })

@@ -100,6 +100,7 @@ describe('someone else wrote meanwhile', () => {
       kind: 'saved',
       value: after,
       line: 'Saved, and kept the new tracking',
+      also: [],
     })
   })
 
@@ -157,14 +158,48 @@ describe('the answer', () => {
     const before = { ...ORDER, status: 'cancelled' }
     expect(readSave(plan, { before, after: plan.expected, errors: [] })).toMatchObject({
       kind: 'overwrote',
-      conflicts: [{ path: ['status'], base: 'paid', mine: 'shipped', theirs: 'cancelled' }],
+      over: [{ path: ['status'], before: 'cancelled', after: 'shipped' }],
     })
   })
 
   it('does not call a change elsewhere an overwrite', () => {
     const before = { ...ORDER, total: 1 }
     const after = { ...before, status: 'shipped' }
-    expect(readSave(plan, { before, after, errors: [] })).toEqual({ kind: 'saved', value: after, line: 'Saved' })
+    expect(readSave(plan, { before, after, errors: [] })).toEqual({
+      kind: 'saved',
+      value: after,
+      line: 'Saved',
+      also: [],
+    })
+  })
+
+  it('says what the store changed that nobody asked for', () => {
+    const before = { ...ORDER, items: [], cents: 100000000000001 }
+    const after = { ...before, status: 'shipped', items: {}, cents: 100000000000000 }
+    expect(readSave(plan, { before, after, errors: [] })).toMatchObject({
+      kind: 'saved',
+      also: [
+        { path: ['items'], before: [], after: {} },
+        { path: ['cents'], before: 100000000000001, after: 100000000000000 },
+      ],
+    })
+    // The object an op had to make is of the save.
+    const nested = write({ a: null, b: 1 }, { a: { x: 1 }, b: 1 })
+    expect(readSave(nested, { before: { a: null, b: 1 }, after: { a: { x: 1 }, b: 1 }, errors: [] })).toMatchObject({
+      also: [],
+    })
+  })
+
+  it('a key deleted before the write is not a save', () => {
+    const value = { status: 'shipped' }
+    expect(readSave(plan, { before: null, after: value, errors: [] })).toEqual({
+      kind: 'revived',
+      value,
+      expected: plan.expected,
+    })
+    expect(readSave(plan, { before: null, after: null, errors: ['no'] })).toEqual({ kind: 'gone' })
+    // One that held null did not go.
+    expect(readSave(write(null, 1), { before: null, after: 1, errors: [] }).kind).toBe('saved')
   })
 
   it('an op refused is not a save', () => {
@@ -174,6 +209,15 @@ describe('the answer', () => {
     })
     expect(readSave(plan, { before: ORDER, after: ORDER, errors: [] }).kind).toBe('partly')
   })
+})
+
+it('a value changed in many places is worked out in little time', () => {
+  const wide = (by: number) => Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`f${i}`, { n: i + by }]))
+  const start = performance.now()
+  const plan = write(wide(0), wide(1), { ...wide(0), more: 1 })
+  expect(plan.expected).toEqual({ ...wide(1), more: 1 })
+  expect(readSave(plan, { before: plan.current, after: plan.expected, errors: [] }).kind).toBe('saved')
+  expect(performance.now() - start).toBeLessThan(500)
 })
 
 it('any edit of any value ends as the person left it', () => {

@@ -7,6 +7,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  For,
   iii,
   Match,
   on,
@@ -14,6 +15,7 @@ import {
   Show,
   Slider,
   Stat,
+  StatusDot,
   Switch,
   Text,
   Timestamp,
@@ -21,10 +23,12 @@ import {
   withValueAt,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import type { Json, Path } from './json'
+import { revive } from './editor'
+import { type Json, type Path, same } from './json'
 import { hintsFor, Neighbours } from './kinds'
 import type { Channel } from './live'
 import { type Control, controlOf, type Pin, Series } from './pins'
+import { namesOf } from './save'
 import { type KeyValue, type Saved, save, useKey } from './values'
 import { reaction, useWatchers } from './watchers'
 
@@ -49,6 +53,7 @@ export function useSeries(pinned: Pinned) {
 function problem(saved: Saved, key: string): string | null {
   switch (saved.kind) {
     case 'saved':
+      return saved.also.length ? `${key} was changed, but the store changed ${namesOf(saved.also)} too.` : null
     case 'nothing':
       return null
     case 'overwrote':
@@ -57,6 +62,10 @@ function problem(saved: Saved, key: string): string | null {
       return `${key} was not changed: somebody else just changed it.`
     case 'gone':
       return `${key} was not changed: it is no longer there.`
+    case 'revived':
+      return same(saved.value, saved.expected)
+        ? `${key} was deleted while you changed it, and is there again.`
+        : `${key} was deleted while you changed it, and holds only what you changed. Open it to write it whole or to remove it.`
     case 'partly':
       return `${key}: ${saved.line}`
     default:
@@ -86,7 +95,11 @@ export function usePin(channel: Channel, pin: () => Pin | null) {
       if (!at || held.status !== 'ready') return
       const mine = withValueAt(held.value, path, next)
       value.show(mine)
-      const why = problem(await save(at.scope, at.key, held.value, mine), at.key)
+      const saved = await save(at.scope, at.key, held.value, mine)
+      if (saved.kind === 'revived' && !same(saved.value, saved.expected)) {
+        revive(at.scope, at.key, saved.value, saved.expected)
+      }
+      const why = problem(saved, at.key)
       if (!why) return
       iii.ui.toast(why, 'error')
       await value.reload()
@@ -133,6 +146,9 @@ export function PinNumber(props: { pin: Pin; pinned: Pinned; open?: () => void }
   )
 }
 
+/** The field a control writes, `null` when it writes the key itself. */
+const fieldOf = (path: Path): string | null => (path.length ? String(path[0]) : null)
+
 /**
  * A switch and its percentage, on a card or in a widget. Turning it on asks
  * first when a function reacts to the key, or may, and when the person marked
@@ -152,8 +168,14 @@ export function useFlag(props: { pin: Pin; pinned: Pinned }) {
     const now = control()
     if (now) void props.pinned.write(now.path, to)
   }
+  const field = () => fieldOf(control()?.path ?? [])
   return {
     control,
+    /** The field it turns on and off, when that is not the key itself. */
+    field,
+    /** Its name for a screen reader. */
+    label: () => [props.pin.key, field()].filter((name) => name !== null).join(', '),
+    question: () => (field() === null ? 'Turn it on?' : `Turn ${field()} on?`),
     asking,
     /** Who reacts, in words; null when nobody is known to. */
     reaction: () => reaction(who.known()),
@@ -194,12 +216,12 @@ export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }
       weight={1}
       label={props.pin.scope}
       value={props.pin.key}
-      detail={flag.asking() ? undefined : (flag.reaction() ?? undefined)}
+      detail={[flag.field(), !flag.asking() && flag.reaction()].filter(Boolean).join(' · ') || undefined}
       onPress={props.open}
       control={
         <Switch
           testTag="pin-switch"
-          label={props.pin.key}
+          label={flag.label()}
           checked={flag.control()?.on ?? false}
           enabled={flag.enabled()}
           onChange={flag.press}
@@ -210,7 +232,7 @@ export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }
           <Show when={flag.asking()}>
             <Row testTag="pin-ask" gap={8} align="center">
               <Text role="strong" weight={1}>
-                {flag.reaction() ? `${flag.reaction()}. Turn it on?` : 'Turn it on?'}
+                {[flag.reaction(), flag.question()].filter(Boolean).join('. ')}
               </Text>
               <Button small kind="ghost" testTag="pin-cancel" onPress={flag.cancel}>
                 Cancel
@@ -229,7 +251,7 @@ export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }
                 min={0}
                 max={100}
                 step={Number.isInteger(share().percent) ? 1 : undefined}
-                label={`${flag.percent() ?? 0}%`}
+                label={`${share().path[0]} ${flag.percent() ?? 0}%`}
                 enabled={iii.env.online}
                 onChange={flag.slide}
                 onCommit={flag.slid}
@@ -242,7 +264,7 @@ export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }
   )
 }
 
-/** A time, a text, or the fields, without a frame. */
+/** A time, a text, a record in short (board S1), or the fields, without a frame. */
 export function PinValue(props: { pin: Pin; pinned: Pinned }) {
   const at = () => {
     const now = props.pinned.control()
@@ -251,6 +273,10 @@ export function PinValue(props: { pin: Pin; pinned: Pinned }) {
   const text = () => {
     const now = props.pinned.control()
     return now?.kind === 'text' ? now.text || 'Empty text' : null
+  }
+  const record = () => {
+    const now = props.pinned.control()
+    return now?.kind === 'record' ? now : null
   }
   return (
     <Choose
@@ -267,6 +293,28 @@ export function PinValue(props: { pin: Pin; pinned: Pinned }) {
         <Text testTag="pin-text" role="heading" maxLines={3}>
           {text()}
         </Text>
+      </Match>
+      <Match when={record()}>
+        {(record) => (
+          <Column testTag="pin-record" gap={4}>
+            <Row gap={8} align="center">
+              <Show when={record().hue}>{(hue) => <StatusDot hue={hue()} />}</Show>
+              <Text testTag="pin-title" role="heading" maxLines={2} weight={1}>
+                {record().title}
+              </Text>
+            </Row>
+            <For each={record().lines}>
+              {(line) => (
+                <Text testTag="pin-line" role="small" tone="secondary" maxLines={2}>
+                  {line}
+                </Text>
+              )}
+            </For>
+            <Show when={record().at !== null}>
+              <Timestamp testTag="pin-at" at={record().at} style="dateTime" role="small" tone="secondary" />
+            </Show>
+          </Column>
+        )}
       </Match>
       <Match when={props.pinned.json() !== undefined}>
         <ValueView

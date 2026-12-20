@@ -5,13 +5,16 @@
 
 import { createSignal, iii } from '@iii-dev/native-ui'
 import { isObject, type Json } from './json'
-import { MAX_PINS, type Pin, pinsFull, readPins, samePin, writePins } from './pins'
+import { type Board, MAX_PINS, type Pin, pinsFull, readPins, samePin, writePins } from './pins'
 
-const [pins, setPins] = createSignal<readonly Pin[]>([])
+const [board, setBoard] = createSignal<Board>({ pins: [], last: 0 })
+const pins = () => board().pins
 /** null until the storage answered: an empty board is not shown before that. */
 const [ready, setReady] = createSignal(false)
 
 export { pins, ready as pinsReady }
+/** The highest number a pin ever had. */
+export const lastPin = () => board().last
 
 export interface View {
   as?: 'table' | 'list'
@@ -36,7 +39,7 @@ export function loadDevice(): Promise<void> {
       }
     }
     const [storedPins, storedViews] = await Promise.all([read('pins'), read('views')])
-    setPins(readPins(storedPins))
+    setBoard(readPins(storedPins))
     setViews(readViews(storedViews))
     setReady(true)
   })()
@@ -79,16 +82,17 @@ export function setView(scope: string, change: View): void {
 
 export const isPinned = (scope: string, key: string): boolean => pins().some((pin) => samePin(pin, { scope, key }))
 
-export function arrangePins(next: readonly Pin[]): void {
-  setPins(next)
-  void store('pins', writePins(next))
+export function arrangePins(next: readonly Pin[], last = lastPin()): void {
+  setBoard({ pins: next, last })
+  void store('pins', writePins(board()))
 }
 
 export function togglePin(scope: string, key: string): void {
   if (isPinned(scope, key)) arrangePins(pins().filter((pin) => !samePin(pin, { scope, key })))
   else if (pins().length >= MAX_PINS) iii.ui.toast(pinsFull, 'error')
   else {
-    arrangePins([...pins(), { scope, key }])
+    const n = lastPin() + 1
+    arrangePins([...pins(), { scope, key, n }], n)
     iii.ui.toast('Pinned to the top of State', 'success')
   }
 }

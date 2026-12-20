@@ -12,23 +12,34 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { useEditor } from '../editor'
-import { pages, useLive } from '../live'
+import { stale, useLive } from '../live'
 import { useScope } from '../scope'
-import { copyValue, FIELDS, keyMenu, LastWrites, Notices, SaveBar, ValueBody, WhoListens, WrittenBy } from '../value'
+import {
+  copyValue,
+  FIELDS,
+  JSON_TEXT,
+  keyMenu,
+  LastWrites,
+  Notices,
+  SaveBar,
+  ValueBody,
+  WhoListens,
+  WrittenBy,
+} from '../value'
 
 export function KeyPage() {
   useLive()
   const page = usePage()
   const scope = String(page.params.scope ?? '')
   const key = String(page.params.key ?? '')
-  const editor = useEditor(pages, scope, key)
+  const editor = useEditor(scope, key)
   const neighbours = useScope(scope)
-  const [as, setAs] = createSignal(FIELDS)
+  const [as, setAs] = createSignal(editor.textError() === null ? FIELDS : JSON_TEXT)
   let more: NodeRef | undefined
   return (
     <Page
       title={key || '(no name)'}
-      subtitle={scope || '(no name)'}
+      subtitle={[scope || '(no name)', stale()].filter(Boolean).join(' · ')}
       actions={
         <>
           <IconButton testTag="copy" icon="copy" label="Copy the value" onPress={() => copyValue(editor)} />

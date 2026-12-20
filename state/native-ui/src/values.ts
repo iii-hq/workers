@@ -6,24 +6,28 @@ import type { StateEvent } from './feed'
 import type { Size } from './format'
 import { isOver, type Json } from './json'
 import type { Channel } from './live'
-import { type Conflict, type Plan, planSave, readSave } from './save'
+import { type Conflict, type Outcome, planSave, readSave } from './save'
 import type { Entry } from './shape'
 
 export type Held =
   | { status: 'loading' }
   | { status: 'ready'; value: Json }
-  /** Too large for this app, or for the worker to send: its size. */
+  /** Too large for this app, or for the worker to send. */
   | { status: 'large'; size: Size }
   | { status: 'gone' }
   | { status: 'failed'; why: string }
 
-/** Past this a value is not shown nor edited: going over it at each key typed would pass the time of a step. */
+/**
+ * Past so much text, or so many fields, a value is not shown nor edited: going
+ * over it at each key typed, and a few times in a save, would pass the time of
+ * a step.
+ */
 const MAX_SHOWN = 500_000
 const MAX_SHOWN_FIELDS = 3000
 
 const shown = (value: Json): Held =>
   isOver(value, MAX_SHOWN, MAX_SHOWN_FIELDS)
-    ? { status: 'large', size: { bytes: MAX_SHOWN, floor: true } }
+    ? { status: 'large', size: { bytes: JSON.stringify(value).length, floor: true } }
     : { status: 'ready', value }
 
 const heldOf = (entry: Entry | null): Held =>
@@ -88,14 +92,16 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
   }
 }
 
+/** `value`: what the key holds now. */
 export type Saved =
-  | Exclude<Plan, { kind: 'write' } | { kind: 'conflict' }>
-  /** `current`: what the key holds now. */
-  | { kind: 'conflict'; conflicts: Conflict[]; current: Json }
-  | { kind: 'saved'; value: Json; line: string }
-  | { kind: 'overwrote'; value: Json; conflicts: Conflict[] }
-  | { kind: 'partly'; value: Json; line: string }
+  | Outcome
+  | { kind: 'nothing'; value: Json }
+  | { kind: 'conflict'; conflicts: Conflict[]; value: Json }
+  | { kind: 'refused'; why: string }
   | { kind: 'failed'; why: string }
+
+/** Comparing a wide value takes a part of a step: what comes after it begins another. */
+const pause = () => new Promise<void>((go) => setTimeout(go, 0))
 
 /** The writes of one key go one after the other: a second tap must not overtake the first. */
 const tails = new Map<string, Promise<unknown>>()
@@ -108,10 +114,14 @@ export function save(scope: string, key: string, base: Json, mine: Json): Promis
       const entry = await state.read(scope, key)
       if (entry && heldOf(entry).status === 'large')
         return { kind: 'refused', why: 'It is now too large to change here.' }
+      await pause()
       const plan = planSave(base, mine, entry?.value)
-      if (plan.kind === 'conflict') return { ...plan, current: entry?.value ?? null }
+      const value = entry?.value ?? null
+      if (plan.kind === 'conflict' || plan.kind === 'nothing') return { ...plan, value }
       if (plan.kind !== 'write') return plan
-      return readSave(plan, await state.update(scope, key, plan.ops))
+      const written = await state.update(scope, key, plan.ops)
+      await pause()
+      return readSave(plan, written)
     } catch (err) {
       return { kind: 'failed', why: readable(err) }
     }

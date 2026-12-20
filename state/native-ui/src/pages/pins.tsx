@@ -19,7 +19,9 @@ export function PinsPage() {
       pins().map((pin) => ({
         id: JSON.stringify([pin.scope, pin.key]),
         title: pin.key || '(no name)',
-        subtitle: `${pin.scope}${pin.ask ? ' · always asks before it turns on' : ''}`,
+        subtitle: [pin.scope, `number ${pin.n}`, pin.ask && 'always asks before it turns on']
+          .filter(Boolean)
+          .join(' · '),
         pin,
       })),
     ),
@@ -39,8 +41,8 @@ export function PinsPage() {
     })
     const same = (pin: Pin) => pin.scope === item.pin.scope && pin.key === item.pin.key
     if (at === 0) {
-      const { scope, key } = item.pin
-      arrangePins(pins().map((pin) => (same(pin) ? { scope, key, ...(ask ? { ask } : {}) } : pin)))
+      const { ask: _, ...pin } = item.pin
+      arrangePins(pins().map((one) => (same(one) ? { ...pin, ...(ask ? { ask } : {}) } : one)))
     } else if (at === 1) arrangePins(pins().filter((pin) => !same(pin)))
   }
   return (
@@ -65,7 +67,8 @@ export function PinsPage() {
         empty={<EmptyState icon="pin" title="Nothing is pinned" description="Open a key and pin it from its menu." />}
         footer={
           <Text role="small" tone="muted" align="center" padding={16}>
-            Only the names are kept on this device, never the values.
+            Only the names are kept on this device, never the values. A widget on Home finds a key by its number, which
+            it keeps until you unpin it.
           </Text>
         }
       />

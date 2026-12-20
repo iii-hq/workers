@@ -254,7 +254,7 @@ describe('the menu', () => {
   it('pins and unpins', async () => {
     const { host } = await menu('Pin')
     await host.press('more')
-    expect(host.storage.get('pins')).toEqual([{ scope: 'orders', key: '4801' }])
+    expect(host.storage.get('pins')).toEqual({ pins: [{ scope: 'orders', key: '4801', n: 1 }], last: 1 })
   })
 
   it('deletes only after a yes, and puts it back on Undo', async () => {

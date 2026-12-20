@@ -157,9 +157,12 @@ The worker also ships an app for the iii app (phone, tablet, computer),
 published as `state::native-ui` and built from [`native-ui/`](native-ui) with
 the `@iii-dev/native-ui` SDK. It needs catalogue 5.
 
-- **Home**: the keys the person pinned, as the control each value asks for (a
-  boolean is a switch, a percentage beside it a slider, a number a figure with
-  what it did since the app opened), then the scopes, the most active first.
+- **Home**: the keys the person pinned, as the control each value asks for, then
+  the scopes, the most active first. A number is a figure with what it did since
+  the app opened. A boolean is a switch when it is the flag of the key: the whole
+  value, a field named `enabled`, `on` or `active`, or the only field besides a
+  percentage, which is a slider. The card names the field it writes. Any other
+  record is shown, not switched: an order is not refunded by a tap.
   Scopes a machine names (`session-<uuid>`) are one row with a count. In a wide
   window the scopes, the keys and the value stand side by side.
 - **Live**: every write as it happens: the field that changed, before and after,
@@ -167,18 +170,25 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   arrives. The app has no history: it says when it began to watch.
 - **A scope**: a table with a summary per column when at least 80 % of its
   values are objects that share their fields, else a list. It reads up to 2,000
-  keys and says how many of the scope that is.
-- **A key**: the value by its types, and its JSON. A save writes only the fields
-  that changed, with `state::update`; when somebody changed the same field
-  meanwhile it stops and shows both values. A value over about 500 KB is not
-  shown, and a number past 2^53 is shown as rounded and never written back.
-  Beside it, who listens to the key, and who only may.
+  keys and says how many of the scope that is. A search looks at the keys and at
+  every text and number in their values; past the 2,000 it also asks for the
+  keys that begin with the text, and it says what it did not look at.
+- **A key**: the value by its types, and its JSON. A key has one edit, wherever
+  it is open, kept while the app runs. A save writes only the fields that
+  changed, with `state::update`; when somebody changed the same field meanwhile
+  it stops and shows both values, and when the store changed anything besides
+  the edit it says what. A value over about 500 KB or 3,000 fields is not shown,
+  and a number past 2^53 is shown as rounded and never written back. Beside it,
+  who listens to the key, and who only may.
 - **Turning a switch on** asks first when a function reacts to the key, or may,
   and says how many; or when the person marked the pin to always ask. When the
   worker cannot tell who listens, only the mark asks, and nothing is claimed.
 - **Widgets** for the iii app's Home: a pinned key, the pinned switches, the
   live rate, and a scope counted by one of its fields. They show values only of
-  pinned keys; the last one counts the few values of the field chosen for it.
+  pinned keys and, in the last one, of the field chosen for it; without a field
+  it shows none. The first one is told its key by the pin's number, which does
+  not change when pins move and is not given to another key: after an unpin the
+  widget says so.
 
 Pins, the view of each scope and hidden columns are kept on the device, by
 name; values never are.

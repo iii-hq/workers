@@ -147,7 +147,9 @@ describe('the pinned keys', () => {
     ])
     await host.slide('pin-share', [30, 40])
     expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: false, rollout: 40 })
-    expect(host.prop('pin-share', 'label')).toBe('40%')
+    expect(host.prop('pin-share', 'label')).toBe('rollout 40%')
+    expect(host.prop('pin-flag', 'detail')).toBe('enabled')
+    expect(host.prop('pin-switch', 'label')).toBe('checkout-v2, enabled')
   })
 
   it('asks before it turns on only the one marked so, and never to turn off', async () => {
@@ -277,13 +279,20 @@ describe('the pinned keys', () => {
     await host.drop('pins', keys[1], 0)
     menus.push(0)
     await host.itemPress('pins', keys[1])
-    expect(host.storage.get('pins')).toEqual([
-      { scope: 'feature-flags', key: 'maintenance', ask: true },
-      { scope: 'counters', key: 'signups-today' },
-    ])
+    expect(host.storage.get('pins')).toEqual({
+      pins: [
+        { scope: 'feature-flags', key: 'maintenance', n: 2, ask: true },
+        { scope: 'counters', key: 'signups-today', n: 1 },
+      ],
+      last: 2,
+    })
+    expect((host.items('pins') as Row[])[0].subtitle).toBe('feature-flags · number 2 · always asks before it turns on')
     menus.push(1)
     await host.itemPress('pins', keys[0])
-    expect(host.storage.get('pins')).toEqual([{ scope: 'feature-flags', key: 'maintenance', ask: true }])
+    expect(host.storage.get('pins')).toEqual({
+      pins: [{ scope: 'feature-flags', key: 'maintenance', n: 2, ask: true }],
+      last: 2,
+    })
   })
 
   it('a storage with something else in it is no pins, not a failure', async () => {

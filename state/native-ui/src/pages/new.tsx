@@ -17,30 +17,24 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { writeNew } from '../editor'
+import { readJson, writeNew } from '../editor'
 import { groupScopes } from '../families'
 import { hasUnsafeNumber, type Json } from '../json'
 import { scopes, useLive } from '../live'
+import { readNumber } from '../number'
 
 const KINDS = ['Text', 'Number', 'Yes or no', 'JSON']
 const [TEXT, NUMBER, TOGGLE] = [0, 1, 2]
 
 /** What was typed as a value of that kind, or why it is not one. */
-export function typed(kind: number, text: string, yes: boolean): { value: Json } | { why: string } {
+export function typed(kind: number, text: string, yes: boolean, locale: string): { value: Json } | { why: string } {
   if (kind === TOGGLE) return { value: yes }
   if (kind === TEXT) return { value: text }
   if (!text.trim()) return { why: '' }
-  if (kind === NUMBER) {
-    const value = Number(text.trim().replace(/^(-?\d+),(\d+)$/, '$1.$2'))
-    if (!Number.isFinite(value)) return { why: 'Not a number' }
-    return hasUnsafeNumber(value) ? { why: 'Too large to hold exactly' } : { value }
-  }
-  try {
-    const value = JSON.parse(text) as Json
-    return hasUnsafeNumber(value) ? { why: 'A number in it is too large to hold exactly' } : { value }
-  } catch (err) {
-    return { why: `Not JSON yet: ${err instanceof Error ? err.message : 'it cannot be read'}` }
-  }
+  if (kind === NUMBER) return readNumber(text.trim(), locale)
+  const read = readJson(text)
+  if ('why' in read) return { why: `Not JSON yet: ${read.why}` }
+  return hasUnsafeNumber(read.value) ? { why: 'A number in it is too large to hold exactly' } : read
 }
 
 /** A name nobody meant to write: the keyboard left a space. */
@@ -64,7 +58,7 @@ export function NewPage() {
       .filter((name) => name !== scope() && name.toLowerCase().includes(scope().trim().toLowerCase()))
       .slice(0, 8),
   )
-  const value = createMemo(() => typed(kind(), text(), yes()))
+  const value = createMemo(() => typed(kind(), text(), yes(), iii.env.locale))
   const why = () => {
     const now = value()
     return 'why' in now && now.why ? now.why : undefined

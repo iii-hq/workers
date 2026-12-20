@@ -47,9 +47,12 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
     return value === undefined ? [] : hintsFor(value, props.neighbours, ed.key)
   })
   const rounded = createMemo(() => hasUnsafeNumber(ed.draft()))
+  const unread = () => ed.textError() !== null
   return (
     <Show
-      when={ed.draft() !== undefined && (held().status === 'ready' || held().status === 'loading' || ed.dirty())}
+      when={
+        ed.draft() !== undefined && (held().status === 'ready' || held().status === 'loading' || ed.dirty() || unread())
+      }
       fallback={<Missing editor={ed} />}
     >
       <Show when={rounded() && props.as === JSON_TEXT}>
@@ -60,14 +63,22 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
       <Show
         when={props.as === JSON_TEXT}
         fallback={
-          <ValueView
-            testTag="value"
-            value={ed.draft()}
-            base={ed.dirty() ? ed.base() : undefined}
-            editable={props.editable}
-            hints={hints()}
-            onEdit={ed.edit}
-          />
+          <>
+            <Show when={unread()}>
+              <Text testTag="unread" role="small" tone="warning" padding={[0, 0, 8, 0]}>
+                The JSON you are writing is not finished, and is not here yet.
+              </Text>
+            </Show>
+            <ValueView
+              testTag="value"
+              value={ed.draft()}
+              base={ed.dirty() ? ed.base() : undefined}
+              // Its text would be written over.
+              editable={props.editable && !unread()}
+              hints={hints()}
+              onEdit={ed.edit}
+            />
+          </>
         }
       >
         <Show
@@ -99,7 +110,7 @@ function Missing(props: { editor: Editor }) {
     const now = held()
     return now.status === 'failed' ? now.why : null
   }
-  const bytes = () => {
+  const size = () => {
     const now = held()
     return now.status === 'large' ? now.size : null
   }
@@ -112,21 +123,24 @@ function Missing(props: { editor: Editor }) {
         }
       >
         <Show
-          when={bytes() === null}
-          fallback={
+          when={size()}
+          fallback={<Nothing icon="trash-2" title="It is not there" description="It was deleted, or never written." />}
+        >
+          {(size) => (
             <Nothing
               icon="file"
               title="Too large to show here"
-              description={`It is ${sizeText(bytes() ?? { bytes: 0 })}. Read it with state::get.`}
+              description={`It is ${sizeText(size())}. Read it with state::get.`}
             />
-          }
-        >
-          <Nothing icon="trash-2" title="It is not there" description="It was deleted, or never written." />
+          )}
         </Show>
       </Show>
     </Show>
   )
 }
+
+/** Places a notice shows with what they were and are; the rest is a count. */
+const MAX_OVER = 10
 
 /** What the person has to know: a write by somebody else, a save that did not land. */
 export function Notices(props: { editor: Editor }) {
@@ -141,21 +155,51 @@ export function Notices(props: { editor: Editor }) {
             headline={notice().headline}
             detail={notice().detail}
             action={
-              <Show when={ed.held().status === 'gone' && ed.dirty()}>
-                <Button testTag="restore" small onPress={() => void ed.restore()}>
-                  Write it again
-                </Button>
-              </Show>
+              <>
+                <Show when={ed.held().status === 'gone' && ed.dirty()}>
+                  <Button testTag="restore" small onPress={() => void ed.restore()}>
+                    Write it again
+                  </Button>
+                </Show>
+                <Show when={notice().revived}>
+                  <Row gap={8}>
+                    <Show when={ed.dirty()}>
+                      <Button
+                        testTag="write-whole"
+                        small
+                        enabled={!ed.saving() && ed.textError() === null}
+                        onPress={() => void ed.save()}
+                      >
+                        Write it whole
+                      </Button>
+                    </Show>
+                    <Button
+                      testTag="remove"
+                      small
+                      kind="outline"
+                      enabled={!ed.saving()}
+                      onPress={() => void removeKey(ed)}
+                    >
+                      Remove it
+                    </Button>
+                  </Row>
+                </Show>
+              </>
             }
           />
-          <For each={notice().over}>
+          <For each={notice().over?.slice(0, MAX_OVER)}>
             {(c) => (
               <Column gap={2}>
                 <Text role="code">{pathText(c.path) || 'The value'}</Text>
-                <Diff testTag="over" kind="block" before={c.theirs} after={c.mine} />
+                <Diff testTag="over" kind="block" before={c.before} after={c.after} />
               </Column>
             )}
           </For>
+          <Show when={(notice().over?.length ?? 0) > MAX_OVER}>
+            <Text testTag="more-over" role="small" tone="muted">
+              {`And ${plural((notice().over?.length ?? 0) - MAX_OVER, 'more place')}`}
+            </Text>
+          </Show>
         </Column>
       )}
     </Show>
@@ -166,6 +210,13 @@ export function Notices(props: { editor: Editor }) {
 export function SaveBar(props: { editor: Editor }) {
   const ed = props.editor
   const [looking, setLooking] = createSignal(false)
+  /** The key may be open on the page under this one too: the question shows where Save was pressed. */
+  const [asked, setAsked] = createSignal(false)
+  const save = async (how: () => Promise<void>) => {
+    setAsked(true)
+    await how()
+    if (!ed.question()) setAsked(false)
+  }
   return (
     <>
       <Show when={ed.dirty() || ed.textError() !== null}>
@@ -174,9 +225,9 @@ export function SaveBar(props: { editor: Editor }) {
           <Row align="center" gap={8} padding={[12, 16]}>
             <Column weight={1}>
               <Text testTag="changes-count" role="strong">
-                {ed.dirty() ? plural(ed.changes(), 'change') : 'Not JSON yet'}
+                {ed.textError() === null ? plural(ed.changes(), 'change') : 'Not JSON yet'}
               </Text>
-              <Show when={ed.dirty()}>
+              <Show when={ed.textError() === null}>
                 <Text testTag="see-diff" role="small" tone="secondary" onPress={() => setLooking(true)}>
                   See the diff
                 </Text>
@@ -190,7 +241,7 @@ export function SaveBar(props: { editor: Editor }) {
               kind="primary"
               loading={ed.saving()}
               enabled={iii.env.online && ed.dirty() && ed.textError() === null && ed.held().status !== 'gone'}
-              onPress={() => void ed.save()}
+              onPress={() => void save(ed.save)}
             >
               Save
             </Button>
@@ -205,23 +256,36 @@ export function SaveBar(props: { editor: Editor }) {
           </Text>
         </Column>
       </Sheet>
-      <Conflicts editor={ed} />
+      <Conflicts
+        editor={ed}
+        open={asked() && ed.question() !== null}
+        dismiss={() => {
+          setAsked(false)
+          ed.dismiss()
+        }}
+        answer={(mine) => void save(() => ed.answer(mine))}
+      />
     </>
   )
 }
 
 /** The same field changed on both sides: both values, and the person picks, field by field. */
-function Conflicts(props: { editor: Editor }) {
+function Conflicts(props: {
+  editor: Editor
+  open: boolean
+  dismiss: () => void
+  answer: (mine: readonly boolean[]) => void
+}) {
   const ed = props.editor
   const [mine, setMine] = createSignal<readonly boolean[]>([])
   const picked = (i: number) => mine()[i] ?? false
   return (
     <Sheet
-      open={ed.question() !== null}
+      open={props.open}
       title="Changed on both sides"
       onDismiss={() => {
         setMine([])
-        ed.dismiss()
+        props.dismiss()
       }}
     >
       <Column gap={16} padding={16}>
@@ -259,7 +323,7 @@ function Conflicts(props: { editor: Editor }) {
           onPress={() => {
             const answer = mine()
             setMine([])
-            void ed.answer(answer)
+            props.answer(answer)
           }}
         >
           Save
@@ -396,19 +460,25 @@ async function deleteKey(editor: Editor, gone: () => void): Promise<void> {
     confirm: 'Delete',
     destructive: true,
   })
-  if (!sure) return
+  if (sure) await removeKey(editor, gone)
+}
+
+/** Deletes the key, and offers to put back what it held when it went, whatever was on screen. */
+async function removeKey(editor: Editor, gone?: () => void): Promise<void> {
+  const { scope, key } = editor
   const held = editor.held()
-  // What can be written back exactly, a number too large aside.
-  const old: Json | undefined = held.status === 'ready' && !hasUnsafeNumber(held.value) ? held.value : undefined
+  let old: Json
   try {
-    await state.remove(scope, key)
+    old = await state.remove(scope, key)
   } catch (err) {
     iii.ui.toast(`It was not deleted. ${readable(err)}`, 'error')
     return
   }
   editor.discard()
-  gone()
-  if (old === undefined) {
+  gone?.()
+  // A null says it held null or was not there; and a number too large cannot be written back as it was.
+  const back = old === null ? held.status === 'ready' && held.value === null : !hasUnsafeNumber(old)
+  if (!back) {
     iii.ui.toast(`${key} was deleted`)
     return
   }

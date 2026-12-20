@@ -32,12 +32,12 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose, mapArray } from 'solid-js'
 import { type Pinned, PinValue, useFlag, usePin, useSeries } from './cards'
-import { loadDevice, pins, pinsReady } from './device'
+import { lastPin, loadDevice, pins, pinsReady } from './device'
 import { Feed, type FeedRow, rateText } from './feed'
-import { count, plural } from './format'
-import { choicesOf, commonest, type Hue, optionsOf } from './kinds'
+import { count } from './format'
+import { commonest, type Hue, optionsOf } from './kinds'
 import { useChannel } from './live'
-import { MAX_PINS, type Pin } from './pins'
+import type { Pin } from './pins'
 import { createScope } from './scope'
 
 /** The header of a widget, as the host draws it. */
@@ -67,7 +67,8 @@ export const pin = defineWidget({
   sizes: ['S', 'M'],
   size: 'S',
   params: {
-    pin: param.number({ label: 'Place among the pinned keys', default: 1, min: 1, max: MAX_PINS, step: 1 }),
+    // Not its place in the list: that changes, and a switch on Home would then be another key's.
+    pin: param.number({ label: 'Number of the pinned key', default: 1, min: 1, step: 1 }),
   },
   view: PinView,
 })
@@ -75,7 +76,14 @@ export const pin = defineWidget({
 function PinView() {
   void loadDevice()
   const w = useWidget<typeof pin>()
-  const which = createMemo(() => pins()[w.params().pin - 1] ?? null)
+  const which = createMemo(() => pins().find((one) => one.n === w.params().pin) ?? null)
+  const why = () => {
+    const { pin: n } = w.params()
+    if (n <= lastPin()) return `Key ${n} was removed from the pinned keys. Choose another one in the widget's settings.`
+    return pins().length
+      ? `No pinned key has the number ${n}. Edit the pinned keys in State to see theirs.`
+      : 'Pin a key in State to see it here.'
+  }
   return (
     <Widget
       testTag="pin-widget"
@@ -89,11 +97,7 @@ function PinView() {
         keyed
         fallback={
           <Show when={pinsReady()}>
-            <Hint>
-              {pins().length
-                ? `Only ${plural(pins().length, 'key')} pinned so far.`
-                : 'Pin a key in State to see it here.'}
-            </Hint>
+            <Hint>{why()}</Hint>
           </Show>
         }
       >
@@ -137,8 +141,16 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
   const flag = useFlag(props)
   const said = () => {
     const share = flag.percent()
-    if (!flag.control()?.on) return props.pin.ask || flag.reaction() ? 'Asks before turning on' : 'Off'
-    return share === null ? 'On' : share === 100 ? 'On for everyone' : `On for ${share}%`
+    const now = !flag.control()?.on
+      ? props.pin.ask || flag.reaction()
+        ? 'Asks before turning on'
+        : 'Off'
+      : share === null
+        ? 'On'
+        : share === 100
+          ? 'On for everyone'
+          : `On for ${share}%`
+    return [flag.field(), now].filter((part) => part !== null).join(' · ')
   }
   return (
     <Column gap={8}>
@@ -148,7 +160,7 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
           <Row gap={8} align="center" wrap>
             <Column weight={props.name ? 1 : 0}>
               <Text role="strong" maxLines={1}>
-                {props.name ? `Turn on ${props.pin.key}?` : 'Turn it on?'}
+                {props.name ? `Turn on ${flag.label()}?` : flag.question()}
               </Text>
               <Show when={flag.reaction()}>
                 <Text testTag="flag-reaction" role="small" tone="secondary" maxLines={props.name ? 1 : 2}>
@@ -178,7 +190,7 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
           </Column>
           <Switch
             testTag="flag"
-            label={props.pin.key}
+            label={flag.label()}
             checked={flag.control()?.on ?? false}
             enabled={flag.enabled()}
             onChange={flag.press}
@@ -400,16 +412,22 @@ function BreakdownView() {
   const w = useWidget<typeof breakdown>()
   const [head, setHead] = createSignal<Head | null>(null)
   const scope = createMemo(() => w.params().scope)
+  const field = () => w.params().field.trim()
   return (
     <Widget
       testTag="breakdown-widget"
-      title={scope() ? head()?.title : undefined}
-      badge={scope() ? head()?.badge : undefined}
+      title={scope() ? (field() ? head()?.title : scope()) : undefined}
+      badge={scope() && field() ? head()?.badge : undefined}
       open={scope() ? 'scope' : 'root'}
       openParams={scope() ? { scope: scope() } : undefined}
     >
       <Show when={scope()} keyed fallback={<Hint>Choose a scope in the widget's settings.</Hint>}>
-        {(name) => <Parts scope={name} field={w.params().field.trim()} height={w.box().h} say={setHead} />}
+        {(name) => (
+          // Never a field of the app's choosing: Home would show what it holds, and that may be a secret.
+          <Show when={field()} fallback={<Hint>Choose the field to count by in the widget's settings.</Hint>}>
+            <Parts scope={name} field={field()} height={w.box().h} say={setHead} />
+          </Show>
+        )}
       </Show>
     </Widget>
   )
@@ -432,19 +450,16 @@ function Parts(props: { scope: string; field: string; height: number; say: (head
   createEffect(() => {
     if (data.loaded()) data.all()
   })
-  /** The field asked for, else the first one of few values. */
-  const field = createMemo(() => {
-    const facts = data.neighbours()
-    if (props.field) return props.field
-    return data.shape().shared.find((name) => choicesOf(facts.get([name])) !== null) ?? null
-  })
   const parts = createMemo((): Part[] | null => {
-    const name = field()
-    const facts = name === null ? undefined : data.neighbours().get([name])
-    // A field the person named is counted whatever it holds, also a value seen once; prose is not a value to count.
-    const choices = props.field ? facts?.textCount && !facts.prose && commonest(facts) : choicesOf(facts)
-    if (choices)
-      return optionsOf(choices).map(({ value, hue }) => ({ label: value, hue, value: facts?.texts.get(value) ?? 0 }))
+    const facts = data.neighbours().get([props.field])
+    // Counted whatever it holds, also a value seen once; prose is not a value to count.
+    if (facts?.textCount && !facts.prose) {
+      return optionsOf(commonest(facts)).map(({ value, hue }) => ({
+        label: value,
+        hue,
+        value: facts.texts.get(value) ?? 0,
+      }))
+    }
     const { yes = 0, no = 0 } = facts?.toggles ?? {}
     if (!facts || yes + no === 0 || yes + no + facts.nulls !== facts.seen) return null
     return [
@@ -456,7 +471,7 @@ function Parts(props: { scope: string; field: string; height: number; say: (head
   createEffect(() => {
     const left = (parts()?.length ?? 0) - fit()
     props.say({
-      title: parts() ? `${props.scope}, by ${field()}` : props.scope,
+      title: parts() ? `${props.scope}, by ${props.field}` : props.scope,
       badge: left > 0 ? `${left} more` : undefined,
     })
   })
@@ -465,14 +480,14 @@ function Parts(props: { scope: string; field: string; height: number; say: (head
     const read = data.entries().length
     const without = read - (parts() ?? []).reduce((sum, part) => sum + part.value, 0)
     const what = data.complete() ? (read === 1 ? 'key' : 'keys') : `first keys of ${count(data.total())}`
-    return without ? `${what}, ${count(without)} without ${field()}` : what
+    return without ? `${what}, ${count(without)} without ${props.field}` : what
   }
   const most = () => Math.max(1, ...(parts() ?? []).map((part) => part.value))
   const why = () => {
     if (data.error() && !data.loaded()) return `It could not be read. ${data.error()}`
     if (!data.loaded()) return ''
     if (!data.entries().length) return 'It has no keys.'
-    return props.field ? `${props.field} holds no texts to count here.` : 'No field here takes a few values.'
+    return `${props.field} holds no texts to count here.`
   }
   return (
     <Show when={data.loaded() && parts()} fallback={<Hint>{why()}</Hint>}>

@@ -68,17 +68,43 @@ export function editsOf(base: Json | undefined, mine: Json | undefined): string[
   return found
 }
 
-/** A copy of `value` with `next` at `path`, or without what is there when `next` is undefined. */
-export function withAt(value: Json | undefined, path: Path, next: Json | undefined): Json | undefined {
-  if (!path.length) return next
-  const [first, ...rest] = path
-  const source = isObject(value) ? value : {}
-  const copy: JsonObject = {}
-  for (const key of Object.keys(source)) put(copy, key, source[key])
-  const child = withAt(step(value, first), rest, next)
-  if (child === undefined) delete copy[String(first)]
-  else put(copy, String(first), child)
-  return copy
+/**
+ * A copy of `value` with what `next` says at each path, or without what is
+ * there when that is undefined. Each object on the way is copied once: one
+ * copy for every field of a wide value would not fit a step.
+ */
+export function withEach(
+  value: Json | undefined,
+  paths: readonly Path[],
+  next: (path: Path, i: number) => Json | undefined,
+): Json | undefined {
+  const copied = new Set<Json>()
+  const own = (at: Json | undefined): JsonObject => {
+    if (isObject(at) && copied.has(at)) return at
+    const copy: JsonObject = {}
+    if (isObject(at)) for (const key of Object.keys(at)) put(copy, key, at[key])
+    copied.add(copy)
+    return copy
+  }
+  let root = value
+  paths.forEach((path, i) => {
+    const to = next(path, i)
+    if (!path.length) {
+      root = to
+      return
+    }
+    let at = own(root)
+    root = at
+    for (const name of path.slice(0, -1)) {
+      const child = own(step(at, name))
+      put(at, String(name), child)
+      at = child
+    }
+    const last = String(path[path.length - 1])
+    if (to === undefined) delete at[last]
+    else put(at, last, to)
+  })
+  return root
 }
 
 function utf8Bytes(text: string): number {
@@ -132,7 +158,9 @@ function opsFor(edits: readonly string[][], expected: Json, current: Json): Op[]
   const byField = new Map<string, string[][]>()
   for (const path of edits) {
     if (!path.length || !plain(path[0])) return whole
-    byField.set(path[0], [...(byField.get(path[0]) ?? []), path])
+    const paths = byField.get(path[0])
+    if (paths) paths.push(path)
+    else byField.set(path[0], [path])
   }
   return [...byField].flatMap(([field, paths]): Op[] => {
     const merges = mergesFor(paths, expected, current)
@@ -172,10 +200,10 @@ export function planSave(base: Json, mine: Json, current: Json | undefined): Pla
   if (conflicts.size) return { kind: 'conflict', conflicts: [...conflicts.values()] }
   if (!left.length) return { kind: 'nothing' }
 
-  let expected: Json = current
-  for (const path of left) expected = withAt(expected, path, at(mine, path)) as Json
+  const expected = withEach(current, left, (path) => at(mine, path)) as Json
   // What changed since the person began, and they did not touch.
-  const kept = editsOf(base, current).filter((path) => !edits.some((edit) => same(edit, path)))
+  const touched = new Set(edits.map((edit) => JSON.stringify(edit)))
+  const kept = editsOf(base, current).filter((path) => !touched.has(JSON.stringify(path)))
 
   const ops = opsFor(left, expected, current)
   // JavaScript could not hold the number: writing it back would change it.
@@ -195,12 +223,30 @@ export interface Written {
   errors: string[]
 }
 
+/** One place of a value, as it was and as it is. */
+export interface Changed {
+  path: Path
+  before: Json | undefined
+  after: Json | undefined
+}
+
 export type Outcome =
-  | { kind: 'saved'; value: Json; line: string }
+  /** `also`: what the store changed on its own while it wrote. */
+  | { kind: 'saved'; value: Json; line: string; also: Changed[] }
   /** Saved, over a change that landed between the check and the write. */
-  | { kind: 'overwrote'; value: Json; conflicts: Conflict[] }
+  | { kind: 'overwrote'; value: Json; over: Changed[] }
   /** The worker applied some ops and refused others. */
   | { kind: 'partly'; value: Json; line: string }
+  /**
+   * It was deleted between the check and the write, which made it again: with
+   * only the fields written, unless `expected` is what it holds.
+   */
+  | { kind: 'revived'; value: Json; expected: Json }
+  /** Deleted, and nothing was written. */
+  | { kind: 'gone' }
+
+/** One of them is, or is inside, the other. */
+export const meets = (a: Path, b: Path): boolean => a.every((name, i) => i >= b.length || b[i] === name)
 
 /** Where an op writes. */
 function regions(op: Op): string[][] {
@@ -216,6 +262,10 @@ function regions(op: Op): string[][] {
 export function readSave(plan: Extract<Plan, { kind: 'write' }>, written: Written): Outcome {
   const { current, expected } = plan
   const value = written.after ?? null
+  // The worker answers null for a key that was not there.
+  if ((written.before ?? null) === null && current !== null) {
+    return value === null ? { kind: 'gone' } : { kind: 'revived', value, expected }
+  }
   if (written.errors.length)
     return { kind: 'partly', value, line: `Not all of it was saved: ${listed(written.errors)}` }
   const places = plan.ops.flatMap(regions)
@@ -225,14 +275,24 @@ export function readSave(plan: Extract<Plan, { kind: 'write' }>, written: Writte
       return { path, base: at(current, path), mine: at(expected, path), theirs: at(written.before, path) }
     }),
   )
-  const conflicts = lost.filter((c) => !same(c.mine, c.theirs))
-  if (conflicts.length) return { kind: 'overwrote', value, conflicts }
+  const over = lost
+    .filter((c) => !same(c.mine, c.theirs))
+    .map((c) => ({ path: c.path, before: c.theirs, after: c.mine }))
+  if (over.length) return { kind: 'overwrote', value, over }
   if (!places.every((place) => same(at(value, place), at(expected, place)))) {
     return { kind: 'partly', value, line: 'The store kept something else than what was sent. Check the value.' }
   }
+  // A store that rewrites the whole value may not give back what it read: on
+  // Redis an empty list becomes an object, and a long number loses its last digits.
+  const asked = withEach(written.before, places, (place) => at(value, place))
+  const also = editsOf(asked, value).map((path) => ({ path, before: at(asked, path), after: at(value, path) }))
   const kept = plan.kept.length ? `, and kept the new ${listed(plan.kept.map(pathText))}` : ''
-  return { kind: 'saved', value, line: `Saved${kept}` }
+  return { kind: 'saved', value, line: `Saved${kept}`, also }
 }
+
+/** `items and cents`: places in words. */
+export const namesOf = (places: readonly { path: Path }[]): string =>
+  listed(places.map(({ path }) => pathText(path) || 'the value'))
 
 /** `2 changes` as the save bar counts them: the fields that differ, a list item by item. */
 export const changeCount = (base: Json, mine: Json): number => changedPaths(base, mine).total

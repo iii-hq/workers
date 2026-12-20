@@ -16,9 +16,19 @@ import {
 } from '@iii-dev/native-ui'
 import { isPinned, togglePin } from './device'
 import { useEditor } from './editor'
-import { pages } from './live'
 import type { ScopeData } from './scope'
-import { copyValue, FIELDS, keyMenu, LastWrites, Notices, SaveBar, ValueBody, WhoListens, WrittenBy } from './value'
+import {
+  copyValue,
+  FIELDS,
+  JSON_TEXT,
+  keyMenu,
+  LastWrites,
+  Notices,
+  SaveBar,
+  ValueBody,
+  WhoListens,
+  WrittenBy,
+} from './value'
 
 export function KeyPanel(props: {
   data: ScopeData
@@ -26,10 +36,11 @@ export function KeyPanel(props: {
   close: () => void
   compared?: string | null
 }): JSX.Element {
-  const editor = useEditor(pages, props.data.scope, props.name)
-  const [as, setAs] = createSignal(FIELDS)
+  const editor = useEditor(props.data.scope, props.name)
+  const unread = () => editor.textError() !== null
+  const [as, setAs] = createSignal(unread() ? JSON_TEXT : FIELDS)
   const [asked, setAsked] = createSignal(false)
-  const editing = () => asked() || editor.dirty()
+  const editing = () => asked() || editor.dirty() || unread()
   let more: NodeRef | undefined
   return (
     <Column testTag="panel" weight={1}>
@@ -51,7 +62,7 @@ export function KeyPanel(props: {
               testTag="edit"
               small
               kind={editing() ? 'outline' : 'primary'}
-              enabled={editor.held().status === 'ready' && !editor.dirty()}
+              enabled={editor.held().status === 'ready' && !editor.dirty() && !unread()}
               onPress={() => setAsked((on) => !on)}
             >
               {editing() ? 'Editing' : 'Edit'}
