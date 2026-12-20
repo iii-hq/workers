@@ -203,7 +203,7 @@ pub async fn open_for_person(
     ctx: &Arc<Ctx>,
     request: ChatOpenRequest,
 ) -> Result<ChatOpenResponse, Error> {
-    if crate::authority::current().origin != Origin::Local {
+    if crate::authority::current_in(ctx).origin != Origin::Local {
         return Err(remote(
             "forbidden",
             "Only a person opens a conversation with a scope.",

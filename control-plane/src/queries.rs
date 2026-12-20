@@ -274,18 +274,13 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 fn with_channels(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Result<()> {
     let id = item["id"].as_str().unwrap_or_default().to_owned();
     let mut statement = conn.prepare(
-        "SELECT channel, state, at,
-                (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'channel_refused:' || channel || ':' || item_ref)
+        "SELECT channel, state, at
          FROM channel_deliveries
          WHERE item_id = ?1 AND state IN ('sent', 'failed', 'withdrawn') ORDER BY at, channel",
     )?;
     let deliveries = statement
         .query_map([&id], |r| {
-            let mut delivery = json!({ "channel": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)? });
-            if let Some(refused_at) = r.get::<_, Option<i64>>(3)? {
-                delivery["refused_at"] = json!(refused_at);
-            }
-            Ok(delivery)
+            Ok(json!({ "channel": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)? }))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     item["deliveries"] = Value::Array(deliveries);
