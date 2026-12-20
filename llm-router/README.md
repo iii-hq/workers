@@ -78,7 +78,7 @@ same caller-supplied `request_id`.
 | `router::models::supports` | Check one capability flag for one model. |
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
-| `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?}`. Same resolution over `tts` models. |
+| `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio (see [Speech providers](#speech-providers)). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). |
 
@@ -530,6 +530,20 @@ default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
 `opus`); answer with the container you produced and say so in `mime`.
 Credentials resolve through `router::provider::resolve` exactly as for
 chat providers.
+
+`duration_secs` is optional for a provider. When it is absent (or not a
+positive number) the router measures the audio it returns from the
+container headers, without decoding: WAV from its `fmt ` and `data` chunks;
+Ogg Opus and Ogg Vorbis from each chained stream's last granule position
+(less Opus pre-skip); MP3 by counting its whole audio frames (Xing, Info
+and VBRI index frames skipped), less the encoder delay and padding in a
+LAME tag on the very first frame, so a stale index count or a cut-short
+file measures what is there (pieces joined end to end are trimmed once, at
+the start); raw PCM only when `mime` carries the rate
+(`audio/pcm;rate=24000`, optionally `;channels=2`). Anything else, or
+anything malformed, gets no `duration_secs` rather than a guess; raw PCM
+without a rate is the common case, so a provider that answers `pcm16`
+should name its rate in `mime`.
 
 The first real provider implementing this protocol is
 [`provider-anthropic/`](https://github.com/iii-hq/workers/tree/main/provider-anthropic) — useful as a reference

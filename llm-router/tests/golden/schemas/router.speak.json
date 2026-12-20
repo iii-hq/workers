@@ -72,6 +72,7 @@
         "type": "string"
       },
       "duration_secs": {
+        "description": "Playback length: the provider's figure, else measured from the audio (WAV, Ogg Opus/Vorbis, MP3, PCM with a `rate` in `mime`).",
         "format": "double",
         "type": [
           "number",

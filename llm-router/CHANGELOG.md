@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`router::speak` always reports a duration it can measure.** When a
+  provider leaves out `duration_secs`, the router reads it from the returned
+  audio's container headers: WAV, Ogg Opus and Vorbis (chained streams add
+  up), MP3 (audio frames counted, the LAME delay and padding of an index
+  frame at the very start trimmed), and raw PCM whose `mime` carries
+  `rate`. A provider's own figure still wins. Audio the router cannot read
+  is returned unchanged with no duration, as before.
+
 ## 1.7.0
 
 ### Added
