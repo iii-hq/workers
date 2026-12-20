@@ -169,9 +169,11 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            surface::INPUTS,
         )
         .description(surface::STREAM_DESC)
         .metadata(llm_router::provider_scaffold::inputs::with_mappings(
@@ -235,11 +237,19 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
         let cache_count = cache.clone();
         iii.register_function(
             surface::COUNT_TOKENS_ID,
-            RegisterFunction::new_async(move |req: crate::count_tokens::CountTokensRequest| {
-                let (iii, http, cache) =
-                    (iii_count.clone(), http_count.clone(), cache_count.clone());
-                async move { crate::count_tokens::handle(&iii, &http, &cache, req).await }
-            })
+            llm_router::provider_scaffold::registration::typed_async_with_inputs(
+                move |req: crate::count_tokens::CountTokensRequest| {
+                    let (iii, http, cache) =
+                        (iii_count.clone(), http_count.clone(), cache_count.clone());
+                    async move { crate::count_tokens::handle(&iii, &http, &cache, req).await }
+                },
+                llm_router::provider_scaffold::registration::sdk_decode_error,
+                invalid_request_from_serde,
+                surface::INPUTS,
+            )
+            .response_format(llm_router::provider_scaffold::registration::schema_of::<
+                crate::count_tokens::CountTokensResponse,
+            >())
             .description(surface::COUNT_TOKENS_DESC)
             .metadata(json!({ "internal": true })),
         );
