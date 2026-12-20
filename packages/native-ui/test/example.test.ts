@@ -1,4 +1,4 @@
-/** examples/hello, catalog2, catalog3 and widgets build (the known-good bundles for a host) and work in the harness. */
+/** examples/hello, catalog2, catalog3, catalog5 and widgets build (the known-good bundles for a host) and work in the harness. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -246,6 +246,167 @@ describe('examples/catalog3', () => {
     expect(h.toasts.at(-1)).toEqual({ text: 'Deleted message 101', kind: 'info', action: 'Undo' })
     expect(h.prop('chat-state', 'text')).toBe('restored 101')
     expect(h.keys('chat-log').at(-1)).toBe(101)
+  })
+})
+
+describe('examples/catalog5', () => {
+  const out = join(pkg, 'examples/catalog5/dist/catalog5.js')
+  const now = Date.UTC(2026, 11, 18, 14, 26)
+  let source = ''
+  beforeAll(async () => {
+    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog5/src/app.tsx'), outfile: out, ns: 'catalog5' })
+    expect(r.warnings).toEqual([])
+    expect(r.ready?.catalog).toBe(5)
+    source = readFileSync(out, 'utf8')
+  })
+  const open = async (page: string, windowClass: 'compact' | 'wide' = 'compact') => {
+    const h = await createTestHost({ bundle: source, ns: 'catalog5', now, env: { windowClass } })
+    await h.mount('root', { now })
+    await h.press(`open-${page}`)
+    expect(h.deck.at(-1)).toMatchObject({ name: page, params: { now } })
+    return h
+  }
+
+  it('opens every page, compact and wide, without a warning or a violation', async () => {
+    const root = await createTestHost({ bundle: source, ns: 'catalog5' })
+    await root.mount('root')
+    const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
+    expect(pages).toHaveLength(19)
+    for (const page of pages) {
+      for (const windowClass of ['compact', 'wide'] as const) {
+        const h = await open(page, windowClass)
+        expect(h.violations, page).toEqual([])
+        expect(
+          h.logs.filter((l) => l.level === 'warn' || l.level === 'error'),
+          page,
+        ).toEqual([])
+        h.dispose()
+      }
+    }
+  })
+
+  it('counts down on the host: five seconds later the script hears once', async () => {
+    const h = await open('countdown')
+    const from = h.messages.length
+    await h.tick(4000)
+    expect(h.messages.length).toBe(from)
+    await h.tick(60_000)
+    expect(h.prop('cd-last', 'text')).toBe('ended 1')
+  })
+
+  it('says the lane and the mark, the minute, the cell', async () => {
+    let h = await open('timeline')
+    await h.select('tl-day', 'nightly-report', 'nightly-report-0')
+    expect(h.prop('tl-last', 'text')).toBe('nightly-report nightly-report-0')
+    expect(h.prop('tl-day', 'selected')).toBe('nightly-report')
+    expect((h.prop('tl-limit', 'tracks') as unknown[]).length).toBeGreaterThan(64)
+    h = await open('dial')
+    await h.slide('dl-today', [870, 900])
+    expect(h.prop('dl-minute', 'text')).toBe('15:00')
+    expect(h.prop('dl-last', 'text')).toBe('let go at 15:00')
+    h = await open('heatgrid')
+    await h.select('hg-week', 2, 8)
+    expect(h.prop('hg-last', 'text')).toBe('Sunday 08:00')
+    expect(h.prop('hg-week', 'selected')).toEqual([2, 8])
+  })
+
+  it('edits a schedule in its sentence, and goes back to an older version', async () => {
+    let h = await open('sentence')
+    await h.select('sn-schedule', 'time')
+    await h.pick('sn-time', '10:30')
+    await h.select('sn-schedule', 'days')
+    expect(h.findAll('sn-time')).toEqual([])
+    await h.press('sn-choice-Monday')
+    expect(h.prop('sn-last', 'text')).toBe('Monday 10:30 São Paulo')
+    h = await open('slider')
+    await h.slide('sl-history', [2, 1])
+    expect(h.prop('sl-history', 'label')).toBe('Mon 17:40')
+    await h.slide('sl-share', [40, 55])
+    expect(h.prop('sl-last', 'text')).toBe('version 1, share 55')
+  })
+
+  it('edits a value against what is saved, and diffs the two', async () => {
+    const h = await open('value')
+    await h.edit('vv-edit', ['items', 0, 'qty'], 4)
+    expect(h.prop('vv-last', 'text')).toBe('items[0].qty = 4')
+    expect(h.prop('vv-edit', 'value')).toEqual(h.prop('vv-edit-diff', 'after'))
+    expect(h.prop('vv-edit', 'value')).not.toEqual(h.prop('vv-edit', 'base'))
+    await h.edit('vv-edit', ['coupon'], 'WINTER')
+    await h.press('vv-discard')
+    expect(h.prop('vv-edit', 'value')).toEqual(h.prop('vv-edit', 'base'))
+    expect(h.prop('vv-null', 'value')).toEqual([null])
+    expect(h.prop('vv-unset', 'value')).toBeUndefined()
+  })
+
+  it('sorts, filters and pages the grid; a compact window filters with a Meter', async () => {
+    const h = await open('grid', 'wide')
+    expect(h.keys('dg-orders')).toHaveLength(60)
+    await h.sort('dg-orders', 'total')
+    const totals = (h.items('dg-orders') as { cells: number[] }[]).map((r) => r.cells[2])
+    expect(totals).toEqual([...totals].sort((a, b) => a - b))
+    await h.filter('dg-orders', 'status', 'refunded')
+    expect(new Set((h.items('dg-orders') as { cells: string[] }[]).map((r) => r.cells[1]))).toEqual(
+      new Set(['refunded']),
+    )
+    await h.filter('dg-orders', 'status', 'refunded')
+    await h.emit('dg-orders', 'endReached')
+    expect(h.keys('dg-orders')).toHaveLength(120)
+    await h.select('dg-orders', h.keys('dg-orders')[0] as string)
+    expect(h.prop('dg-count', 'text')).toMatch(/^120 of 500 loaded, order_\d+ picked$/)
+    expect(h.findAll('dg-filter')).toEqual([])
+    await h.env({ windowClass: 'compact' })
+    await h.select('dg-filter', 3)
+    expect(h.prop('dg-filter', 'selected')).toBe(3)
+    expect(h.keys('dg-orders').length).toBeLessThan(60)
+  })
+
+  it('goes inside a tile and back, and lights a node', async () => {
+    let h = await open('treemap')
+    await h.select('tm-scopes', 'orders')
+    await h.open('tm-scopes', 'orders')
+    expect(h.prop('tm-last', 'text')).toBe('orders none')
+    await expect(h.select('tm-scopes', 'orders')).rejects.toThrow(/not a tile/)
+    await h.press('tm-back')
+    await expect(h.open('tm-scopes', 'archive')).rejects.toThrow(/not a tile/)
+    h = await open('flow')
+    await h.select('fl-state', 'w:auth')
+    expect(h.prop('fl-last', 'text')).toBe('w:auth')
+    await h.press('fl-clear')
+    expect(h.prop('fl-state', 'selected')).toBeUndefined()
+  })
+
+  it('uses what the older types got: bars, a control in a Stat, a family of rows, a Meter to tap', async () => {
+    let h = await open('chart')
+    await h.select('ch-runs', 3)
+    expect(h.prop('ch-runs', 'selected')).toBe(3)
+    await h.tick(30_000)
+    await h.select('ch-live', 26)
+    expect(h.prop('ch-last', 'text')).toBe('live 26')
+    await expect(h.select('ch-live', 1)).rejects.toThrow(/not a point/)
+    h = await open('stat')
+    await h.slide('st-slider', [40, 45])
+    expect(h.prop('st-share', 'text')).toBe('45%')
+    await h.toggle('st-switch')
+    await expect(h.slide('st-slider', 50)).rejects.toThrow(/not enabled/)
+    h = await open('rows')
+    expect(h.prop('rw-yesterday', 'depth')).toBe(1)
+    await h.press('rw-console-runs')
+    expect(h.findAll('rw-yesterday')).toEqual([])
+    expect(h.prop('rw-console-runs', 'expanded')).toBe(false)
+    h = await open('meter')
+    await h.select('mt-status', 2)
+    expect(h.prop('mt-last', 'text')).toBe('all 214')
+  })
+
+  it('takes a key off the feed when its countdown ends', async () => {
+    const h = await open('feed')
+    expect(h.keys('fd-list')).toHaveLength(40)
+    const ends = (h.items('fd-list') as { id: number; until: number | null }[]).filter((c) => c.until)
+    const last = ends[ends.length - 1]
+    await h.tick(last.until! - now)
+    expect(h.keys('fd-list')).not.toContain(last.id)
+    await h.press('fd-add')
+    expect(h.keys('fd-list')[0]).toBe(41)
   })
 })
 
