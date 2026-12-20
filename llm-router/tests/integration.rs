@@ -3512,8 +3512,11 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     .await
     .expect("speak with words and voice settings");
     assert_eq!(tuned["words"], timed["words"]);
+    // The engine stamps the caller after the router sends the request.
+    let mut request = requests.try_recv().unwrap();
+    request.as_object_mut().unwrap().remove("_caller_worker_id");
     assert_eq!(
-        requests.try_recv().unwrap(),
+        request,
         json!({
             "model": "say-1", "text": "hello", "voice": "v1", "format": "opus",
             "language": "en", "speed": 1.1, "words": true, "voice_settings": settings
