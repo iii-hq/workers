@@ -1910,7 +1910,7 @@ async fn a_check_past_its_limit_blocks_the_run_and_calls_nothing() {
     assert_eq!(fire_within(1_000).await.status, FireStatus::Ok);
 }
 
-// ---- The ways around -----------------------------------------------------------
+// ---- Calls from outside a turn -----------------------------------------------
 
 #[test]
 fn the_four_are_known_by_id_and_under_a_machine_prefix() {

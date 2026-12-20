@@ -38,9 +38,10 @@ The target passes the checks an observer's target passes
 (`functions/unattended.rs`, shared with `harness::observe` and its delivery):
 
 1. `validate_target`: a plain function (never `harness::*`, an id no agent may
-   call, or one of the four), allowed by the session's dispatch policy in the
-   namespace it names. A carrier (see [The ways around](#the-ways-around)) is
-   held to this for the function it carries too.
+   call, one of the four or another call about schedules), allowed by the
+   session's dispatch policy in the namespace it names. A carrier (see
+   [Calls from outside a turn](#calls-from-outside-a-turn)) is held to this,
+   and to the rest of the check, for the function it carries too.
 2. `authorize`: the payload is stamped as a turn's dispatch stamps it, then the
    approval gate must answer `allow` for exactly that payload
    (`approval::evaluate`, which writes no pending record). No answer is a
@@ -208,7 +209,7 @@ A session deleted without that step (`session::delete` called directly) leaves
 grants that run nothing. A fire during a deletion is blocked: the gate may have
 answered from settings already purged.
 
-## The ways around
+## Calls from outside a turn
 
 A schedule call that does not come from a turn would skip all of this, so the
 four are refused as the target, condition or validator of an observer, as the
