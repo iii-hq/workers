@@ -267,13 +267,6 @@ impl World {
     }
 
     async fn pair(&self, channel: &str, who: &str) {
-        let started = call(
-            &self.person,
-            "control-plane::channels::pair_start",
-            json!({ "channel": channel }),
-        )
-        .await
-        .unwrap();
         let client = if channel == "slack" {
             &self.slack
         } else {
@@ -283,7 +276,6 @@ impl World {
             client,
             &PairRequest {
                 channel: channel.into(),
-                code: started["code"].as_str().unwrap().into(),
                 sender: PairSender {
                     id: who.into(),
                     label: Some(format!("@{who}")),
@@ -334,6 +326,7 @@ impl World {
                 sender: ReplySender {
                     id: sender.into(),
                     verified,
+                    label: Some(format!("@{sender}")),
                 },
             },
         )
@@ -373,120 +366,59 @@ fn reason(answer: &Value) -> &str {
 }
 
 #[tokio::test]
-async fn a_code_pairs_once_for_the_channels_own_worker_and_five_wrong_tries_end_it() {
+async fn a_channels_own_worker_says_where_it_sends_and_the_newest_wins() {
     let Some(w) = world().await else { return };
     let listed = call(&w.person, "control-plane::channels::list", json!({}))
         .await
         .unwrap();
-    let slack = listed["channels"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["channel"] == "slack")
-        .unwrap()
-        .clone();
+    let slack = row(&listed, "slack").clone();
     assert_eq!(slack["found"], true);
-    assert_eq!(slack["enabled"], false, "everything starts off");
-    assert_eq!(slack["level"], "notify");
+    assert_eq!(slack["enabled"], false, "a channel starts off");
+    assert!(slack.get("level").is_none(), "{slack}");
     assert_eq!(slack["kinds"], json!(["approval", "question"]));
-    assert!(slack["paired"].is_null());
+    assert!(slack["sends_to"].is_null());
 
-    let started = call(
-        &w.person,
-        "control-plane::channels::pair_start",
-        json!({ "channel": "slack" }),
-    )
-    .await
-    .unwrap();
-    let code = started["code"].as_str().unwrap().to_owned();
-    assert!(iii_activity::channel::is_pairing_code(&code), "{code}");
-    assert!(started["expires_at"].as_i64().unwrap() > iii_activity::now_ms());
-    let request = |code: &str| json!({ "channel": "slack", "code": code, "sender": { "id": "U1", "label": "@ana" } });
+    let request = |who: &str| json!({ "channel": "slack", "sender": { "id": who, "label": format!("@{who}") } });
     // Another worker, and the other channel's worker, are refused outright.
-    let error = call(&w.intruder, "control-plane::channels::pair", request(&code))
+    let error = call(&w.intruder, "control-plane::channels::pair", request("U1"))
         .await
         .unwrap_err();
     assert!(forbidden(&error), "{error}");
-    let error = call(&w.email, "control-plane::channels::pair", request(&code))
+    let error = call(&w.email, "control-plane::channels::pair", request("U1"))
         .await
         .unwrap_err();
     assert!(forbidden(&error), "{error}");
-    // A person's agent cannot start a pairing.
-    let agent = ExecutionContext {
-        session_id: Some("agent-1".into()),
-        ..ExecutionContext::default()
-    };
-    let error = with_context(
-        &agent,
+    // Codes are gone with their function.
+    assert!(
         call(
             &w.person,
             "control-plane::channels::pair_start",
-            json!({ "channel": "slack" }),
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert!(forbidden(&error), "{error}");
-    // The refusals did not spend the code (the agent's did not replace it either).
-    let started = call(
-        &w.person,
-        "control-plane::channels::pair_start",
-        json!({ "channel": "slack" }),
-    )
-    .await
-    .unwrap();
-    let code = started["code"].as_str().unwrap().to_owned();
-    for _ in 0..5 {
-        let wrong = call(
-            &w.slack,
-            "control-plane::channels::pair",
-            request("iii-AAAA-AAAA"),
+            json!({ "channel": "slack" })
         )
         .await
-        .unwrap();
-        assert_eq!(wrong["paired"], false);
-    }
-    let ended = call(&w.slack, "control-plane::channels::pair", request(&code))
-        .await
-        .unwrap();
-    assert_eq!(ended["paired"], false, "five wrong tries end the code");
+        .is_err()
+    );
 
-    w.pair("slack", "U1").await;
-    let again = call(&w.slack, "control-plane::channels::pair", request(&code))
+    let paired = call(&w.slack, "control-plane::channels::pair", request("U1"))
         .await
         .unwrap();
-    assert_eq!(again["paired"], false, "a code works once");
-    let listed = call(&w.person, "control-plane::channels::list", json!({}))
-        .await
-        .unwrap();
-    let slack = listed["channels"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["channel"] == "slack")
-        .unwrap();
-    assert_eq!(slack["paired"]["label"], "@U1");
-    // The machine's name comes back for the confirmation.
-    let started = call(
-        &w.person,
-        "control-plane::channels::pair_start",
-        json!({ "channel": "slack" }),
-    )
-    .await
-    .unwrap();
-    let paired = call(
-        &w.slack,
-        "control-plane::channels::pair",
-        request(started["code"].as_str().unwrap()),
-    )
-    .await
-    .unwrap();
+    assert_eq!(paired["paired"], true);
     assert!(
         paired["machine_name"]
             .as_str()
-            .is_some_and(|n| !n.is_empty())
+            .is_some_and(|n| !n.is_empty()),
+        "the machine's name comes back for the confirmation"
     );
-    // Unpairing forgets the person.
+    w.pair("slack", "C2").await;
+    let listed = call(&w.person, "control-plane::channels::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        row(&listed, "slack")["sends_to"]["label"],
+        "@C2",
+        "the newest wins"
+    );
+    // Disconnecting forgets where it sends.
     let gone = call(
         &w.person,
         "control-plane::channels::unpair",
@@ -499,13 +431,8 @@ async fn a_code_pairs_once_for_the_channels_own_worker_and_five_wrong_tries_end_
 }
 
 #[tokio::test]
-async fn only_a_person_sets_a_channel_and_only_a_known_level_and_known_kinds() {
+async fn the_person_sets_a_channel_to_known_kinds_and_another_agent_cannot() {
     let Some(w) = world().await else { return };
-    let error = w
-        .set("slack", json!({ "level": "everything" }))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("level"), "{error}");
     let error = w
         .set("slack", json!({ "kinds": ["approval", "chat"] }))
         .await
@@ -539,7 +466,7 @@ async fn only_a_person_sets_a_channel_and_only_a_known_level_and_known_kinds() {
     let done = w
         .set(
             "slack",
-            json!({ "enabled": true, "level": "answer", "kinds": ["approval", "failure"] }),
+            json!({ "enabled": true, "kinds": ["approval", "failure"] }),
         )
         .await
         .unwrap();
@@ -550,7 +477,6 @@ async fn only_a_person_sets_a_channel_and_only_a_known_level_and_known_kinds() {
         .find(|c| c["channel"] == "slack")
         .unwrap();
     assert_eq!(row["enabled"], true);
-    assert_eq!(row["level"], "answer");
     assert_eq!(row["kinds"], json!(["approval", "failure"]));
 }
 
@@ -564,7 +490,7 @@ async fn an_item_goes_once_as_a_closed_notice_and_is_taken_back_where_it_closed(
     )
     .await
     .unwrap();
-    // Not paired yet: nothing goes.
+    // No destination yet: nothing goes.
     w.raise(item("early", "approval", "a")).await;
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     assert!(w.slack_seen.lock().unwrap().delivered.is_empty());
@@ -610,11 +536,20 @@ async fn an_item_goes_once_as_a_closed_notice_and_is_taken_back_where_it_closed(
         ["approve", "deny"]
     );
     let question = by_kind("question");
-    assert!(
-        question.question.is_none(),
-        "notify level: only that a question waits"
+    let asked = question
+        .question
+        .as_ref()
+        .expect("a question goes with its text");
+    assert_eq!(asked.text, "Which branch?");
+    assert_eq!(asked.options, ["main", "dev"]);
+    assert_eq!(
+        question
+            .actions
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect::<Vec<_>>(),
+        ["answer", "dismiss"]
     );
-    assert!(question.actions.is_empty());
     assert!(by_kind("failure").actions.is_empty());
 
     // What is stored of the deliveries holds none of the item's words.
@@ -733,7 +668,7 @@ async fn the_thread_that_opened_the_work_carries_its_own_items() {
 }
 
 #[tokio::test]
-async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
+async fn anybody_in_the_channel_answers_an_item_it_was_sent_and_only_what_fits() {
     let Some(w) = world().await else { return };
     w.put(job("a", None)).await;
     let answer = ReplyInput {
@@ -758,30 +693,16 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
     .await
     .unwrap_err();
     assert!(forbidden(&error), "{error}");
-    // 2. On.
-    let off = w.reply("slack", "r_x", "approve", None, "U1", true).await;
-    assert_eq!(reason(&off), "channel_off");
     w.set(
         "slack",
         json!({ "enabled": true, "kinds": ["approval", "question", "failure"] }),
     )
     .await
     .unwrap();
-    // 3. Paired.
-    let unpaired = w.reply("slack", "r_x", "approve", None, "U1", true).await;
-    assert_eq!(reason(&unpaired), "not_paired");
     w.pair("slack", "U1").await;
-    // 4. The paired sender (the check comes before the item is looked up).
-    let stranger = w.reply("slack", "r_x", "approve", None, "U2", true).await;
-    assert_eq!(reason(&stranger), "wrong_sender");
-    // The e-mail channel also wants the sender verified.
     w.set("email", json!({ "enabled": true })).await.unwrap();
     w.pair("email", "ana@example.com").await;
-    let spoofed = w
-        .reply("email", "r_x", "approve", None, "ana@example.com", false)
-        .await;
-    assert_eq!(reason(&spoofed), "unverified_sender");
-    // 5. The item exists and is open.
+    // 2. The item exists and is open.
     let unknown = w.reply("slack", "r_x", "approve", None, "U1", true).await;
     assert_eq!(reason(&unknown), "unknown_item");
     w.raise(item("ap", "approval", "a")).await;
@@ -796,12 +717,11 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
             .item_ref
             .clone()
     };
-    // 6. The action fits the kind and the level.
+    // 3. The action fits the kind.
     for (kind, action) in [
         ("approval", "answer"),
         ("approval", "dismiss"),
         ("approval", "stop"),
-        ("question", "dismiss"),
         ("failure", "approve"),
         ("failure", "dismiss"),
         ("failure", "restart"),
@@ -819,18 +739,6 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
         assert_eq!(refused["result"], "refused", "{kind} {action}");
         assert_eq!(reason(&refused), "action_not_allowed", "{kind} {action}");
     }
-    // Q6: at the notify level an answer is refused for its level.
-    let level = w
-        .reply(
-            "slack",
-            &item_ref("question"),
-            "answer",
-            Some(answer.clone()),
-            "U1",
-            true,
-        )
-        .await;
-    assert_eq!(reason(&level), "level");
     assert!(
         w.responds.lock().unwrap().is_empty(),
         "nothing reached the provider"
@@ -848,9 +756,9 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
         .await;
     assert_eq!(reason(&other), "unknown_item");
 
-    // An approval is answered with the channel's authority.
+    // Anybody in the channel answers, verified or not; the record names who.
     let applied = w
-        .reply("slack", &item_ref("approval"), "deny", None, "U1", true)
+        .reply("slack", &item_ref("approval"), "deny", None, "U2", false)
         .await;
     assert_eq!(applied["result"], "applied", "{applied}");
     {
@@ -861,17 +769,17 @@ async fn a_reply_passes_each_check_in_order_and_the_channel_only_answers() {
         assert_eq!(by["origin"], "channel");
         assert_eq!(by["actor"]["id"], "slack");
         assert_eq!(by["actor"]["type"], "user");
+        assert_eq!(by["actor"]["person"], "@U2");
     }
 
-    // At the answer level a question is answered with an option it offers.
-    w.set("slack", json!({ "level": "answer" })).await.unwrap();
+    // A question is answered with an option it offers.
     w.raise(item("q2", "question", "a")).await;
     let got = w.delivered("slack", 4).await;
     let asked = got.last().unwrap().item.clone();
     let question = asked
         .question
         .clone()
-        .expect("the question text goes at this level");
+        .expect("a question goes with its text");
     assert_eq!(question.text, "Which branch?");
     assert_eq!(question.options, ["main", "dev"]);
     assert_eq!(
@@ -1025,7 +933,7 @@ async fn a_terminal_wait_names_its_agent_and_nothing_else_needing_action_goes() 
 }
 
 #[tokio::test]
-async fn a_test_goes_only_to_the_paired_account_and_leaves_no_trace() {
+async fn a_test_goes_only_where_the_channel_sends_and_leaves_no_trace() {
     let Some(w) = world().await else { return };
     let before = call(
         &w.person,
@@ -1035,7 +943,7 @@ async fn a_test_goes_only_to_the_paired_account_and_leaves_no_trace() {
     .await
     .unwrap();
     assert_eq!(before["delivered"], false);
-    assert_eq!(before["reason"], "not_paired");
+    assert_eq!(before["reason"], "not_linked");
     w.pair("slack", "U1").await;
     let sent = call(
         &w.person,
@@ -1119,13 +1027,11 @@ async fn each_channel_row_has_a_state_and_what_its_worker_says() {
 }
 
 #[tokio::test]
-async fn a_refused_sender_is_marked_the_answer_names_its_account_and_only_that_channel_hears_it() {
+async fn the_answer_names_who_gave_it_and_only_that_channel_hears_it() {
     let Some(w) = world().await else { return };
     w.put(job("a", None)).await;
     for channel in ["slack", "email"] {
-        w.set(channel, json!({ "enabled": true, "level": "answer" }))
-            .await
-            .unwrap();
+        w.set(channel, json!({ "enabled": true })).await.unwrap();
         w.pair(channel, "U1").await;
     }
     w.raise(item("q", "question", "a")).await;
@@ -1140,20 +1046,6 @@ async fn a_refused_sender_is_marked_the_answer_names_its_account_and_only_that_c
             .item_ref
             .clone()
     };
-    let stranger = w
-        .reply("slack", &of("approval"), "approve", None, "U9", true)
-        .await;
-    assert_eq!(reason(&stranger), "wrong_sender");
-    let marked = until(10, || async {
-        w.item("ap").await["deliveries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|d| d["channel"] == "slack")
-            .and_then(|d| d["refused_at"].as_i64())
-    })
-    .await;
-    assert!(marked.is_some_and(|at| at > 0));
     let out = ReplyInput {
         option_index: Some(5),
         ..ReplyInput::default()
@@ -1166,8 +1058,16 @@ async fn a_refused_sender_is_marked_the_answer_names_its_account_and_only_that_c
         option_index: Some(1),
         ..ReplyInput::default()
     };
+    // Somebody else in the channel answers it.
     let applied = w
-        .reply("slack", &of("question"), "answer", Some(second), "U1", true)
+        .reply(
+            "slack",
+            &of("question"),
+            "answer",
+            Some(second),
+            "U9",
+            false,
+        )
         .await;
     assert_eq!(applied["result"], "applied", "{applied}");
     assert_eq!(
@@ -1183,8 +1083,9 @@ async fn a_refused_sender_is_marked_the_answer_names_its_account_and_only_that_c
     );
     let mut closed = item("q", "question", "a");
     closed.state = AttentionState::Resolved;
-    closed.resolved_by =
-        Some(json!({ "origin": "channel", "actor": { "type": "user", "id": "slack" } }));
+    closed.resolved_by = Some(
+        json!({ "origin": "channel", "actor": { "type": "user", "id": "slack", "person": "@U9" } }),
+    );
     w.raise(closed).await;
     let said = until(10, || async {
         w.slack_seen
@@ -1210,5 +1111,5 @@ async fn a_refused_sender_is_marked_the_answer_names_its_account_and_only_that_c
     );
     let shown = w.item("q").await;
     assert_eq!(shown["resolved_by"]["channel"], "slack");
-    assert_eq!(shown["resolved_by"]["account"], "@U1");
+    assert_eq!(shown["resolved_by"]["account"], "@U9");
 }

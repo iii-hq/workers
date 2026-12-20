@@ -252,42 +252,40 @@ The worker provides no observable event functions of its own.
 The worker is a channel for the control plane's "needs you" (an approval or a
 question that waits for the person). It registers `slack::attention::deliver`
 and `slack::attention::withdraw` (callable only by the control plane), with the
-channel manifest (`slack`, "Slack", pairing by DM) in the first one's metadata.
+channel manifest (`slack`, "Slack", pairing `config`) in the first one's metadata.
 
-- **Pairing.** The person asks the control plane for a code (`iii-XXXX-XXXX`) and
-  sends it to the bot in a DM. A message that carries a code is never a harness
-  turn: the worker calls `control-plane::channels::pair` with the sender Slack
-  proved, `"<team_id>:<user_id>"`, and a label (`@<display name>`), and answers
-  in the DM with the machine's name, or says the code did not work and where to
-  get another.
-- **Delivery.** `deliver` opens a DM with the paired person (`conversations.open`)
-  and posts the item with Block Kit buttons whose value is the item's opaque
-  `item_ref`. The message shows only what the control plane's item carries: the
-  machine, the project (or "Other work"), the kind's label, the function id of
-  an approval, and the question's text and options when the channel is set to
-  answer. A question's options are buttons; free text is a reply in the message's
-  thread.
-- **Answers.** A click or a thread reply goes to `control-plane::channels::reply`
-  with the sender of the signed payload (HMAC or Socket Mode) and `verified: true`.
-  When it is refused, the person gets a short note that names nothing of the item.
+- **Where it posts.** The app being installed is enough: no code. The worker
+  calls `control-plane::channels::pair` with `{channel: "slack", sender: {id:
+  <channel id>, label}}`, where the channel is the configured `default_channel`
+  (label `#name`), else the DM of the person who installed the app (the owner of
+  the configured `user_token`; label `@name`). It says so at start and whenever
+  `default_channel`, `bot_token` or `user_token` change, trying again while the
+  control plane is not up yet, and confirms in that channel, naming the machine,
+  the first time a target is said. With a bot token alone nobody is known as the
+  installer: the first person who writes to the bot in a DM makes that DM the
+  place it posts to.
+- **Delivery.** `deliver` posts the item in that channel with Block Kit buttons
+  whose value is the item's opaque `item_ref`. The message shows the machine, the
+  project (or "Other work"), the kind's label, the function id of an approval, and
+  every question's text and options. A question's options are buttons; free text
+  is a reply in the message's thread. Every project goes to the channel.
+- **Answers.** A click or a thread reply (in a DM or a channel) goes to
+  `control-plane::channels::reply` with the sender of the signed payload (HMAC or
+  Socket Mode), `verified: true` and a `label` (`@display name`). Anybody in the
+  channel may answer. A refusal is told in a short note that names nothing of the
+  item: already closed, an option that does not exist, an answer the item does not
+  take, or a failure.
 - **Withdrawal.** `withdraw` edits the message to "Approved in the Console.",
   "Answered in Slack.", and so on, and takes the buttons away.
-- **Session threads.** Once a person is paired, the approval buttons in the
-  threads of harness sessions accept only that person (the sender of the last
-  accepted pairing, refreshed by every `deliver`); unpaired, they accept anyone,
-  as before. Unpairing in the Console does not reach the worker, so the buttons
-  stay tied to the last paired person until a new pairing. An approval resolved
-  somewhere else also loses its buttons in the thread.
+- **Session threads.** The approval buttons in the threads of harness sessions
+  accept anybody in the thread. An approval resolved somewhere else also loses
+  its buttons in the thread.
 - **Status, link and more kinds.** `slack::attention::status` answers
   `{ready, account}` (the workspace name); `slack::origin::link {ref}` answers the
   `url` of the thread or conversation that started a session (no url for an
   unknown ref; it never leaves the machine). Both are declared in the manifest as
   `status` and `link`. `terminal_wait` and `test` items are drawn without buttons.
-  A question at the default `notify` level arrives with no text and no buttons
-  ("... asks you something. Answer it on <machine> or in iii cloud."); a reply to
-  it is told how to turn answers on. A message ends "Approved by you", "You
-  answered <answer>" or "Answered on <where>". Every refusal of someone else reads
-  "Only the owner of this machine can answer. Nothing was approved."
+  A message ends "Approved by you", "You answered <answer>" or "Answered on <where>".
 - **Where sessions come from.** The `harness::send` that opens a session for a
   thread carries `iii.started_from=slack` and `iii.started_from.ref`, the first
   16 bytes of the SHA-256 of the thread key as 32 hex characters.

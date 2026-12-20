@@ -227,8 +227,19 @@ impl World {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
 
+    /// Sharing on with only the grants named: turning sharing on would turn
+    /// every grant on, so the first turn-on switches the others off.
     async fn share(&self, grants: Value) -> Value {
+        let on = call(&self.person, "control-plane::federation::get", json!({}))
+            .await
+            .unwrap()["sharing"]
+            == true;
         let mut request = json!({ "sharing": true, "projects": { "p1": true } });
+        if !on {
+            request["remote_commands"] = json!("off");
+            request["accept_work"] = json!({ "enabled": false, "kinds": [] });
+            request["chat"] = json!(false);
+        }
         for (key, value) in grants.as_object().cloned().unwrap_or_default() {
             request[key] = value;
         }
@@ -468,6 +479,17 @@ async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provi
     .await
     .unwrap();
     assert!(again["sharing_since"].as_i64().unwrap() > first, "{again}");
+    // Turning sharing on turns on what iii cloud can do, unless the request says otherwise.
+    assert_eq!(again["remote_commands"], "respond_and_control");
+    assert_eq!(again["accept_work"]["enabled"], true);
+    assert!(
+        again["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["shared"] == true),
+        "{again}"
+    );
     let kept = call(
         &w.person,
         "control-plane::federation::set",
@@ -732,6 +754,10 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         ".projects[].summary.waiting_on_you.action_required",
         ".projects[].summary.waiting_on_you.conflict",
         ".projects[].summary.running",
+        ".projects[].summary.spend",
+        ".projects[].summary.spend.cost_usd",
+        ".projects[].summary.spend.input_tokens",
+        ".projects[].summary.spend.output_tokens",
         ".activities[].id",
         ".activities[].kind",
         ".activities[].label",

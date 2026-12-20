@@ -64,6 +64,9 @@ pub struct TelegramChat {
     /// `private`, `group`, `supergroup` or `channel`.
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
+    /// The title of a group or channel.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

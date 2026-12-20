@@ -1,26 +1,23 @@
 //! E-mail as an attention channel (company view §1.7): "needs you" goes to the
 //! person's address, and their reply comes back through the account's inbox.
 //!
-//! The control plane decides when to deliver, what goes (a closed
-//! [`ChannelItem`]) and who may answer. This worker only transports, and says
-//! who answered the way the mail system proved it:
+//! The control plane decides when to deliver and what goes (a closed
+//! [`ChannelItem`]). This worker only transports:
 //!
-//! * A delivery is a mail to the paired address whose `Message-ID` is
+//! * The channel sends to the address of the account it is configured with: the
+//!   worker says so with `control-plane::channels::pair` at start and whenever
+//!   the configuration changes ([`Attention::announce`]).
+//! * A delivery is a mail to that address whose `Message-ID` is
 //!   `<{item_ref}.iii@{domain of the account}>`: the random `item_ref` is the
 //!   token.
-//! * An answer is a reply whose first text line is `approve` or `deny` (an
-//!   approval) or an option or free text (a question). `sender.verified` is
-//!   true only when the account provider's own `Authentication-Results` says
-//!   `dkim=pass` aligned with the `From` domain **and** `In-Reply-To` is the
-//!   `Message-ID` of a delivery. That the `From` is the paired address is the
-//!   control plane's check (`channels::reply`).
-//! * Pairing is a mail to the account whose body carries `iii-XXXX-XXXX`, with
-//!   the same DKIM proof (there is no delivery to reply to yet).
+//! * Anybody may answer. An answer is a reply to a delivery (`In-Reply-To` names
+//!   the item) whose first text line is `approve` or `deny` (an approval) or an
+//!   option letter or free text (a question). `sender.verified` is true when the
+//!   account provider's own `Authentication-Results` says `dkim=pass` aligned
+//!   with the `From` domain; it is information only.
 //!
 //! Everything arrives through `email::on-new-mail`'s own dispatch ([`Attention::on_mail`]);
-//! nothing polls. Mail that is neither a reply to a delivery nor a pairing mail
-//! is ignored, and nothing is ever sent to an address that did not prove it
-//! wrote the mail (no backscatter to a forged `From`).
+//! nothing polls. Mail that is not a reply to a delivery is ignored.
 
 use async_trait::async_trait;
 use iii_activity::channel::{
@@ -134,8 +131,6 @@ struct Delivery {
     kind: String,
     /// How many lettered options the mail lists.
     options: usize,
-    /// The machine's name, for the answer to a refused text.
-    machine: String,
 }
 
 /// A bounded map that forgets the oldest entry first.
@@ -187,7 +182,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) -> Arc<Attention> {
         cell.clone(),
         Arc::new(EngineTransport::new(iii.clone(), cell.clone())),
     ));
-    let mut manifest = ChannelManifest::new(CHANNEL, "E-mail", "email");
+    let mut manifest = ChannelManifest::new(CHANNEL, "E-mail", "config");
     manifest.status = Some("email::attention::status".into());
     let (for_deliver, for_withdraw) = (attention.clone(), attention.clone());
     channel::register(
@@ -256,7 +251,6 @@ impl Attention {
             Delivery {
                 kind: item.kind.clone(),
                 options: item.question.as_ref().map_or(0, |q| q.options.len()),
-                machine: item.machine.clone(),
             },
         );
         let mail = OutMail {
@@ -311,8 +305,30 @@ impl Attention {
             .find_map(|id| delivery_item_ref(id, &account.domain))
         {
             self.answer(&account, event, &from, &item_ref, proven).await;
-        } else if proven && let Some(code) = channel::find_pairing_code(&event.body_head) {
-            self.pairing(&account, event, &from, code).await;
+        }
+    }
+
+    /// Says where the channel sends: the configured account's address. Called
+    /// at start and whenever the configuration changes; the newest call wins.
+    /// Returns false when the control plane did not take it, so the caller may try again.
+    pub async fn announce(&self) -> bool {
+        let cfg = self.cell.read().await.clone();
+        let Some(account) = channel_account(&cfg) else {
+            return true;
+        };
+        let request = PairRequest {
+            channel: CHANNEL.into(),
+            sender: PairSender {
+                id: account.address.clone(),
+                label: Some(account.address),
+            },
+        };
+        match self.transport.pair(request).await {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(error = %error, "channels::pair failed");
+                false
+            }
         }
     }
 
@@ -332,21 +348,14 @@ impl Attention {
             )
         };
         if let Some(place) = resolved {
-            if proven {
-                let text = format!("This was already resolved in {}.", place_name(&place));
-                self.tell(account, event, from, &text).await;
-            }
+            let text = format!("This was already resolved in {}.", place_name(&place));
+            self.tell(account, event, from, &text).await;
             return;
         }
         let line = first_line(&event.body_head);
-        let machine = delivery
-            .as_ref()
-            .map_or_else(|| "the machine".to_owned(), |d| d.machine.clone());
         let Some((action_id, input)) = parse_answer(&line, delivery.as_ref()) else {
-            if proven {
-                let text = "Write approve or deny, or your answer, on the first line of the reply.";
-                self.tell(account, event, from, text).await;
-            }
+            let text = "Write approve or deny, or your answer, on the first line of the reply.";
+            self.tell(account, event, from, text).await;
             return;
         };
         let reply = ChannelReply {
@@ -357,62 +366,21 @@ impl Attention {
             sender: ReplySender {
                 id: from.to_owned(),
                 verified: proven,
+                label: Some(from.to_owned()),
             },
         };
-        let asked_to_answer = reply.action_id == "answer";
-        let result = self.transport.reply(reply).await;
-        if !proven {
-            return;
-        }
-        let text = match result {
-            Ok(answer) if answer.result == "applied" => "Your answer was applied.".to_owned(),
-            Ok(answer) => {
-                let level = answer.reason.as_deref() == Some("level")
-                    || (asked_to_answer && answer.reason.as_deref() == Some("action_not_allowed"));
-                if level {
-                    level_off_text(&machine)
-                } else {
-                    REFUSED.to_owned()
-                }
-            }
+        let text = match self.transport.reply(reply).await {
+            Ok(answer) if answer.result == "applied" => "Your answer was applied.",
+            Ok(answer) => refusal_text(answer.reason.as_deref()),
             Err(error) => {
                 tracing::warn!(error = %error, "channels::reply failed");
-                REFUSED.to_owned()
+                "That could not be applied. Try again."
             }
         };
-        self.tell(account, event, from, &text).await;
+        self.tell(account, event, from, text).await;
     }
 
-    async fn pairing(&self, account: &ChannelAccount, event: &Event, from: &str, code: String) {
-        let request = PairRequest {
-            channel: CHANNEL.into(),
-            code,
-            sender: PairSender {
-                id: from.to_owned(),
-                label: Some(mask(from)),
-            },
-        };
-        let text = match self.transport.pair(request).await {
-            Ok(PairResponse {
-                paired: true,
-                machine_name,
-            }) => match machine_name {
-                Some(name) => format!(
-                    "This address is now paired with {}. Replies to its messages will answer.",
-                    printable(&name, 80)
-                ),
-                None => "This address is now paired. Replies to its messages will answer.".into(),
-            },
-            Ok(_) => "That code did not work. Ask for a new one.".into(),
-            Err(error) => {
-                tracing::warn!(error = %error, "channels::pair failed");
-                "That code did not work. Ask for a new one.".into()
-            }
-        };
-        self.tell(account, event, from, &text).await;
-    }
-
-    /// A short answer to an address that proved it wrote the mail.
+    /// A short answer to whoever replied.
     async fn tell(&self, account: &ChannelAccount, event: &Event, to: &str, text: &str) {
         let subject = match event.subject.as_deref() {
             Some(s) if !s.trim().is_empty() => format!("Re: {}", printable(s, 120)),
@@ -435,14 +403,15 @@ impl Attention {
     }
 }
 
-/// Every refusal reads the same, whatever the reason.
-const REFUSED: &str = "Only the owner of this machine can answer. Nothing was approved.";
-
-fn level_off_text(machine: &str) -> String {
-    format!(
-        "Turn on answers for this channel on {}: Activity › Sharing › Channels.",
-        printable(machine, 80)
-    )
+/// What a refusal says, without naming the item.
+fn refusal_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("item_closed") | Some("unknown_item") => "This was already resolved.",
+        Some("invalid_input") | Some("action_not_allowed") => {
+            "That answer does not fit this item. Nothing was changed."
+        }
+        _ => "That could not be applied. Try again.",
+    }
 }
 
 fn not_delivered(reason: &str) -> DeliverResponse {
@@ -482,17 +451,6 @@ fn is_address(text: &str) -> bool {
         && !text.ends_with('@')
         && text.chars().all(|c| !c.is_whitespace() && !c.is_control())
         && !text.contains(['<', '>', ',', ';'])
-}
-
-/// `a***@example.com`: enough to recognize the address, not to copy it.
-pub fn mask(address: &str) -> String {
-    match address.split_once('@') {
-        Some((local, domain)) => {
-            let first: String = local.chars().take(1).collect();
-            format!("{first}***@{domain}")
-        }
-        None => "***".into(),
-    }
 }
 
 /// One line of printable text: control characters and line breaks become spaces.
@@ -555,6 +513,8 @@ fn subject_of(item: &ChannelItem) -> String {
     )
 }
 
+const NOTHING: &str = "There is nothing to answer here. Open iii on that machine to see it.";
+
 fn body_of(item: &ChannelItem) -> String {
     let mut lines = vec![format!(
         "{} {}.",
@@ -589,22 +549,12 @@ fn body_of(item: &ChannelItem) -> String {
                     "To answer, reply to this message and write the letter of an option, or your own answer, on the first line.".into()
                 });
             }
-            None => {
-                let who = printable(&item.who, 80);
-                let place = match &item.project {
-                    Some(project) => format!("{who} in {}", printable(project, 80)),
-                    None => who,
-                };
-                lines.push(format!(
-                    "{place} asks you something. Answer it on {} or in iii cloud.",
-                    printable(&item.machine, 80)
-                ));
-            }
+            None => lines.push(NOTHING.into()),
         }
     } else if item.kind == "test" {
         lines.push("This is a test from iii. There is nothing to answer.".into());
     } else {
-        lines.push("There is nothing to answer here. Open iii on that machine to see it.".into());
+        lines.push(NOTHING.into());
     }
     lines.join("\n")
 }
@@ -851,11 +801,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_right_from_without_dkim_is_sent_unverified() {
-        let (attention, fake) = setup(false, true);
+    async fn anybody_who_answers_the_delivery_is_accepted_and_marked_unverified_without_dkim() {
+        let (attention, fake) = setup(true, true);
         let event = reply_mail(
             DELIVERY,
-            "ana@example.org",
+            "Stranger@Elsewhere.org",
             "approve\n",
             Authentication::default(),
         );
@@ -863,12 +813,15 @@ mod tests {
         let replies = fake.replies.lock().unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].action_id, "approve");
-        assert_eq!(replies[0].sender.id, "ana@example.org");
-        assert!(!replies[0].sender.verified);
-        assert!(
-            fake.sent.lock().unwrap().is_empty(),
-            "nothing goes to an address that did not prove it wrote the mail"
+        assert_eq!(replies[0].sender.id, "stranger@elsewhere.org");
+        assert_eq!(
+            replies[0].sender.label.as_deref(),
+            Some("stranger@elsewhere.org")
         );
+        assert!(!replies[0].sender.verified);
+        let sent = fake.sent.lock().unwrap();
+        assert_eq!(sent[0].1.to, "stranger@elsewhere.org");
+        assert_eq!(sent[0].1.text, "Your answer was applied.");
     }
 
     #[tokio::test]
@@ -910,6 +863,7 @@ mod tests {
         assert_eq!(replies[0].action_id, "approve");
         assert_eq!(replies[0].sender.id, "ana@example.org");
         assert!(replies[0].sender.verified);
+        assert_eq!(replies[0].sender.label.as_deref(), Some("ana@example.org"));
         let sent = fake.sent.lock().unwrap();
         assert_eq!(sent[0].1.to, "ana@example.org");
         assert_eq!(sent[0].1.text, "Your answer was applied.");
@@ -920,14 +874,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_answers_without_naming_the_item() {
-        let (attention, fake) = setup(false, true);
-        let event = reply_mail(DELIVERY, "ana@example.org", "deny", pass("example.org"));
-        attention.on_mail(&event).await;
-        let sent = fake.sent.lock().unwrap();
-        assert_eq!(sent[0].1.text, REFUSED);
-        assert!(!sent[0].1.text.contains("r_abc123"));
-        assert!(!sent[0].1.subject.contains("r_abc123"));
+    async fn a_refusal_says_why_without_naming_the_item() {
+        for (reason, text) in [
+            ("item_closed", "This was already resolved."),
+            (
+                "invalid_input",
+                "That answer does not fit this item. Nothing was changed.",
+            ),
+            ("failed", "That could not be applied. Try again."),
+        ] {
+            let (attention, fake) = setup(false, true);
+            *fake.reason.lock().unwrap() = Some(reason.into());
+            let event = reply_mail(DELIVERY, "ana@example.org", "deny", pass("example.org"));
+            attention.on_mail(&event).await;
+            let sent = fake.sent.lock().unwrap();
+            assert_eq!(sent[0].1.text, text);
+            assert!(!sent[0].1.text.contains("r_abc123"));
+            assert!(!sent[0].1.subject.contains("r_abc123"));
+        }
     }
 
     fn question_item(item_ref: &str, options: &[&str]) -> ChannelItem {
@@ -987,57 +951,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn at_the_notify_level_a_question_has_no_text_and_a_refused_text_says_where_to_turn_answers_on()
-     {
-        let (attention, fake) = setup(false, true);
-        let mut item = question_item("r_q2", &[]);
-        item.question = None;
+    async fn a_question_always_carries_its_text_and_lettered_options() {
+        let (attention, fake) = setup(true, true);
         attention
             .deliver(DeliverRequest {
-                item,
+                item: question_item("r_q2", &["main", "staging"]),
                 to: to("ana@example.org"),
             })
             .await
             .unwrap();
-        {
-            let sent = fake.sent.lock().unwrap();
-            assert!(sent[0].1.text.contains(
-                "Agent session in my-app asks you something. Answer it on Work laptop or in iii cloud."
-            ));
-            assert!(!sent[0].1.text.contains("Which branch"));
-        }
-        *fake.reason.lock().unwrap() = Some("level".into());
-        attention
-            .on_mail(&reply_mail(
-                "r_q2.iii@mail.example.com",
-                "ana@example.org",
-                "main",
-                pass("example.org"),
-            ))
-            .await;
         let sent = fake.sent.lock().unwrap();
-        assert_eq!(
-            sent[1].1.text,
-            "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels."
-        );
-    }
-
-    #[tokio::test]
-    async fn every_other_refusal_reads_the_same() {
-        let (attention, fake) = setup(false, true);
-        *fake.reason.lock().unwrap() = Some("wrong_sender".into());
-        attention
-            .on_mail(&reply_mail(
-                DELIVERY,
-                "ana@example.org",
-                "deny",
-                pass("example.org"),
-            ))
-            .await;
-        assert_eq!(
-            fake.sent.lock().unwrap()[0].1.text,
-            "Only the owner of this machine can answer. Nothing was approved."
-        );
+        assert!(sent[0].1.text.contains("Question: Which branch?"));
+        assert!(sent[0].1.text.contains("  A. main"));
+        assert!(!sent[0].1.text.contains("Turn on answers"));
     }
 
     #[tokio::test]
@@ -1108,77 +1034,44 @@ mod tests {
                 pass("example.org"),
             ))
             .await;
-        attention
-            .on_mail(&reply_mail(
-                DELIVERY,
-                "ana@example.org",
-                "approve",
-                Authentication::default(),
-            ))
-            .await;
         assert!(fake.replies.lock().unwrap().is_empty());
         let sent = fake.sent.lock().unwrap();
-        assert_eq!(sent.len(), 1, "only the proven sender is told");
+        assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].1.text, "This was already resolved in the Console.");
     }
 
-    fn pairing_mail(from: &str, dkim: Authentication) -> Event {
-        Event {
-            in_reply_to: Vec::new(),
-            subject: Some("code".into()),
-            ..reply_mail("", from, "Here it is: iii-ab12-cd34.\n", dkim)
-        }
-    }
-
     #[tokio::test]
-    async fn pairing_needs_the_same_dkim_proof_and_sends_the_code_and_a_masked_label() {
+    async fn the_channel_says_the_configured_address_is_where_it_sends() {
         let (attention, fake) = setup(true, true);
-        attention
-            .on_mail(&pairing_mail("ana@example.org", Authentication::default()))
-            .await;
-        assert!(
-            fake.pairs.lock().unwrap().is_empty(),
-            "no proof, no pairing"
-        );
-        attention
-            .on_mail(&pairing_mail("Ana@Example.org", pass("example.org")))
-            .await;
+        assert!(attention.announce().await);
         let pairs = fake.pairs.lock().unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].channel, "email");
-        assert_eq!(pairs[0].code, "iii-AB12-CD34");
-        assert_eq!(pairs[0].sender.id, "ana@example.org");
-        assert_eq!(pairs[0].sender.label.as_deref(), Some("a***@example.org"));
-        let sent = fake.sent.lock().unwrap();
-        assert!(sent[0].1.text.contains("paired with Work laptop"));
-        assert!(
-            channel::find_pairing_code(&sent[0].1.text).is_none(),
-            "the confirmation never looks like a code"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_pairing_the_control_plane_refuses_says_so_without_a_reason() {
-        let (attention, fake) = setup(true, false);
-        attention
-            .on_mail(&pairing_mail("ana@example.org", pass("example.org")))
-            .await;
+        assert_eq!(pairs[0].sender.id, "iii@mail.example.com");
         assert_eq!(
-            fake.sent.lock().unwrap()[0].1.text,
-            "That code did not work. Ask for a new one."
+            pairs[0].sender.label.as_deref(),
+            Some("iii@mail.example.com")
         );
+        let json = serde_json::to_value(&pairs[0]).unwrap();
+        assert!(json.get("code").is_none());
     }
 
     #[tokio::test]
-    async fn mail_to_another_account_or_with_no_code_is_ignored() {
+    async fn without_an_account_nothing_is_announced_and_other_accounts_are_ignored() {
         let (attention, fake) = setup(true, true);
-        let mut other = pairing_mail("ana@example.org", pass("example.org"));
+        let mut other = reply_mail(DELIVERY, "ana@example.org", "approve", pass("example.org"));
         other.account = "support".into();
         attention.on_mail(&other).await;
-        let mut plain = pairing_mail("ana@example.org", pass("example.org"));
-        plain.body_head = "just saying hello".into();
+        let mut plain = reply_mail(DELIVERY, "ana@example.org", "approve", pass("example.org"));
+        plain.in_reply_to.clear();
         attention.on_mail(&plain).await;
+        let empty = Attention::new(
+            Arc::new(RwLock::new(Arc::new(WorkerConfig::default()))),
+            fake.clone(),
+        );
+        assert!(empty.announce().await);
         assert!(fake.pairs.lock().unwrap().is_empty());
+        assert!(fake.replies.lock().unwrap().is_empty());
         assert!(fake.sent.lock().unwrap().is_empty());
     }
 

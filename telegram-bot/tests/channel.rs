@@ -29,7 +29,7 @@ use telegram_bot::deps::Deps;
 use telegram_bot::functions::webhook;
 use telegram_bot::types::TelegramUpdate;
 
-/// The person the fake control plane has paired (their private chat id too).
+/// The chat the channel sends to (the person's private chat id too).
 const PAIRED: i64 = 77;
 
 #[derive(Clone, Debug)]
@@ -121,19 +121,11 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             } else {
                 json!({ "paired": false })
             }),
-            "control-plane::channels::reply" => {
-                let sender = data["sender"]["id"]
-                    .as_str()
-                    .and_then(|id| id.parse::<i64>().ok());
-                let applied = sender == Some(PAIRED) && data["sender"]["verified"] == true;
-                Ok(if data["item_ref"] == "r_notify" {
-                    json!({ "result": "refused", "reason": "level" })
-                } else if applied {
-                    json!({ "result": "applied" })
-                } else {
-                    json!({ "result": "refused", "reason": "not_paired" })
-                })
-            }
+            "control-plane::channels::reply" => Ok(if data["item_ref"] == "r_closed" {
+                json!({ "result": "refused", "reason": "item_closed" })
+            } else {
+                json!({ "result": "applied" })
+            }),
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
             }
@@ -262,7 +254,7 @@ fn answered_with(rig: &Rig) -> String {
 }
 
 #[tokio::test]
-async fn a_delivered_item_is_a_private_message_with_buttons_and_remembers_who_it_went_to() {
+async fn a_delivered_item_is_a_message_with_buttons() {
     let rig = rig(true, polling()).await;
     let answer = channel::deliver(&rig.deps, approval("r_1")).await;
     assert!(answer.delivered, "{answer:?}");
@@ -282,10 +274,6 @@ async fn a_delivered_item_is_a_private_message_with_buttons_and_remembers_who_it
     assert!(
         keyboard.contains("\"callback_data\":\"i:d:r_1\""),
         "{keyboard}"
-    );
-    assert_eq!(
-        rig.stored("channel:sender"),
-        Some(json!(PAIRED.to_string()))
     );
     assert!(rig.stored("channel:item:r_1").is_some());
 }
@@ -336,51 +324,66 @@ async fn withdrawing_takes_the_keyboard_away_and_says_where() {
     assert!(rig.stored("channel:msg:77:500").is_none());
 }
 
+fn group_message(text: &str) -> TelegramUpdate {
+    update(json!({ "update_id": 3, "message": {
+        "message_id": 1, "chat": { "id": -100, "type": "group", "title": "Team" },
+        "from": { "id": 88, "username": "bo" }, "text": text } }))
+}
+
 #[tokio::test]
-async fn a_code_in_a_private_chat_pairs_the_sender_telegram_sent_and_the_bot_confirms() {
+async fn start_says_where_the_channel_sends_every_time_and_the_bot_names_the_machine() {
     let rig = rig(true, polling()).await;
-    webhook::process_update(&rig.deps, private_message(PAIRED, "iii-ab12-cd34", None))
-        .await
-        .unwrap();
+    for _ in 0..2 {
+        let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "/start", None)).await;
+    }
     let pairs = rig.calls_of("control-plane::channels::pair");
+    assert_eq!(pairs.len(), 2);
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "telegram", "code": "iii-AB12-CD34",
-                "sender": { "id": "77", "label": "@ana" } })
+        json!({ "channel": "telegram", "sender": { "id": "77", "label": "@ana" } })
     );
     let said = rig.telegram.calls("sendMessage")[0]["text"]
         .as_str()
         .unwrap()
         .to_string();
-    assert!(said.contains("Paired with Work laptop"), "{said}");
-    assert_eq!(rig.stored("channel:sender"), Some(json!("77")));
-    assert!(rig.calls_of("harness::send").is_empty());
+    assert!(said.contains("Linked to Work laptop"), "{said}");
+    assert!(!said.contains("code"), "{said}");
 }
 
 #[tokio::test]
-async fn a_code_in_a_group_is_not_a_pairing() {
+async fn start_in_a_group_sends_there_with_the_groups_title() {
     let rig = rig(true, polling()).await;
-    let in_group = update(json!({ "update_id": 3, "message": {
-        "message_id": 1, "chat": { "id": -100, "type": "group" },
-        "from": { "id": PAIRED }, "text": "iii-AB12-CD34" } }));
-    let _ = webhook::process_update(&rig.deps, in_group).await;
+    let _ = webhook::process_update(&rig.deps, group_message("/start")).await;
+    let pairs = rig.calls_of("control-plane::channels::pair");
+    assert_eq!(
+        pairs[0].data,
+        json!({ "channel": "telegram", "sender": { "id": "-100", "label": "Team" } })
+    );
+}
+
+#[tokio::test]
+async fn the_first_private_message_links_the_chat_and_later_ones_do_not() {
+    let rig = rig(true, polling()).await;
+    let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "hello", None)).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
+    assert_eq!(rig.stored("channel:sender"), Some(json!("77")));
+    let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "again", None)).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
+}
+
+#[tokio::test]
+async fn a_first_message_in_a_group_does_not_take_the_destination() {
+    let rig = rig(true, polling()).await;
+    let _ = webhook::process_update(&rig.deps, group_message("hi")).await;
     assert!(rig.calls_of("control-plane::channels::pair").is_empty());
 }
 
 #[tokio::test]
-async fn a_code_that_does_not_work_says_so_and_where_to_get_another() {
+async fn when_the_control_plane_does_not_take_the_destination_the_next_message_asks_again() {
     let rig = rig(false, polling()).await;
-    webhook::process_update(&rig.deps, private_message(PAIRED, "iii-AB12-CD34", None))
-        .await
-        .unwrap();
-    let said = rig.telegram.calls("sendMessage")[0]["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        said.contains("did not work") && said.contains("Sharing > Channels"),
-        "{said}"
-    );
+    let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "hello", None)).await;
+    let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "hello", None)).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 2);
     assert_eq!(rig.stored("channel:sender"), None);
 }
 
@@ -391,12 +394,9 @@ async fn a_webhook_without_a_secret_is_no_channel() {
     let answer = channel::deliver(&rig.deps, approval("r_1")).await;
     assert_eq!(answer.reason.as_deref(), Some("webhook_secret_required"));
     assert!(rig.telegram.calls("sendMessage").is_empty());
-    // ...a pairing code is not read (and never reaches the harness)...
-    webhook::process_update(&rig.deps, private_message(PAIRED, "iii-AB12-CD34", None))
-        .await
-        .unwrap();
+    // ...a /start does not say where to send...
+    let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "/start", None)).await;
     assert!(rig.calls_of("control-plane::channels::pair").is_empty());
-    assert!(rig.calls_of("harness::send").is_empty());
     let said = rig.telegram.calls("sendMessage")[0]["text"]
         .as_str()
         .unwrap()
@@ -414,30 +414,29 @@ async fn a_webhook_without_a_secret_is_no_channel() {
 }
 
 #[tokio::test]
-async fn another_persons_press_is_refused_and_the_item_stays_unnamed() {
+async fn anybody_may_press_and_the_reply_carries_who_with_their_label() {
     let rig = rig(true, polling()).await;
     channel::deliver(&rig.deps, approval("r_1")).await;
-
-    webhook::process_update(&rig.deps, press(88, "i:a:r_1"))
-        .await
-        .unwrap();
+    let other = update(json!({ "update_id": 2, "callback_query": {
+        "id": "cbq1", "from": { "id": 88, "username": "bo" }, "data": "i:a:r_1",
+        "message": { "message_id": 500, "chat": { "id": PAIRED, "type": "private" } } } }));
+    webhook::process_update(&rig.deps, other).await.unwrap();
     let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
     assert_eq!(
         *reply,
         json!({ "channel": "telegram", "item_ref": "r_1", "action_id": "approve",
-                "sender": { "id": "88", "verified": true } })
+                "sender": { "id": "88", "verified": true, "label": "@bo" } })
     );
-    let told = answered_with(&rig);
-    assert_eq!(
-        told,
-        "Only the owner of this machine can answer. Nothing was approved."
-    );
+    assert_eq!(answered_with(&rig), "Sent");
+}
 
-    webhook::process_update(&rig.deps, press(PAIRED, "i:d:r_1"))
+#[tokio::test]
+async fn a_closed_item_is_told_so_without_naming_it() {
+    let rig = rig(true, polling()).await;
+    webhook::process_update(&rig.deps, press(PAIRED, "i:a:r_closed"))
         .await
         .unwrap();
-    assert_eq!(rig.calls_of("control-plane::channels::reply").len(), 2);
-    assert_eq!(answered_with(&rig), "Sent");
+    assert_eq!(answered_with(&rig), "That one is already closed.");
 }
 
 #[tokio::test]
@@ -466,59 +465,35 @@ async fn a_text_reply_to_the_items_message_answers_it_and_starts_no_turn() {
     assert_eq!(reply["item_ref"], "r_2");
     assert_eq!(reply["action_id"], "answer");
     assert_eq!(reply["input"], json!({ "text": "use the release branch" }));
-    assert_eq!(reply["sender"], json!({ "id": "77", "verified": true }));
+    assert_eq!(
+        reply["sender"],
+        json!({ "id": "77", "verified": true, "label": "@ana" })
+    );
     assert!(rig.calls_of("harness::send").is_empty());
 
-    // Someone else's reply to it (the chat is the paired person's) is refused in the chat.
-    let before = rig.telegram.calls("sendMessage").len();
-    let intruder = update(json!({ "update_id": 4, "message": {
+    // Someone else in the chat may answer too.
+    let colleague = update(json!({ "update_id": 4, "message": {
         "message_id": 601, "chat": { "id": PAIRED, "type": "private" },
-        "from": { "id": 88 }, "text": "nope",
+        "from": { "id": 88, "username": "bo" }, "text": "dev",
         "reply_to_message": { "message_id": 500, "chat": { "id": PAIRED } } } }));
-    webhook::process_update(&rig.deps, intruder).await.unwrap();
-    let sent = rig.telegram.calls("sendMessage");
-    assert_eq!(sent.len(), before + 1);
-    assert_eq!(
-        sent.last().unwrap()["text"],
-        "Only the owner of this machine can answer. Nothing was approved."
-    );
+    webhook::process_update(&rig.deps, colleague).await.unwrap();
+    let replies = rig.calls_of("control-plane::channels::reply");
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1].data["sender"]["label"], "@bo");
 }
 
 #[tokio::test]
-async fn the_approval_buttons_of_a_session_chat_follow_the_paired_person() {
+async fn the_approval_buttons_of_a_session_chat_accept_anybody() {
     let rig = rig(true, polling()).await;
-    let callback = |call: &str| json!({ "session_id": "s_9", "function_call_id": call, "function_id": "shell::exec" });
-
-    // Unpaired: anyone approves, as before.
-    rig.store("cb:t1", callback("c_1"));
+    rig.store("channel:sender", json!(PAIRED.to_string()));
+    rig.store(
+        "cb:t1",
+        json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec" }),
+    );
     webhook::process_update(&rig.deps, press(88, "a:t1"))
         .await
         .unwrap();
     assert_eq!(rig.calls_of("approval::resolve").len(), 1);
-
-    // Paired: only the paired person.
-    rig.store("channel:sender", json!(PAIRED.to_string()));
-    rig.store("cb:t2", callback("c_2"));
-    webhook::process_update(&rig.deps, press(88, "a:t2"))
-        .await
-        .unwrap();
-    assert_eq!(
-        rig.calls_of("approval::resolve").len(),
-        1,
-        "a colleague's press is refused"
-    );
-    assert_eq!(
-        answered_with(&rig),
-        "Only the owner of this machine can answer. Nothing was approved."
-    );
-    assert!(
-        rig.stored("cb:t2").is_some(),
-        "the buttons stay for the right person"
-    );
-    webhook::process_update(&rig.deps, press(PAIRED, "a:t2"))
-        .await
-        .unwrap();
-    assert_eq!(rig.calls_of("approval::resolve").len(), 2);
 }
 
 #[tokio::test]
@@ -582,7 +557,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     let manifest = &seen["telegram-bot::attention::deliver"]["metadata"]["iii.attention_channel"];
     assert_eq!(manifest["channel"], "telegram");
     assert_eq!(manifest["label"], "Telegram");
-    assert_eq!(manifest["pairing"], "dm");
+    assert_eq!(manifest["pairing"], "message");
     assert_eq!(manifest["deliver"], "telegram-bot::attention::deliver");
     assert_eq!(manifest["withdraw"], "telegram-bot::attention::withdraw");
     assert!(seen.contains_key("telegram-bot::attention::withdraw"));
@@ -656,30 +631,13 @@ async fn the_message_ends_by_you_where_you_answered_and_by_where_otherwise() {
 }
 
 #[tokio::test]
-async fn at_the_notify_level_a_question_has_no_text_no_buttons_and_a_reply_says_how_to_turn_answers_on()
- {
+async fn a_question_always_carries_its_text_options_and_buttons() {
     let rig = rig(true, polling()).await;
-    let mut request = question("r_notify");
-    request.item.question = None;
-    request.item.actions = vec![];
-    assert!(channel::deliver(&rig.deps, request).await.delivered);
+    assert!(channel::deliver(&rig.deps, question("r_2")).await.delivered);
     let sent = &rig.telegram.calls("sendMessage")[0];
-    assert!(
-        sent["text"].as_str().unwrap().starts_with(
-            "Agent session in my-app asks you something. Answer it on Work laptop or in iii cloud."
-        ),
-        "{sent}"
-    );
-    assert!(sent.get("reply_markup").is_none());
-
-    webhook::process_update(&rig.deps, private_message(PAIRED, "dev", Some(500)))
-        .await
-        .unwrap();
-    let sent = rig.telegram.calls("sendMessage");
-    assert_eq!(
-        sent.last().unwrap()["text"],
-        "Turn on answers for this channel on Work laptop: Activity › Sharing › Channels."
-    );
+    assert!(sent["text"].as_str().unwrap().contains("Which branch?"));
+    let keyboard = serde_json::to_string(&sent["reply_markup"]).unwrap();
+    assert!(keyboard.contains("i:o0:r_2") && keyboard.contains("i:o1:r_2"));
 }
 
 #[tokio::test]
