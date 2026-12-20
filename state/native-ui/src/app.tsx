@@ -13,6 +13,7 @@ import { PinsPage } from './pages/pins'
 import { RootPage } from './pages/root'
 import { ScopePage } from './pages/scope'
 import { SearchPage } from './pages/search'
+import { widgets } from './widgets'
 
 defineApp({
   catalog: 5,
@@ -25,4 +26,5 @@ defineApp({
     new: { component: NewPage, modal: true },
     pins: { component: PinsPage, modal: true },
   },
+  widgets,
 })

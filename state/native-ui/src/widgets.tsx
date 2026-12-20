@@ -1,0 +1,517 @@
+/**
+ * The worker's widgets for the iii app's Home (board J2, without the map).
+ * Home is seen by whoever holds the phone, so a value is shown only of a key
+ * the person pinned; the live one names keys and functions, and the breakdown
+ * counts the few values of a field the person chose for it.
+ */
+
+import {
+  Button,
+  Chart,
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  defineWidget,
+  For,
+  iii,
+  Match,
+  Meter,
+  on,
+  onCleanup,
+  param,
+  Row,
+  Show,
+  Slider,
+  Switch,
+  Text,
+  Timestamp,
+  useWidget,
+  Widget,
+} from '@iii-dev/native-ui'
+import { Switch as Choose, mapArray } from 'solid-js'
+import { type Pinned, PinValue, usePin, useSeries } from './cards'
+import { loadDevice, pins, pinsReady } from './device'
+import { Feed, type FeedRow, rateText } from './feed'
+import { count, plural } from './format'
+import { choicesOf, commonest, type Hue, optionsOf } from './kinds'
+import { useChannel } from './live'
+import { MAX_PINS, type Pin } from './pins'
+import { createScope } from './scope'
+
+/** The header of a widget, as the host draws it. */
+const HEADER = 44
+
+const usePinned = (pin: Pin): Pinned =>
+  usePin(
+    useChannel(() => pin),
+    () => pin,
+  )
+
+/** What to do to have something here. */
+function Hint(props: { children: string }) {
+  return (
+    <Text testTag="hint" role="small" tone="secondary" maxLines={4}>
+      {props.children}
+    </Text>
+  )
+}
+
+// ── A pinned key ────────────────────────────────────────────────────────────
+
+export const pin = defineWidget({
+  title: 'Pinned key',
+  icon: 'pin',
+  blurb: 'One of your pinned keys as it changes: a counter, a flag, a status',
+  sizes: ['S', 'M'],
+  size: 'S',
+  params: {
+    pin: param.number({ label: 'Place among the pinned keys', default: 1, min: 1, max: MAX_PINS, step: 1 }),
+  },
+  view: PinView,
+})
+
+function PinView() {
+  void loadDevice()
+  const w = useWidget<typeof pin>()
+  const which = createMemo(() => pins()[w.params().pin - 1] ?? null)
+  return (
+    <Widget
+      testTag="pin-widget"
+      title={which()?.key}
+      subtitle={which()?.scope}
+      open={which() ? 'key' : 'root'}
+      openParams={which() ? { scope: which()?.scope ?? '', key: which()?.key ?? '' } : undefined}
+    >
+      <Show
+        when={which()}
+        keyed
+        fallback={
+          <Show when={pinsReady()}>
+            <Hint>
+              {pins().length
+                ? `Only ${plural(pins().length, 'key')} pinned so far.`
+                : 'Pin a key in State to see it here.'}
+            </Hint>
+          </Show>
+        }
+      >
+        {(mine) => <PinBody pin={mine} />}
+      </Show>
+    </Widget>
+  )
+}
+
+function PinBody(props: { pin: Pin }) {
+  const pinned = usePinned(props.pin)
+  const line = useSeries(pinned)
+  const figure = () => {
+    const now = pinned.control()
+    return now?.kind === 'number' ? now.text : null
+  }
+  return (
+    <Choose fallback={<PinValue pin={props.pin} pinned={pinned} />}>
+      <Match when={figure() !== null}>
+        <Column weight={1} gap={2}>
+          <Text testTag="figure" role="display" maxLines={1}>
+            {figure()}
+          </Text>
+          <Text testTag="step" role="small" tone={line().delta?.startsWith('-') ? 'secondary' : 'success'}>
+            {line().delta ?? ''}
+          </Text>
+          <Chart visible={line().series.length > 1} kind="area" weight={1} series={line().series} />
+        </Column>
+      </Match>
+      <Match when={pinned.control()?.kind === 'switch'}>
+        <Flag pin={props.pin} pinned={pinned} slider />
+      </Match>
+    </Choose>
+  )
+}
+
+// ── Switches ────────────────────────────────────────────────────────────────
+
+/** A pinned switch: its state in words, and the switch. It asks in its own place when the person marked it so. */
+function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolean }) {
+  const [asking, setAsking] = createSignal(false)
+  const [drag, setDrag] = createSignal<number | null>(null)
+  const control = () => {
+    const now = props.pinned.control()
+    return now?.kind === 'switch' ? now : null
+  }
+  const percent = () => drag() ?? control()?.share?.percent ?? null
+  const said = () => {
+    const share = percent()
+    if (!control()?.on) return props.pin.ask ? 'Asks before turning on' : 'Off'
+    return share === null ? 'On' : share === 100 ? 'On for everyone' : `On for ${share}%`
+  }
+  const turn = (to: boolean) => {
+    setAsking(false)
+    const now = control()
+    if (now) void props.pinned.write(now.path, to)
+  }
+  return (
+    <Column gap={8}>
+      <Show
+        when={!asking()}
+        fallback={
+          <Row gap={8} align="center" wrap>
+            <Text role="strong" weight={props.name ? 1 : 0} maxLines={1}>
+              {props.name ? `Turn on ${props.pin.key}?` : 'Turn it on?'}
+            </Text>
+            <Button small kind="ghost" testTag="flag-cancel" onPress={() => setAsking(false)}>
+              Cancel
+            </Button>
+            <Button small kind="primary" testTag="flag-confirm" onPress={() => turn(true)}>
+              Turn on
+            </Button>
+          </Row>
+        }
+      >
+        <Row gap={12} align="center">
+          <Column weight={1}>
+            <Show when={props.name}>
+              <Text role="strong" maxLines={1} overflow="middle">
+                {props.pin.key}
+              </Text>
+            </Show>
+            <Text testTag="flag-said" role="small" tone="secondary" maxLines={1}>
+              {said()}
+            </Text>
+          </Column>
+          <Switch
+            testTag="flag"
+            label={props.pin.key}
+            checked={control()?.on ?? false}
+            enabled={iii.env.online}
+            onChange={(to) => (to && props.pin.ask ? setAsking(true) : turn(to))}
+          />
+        </Row>
+      </Show>
+      <Show when={props.slider && control()?.share}>
+        {(share) => (
+          <Slider
+            testTag="flag-share"
+            a11yLabel={String(share().path[0])}
+            value={share().percent}
+            min={0}
+            max={100}
+            step={Number.isInteger(share().percent) ? 1 : undefined}
+            enabled={iii.env.online}
+            onChange={setDrag}
+            onCommit={(next) => {
+              setDrag(null)
+              void props.pinned.write(share().path, next)
+            }}
+          />
+        )}
+      </Show>
+    </Column>
+  )
+}
+
+export const flags = defineWidget({
+  title: 'Switches',
+  icon: 'toggle-left',
+  blurb: 'Your pinned switches, to turn on and off from Home',
+  sizes: ['M', 'L'],
+  size: 'M',
+  view: FlagsView,
+})
+
+const FLAG_ROW = 60
+
+function FlagsView() {
+  void loadDevice()
+  const w = useWidget<typeof flags>()
+  const all = mapArray(pins, (mine) => ({ pin: mine, pinned: usePinned(mine) }))
+  const switches = createMemo(() => all().filter((one) => one.pinned.control()?.kind === 'switch'))
+  const reading = () => all().some((one) => one.pinned.value.held().status === 'loading')
+  const fit = () => Math.max(1, Math.floor((w.box().h - HEADER) / FLAG_ROW))
+  const left = () => switches().length - fit()
+  return (
+    <Widget testTag="flags-widget" badge={left() > 0 ? `${left()} more` : undefined} open="root">
+      <Column>
+        <For
+          each={switches().slice(0, fit())}
+          fallback={
+            <Show when={pinsReady() && !reading()}>
+              <Hint>Pin a flag in State, a yes or no, to turn it on and off here.</Hint>
+            </Show>
+          }
+        >
+          {(one, i) => (
+            <Column>
+              <Show when={i() > 0}>
+                <Divider />
+              </Show>
+              <Column height={FLAG_ROW - 1} justify="center">
+                <Flag pin={one.pin} pinned={one.pinned} name />
+              </Column>
+            </Column>
+          )}
+        </For>
+      </Column>
+    </Widget>
+  )
+}
+
+// ── Live ────────────────────────────────────────────────────────────────────
+
+const ONE_SCOPE = 'scope'
+
+export const live = defineWidget({
+  title: 'Live',
+  icon: 'activity',
+  blurb: 'How much is being written, and the last keys that changed',
+  sizes: ['M', 'L'],
+  size: 'M',
+  params: {
+    of: param.one(
+      [
+        { value: 'all', label: 'Every scope' },
+        { value: ONE_SCOPE, label: 'One scope' },
+      ],
+      { label: 'Listen to', default: 'all' },
+    ),
+    scope: param.from('state::scope-options', { label: 'Scope', when: { of: ONE_SCOPE } }),
+  },
+  view: LiveView,
+})
+
+const CHANGE_ROW = 48
+const CHART = 72
+
+function LiveView() {
+  const w = useWidget<typeof live>()
+  const only = createMemo(() => (w.params().of === ONE_SCOPE ? w.params().scope || null : null))
+  const channel = useChannel(() => {
+    if (w.params().of !== ONE_SCOPE) return {}
+    const scope = only()
+    return scope === null ? null : { scope }
+  })
+  const [feed, setFeed] = createSignal(new Feed(Date.now()))
+  const [beat, setBeat] = createSignal(0)
+  // Another scope: what was counted is not of it.
+  createEffect(on(only, () => setFeed(new Feed(Date.now())), { defer: true }))
+  createEffect(() => {
+    if (!iii.env.visible || !iii.env.online) feed().stop(Date.now())
+  })
+  createEffect(on(channel.epoch, (heard) => heard && feed().start(Date.now()), { defer: true }))
+  // At most one picture a second, and one a second while the rate moves.
+  let heard = false
+  const clock = setInterval(() => {
+    if (!heard && !feed().rate(Date.now()).writes) return
+    heard = false
+    setBeat((n) => n + 1)
+  }, 1000)
+  onCleanup(() => clearInterval(clock))
+  onCleanup(
+    channel.listen((event) => {
+      feed().add(event, Date.now())
+      heard = true
+    }),
+  )
+  const now = createMemo(() => {
+    beat()
+    return feed().minute()
+  })
+  const rate = createMemo(() => {
+    beat()
+    const { value, unit } = rateText(feed().rate(Date.now()))
+    return `${value} ${unit}`
+  })
+  const rows = createMemo(() => {
+    beat()
+    const room = Math.max(1, Math.floor((w.box().h - HEADER - CHART - 8) / CHANGE_ROW))
+    return feed().list().slice(0, room)
+  })
+  const bars = () => {
+    const at = now()
+    return at ? at.updated.map((n, i) => n + at.created[i] + at.deleted[i]) : []
+  }
+  const unset = () => w.params().of === ONE_SCOPE && only() === null
+  return (
+    <Widget
+      testTag="live-widget"
+      title={only() ?? undefined}
+      badge={now() ? rate() : undefined}
+      open="live"
+      openParams={only() === null ? undefined : { scope: only() }}
+    >
+      <Show
+        when={now()}
+        fallback={
+          <Hint>{unset() ? "Choose the scope in the widget's settings." : 'Waiting for the first write.'}</Hint>
+        }
+      >
+        {(minute) => (
+          <Column gap={8} weight={1}>
+            <Chart
+              testTag="live-bars"
+              kind="bar"
+              height={CHART}
+              series={[bars()]}
+              tones={['muted']}
+              live={{ at: minute().at, every: 1000 }}
+              a11yLabel="Writes by second, the last minute"
+            />
+            <Column>
+              <For each={rows()}>
+                {(row) => (
+                  <Column height={CHANGE_ROW} justify="center">
+                    <Row gap={8} align="center">
+                      <Text testTag="changed" role="strong" weight={1} maxLines={1} overflow="middle">
+                        {`${row.scope} / ${row.key}`}
+                      </Text>
+                      <Timestamp at={row.at} style="short" role="small" tone="muted" />
+                    </Row>
+                    <Text role="small" tone="secondary" maxLines={1} overflow="middle">
+                      {written(row)}
+                    </Text>
+                  </Column>
+                )}
+              </For>
+            </Column>
+          </Column>
+        )}
+      </Show>
+    </Widget>
+  )
+}
+
+/** Never the value: the person did not pin this key. */
+const SAID = { created: 'Created', updated: 'Written', deleted: 'Deleted' }
+const written = (row: FeedRow) => `${SAID[row.type]}${row.writer ? ` by ${row.writer}` : ''}`
+
+// ── Breakdown ───────────────────────────────────────────────────────────────
+
+export const breakdown = defineWidget({
+  title: 'Breakdown',
+  icon: 'list-filter',
+  blurb: 'A scope by one of its fields: how many orders are paid, shipped, pending',
+  sizes: ['M', 'L'],
+  size: 'L',
+  params: {
+    scope: param.from('state::scope-options', { label: 'Scope' }),
+    field: param.text({ label: 'Field', default: '', maxChars: 100, placeholder: 'status' }),
+  },
+  view: BreakdownView,
+})
+
+const PART_ROW = 36
+const TOTAL = 48
+
+function BreakdownView() {
+  const w = useWidget<typeof breakdown>()
+  const [head, setHead] = createSignal<Head | null>(null)
+  const scope = createMemo(() => w.params().scope)
+  return (
+    <Widget
+      testTag="breakdown-widget"
+      title={scope() ? head()?.title : undefined}
+      badge={scope() ? head()?.badge : undefined}
+      open={scope() ? 'scope' : 'root'}
+      openParams={scope() ? { scope: scope() } : undefined}
+    >
+      <Show when={scope()} keyed fallback={<Hint>Choose a scope in the widget's settings.</Hint>}>
+        {(name) => <Parts scope={name} field={w.params().field.trim()} height={w.box().h} say={setHead} />}
+      </Show>
+    </Widget>
+  )
+}
+
+interface Part {
+  label: string
+  hue: Hue
+  value: number
+}
+
+interface Head {
+  title: string
+  badge?: string
+}
+
+function Parts(props: { scope: string; field: string; height: number; say: (head: Head) => void }) {
+  const channel = useChannel(() => ({ scope: props.scope }))
+  const data = createScope(channel, props.scope)
+  createEffect(() => {
+    if (data.loaded()) data.all()
+  })
+  /** The field asked for, else the first one of few values. */
+  const field = createMemo(() => {
+    const facts = data.neighbours()
+    if (props.field) return props.field
+    return data.shape().shared.find((name) => choicesOf(facts.get([name])) !== null) ?? null
+  })
+  const parts = createMemo((): Part[] | null => {
+    const name = field()
+    const facts = name === null ? undefined : data.neighbours().get([name])
+    // A field the person named is counted whatever it holds, also a value seen once; prose is not a value to count.
+    const choices = props.field ? facts?.textCount && !facts.prose && commonest(facts) : choicesOf(facts)
+    if (choices)
+      return optionsOf(choices).map(({ value, hue }) => ({ label: value, hue, value: facts?.texts.get(value) ?? 0 }))
+    const { yes = 0, no = 0 } = facts?.toggles ?? {}
+    if (!facts || yes + no === 0 || yes + no + facts.nulls !== facts.seen) return null
+    return [
+      { label: 'yes', hue: 'blue', value: yes },
+      { label: 'no', hue: 'purple', value: no },
+    ]
+  })
+  const fit = () => Math.max(1, Math.floor((props.height - HEADER - TOTAL) / PART_ROW))
+  createEffect(() => {
+    const left = (parts()?.length ?? 0) - fit()
+    props.say({
+      title: parts() ? `${props.scope}, by ${field()}` : props.scope,
+      badge: left > 0 ? `${left} more` : undefined,
+    })
+  })
+  /** What the big number counts: every key, or the ones read; and the ones the bars leave out. */
+  const of = () => {
+    const read = data.entries().length
+    const without = read - (parts() ?? []).reduce((sum, part) => sum + part.value, 0)
+    const what = data.complete() ? (read === 1 ? 'key' : 'keys') : `first keys of ${count(data.total())}`
+    return without ? `${what}, ${count(without)} without ${field()}` : what
+  }
+  const most = () => Math.max(1, ...(parts() ?? []).map((part) => part.value))
+  const why = () => {
+    if (data.error() && !data.loaded()) return `It could not be read. ${data.error()}`
+    if (!data.loaded()) return ''
+    if (!data.entries().length) return 'It has no keys.'
+    return props.field ? `${props.field} holds no texts to count here.` : 'No field here takes a few values.'
+  }
+  return (
+    <Show when={data.loaded() && parts()} fallback={<Hint>{why()}</Hint>}>
+      {(list) => (
+        <Column>
+          <Row gap={8} align="end" height={TOTAL}>
+            <Text testTag="total" role="title">
+              {count(data.entries().length)}
+            </Text>
+            <Text testTag="of" role="small" tone="secondary" weight={1} maxLines={1}>
+              {of()}
+            </Text>
+          </Row>
+          <For each={list().slice(0, fit())}>
+            {(part) => (
+              <Row height={PART_ROW} gap={12} align="center">
+                <Text testTag="part" weight={2} maxLines={1}>
+                  {part.label}
+                </Text>
+                <Column weight={3}>
+                  <Meter values={[part.value]} max={most()} hues={[part.hue]} thickness={12} a11yLabel={part.label} />
+                </Column>
+                <Text testTag="part-count" width={56} align="end">
+                  {count(part.value)}
+                </Text>
+              </Row>
+            )}
+          </For>
+        </Column>
+      )}
+    </Show>
+  )
+}
+
+export const widgets = { pin, flags, live, breakdown }

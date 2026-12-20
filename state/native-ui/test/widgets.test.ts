@@ -1,0 +1,194 @@
+/** The widgets on the iii app's Home. */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { describe, expect, it } from 'vitest'
+import { acme, type FakeState, type Json, start, words } from './fake'
+
+type Any = Record<string, any>
+const CELLS = {
+  S: { size: 'S', w: 170, h: 170 },
+  M: { size: 'M', w: 358, h: 170 },
+  L: { size: 'L', w: 358, h: 358 },
+} as const
+
+async function widget(
+  id: string,
+  size: keyof typeof CELLS,
+  params: Json = {},
+  options: Parameters<typeof start>[0] = {},
+) {
+  const { host, fake } = await start({ page: null, ...options })
+  const inst = await host.mountWidget(id, params, CELLS[size])
+  await host.tick(1500)
+  return { host, fake, inst }
+}
+const pins = (...list: [string, string, boolean?][]) => ({
+  storage: { pins: list.map(([scope, key, ask]) => ({ scope, key, ...(ask ? { ask } : {}) })) },
+})
+const filters = (host: TestHost) => [...host.subscriptions.values()].map((s) => s.filters)
+
+describe('a pinned key', () => {
+  it('says what to do before there is one', async () => {
+    const { host } = await widget('pin', 'S')
+    expect(words(host, 'hint')).toEqual(['Pin a key in State to see it here.'])
+    expect(host.prop('pin-widget', 'open')).toBe('root')
+  })
+
+  it('a counter, hearing only of its own key', async () => {
+    const { host, fake } = await widget('pin', 'S', {}, pins(['counters', 'signups-today']))
+    expect(host.find('pin-widget').props).toMatchObject({
+      title: 'signups-today',
+      subtitle: 'counters',
+      open: 'key',
+      openParams: { scope: 'counters', key: 'signups-today' },
+    })
+    expect(filters(host)).toEqual([{ 'input.scope': { $eq: 'counters' }, 'input.key': { $eq: 'signups-today' } }])
+    expect(host.prop('figure', 'text')).toBe('128')
+    await fake.write('counters', 'signups-today', 130)
+    expect([host.prop('figure', 'text'), host.prop('step', 'text')]).toEqual(['130', '+2'])
+  })
+
+  it('the second one, a flag with its share', async () => {
+    const two = pins(['counters', 'signups-today'], ['feature-flags', 'checkout-v2'])
+    const { host, fake } = await widget('pin', 'M', { pin: 2 }, two)
+    expect(host.prop('flag-said', 'text')).toBe('On for 25%')
+    await host.slide('flag-share', 60)
+    expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: true, rollout: 60 })
+    await host.toggle('flag')
+    expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: false, rollout: 60 })
+  })
+
+  it('a value of several fields, and a key that is gone', async () => {
+    const { host } = await widget('pin', 'M', {}, pins(['sessions', 'u_19be']))
+    expect(host.prop('pin-fields', 'dense')).toBe(true)
+    const gone = await widget('pin', 'S', {}, pins(['sessions', 'nope']))
+    expect(words(gone.host, 'pin-quiet')).toEqual(['It is no longer there'])
+  })
+
+  it('a place past the last pinned key', async () => {
+    const { host } = await widget('pin', 'S', { pin: 5 }, pins(['counters', 'signups-today']))
+    expect(words(host, 'hint')).toEqual(['Only 1 key pinned so far.'])
+  })
+})
+
+describe('the switches', () => {
+  const some = pins(
+    ['counters', 'signups-today'],
+    ['feature-flags', 'checkout-v2'],
+    ['feature-flags', 'maintenance', true],
+    ['feature-flags', 'new-search'],
+  )
+
+  it('are the pinned ones, as many as fit', async () => {
+    const { host, inst } = await widget('flags', 'M', {}, some)
+    expect(host.findAll('flag').map((n) => n.props?.label)).toEqual(['checkout-v2', 'maintenance'])
+    expect(host.prop('flags-widget', 'badge')).toBe('1 more')
+    await host.resizeWidget(inst, CELLS.L)
+    expect(host.findAll('flag')).toHaveLength(3)
+    expect(host.prop('flags-widget', 'badge') ?? null).toBeNull()
+  })
+
+  it('ask in their place when marked so', async () => {
+    const { host, fake } = await widget('flags', 'M', {}, some)
+    expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual(['On for 25%', 'Asks before turning on'])
+    await host.toggle(host.findAll('flag')[1].id)
+    expect(fake.calls('update')).toHaveLength(0)
+    await host.press('flag-confirm')
+    expect(fake.get('feature-flags', 'maintenance')).toBe(true)
+  })
+
+  it('say how to have some', async () => {
+    const { host } = await widget('flags', 'M', {}, pins(['counters', 'signups-today']))
+    expect(words(host, 'hint')).toEqual(['Pin a flag in State, a yes or no, to turn it on and off here.'])
+  })
+})
+
+describe('live', () => {
+  it('says how much is written and where, never what', async () => {
+    const { host, fake } = await widget('live', 'L')
+    expect(words(host, 'hint')).toEqual(['Waiting for the first write.'])
+    await fake.write('sessions', 'u_19be', { token: 'hunter2' }, 'auth::login')
+    await fake.write('orders', '4801', undefined, 'shop::clean')
+    await host.tick(1000)
+    expect(host.prop('live-widget', 'badge')).toMatch(/^2 writes in \d+ s$/)
+    expect(host.findAll('changed').map((n) => n.props?.text)).toEqual(['orders / 4801', 'sessions / u_19be'])
+    expect(words(host)).toEqual(expect.arrayContaining(['Deleted by shop::clean', 'Written by auth::login']))
+    expect(host.messages.join('')).not.toContain('hunter2')
+  })
+
+  it('of one scope', async () => {
+    const { host } = await widget('live', 'M', { of: 'scope' })
+    expect(words(host, 'hint')).toEqual(["Choose the scope in the widget's settings."])
+    expect(host.subscriptions.size).toBe(0)
+    const one = await widget('live', 'M', { of: 'scope', scope: 'orders' })
+    expect(filters(one.host)).toEqual([{ 'input.scope': { $eq: 'orders' } }])
+    expect(one.host.prop('live-widget', 'openParams')).toEqual({ scope: 'orders' })
+    expect(one.host.widgetForm('live', 'M', { of: 'all' })).toEqual(['of'])
+  })
+
+  it('listens only while it is on screen, and starts its count over', async () => {
+    const { host, fake, inst } = await widget('live', 'M')
+    await fake.write('orders', '4801', 1)
+    await host.tick(1000)
+    await host.env({ visible: false })
+    expect(host.subscriptions.size).toBe(0)
+    await host.tick(60_000)
+    await host.env({ visible: true })
+    await fake.write('orders', '4801', 2)
+    await host.tick(1000)
+    expect(host.prop('live-widget', 'badge')).toMatch(/^1 write in [12] s$/)
+    await host.unmountWidget(inst)
+    expect(host.subscriptions.size).toBe(0)
+  })
+})
+
+describe('the breakdown', () => {
+  it('counts the keys by the field chosen, as they change', async () => {
+    const { host, fake } = await widget('breakdown', 'L', { scope: 'orders', field: 'status' })
+    expect(host.prop('breakdown-widget', 'title')).toBe('orders, by status')
+    expect(host.prop('total', 'text')).toBe('30')
+    const shown = () => {
+      const counts = host.findAll('part-count').map((n) => n.props?.text)
+      return Object.fromEntries(host.findAll('part').map((n, i) => [n.props?.text, counts[i]]))
+    }
+    const before = shown()
+    await fake.write('orders', '4801', { ...(fake.get('orders', '4801') as Any), status: 'shipped' })
+    await host.tick(1000)
+    expect(Number(shown().shipped)).toBe(Number(before.shipped) + 1)
+    expect(Number(shown().paid)).toBe(Number(before.paid) - 1)
+  })
+
+  it('a value seen once does not take the rest away, and what does not fit is counted', async () => {
+    const { host, fake } = await widget('breakdown', 'L', { scope: 'orders', field: 'status' })
+    const parts = host.findAll('part').length
+    await fake.write('orders', '4801', { ...(fake.get('orders', '4801') as Any), status: 'lost' })
+    await host.tick(1000)
+    expect(host.findAll('part').map((n) => n.props?.text)).toContain('lost')
+    expect(host.findAll('part')).toHaveLength(parts + 1)
+    for (const i of [2, 3, 4, 5, 6, 7]) {
+      await fake.write('orders', `480${i}`, { ...(fake.get('orders', `480${i}`) as Any), status: `odd ${i}` })
+    }
+    await fake.write('orders', '4809', 'not an order')
+    await host.tick(1000)
+    expect(host.prop('breakdown-widget', 'badge')).toMatch(/^\d more$/)
+    expect(host.prop('of', 'text')).toBe('keys, 1 without status')
+  })
+
+  it('takes the first field of few values when none is named', async () => {
+    const { host } = await widget('breakdown', 'L', { scope: 'orders' })
+    expect(host.prop('breakdown-widget', 'title')).toBe('orders, by status')
+  })
+
+  it('says what is missing', async () => {
+    const why = async (params: Json, fake?: FakeState) =>
+      words((await widget('breakdown', 'M', params, fake ? { fake } : {})).host, 'hint')
+    expect(await why({})).toEqual(["Choose a scope in the widget's settings."])
+    expect(await why({ scope: 'orders', field: 'total' })).toEqual(['total holds no texts to count here.'])
+    expect(await why({ scope: 'counters' })).toEqual(['No field here takes a few values.'])
+    expect(await why({ scope: 'nope' })).toEqual(['It has no keys.'])
+    const bad = acme()
+    bad.overrides.entries = () => {
+      throw new Error('ENTRIES_ERROR: Failed to read entries: io')
+    }
+    expect(await why({ scope: 'orders' }, bad)).toEqual(['It could not be read. Failed to read entries: io'])
+  })
+})
