@@ -1029,7 +1029,8 @@ this machine" includes the agents you started by hand in a terminal.
 | Field | Value |
 |---|---|
 | `external_id` | `<pane id>-<pid>-<start time>` of the agent's process (tmux reuses a pane id, so a new process is a new activity) |
-| `management` | `observed`: visible, never controlled; the kind is `adoptable: false`, so the control plane offers no `adopt` |
+| `management` | `managed`, so the control plane's gateway routes `stop` and `message` here |
+| `capabilities` | `inspect`, `open`, `message`, `stop` (answering goes through the attention item) |
 | `name` | the agent's label and its pane title, `Claude Code · fix the login test`; without a title (none set, or tmux's default) the position, `Claude Code · work:0.1` (local only) |
 | `context.project_id` | the harness project whose folders contain the pane's directory; exactly one, else none |
 | `context.started_from` | `terminal` |
@@ -1038,11 +1039,37 @@ this machine" includes the agents you started by hand in a terminal.
 
 While an agent waits for you, the worker publishes an `action_required` item
 (source `tmux`, severity `warning`) titled with the agent's label and position,
-never what the screen says, with one action, **Open pane**. The action carries
-`open: { page_id: "tmux", context: { pane } }`: the Console opens this page on
-that pane (the page selects it with `tmux::panes::select`), and nobody answers
-the item through `respond`. The item closes when the agent leaves the waiting
-state or ends.
+never what the screen says. It has four actions:
+
+| Action | What the worker types into that pane |
+|---|---|
+| **Approve** (`approve`) | the number of the first "Yes" option of the prompt on screen (`❯ 1. Yes`), or `y` + Enter for a `(y/n)` question |
+| **Deny** (`deny`) | the number of a plain "No" option, `n` + Enter for a `(y/n)` question, else Escape (what Claude Code and Codex take as "no"; their "No, and tell the agent what to do" would open a feedback field) |
+| **Answer** (`answer`, text input) | the option's number when the text is a number of the prompt or an option's exact label; otherwise the text itself followed by Enter, which is also what happens when the options cannot be told |
+| **Open pane** (`open_pane`) | nothing: it carries `open: { page_id: "tmux", context: { pane } }` and the Console opens this page on that pane |
+
+The keys are chosen from the screen at the moment of the answer, so a prompt
+that changed is not answered blindly: when the agent no longer waits the answer
+is refused (`not_waiting`), and an approve or deny with no prompt to read is
+refused (`prompt_unreadable`; answer with text instead). The item closes when
+the agent leaves the waiting state or ends.
+
+Besides the item, the control plane's gateway reaches the agent through:
+
+- **`tmux::activities::message`**: types the text at the agent's prompt and
+  presses Enter (several lines go in as one bracketed paste, so a newline does
+  not send early). The same `message_id` twice types once.
+- **`tmux::activities::command` with `stop`**: sends the agent's interrupt
+  (Escape for Claude Code, Codex, opencode and Gemini CLI; Ctrl-C for an agent
+  the worker does not know) and waits up to three seconds for the screen to
+  settle. If the agent is still not idle, or was idle with nothing to
+  interrupt, it closes the pane (`kill-pane`). The answer's `reason` says which
+  happened: `interrupted` or `pane_closed`, with a sentence.
+
+Every call goes to the pane of that agent only. Its identity is checked first
+(the process id and start time still match, the pane is alive), and the three
+functions answer only the control plane. Any other `command` action is refused
+(`unsupported_action`).
 
 While the control plane observes `tmux::activities::on-changed`, a slow loop
 looks at the panes every `activity_poll_interval_ms`: one tmux listing and a

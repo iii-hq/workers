@@ -1,36 +1,47 @@
 //! The activity provider of the local control plane (`tmux::activities::*`).
 //!
 //! An agent (Claude Code, Codex, opencode) open in a tmux pane is a
-//! `terminal.agent` activity: shown, never controlled (`management:
-//! observed`, `adoptable: false`). While the control plane observes
+//! `terminal.agent` activity, `managed` so the control plane's gateway routes
+//! `stop` and `message` here. While the control plane observes
 //! `tmux::activities::on-changed`, a slow loop looks at the panes every
 //! `activity_poll_interval_ms` and publishes what changed; while an agent
-//! waits for the person, an attention item with one action, "Open pane",
-//! which the Console handles by opening this worker's page on that pane.
+//! waits for the person, an attention item offers **Approve**, **Deny**, an
+//! **Answer** (text) and **Open pane** (which the Console handles by opening
+//! this worker's page on that pane).
+//!
+//! Control goes through tmux and touches the pane of that agent only
+//! ([`crate::keys`] chooses the keys from what the screen shows):
+//! `respond` types the option or the text into the prompt, `message` types
+//! the text and presses Enter, `command stop` sends the agent's interrupt and,
+//! if the agent keeps running, closes the pane.
 //!
 //! The records hold only safe parts: the agent's label, the tmux position
 //! (`session:window.pane`), the agent's id and the pane id. Never the screen,
 //! the title of the pane or the command line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use iii_activity::{
-    ActivityRecord, AttentionAction, AttentionOpen, AttentionRecord, AttentionSeverity,
-    AttentionState, Handlers, InspectRequest, InspectResponse, KindManifest, Management,
-    ObservedState, ProcessIdentity, ProviderManifest, ProviderRuntime, SnapshotPage,
-    SnapshotRequest,
+    ActivityRecord, AttentionAction, AttentionInput, AttentionOpen, AttentionRecord,
+    AttentionSeverity, AttentionState, CommandRequest, CommandResponse, CommandStatus, Handlers,
+    InspectRequest, InspectResponse, KindManifest, Management, MessageRequest, MessageResponse,
+    ObservedState, ProcessIdentity, ProviderManifest, ProviderRuntime, RespondRequest,
+    RespondResponse, SnapshotPage, SnapshotRequest,
 };
 use iii_sdk::{CallRequest, IIIClient};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::agents::{AgentSet, classify};
 use crate::collector::Collector;
+use crate::keys::{self, Press};
 use crate::model::{AgentState, Overview};
+use crate::tmux_cli::Tmux;
 
 pub const PROVIDER_ID: &str = "tmux";
 pub const KIND: &str = "terminal.agent";
@@ -38,6 +49,19 @@ pub const ON_CHANGED_FN: &str = "tmux::activities::on-changed";
 /// The page the "Open pane" action opens.
 pub const PAGE_ID: &str = "tmux";
 pub const ACTION_OPEN_PANE: &str = "open_pane";
+pub const ACTION_APPROVE: &str = "approve";
+pub const ACTION_DENY: &str = "deny";
+pub const ACTION_ANSWER: &str = "answer";
+/// What a terminal agent can do for the person.
+pub const CAPABILITIES: [&str; 4] = ["inspect", "open", "message", "stop"];
+/// How long `stop` waits for the agent to settle after the interrupt.
+const STOP_WAIT: Duration = Duration::from_millis(3_000);
+const STOP_POLL: Duration = Duration::from_millis(300);
+/// Pause between typed text and the Enter that follows it: a terminal UI
+/// that reads both at once takes the Enter for part of a paste.
+const BEFORE_ENTER: Duration = Duration::from_millis(120);
+/// Message ids remembered, so a repeat types nothing new.
+const MESSAGE_IDS_KEPT: usize = 512;
 pub const REASON_WAITING: &str = "waiting_in_terminal";
 const PROJECTS_LIST_FN: &str = "harness::projects::list";
 const PROJECTS_TIMEOUT_MS: u64 = 1_000;
@@ -166,11 +190,11 @@ pub fn record_of(
         name_of(seen),
     );
     record.label = "Terminal agent".into();
-    record.management = Management::Observed;
+    record.management = Management::Managed;
     let (state, reason) = state_of(seen.state);
     record.observed_state = state;
     record.reason = reason.map(str::to_owned);
-    record.capabilities = vec!["inspect".into()];
+    record.capabilities = CAPABILITIES.map(str::to_owned).to_vec();
     record.process = Some(ProcessIdentity {
         pid: seen.pid,
         start_time: seen.start_time,
@@ -196,8 +220,18 @@ pub fn attention_id(external_id: &str) -> String {
 /// "Needs you": the agent waits in its pane. The title carries the agent's
 /// label and the tmux position only, never what the screen says.
 pub fn attention_of(record: &ActivityRecord, seen: &Seen, now: i64) -> AttentionRecord {
-    let mut action = AttentionAction::new(ACTION_OPEN_PANE, "Open pane");
-    action.open = Some(AttentionOpen {
+    let mut approve = AttentionAction::new(ACTION_APPROVE, "Approve");
+    approve.style = Some("primary".into());
+    let mut deny = AttentionAction::new(ACTION_DENY, "Deny");
+    deny.style = Some("danger".into());
+    let mut answer = AttentionAction::new(ACTION_ANSWER, "Answer");
+    answer.input = Some(AttentionInput {
+        kind: "text".into(),
+        options: Vec::new(),
+        multiple: false,
+    });
+    let mut open = AttentionAction::new(ACTION_OPEN_PANE, "Open pane");
+    open.open = Some(AttentionOpen {
         page_id: PAGE_ID.into(),
         context: json!({ "pane": seen.pane_id }),
     });
@@ -211,7 +245,7 @@ pub fn attention_of(record: &ActivityRecord, seen: &Seen, now: i64) -> Attention
         title: format!("{} waits for you in {}", seen.label, seen.position),
         description: String::new(),
         subject: None,
-        actions: vec![action],
+        actions: vec![approve, deny, answer, open],
         state: AttentionState::Open,
         created_at: now,
         resolved_at: None,
@@ -272,6 +306,8 @@ pub struct Provider {
     /// Locked for a whole look at the panes and the events it emits, so
     /// events leave in the order the states were seen.
     tracked: Mutex<BTreeMap<String, Tracked>>,
+    /// Ids of the messages already typed, oldest first.
+    sent: std::sync::Mutex<VecDeque<String>>,
 }
 
 fn start_time_of(pid: u32) -> Option<u64> {
@@ -440,7 +476,316 @@ impl Provider {
     }
 }
 
-/// Registers `tmux::activities::{snapshot,on-changed,inspect}` and starts the
+/// An agent that can be controlled right now: its pane, what it is and how
+/// to reach tmux.
+struct Live {
+    tmux: Tmux,
+    seen: Seen,
+}
+
+/// Why a control action does not go ahead.
+type Refusal = (&'static str, &'static str);
+
+const NOT_KNOWN: Refusal = ("unknown_activity", "This terminal agent is not known here.");
+const NOT_RUNNING: Refusal = ("not_running", "The agent is not running any more.");
+const NO_TMUX: Refusal = ("tmux_unavailable", "tmux can't be reached.");
+
+impl Provider {
+    /// The agent named by `external_id`, checked against its process and its
+    /// pane: the pane id alone is never trusted, tmux reuses it.
+    async fn live(&self, external_id: &str) -> Result<Live, Refusal> {
+        let seen = {
+            let tracked = self.tracked.lock().await;
+            let known = tracked.get(external_id).ok_or(NOT_KNOWN)?;
+            if known.record.observed_state == ObservedState::Stopped {
+                return Err(NOT_RUNNING);
+            }
+            known.seen.clone()
+        };
+        let (pid, start_time) = (seen.pid, seen.start_time);
+        let same = tokio::task::spawn_blocking(move || start_time_of(pid) == Some(start_time))
+            .await
+            .unwrap_or(false);
+        if !same {
+            return Err(NOT_RUNNING);
+        }
+        let tmux = self.collector.tmux().await.map_err(|_| NO_TMUX)?;
+        match tmux.pane_fields(&seen.pane_id, &["#{pane_dead}"]).await {
+            Ok(fields) if fields[0].trim() != "1" => Ok(Live { tmux, seen }),
+            _ => Err(NOT_RUNNING),
+        }
+    }
+
+    async fn screen(live: &Live) -> Result<String, String> {
+        live.tmux
+            .run(["capture-pane", "-p", "-t", live.seen.pane_id.as_str()])
+            .await
+            .map_err(|error| error.sentence())
+    }
+
+    /// The state the screen of the agent shows now.
+    fn state_on(&self, live: &Live, screen: &str) -> AgentState {
+        let config = self.collector.config();
+        AgentSet::compile(&config.agents)
+            .ok()
+            .and_then(|set| {
+                (0..config.agents.len())
+                    .filter_map(|index| set.get(index))
+                    .find(|agent| agent.id == live.seen.agent_id)
+                    .map(|agent| classify(agent, screen, false))
+            })
+            .unwrap_or(AgentState::Working)
+    }
+
+    /// Types what `plan` says into the pane of the agent, nothing else.
+    async fn type_into(live: &Live, plan: &[Press]) -> Result<(), String> {
+        let pane = live.seen.pane_id.as_str();
+        for step in plan {
+            match step {
+                Press::Text(text) if text.contains('\n') => {
+                    // Several lines are one paste: a newline typed would send.
+                    let buffer = format!("iii-tmux-{}", uuid::Uuid::new_v4().simple());
+                    live.tmux
+                        .run(["set-buffer", "-b", buffer.as_str(), "--", text.as_str()])
+                        .await
+                        .map_err(|error| error.sentence())?;
+                    live.tmux
+                        .run([
+                            "paste-buffer",
+                            "-p",
+                            "-d",
+                            "-b",
+                            buffer.as_str(),
+                            "-t",
+                            pane,
+                        ])
+                        .await
+                        .map_err(|error| error.sentence())?;
+                }
+                Press::Text(text) => {
+                    live.tmux
+                        .run(["send-keys", "-t", pane, "-l", "--", text.as_str()])
+                        .await
+                        .map_err(|error| error.sentence())?;
+                }
+                Press::Key(key) => {
+                    if *key == "Enter" {
+                        tokio::time::sleep(BEFORE_ENTER).await;
+                    }
+                    live.tmux
+                        .run(["send-keys", "-t", pane, key])
+                        .await
+                        .map_err(|error| error.sentence())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `stop`: the agent's interrupt; if the agent is still not idle after
+    /// [`STOP_WAIT`] (or was idle, with nothing to interrupt), its pane is
+    /// closed. The answer says which one happened.
+    pub async fn command(&self, req: CommandRequest) -> CommandResponse {
+        if req.action != "stop" {
+            return CommandResponse::refused(
+                "unsupported_action",
+                "A terminal agent can be stopped; open its pane, answer it or message it for the rest.",
+            );
+        }
+        let live = match self.live(&req.external_id).await {
+            Ok(live) => live,
+            Err((reason, message)) => return CommandResponse::refused(reason, message),
+        };
+        let done = |reason: &str, message: &str| CommandResponse {
+            status: CommandStatus::Completed,
+            reason: Some(reason.to_owned()),
+            message: Some(message.to_owned()),
+        };
+        let key = keys::interrupt(&live.seen.agent_id);
+        let busy = match Self::screen(&live).await {
+            Ok(screen) => self.state_on(&live, &screen) != AgentState::Idle,
+            Err(error) => return CommandResponse::failed("tmux_failed", &error),
+        };
+        let mut settled = false;
+        if busy {
+            if let Err(error) = Self::type_into(&live, &[Press::Key(key)]).await {
+                return CommandResponse::failed("tmux_failed", &error);
+            }
+            let deadline = tokio::time::Instant::now() + STOP_WAIT;
+            while tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(STOP_POLL).await;
+                match Self::screen(&live).await {
+                    Ok(screen) if self.state_on(&live, &screen) == AgentState::Idle => {
+                        settled = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    // The pane went with the agent.
+                    Err(_) => {
+                        settled = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let answer = if settled {
+            let key = if key == "C-c" { "Ctrl-C" } else { key };
+            done(
+                "interrupted",
+                &format!("Interrupted with {key}; the agent stopped its turn."),
+            )
+        } else {
+            let pane = live.seen.pane_id.as_str();
+            if let Err(error) = live.tmux.run(["kill-pane", "-t", pane]).await {
+                return CommandResponse::failed("tmux_failed", &error.sentence());
+            }
+            done(
+                "pane_closed",
+                if busy {
+                    "The agent kept running after the interrupt; its pane was closed."
+                } else {
+                    "The agent was idle, so there was nothing to interrupt; its pane was closed."
+                },
+            )
+        };
+        self.look().await;
+        answer
+    }
+
+    /// `respond`: approve, deny or answer the prompt the agent waits at.
+    pub async fn respond(&self, req: RespondRequest) -> RespondResponse {
+        let refuse = |(reason, message): Refusal| RespondResponse::refused(reason, message);
+        if req.action_id == ACTION_OPEN_PANE {
+            return refuse((
+                "action_not_allowed",
+                "Open pane is handled by the Console, not here.",
+            ));
+        }
+        let Some(external_id) = req.external_id.clone().or_else(|| {
+            req.attention_id
+                .strip_prefix("tmux:waiting:")
+                .map(str::to_owned)
+        }) else {
+            return refuse(NOT_KNOWN);
+        };
+        let live = match self.live(&external_id).await {
+            Ok(live) => live,
+            Err(refusal) => return refuse(refusal),
+        };
+        let screen = match Self::screen(&live).await {
+            Ok(screen) => screen,
+            Err(error) => {
+                return RespondResponse {
+                    status: CommandStatus::Failed,
+                    reason: Some("tmux_failed".into()),
+                    message: Some(error),
+                };
+            }
+        };
+        if self.state_on(&live, &screen) != AgentState::Waiting {
+            return refuse((
+                "not_waiting",
+                "The agent is not waiting for an answer any more.",
+            ));
+        }
+        let (plan, what) = match req.action_id.as_str() {
+            ACTION_APPROVE => (keys::approve(&screen), "Approved"),
+            ACTION_DENY => (keys::deny(&screen), "Denied"),
+            ACTION_ANSWER => {
+                let text = match &req.input {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    Some(Value::Object(map)) => map
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    _ => String::new(),
+                };
+                if text.trim().is_empty() {
+                    return refuse(("invalid_input", "Write the answer."));
+                }
+                (Some(keys::answer(&screen, &text)), "Answered")
+            }
+            _ => {
+                return refuse((
+                    "action_not_allowed",
+                    "That action does not exist for this item.",
+                ));
+            }
+        };
+        let Some(plan) = plan else {
+            return refuse((
+                "prompt_unreadable",
+                "The options on the screen could not be told; answer with text instead.",
+            ));
+        };
+        if let Err(error) = Self::type_into(&live, &plan).await {
+            return RespondResponse {
+                status: CommandStatus::Failed,
+                reason: Some("tmux_failed".into()),
+                message: Some(error),
+            };
+        }
+        self.look().await;
+        RespondResponse {
+            status: CommandStatus::Completed,
+            reason: None,
+            message: Some(format!("{what} in the pane.")),
+        }
+    }
+
+    /// `message`: the text typed at the agent's prompt, then Enter. A repeat
+    /// of the same `message_id` types nothing.
+    pub async fn message(&self, req: MessageRequest) -> MessageResponse {
+        let refuse = |reason: &str| MessageResponse {
+            status: CommandStatus::Refused,
+            reason: Some(reason.to_owned()),
+        };
+        let seen_before = {
+            let sent = self.sent.lock().unwrap_or_else(|p| p.into_inner());
+            sent.contains(&req.message_id)
+        };
+        if seen_before {
+            return MessageResponse {
+                status: CommandStatus::Completed,
+                reason: None,
+            };
+        }
+        if req.text.trim().is_empty() {
+            return refuse("invalid_input");
+        }
+        let live = match self.live(&req.external_id).await {
+            Ok(live) => live,
+            Err((reason, _)) => return refuse(reason),
+        };
+        {
+            let mut sent = self.sent.lock().unwrap_or_else(|p| p.into_inner());
+            if sent.len() >= MESSAGE_IDS_KEPT {
+                sent.pop_front();
+            }
+            sent.push_back(req.message_id.clone());
+        }
+        if Self::type_into(&live, &keys::message(&req.text))
+            .await
+            .is_err()
+        {
+            let mut sent = self.sent.lock().unwrap_or_else(|p| p.into_inner());
+            sent.retain(|id| id != &req.message_id);
+            return refuse("tmux_failed");
+        }
+        MessageResponse {
+            status: CommandStatus::Completed,
+            reason: None,
+        }
+    }
+}
+
+/// Registers `tmux::activities::{snapshot,on-changed,inspect,command,respond,message}` and starts the
 /// slow loop.
 pub fn register(iii: &IIIClient, collector: Arc<Collector>) {
     let namespace = std::env::var("III_NAMESPACE")
@@ -469,15 +814,17 @@ pub fn build(
     let manifest = ProviderManifest::new(PROVIDER_ID, env!("CARGO_PKG_VERSION")).kind(
         KindManifest::new(KIND, "Terminal agent")
             .with_process()
-            .capabilities(["inspect"])
-            .attributes(["agent", "pane"])
-            .not_adoptable(),
+            .capabilities(CAPABILITIES)
+            .attributes(["agent", "pane"]),
     );
     // The handlers need the provider, which needs the runtime they are
     // registered with: they reach it through the cell.
     let cell: Arc<OnceLock<Arc<Provider>>> = Arc::new(OnceLock::new());
     let for_snapshot = cell.clone();
     let for_inspect = cell.clone();
+    let for_command = cell.clone();
+    let for_respond = cell.clone();
+    let for_message = cell.clone();
     let handlers = Handlers::new(move |req: SnapshotRequest| {
         let provider = for_snapshot.get().cloned();
         async move {
@@ -495,6 +842,42 @@ pub fn build(
                 None => Ok(InspectResponse::default()),
             }
         }
+    })
+    .command(move |req: CommandRequest| {
+        let provider = for_command.get().cloned();
+        async move {
+            match provider {
+                Some(provider) => Ok(provider.command(req).await),
+                None => Ok(CommandResponse::refused(
+                    "not_ready",
+                    "Try again in a moment.",
+                )),
+            }
+        }
+    })
+    .respond(move |req: RespondRequest| {
+        let provider = for_respond.get().cloned();
+        async move {
+            match provider {
+                Some(provider) => Ok(provider.respond(req).await),
+                None => Ok(RespondResponse::refused(
+                    "not_ready",
+                    "Try again in a moment.",
+                )),
+            }
+        }
+    })
+    .message(move |req: MessageRequest| {
+        let provider = for_message.get().cloned();
+        async move {
+            match provider {
+                Some(provider) => Ok(provider.message(req).await),
+                None => Ok(MessageResponse {
+                    status: CommandStatus::Refused,
+                    reason: Some("not_ready".into()),
+                }),
+            }
+        }
     });
     let runtime = ProviderRuntime::register(iii, manifest, handlers);
     let provider = Arc::new(Provider {
@@ -504,6 +887,7 @@ pub fn build(
         collector,
         namespace,
         tracked: Mutex::new(BTreeMap::new()),
+        sent: std::sync::Mutex::new(VecDeque::new()),
     });
     let _ = cell.set(provider.clone());
     provider
@@ -642,11 +1026,15 @@ mod tests {
     }
 
     #[test]
-    fn the_record_is_observed_and_holds_only_safe_parts() {
+    fn the_record_is_managed_and_holds_only_safe_parts() {
         let seen = one(AgentState::Working);
         let record = record_of("ns", &seen, Some("proj"), 9);
         assert_eq!(record.id, "ns:tmux:terminal.agent:%5-42-420");
-        assert_eq!(record.management, Management::Observed);
+        assert_eq!(record.management, Management::Managed);
+        assert_eq!(
+            record.capabilities,
+            ["inspect", "open", "message", "stop"].map(str::to_owned)
+        );
         assert_eq!(record.name, "Claude Code · secret title");
         assert_eq!(record.label, "Terminal agent");
         assert_eq!(record.context.started_from.as_deref(), Some("terminal"));
@@ -682,22 +1070,24 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_is_not_adoptable_and_names_the_kind() {
+    fn the_manifest_is_adoptable_and_declares_what_can_be_done() {
         let manifest = ProviderManifest::new(PROVIDER_ID, "0")
             .kind(
                 KindManifest::new(KIND, "Terminal agent")
                     .with_process()
-                    .capabilities(["inspect"])
-                    .attributes(["agent", "pane"])
-                    .not_adoptable(),
+                    .capabilities(CAPABILITIES)
+                    .attributes(["agent", "pane"]),
             )
             .to_metadata();
         let kind = &manifest["iii.activity_provider"]["kinds"][0];
         assert_eq!(kind["kind"], "terminal.agent");
-        assert_eq!(kind["adoptable"], false);
+        assert!(kind.get("adoptable").is_none());
         assert_eq!(kind["process"], true);
         assert_eq!(kind["snapshot_complete"], true);
-        assert_eq!(kind["capabilities"], json!(["inspect"]));
+        assert_eq!(
+            kind["capabilities"],
+            json!(["inspect", "open", "message", "stop"])
+        );
         assert_eq!(kind["attributes"], json!(["agent", "pane"]));
     }
 
@@ -722,7 +1112,7 @@ mod tests {
     }
 
     #[test]
-    fn the_item_opens_the_pane_and_names_the_agent_without_the_screen() {
+    fn the_item_offers_approve_deny_answer_and_open_without_the_screen() {
         let seen = one(AgentState::Waiting);
         let record = record_of("ns", &seen, Some("proj"), 3);
         let item = attention_of(&record, &seen, 3);
@@ -733,15 +1123,19 @@ mod tests {
         assert_eq!(item.state, AttentionState::Open);
         assert_eq!(item.title, "Claude Code waits for you in work:2.1");
         assert_eq!(item.project_id.as_deref(), Some("proj"));
-        assert_eq!(item.actions.len(), 1);
-        let action = serde_json::to_value(&item.actions[0]).unwrap();
+        let actions = serde_json::to_value(&item.actions).unwrap();
         assert_eq!(
-            action,
-            json!({
-                "id": "open_pane",
-                "label": "Open pane",
-                "open": { "page_id": "tmux", "context": { "pane": "%5" } }
-            })
+            actions,
+            json!([
+                { "id": "approve", "label": "Approve", "style": "primary" },
+                { "id": "deny", "label": "Deny", "style": "danger" },
+                { "id": "answer", "label": "Answer", "input": { "type": "text" } },
+                {
+                    "id": "open_pane",
+                    "label": "Open pane",
+                    "open": { "page_id": "tmux", "context": { "pane": "%5" } }
+                }
+            ])
         );
         assert!(
             !serde_json::to_string(&item)
