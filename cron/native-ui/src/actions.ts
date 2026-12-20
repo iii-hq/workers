@@ -2,10 +2,11 @@
 
 import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import { type Run, readRun, readSchedule, type Schedule } from './model/api'
+import { nextOf, skipOf } from './model/fires'
 import type { Form } from './model/sentence'
 import { expressionOf } from './model/sentence'
-import { nameOf, why } from './model/words'
-import { canSave, FN, load, toast } from './store'
+import { isDense, nameOf, stamp, why } from './model/words'
+import { canSave, clock, FN, load, now, toast } from './store'
 
 /** Calls a write; a failure is a toast that begins with `what`. */
 async function act(what: string, fn: string, payload: JsonObject): Promise<JsonObject | null> {
@@ -35,6 +36,25 @@ export async function pause(s: Schedule): Promise<void> {
 
 export async function resume(s: Schedule): Promise<void> {
   if (await act(`resume ${nameOf(s)}`, FN.resume, { id: s.id })) toast(`${nameOf(s)} runs again`)
+}
+
+/**
+ * The run of `s` that can be skipped, the next one; null when there is none,
+ * for one that fires all the time and for one that is not ours to change.
+ */
+export const canSkip = (s: Schedule): number | null =>
+  s.saved && !isDense(s) && !skipOf(s, now()) ? nextOf(s, undefined, now()) : null
+
+/** The next run, at `at`, does not happen; the ones after it do. */
+export async function skip(s: Schedule, at: number): Promise<void> {
+  const when = stamp(clock(), at, now())
+  if (await act(`skip ${nameOf(s)}`, FN.skip, { id: s.id, scheduled_at: at })) toast(`${nameOf(s)} skips ${when}`)
+}
+
+export async function undoSkip(s: Schedule, at: number): Promise<void> {
+  const when = stamp(clock(), at, now())
+  const payload = { id: s.id, scheduled_at: at, undo: true }
+  if (await act(`bring back the run of ${nameOf(s)}`, FN.skip, payload)) toast(`${nameOf(s)} runs at ${when} after all`)
 }
 
 /** One that cannot run is deleted too: there is nothing else to do with it. */
@@ -82,11 +102,16 @@ export async function scheduleMenu(s: Schedule, anchor: NodeRef | null): Promise
     ['Open', 'arrow-right', () => open(s)],
   ]
   if (s.saved && canSave()) {
-    items.push(
-      ['Run now', 'circle-play', () => runNow(s)],
-      s.enabled ? ['Pause', 'pause', () => pause(s)] : ['Resume', 'play', () => resume(s)],
-      ['Edit', 'pencil', () => iii.nav.push('new', { id: s.id })],
-    )
+    items.push(['Run now', 'circle-play', () => runNow(s)])
+    const skipped = skipOf(s, now())
+    const next = canSkip(s)
+    if (skipped) items.push(['Undo skip', 'undo-2', () => undoSkip(s, skipped.at)])
+    else if (next !== null) items.push([`Skip ${stamp(clock(), next, now())}`, 'ban', () => skip(s, next)])
+    items.push(s.enabled ? ['Pause', 'pause', () => pause(s)] : ['Resume', 'play', () => resume(s)], [
+      'Edit',
+      'pencil',
+      () => iii.nav.push('new', { id: s.id }),
+    ])
   }
   if (canDelete(s)) items.push(['Delete', 'trash-2', () => remove(s), true])
   const choice = await iii.ui.actionMenu(anchor, {

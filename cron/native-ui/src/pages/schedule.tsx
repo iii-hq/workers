@@ -32,9 +32,9 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { canDelete, pause, remove, resume, runNow } from '../actions'
+import { canDelete, canSkip, pause, remove, resume, runNow } from '../actions'
 import { type Preview, type Run, readPreview, readSchedule, type Schedule } from '../model/api'
-import { momentOf, nextOf } from '../model/fires'
+import { momentOf, nextOf, skipOf } from '../model/fires'
 import { keyOf } from '../model/hues'
 import { barsOf, lateText, storyOf } from '../model/runs'
 import { dateText, daysAway, dayText, grouped, MINUTE, tookText, whenText } from '../model/time'
@@ -47,12 +47,13 @@ import {
   nameOf,
   noteOf,
   ownerOf,
+  skippedText,
   stateOf,
   toneOf,
   why,
 } from '../model/words'
 import { canSave, clock, FN, hues, listing, markSeen, now, read, schedule, toast, useRuns } from '../store'
-import { barHue, Fact, originText, Section, Until, Waiting } from '../ui'
+import { barHue, Fact, originText, Section, SkipButton, Until, Waiting } from '../ui'
 
 const copy = (text: string, said: string) => {
   iii.clipboard.writeText(text).then(
@@ -144,7 +145,7 @@ export function SchedulePage(props: { params: JsonObject }) {
 }
 
 /** The column beside the tracks: the same, with its name and its buttons in it. */
-export function Beside(props: { schedule: Schedule; opened: boolean }) {
+export function Beside(props: { schedule: Schedule; run: string | null; opened: boolean }) {
   return (
     <Column gap={16} padding={[16, 20]} testTag="beside">
       <Column gap={6}>
@@ -167,7 +168,7 @@ export function Beside(props: { schedule: Schedule; opened: boolean }) {
         <Buttons schedule={props.schedule} small />
       </Show>
       <Show when={!props.schedule.broken} fallback={<Broken schedule={props.schedule} compact />}>
-        <View schedule={props.schedule} run={null} compact opened={props.opened} />
+        <View schedule={props.schedule} run={props.run} compact opened={props.opened} />
       </Show>
     </Column>
   )
@@ -322,7 +323,8 @@ function Sent(props: { schedule: Schedule }) {
 function History(props: { schedule: Schedule; run: string | null; compact?: boolean; opened?: boolean }) {
   const shown = () => (props.compact ? 24 : 48)
   const { runs, error } = useRuns(() => props.schedule.id, 60)
-  const [picked, setPicked] = createSignal<string | null>(props.run)
+  const [picked, setPicked] = createSignal<string | null>(null)
+  createEffect(() => setPicked(props.run))
   const bars = createMemo(() => {
     const answer = runs()
     return answer && barsOf(answer, shown(), clock(), now())
@@ -331,7 +333,7 @@ function History(props: { schedule: Schedule; run: string | null; compact?: bool
   const index = createMemo(() => {
     const b = bars()
     if (!b?.runs.length) return -1
-    const at = b.runs.findIndex((r) => r.id === picked())
+    const at = b.runs.findIndex((r) => r.id === picked() || String(r.scheduledAt) === picked())
     if (at >= 0) return at
     for (let i = b.runs.length - 1; i >= 0; i--) if (isBad(b.runs[i].status)) return i
     return b.runs.length - 1
@@ -506,7 +508,7 @@ function ByHour(props: { schedule: Schedule }) {
   )
 }
 
-/** The next three fires, with what else starts then. */
+/** The next three fires, with what else starts then; the first may be one that somebody asked to skip. */
 function NextThree(props: { schedule: Schedule; compact?: boolean }) {
   const s = () => props.schedule
   const [preview, setPreview] = createSignal<Preview | null>(null)
@@ -529,14 +531,20 @@ function NextThree(props: { schedule: Schedule; compact?: boolean }) {
       () => live && setPreview(null),
     )
   })
+  const skipped = createMemo(() => skipOf(s(), now()))
   const fires = createMemo(() => {
+    const skip = skipped()
+    const first = skip ? [skip.at] : []
     const at = nextOf(s(), undefined, now()) ?? s().nextAt
-    if (at === null || !s().enabled) return []
+    if (at === null || !s().enabled) return first
     const left = s().saved?.maxFires ? Math.max(0, (s().saved?.maxFires ?? 0) - s().fires) : 3
     const end = s().endsAt
     const known = preview()?.fires.filter((t) => t >= at) ?? [at]
-    return (known.length ? known : [at]).filter((t) => end === null || t < end).slice(0, left)
+    const run = (known.length ? known : [at]).filter((t) => end === null || t < end).slice(0, left)
+    return first.concat(run).slice(0, 3)
   })
+  const isSkipped = (at: number) => at === skipped()?.at
+  const tone = (at: number) => (isSkipped(at) ? 'muted' : 'default')
   const with_ = (at: number) => {
     const names = (preview()?.clashes ?? []).filter((c) => c.at === at).map((c) => c.name ?? 'another')
     return names.length ? `with ${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ''}` : null
@@ -559,8 +567,12 @@ function NextThree(props: { schedule: Schedule; compact?: boolean }) {
                       <Text role="small" tone="muted" visible={day(at) !== null}>
                         {day(at) ?? ''}
                       </Text>
-                      <Timestamp at={at} style="time" role="code" weight={1} />
-                      <Until at={at} />
+                      <Timestamp at={at} style="time" role="code" tone={tone(at)} weight={1} />
+                      <Show when={isSkipped(at)} fallback={<Until at={at} />}>
+                        <Text role="small" tone="muted">
+                          {skippedText(skipped()?.by ?? null)}
+                        </Text>
+                      </Show>
                     </Row>
                     <Divider />
                   </Column>
@@ -576,10 +588,10 @@ function NextThree(props: { schedule: Schedule; compact?: boolean }) {
                   <Text role="small" tone="muted" visible={day(at) !== null}>
                     {day(at) ?? ''}
                   </Text>
-                  <Timestamp at={at} style="time" role="code" />
-                  <Show when={with_(at)} fallback={<Until at={at} />}>
-                    <Text role="small" tone="warning" maxLines={2}>
-                      {with_(at) ?? ''}
+                  <Timestamp at={at} style="time" role="code" tone={tone(at)} />
+                  <Show when={isSkipped(at) || with_(at)} fallback={<Until at={at} />}>
+                    <Text role="small" tone={isSkipped(at) ? 'muted' : 'warning'} maxLines={2}>
+                      {isSkipped(at) ? skippedText(skipped()?.by ?? null) : (with_(at) ?? '')}
                     </Text>
                   </Show>
                 </Card>
@@ -588,6 +600,9 @@ function NextThree(props: { schedule: Schedule; compact?: boolean }) {
           </Row>
         </Show>
       </Show>
+      <Row visible={skipped() !== null || canSkip(s()) !== null}>
+        <SkipButton schedule={s()} testTag="skip-next" whole />
+      </Row>
     </Section>
   )
 }

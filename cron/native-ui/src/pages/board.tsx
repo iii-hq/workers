@@ -31,13 +31,13 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { open, runNow, scheduleMenu } from '../actions'
-import type { Schedule, Window } from '../model/api'
+import type { Schedule, Skip, Window } from '../model/api'
 import { boardWindow, departures, type Failure, failures, type Next, withText } from '../model/departures'
 import { LIVE_MINUTES, liveBars } from '../model/runs'
-import { grouped, MINUTE, SECOND } from '../model/time'
-import { cadenceOf, detailOf, nameOf, stamp } from '../model/words'
+import { daysAway, dayText, grouped, MINUTE, SECOND } from '../model/time'
+import { cadenceOf, detailOf, nameOf, skippedText, stamp } from '../model/words'
 import { canSave, clock, hues, listing, load, now, schedule, seen, useReasons, useWindow } from '../store'
-import { Moment, Waiting } from '../ui'
+import { Moment, SkipButton, Waiting } from '../ui'
 
 /** More failures than this are a count until asked for. */
 const FAILURES = 3
@@ -49,6 +49,8 @@ interface BoardRow {
   title: string
   detail: string
   at: number | null
+  /** What the row counts down to: not a time that is skipped. */
+  until: number | null
   hue: Hue
   timeTone: Tone
   ids: readonly string[]
@@ -73,13 +75,15 @@ export function Board(props: { matches: (s: Schedule) => boolean; searching: boo
         title: section.title,
         detail: section.more ?? '',
         at: null,
+        until: null,
         hue: 'none',
         timeTone: 'default',
         ids: [],
       })
       for (const r of section.rows) {
         const { key, title, detail, at, hue, ids } = r
-        out.push({ key, kind: 1, title, detail, at, hue, ids, timeTone: r.together ? 'warning' : 'default' })
+        const timeTone = r.together ? 'warning' : r.skipped ? 'muted' : 'default'
+        out.push({ key, kind: 1, title, detail, at, until: r.skipped ? null : at, hue, ids, timeTone })
       }
     }
     rows.set(out)
@@ -120,6 +124,13 @@ export function Board(props: { matches: (s: Schedule) => boolean; searching: boo
           <Column gap={16} padding={[16, 16, 4, 16]}>
             <Failures window={window() as Window} />
             <Show when={view()?.next}>{(next: Accessor<Next>) => <NextRun next={next()} />}</Show>
+            <Show when={view()?.skipped.length}>
+              <Column testTag="skipped">
+                <For each={view()?.skipped ?? []}>
+                  {(s) => <Skipped {...s} undo={s.schedule.id !== view()?.next?.schedule.id} />}
+                </For>
+              </Column>
+            </Show>
             <For each={view()?.live ?? []}>{(s) => <LiveRow schedule={s} window={window() as Window} />}</For>
           </Column>
         }
@@ -138,14 +149,14 @@ export function Board(props: { matches: (s: Schedule) => boolean; searching: boo
               timeTone={row.timeTone}
               hue={row.hue}
               zone={clock().timezone}
-              trailing={<Countdown kind="text" until={row.at} role="codeSmall" tone="muted" />}
+              trailing={<Countdown kind="text" until={row.until} role="codeSmall" tone="muted" />}
               onPress={(item: BoardRow) => void choose(item)}
               onLongPress={(item: BoardRow) => void choose(item, true)}
             />
           ),
         ]}
         empty={
-          <Show when={!view()?.next && !view()?.live.length}>
+          <Show when={!view()?.next && !view()?.skipped.length && !view()?.live.length}>
             <EmptyState
               testTag="empty"
               icon={props.searching ? 'search' : 'clock'}
@@ -190,6 +201,28 @@ async function choose(row: BoardRow, menu = false): Promise<void> {
   else open(picked)
 }
 
+/** A time before the next run that somebody asked to skip. The way back is here when the next run is of another. */
+function Skipped(props: { schedule: Schedule; skip: Skip; undo: boolean }) {
+  const day = () => (daysAway(clock(), props.skip.at, now()) ? `${dayText(clock(), props.skip.at)} · ` : '')
+  return (
+    <ListRow
+      testTag={`skipped:${props.schedule.id}`}
+      time={props.skip.at}
+      timeTone="muted"
+      zone={clock().timezone}
+      title={nameOf(props.schedule)}
+      subtitle={day() + skippedText(props.skip.by)}
+      onPress={() => open(props.schedule)}
+      onLongPress={() => void scheduleMenu(props.schedule, null)}
+      trailing={
+        <Show when={props.undo}>
+          <SkipButton schedule={props.schedule} testTag={`undo:${props.schedule.id}`} />
+        </Show>
+      }
+    />
+  )
+}
+
 /** The next run, counted down by the host, with what it waited and what it does. */
 export function NextRun(props: { next: Next }) {
   const s = () => props.next.schedule
@@ -211,15 +244,18 @@ export function NextRun(props: { next: Next }) {
         onPress={() => open(s())}
         onLongPress={() => void scheduleMenu(s(), null)}
         trailing={
-          <IconButton
-            testTag="next-run-now"
-            icon="circle-play"
-            label={`Run ${nameOf(s())} now`}
-            size={48}
-            visible={!!s().saved}
-            enabled={canSave()}
-            onPress={() => void runNow(s())}
-          />
+          <Row gap={8}>
+            <SkipButton schedule={s()} testTag="next-skip" />
+            <IconButton
+              testTag="next-run-now"
+              icon="circle-play"
+              label={`Run ${nameOf(s())} now`}
+              size={48}
+              visible={!!s().saved}
+              enabled={canSave()}
+              onPress={() => void runNow(s())}
+            />
+          </Row>
         }
       />
       <Text role="small" tone="warning" testTag="next-with" visible={props.next.others.length > 0}>

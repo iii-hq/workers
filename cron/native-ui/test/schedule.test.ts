@@ -109,7 +109,7 @@ describe('a saved schedule', () => {
     await schedule({ id: 'inventory' }, world)
     const times = host.findAll({ type: 'Timestamp' }, { within: host.find('next').id }).map((n) => n.props?.at)
     expect(times).toEqual([at(0, 14, 30), at(0, 14, 45), at(0, 15)])
-    expect(read(host, 'next')).toEqual(['NEXT', 'with Back up Postgres'])
+    expect(read(host, 'next')).toEqual(['NEXT', 'with Back up Postgres', 'Skip the next run'])
     await host.tick(at(0, 14, 30) - NOW + SECOND)
     expect(called(host, 'cron::schedules::preview')).toHaveLength(2)
     const after = host.findAll({ type: 'Timestamp' }, { within: host.find('next').id }).map((n) => n.props?.at)

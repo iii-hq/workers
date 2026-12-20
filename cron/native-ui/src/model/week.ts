@@ -4,8 +4,8 @@
  */
 
 import type { HeatCell, Hue } from '@iii-dev/native-ui'
-import type { Listing, Schedule, Window } from './api'
-import { countIn, firstIn, rarestFirst, togetherIn } from './fires'
+import type { Asker, Listing, Schedule, Window } from './api'
+import { countIn, firstIn, rarestFirst, skipOf, togetherIn } from './fires'
 import {
   type Clock,
   count,
@@ -21,7 +21,7 @@ import {
   WEEKDAYS,
   wall,
 } from './time'
-import { cadenceBeside, doesOf, isFrequent, nameOf } from './words'
+import { cadenceBeside, doesOf, isFrequent, nameOf, skippedText } from './words'
 
 export const HOURS = Array.from({ length: 24 }, (_, h) => two(h))
 
@@ -50,6 +50,8 @@ export interface Week {
   cells: HeatCell[]
   /** By hour from today's midnight, 168 of them. */
   hours: readonly (readonly Hour[])[]
+  /** The times in an hour that somebody asked to skip: nothing starts then. */
+  skips: ReadonlyMap<number, readonly { schedule: Schedule; at: number; by: Asker | null }[]>
   /** The hours with two starts in the same second. */
   clashes: ReadonlySet<number>
   quiet: Quiet | null
@@ -117,6 +119,13 @@ export function week(
     }
   }
 
+  const skips = new Map<number, { schedule: Schedule; at: number; by: Asker | null }[]>()
+  for (const schedule of on) {
+    const skip = skipOf(schedule, now)
+    const h = skip ? Math.floor((wall(clock, skip.at) - start) / HOUR) : -1
+    if (skip && h >= 0 && h < hours.length) skips.set(h, [...(skips.get(h) ?? []), { schedule, ...skip }])
+  }
+
   const clashes = new Set<number>()
   for (const g of togetherIn(on, window.fires, window.from, window.to)) {
     clashes.add(Math.floor((wall(clock, g.at) - start) / HOUR))
@@ -132,15 +141,20 @@ export function week(
     const c = h % 24
     const inQuiet = quiet !== null && h >= quiet.from && h < quiet.from + quiet.hours
     const gone = h < nowHour
-    if (!all.length && !inQuiet && !gone) return
+    const skipped = skips.get(h) ?? []
+    if (!all.length && !skipped.length && !inQuiet && !gone) return
+    const said = all
+      .map((one) => nameOf(one.schedule))
+      .concat(skipped.map((one) => `${nameOf(one.schedule)} ${skippedText(one.by).toLowerCase()}`))
+    const dots = [...all.map((one) => hues.get(one.schedule.id) ?? 'none'), ...skipped.map(() => 'none' as const)]
     const when = `${WEEKDAY_NAMES[days[r].weekday]} ${two(c)}:00`
     cells.push({
       r,
       c,
-      ...(all.length ? { dots: all.map((one) => hues.get(one.schedule.id) ?? 'none') } : {}),
+      ...(dots.length ? { dots } : {}),
       ...(clashes.has(h) ? { tone: 'warning' as const } : inQuiet ? { tone: 'success' as const } : {}),
       ...(gone ? { dim: true } : {}),
-      label: `${when}, ${all.length ? listText(all.map((one) => nameOf(one.schedule))) : 'nothing'}`,
+      label: `${when}, ${said.length ? listText(said) : 'nothing'}`,
     })
   })
 
@@ -149,6 +163,7 @@ export function week(
     details: days.map((d) => d.date),
     cells,
     hours,
+    skips,
     clashes,
     quiet,
     quietText: !quiet
@@ -162,7 +177,7 @@ export function week(
 export interface Cell {
   title: string
   subtitle: string
-  rows: { id: string; at: number; title: string; detail: string; hue: Hue }[]
+  rows: { id: string; at: number; title: string; detail: string; hue: Hue; skipped: boolean }[]
   /** The schedules that start in the same second in it, the rarest first. */
   together: readonly Schedule[]
   /** For a new schedule: the weekday (0 is Monday) and a time of the hour that is free. */
@@ -195,15 +210,24 @@ export function cellOf(
   return {
     title: `${WEEKDAY_NAMES[p.weekday]} ${p.day}, ${two(p.hour)}:00`,
     subtitle: runs ? `${count(runs, 'run')} in this hour` : 'Nothing runs in this hour',
-    rows: [...all]
-      .sort((a, b) => a.at - b.at)
-      .map(({ schedule, at, runs: n }) => ({
+    rows: [
+      ...all.map(({ schedule, at, runs: n }) => ({
         id: schedule.id,
         at,
         title: nameOf(schedule),
         detail: `${cadenceBeside(schedule, clock, now)}, ${n > 1 ? count(n, 'run') : doesOf(schedule)}`,
         hue: hues.get(schedule.id) ?? 'none',
+        skipped: false,
       })),
+      ...(w.skips.get(h) ?? []).map(({ schedule, at, by }) => ({
+        id: schedule.id,
+        at,
+        title: nameOf(schedule),
+        detail: skippedText(by),
+        hue: 'none' as const,
+        skipped: true,
+      })),
+    ].sort((a, b) => a.at - b.at),
     together: groups[0]?.schedules ?? [],
     weekday: p.weekday,
     time: `${two(p.hour)}:${two(free)}`,

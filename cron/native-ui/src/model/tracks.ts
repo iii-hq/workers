@@ -5,9 +5,9 @@
 
 import type { DialMark, Hue, TimelineHighlight, TimelineMark, TimelineTrack, Tone } from '@iii-dev/native-ui'
 import type { Fires, Listing, Schedule, Window } from './api'
-import { countIn, nextOf, togetherIn } from './fires'
+import { countIn, nextOf, skipOf, togetherIn } from './fires'
 import { type Clock, clockTime, dateText, daysAway, HOUR, listText, MINUTE, midnight, parts, WEEKDAYS } from './time'
-import { cadenceOf, isBad, isDense, isFrequent, markOf, nameOf } from './words'
+import { cadenceOf, isBad, isDense, isFrequent, markOf, nameOf, skippedText, stamp } from './words'
 
 export const ZOOMS = ['6 h', 'Today', '7 days'] as const
 export type Zoom = 0 | 1 | 2
@@ -76,6 +76,29 @@ function marksOf(f: Fires): TimelineMark[] {
   return marks.sort((a, b) => a.at - b.at)
 }
 
+/** The fire to come that somebody asked to skip, if it is in the window. */
+function skipIn(s: Schedule, now: number, from: number, to: number) {
+  const skip = skipOf(s, now)
+  return skip && skip.at >= from && skip.at < to ? skip : null
+}
+/** A skip to come looks like one that was missed: it does not run. The words say which it is. */
+const skipMark = (at: number): TimelineMark => ({ id: `skip@${at}`, at, state: markOf('skipped') })
+
+/**
+ * `14:30 skipped by an agent`: in a lane, a time that was skipped because
+ * somebody asked looks like one that was missed, so its words say it.
+ */
+function skipsText(s: Schedule, f: Fires | undefined, clock: Clock, now: number, from: number, to: number) {
+  const skips = (f?.marks ?? []).filter((m) => m.onRequest).map((m) => ({ at: m.at, by: m.skippedBy }))
+  const coming = skipIn(s, now, from, to)
+  if (coming) skips.push(coming)
+  if (!skips.length) return ''
+  const { at, by } = skips.reduce((a, b) => (b.at > a.at ? b : a))
+  return skips.length > 1
+    ? `${skips.length} skipped on request · `
+    : `${stamp(clock, at, now)} ${skippedText(by).toLowerCase()} · `
+}
+
 const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
 const inWords = (n: number) => NUMBERS[n] ?? String(n)
 
@@ -117,13 +140,15 @@ export function tracks(
     const lane: TimelineTrack = {
       id: s.id,
       label: nameOf(s),
-      detail: cadenceOf(s, clock, now),
+      detail: skipsText(s, f, clock, now, from, to) + cadenceOf(s, clock, now),
       hue: hues.get(s.id) ?? 'none',
       marks: [],
       note: noteFor(s, f, clock, now),
     }
     if (!f) return lane
     const bad = f.marks.map((m): TimelineMark => ({ id: m.id, at: m.at, state: markOf(m.status) }))
+    const skip = skipIn(s, now, from, to)
+    if (skip) bad.push(skipMark(skip.at))
     const spans = f.band?.spans
     if (spans?.length) {
       lane.band = { every: f.band?.everyMs ?? 0, from: spans[0].from, to: spans[spans.length - 1].to }
@@ -135,6 +160,7 @@ export function tracks(
       lane.marks = bad
     } else {
       lane.marks = marksOf(f)
+      if (skip) lane.marks = [...lane.marks, skipMark(skip.at)].sort((a, b) => a.at - b.at)
     }
     return lane
   })
@@ -180,10 +206,14 @@ export function dialMarks(listing: Listing, window: Window, hues: ReadonlyMap<st
   for (const s of listing.schedules) {
     const f = window.fires.get(s.id)
     if (!f || isFrequent(s)) continue
-    for (const { id, at, state } of marksOf(f)) {
+    const skip = skipIn(s, now, from, to)
+    const onRequest = new Map(f.marks.filter((m) => m.onRequest).map((m) => [m.at, m.skippedBy]))
+    if (skip) onRequest.set(skip.at, skip.by)
+    for (const { id, at, state } of [...marksOf(f), ...(skip ? [skipMark(skip.at)] : [])]) {
       if (at < from || at >= to) continue
       const { hour, minute } = parts(clock, at)
-      const label = `${nameOf(s)}, ${clockTime(clock, at)}`
+      const by = onRequest.get(at)
+      const label = `${nameOf(s)}, ${clockTime(clock, at)}${by === undefined ? '' : `, ${skippedText(by).toLowerCase()}`}`
       out.push({ id: `${s.id}@${id}`, minute: hour * 60 + minute, hue: hues.get(s.id) ?? 'none', state, label })
     }
   }

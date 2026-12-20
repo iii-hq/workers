@@ -112,7 +112,7 @@ describe('departures', () => {
       '--:-- Release freeze reminder | Ended: nothing left to run · Once · wakes the chat Release 2.4',
     ])
     const empty = departures(listing([]), windowOf(w.from, w.to, 400, []), new Map(), NOW)
-    expect(empty).toEqual({ next: null, live: [], sections: [] })
+    expect(empty).toEqual({ next: null, skipped: [], live: [], sections: [] })
   })
 
   it('a filter keeps the rows that match', () => {
@@ -205,6 +205,8 @@ describe('a run as it happens', () => {
     late: false,
     count: 1,
     until: null,
+    onRequest: false,
+    skippedBy: null,
     ...more,
   })
 
@@ -216,6 +218,8 @@ describe('a run as it happens', () => {
     expect([ended.fires, ended.failed, ended.saved?.running, ended.saved?.last?.status]).toEqual([49, 2, 0, 'failed'])
     const missed = withRun(ended, { scheduleId: 'inventory', run: run('missed', { startedAt: null, count: 12 }) })
     expect([missed.dropped, missed.fires, missed.saved?.running]).toEqual([12, 49, 0])
+    // How it goes is said by the last one that ran.
+    expect(missed.saved?.last?.status).toBe('failed')
     expect(withRun(s, { scheduleId: 'other', run: run('ok') })).toBe(s)
   })
 

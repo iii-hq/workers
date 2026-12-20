@@ -364,9 +364,7 @@ function LastView() {
   const headline = () => {
     const r = run()
     if (!r) return ''
-    return r.tookMs === null || r.status === 'skipped' || r.status === 'missed'
-      ? wentText(r)
-      : `${wentText(r)} ${isBad(r.status) ? 'after' : 'in'} ${tookText(r.tookMs)}`
+    return r.tookMs === null ? wentText(r) : `${wentText(r)} ${isBad(r.status) ? 'after' : 'in'} ${tookText(r.tookMs)}`
   }
   const story = () => {
     const b = bars()

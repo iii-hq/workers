@@ -1,6 +1,6 @@
 /** Questions about the fires of a window: how many, which is next, what starts in the same second. */
 
-import type { Fires, Run, RunEvent, Schedule, Window } from './api'
+import { type Fires, markOfRun, type Run, type RunEvent, type Schedule, type Skip, type Window } from './api'
 import { isBad, isDense, isFrequent, isUntold, nameOf } from './words'
 
 /** The fires of a band's stretch inside `from` (included) to `to` (not): how many, and the first. */
@@ -43,6 +43,12 @@ export function nextOf(s: Schedule, f: Fires | undefined, now: number): number |
     return s.endsAt !== null && at >= s.endsAt ? null : at
   }
   return f && !f.band ? (f.at.find((at) => at > now) ?? null) : null
+}
+
+/** The fire somebody asked to skip, until its time comes. `nextOf` is after it. */
+export const skipOf = (s: Schedule, now: number): Skip | null => {
+  const skip = s.enabled ? s.saved?.skip : null
+  return skip && skip.at > now ? skip : null
 }
 
 /** Whether only the worker can say when it fires next: its next fire came and `nextOf` finds none. */
@@ -98,7 +104,13 @@ export function withRun(schedule: Schedule, event: RunEvent): Schedule {
     ...schedule,
     failed: schedule.failed + (isBad(run.status) ? 1 : 0),
     dropped: schedule.dropped + (ran ? 0 : run.count),
-    saved: { ...saved, last: error ? { ...run, error } : run, running: Math.max(0, saved.running - (ran ? 1 : 0)) },
+    saved: {
+      ...saved,
+      // The last one that ran: a fire that started nothing says nothing about how it goes.
+      last: ran ? (error ? { ...run, error } : run) : saved.last,
+      skip: run.onRequest ? null : saved.skip,
+      running: Math.max(0, saved.running - (ran ? 1 : 0)),
+    },
   }
 }
 
@@ -114,9 +126,8 @@ export function withMark(window: Window, event: RunEvent): Window {
   const row = window.fires.get(event.scheduleId)
   const at = momentOf(event.run)
   if (!row || at < window.from || at >= window.to) return window
-  const { id, status, count, until } = event.run
-  const marks = row.marks.filter((m) => m.id !== id)
-  if (status !== 'ok') marks.push({ id, at, status, count, until })
+  const marks = row.marks.filter((m) => m.id !== event.run.id)
+  if (event.run.status !== 'ok') marks.push(markOfRun(event.run, at))
   const fires = new Map(window.fires)
   fires.set(event.scheduleId, { ...row, marks })
   return { ...window, fires }

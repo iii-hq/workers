@@ -32,7 +32,7 @@ import {
   type Schedule,
   type Window,
 } from './model/api'
-import { isSpent, nextOf, withMark, withReason, withRun } from './model/fires'
+import { isSpent, nextOf, skipOf, withMark, withReason, withRun } from './model/fires'
 import { huesOf } from './model/hues'
 import { withRunIn } from './model/runs'
 import { type Clock, HOUR, midnight, SECOND, UTC } from './model/time'
@@ -47,6 +47,7 @@ export const FN = {
   update: 'cron::schedules::update',
   pause: 'cron::schedules::pause',
   resume: 'cron::schedules::resume',
+  skip: 'cron::schedules::skip',
   remove: 'cron::schedules::delete',
   run: 'cron::schedules::run',
   runs: 'cron::runs::list',
@@ -167,6 +168,7 @@ function follow(): () => void {
         const at = nextOf(s, undefined, from)
         if (at !== null) until = Math.min(until, at)
         else spent ||= isSpent(s, undefined, from)
+        until = Math.min(until, skipOf(s, from)?.at ?? until)
       }
       const timer = setTimeout(
         () => {

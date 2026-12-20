@@ -1,7 +1,7 @@
 /** What the app calls things: a schedule, when it fires, what it calls, how a run went. */
 
 import type { MarkState, Tone } from '@iii-dev/native-ui'
-import type { Run, RunStatus, Schedule } from './api'
+import type { Asker, Run, RunStatus, Schedule } from './api'
 import {
   type Clock,
   clockTime,
@@ -33,7 +33,7 @@ export function nameOf(s: Schedule): string {
 export function stateOf(s: Schedule): string {
   if (s.broken) return 'Can’t run'
   if (!s.enabled) return s.origin === 'saved' ? 'Paused' : 'Its worker is away'
-  if (s.nextAt === null) return 'Ended'
+  if (s.nextAt === null && !s.saved?.skip) return 'Ended'
   return s.saved?.running ? 'Running' : 'Active'
 }
 
@@ -115,8 +115,15 @@ const WENT: Record<RunStatus, string> = {
   missed: 'Missed',
   sent: 'Sent',
 }
-export const wentText = (run: { status: RunStatus; count: number }): string =>
-  run.count > 1 ? `${WENT[run.status]} ${run.count} times` : WENT[run.status]
+export const wentText = (run: Run): string =>
+  run.onRequest
+    ? skippedText(run.skippedBy)
+    : run.count > 1
+      ? `${WENT[run.status]} ${run.count} times`
+      : WENT[run.status]
+
+/** Of a time somebody asked to skip, never of one the run before was still going at. */
+export const skippedText = (by: Asker | null): string => (by?.agent ? 'Skipped by an agent' : 'Skipped on request')
 
 /** The catalogue's mark has no state for `blocked` or `interrupted`: they did not do their work, so they are drawn as failed. */
 export const markOf = (status: RunStatus): MarkState =>
@@ -133,14 +140,18 @@ export const toneOf = (status: RunStatus): Tone =>
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1).replace(/\.$/, '')
 
-/** It went wrong, and why is still to be read. */
-export const isUntold = (run: Run): boolean => run.brief && isBad(run.status)
+/** Why it went wrong, or who asked to skip it, is still to be read. */
+export const isUntold = (run: Run): boolean => run.brief && (isBad(run.status) || run.onRequest)
 
 /** Why a run did not go well, or how it went, in a sentence or two. */
 export function noteOf(run: Run, clock: Clock): string {
   const times =
     run.count > 1 && run.until !== null ? ` (${count(run.count, 'time')}, until ${stamp(clock, run.until)})` : ''
-  if (isUntold(run) && !run.error) return 'Reading why…'
+  if (isUntold(run) && !run.error) return run.onRequest ? 'Reading who asked…' : 'Reading why…'
+  if (run.onRequest) {
+    const { agent, name } = run.skippedBy ?? { agent: false, name: '' }
+    return `${agent ? 'An agent' : name || 'Somebody'} asked for it not to run. Nothing was called.`
+  }
   switch (run.status) {
     case 'blocked':
       return `The agent that made this schedule may not make this call any more: ${run.error ?? 'the harness refused it'}. Nothing was called.`
@@ -179,6 +190,7 @@ const CODES: Record<string, string> = {
   SCHEDULE_NOT_FOUND: 'This schedule is gone',
   REVISION_CONFLICT: 'It changed meanwhile. Look at it again and repeat the change',
   ALREADY_RUNNING: 'It is still running',
+  TOO_LATE: 'Its time has come already',
   TOO_MANY_SCHEDULES: 'There are already as many schedules as the cron worker keeps',
   INVALID_TIMEZONE: 'The engine does not know this time zone',
   INVALID_CRON_EXPRESSION: 'This is not a cron expression',

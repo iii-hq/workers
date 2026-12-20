@@ -60,6 +60,12 @@ const STATUSES: readonly RunStatus[] = [
   'sent',
 ]
 
+/** Who asked for a run to be skipped: `agent` when it was one, or a program. */
+export interface Asker {
+  name: string
+  agent: boolean
+}
+
 export interface Run {
   /** Also the id of its trace. */
   id: string
@@ -74,6 +80,15 @@ export interface Run {
   /** How many fires it stands for. */
   count: number
   until: number | null
+  /** Skipped because somebody asked, not because the run before it was still going. Its event leaves out who. */
+  onRequest: boolean
+  skippedBy: Asker | null
+}
+
+/** The next fire of a schedule, when somebody asked for it not to run. */
+export interface Skip {
+  at: number
+  by: Asker | null
 }
 
 /** What only a schedule this worker keeps has. */
@@ -89,6 +104,8 @@ export interface Saved {
   createdBy: string | null
   last: Run | null
   running: number
+  /** Before `nextAt`, which is the next one that runs. */
+  skip: Skip | null
 }
 
 export interface Schedule {
@@ -183,6 +200,11 @@ export function readTarget(v: unknown): Target | null {
   return target
 }
 
+function readAsker(v: unknown): Asker | null {
+  const o = obj(v)
+  return o && { name: str(o.name) ?? '', agent: str(o.session_id) !== null }
+}
+
 export function readRun(v: unknown): Run | null {
   const o = obj(v)
   const id = str(o?.id)
@@ -199,6 +221,8 @@ export function readRun(v: unknown): Run | null {
     late: o.late === true,
     count: num(o.count) ?? 1,
     until: num(o.until),
+    onRequest: o.on_request === true || obj(o.skipped_by) !== null,
+    skippedBy: readAsker(o.skipped_by),
   }
 }
 
@@ -211,6 +235,7 @@ export function readSchedule(v: unknown): Schedule | null {
   if (!o || !id || expression === null || !origin) return null
   const owner = obj(o.owner)
   const revision = num(o.revision)
+  const skippedAt = num(o.skipped_at)
   return {
     id,
     origin,
@@ -248,6 +273,7 @@ export function readSchedule(v: unknown): Schedule | null {
             createdBy: str(o.created_by),
             last: readRun(o.last),
             running: num(o.running) ?? 0,
+            skip: skippedAt === null ? null : { at: skippedAt, by: readAsker(o.skipped_by) },
           },
   }
 }
@@ -271,6 +297,8 @@ export interface Mark {
   status: RunStatus
   count: number
   until: number | null
+  onRequest: boolean
+  skippedBy: Asker | null
 }
 
 /** A schedule's fires in a window: each of them, or a band when there are too many. */
@@ -287,6 +315,16 @@ export interface Window {
   clock: Clock
   fires: ReadonlyMap<string, Fires>
 }
+
+export const markOfRun = ({ id, status, count, until, onRequest, skippedBy }: Run, at: number): Mark => ({
+  id,
+  at,
+  status,
+  count,
+  until,
+  onRequest,
+  skippedBy,
+})
 
 export function readFires(v: unknown, from: number, to: number): Window {
   const o = obj(v)
@@ -311,12 +349,9 @@ export function readFires(v: unknown, from: number, to: number): Window {
             }
           : null,
       marks: each(e.runs, (m) => {
-        const mark = str(m.id)
+        const run = readRun(m)
         const at = num(m.at)
-        const status = among(m.status, STATUSES)
-        return mark && at !== null && status
-          ? { id: mark, at, status, count: num(m.count) ?? 1, until: num(m.until) }
-          : null
+        return run && at !== null ? markOfRun(run, at) : null
       }),
     }
   })

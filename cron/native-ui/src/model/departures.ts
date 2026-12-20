@@ -5,10 +5,10 @@
  */
 
 import type { Hue } from '@iii-dev/native-ui'
-import type { Fires, Listing, Schedule, Window } from './api'
-import { countIn, firstIn, momentOf, nextOf, rarestFirst, togetherIn } from './fires'
+import type { Fires, Listing, Schedule, Skip, Window } from './api'
+import { countIn, firstIn, momentOf, nextOf, rarestFirst, skipOf, togetherIn } from './fires'
 import { type Clock, count, DAY, dateText, daysAway, dayText, midnight, parts, WEEKDAYS } from './time'
-import { detailOf, isBad, isDense, nameOf, stateOf } from './words'
+import { detailOf, isBad, isDense, nameOf, skippedText, stateOf } from './words'
 
 /** More fires than this of one schedule in a section are one row and a count. */
 export const REPEATS = 4
@@ -24,6 +24,8 @@ export interface Departure {
   hue: Hue
   /** Two or more start in the same second. */
   together: boolean
+  /** Somebody asked for it not to run. */
+  skipped: boolean
 }
 
 export interface Section {
@@ -45,6 +47,8 @@ export interface Next {
 
 export interface Departures {
   next: Next | null
+  /** The times somebody asked to skip that come before the next run. The later ones are rows of their section. */
+  skipped: readonly { schedule: Schedule; skip: Skip }[]
   live: readonly Schedule[]
   sections: readonly Section[]
 }
@@ -63,6 +67,8 @@ function moreText(hidden: readonly { schedule: Schedule; runs: number; exact: bo
 
 /** When the wait for the fire at `at` began: its fire before, else the day's start. */
 function waitFrom(s: Schedule, f: Fires | undefined, at: number, clock: Clock): number {
+  const skipped = s.saved?.skip?.at
+  if (skipped !== undefined && skipped < at) return waitFrom({ ...s, saved: null }, f, skipped, clock)
   if (s.cadence.kind === 'every') return at - s.cadence.everyMs
   const before = f?.at.filter((t) => t < at).pop()
   return before ?? Math.min(midnight(clock, at), at - DAY / 24)
@@ -100,6 +106,22 @@ export function departures(
       others: rest,
     }
   }
+
+  const skips = others.flatMap((schedule) => {
+    const skip = skipOf(schedule, now)
+    return skip ? [{ schedule, skip }] : []
+  })
+  skips.sort((a, b) => a.skip.at - b.skip.at)
+  const skippedRow = ({ schedule, skip }: (typeof skips)[number], day = ''): Departure & { at: number } => ({
+    key: `${schedule.id}@skip`,
+    at: skip.at,
+    ids: [schedule.id],
+    title: nameOf(schedule),
+    detail: day + skippedText(skip.by),
+    hue: 'none',
+    together: false,
+    skipped: true,
+  })
 
   const tomorrow = midnight(clock, now, 1)
   const after = midnight(clock, now, 2)
@@ -143,6 +165,7 @@ export function departures(
           detail: rest.length ? `Together with ${withText(rest)}` : detailOf(s, clock, now),
           hue: hues.get(s.id) ?? 'none',
           together: rest.length > 0,
+          skipped: false,
         })
       // Those that start together are one row, the rarest one's.
       const [first] = rarestFirst(all.filter((s) => group.includes(s)))
@@ -153,6 +176,10 @@ export function departures(
         )
       for (const s of rarestFirst(all)) if (!group.includes(s)) row(s, [])
     }
+    rows.push(
+      ...skips.filter(({ skip }) => skip.at > soonest && skip.at >= from && skip.at < to).map((s) => skippedRow(s)),
+    )
+    rows.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
     const more = moreText(hidden)
     if (rows.length || more) sections.push({ key, title, more, rows })
   }
@@ -162,25 +189,23 @@ export function departures(
 
   const later = upcoming
     .filter((u) => u.at >= after && u.s !== next?.schedule && !next?.others.includes(u.s))
-    .sort((a, b) => a.at - b.at || (nameOf(a.s) < nameOf(b.s) ? -1 : 1))
-  if (later.length) {
-    sections.push({
-      key: 'later',
-      title: 'LATER',
-      more: null,
-      rows: later.map(({ s, at }) => ({
-        key: `${s.id}@${at}`,
-        at,
-        ids: [s.id],
-        title: nameOf(s),
-        detail: `${farDay(clock, at, now)} · ${detailOf(s, clock, now)}`,
-        hue: hues.get(s.id) ?? 'none',
-        together: false,
-      })),
-    })
+    .map(({ s, at }): Departure & { at: number } => ({
+      key: `${s.id}@${at}`,
+      at,
+      ids: [s.id],
+      title: nameOf(s),
+      detail: `${farDay(clock, at, now)} · ${detailOf(s, clock, now)}`,
+      hue: hues.get(s.id) ?? 'none',
+      together: false,
+      skipped: false,
+    }))
+  for (const s of skips) {
+    if (s.skip.at >= after && s.skip.at > soonest) later.push(skippedRow(s, `${farDay(clock, s.skip.at, now)} · `))
   }
+  later.sort((a, b) => a.at - b.at || (a.title < b.title ? -1 : 1))
+  if (later.length) sections.push({ key: 'later', title: 'LATER', more: null, rows: later })
 
-  const going = new Set(upcoming.map((u) => u.s.id))
+  const going = new Set([...upcoming.map((u) => u.s.id), ...skips.map((s) => s.schedule.id)])
   const idle = others.filter((s) => !going.has(s.id))
   if (idle.length) {
     sections.push({
@@ -195,10 +220,11 @@ export function departures(
         detail: s.broken ? `${stateOf(s)}: ${s.broken}` : `${idleText(s)} · ${detailOf(s, clock, now)}`,
         hue: hues.get(s.id) ?? 'none',
         together: false,
+        skipped: false,
       })),
     })
   }
-  return { next, live, sections }
+  return { next, skipped: skips.filter(({ skip }) => skip.at <= soonest), live, sections }
 }
 
 /** The first `n` rows from now on, the next run among them: the widget, which has no headings to say the day. */
@@ -220,9 +246,10 @@ export function comingUp(
       detail: others.length ? `Together with ${withText(others)}` : detailOf(schedule, clock, now),
       hue: hues.get(schedule.id) ?? 'none',
       together: others.length > 0,
+      skipped: false,
     })
   }
-  for (const section of d.sections) if (section.key !== 'idle') out.push(...section.rows)
+  for (const section of d.sections) if (section.key !== 'idle') out.push(...section.rows.filter((r) => !r.skipped))
   return out.slice(0, n).map((row) => {
     const days = daysAway(clock, row.at ?? now, now)
     // A later one says its day already.

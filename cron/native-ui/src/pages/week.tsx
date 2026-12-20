@@ -139,8 +139,9 @@ export function WeekPage() {
               <For each={h().rows}>
                 {(r) => (
                   <ListRow
-                    testTag={`hour:${r.id}`}
+                    testTag={r.skipped ? `hour:${r.id}:skipped` : `hour:${r.id}`}
                     time={r.at}
+                    timeTone={r.skipped ? 'muted' : 'default'}
                     zone={clock().timezone}
                     hue={r.hue}
                     title={r.title}

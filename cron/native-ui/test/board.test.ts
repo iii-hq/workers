@@ -31,7 +31,7 @@ describe('the board at 14:26:48', () => {
     expect(host.prop('next-left', 'until')).toBe(at(0, 14, 30))
     expect(host.prop('next-bar', 'from')).toBe(at(0, 14, 15))
     expect(read(host, 'next-open')).toEqual(
-      ['Sync inventory', 'Every 15 minutes · inventory::run'].concat('Run Sync inventory now'),
+      ['Sync inventory', 'Every 15 minutes · inventory::run'].concat('Skip', 'Run Sync inventory now'),
     )
     expect(lines()).toEqual([
       '# LATER TODAY | 37 more runs of Sync inventory',
@@ -96,11 +96,11 @@ describe('what a tap does', () => {
   })
 
   it('a long press offers what can be done to it: less for one set in code', async () => {
-    const picks = [3, -1]
+    const picks = [4, -1]
     await board(cron(), { ui: { actionMenu: () => picks.shift() ?? -1 } })
     const labels = () => (host.menus.at(-1) as { actions: { label: string }[] }).actions.map((a) => a.label)
     await host.itemLongPress('board', `backup@${at(0, 15)}`)
-    expect(labels()).toEqual(['Open', 'Run now', 'Pause', 'Edit', 'Delete'])
+    expect(labels()).toEqual(['Open', 'Run now', 'Skip 15:00', 'Pause', 'Edit', 'Delete'])
     expect(deck().at(-1)).toEqual(['new', { id: 'backup' }])
     await host.back()
     await host.itemLongPress('board', `certs@${at(3, 8)}`)

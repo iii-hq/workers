@@ -29,7 +29,7 @@ import { Beside } from './schedule'
 const LABELS = 220
 /** Kept while the app runs: coming back from a page shows the same thing. */
 const [zoom, setZoom] = createSignal<Zoom>(1)
-const [picked, setPicked] = createSignal<string | null>(null)
+const [picked, setPicked] = createSignal<{ id: string; run: string | null } | null>(null)
 
 export { setZoom, zoom }
 
@@ -49,7 +49,7 @@ export function Axis(props: { matches: (s: Schedule) => boolean; searching: bool
   })
   /** The one picked; before that, the one that runs next. */
   const shown = createMemo(() => {
-    const chosen = schedule(picked())
+    const chosen = schedule(picked()?.id)
     if (chosen) return chosen
     let first: Schedule | undefined
     let soonest = Number.POSITIVE_INFINITY
@@ -102,7 +102,7 @@ export function Axis(props: { matches: (s: Schedule) => boolean; searching: bool
               highlights={view()?.highlights ?? []}
               labelWidth={LABELS}
               selected={shown()?.id}
-              onSelect={(id: string) => setPicked(id)}
+              onSelect={(id: string, run: string | null) => setPicked({ id, run })}
             />
             <Divider />
             <Row align="center">
@@ -136,7 +136,7 @@ export function Axis(props: { matches: (s: Schedule) => boolean; searching: bool
         <Show when={shown()}>
           <Divider vertical />
           <Scroll width={320}>
-            <Beside schedule={shown() as Schedule} opened={picked() !== null} />
+            <Beside schedule={shown() as Schedule} run={picked()?.run ?? null} opened={picked() !== null} />
           </Scroll>
         </Show>
       </Row>

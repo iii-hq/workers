@@ -6,6 +6,7 @@ import {
   Column,
   type Component,
   Countdown,
+  createSignal,
   EmptyState,
   type Hue,
   iii,
@@ -18,7 +19,9 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { canSkip, skip, undoSkip } from './actions'
 import type { Schedule } from './model/api'
+import { skipOf } from './model/fires'
 import { type Clock, daysAway, whenText, zoneText } from './model/time'
 import { canSave, listing, load, loadError, now, OnScreen, useCron, usePlace } from './store'
 
@@ -138,6 +141,37 @@ export function cantSave(): string | null {
   if (store === 'starting') return 'The state worker has not answered yet: schedules are kept in it.'
   if (store === 'none') return 'Schedules are kept in the state worker, and this engine has none. Add it to save one.'
   return 'Reading the schedules.'
+}
+
+/** Keeps the next run from happening, or lets it happen after all. */
+export function SkipButton(props: { schedule: Schedule; testTag: string; whole?: boolean }) {
+  const skipped = () => skipOf(props.schedule, now())
+  const next = () => canSkip(props.schedule)
+  const [busy, setBusy] = createSignal(false)
+  const press = async () => {
+    const [of, at] = [skipped(), next()]
+    if (busy()) return
+    setBusy(true)
+    try {
+      if (of) await undoSkip(props.schedule, of.at)
+      else if (at !== null) await skip(props.schedule, at)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Button
+      testTag={props.testTag}
+      kind="outline"
+      small
+      visible={skipped() !== null || next() !== null}
+      enabled={canSave()}
+      loading={busy()}
+      onPress={() => void press()}
+    >
+      {skipped() ? 'Undo skip' : props.whole ? 'Skip the next run' : 'Skip'}
+    </Button>
+  )
 }
 
 /** `in 33 min`, written by the host and never stale. */

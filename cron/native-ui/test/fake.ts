@@ -95,8 +95,13 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
         : { ...target, input: { full: true } }
       return { schedule: { ...found, target: full }, durable: world.durable }
     },
-    'cron::schedules::fires': ({ from, to, max_per_schedule }) =>
-      firesAnswer(Number(from), Number(to), Number(max_per_schedule), world.ids, world.marks),
+    'cron::schedules::fires': ({ from, to, max_per_schedule }) => {
+      const answer = firesAnswer(Number(from), Number(to), Number(max_per_schedule), world.ids, world.marks)
+      for (const s of answer.schedules as { id: string; fires?: number[] }[]) {
+        s.fires = s.fires?.filter((t) => t !== world.over[s.id]?.skipped_at)
+      }
+      return answer
+    },
     'cron::schedules::preview': ({ expression, count, except }, host) => {
       const job = world.ids.map((id) => JOBS[id]).find((j) => j.row.expression === expression)
       const from = host.clock + 1
@@ -117,6 +122,19 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
       const { [String(id)]: job } = JOBS
       const [next] = firesOf(job, host.clock + 1, host.clock + 40 * 86_400_000)
       return change(String(id), { enabled: true, next_at: next }, host)
+    },
+    'cron::schedules::skip': ({ id, scheduled_at, undo }, host) => {
+      const of = String(id)
+      const at = Number(scheduled_at)
+      const { next_at, skipped_at } = row(of, host.clock)
+      if (at <= host.clock) throw new HostError('TOO_LATE', 'the time has come already')
+      if (at !== (undo ? skipped_at : next_at)) throw new HostError('INVALID_SKIP', 'only the next time can be skipped')
+      const [after] = firesOf(JOBS[of], at + 1, at + 40 * 86_400_000)
+      const now = undo
+        ? { next_at: at, skipped_at: undefined, skipped_by: undefined }
+        : { next_at: after, skipped_at: at, skipped_by: { name: 'iii app' } }
+      world.over[of] = { ...world.over[of], ...now }
+      return { schedule: row(of, host.clock), durable: world.durable }
     },
     'cron::schedules::update': ({ id, revision: read, ...fields }, host) => {
       if (read !== undefined && read !== row(String(id), host.clock).revision) {
