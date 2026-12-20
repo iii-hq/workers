@@ -2662,10 +2662,15 @@ closed: `{ message: string (required), title?: string }`; attachments, model and
 harness are refused. It is `harness::send` without a `session_id`: the session is
 created in the order's project (`project_id` in its metadata), works in the
 project's first folder, runs on the machine's default model (the one of
-`harness::chat-settings`; with none, the order is refused with `invalid_input`
-and says to pick one), and has no parent activity, so it is its own root and
-the person's. The order id is the send's idempotency key (`cp-start:<order_id>`):
-a repeat returns the same session. The reply is `{ external_id }`, the session
+`harness::chat-settings`; with none, the order is refused with
+`no_default_model` and says to pick one), and has no parent activity, so it is
+its own root and the person's. It runs as the machine's default agent: the
+functions a conversation opened in the Console gets (`allow: ["*"]`, less
+`approval::*`, `configuration::register`, `configuration::ensure`,
+`shell::workspace::*` and the functions the approval gate's rules deny), and
+every call passes the approval gate, so the machine's approvals ask the
+person. The order id is the send's idempotency key (`cp-start:<order_id>`): a
+repeat returns the same session. The reply is `{ external_id }`, the session
 id. The project's folders choose where the session works and are in no record,
 attribute or event.
 

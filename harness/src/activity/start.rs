@@ -4,12 +4,17 @@
 //! `harness::send` without a `session_id`.
 //!
 //! The session is the person's: it is created in the project with the
-//! machine's default model, under no parent activity, and the order id is the
-//! send's idempotency key, so a repeat returns the same session. The project's
-//! folders pick where the session works and go no further: not into the
-//! record, its attributes or its events.
+//! machine's default model and the machine's default agent (the functions a
+//! conversation opened on the machine gets, under its approvals and limits),
+//! under no parent activity, and the order id is the send's idempotency key,
+//! so a repeat returns the same session. The project's folders pick where the
+//! session works and go no further: not into the record, its attributes or its
+//! events.
+
+use std::collections::BTreeSet;
 
 use iii_activity::{StartRequest, StartResponse, validate_start_input};
+use iii_sdk::CallRequest;
 use serde_json::{Value, json};
 
 use super::context::KIND;
@@ -17,6 +22,63 @@ use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest, SessionInit};
 use crate::types::model::ThinkingLevel;
+use crate::types::turn::{ExposeMode, FunctionPolicy};
+
+/// Never in the default agent's reach, as in a conversation opened in the
+/// Console (its structural floor, `FALLBACK_FUNCTION_POLICY`): answering its
+/// own approvals, registering configuration, the Console's workspace control.
+const FLOOR: [&str; 4] = [
+    "approval::*",
+    "configuration::register",
+    "configuration::ensure",
+    "shell::workspace::*",
+];
+
+/// The machine's default agent: every function but the floor and those the
+/// approval gate's rules deny, as the Console derives a conversation's
+/// policy. Every call still passes the gate, so the machine's approvals ask.
+fn default_agent_functions(rules: &[Value]) -> FunctionPolicy {
+    let mut deny: BTreeSet<String> = FLOOR.iter().map(|id| (*id).to_owned()).collect();
+    for rule in rules {
+        let denied = match rule {
+            Value::String(text) => text.strip_prefix('!'),
+            Value::Object(rule) if rule.get("action").and_then(Value::as_str) == Some("deny") => {
+                rule.get("function").and_then(Value::as_str)
+            }
+            _ => None,
+        };
+        deny.extend(denied.map(str::to_owned));
+    }
+    FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: deny.into_iter().collect(),
+        expose: ExposeMode::AgentCall,
+    }
+}
+
+/// The approval gate's rules on this machine; none when no gate runs.
+async fn gate_rules(deps: &Deps) -> Vec<Value> {
+    let id = deps
+        .iii
+        .call(CallRequest {
+            function_id: "approval-gate::configuration-id".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .ok()
+        .and_then(|answer| answer["id"].as_str().map(str::to_owned));
+    let Some(id) = id else {
+        return Vec::new();
+    };
+    crate::configuration::read_value(&deps.iii, &id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| value.get("rules").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
 
 /// What iii cloud may send for an `agent.session`: a message and, optionally,
 /// a title. Nothing else (no attachments, model or harness).
@@ -37,9 +99,23 @@ fn invalid(reason: impl std::fmt::Display) -> iii_sdk::Error {
     iii_sdk::Error::Handler(format!("invalid_input: {reason}"))
 }
 
-/// The send an order stands for. Pure: everything it needs is in the request
-/// and the machine's configuration.
-fn send_of(request: &StartRequest, cfg: &WorkerConfig) -> Result<SendRequest, iii_sdk::Error> {
+/// A refusal the control plane reads as `no_default_model`: nothing in the
+/// order is wrong, the machine has no model to run it on.
+fn no_default_model() -> iii_sdk::Error {
+    iii_sdk::Error::Handler(
+        "no_default_model: this machine has no default model: pick one in the chat settings, \
+         then send the order again"
+            .into(),
+    )
+}
+
+/// The send an order stands for. Pure: everything it needs is in the request,
+/// the machine's configuration and the default agent's functions.
+fn send_of(
+    request: &StartRequest,
+    cfg: &WorkerConfig,
+    functions: FunctionPolicy,
+) -> Result<SendRequest, iii_sdk::Error> {
     if request.kind != KIND {
         return Err(invalid(format!(
             "this provider cannot start `{}`",
@@ -52,9 +128,7 @@ fn send_of(request: &StartRequest, cfg: &WorkerConfig) -> Result<SendRequest, ii
         return Err(invalid("`message` is empty"));
     }
     let Some(default) = cfg.default_model.as_ref() else {
-        return Err(invalid(
-            "this machine has no default model: pick one in the chat settings, then send the order again",
-        ));
+        return Err(no_default_model());
     };
     // The catalogue key is `<provider>::<model>`; a bare id leaves the
     // provider to the router.
@@ -93,6 +167,7 @@ fn send_of(request: &StartRequest, cfg: &WorkerConfig) -> Result<SendRequest, ii
         }),
         options: Some(SendOptions {
             thinking_level,
+            functions: Some(functions),
             metadata: fs_scope,
             ..SendOptions::default()
         }),
@@ -102,7 +177,8 @@ fn send_of(request: &StartRequest, cfg: &WorkerConfig) -> Result<SendRequest, ii
 
 pub async fn start(deps: &Deps, request: StartRequest) -> Result<StartResponse, iii_sdk::Error> {
     let cfg = deps.cfg().await;
-    let send = send_of(&request, &cfg)?;
+    let functions = default_agent_functions(&gate_rules(deps).await);
+    let send = send_of(&request, &cfg, functions)?;
     // The caller is the control plane: whatever it carries is not this
     // session's parent. An order starts a root session.
     let sent = iii_activity::with_context(
@@ -144,6 +220,10 @@ mod tests {
         }
     }
 
+    fn send(request: &StartRequest, cfg: &WorkerConfig) -> Result<SendRequest, iii_sdk::Error> {
+        send_of(request, cfg, default_agent_functions(&[]))
+    }
+
     fn reason(error: iii_sdk::Error) -> String {
         match error {
             iii_sdk::Error::Handler(text) => text,
@@ -153,7 +233,7 @@ mod tests {
 
     #[test]
     fn an_order_is_a_new_session_in_the_project_folder_on_the_default_model() {
-        let send = send_of(
+        let send = send(
             &order(
                 json!({ "message": "Fix the build", "title": "Build" }),
                 &["/w/app", "/w/lib"],
@@ -177,19 +257,52 @@ mod tests {
 
     #[test]
     fn a_repeat_of_an_order_has_the_same_idempotency_key() {
-        let a = send_of(&order(json!({ "message": "x" }), &[]), &cfg(Some("m"))).unwrap();
-        let b = send_of(&order(json!({ "message": "x" }), &[]), &cfg(Some("m"))).unwrap();
+        let a = send(&order(json!({ "message": "x" }), &[]), &cfg(Some("m"))).unwrap();
+        let b = send(&order(json!({ "message": "x" }), &[]), &cfg(Some("m"))).unwrap();
         assert_eq!(a.idempotency_key, b.idempotency_key);
         assert_eq!(a.provider, None);
         assert!(a.options.unwrap().metadata.is_none());
     }
 
     #[test]
-    fn no_default_model_is_refused_with_the_reason() {
-        let said = reason(send_of(&order(json!({ "message": "x" }), &[]), &cfg(None)).unwrap_err());
+    fn no_default_model_is_refused_with_its_own_code() {
+        let said = reason(send(&order(json!({ "message": "x" }), &[]), &cfg(None)).unwrap_err());
         assert!(
-            said.starts_with("invalid_input: this machine has no default model"),
+            said.starts_with("no_default_model: this machine has no default model"),
             "{said}"
+        );
+    }
+
+    #[test]
+    fn an_order_runs_as_the_default_agent_of_the_machine() {
+        let rules = [
+            json!({ "function": "shell::fs::rm", "action": "deny" }),
+            json!("!net::*"),
+            json!({ "function": "shell::exec", "action": "allow", "modes": ["auto"] }),
+            json!({ "function": "fs::*", "action": "ask" }),
+        ];
+        let sent = send_of(
+            &order(json!({ "message": "x" }), &[]),
+            &cfg(Some("m")),
+            default_agent_functions(&rules),
+        )
+        .unwrap();
+        assert_eq!(
+            sent.options.unwrap().functions,
+            Some(FunctionPolicy {
+                allow: vec!["*".into()],
+                deny: [
+                    "approval::*",
+                    "configuration::ensure",
+                    "configuration::register",
+                    "net::*",
+                    "shell::fs::rm",
+                    "shell::workspace::*",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+                expose: ExposeMode::AgentCall,
+            })
         );
     }
 
@@ -204,12 +317,12 @@ mod tests {
             json!({ "message": "   " }),
             json!({ "message": 3 }),
         ] {
-            let said = reason(send_of(&order(input.clone(), &[]), &cfg).unwrap_err());
+            let said = reason(send(&order(input.clone(), &[]), &cfg).unwrap_err());
             assert!(said.starts_with("invalid_input: "), "{input}: {said}");
         }
         let mut other = order(json!({ "message": "x" }), &[]);
         other.kind = "shell.job".into();
-        assert!(reason(send_of(&other, &cfg).unwrap_err()).starts_with("invalid_input: "));
+        assert!(reason(send(&other, &cfg).unwrap_err()).starts_with("invalid_input: "));
     }
 
     #[test]
