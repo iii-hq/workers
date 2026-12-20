@@ -107,8 +107,8 @@ pub struct StopResponse {
     pub text: String,
     pub segments: Vec<Segment>,
     pub duration_secs: f32,
-    /// The recognizer's text before the clean-up pass; absent when the pass
-    /// did not run or did not change anything.
+    /// The recognizer's text, with the dictionary's replacements, before the
+    /// clean-up pass; absent when the pass did not run or changed nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_text: Option<String>,
     /// The `provider::model` that cleaned the text up, when one did.
@@ -123,12 +123,16 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         .stop(&req.session_id, req.discard, reason)
         .await?;
     let cfg = state.cfg.read().await.clone();
-    // The dictionary fixes what the recognizer misheard, before clean-up.
-    let dictionary = crate::dictionary::current().await;
-    let mut text = dictionary.replace(&transcript.text);
+    // Settled segments already carry the dictionary's replacements; the text
+    // still being spoken at stop gets them here, before clean-up.
     let mut segments = transcript.segments;
-    for segment in &mut segments {
-        segment.text = dictionary.replace(&segment.text);
+    let mut text = transcript.text;
+    if !req.discard {
+        let dictionary = crate::dictionary::current().await;
+        text = dictionary.replace(&text);
+        for segment in &mut segments {
+            segment.text = dictionary.replace(&segment.text);
+        }
     }
     let mut raw_text = None;
     let mut cleanup_model = None;

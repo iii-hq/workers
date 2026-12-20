@@ -39,8 +39,14 @@ pub type Response = Spoken;
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
-    // The dictionary's respellings, so the voice says words as they are said.
-    let text = crate::dictionary::current().await.pronounce(&text, None);
+    // The dictionary's respellings, so the voice says words as they are said;
+    // left out when they would take the text past its cap.
+    let respelled = crate::dictionary::current().await.pronounce(&text, None);
+    let text = if respelled.chars().count() <= cfg.tts.max_speak_chars {
+        respelled
+    } else {
+        text
+    };
     if cfg.tts.backend == TtsBackend::Router {
         let (audio, mime, _model) =
             crate::router::speak(&state.iii, &cfg, &text, req.voice.as_deref()).await?;

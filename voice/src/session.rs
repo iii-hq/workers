@@ -10,6 +10,7 @@
 //! saw. A session that goes quiet for `session_idle_secs` is closed by the
 //! sweep with reason `idle`.
 
+use crate::dictionary::Dictionary;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -246,13 +247,20 @@ impl Session {
     }
 
     /// Take one finished second pass and turn every segment that is now
-    /// complete, front of the queue first, into its Final event.
-    fn settle(&mut self, index: usize, refined: Option<String>) -> Vec<TranscriptEvent> {
+    /// complete, front of the queue first, into its Final event, with the
+    /// dictionary's replacements applied.
+    fn settle(
+        &mut self,
+        index: usize,
+        refined: Option<String>,
+        dictionary: &Dictionary,
+    ) -> Vec<TranscriptEvent> {
         let mut events = Vec::new();
         for (index, refined) in self.queue.settle(index, refined) {
             if let Some(refined) = refined {
                 self.segments[index].text = refined;
             }
+            self.segments[index].text = dictionary.replace(&self.segments[index].text);
             let text = self.segments[index].text.clone();
             let segment = self.segments[index].segment;
             let mut event = self.event(TranscriptKind::Final, text, None);
@@ -571,9 +579,10 @@ impl Sessions {
         tokio::spawn(async move {
             let index = job.index;
             let refined = job.refined_text().await;
+            let dictionary = crate::dictionary::current().await;
             let mut session = handle.lock().await;
             let output = session.output_function_id.clone();
-            for event in session.settle(index, refined) {
+            for event in session.settle(index, refined, &dictionary) {
                 deliver(&emitter, &output, &event).await;
             }
         })

@@ -417,21 +417,27 @@ configured `tts.max_speak_chars` still applies; select a shorter passage if need
 ## Vocabulary from a dictionary
 
 When a worker on the engine provides `dictionary::list`, voice uses its
-entries (`{word, replaces?, say?: {respell?}, languages?, status?, uses?,
-added_at?}`); without one, nothing changes.
+reply, `{entries: [...]}` or a bare array of `{word, replaces?, say?:
+{respell?}, languages?, status?, uses?, added_at?}` (`replaces` and
+`languages` take one string or a list); without one, nothing changes.
 
-- **Hints.** On the `router` and `openai` backends, transcription sends the
-  words as the recogniser's `prompt`: the entries of the request's language
-  (or with no language), the most used and then the most recently added
-  first, at most 50 words and 600 characters.
-- **Replacements.** `voice::transcribe` and `voice::dictation::stop` replace
-  each `replaces` form with its word, before the clean-up pass: whole words,
-  ignoring case, the longest match first.
+- **Hints.** On the `router` and `openai` backends, transcription and the
+  second pass of dictated sentences send the words as the recogniser's
+  `prompt`: entries of the request's language and those of no language (only
+  the latter when the language is not known), the most used and then the
+  most recently added first, each once, at most 50 words and 600 characters.
+- **Replacements.** Each `replaces` form becomes its word in
+  `voice::transcribe`'s text and segments, and in each finished dictation
+  sentence (its `final` event, and the `voice::dictation::stop` reply before
+  the clean-up pass): whole words, ignoring case, the longest match first,
+  from every active entry whatever its language.
 - **Pronunciation.** `voice::speak` replaces each word that has a
-  `say.respell` with the respelling before synthesis.
+  `say.respell` with the respelling before synthesis (entries of no
+  language), unless that would take the text past `tts.max_speak_chars`.
 
 Only entries whose `status` is `active` (or absent) apply. The list is read
-at most every 30 seconds.
+in the background at most every 30 seconds; when a read fails, the last list
+stays in use.
 
 ## Dictation over the bus
 
