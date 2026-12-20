@@ -4,7 +4,7 @@
  * it should is skipped, never trusted and never fatal.
  */
 
-import { IiiError, iii } from '@iii-dev/native-ui'
+import { IiiError, iii, type JsonObject } from '@iii-dev/native-ui'
 import type { Scope } from './families'
 import { readEvent, type StateEvent } from './feed'
 import { isObject, type Json } from './json'
@@ -20,9 +20,27 @@ export interface PageRead {
   next: string | null
   /** Keys in the scope now (with the prefix, when there is one). */
   total: number
+  /** Every change up to this place is in the answer; null: the worker does not say. */
+  order: number | null
 }
 
 const countOf = (value: unknown): number => (typeof value === 'number' && value >= 0 ? value : 0)
+
+async function read(asked: JsonObject): Promise<PageRead> {
+  const answer = await iii.call('state::entries', asked)
+  if (!isObject(answer) || !Array.isArray(answer.entries)) throw new Error('The answer could not be read')
+  const entries = answer.entries.flatMap((item): Entry[] => {
+    if (!isObject(item) || typeof item.key !== 'string') return []
+    const omitted = typeof item.omitted_bytes === 'number' ? { omitted: { bytes: item.omitted_bytes } } : {}
+    return [{ key: item.key, value: item.value ?? null, ...omitted }]
+  })
+  return {
+    entries,
+    next: typeof answer.next_cursor === 'string' ? answer.next_cursor : null,
+    total: Math.max(countOf(answer.total), entries.length),
+    order: typeof answer.order === 'number' ? answer.order : null,
+  }
+}
 
 export const state = {
   async scopes(): Promise<Scope[]> {
@@ -33,33 +51,30 @@ export const state = {
     )
   },
 
-  async entries(scope: string, page: { cursor?: string | null; limit: number; prefix?: string }): Promise<PageRead> {
-    const answer = await iii.call('state::entries', {
+  entries(scope: string, page: { cursor?: string | null; limit: number; prefix?: string }): Promise<PageRead> {
+    return read({
       scope,
       limit: page.limit,
       ...(page.cursor != null ? { cursor: page.cursor } : {}),
       ...(page.prefix ? { prefix: page.prefix } : {}),
     })
-    if (!isObject(answer) || !Array.isArray(answer.entries)) throw new Error('The answer could not be read')
-    const entries = answer.entries.flatMap((item): Entry[] => {
-      if (!isObject(item) || typeof item.key !== 'string') return []
-      const omitted = typeof item.omitted_bytes === 'number' ? { omitted: { bytes: item.omitted_bytes } } : {}
-      return [{ key: item.key, value: item.value ?? null, ...omitted }]
-    })
-    return {
-      entries,
-      next: typeof answer.next_cursor === 'string' ? answer.next_cursor : null,
-      total: Math.max(countOf(answer.total), entries.length),
-    }
   },
 
   /**
-   * One key; null when it is not there. `state::get` answers null for a key
-   * that holds null too: the first key that starts with its name is the key itself.
+   * These keys and no others, whatever the scope holds. The ones that are not
+   * there are not in the answer: `state::get` says null for them, and for a
+   * key that holds null too.
    */
+  async some(scope: string, keys: readonly string[]): Promise<PageRead> {
+    const page = await read({ scope, keys: [...keys] })
+    // A worker that does not know the parameter answers the first page.
+    if (page.entries.some((entry) => !keys.includes(entry.key))) throw new Error('This needs a newer state worker.')
+    return page
+  },
+
+  /** One key; null when it is not there. */
   async read(scope: string, key: string): Promise<Entry | null> {
-    const { entries } = await state.entries(scope, { prefix: key, limit: 1 })
-    return entries[0]?.key === key ? entries[0] : null
+    return (await state.some(scope, [key])).entries[0] ?? null
   },
 
   async keys(scope: string): Promise<string[]> {

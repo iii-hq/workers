@@ -246,7 +246,7 @@ describe('the pinned keys', () => {
     await host.toggle('pin-switch')
     expect(host.prop('pin-switch', 'checked')).not.toBe(true)
     expect(host.toasts.at(-1)).toMatchObject({
-      text: 'maintenance was not changed. Failed to update value: disk full',
+      text: 'Nothing is known to be saved in maintenance. Failed to update value: disk full',
       kind: 'error',
     })
   })

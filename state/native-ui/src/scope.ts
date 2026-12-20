@@ -1,13 +1,13 @@
 /** One scope's keys and values, read a page at a time and kept by what is heard. */
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from '@iii-dev/native-ui'
-import { readable, state } from './api'
-import type { StateEvent } from './feed'
+import { type PageRead, readable, state } from './api'
+import type { Doubter } from './doubts'
+import { precedes, type StateEvent } from './feed'
 import { byteOrder, isObject, type Json, same, sizeOver } from './json'
 import { Neighbours } from './kinds'
 import { type Channel, pages } from './live'
 import { type Entry, type Shape, shapeOf } from './shape'
-import { SETTLE } from './values'
 
 /** The first page decides table or list, and teaches the types. */
 const FIRST = 100
@@ -18,8 +18,8 @@ const MAX_FIELDS = 24_000
 /** A value with more text or more fields than this is not kept in a list; its page reads it on its own. */
 const MAX_KEPT = 200_000
 const MAX_KEPT_FIELDS = 3000
-/** Keys asked again at a time, when what was heard of them does not add up. */
-const MAX_ASKED = 20
+/** Comings and goings kept while a count is on its way. */
+const MAX_MOVES = 1000
 
 export interface ScopeData {
   readonly scope: string
@@ -31,6 +31,8 @@ export interface ScopeData {
   readonly loaded: () => boolean
   readonly loading: () => boolean
   readonly error: () => string | null
+  /** It could not be read again, and what is here is from before. */
+  readonly old: () => boolean
   /** Every key is in `entries`. */
   readonly complete: () => boolean
   /** It read as many as it keeps, and there are more. */
@@ -42,7 +44,8 @@ export interface ScopeData {
   more(): void
   /** Reads on until it has them all, or as many as it keeps. */
   all(): void
-  reload(): void
+  /** Reads again what could not be read. */
+  retry(): void
 }
 
 export const kept = (entry: Entry): Entry => {
@@ -54,9 +57,22 @@ export const kept = (entry: Entry): Entry => {
 const weight = (value: Json): number =>
   isObject(value) ? Object.keys(value).reduce((sum, key) => sum + weight(value[key]), 1) : 1
 
+function taughtBy(entries: readonly Entry[]): Neighbours {
+  const found = new Neighbours()
+  for (const entry of entries) if (entry.omitted === undefined) found.add(entry.value as Json, entry.key)
+  return found
+}
+
 export function createScope(channel: Channel, scope: string): ScopeData {
   let byKey = new Map<string, Entry>()
-  let order: string[] = []
+  let names: string[] = []
+  /**
+   * The place of the last change known of each key, here or gone: a change
+   * heard late does not win over it. The other keys are as they were read, at
+   * `readAt`. Both -1 for a worker that does not say places.
+   */
+  let places = new Map<string, number>()
+  let readAt = -1
   /** Of the pages read, not of what is heard: an average does. */
   let fields = 0
   const [entries, setEntries] = createSignal<readonly Entry[]>([])
@@ -68,6 +84,10 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   const [table, setTable] = createSignal(false)
   let wantAll = false
   let run = 0
+  let retry: number | undefined
+  let failures = 0
+  /** The last read was of everything. */
+  let again = true
   /** What was heard while a page was out: the page may be older. */
   let meanwhile: StateEvent[] = []
 
@@ -75,10 +95,10 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   const show = () => {
     clearTimeout(showTimer)
     showTimer = undefined
-    setEntries(order.flatMap((key) => byKey.get(key) ?? []))
+    setEntries(names.flatMap((key) => byKey.get(key) ?? []))
   }
   const showSoon = () => {
-    if (showTimer === undefined) showTimer = setTimeout(show, order.length > 500 ? 1000 : 300)
+    if (showTimer === undefined) showTimer = setTimeout(show, names.length > 500 ? 1000 : 300)
   }
   const [full, setFull] = createSignal(false)
   /** As many keys as fit in what is left, going by the ones before. */
@@ -86,10 +106,10 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     Math.floor(Math.min(MAX_ENTRIES - keys, keys ? ((MAX_FIELDS - spent) * keys) / spent : FIRST))
 
   const place = (key: string): number => {
-    let [low, high] = [0, order.length]
+    let [low, high] = [0, names.length]
     while (low < high) {
       const middle = (low + high) >> 1
-      if (byteOrder(order[middle], key) < 0) low = middle + 1
+      if (byteOrder(names[middle], key) < 0) low = middle + 1
       else high = middle
     }
     return low
@@ -97,140 +117,183 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   const complete = () => loaded() && cursor() === null
 
   /** It sorts past the keys read, and there are more. */
-  const unread = (key: string) => untrack(cursor) !== null && place(key) >= order.length
-  /** What a key holds now; null: it is not there. */
-  const put = (key: string, entry: Entry | null) => {
+  const unread = (key: string) => untrack(cursor) !== null && place(key) >= names.length
+  /** What a key holds at a place among the changes; null: it is not there. */
+  const put = (key: string, entry: Entry | null, at: number | null) => {
+    if (unread(key)) return
+    places.set(key, at ?? -1)
     if (!entry) {
-      if (byKey.delete(key)) order.splice(place(key), 1)
+      if (byKey.delete(key)) names.splice(place(key), 1)
+      if (places.size > 2 * MAX_ENTRIES) forgetGone()
       return
     }
-    if (!byKey.has(key)) {
-      if (unread(key)) return
-      order.splice(place(key), 0, key)
-    }
+    if (!byKey.has(key)) names.splice(place(key), 0, key)
     byKey.set(key, entry)
-    if (order.length <= MAX_ENTRIES) return
+    if (names.length <= MAX_ENTRIES) return
     // Keys keep coming: the last one goes back to what is not read.
-    byKey.delete(order.pop() as string)
-    setCursor(order[order.length - 1])
+    const last = names.pop() as string
+    byKey.delete(last)
+    places.delete(last)
+    setCursor(names[names.length - 1])
     setFull(true)
   }
-  /** `quiet`: a page already counted it. */
-  const apply = ({ type, key, before, after }: StateEvent, quiet = false) => {
-    const known = byKey.has(key)
-    const past = unread(key)
-    put(key, after === undefined ? null : kept({ key, value: after }))
-    if (quiet) return
-    if (after === undefined) {
-      // One not read yet: it was there if it held something, since deleting what is not there is told too.
-      if (known || before != null) setTotal((n) => Math.max(0, n - 1))
-    } else if (!known && (type === 'created' || !past)) setTotal((n) => n + 1)
+  /** A scope whose keys come and go all day would keep the place of each. */
+  const forgetGone = () => {
+    for (const [key, at] of places) {
+      if (byKey.has(key)) continue
+      places.delete(key)
+      readAt = Math.max(readAt, at)
+    }
   }
 
-  /** `again`: from the start, as far as it had read; what is on screen stays until then. Else the next page. */
-  const read = async (again: boolean) => {
+  /** The keys that came and went, by place: a count on its way may not have the last ones. */
+  let moves: { order: number; by: number }[] = []
+  let countedAt = -1
+  /** A key came or went since the store was asked how many they are. */
+  let moved = false
+  const recount = (keys: number, order: number | null) => {
+    moves = moves.filter((move) => order !== null && move.order > order)
+    countedAt = order ?? -1
+    setTotal(moves.reduce((n, move) => n + move.by, keys))
+  }
+  const tally = ({ type, key, before, order }: StateEvent) => {
+    // Deleting what is not there is told too, with nothing before it; a null says nothing either.
+    const went = type === 'deleted' && (before != null || byKey.get(key)?.value === null)
+    const came = type === 'created' || (order === null && type === 'updated' && !byKey.has(key) && !unread(key))
+    const by = came ? 1 : went ? -1 : 0
+    if (!by || (order !== null && order <= countedAt)) return
+    moved = true
+    if (order !== null) moves.push({ order, by })
+    // A count is asked for after these were heard, so it has them.
+    if (moves.length > MAX_MOVES) moves.shift()
+    setTotal((n) => Math.max(0, n + by))
+  }
+
+  const held = (value: Json | undefined, key: string): Entry | null =>
+    value === undefined ? null : kept({ key, value })
+  /** Whether a change begins where the key was. */
+  const follows = ({ key, before }: StateEvent): boolean => {
+    const known = byKey.get(key)
+    if (!known) return before === undefined
+    const was = held(before, key)
+    if (!was) return false
+    return known.omitted !== undefined || was.omitted !== undefined
+      ? known.omitted !== undefined && was.omitted !== undefined
+      : same(known.value, was.value)
+  }
+  /** Takes a change, unless a later one was. `replayed`: it was heard while a page was out, which may have it. */
+  const take = (event: StateEvent, replayed = false) => {
+    const { key, after, order } = event
+    if (unread(key)) return
+    const last = places.get(key) ?? readAt
+    const placed = order !== null && last >= 0
+    if (placed && order > last) {
+      put(key, held(after, key), order)
+      channel.doubts.settle(who, key)
+    } else if (placed) {
+      // Heard late, or its clock was set back.
+      if (!replayed && !precedes(order, last)) channel.doubts.doubt(who, key)
+    } else {
+      // As for one key (`useKey`); and what was heard meanwhile may be in the page or not.
+      if (replayed || !follows(event)) channel.doubts.doubt(who, key)
+      put(key, held(after, key), order)
+    }
+  }
+
+  /** `all`: from the start, as far as it had read; what is on screen stays until then. Else the next page. */
+  const read = async (all: boolean) => {
     const mine = ++run
+    again = all
+    clearTimeout(retry)
+    retry = undefined
     meanwhile = []
     setLoading(true)
     try {
-      const want = again ? Math.max(FIRST, order.length) : 1
-      const found: Entry[] = []
-      let [held, spent] = again ? [0, 0] : [order.length, fields]
-      let at = again ? null : untrack(cursor)
-      let keys = 0
+      const want = all ? Math.max(FIRST, names.length) : 1
+      const found: { entry: Entry; order: number | null }[] = []
+      let [held, spent] = all ? [0, 0] : [names.length, fields]
+      let at = all ? null : untrack(cursor)
+      let page: PageRead
+      let first: number | null = null
       do {
-        const limit = Math.max(1, Math.min(NEXT, again ? want - found.length : NEXT, held ? room(held, spent) : NEXT))
-        const page = await state.entries(scope, { cursor: at, limit })
+        const limit = Math.max(1, Math.min(NEXT, all ? want - found.length : NEXT, held ? room(held, spent) : NEXT))
+        page = await state.entries(scope, { cursor: at, limit })
         if (mine !== run) return
         for (const entry of page.entries.map(kept)) {
-          found.push(entry)
+          found.push({ entry, order: page.order })
           held++
           spent += weight(entry.value)
         }
         at = page.next
-        keys = page.total
+        first ??= page.order
       } while (at !== null && found.length < want && room(held, spent) > 0)
-      if (again) {
+      if (all) {
         byKey = new Map()
-        order = []
+        names = []
+        places = new Map()
+        readAt = first ?? -1
       }
-      for (const entry of found) {
-        if (!byKey.has(entry.key)) order.push(entry.key)
+      for (const { entry, order } of found) {
+        if (!byKey.has(entry.key)) names.push(entry.key)
         byKey.set(entry.key, entry)
+        places.set(entry.key, order ?? -1)
       }
       fields = spent
       setFull(at !== null && room(held, spent) <= 0)
       setCursor(at)
-      setTotal(keys)
-      for (const event of meanwhile) apply(event, true)
+      recount(page.total, page.order)
+      for (const event of meanwhile) take(event, true)
       show()
       if (!untrack(loaded)) setTable(shapeOf(untrack(entries)).table)
       setLoaded(true)
       setError(null)
+      failures = 0
     } catch (err) {
-      if (mine === run) setError(readable(err))
-      wantAll = false
+      if (mine === run) {
+        setError(readable(err))
+        // What is on screen is from before: it is read again, less and less often. The next page waits for the person.
+        if (all) retry = setTimeout(() => void read(true), Math.min(30_000, 1000 * 2 ** failures++))
+        else wantAll = false
+      }
     } finally {
       if (mine === run) {
         setLoading(false)
+        meanwhile = []
+        channel.doubts.go()
         if (wantAll) more()
       }
     }
   }
   const more = () => {
-    if (untrack(loading) || !untrack(loaded) || untrack(cursor) === null || untrack(full)) return
+    if (untrack(loading) || retry !== undefined || !untrack(loaded) || untrack(cursor) === null || untrack(full)) return
     void read(false)
   }
 
-  /**
-   * The keys whose last change did not begin where the one before ended: changes
-   * made together are heard in any order, so the store is asked what they hold.
-   */
-  const doubted = new Set<string>()
-  let doubtTimer: number | undefined
-  /** The keys the store is being asked for. */
-  let asking: readonly string[] = []
-  /** A key came or went since the store was asked how many they are. */
-  let moved = false
-  const doubtSoon = () => {
-    if (doubtTimer === undefined && doubted.size) doubtTimer = setTimeout(() => void settle(), 2 * SETTLE)
-  }
-  const settle = async () => {
-    const mine = run
-    const keys = [...doubted].slice(0, MAX_ASKED)
-    for (const key of keys) doubted.delete(key)
-    asking = keys
-    moved = false
-    try {
-      const [count, ...found] = await Promise.all([
-        // Past every key: only how many they are.
-        state.entries(scope, { cursor: '\u{10ffff}', limit: 1 }),
-        ...keys.map((key) => state.read(scope, key)),
-      ])
-      // A read of the whole that began since has them newer.
-      if (mine === run) {
-        keys.forEach((key, i) => {
-          // Heard of again: what came may be older.
-          if (!doubted.has(key)) put(key, found[i] && kept(found[i]))
-        })
-        if (!moved) setTotal(count.total)
+  /** The keys the store is being asked for, less the ones heard of since. */
+  let asked = new Set<string>()
+  const who: Doubter = {
+    scope: () => scope,
+    busy: () => untrack(loading),
+    asked(keys) {
+      asked = new Set(keys)
+      moved = false
+      return (page, sent) => {
+        const found = new Map(page.entries.map((entry) => [entry.key, entry]))
+        for (const key of sent) {
+          const last = places.get(key) ?? readAt
+          const newer = page.order === null || last < 0 ? null : page.order >= last
+          if (!asked.has(key) && !newer) {
+            if (newer === null) channel.doubts.doubt(who, key)
+            continue
+          }
+          const entry = found.get(key)
+          put(key, entry ? kept(entry) : null, page.order)
+        }
+        if (page.order !== null || !moved) recount(page.total, page.order)
+        else if (sent.length) channel.doubts.doubt(who, sent[0])
         showSoon()
       }
-    } catch {
-      // What was heard last stays.
-    }
-    asking = []
-    doubtTimer = undefined
-    doubtSoon()
-  }
-  const follows = ({ key, before }: StateEvent): boolean => {
-    const known = byKey.get(key)
-    if (!known) return before === undefined || unread(key)
-    if (before === undefined) return false
-    const was = kept({ key, value: before })
-    return known.omitted !== undefined || was.omitted !== undefined
-      ? known.omitted !== undefined && was.omitted !== undefined
-      : same(known.value, was.value)
+    },
   }
 
   createEffect(on(channel.epoch, (epoch) => epoch && void read(true)))
@@ -238,24 +301,21 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     channel.listen((event) => {
       if (event.scope !== scope) return
       if (untrack(loading)) meanwhile.push(event)
-      if (asking.includes(event.key) || !follows(event)) doubted.add(event.key)
-      if (event.type !== 'updated') moved = true
-      apply(event)
+      tally(event)
+      if (!untrack(loaded)) return
+      asked.delete(event.key)
+      take(event)
       showSoon()
-      doubtSoon()
     }),
   )
   onCleanup(() => {
     run++
     clearTimeout(showTimer)
-    clearTimeout(doubtTimer)
+    clearTimeout(retry)
+    channel.doubts.forget(who)
   })
 
-  const neighbours = createMemo(() => {
-    const found = new Neighbours()
-    for (const entry of entries()) if (entry.omitted === undefined) found.add(entry.value as Json, entry.key)
-    return found
-  })
+  const neighbours = createMemo(() => taughtBy(entries()))
   return {
     scope,
     entries,
@@ -263,6 +323,7 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     loaded,
     loading,
     error,
+    old: () => error() !== null && again && loaded(),
     complete,
     full,
     neighbours,
@@ -273,13 +334,33 @@ export function createScope(channel: Channel, scope: string): ScopeData {
       wantAll = true
       more()
     },
-    reload: () => void read(true),
+    retry: () => void read(again),
   }
 }
 
 // ── Shared by the pages ─────────────────────────────────────────────────────
 
 const open = new Map<string, { data: ScopeData; users: number; close: () => void }>()
+
+/**
+ * What the values of a scope teach about one of them: as the open page of the
+ * scope has them, else its first keys, read once. Whatever happens to them
+ * after changes nothing about the types, and is not followed.
+ */
+export function useNeighbours(scope: string): () => Neighbours {
+  if (open.has(scope)) return useScope(scope).neighbours
+  const [found, setFound] = createSignal(new Neighbours())
+  let read = false
+  createEffect(() => {
+    if (read || !pages.epoch()) return
+    read = true
+    state.entries(scope, { limit: FIRST }).then(
+      ({ entries }) => setFound(taughtBy(entries.map(kept))),
+      () => {}, // The types are guessed from the value alone.
+    )
+  })
+  return found
+}
 
 /** The scope's data while the caller is there; a page over another of the same scope reads nothing again. */
 export function useScope(scope: string): ScopeData {

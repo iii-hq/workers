@@ -18,7 +18,8 @@ import {
   withValueAt,
 } from '@iii-dev/native-ui'
 import { readable, state } from './api'
-import type { FeedRow } from './feed'
+import { idOf } from './doubts'
+import { type FeedRow, stands } from './feed'
 import { count, listed } from './format'
 import { at, hasUnsafeNumber, isOver, type Json, type Path, same } from './json'
 import { beat, feed, pages } from './live'
@@ -43,7 +44,6 @@ const [draftList, setDraftList] = createSignal<readonly Draft[]>([])
 /** The keys with changes not saved yet. */
 export { draftList }
 
-const idOf = (scope: string, key: string) => JSON.stringify([scope, key])
 function keep(scope: string, key: string, draft: Omit<Draft, 'scope' | 'key'> | null): void {
   const id = idOf(scope, key)
   if (draft) drafts.set(id, { scope, key, ...draft })
@@ -122,6 +122,8 @@ export interface Editor {
   revive(left: Json, whole: Json): void
   /** Its changes seen since the app began to watch, the newest first. */
   readonly writes: () => FeedRow[]
+  /** The last of them, and who made it as far as that is known: somebody else may have written since. */
+  readonly last: () => { row: FeedRow; by: string | null } | null
 }
 
 const open = new Map<string, { editor: Editor; users: number; close: () => void }>()
@@ -314,14 +316,14 @@ function createEditor(scope: string, key: string, saved: () => void): Editor {
       }
       case 'gone':
         setResult({ tone: 'alert', headline: 'It is no longer there, so nothing was saved' })
-        void value.reload()
+        value.reload()
         break
       case 'refused':
         setResult({ tone: 'alert', headline: 'Nothing was saved', detail: saved.why })
         break
       case 'failed':
         setResult({ tone: 'alert', headline: 'Nothing is known to be saved', detail: saved.why })
-        void value.reload()
+        value.reload()
     }
   }
 
@@ -343,15 +345,26 @@ function createEditor(scope: string, key: string, saved: () => void): Editor {
     }
   }
 
+  const writes = createMemo(() => {
+    beat()
+    held()
+    return feed.ofKey(scope, key)
+  })
+  /** Whether what a change left at its `i`th place is there now. */
+  const isLast = ({ change, order }: FeedRow, i: number): boolean => {
+    if (order !== null && order === value.place()) return true
+    const now = held()
+    return now.status !== 'large' && stands(change, i, now.status === 'ready' ? now.value : undefined)
+  }
   /** Who wrote those places last, as far as it was seen. */
   const writers = (places: readonly { path: Path }[]): string => {
-    const rows = feed.ofKey(scope, key)
     const found = new Set(
       places.map(({ path }) => {
-        for (const { change, writer } of rows) {
-          if (change.paths.some((changed) => meets(changed, path))) return writer
+        for (const row of writes()) {
+          const i = row.change.paths.findIndex((changed) => meets(changed, path))
+          if (i >= 0) return isLast(row, i) ? row.writer : null
           // It changed more than it says: maybe this one.
-          if (change.more || change.cut) return null
+          if (row.change.more || row.change.cut) return null
         }
         return null
       }),
@@ -507,9 +520,11 @@ function createEditor(scope: string, key: string, saved: () => void): Editor {
       })
     },
     revive: (left, whole) => revive(left, dirty() ? (mine() ?? whole) : whole),
-    writes: createMemo(() => {
-      beat()
-      return feed.ofKey(scope, key)
+    writes,
+    last: createMemo(() => {
+      const row = writes()[0]
+      if (!row) return null
+      return { row, by: row.writer && (row.change.paths.every((_, i) => isLast(row, i)) ? row.writer : 'somebody') }
     }),
   }
 }

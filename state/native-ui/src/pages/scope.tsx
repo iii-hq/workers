@@ -99,7 +99,7 @@ export function ScopePage() {
   return (
     <Page
       title={scope || '(no name)'}
-      subtitle={[line(), stale()].filter(Boolean).join(' · ')}
+      subtitle={[line(), stale() ?? (data.old() ? 'not live' : null)].filter(Boolean).join(' · ')}
       actions={
         <>
           <Show when={wide()}>
@@ -136,7 +136,7 @@ export function ScopePage() {
         when={data.loaded()}
         fallback={
           <Show when={data.error()} fallback={<Loading />}>
-            {(why) => <Failed what="The scope could not be read" why={why()} retry={data.reload} />}
+            {(why) => <Failed what="The scope could not be read" why={why()} retry={data.retry} />}
           </Show>
         }
       >

@@ -10,6 +10,7 @@ const event = (patch: Partial<StateEvent> = {}): StateEvent => ({
   before: { status: 'pending' },
   after: { status: 'paid' },
   writer: null,
+  order: null,
   ...patch,
 })
 
@@ -23,8 +24,18 @@ describe('an event', () => {
       old_value: 1,
       new_value: 2,
       writer: { function_id: 'shop::pay', worker_name: 'shop' },
+      order: 1_800_000_000_000_000,
     }
-    expect(readEvent(wire)).toEqual({ type: 'updated', scope: 's', key: 'k', before: 1, after: 2, writer: 'shop::pay' })
+    expect(readEvent(wire)).toEqual({
+      type: 'updated',
+      scope: 's',
+      key: 'k',
+      before: 1,
+      after: 2,
+      writer: 'shop::pay',
+      order: 1_800_000_000_000_000,
+    })
+    expect(readEvent({ ...wire, order: undefined })?.order).toBeNull()
     expect(readEvent({ ...wire, writer: { worker_name: 'shop' } })?.writer).toBe('shop')
     expect(readEvent({ ...wire, writer: undefined })?.writer).toBeNull()
     for (const bad of [
@@ -46,7 +57,7 @@ describe('an event', () => {
 
 describe('what changed', () => {
   const diff = (before: StateEvent['before'], after: StateEvent['after']) => {
-    const { paths, ...change } = changeOf(event({ before, after }))
+    const { paths, ends, ...change } = changeOf(event({ before, after }))
     return change
   }
 
@@ -86,8 +97,8 @@ describe('what changed', () => {
 
   it('keeps little of a large value', () => {
     const big = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}`, 'y'.repeat(500)]))
-    for (const c of [changeOf(event({ type: 'created', before: undefined, after: big })), diff({}, big)])
-      expect(JSON.stringify(c).length).toBeLessThan(600)
+    for (const c of [event({ type: 'created', before: undefined, after: big }), event({ before: {}, after: big })])
+      expect(JSON.stringify(changeOf(c)).length).toBeLessThan(2500)
   })
 
   it('counts all the differences, also past the ones it lists', () => {

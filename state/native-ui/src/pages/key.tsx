@@ -13,7 +13,7 @@ import {
 } from '@iii-dev/native-ui'
 import { useEditor } from '../editor'
 import { stale, useLive } from '../live'
-import { useScope } from '../scope'
+import { useNeighbours } from '../scope'
 import {
   copyValue,
   FIELDS,
@@ -33,7 +33,7 @@ export function KeyPage() {
   const scope = String(page.params.scope ?? '')
   const key = String(page.params.key ?? '')
   const editor = useEditor(scope, key)
-  const neighbours = useScope(scope)
+  const neighbours = useNeighbours(scope)
   const [as, setAs] = createSignal(editor.textError() === null ? FIELDS : JSON_TEXT)
   let more: NodeRef | undefined
   return (
@@ -61,7 +61,7 @@ export function KeyPage() {
             <Segmented testTag="as" compact options={['Fields', 'JSON']} selected={as()} onSelect={setAs} />
           </Row>
           <Notices editor={editor} />
-          <ValueBody editor={editor} neighbours={neighbours.neighbours()} as={as()} editable />
+          <ValueBody editor={editor} neighbours={neighbours()} as={as()} editable />
           <LastWrites editor={editor} />
           <WhoListens editor={editor} />
         </Column>

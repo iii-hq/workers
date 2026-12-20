@@ -68,8 +68,10 @@ function problem(saved: Saved, key: string): string | null {
         : `${key} was deleted while you changed it, and holds only what you changed. Open it to write it whole or to remove it.`
     case 'partly':
       return `${key}: ${saved.line}`
-    default:
+    case 'refused':
       return `${key} was not changed. ${saved.why}`
+    case 'failed':
+      return `Nothing is known to be saved in ${key}. ${saved.why}`
   }
 }
 
@@ -102,7 +104,7 @@ export function usePin(channel: Channel, pin: () => Pin | null) {
       const why = problem(saved, at.key)
       if (!why) return
       iii.ui.toast(why, 'error')
-      await value.reload()
+      value.reload()
     },
   }
 }

@@ -7,7 +7,7 @@
 
 import type { JsonObject } from '@iii-dev/native-ui'
 import { clip, count, plural } from './format'
-import { has, isObject, type Json, type Path, put } from './json'
+import { at, has, isObject, isOver, type Json, type Path, put, same } from './json'
 
 export type ChangeType = 'created' | 'updated' | 'deleted'
 
@@ -22,12 +22,14 @@ export interface StateEvent {
   after: Json | undefined
   /** The function that wrote it, else its worker. */
   writer: string | null
+  /** Its place among the store's changes, which are heard in any order; null: the worker does not say. */
+  order: number | null
 }
 
 /** An event read field by field; null when it is not one. */
 export function readEvent(payload: unknown): StateEvent | null {
   if (!isObject(payload)) return null
-  const { event_type, scope, key, writer } = payload
+  const { event_type, scope, key, writer, order } = payload
   const type = typeof event_type === 'string' && event_type.startsWith('state:') ? event_type.slice(6) : ''
   if (type !== 'created' && type !== 'updated' && type !== 'deleted') return null
   if (typeof scope !== 'string' || typeof key !== 'string') return null
@@ -40,6 +42,7 @@ export function readEvent(payload: unknown): StateEvent | null {
     before: type === 'created' ? undefined : (payload.old_value ?? null),
     after: type === 'deleted' ? undefined : (payload.new_value ?? null),
     writer: typeof by === 'string' && by ? by : null,
+    order: typeof order === 'number' ? order : null,
   }
 }
 
@@ -63,6 +66,15 @@ export interface Change {
   cut?: boolean
   /** The places that changed, the ones in `more` aside. */
   paths: Path[]
+  /** What each of them became, as JSON; undefined: nothing there; null: too long to keep. */
+  ends: (string | null | undefined)[]
+}
+
+const MAX_END = 1000
+
+function endOf(value: Json | undefined): string | null | undefined {
+  if (value === undefined) return undefined
+  return isOver(value, MAX_END, 100) ? null : JSON.stringify(value)
 }
 
 /**
@@ -135,29 +147,31 @@ export function changedPaths(
 /** The part of an event worth keeping: what its first changed fields were and are. */
 export function changeOf(event: StateEvent): Change {
   const { before, after } = event
-  if (event.type !== 'updated') return { before: small(before), after: small(after), more: 0, paths: [[]] }
+  if (event.type !== 'updated')
+    return { before: small(before), after: small(after), more: 0, paths: [[]], ends: [endOf(after)] }
   const { paths, total, cut } = changedPaths(before, after, MAX_FIELDS, MAX_COMPARED)
-  if (cut && !paths.length) return { before: undefined, after: undefined, more: 0, cut, paths }
+  const ends = paths.map((path) => endOf(at(after, path)))
+  if (cut && !paths.length) return { before: undefined, after: undefined, more: 0, cut, paths, ends }
   // Written again with the value it had: the host says "No change".
-  if (!paths.length) return { before: null, after: null, more: 0, paths }
+  if (!paths.length) return { before: null, after: null, more: 0, paths, ends }
   if (!paths[0].length) {
     const [was, is] = smallPair(before, after)
-    return { before: was, after: is, more: 0, paths }
+    return { before: was, after: is, more: 0, paths, ends }
   }
   const was: JsonObject = {}
   const is: JsonObject = {}
   for (const path of paths) {
-    const read = (from: Json | undefined) => path.reduce<Json | undefined>(stepInto, from)
-    const [a, b] = smallPair(read(before), read(after))
+    const [a, b] = smallPair(at(before, path), at(after, path))
     graft(was, path, a)
     graft(is, path, b)
   }
-  return { before: was, after: is, more: total - paths.length, paths, ...(cut ? { cut } : {}) }
+  return { before: was, after: is, more: total - paths.length, paths, ends, ...(cut ? { cut } : {}) }
 }
 
-function stepInto(at: Json | undefined, step: string | number): Json | undefined {
-  if (Array.isArray(at)) return typeof step === 'number' ? at[step] : undefined
-  return isObject(at) && has(at, String(step)) ? at[String(step)] : undefined
+/** Whether the `i`th place a change touched still holds, in `now`, what it left there: only then it is the last to have written it. */
+export function stands({ paths, ends }: Change, i: number, now: Json | undefined): boolean {
+  const end = ends[i]
+  return end !== null && same(at(now, paths[i]), end === undefined ? undefined : (JSON.parse(end) as Json))
 }
 
 /**
@@ -192,8 +206,24 @@ export interface FeedRow {
   at: number
   writer: string | null
   change: Change
+  /** Its place among the store's changes; null when the worker does not say. */
+  order: number | null
   /** Which stretch of watching it came in: between two of different ones the app was not watching. */
   watch: number
+}
+
+/** Microseconds a change may be heard after a later one. Past them, it is the clock that was set back. */
+const LATE = 10_000_000
+
+/** Whether a change happened before another one of the same store, going by their places. */
+export const precedes = (place: number, other: number): boolean => place < other && other - place < LATE
+
+/** Puts a change in a list, the newest first: under the later ones heard before it. */
+function insert(rows: FeedRow[], row: FeedRow): void {
+  let i = 0
+  const later = (other: FeedRow) => row.order !== null && other.order !== null && precedes(row.order, other.order)
+  while (i < rows.length && later(rows[i])) i++
+  rows.splice(i, 0, row)
 }
 
 /** Rows kept; older ones are dropped, and counted. */
@@ -303,7 +333,7 @@ export class Feed {
         if (start <= stretch - SCOPE_BARS * SCOPE_EVERY) pulse.stretches.delete(start)
     }
 
-    const { type, scope, key, writer } = event
+    const { type, scope, key, writer, order } = event
     const row: FeedRow = {
       id: this.nextId++,
       type,
@@ -312,18 +342,20 @@ export class Feed {
       at: now,
       writer,
       change: changeOf(event),
+      order,
       watch: this.watch,
     }
     if (this.stopped) {
-      this.held.unshift(row)
+      insert(this.held, row)
       this.heldCounts.set(scope, (this.heldCounts.get(scope) ?? 0) + 1)
       if (this.held.length > MAX_ROWS) this.held.length = MAX_ROWS
     } else this.show([row])
     return row
   }
 
+  /** `rows`: the newest first. */
   private show(rows: readonly FeedRow[]): void {
-    this.rows = [...rows, ...this.rows]
+    for (let i = rows.length - 1; i >= 0; i--) insert(this.rows, rows[i])
     if (this.rows.length > MAX_ROWS) {
       this.droppedRows += this.rows.length - MAX_ROWS
       this.rows.length = MAX_ROWS

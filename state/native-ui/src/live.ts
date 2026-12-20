@@ -8,6 +8,7 @@
 import { batch, createEffect, createSignal, iii, onCleanup } from '@iii-dev/native-ui'
 import { observe, readable, state } from './api'
 import { loadDevice } from './device'
+import { createDoubts, type Doubts } from './doubts'
 import { type Group, groupScopes, type Scope } from './families'
 import { Feed, type StateEvent } from './feed'
 
@@ -16,6 +17,8 @@ export interface Channel {
   /** Goes up each time changes begin to be heard: what was read before may be old. 0: not yet. */
   readonly epoch: () => number
   listen(heard: (event: StateEvent) => void): () => void
+  /** The keys heard of here that have to be asked for. */
+  readonly doubts: Doubts
 }
 
 // ── The pages' observer ─────────────────────────────────────────────────────
@@ -46,10 +49,14 @@ export const pages: Channel = {
     listeners.add(heard)
     return () => listeners.delete(heard)
   },
+  doubts: createDoubts(),
 }
 
-/** What a page says of itself while what it shows may be old; null while it listens, and before it first could. */
-export const stale = (): string | null => (!iii.env.online ? 'offline' : epoch() && !live() ? 'not live' : null)
+/** Every change is heard, and what is shown is what the store holds. */
+export const sure = (): boolean => live() && !pages.doubts.late()
+
+/** What a page says of itself while what it shows may be old; null while it is not, and before it first could be. */
+export const stale = (): string | null => (!iii.env.online ? 'offline' : epoch() && !sure() ? 'not live' : null)
 
 let beatTimer: number | undefined
 export function beatSoon(): void {
@@ -131,6 +138,7 @@ export function useChannel(only: () => { scope?: string; key?: string } | null):
       heard.add(hear)
       return () => heard.delete(hear)
     },
+    doubts: createDoubts(),
   }
 }
 
@@ -160,22 +168,28 @@ export async function loadScopes(): Promise<void> {
       setGroups(rows)
       setScopesError(null)
     })
+    failures = 0
   } catch (err) {
-    if (read === reads) setScopesError(readable(err))
+    if (read !== reads) return
+    setScopesError(readable(err))
+    failures++
+    scopesSoon()
   }
 }
 
-/** A key came or went: the counts are read again, at most every five seconds. */
+/** A key came or went: the counts are read again, at most every five seconds, and less often while they fail. */
 const EVERY = 5000
+const MAX_EVERY = 60_000
 let readAt = 0
+let failures = 0
 let scopesTimer: number | undefined
 function scopesSoon(): void {
   if (scopesTimer !== undefined) return
   scopesTimer = setTimeout(
     () => {
       scopesTimer = undefined
-      void loadScopes()
+      if (users) void loadScopes()
     },
-    Math.max(500, readAt + EVERY - Date.now()),
+    Math.max(500, readAt + Math.min(MAX_EVERY, EVERY * 2 ** failures) - Date.now()),
   )
 }

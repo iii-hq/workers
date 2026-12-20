@@ -1,8 +1,9 @@
 /** One key as it is now, and saving over it. */
 
-import { createEffect, createSignal, on, onCleanup } from '@iii-dev/native-ui'
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from '@iii-dev/native-ui'
 import { readable, state } from './api'
-import type { StateEvent } from './feed'
+import { type Doubter, idOf, writing } from './doubts'
+import { precedes } from './feed'
 import type { Size } from './format'
 import { type Json, same, sizeOver } from './json'
 import type { Channel } from './live'
@@ -41,98 +42,124 @@ const heldOf = (entry: Entry | null): Held =>
 
 export interface KeyValue {
   held: () => Held
-  /** Shows a value at once (a switch just flipped); the store's word comes after it. */
+  /** The place of the change that left what is held; null when it was read, or written here and not told yet. */
+  place: () => number | null
+  /** Shows what this app writes, or wrote, until the store tells. */
   show(value: Json): void
-  reload(): Promise<void>
+  /** What the store is known to hold, read again now. */
+  reload(): void
 }
+
+const heldAfter = (value: Json | undefined): Held => (value === undefined ? { status: 'gone' } : shown(value))
+const sameHeld = (a: Held, b: Held): boolean =>
+  a.status === b.status && (a.status !== 'ready' || b.status !== 'ready' || same(a.value, b.value))
+
+interface Known {
+  held: Held
+  /** Every change of the key up to this place is in it; null: the worker does not say. */
+  order: number | null
+  /** The place of the change that left it, when that one was heard. */
+  from: number | null
+}
+const NOTHING: Known = { held: { status: 'loading' }, order: -1, from: null }
 
 /**
- * Changes made within a few milliseconds of each other are heard in any order.
- * Whether one begins where the last one ended: else there is more to hear, or
- * it came late, and only the store knows what it holds.
+ * Follows one key: read each time changes begin to be heard, then kept by what
+ * is heard. Changes made together are heard in any order, so the last one by
+ * its place wins. Without places, a change is taken when it begins where the
+ * last one ended; else there is more to hear, or it came late, and the store
+ * is asked. null: follows none.
  */
-const follows = (event: StateEvent, now: Held): boolean => {
-  const was = event.before === undefined ? { status: 'gone' as const } : shown(event.before)
-  return was.status === now.status && (was.status !== 'ready' || now.status !== 'ready' || same(was.value, now.value))
-}
-/** How long to wait for the rest of a burst before asking the store, in ms. */
-export const SETTLE = 150
-
-/** Follows one key: read each time changes begin to be heard, then kept by what is heard. null: none. */
 export function useKey(channel: Channel, which: () => { scope: string; key: string } | null): KeyValue {
-  const [held, setHeld] = createSignal<Held>({ status: 'loading' })
-  /** Goes up with each change taken or shown: a read that began before it is old news. */
-  let version = 0
-
-  const reload = async () => {
-    const at = which()
-    if (!at) return
-    const mine = ++version
-    try {
-      const next = heldOf(await state.read(at.scope, at.key))
-      const now = held()
-      if (mine !== version || (next.status === 'ready' && now.status === 'ready' && same(next.value, now.value))) return
-      setHeld(next)
-    } catch (err) {
-      // What is on screen stays: it was true, and the page says it is not live.
-      if (mine === version && held().status !== 'ready') setHeld({ status: 'failed', why: readable(err) })
-    }
-  }
-
-  let timer: number | undefined
-  let asking = false
-  let again = false
-  /** Asks the store, once the burst is over and no write of this app is out. */
-  const doubt = () => {
-    again = true
-    if (timer !== undefined || asking) return
-    timer = setTimeout(async () => {
-      timer = undefined
-      asking = true
-      again = false
-      const at = which()
-      if (at) await tails.get(idOf(at.scope, at.key))
-      await reload()
-      asking = false
-      if (again) doubt()
-    }, SETTLE)
-  }
-  createEffect(
-    on(which, () => {
-      version++
-      setHeld({ status: 'loading' })
-    }),
-  )
-  createEffect(
-    on([which, channel.epoch], ([at, epoch]) => {
-      if (at && epoch) void reload()
-    }),
-  )
-  onCleanup(
-    channel.listen((event: StateEvent) => {
-      const at = which()
-      if (!at || event.scope !== at.scope || event.key !== at.key) return
-      const next = follows(event, held())
-      if (!next || asking) doubt()
-      if (!next) return
-      version++
-      setHeld(event.after === undefined ? { status: 'gone' } : shown(event.after))
-    }),
-  )
-  onCleanup(() => {
-    version++
-    again = false
-    clearTimeout(timer)
+  const at = createMemo(which, null, { equals: (a, b) => a?.scope === b?.scope && a?.key === b?.key })
+  const [known, setKnown] = createSignal(NOTHING)
+  const [mine, setMine] = createSignal<Json | undefined>(undefined)
+  const held = createMemo((): Held => {
+    const value = mine()
+    return value === undefined ? known().held : shown(value)
   })
+  /** Goes up with each change heard, and each value shown. */
+  let heard = 0
+  let wrote = 0
+
+  const know = (held: Held, order: number | null, from: number | null) => {
+    const now = known()
+    const still = sameHeld(held, now.held)
+    setKnown({ held: still ? now.held : held, order, from: from ?? (still ? now.from : null) })
+  }
+  /** Nothing of it is on screen yet: what the store said a moment ago is better. */
+  const blank = () => ['loading', 'failed'].includes(known().held.status)
+  const who: Doubter = {
+    scope: () => at()?.scope ?? '',
+    asked() {
+      const [heardThen, wroteThen] = [heard, wrote]
+      return (page, [key]) => {
+        if (key === undefined || key !== at()?.key) return
+        batch(() => {
+          // The write was over before the store was asked.
+          if (wrote === wroteThen) setMine(undefined)
+          const { order } = known()
+          const older = page.order === null || order === null ? null : page.order < order
+          // With nothing heard since, what it says is the newest, also by a clock set back.
+          if (heard !== heardThen && older !== false) {
+            if (older) return
+            doubt()
+            if (!blank()) return
+          }
+          know(heldOf(page.entries.find((entry) => entry.key === key) ?? null), page.order, null)
+        })
+      }
+    },
+    failed(why) {
+      // What is on screen stays: it was true, and the page says it is not live.
+      if (blank()) setKnown({ ...NOTHING, held: { status: 'failed', why } })
+    },
+  }
+  const doubt = (now = false) => {
+    const key = at()?.key
+    if (key !== undefined) channel.doubts.doubt(who, key, now)
+  }
+  createEffect(
+    on(at, () => {
+      batch(() => {
+        setKnown(NOTHING)
+        setMine(undefined)
+      })
+      onCleanup(() => channel.doubts.forget(who))
+    }),
+  )
+  createEffect(on([at, channel.epoch], ([now, epoch]) => now && epoch && doubt(true)))
+  onCleanup(
+    channel.listen((event) => {
+      const now = at()
+      if (!now || event.scope !== now.scope || event.key !== now.key) return
+      heard++
+      const { held: before, order } = known()
+      const newer = event.order === null || order === null ? null : event.order > order
+      const takes = newer ?? sameHeld(heldAfter(event.before), before)
+      batch(() => {
+        // What was written here is in the store, and what is known is as new: from now on that speaks.
+        if ((takes || newer !== null) && event.after !== undefined && same(event.after, mine())) setMine(undefined)
+        if (takes) know(heldAfter(event.after), event.order, event.order)
+        else if (event.order === null || order === null || !precedes(event.order, order)) return doubt()
+        if (newer && mine() === undefined) channel.doubts.settle(who, now.key)
+      })
+    }),
+  )
   return {
     held,
+    place: () => (mine() === undefined ? known().from : null),
     show(value) {
-      version++
-      // Somebody may have written over it, and been heard already.
+      const now = untrack(held)
+      if (now.status === 'ready' && same(now.value, value)) return
+      wrote++
+      setMine(() => value)
       doubt()
-      setHeld({ status: 'ready', value })
     },
-    reload,
+    reload() {
+      setMine(undefined)
+      doubt(true)
+    },
   }
 }
 
@@ -147,14 +174,14 @@ export type Saved =
 /** Comparing a wide value takes a part of a step: what comes after it begins another. */
 const pause = () => new Promise<void>((go) => setTimeout(go, 0))
 
-/** The writes of one key go one after the other: a second tap must not overtake the first. */
-const tails = new Map<string, Promise<unknown>>()
-const idOf = (scope: string, key: string) => JSON.stringify([scope, key])
-
-/** Saves `mine`, made from `base`, over whatever the key holds now. Never throws. */
+/**
+ * Saves `mine`, made from `base`, over whatever the key holds now. Never
+ * throws. The writes of one key go one after the other: a second tap must not
+ * overtake the first.
+ */
 export function save(scope: string, key: string, base: Json, mine: Json): Promise<Saved> {
   const id = idOf(scope, key)
-  const job = (tails.get(id) ?? Promise.resolve()).then(async (): Promise<Saved> => {
+  const job = (writing.get(id) ?? Promise.resolve()).then(async (): Promise<Saved> => {
     try {
       const entry = await state.read(scope, key)
       if (entry && heldOf(entry).status === 'large')
@@ -171,9 +198,9 @@ export function save(scope: string, key: string, base: Json, mine: Json): Promis
       return { kind: 'failed', why: readable(err) }
     }
   })
-  tails.set(id, job)
+  writing.set(id, job)
   void job.then(() => {
-    if (tails.get(id) === job) tails.delete(id)
+    if (writing.get(id) === job) writing.delete(id)
   })
   return job
 }

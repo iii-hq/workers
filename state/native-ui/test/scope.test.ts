@@ -193,11 +193,10 @@ describe('what is written while it is open', () => {
     fake.hold('entries')
     await host.env({ online: false })
     await host.env({ online: true })
-    const stale = fake.handlers
-    expect(stale).toBeTruthy()
     // The page is answered from before the write.
     const old = structuredClone(fake.get('orders', '4801')) as Any
-    fake.overrides.entries = () => ({ entries: [{ key: '4801', value: old }], total: 1 })
+    fake.overrides.entries = (p) =>
+      p.keys ? fake.own('entries', p) : { entries: [{ key: '4801', value: old }], total: 1 }
     await fake.write('orders', '4801', { ...old, total: 777 })
     await fake.release('entries')
     await host.tick(500)

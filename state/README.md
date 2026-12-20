@@ -188,8 +188,9 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   Scopes a machine names (`session-<uuid>`) are one row with a count. In a wide
   window the scopes, the keys and the value stand side by side.
 - **Live**: every write as it happens: the field that changed, before and after,
-  and the function that wrote it. A pause holds the list and counts what
-  arrives. The app has no history: it says when it began to watch.
+  and the function that wrote it, in the order the store made them. A pause
+  holds the list and counts what arrives. The app has no history: it says when
+  it began to watch.
 - **A scope**: a table with a summary per column when at least 80 % of its
   values are objects that share their fields, else a list. It reads up to 2,000
   keys and says how many of the scope that is. A search looks at the keys and at
@@ -199,9 +200,11 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   it is open, kept while the app runs. A save writes only the fields that
   changed, with `state::update`; when somebody changed the same field meanwhile
   it stops and shows both values, and when the store changed anything besides
-  the edit it says what. A value over about 500 KB or 3,000 fields is not shown,
-  and a number past 2^53 is shown as rounded and never written back. Beside it,
-  who listens to the key, and who only may.
+  the edit it says what. A value of more than 3,000 fields is shown as JSON, to
+  read; one over about 500 KB or 10,000 fields is not shown. A number past 2^53
+  is shown as rounded and never written back. Beside it, who wrote it last, when
+  what that write left is still there, and who listens to the key, and who only
+  may.
 - **Turning a switch on** asks first when a function reacts to the key, or may,
   and says how many; or when the person marked the pin to always ask. When the
   worker cannot tell who listens, only the mark asks, and nothing is claimed.
@@ -211,6 +214,15 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   it shows none. The first one is told its key by the pin's number, which does
   not change when pins move and is not given to another key: after an unpin the
   widget says so.
+
+What is on screen follows the events: of each key, the change with the greatest
+`order` wins, whatever order they are heard in, and nothing is read again. The
+store is asked again after a disconnection, for a key this app wrote until its
+event comes, and, on a Redis whose user may not read the clock, for the keys
+whose events do not follow one another. The questions go together, in one call a
+second at most and a tenth of the time; one that fails is repeated with a
+growing pause, and while a key is in doubt for more than three seconds the page
+says it is not live.
 
 Pins, the view of each scope and hidden columns are kept on the device, by
 name; values never are.

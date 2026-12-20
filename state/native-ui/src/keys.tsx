@@ -56,7 +56,7 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
       when={props.data.loaded()}
       fallback={
         <Show when={props.data.error()} fallback={<Loading />}>
-          {(why) => <Failed what="The keys could not be read" why={why()} retry={props.data.reload} />}
+          {(why) => <Failed what="The keys could not be read" why={why()} retry={props.data.retry} />}
         </Show>
       }
     >
@@ -114,7 +114,8 @@ export function Rest(props: { data: ScopeData; search: Search; count?: boolean }
   const line = () => {
     const { data, search } = props
     const read = data.entries().length
-    if (data.error()) return `The rest could not be read. ${data.error()}`
+    if (data.error())
+      return `${data.old() ? 'It' : 'The rest'} could not be read${data.old() ? ' again' : ''}. ${data.error()}`
     if (search.asked()) {
       const found = search.found().length
       const of = data.complete() ? `${count(found)} of ${plural(read, 'key')}` : `${count(found)} found`
@@ -135,11 +136,7 @@ export function Rest(props: { data: ScopeData; search: Search; count?: boolean }
       </Text>
       <Show when={props.data.error()}>
         <Row>
-          <Button
-            testTag="rest-retry"
-            small
-            onPress={() => (props.data.complete() ? props.data.reload() : props.data.more())}
-          >
+          <Button testTag="rest-retry" small onPress={props.data.retry}>
             Try again
           </Button>
         </Row>

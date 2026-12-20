@@ -125,9 +125,7 @@ function Missing(props: { editor: Editor }) {
     <Show when={held().status !== 'loading'} fallback={<Loading />}>
       <Show
         when={why() === null}
-        fallback={
-          <Failed what="It could not be read" why={why() ?? ''} retry={() => void props.editor.value.reload()} />
-        }
+        fallback={<Failed what="It could not be read" why={why() ?? ''} retry={() => props.editor.value.reload()} />}
       >
         <Show
           when={size()}
@@ -342,20 +340,19 @@ function Conflicts(props: {
 
 /** `Written by checkout::confirm`, as far as it was seen. */
 export function WrittenBy(props: { editor: Editor }) {
-  const last = () => props.editor.writes()[0]
   return (
-    <Show when={last()}>
-      {(row) => (
+    <Show when={props.editor.last()}>
+      {(last) => (
         <Column testTag="written" weight={1}>
           <Row gap={4}>
             <Text role="small" tone="secondary">
-              {row().type === 'deleted' ? 'Deleted' : 'Written'}
+              {last().row.type === 'deleted' ? 'Deleted' : 'Written'}
             </Text>
-            <Timestamp at={row().at} style="relative" role="small" tone="secondary" />
+            <Timestamp at={last().row.at} style="relative" role="small" tone="secondary" />
           </Row>
-          <Show when={row().writer}>
+          <Show when={last().by}>
             <Text role="small" tone="secondary" maxLines={1} overflow="middle">
-              {`by ${row().writer}`}
+              {`by ${last().by}`}
             </Text>
           </Show>
         </Column>

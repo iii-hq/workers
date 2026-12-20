@@ -26,7 +26,7 @@ import {
 } from '@iii-dev/native-ui'
 import { count, plural } from '../format'
 import { KeysList } from '../keys'
-import { beat, feed, groups, live, loadScopes, MAX_GROUPED, scopes, scopesError, useLive } from '../live'
+import { beat, feed, groups, live, loadScopes, MAX_GROUPED, scopes, scopesError, stale, useLive } from '../live'
 import { go } from '../nav'
 import { Overview } from '../overview'
 import { KeyPanel } from '../panel'
@@ -79,7 +79,7 @@ export function RootPage() {
   const wide = () => iii.env.windowClass === 'wide'
   const subtitle = () => {
     const list = scopes()
-    const now = live() ? 'live' : iii.env.online ? 'not live' : 'offline'
+    const now = stale() ?? (scopesError() ? 'not live' : live() ? 'live' : 'not live')
     return list ? [plural(list.length, 'scope'), ...(wide() ? [plural(tally(), 'key')] : []), now].join(' · ') : now
   }
   const search = () => go('search')
