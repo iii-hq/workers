@@ -1635,6 +1635,14 @@ fn approval_ids(attention_id: &str) -> Option<(String, String)> {
     Some((session.to_owned(), call.to_owned()))
 }
 
+/// What the observer of `session::on-message-added` hands over: only that it fired matters.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct MessageAdded {}
+
+/// The wake's answer: nothing.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct Woken {}
+
 /// `control-plane::federation::chat_keys`, `control-plane::on-chat-frames` and the private
 /// target of the observer that wakes the watcher.
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
@@ -1653,9 +1661,9 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
     let wake = ctx.clone();
     iii.register_function(
         WAKE,
-        RegisterFunction::new(move |_: Value| {
+        RegisterFunction::new(move |_: MessageAdded| {
             wake.chat.wake();
-            Ok::<_, Error>(json!({}))
+            Ok::<_, Error>(Woken {})
         })
         .description("A message was added to a session someone watches.")
         .private(),
