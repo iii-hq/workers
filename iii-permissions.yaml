@@ -534,6 +534,8 @@ rules:
   - state::list
   - state::entries
   - state::scopes
+  # Who observes a key: part of what engine::observers::list tells (below).
+  - state::watchers
   - router::models::list
   - router::models::get
   - router::models::budget

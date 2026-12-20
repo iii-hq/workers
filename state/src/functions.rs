@@ -21,8 +21,9 @@ use crate::structs::{
     StateDeleteInput, StateEntriesInput, StateEventData, StateEventType, StateGetGroupInput,
     StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult, StateScope,
     StateScopeOption, StateScopeOptionsResult, StateScopesInput, StateScopesResult, StateSetInput,
-    StateUpdateInput, StateWriter,
+    StateUpdateInput, StateWatchersInput, StateWatchersResult, StateWriter,
 };
+use crate::watchers;
 
 pub type ConfigCell = Arc<RwLock<Arc<StateConfig>>>;
 
@@ -391,7 +392,7 @@ fn json_value_or_null_schema(title: &str, description: &str) -> Value {
     })
 }
 
-fn event(
+pub(crate) fn event(
     event_type: StateEventType,
     scope: String,
     key: String,
@@ -781,6 +782,35 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 }
             })
             .description("List every state scope with how many keys it holds, in one call"),
+        );
+    }
+
+    // state::watchers: who a write of a key reaches. The native app cannot call
+    // the engine, which is who knows.
+    {
+        let ctx = ctx.clone();
+        let engine = iii.clone();
+        iii.register_function(
+            "state::watchers",
+            RegisterFunction::new_async(move |input: StateWatchersInput| {
+                let ctx = ctx.clone();
+                let engine = engine.clone();
+                async move {
+                    reject_reserved_scope(&ctx.private, &input.scope)?;
+                    // A change that is never told reaches nobody.
+                    if !ctx.snapshot().await.events_enabled.unwrap_or(true) {
+                        return Ok(StateWatchersResult::default());
+                    }
+                    watchers::watchers(&engine, &input.scope, input.key.as_deref()).await
+                }
+            })
+            .description(
+                "Who reacts when a key changes: the functions that observe state::on-changed \
+                 with filters that a write of this key meets (of any key of the scope, without \
+                 `key`). `exact` is false for one that only may react, because that depends on \
+                 what is written, by whom, or on a condition it checks itself. Leaves out \
+                 open screens and observers that are not delivering.",
+            ),
         );
     }
 

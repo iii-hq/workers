@@ -170,6 +170,41 @@ pub struct StateScopeOptionsResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StateWatchersInput {
+    /// Namespace of the key.
+    pub scope: String,
+    /// The key. Omit it for whoever listens to any key of the scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// A function that observes the changes of a key.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct StateWatcher {
+    /// The function its observer calls. For an agent's observer
+    /// (`harness::observe`) this is always `harness::observer::deliver`.
+    pub target: String,
+    /// The worker that observes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// What to call it where `target` says nothing to a person: an agent's
+    /// observer. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether every write of the key reaches it. False when that depends on
+    /// what is written or by whom, or on conditions only the harness knows.
+    pub exact: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+pub struct StateWatchersResult {
+    /// One per function, the ones every write reaches first: at most 100.
+    pub watchers: Vec<StateWatcher>,
+    /// How many there are, those past the 100 included.
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub enum StateEventType {
     #[serde(rename = "state:created")]
     Created,

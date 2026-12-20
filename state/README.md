@@ -54,6 +54,7 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::list_groups` | `{}` | `{ groups }` — sorted, deduplicated scope names | — |
 | `state::entries` | `{ scope, cursor?, limit?, prefix? }` — `cursor` is the previous page's `next_cursor`; `limit` defaults to 100, at most 500; `prefix` selects the keys that start with it | `{ entries: [{ key, value }], next_cursor?, total }` — one page in byte order of the keys (see [Reading a scope](#reading-a-scope)) | — |
 | `state::scopes` | `{}` | `{ scopes: [{ name, keys }] }` — every scope with its number of keys, sorted by name | — |
+| `state::watchers` | `{ scope, key? }` — without `key`, whoever listens to any key of the scope | `{ watchers: [{ target, worker?, label?, exact }], total }` — the functions a write would reach, at most 100 (see [Who reacts to a key](#who-reacts-to-a-key)) | — |
 | `state::scope-options` | `{}` | `{ options: [{ value, label, detail }] }` — the 64 scopes with the most keys, as the options of a widget's parameter (internal; see [Native app](#native-app)) | — |
 | `state::ui-content` | `{ path }` | `{ content, content_type }` — content function for the injected console UI (internal; see [Console UI](#console-ui)) | — |
 | `state::native-ui` | `{ path }` | `{ content, hash, size }` — the bundle of the app for the iii app (internal; see [Native app](#native-app)) | — |
@@ -79,6 +80,35 @@ group listings, and never emit their bookkeeping writes as state events.
   `{ key, value: null, omitted_bytes }`.
 - `next_cursor` is absent on the last page. `total` counts the scope's keys
   now, or those that match `prefix`.
+
+### Who reacts to a key
+
+`state::watchers` answers which functions a write of a key reaches, before it is
+written. It asks the engine who observes `state::on-changed` and evaluates
+their filters with the code that decides the deliveries:
+
+- `exact: true`: every write of the key reaches it. `exact: false`: it may
+  react, because that depends on the write (a filter on `input.new_value.*`,
+  `input.old_value.*`, `input.writer.*`, `caller.*` or a single
+  `input.event_type`) or, without `key`, on which key it is. A function whose
+  filter cannot match is not listed.
+- One row per function: two observers of one target, or two replicas of its
+  worker, are one. The exact ones come first. `total` counts past the 100 rows.
+- `worker` is the worker that observes, when the engine knows its name.
+- An agent's observer (`harness::observe`) always has the target
+  `harness::observer::deliver`, whatever it does in its chat. Its row says
+  `label: "An agent in a chat"`, one per observer, and is never `exact`: the
+  conditions an agent declares run in the harness, after the delivery. Which
+  chat it is, the engine does not say.
+- Left out: observers that are not delivering (suspended, pending, refused,
+  disposed), and open screens, which show a value and do not react to it: the
+  ADE's tabs and the iii app (targets under `iii::` and `iii-desktop::`).
+- With `events_enabled: false` nobody reacts, so the list is empty.
+
+It tells the names of functions and workers, never the filters, which may quote
+values. Allow it to whoever may call `engine::observers::list`: the worker asks
+for itself, so an RBAC session's own limits on that list do not apply here.
+`WATCHERS_ERROR` when the engine does not answer.
 
 ## Console UI
 

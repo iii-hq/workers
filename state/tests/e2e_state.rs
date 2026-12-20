@@ -654,6 +654,171 @@ async fn filters_select_events_by_key_and_event_type() {
     iii.shutdown_async().await;
 }
 
+/// The rows of `state::watchers` whose target is this test's, as
+/// `(target without the prefix, exact)`: the engine may hold observers of
+/// others, which an unfiltered one makes everybody's.
+async fn watchers_of(iii: &IIIClient, prefix: &str, payload: Value) -> Vec<(String, bool)> {
+    let answer = call(iii, "state::watchers", payload)
+        .await
+        .expect("state::watchers");
+    let rows = answer["watchers"].as_array().expect("watchers array");
+    assert_eq!(answer["total"], rows.len(), "{answer}");
+    rows.iter()
+        .filter_map(|row| {
+            let target = row["target"].as_str()?.strip_prefix(prefix)?;
+            Some((target.to_string(), row["exact"].as_bool()?))
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[serial]
+async fn watchers_tell_who_a_write_reaches() {
+    let Some(iii) = engine::connect_fresh().await else {
+        return;
+    };
+    let boot = iii_state::boot::start(iii.clone(), in_memory_config())
+        .await
+        .expect("state worker should boot");
+    // Somebody else's worker, whose functions observe the store.
+    let shop = unique("e2e-shop");
+    let Some(other) = engine::connect_fresh_named(&shop).await else {
+        return;
+    };
+    let scope = unique("orders");
+    let prefix = format!("{shop}::");
+    let here = json!({"$eq": scope});
+
+    let mut sinks = Vec::new();
+    let mut observers = Vec::new();
+    for (name, filters) in [
+        ("every", json!({"input.scope": here})),
+        (
+            "key",
+            json!({"input.scope": here, "input.key": {"$eq": "4821"}}),
+        ),
+        (
+            "paid",
+            json!({"input.scope": here, "input.new_value.status": {"$eq": "paid"}}),
+        ),
+        (
+            "deleted",
+            json!({"input.scope": here, "input.event_type": {"$eq": "state:deleted"}}),
+        ),
+        (
+            "elsewhere",
+            json!({"input.scope": {"$eq": format!("{scope}-not")}}),
+        ),
+    ] {
+        let target = format!("{prefix}{name}");
+        sinks.push((name, event_sink(&other, &target)));
+        observers.push((name, observe_changes(&other, filters, &target).await));
+    }
+    // An open page of the ADE, and an agent.
+    let screen = format!("iii::state-ui::events::{shop}");
+    let _screen_rx = event_sink(&other, &screen);
+    let _screen = observe_changes(&other, json!({"input.scope": here}), &screen).await;
+    let agent = "harness::observer::deliver";
+    let _agent_rx = event_sink(&other, agent);
+    let _agent = observe_changes(&other, json!({"input.scope": here}), agent).await;
+
+    let answer = call(
+        &iii,
+        "state::watchers",
+        json!({"scope": scope, "key": "4821"}),
+    )
+    .await
+    .expect("state::watchers");
+    let row = |target: &str| {
+        answer["watchers"]
+            .as_array()
+            .expect("watchers array")
+            .iter()
+            .find(|row| row["target"] == target)
+            .cloned()
+    };
+    assert_eq!(
+        row(&format!("{prefix}key")),
+        Some(json!({"target": format!("{prefix}key"), "worker": shop, "exact": true}))
+    );
+    assert_eq!(
+        row(agent),
+        Some(json!({
+            "target": agent, "worker": shop, "label": "An agent in a chat", "exact": false,
+        }))
+    );
+    assert_eq!(row(&screen), None, "an open screen reacts to nothing");
+
+    let rows = |rows: &[(&str, bool)]| -> Vec<(String, bool)> {
+        rows.iter()
+            .map(|(name, exact)| (name.to_string(), *exact))
+            .collect()
+    };
+    let ask = |key: &str| json!({"scope": scope, "key": key});
+    assert_eq!(
+        watchers_of(&iii, &prefix, ask("4821")).await,
+        rows(&[
+            ("every", true),
+            ("key", true),
+            ("deleted", false),
+            ("paid", false)
+        ]),
+    );
+    assert_eq!(
+        watchers_of(&iii, &prefix, ask("9")).await,
+        rows(&[("every", true), ("deleted", false), ("paid", false)]),
+    );
+    assert_eq!(
+        watchers_of(&iii, &prefix, json!({"scope": scope})).await,
+        rows(&[
+            ("every", true),
+            ("deleted", false),
+            ("key", false),
+            ("paid", false)
+        ]),
+        "without a key, the one of a single key only may react"
+    );
+
+    // What was said is what iii delivers.
+    call(
+        &iii,
+        "state::set",
+        json!({"scope": scope, "key": "4821", "value": {"status": "paid"}}),
+    )
+    .await
+    .expect("set");
+    for (name, rx) in &mut sinks {
+        let delivered = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .is_ok();
+        assert_eq!(delivered, ["every", "key", "paid"].contains(name), "{name}");
+    }
+
+    // Disposed, it listens no more; and neither does a worker that left.
+    let (_, every) = observers.remove(0);
+    every.dispose().await.expect("dispose");
+    assert_eq!(
+        watchers_of(&iii, &prefix, ask("4821")).await,
+        rows(&[("key", true), ("deleted", false), ("paid", false)]),
+    );
+    other.shutdown_async().await;
+    let mut left = Vec::new();
+    for _ in 0..40 {
+        left = watchers_of(&iii, &prefix, ask("4821")).await;
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(left, rows(&[]), "a worker that left reacts to nothing");
+
+    let ledger = iii_state::functions::CLAIMS_SCOPE;
+    expect_reserved(&iii, "state::watchers", json!({"scope": ledger})).await;
+
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+}
+
 #[tokio::test]
 #[serial]
 async fn max_value_bytes_rejects_oversized_set() {
@@ -739,6 +904,14 @@ async fn max_value_bytes_rejects_oversized_set() {
     .await
     .expect("configuration::set events_enabled=false");
     wait_for_events_enabled(&boot.config, Some(false)).await;
+    let watchers = call(&iii, "state::watchers", json!({"scope": scope}))
+        .await
+        .expect("watchers while events are disabled");
+    assert_eq!(
+        watchers,
+        json!({"watchers": [], "total": 0}),
+        "a change that is never told reaches nobody"
+    );
 
     call(
         &iii,
@@ -1087,6 +1260,8 @@ async fn claim_namespace_lifecycle() {
     .await;
     expect_reserved(&iii, "state::list", json!({"scope": private_scope})).await;
     expect_reserved(&iii, "state::entries", json!({"scope": private_scope})).await;
+    // Nor is it told that somebody tried to listen to it.
+    expect_reserved(&iii, "state::watchers", json!({"scope": private_scope})).await;
     expect_reserved(
         &iii,
         "state::compare-and-set",

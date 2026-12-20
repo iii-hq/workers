@@ -13,5 +13,6 @@ pub mod store;
 pub mod structs;
 pub mod ui;
 pub mod update_ops;
+pub mod watchers;
 
 mod json_budget;
