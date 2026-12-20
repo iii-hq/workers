@@ -270,43 +270,40 @@ function, the worker builds no event.
 ## Attention channel
 
 The worker is also a channel for what needs the person (the control plane's
-"needs you"): `email::attention::deliver` and `email::attention::withdraw`,
-which answer only the control plane (the worker that registers
-`control-plane::status`). The control plane decides when to deliver, what goes
-and who may answer; the worker transports and says who answered.
+"needs you"): `email::attention::deliver`, `email::attention::withdraw` and
+`email::attention::status`, which answer only the control plane (the worker
+that registers `control-plane::status`). The control plane decides when to
+deliver and what goes; the worker transports. Every project goes to the
+channel and anybody who answers a delivery is accepted.
 
 The channel uses the first account (by name) that has both `smtp` and `imap`
-with `provider: imap`.
+with `provider: imap`. Its manifest `pairing` is `config`: the worker calls
+`control-plane::channels::pair` with that account's address (id and label) at
+start and whenever the configuration changes, and the newest call wins. There
+is no pairing code.
 
-- **Delivery.** A mail to the paired address whose `Message-ID` is
+- **Delivery.** A mail to that address whose `Message-ID` is
   `<{item_ref}.iii@{domain of the account's from}>`; the subject and body hold
   the machine, the project, the kind and, for an approval, the function id.
-  A question's text and options go only when the control plane sends them
-  (level `answer`); the options are lettered (`A.`, `B.`, ...). At level
-  `notify` a question reads "... asks you something. Answer it on <machine> or
-  in iii cloud." `email::attention::status` returns `{ready, account}`, the
-  address mail is sent from.
-- **Answer.** Reply to the delivery. The first non-quoted line of the text
-  body is `approve` or `deny` for an approval. For a question, a letter (`A`,
-  `B`, ...) is sent as `option_index` and the control plane maps it to the
-  option; anything else is sent as your own text. The worker reports `verified` only when the provider's
-  `Authentication-Results` says `dkim=pass` aligned with the `From` domain
-  **and** `In-Reply-To` is the `Message-ID` of a delivery. That the `From` is
-  the paired address is the control plane's check.
-- **Pairing.** Mail the account a message with the code (`iii-XXXX-XXXX`),
-  from the address to pair. It needs the same DKIM proof as an answer. The
-  Console shows the address masked (`a***@example.org`).
+  A question always carries its text and its lettered options (`A.`, `B.`, ...).
+  `email::attention::status` returns `{ready, account}`, the address mail is
+  sent from.
+- **Answer.** Reply to the delivery; `In-Reply-To` names the item. The first
+  non-quoted line of the text body is `approve` or `deny` for an approval. For
+  a question, a letter (`A`, `B`, ...) is sent as `option_index` and the control
+  plane maps it to the option; anything else is sent as your own text. Anybody
+  who replies is accepted. The worker sends `sender {id, verified, label}`
+  (the `From` address; `verified` is true when the provider's
+  `Authentication-Results` says `dkim=pass` aligned with the `From` domain, for
+  the record only).
 - **Withdraw.** A sent mail cannot be taken back, and a closing mail is noise,
   so nothing is sent (a person who answered by mail already got "Your answer was
-  applied."). A later reply is told where the item was resolved. The worker remembers the last 256
-  deliveries and outcomes in memory only.
+  applied."). A later reply is told where the item was resolved. The worker
+  remembers the last 256 deliveries and outcomes in memory only.
 
-The worker sends a short answer (applied, not applied, already resolved, or
-the pairing result) only to an address that proved it wrote the mail, so a
-forged `From` never receives anything. A refusal never names the item and
-always reads "Only the owner of this machine can answer. Nothing was approved."
-(except "Turn on answers for this channel on <machine>: Activity › Sharing ›
-Channels." when answers are off).
+The worker sends a short answer to whoever replied: applied, already resolved,
+"That answer does not fit this item. Nothing was changed." or "That could not
+be applied. Try again." A refusal never names the item.
 
 ## Local development & testing
 

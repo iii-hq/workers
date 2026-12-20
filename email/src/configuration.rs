@@ -43,6 +43,8 @@ pub struct AppState {
     pub idle: Arc<Mutex<Vec<JoinHandle<()>>>>,
     pub reload_lock: Arc<Mutex<()>>,
     pub reload_status: Arc<RwLock<ReloadStatus>>,
+    /// The attention channel, told whenever the configuration changes.
+    pub attention: Arc<std::sync::OnceLock<Arc<crate::attention::Attention>>>,
 }
 
 impl AppState {
@@ -55,6 +57,7 @@ impl AppState {
             idle: Arc::new(Mutex::new(Vec::new())),
             reload_lock: Arc::new(Mutex::new(())),
             reload_status: Arc::new(RwLock::new(ReloadStatus::default())),
+            attention: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -223,12 +226,24 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
     }
 }
 
+/// Tells the control plane where the attention channel sends, now that the
+/// configuration changed.
+fn announce_channel(state: &AppState) {
+    if let Some(attention) = state.attention.get() {
+        let attention = attention.clone();
+        tokio::spawn(async move {
+            attention.announce().await;
+        });
+    }
+}
+
 pub async fn apply_config(state: &AppState, cfg: WorkerConfig) -> Result<(), String> {
     cfg.validate()?;
     let structural = state.snapshot().await.boot_signature() != cfg.boot_signature();
     let next = Arc::new(cfg);
     if !structural {
         *state.cell.write().await = next;
+        announce_channel(state);
         tracing::info!("email limits reloaded (accounts unchanged)");
         return Ok(());
     }
@@ -240,6 +255,7 @@ pub async fn apply_config(state: &AppState, cfg: WorkerConfig) -> Result<(), Str
     for handle in previous {
         handle.abort();
     }
+    announce_channel(state);
     tracing::info!(
         imap_connections = supervised,
         "email accounts reloaded; IMAP supervisors respawned and pooled sessions dropped"

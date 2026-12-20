@@ -16,7 +16,7 @@
 //!   * [`events`] — `email::on-new-mail`, the observable function each IDLE
 //!     push calls, and its dispatcher.
 //!   * [`attention`] — `email::attention::deliver` and `withdraw`: e-mail as a
-//!     channel for what needs the person, with the answer proven by DKIM.
+//!     channel for what needs the person; it sends to the configured address.
 //!   * [`manifest`] — `--manifest` payload exposed to the iii registry.
 
 pub mod attention;

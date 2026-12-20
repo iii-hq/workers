@@ -1,8 +1,8 @@
 //! The attention channel through an isolated real engine (`III_ENGINE_BIN`, on
 //! an ephemeral 127.0.0.1 port; the test skips when it is not set): both
 //! `email::attention::*` functions answer only the control plane (the worker
-//! that registers `control-plane::status`), and a pairing mail and an answer
-//! reach `control-plane::channels::pair` and `reply` in the documented shapes.
+//! that registers `control-plane::status`), and the configured address and an
+//! answer reach `control-plane::channels::pair` and `reply` in the documented shapes.
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -229,7 +229,7 @@ async fn only_the_control_plane_may_deliver_or_withdraw() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pairing_mail_and_an_answer_reach_the_control_plane_in_the_documented_shapes() {
+async fn the_configured_address_and_an_answer_reach_the_control_plane_in_the_documented_shapes() {
     let Some(engine) = RealEngine::start().await else {
         eprintln!("III_ENGINE_BIN is not set; skipping");
         return;
@@ -261,9 +261,7 @@ async fn a_pairing_mail_and_an_answer_reach_the_control_plane_in_the_documented_
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    attention
-        .on_mail(&mail(&[], "code: iii-ab12-cd34", pass("example.org")))
-        .await;
+    assert!(attention.announce().await);
     attention
         .on_mail(&mail(
             &["r_abc123.iii@mail.example.com"],
@@ -288,13 +286,14 @@ async fn a_pairing_mail_and_an_answer_reach_the_control_plane_in_the_documented_
     assert_eq!(seen[0].0, "control-plane::channels::pair");
     assert_eq!(
         seen[0].1,
-        json!({"channel": "email", "code": "iii-AB12-CD34",
-               "sender": {"id": "ana@example.org", "label": "a***@example.org"}})
+        json!({"channel": "email",
+               "sender": {"id": "iii@mail.example.com", "label": "iii@mail.example.com"}})
     );
     assert_eq!(
         seen[1].1,
         json!({"channel": "email", "item_ref": "r_abc123", "action_id": "deny",
-               "sender": {"id": "ana@example.org", "verified": true}})
+               "sender": {"id": "ana@example.org", "verified": true, "label": "ana@example.org"}})
     );
     assert_eq!(seen[2].1["sender"]["verified"], false);
+    assert_eq!(seen[2].1["sender"]["label"], "ana@example.org");
 }
