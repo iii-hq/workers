@@ -408,6 +408,9 @@ pub struct CloudLink {
     /// What the `iii-cloud` worker says (`signed_out`, `off`, `linking`, `linked`,
     /// `offline`, `removed`, `error`), or `worker_missing` when it is not installed.
     pub state: String,
+    /// iii cloud's address, as the `iii-cloud` worker is configured: the
+    /// Console's "Open in iii cloud" links start here.
+    pub url: Option<String>,
     pub machine_id: Option<String>,
     pub last_push_at: Option<String>,
     pub error: Option<String>,

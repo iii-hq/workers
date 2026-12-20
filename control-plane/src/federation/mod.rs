@@ -8,6 +8,7 @@
 //! cloud may ask or send has a grant of its own, all off by default (§7.10).
 
 pub mod chat;
+pub mod others;
 pub mod remote;
 pub mod seal;
 pub mod view;
@@ -238,7 +239,7 @@ const LINK_STATES: [&str; 7] = [
 
 /// What the `iii-cloud` worker says about the link; where it is not
 /// installed, `worker_missing`.
-async fn link(ctx: &Ctx) -> CloudLink {
+pub(crate) async fn link(ctx: &Ctx) -> CloudLink {
     let answer = ctx
         .iii
         .call(CallRequest {
@@ -250,6 +251,7 @@ async fn link(ctx: &Ctx) -> CloudLink {
         .await;
     let blank = |state: &str, error: Option<String>| CloudLink {
         state: state.into(),
+        url: None,
         machine_id: None,
         last_push_at: None,
         error,
@@ -269,6 +271,8 @@ async fn link(ctx: &Ctx) -> CloudLink {
             if LINK_STATES.contains(&state.as_str()) {
                 CloudLink {
                     state,
+                    url: text("url")
+                        .filter(|u| u.starts_with("https://") || u.starts_with("http://")),
                     machine_id: text("machine_id"),
                     last_push_at: text("last_push_at"),
                     error: text("error"),
