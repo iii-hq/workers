@@ -30,6 +30,7 @@ import {
   type SharedViewAnswer,
   setFederation,
 } from './api'
+import { ChannelsPanel, ChatFromCloudPanel } from './channels'
 import { useRead } from './live'
 import {
   allowanceAgeMs,
@@ -802,5 +803,14 @@ export function SharingView({ host, active }: { host: Host; active: ActivitySumm
   if (live.error && !f) {
     return <StatusPanel variant="alert" role="alert" headline="Couldn't read sharing" detail={`${live.error} Your work keeps running.`} action={<Retry onClick={live.refresh} />} />
   }
-  return <div className="cp-sh">{body}</div>
+  // Channels leave this machine on their own, whatever the state of sharing; chat from iii cloud needs the link.
+  const showChannels = f != null && sub === 'main'
+  const chatKey = f != null && stageOf(f) === 'on' && sub === 'main'
+  return (
+    <div className="cp-sh">
+      {body}
+      {showChannels && <ChannelsPanel host={host} />}
+      {chatKey && f && <ChatFromCloudPanel host={host} federation={f} apply={apply} />}
+    </div>
+  )
 }
