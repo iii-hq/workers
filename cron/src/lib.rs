@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod boot;
 pub mod bus;
 pub mod cadence;

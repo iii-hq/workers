@@ -71,6 +71,10 @@ pub fn build_manifest() -> ModuleManifest {
                 schedules::OPTIONS_FN,
                 schedules::OPTIONS_DESCRIPTION,
             ),
+            function::<crate::agents::AgentsRequest, crate::agents::AgentsResponse>(
+                crate::agents::AGENTS_FN,
+                crate::agents::AGENTS_DESCRIPTION,
+            ),
             function::<manage::IdRequest, manage::ScheduleResponse>(
                 manage::GET_FN,
                 manage::GET_DESCRIPTION,
@@ -164,6 +168,7 @@ mod tests {
             ),
             ("cron::schedules::delete", serde_json::json!(["id"])),
             ("cron::schedules::options", serde_json::json!(null)),
+            ("cron::schedules::agents", serde_json::json!(null)),
             ("cron::runs::list", serde_json::json!(["id"])),
         ] {
             let function = functions.iter().find(|f| f["id"] == id).unwrap();
