@@ -195,7 +195,9 @@ export function tracks(
   })
 
   const groups = togetherIn(shown, window.fires, from, to)
-  const highlights = groups.slice(0, MAX_HIGHLIGHTS).map(
+  // Over seven days the same times come back every day and their bands would tint most of the lanes: they are lit
+  // on the starts chart only, and said in the sentence under it.
+  const highlights = (zoom === 2 ? [] : groups.slice(0, MAX_HIGHLIGHTS)).map(
     (g): TimelineHighlight => ({
       at: g.at,
       for: 0,

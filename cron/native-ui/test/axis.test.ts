@@ -83,8 +83,12 @@ describe('tracks', () => {
       [at(0, 21), 'harness::sweep-pending and Back up Postgres start together'],
     ])
     expect(t.together).toBe('03:00, 09:00 and 21:00 each start two jobs')
-    // Over a week the same times come back each day: they are said once.
-    expect(show(2).together).toBe('03:00, 09:00 and 21:00 each start two jobs')
+    // Over a week the same times come back each day: they are said once, and lit only on the starts chart,
+    // since three a day would tint most of the lanes.
+    const week = show(2)
+    expect(week.together).toBe('03:00, 09:00 and 21:00 each start two jobs')
+    expect(week.highlights).toEqual([])
+    expect(week.load.tones.filter((t) => t === 'warning').length).toBeGreaterThanOrEqual(7)
     expect(show(0).together).toBeNull()
   })
 

@@ -187,7 +187,8 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     if (!said || 'why' in said) return
     setForm(said.form)
     if (said.timezone) setTimezone(said.timezone)
-    setSlot(null)
+    // The card of what the sentence set stays open, so it can be changed from there (weekdays after "every day").
+    setSlot(firstSlot(said.form))
     if (said.task === undefined) return
     if (FUNCTION.test(said.task)) {
       setWakes(false)

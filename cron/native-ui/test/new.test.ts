@@ -163,6 +163,19 @@ describe('before it is saved', () => {
     expect(cards.every((n) => !n.props?.weight)).toBe(true)
   })
 
+  it('after a sentence the card of what it set stays open: the days can still go back to weekdays', async () => {
+    await page({ line: 'every day at 7:30, back up the invoices' })
+    expect(read(host, 'next-runs-aside')).toEqual(['0 30 7 * * * · America/Sao_Paulo'])
+    expect(host.findAll('editor')).toHaveLength(1)
+    expect(host.prop('every-day', 'selected')).toBe(true)
+    await host.press('weekdays')
+    expect(read(host, 'next-runs-aside')).toEqual(['0 30 7 * * Mon-Fri · America/Sao_Paulo'])
+    // Every so often opens its own.
+    await host.type('line', 'every 15 minutes')
+    expect(host.findAll('editor')).toHaveLength(1)
+    expect(host.prop('every:900000', 'selected')).toBe(true)
+  })
+
   it('one that starts with it past the next runs shown says when', async () => {
     const clash = [{ id: 'certs', origin: 'saved', name: 'Check the certificates', at: at(14, 9) }]
     const world = cron({ clashes: (e) => (e.startsWith('0 0 9') ? clash : []) })
