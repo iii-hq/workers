@@ -150,7 +150,7 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
         : share === 100
           ? 'On for everyone'
           : `On for ${share}%`
-    return [flag.field(), now].filter((part) => part !== null).join(' · ')
+    return [flag.shown(), now].filter((part) => part !== null).join(' · ')
   }
   return (
     <Column gap={8}>
@@ -190,7 +190,7 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
           </Column>
           <Switch
             testTag="flag"
-            label={flag.label()}
+            a11yLabel={flag.label()}
             checked={flag.control()?.on ?? false}
             enabled={flag.enabled()}
             onChange={flag.press}
@@ -201,7 +201,7 @@ function Flag(props: { pin: Pin; pinned: Pinned; name?: boolean; slider?: boolea
         {(share) => (
           <Slider
             testTag="flag-share"
-            a11yLabel={String(share().path[0])}
+            a11yLabel={`${share().path[0]} percent`}
             value={share().percent}
             min={0}
             max={100}

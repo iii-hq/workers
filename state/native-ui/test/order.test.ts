@@ -60,7 +60,7 @@ describe.each(MODES)('changes made together, heard in any order %s', (_, ordered
       const board = await start({ fake: store(), storage: pins(['counters', 'signups-today']) })
       await burst(board.fake, 'counters', 'signups-today', [129, 130, 131], as)
       await board.host.tick(1500)
-      expect(board.host.prop('pin-number', 'value')).toBe('131')
+      expect(board.host.prop('pin-figure', 'text')).toBe('131')
     }
   })
 

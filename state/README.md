@@ -183,14 +183,15 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
   the scopes, the most active first. A number is a figure with what it did since
   the app opened. A boolean is a switch when it is the flag of the key: the whole
   value, a field named `enabled`, `on` or `active`, or the only field besides a
-  percentage, which is a slider. The card names the field it writes. Any other
-  record is shown, not switched: an order is not refunded by a tap.
+  percentage, which is a slider. The card names the field it writes when its
+  name doesn't say it (`enabled`, `on` and `active` do). Any other record is
+  shown, not switched: an order is not refunded by a tap.
   Scopes a machine names (`session-<uuid>`) are one row with a count. In a wide
   window the scopes, the keys and the value stand side by side.
 - **Live**: every write as it happens: the field that changed, before and after,
-  and the function that wrote it, in the order the store made them. A pause
-  holds the list and counts what arrives. The app has no history: it says when
-  it began to watch.
+  and the function that wrote it, in the order the store made them, of one
+  scope or all, of one kind of change or all. A pause holds the list and counts
+  what arrives. The app has no history: it says when it began to watch.
 - **A scope**: a table with a summary per column when at least 80 % of its
   values are objects that share their fields, else a list. It reads up to 2,000
   keys and says how many of the scope that is. A search looks at the keys and at

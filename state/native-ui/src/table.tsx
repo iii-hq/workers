@@ -12,6 +12,7 @@ import {
   DataGrid,
   Divider,
   For,
+  type GridColumn,
   type GridSort,
   iii,
   type JsonValue,
@@ -25,7 +26,7 @@ import {
 } from '@iii-dev/native-ui'
 import { setView, viewOf } from './device'
 import { type Search, useSearch } from './find'
-import { count, plural } from './format'
+import { clip, count, plural } from './format'
 import { Rest } from './keys'
 import { KeyPanel } from './panel'
 import type { ScopeData } from './scope'
@@ -123,7 +124,9 @@ export function TableView(props: { state: TableState; picked: string | null; pic
     const read = data.entries().length
     const of = data.complete() ? plural(read, 'key') : `the first ${count(read)} of ${plural(data.total(), 'key')}`
     if (state.search.further()) return `${count(found)} found`
-    return found === read ? (data.complete() ? of : `The${of.slice(3)}`) : `${count(found)} of ${of}`
+    // In a compact window the page's subtitle says it already.
+    if (found === read) return wide() ? (data.complete() ? of : `The${of.slice(3)}`) : ''
+    return `${count(found)} of ${of}`
   }
   const hiddenLine = () => {
     const { hidden } = state.table()
@@ -137,12 +140,13 @@ export function TableView(props: { state: TableState; picked: string | null; pic
     <Row weight={1}>
       <Column weight={1}>
         <Show when={!wide()}>
-          <CompactFilters state={state} toggle={toggle} />
+          <Spread state={state} toggle={toggle} />
         </Show>
-        <Row align="center" gap={8} padding={[12, 16]} wrap={!wide()}>
+        <Row align="center" gap={8} padding={wide() ? [12, 16] : [8, 16]}>
           <TextField
             testTag="table-search"
-            width={wide() ? 260 : -1}
+            width={wide() ? 260 : undefined}
+            weight={wide() ? 0 : 1}
             value={state.text()}
             placeholder="Key or value"
             leadingIcon="search"
@@ -150,17 +154,24 @@ export function TableView(props: { state: TableState; picked: string | null; pic
             clearable
             onChange={state.type}
           />
-          <Show when={state.filter()}>
-            {(filter) => (
-              <Chip testTag="filter" selected icon="x" onPress={() => state.setFilter(null)}>
-                {filterText(filter())}
-              </Chip>
-            )}
+          <Show when={!wide()}>
+            <Order state={state} />
           </Show>
-          <Text testTag="table-line" role="small" tone="muted" weight={wide() ? 1 : 0} align={wide() ? 'end' : 'start'}>
-            {line()}
-          </Text>
+          <Show when={wide()}>
+            <Filtered state={state} />
+            <Text testTag="table-line" role="small" tone="muted" weight={1} align="end">
+              {line()}
+            </Text>
+          </Show>
         </Row>
+        <Show when={!wide() && (state.filter() !== null || line() !== '')}>
+          <Row align="center" gap={8} padding={[0, 16, 8, 16]} wrap>
+            <Filtered state={state} />
+            <Text testTag="table-line" role="small" tone="muted" visible={line() !== ''}>
+              {line()}
+            </Text>
+          </Row>
+        </Show>
         <DataGrid
           testTag="table"
           weight={1}
@@ -209,32 +220,27 @@ const nextSort = (now: GridSort, id: string): GridSort => ({
   dir: now.id === id && now.dir !== 'desc' ? 'desc' : 'asc',
 })
 
-/** In a compact window the grid has no header: the first choice's spread filters, and a menu orders. */
-function CompactFilters(props: { state: TableState; toggle: (filter: Filter | undefined) => void }) {
+/** The filter in force, as a chip that takes it off. */
+function Filtered(props: { state: TableState }) {
+  return (
+    <Show when={props.state.filter()}>
+      {(filter) => (
+        <Chip testTag="filter" selected icon="x" onPress={() => props.state.setFilter(null)}>
+          {filterText(filter())}
+        </Chip>
+      )}
+    </Show>
+  )
+}
+
+/** In a compact window the grid has no header: the first choice's spread filters. */
+function Spread(props: { state: TableState; toggle: (filter: Filter | undefined) => void }) {
   const { state } = props
   const split = createMemo(() => state.table().columns.find((c) => c.grid.summary?.kind === 'split'))
   const parts = () => split()?.grid.summary?.parts ?? []
-  let anchor: NodeRef | undefined
-  const order = async () => {
-    const columns = state.table().columns.filter((c) => c.grid.sortable !== false)
-    const now = state.sort()
-    const at = await iii.ui.actionMenu(anchor ?? null, {
-      title: 'Order by',
-      actions: columns.map((c) => ({
-        label: c.grid.title,
-        checked: c.grid.id === now.id,
-        ...(c.grid.id === now.id ? { hint: now.dir === 'desc' ? 'last first' : 'first first' } : {}),
-      })),
-    })
-    if (at >= 0) state.setSort(nextSort(now, columns[at].grid.id))
-  }
-  const ordered = () => {
-    const { id, dir } = state.sort()
-    return `By ${fieldOf(id) ?? 'key'}${dir === 'desc' ? ', last first' : ''}`
-  }
   return (
-    <Column gap={12} padding={[12, 16, 0, 16]}>
-      <Show when={parts().length}>
+    <Show when={parts().length}>
+      <Column padding={[12, 16, 0, 16]}>
         <Meter
           testTag="split"
           values={parts().map((part) => part.value)}
@@ -245,20 +251,52 @@ function CompactFilters(props: { state: TableState; toggle: (filter: Filter | un
           selected={split()?.grid.summary?.selected ?? undefined}
           onSelect={(i) => props.toggle(split()?.bars[i]?.filter)}
         />
-      </Show>
-      <Row>
-        <Button
-          ref={(node) => (anchor = node)}
-          testTag="order"
-          small
-          kind="outline"
-          icon="arrow-up-down"
-          onPress={() => void order()}
-        >
-          {ordered()}
-        </Button>
-      </Row>
-    </Column>
+      </Column>
+    </Show>
+  )
+}
+
+/** The two ways a column can be in order, in its own words. */
+export function waysOf(grid: GridColumn<Entry>): readonly [string, string] {
+  if (grid.id === KEY_COLUMN) return ['A to Z', 'Z to A']
+  if (grid.type === 'time') return ['Oldest first', 'Newest first']
+  if (grid.detail === 'list') return ['Fewest items first', 'Most items first']
+  if (grid.type === 'number') return ['Lowest first', 'Highest first']
+  if (grid.type === 'toggle') return ['No first', 'Yes first']
+  return ['A to Z', 'Z to A']
+}
+
+/** In a compact window, beside the search: what the rows are in order of, and a menu to change it. */
+function Order(props: { state: TableState }) {
+  const { state } = props
+  let anchor: NodeRef | undefined
+  const current = () => state.table().columns.find((c) => c.grid.id === state.sort().id)
+  const way = () => {
+    const column = current()
+    return column ? waysOf(column.grid)[state.sort().dir === 'desc' ? 1 : 0] : ''
+  }
+  const order = async () => {
+    const columns = state.table().columns.filter((c) => c.grid.sortable !== false)
+    const now = state.sort()
+    const at = await iii.ui.actionMenu(anchor ?? null, {
+      title: 'Order by',
+      actions: columns.map((c) =>
+        c.grid.id === now.id ? { label: c.grid.title, checked: true, hint: way() } : { label: c.grid.title },
+      ),
+    })
+    if (at >= 0) state.setSort(nextSort(now, columns[at].grid.id))
+  }
+  return (
+    <Button
+      ref={(node) => (anchor = node)}
+      testTag="order"
+      kind="outline"
+      icon={state.sort().dir === 'desc' ? 'arrow-down-wide-narrow' : 'arrow-up-narrow-wide'}
+      a11yLabel={`Order by ${fieldOf(state.sort().id) ?? 'key'}, ${way().toLowerCase()}`}
+      onPress={() => void order()}
+    >
+      {`By ${clip(fieldOf(state.sort().id) ?? 'key', 12)}`}
+    </Button>
   )
 }
 

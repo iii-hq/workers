@@ -279,3 +279,9 @@ export function words(host: TestHost, target?: Parameters<TestHost['findAll']>[0
 }
 
 export const WIDE: Partial<Env> = { windowClass: 'wide' }
+
+/** The line under a pinned switch's name; undefined when it says nothing. */
+export function flagLine(host: TestHost): string | undefined {
+  const node = host.findAll('pin-detail')[0]
+  return node && node.props?.visible !== false && node.props?.text ? String(node.props.text) : undefined
+}

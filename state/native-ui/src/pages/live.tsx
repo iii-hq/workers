@@ -1,6 +1,7 @@
 /** Every change as it happens (board S2): how much, by second, and what each one was. */
 
 import {
+  Avatar,
   type Bound,
   Button,
   Chart,
@@ -13,9 +14,11 @@ import {
   Diff,
   EmptyState,
   For,
-  Icon,
+  IconButton,
+  iii,
   List,
   ListRow,
+  type NodeRef,
   Page,
   Row,
   Scroll,
@@ -24,7 +27,7 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { MAX_ROWS, rateText } from '../feed'
+import { type ChangeType, MAX_ROWS, rateText } from '../feed'
 import { count, plural } from '../format'
 import { beat, beatSoon, feed, live, useLive } from '../live'
 import { go } from '../nav'
@@ -33,15 +36,36 @@ import { type ChangeRow, changeRows } from '../rows'
 /** Scopes offered as a filter: the most active ones. */
 const MAX_CHIPS = 20
 
+/** The kinds of change the header's filter shows, as its menu says them. */
+const KINDS: readonly { type: ChangeType | null; label: string }[] = [
+  { type: null, label: 'Every change' },
+  { type: 'updated', label: 'Only updates' },
+  { type: 'created', label: 'Only new keys' },
+  { type: 'deleted', label: 'Only deletions' },
+]
+
 export function LivePage() {
   useLive()
   const asked = usePage().params.scope
   const [scope, setScope] = createSignal<string | null>(typeof asked === 'string' ? asked : null)
+  const [kind, setKind] = createSignal<ChangeType | null>(null)
   const rows = createList<ChangeRow>({ key: 'key', kind: 'kind' })
   createEffect(() => {
     beat()
-    rows.set(changeRows(feed.list(scope()), feed))
+    const only = kind()
+    const list = feed.list(scope())
+    rows.set(
+      changeRows(only ? list.filter((row) => row.type === only) : list, feed, iii.env.windowClass === 'wide' ? 80 : 20),
+    )
   })
+  let anchor: NodeRef | undefined
+  const filter = async () => {
+    const at = await iii.ui.actionMenu(anchor ?? null, {
+      title: 'Show',
+      actions: KINDS.map(({ type, label }) => (type === kind() ? { label, checked: true } : { label })),
+    })
+    if (at >= 0) setKind(KINDS[at].type)
+  }
   const minute = createMemo(() => {
     beat()
     return feed.minute()
@@ -56,7 +80,7 @@ export function LivePage() {
   })
   const waiting = createMemo(() => {
     beat()
-    return feed.waiting(scope())
+    return feed.waiting(scope(), kind())
   })
   const dropped = createMemo(() => {
     beat()
@@ -74,7 +98,26 @@ export function LivePage() {
   )
   const open = (row: ChangeRow) => go('key', { scope: row.scope, key: row.name })
   return (
-    <Page title="Live" subtitle={live() ? 'Every change, as it happens' : 'Not listening right now'}>
+    <Page
+      title="Live"
+      subtitle={
+        live()
+          ? kind()
+            ? KINDS.find((k) => k.type === kind())?.label
+            : 'Every change, as it happens'
+          : 'Not listening right now'
+      }
+      actions={
+        <IconButton
+          ref={(node) => (anchor = node)}
+          testTag="live-filter"
+          icon="list-filter"
+          label="Filter"
+          active={kind() !== null}
+          onPress={() => void filter()}
+        />
+      }
+    >
       <Column gap={12} padding={[16, 16, 8, 16]}>
         <Row align="center" justify="spaceBetween" gap={12}>
           <Show
@@ -144,13 +187,19 @@ export function LivePage() {
           (row: Bound<ChangeRow>) => (
             <Column gap={2} padding={[4, 0, 10, 0]}>
               <ListRow
-                title={row.title}
+                title={row.shown}
                 a11yLabel={row.title}
-                leading={<Icon name={row.icon} hue={row.hue} size={18} a11yLabel={row.said} />}
+                padding={[0, 16]}
+                leading={
+                  <>
+                    <Avatar name="" icon={row.icon} hue={row.hue} shape="rounded" size={28} />
+                    <Text role="body" tone="muted" maxLines={1} text={row.where} />
+                  </>
+                }
                 trailing={<Timestamp at={row.at} style="short" role="codeSmall" tone="muted" />}
                 onPress={open}
               />
-              <Column gap={2} padding={[0, 16, 0, 48]}>
+              <Column gap={2} padding={[0, 16, 0, 56]}>
                 <Diff testTag="change" before={row.before} after={row.after} />
                 <Text role="small" tone="muted" visible={row.hasMore} text={row.more} />
                 <Text

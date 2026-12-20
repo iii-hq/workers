@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { acme, FakeState, NOW, start, WIDE, words } from './fake'
+import { acme, FakeState, flagLine, NOW, start, WIDE, words } from './fake'
 
 const pins = (...list: [string, string, boolean?][]) => ({
   pins: list.map(([scope, key, ask]) => ({ scope, key, ...(ask ? { ask } : {}) })),
@@ -133,10 +133,11 @@ describe('the pinned keys', () => {
 
   it('a counter moves as it is written', async () => {
     const { host, fake } = await start({ storage: pins(['counters', 'signups-today']) })
-    expect(host.find('pin-number').props).toMatchObject({ value: '128', detail: 'counters' })
-    expect(host.find('pin-number').props?.delta).toBeUndefined()
+    expect(host.prop('pin-figure', 'text')).toBe('128')
+    expect(host.prop('pin-delta', 'visible')).toBe(false)
     await fake.write('counters', 'signups-today', 129)
-    expect(host.find('pin-number').props).toMatchObject({ value: '129', delta: '+1', series: [128, 129] })
+    expect([host.prop('pin-figure', 'text'), host.prop('pin-delta', 'text')]).toEqual(['129', '+1'])
+    expect(host.prop('pin-series', 'series')).toEqual([128, 129])
   })
 
   it('a flag switches, writing only its field', async () => {
@@ -147,9 +148,9 @@ describe('the pinned keys', () => {
     ])
     await host.slide('pin-share', [30, 40])
     expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: false, rollout: 40 })
-    expect(host.prop('pin-share', 'label')).toBe('rollout 40%')
-    expect(host.prop('pin-flag', 'detail')).toBe('enabled')
-    expect(host.prop('pin-switch', 'label')).toBe('checkout-v2, enabled')
+    expect(host.prop('pin-percent', 'text')).toBe('40%')
+    expect(flagLine(host)).toBeUndefined()
+    expect(host.prop('pin-switch', 'a11yLabel')).toBe('checkout-v2, enabled')
   })
 
   it('asks before it turns on only the one marked so, and never to turn off', async () => {
@@ -177,11 +178,11 @@ describe('the pinned keys', () => {
     it('says how many, and asks before it turns on', async () => {
       const fake = on(acme(), sure('web::reload'), sure('checkout::reload'), sure('email::pause'))
       const { host } = await start({ fake, storage: flag })
-      expect(host.prop('pin-flag', 'detail')).toBe('3 functions react to this')
+      expect(flagLine(host)).toBe('3 functions react to this')
       await host.toggle('pin-switch')
       expect(fake.calls('update')).toHaveLength(0)
       expect(words(host)).toContain('3 functions react to this. Turn it on?')
-      expect(host.prop('pin-flag', 'detail')).toBeUndefined()
+      expect(flagLine(host)).toBeUndefined()
       await host.press('pin-confirm')
       expect(fake.get('feature-flags', 'maintenance')).toBe(true)
       // Turning it off is never asked.
@@ -192,21 +193,21 @@ describe('the pinned keys', () => {
     it('one that only may react is told apart, and asks too', async () => {
       const may = { target: 'email::pause', worker: 'email', exact: false }
       const one = await start({ fake: on(acme(), may), storage: flag })
-      expect(one.host.prop('pin-flag', 'detail')).toBe('1 function may react to this')
+      expect(flagLine(one.host)).toBe('1 function may react to this')
       await one.host.toggle('pin-switch')
       expect(words(one.host)).toContain('1 function may react to this. Turn it on?')
       const both = await start({ fake: on(acme(), sure('web::reload'), may, may), storage: flag })
-      expect(both.host.prop('pin-flag', 'detail')).toBe('1 function reacts to this, 2 more may')
+      expect(flagLine(both.host)).toBe('1 function reacts to this, 2 more may')
       // Of a list cut short, what is in it.
       const all = Array.from({ length: 250 }, (_, i) => sure(`w${i}::react`))
       const cut = await start({ fake: on(acme(), ...all), storage: flag })
-      expect(cut.host.prop('pin-flag', 'detail')).toBe('At least 100 functions react to this')
+      expect(flagLine(cut.host)).toBe('At least 100 functions react to this')
     })
 
     it('asks about who began to listen after the card was drawn', async () => {
       const fake = acme()
       const { host } = await start({ fake, storage: flag })
-      expect(host.prop('pin-flag', 'detail')).toBeUndefined()
+      expect(flagLine(host)).toBeUndefined()
       on(fake, sure('web::reload'))
       fake.hold('watchers')
       await host.toggle('pin-switch')
@@ -222,7 +223,7 @@ describe('the pinned keys', () => {
       const older = acme()
       older.listeners = null
       const { host, fake } = await start({ fake: older, storage: flag })
-      expect(host.prop('pin-flag', 'detail')).toBeUndefined()
+      expect(flagLine(host)).toBeUndefined()
       await host.toggle('pin-switch')
       expect(fake.get('feature-flags', 'maintenance')).toBe(true)
       expect(words(host).join(' ')).not.toMatch(/react|0 function/)

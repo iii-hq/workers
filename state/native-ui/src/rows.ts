@@ -148,7 +148,10 @@ export interface ChangeRow {
   key: string
   /** 0: a change; 1: a stretch nobody watched. */
   kind: 0 | 1
+  /** `orders / 4821, updated`: what a screen reader says of it. */
   title: string
+  /** `orders /`, muted before the key. */
+  where: string
   icon: string
   hue: string
   said: string
@@ -161,6 +164,8 @@ export interface ChangeRow {
   at: number | null
   scope: string
   name: string
+  /** The key as the row shows it. */
+  shown: string
 }
 
 /** `4 min`, `2 h`: how long nobody watched. */
@@ -178,7 +183,8 @@ function moreOf(row: FeedRow): string {
   return more ? `${plural(more, 'other field')} changed` : ''
 }
 
-export function changeRows(rows: readonly FeedRow[], feed: Feed): ChangeRow[] {
+/** `room`: how much of a scope's name the row has room for before its key. */
+export function changeRows(rows: readonly FeedRow[], feed: Feed, room = 24): ChangeRow[] {
   const out: ChangeRow[] = []
   rows.forEach((row, i) => {
     const look = LOOKS[row.type]
@@ -187,7 +193,8 @@ export function changeRows(rows: readonly FeedRow[], feed: Feed): ChangeRow[] {
     out.push({
       key: `${row.id}`,
       kind: 0,
-      title: `${clip(row.scope, 80)} / ${clip(row.key, 120)}`,
+      title: `${clip(row.scope, 80)} / ${clip(row.key, 120)}, ${look.said}`,
+      where: `${clip(row.scope, room) || '(no name)'} /`,
       icon: look.icon,
       hue: look.hue,
       said: look.said,
@@ -201,6 +208,7 @@ export function changeRows(rows: readonly FeedRow[], feed: Feed): ChangeRow[] {
       at: row.at,
       scope: row.scope,
       name: row.key,
+      shown: clip(row.key, MAX_NAME) || '(no name)',
     })
     const older = rows[i + 1]
     const away = older ? feed.awayBetween(row, older) : 0
@@ -209,6 +217,7 @@ export function changeRows(rows: readonly FeedRow[], feed: Feed): ChangeRow[] {
         key: `away ${row.id}`,
         kind: 1,
         title: `Nobody was watching for ${lasted(away)}`,
+        where: '',
         icon: 'minus',
         hue: 'none',
         said: '',
@@ -219,6 +228,7 @@ export function changeRows(rows: readonly FeedRow[], feed: Feed): ChangeRow[] {
         at: null,
         scope: '',
         name: '',
+        shown: '',
       })
     }
   })

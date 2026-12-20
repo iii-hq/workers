@@ -55,15 +55,17 @@ export function KeyPage() {
       bottom={<SaveBar editor={editor} />}
     >
       <Scroll weight={1}>
-        <Column gap={16} padding={16}>
-          <Row align="center" justify="end" gap={12}>
-            <WrittenBy editor={editor} />
-            <Segmented testTag="as" compact options={['Fields', 'JSON']} selected={as()} onSelect={setAs} />
-          </Row>
-          <Notices editor={editor} />
-          <ValueBody editor={editor} neighbours={neighbours()} as={as()} editable />
-          <LastWrites editor={editor} />
-          <WhoListens editor={editor} />
+        <Column gap={16} padding={[0, 0, 16, 0]}>
+          <Column gap={16} padding={[16, 16, 0, 16]}>
+            <Row align="center" justify="end" gap={12}>
+              <WrittenBy editor={editor} />
+              <Segmented testTag="as" compact options={['Fields', 'JSON']} selected={as()} onSelect={setAs} />
+            </Row>
+            <Notices editor={editor} />
+            <ValueBody editor={editor} neighbours={neighbours()} as={as()} editable />
+          </Column>
+          <LastWrites editor={editor} inset={16} />
+          <WhoListens editor={editor} inset={16} />
         </Column>
       </Scroll>
     </Page>

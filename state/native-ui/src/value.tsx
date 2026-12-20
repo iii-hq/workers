@@ -366,12 +366,15 @@ export function WrittenBy(props: { editor: Editor }) {
   )
 }
 
-/** The writes of this key seen since the app began to watch. */
-export function LastWrites(props: { editor: Editor }) {
+/**
+ * The writes of this key seen since the app began to watch. Outside the page's
+ * padding: a row has its own, `inset`, the same as the section's title.
+ */
+export function LastWrites(props: { editor: Editor; inset: number }) {
   return (
     <Show when={props.editor.writes().length}>
       <Column testTag="last-writes">
-        <Text role="micro" tone="muted" padding={[0, 0, 4, 0]}>
+        <Text role="micro" tone="muted" padding={[0, props.inset, 4, props.inset]}>
           LAST WRITES SEEN HERE
         </Text>
         <For each={props.editor.writes().slice(0, 5)}>
@@ -379,6 +382,7 @@ export function LastWrites(props: { editor: Editor }) {
             <ListRow
               title={row.writer ?? 'Unknown writer'}
               subtitle={writeLine(row)}
+              padding={[0, props.inset]}
               trailing={<Timestamp at={row.at} style="short" role="small" tone="muted" />}
             />
           )}
@@ -391,20 +395,20 @@ export function LastWrites(props: { editor: Editor }) {
 /** Rows of the block; the rest is a count. */
 const MAX_LISTENERS = 10
 
-/** Who reacts to the key (boards S4 and S6). Nothing while it is not known: that is not nobody. */
-export function WhoListens(props: { editor: Editor }) {
+/** Who reacts to the key (boards S4 and S6). Nothing while it is not known: that is not nobody. `inset` as LastWrites. */
+export function WhoListens(props: { editor: Editor; inset: number }) {
   const who = useWatchers(pages.epoch, () => props.editor)
   return (
     <Show when={who.known()}>
       {(known) => (
         <Column testTag="who-listens">
-          <Text role="micro" tone="muted" padding={[0, 0, 4, 0]}>
+          <Text role="micro" tone="muted" padding={[0, props.inset, 4, props.inset]}>
             WHO LISTENS
           </Text>
           <For
             each={known().list.slice(0, MAX_LISTENERS)}
             fallback={
-              <Text testTag="no-listeners" role="small" tone="secondary" padding={[8, 0]}>
+              <Text testTag="no-listeners" role="small" tone="secondary" padding={[8, props.inset]}>
                 No function observes its changes, or the calls that write it. One that reads it now and then is not seen
                 here.
               </Text>
@@ -413,6 +417,7 @@ export function WhoListens(props: { editor: Editor }) {
             {(one) => (
               <ListRow
                 testTag="listener"
+                padding={[0, props.inset]}
                 leading={<StatusDot hue={one.exact ? 'teal' : 'amber'} />}
                 title={one.name}
                 subtitle={
@@ -424,7 +429,7 @@ export function WhoListens(props: { editor: Editor }) {
             )}
           </For>
           <Show when={known().total > MAX_LISTENERS}>
-            <Text testTag="more-listeners" role="small" tone="muted" padding={[8, 0]}>
+            <Text testTag="more-listeners" role="small" tone="muted" padding={[8, props.inset]}>
               {`And ${count(known().total - MAX_LISTENERS)} more`}
             </Text>
           </Show>

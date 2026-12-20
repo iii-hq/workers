@@ -2,7 +2,7 @@
 
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { acme, FakeState, type Json, MIN, NOW, order, start, WIDE, words } from './fake'
+import { acme, FakeState, flagLine, type Json, MIN, NOW, order, start, WIDE, words } from './fake'
 
 type Any = Record<string, any>
 type Host = Awaited<ReturnType<typeof start>>['host']
@@ -185,8 +185,8 @@ it('a typed number is never another one', async () => {
 
 it('a tap on the board never changes a fact of a record', async () => {
   const { host, fake } = await start({ storage: pins(['orders', '4801'], ['feature-flags', 'new-search']) })
-  expect(host.findAll('pin-switch').map((n) => n.props?.label)).toEqual(['new-search, enabled'])
-  expect(host.prop('pin-flag', 'detail')).toBe('enabled')
+  expect(host.findAll('pin-switch').map((n) => n.props?.a11yLabel)).toEqual(['new-search, enabled'])
+  expect(flagLine(host)).toBeUndefined()
   expect(host.prop('pin-title', 'text')).toBe('paid')
   expect(words(host, 'pin-line')).toEqual(['total: 57.5', 'gift: no'])
   expect(host.prop('pin-at', 'at')).toBe(NOW - MIN)
@@ -422,9 +422,9 @@ describe('the notice says who did what', () => {
 it('a small number keeps the digits that count', async () => {
   const fake = new FakeState().put('rates', { error: 0.0042 })
   const { host } = await start({ fake, storage: pins(['rates', 'error']) })
-  expect(host.prop('pin-number', 'value')).toBe('0.0042')
+  expect(host.prop('pin-figure', 'text')).toBe('0.0042')
   await fake.write('rates', 'error', 0.0011)
-  expect(host.find('pin-number').props).toMatchObject({ value: '0.0011', delta: '-0.0031' })
+  expect([host.prop('pin-figure', 'text'), host.prop('pin-delta', 'text')]).toEqual(['0.0011', '-0.0031'])
 })
 
 it('a value that is no row says what it is, and no size it does not know', async () => {
@@ -543,7 +543,7 @@ describe('changes made together are heard in any order', () => {
       const board = await start({ storage: pins(['counters', 'signups-today']) })
       await burst(board.fake, 'counters', 'signups-today', [129, 130, 131], as)
       await board.host.tick(1000)
-      expect(board.host.prop('pin-number', 'value')).toBe('131')
+      expect(board.host.prop('pin-figure', 'text')).toBe('131')
     }
   })
 

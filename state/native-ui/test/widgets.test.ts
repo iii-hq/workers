@@ -50,7 +50,7 @@ describe('a pinned key', () => {
   it('the second one, a flag with its share', async () => {
     const two = pins(['counters', 'signups-today'], ['feature-flags', 'checkout-v2'])
     const { host, fake } = await widget('pin', 'M', { pin: 2 }, two)
-    expect(host.prop('flag-said', 'text')).toBe('enabled · On for 25%')
+    expect(host.prop('flag-said', 'text')).toBe('On for 25%')
     await host.slide('flag-share', 60)
     expect(fake.get('feature-flags', 'checkout-v2')).toEqual({ enabled: true, rollout: 60 })
     await host.toggle('flag')
@@ -99,7 +99,7 @@ describe('the switches', () => {
 
   it('are the pinned ones, as many as fit', async () => {
     const { host, inst } = await widget('flags', 'M', {}, some)
-    expect(host.findAll('flag').map((n) => n.props?.label)).toEqual(['checkout-v2, enabled', 'maintenance'])
+    expect(host.findAll('flag').map((n) => n.props?.a11yLabel)).toEqual(['checkout-v2, enabled', 'maintenance'])
     expect(host.prop('flags-widget', 'badge')).toBe('1 more')
     await host.resizeWidget(inst, CELLS.L)
     expect(host.findAll('flag')).toHaveLength(3)
@@ -108,10 +108,7 @@ describe('the switches', () => {
 
   it('ask in their place when marked so', async () => {
     const { host, fake } = await widget('flags', 'M', {}, some)
-    expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual([
-      'enabled · On for 25%',
-      'Asks before turning on',
-    ])
+    expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual(['On for 25%', 'Asks before turning on'])
     await host.toggle(host.findAll('flag')[1].id)
     expect(fake.calls('update')).toHaveLength(0)
     await host.press('flag-confirm')
@@ -128,9 +125,9 @@ describe('the switches', () => {
     }
     const { host } = await widget('flags', 'L', {}, { fake, ...some })
     expect(host.findAll('flag-said').map((n) => n.props?.text)).toEqual([
-      'enabled · On for 25%',
+      'On for 25%',
       'Asks before turning on',
-      'enabled · Asks before turning on',
+      'Asks before turning on',
     ])
     await host.toggle(host.findAll('flag')[2].id)
     expect(fake.calls('update')).toHaveLength(0)

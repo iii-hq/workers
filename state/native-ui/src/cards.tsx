@@ -3,6 +3,7 @@
 import {
   Button,
   Card,
+  Chart,
   Column,
   createEffect,
   createMemo,
@@ -14,7 +15,7 @@ import {
   Row,
   Show,
   Slider,
-  Stat,
+  Spacer,
   StatusDot,
   Switch,
   Text,
@@ -27,7 +28,7 @@ import { revive } from './editor'
 import { type Json, type Path, same } from './json'
 import { hintsFor, Neighbours } from './kinds'
 import type { Channel } from './live'
-import { type Control, controlOf, type Pin, Series } from './pins'
+import { type Control, controlOf, FLAG_NAMES, type Pin, Series } from './pins'
 import { namesOf } from './save'
 import { type KeyValue, type Saved, save, useKey } from './values'
 import { reaction, useWatchers } from './watchers'
@@ -125,6 +126,20 @@ export function quiet(value: KeyValue): string {
   }
 }
 
+/** Whose card it is, as everywhere (board S1): the scope muted, the key under it. */
+export function PinName(props: { pin: Pin }) {
+  return (
+    <Column>
+      <Text role="small" tone="muted" maxLines={1}>
+        {props.pin.scope || '(no name)'}
+      </Text>
+      <Text testTag="pin-key" role="strong" maxLines={1} overflow="middle">
+        {props.pin.key || '(no name)'}
+      </Text>
+    </Column>
+  )
+}
+
 /** A figure, with what it did since the app began to watch. */
 export function PinNumber(props: { pin: Pin; pinned: Pinned; open?: () => void }) {
   const line = useSeries(props.pinned)
@@ -133,18 +148,32 @@ export function PinNumber(props: { pin: Pin; pinned: Pinned; open?: () => void }
     return now?.kind === 'number' ? now.text : ''
   }
   return (
-    <Stat
-      testTag="pin-number"
-      weight={1}
-      label={props.pin.key}
-      value={text()}
-      detail={props.pin.scope}
-      delta={line().delta}
-      deltaTone={line().delta?.startsWith('+') ? 'success' : 'secondary'}
-      series={line().series}
-      seriesKind="area"
-      onPress={props.open}
-    />
+    <Card testTag="pin-number" weight={1} gap={6} onPress={props.open}>
+      <PinName pin={props.pin} />
+      <Row align="end" gap={8}>
+        <Text testTag="pin-figure" role="display" maxLines={1}>
+          {text()}
+        </Text>
+        <Text
+          testTag="pin-delta"
+          role="small"
+          tone={line().delta?.startsWith('+') ? 'success' : 'secondary'}
+          visible={line().delta !== null}
+          padding={[0, 0, 6, 0]}
+        >
+          {line().delta ?? ''}
+        </Text>
+      </Row>
+      <Spacer weight={1} />
+      <Chart
+        testTag="pin-series"
+        visible={line().series.length > 1}
+        kind="area"
+        height={34}
+        series={line().series}
+        a11yLabel={`${props.pin.key}, as it changed since the app began to watch`}
+      />
+    </Card>
   )
 }
 
@@ -175,6 +204,11 @@ export function useFlag(props: { pin: Pin; pinned: Pinned }) {
     control,
     /** The field it turns on and off, when that is not the key itself. */
     field,
+    /** The field, when its name doesn't say already that it turns the key on (`enabled`, `on`, `active`). */
+    shown: () => {
+      const name = field()
+      return name === null || FLAG_NAMES.has(name.toLowerCase()) ? null : name
+    },
     /** Its name for a screen reader. */
     label: () => [props.pin.key, field()].filter((name) => name !== null).join(', '),
     question: () => (field() === null ? 'Turn it on?' : `Turn ${field()} on?`),
@@ -209,60 +243,62 @@ export function useFlag(props: { pin: Pin; pinned: Pinned }) {
   }
 }
 
-/** A switch, with its percentage and who reacts to it. */
+/** A switch, with its percentage and who reacts to it (board S1): the switch alone at the end. */
 export function PinSwitch(props: { pin: Pin; pinned: Pinned; open?: () => void }) {
   const flag = useFlag(props)
+  const detail = () => [flag.shown(), !flag.asking() && flag.reaction()].filter(Boolean).join(' · ')
   return (
-    <Stat
-      testTag="pin-flag"
-      weight={1}
-      label={props.pin.scope}
-      value={props.pin.key}
-      detail={[flag.field(), !flag.asking() && flag.reaction()].filter(Boolean).join(' · ') || undefined}
-      onPress={props.open}
-      control={
+    <Card testTag="pin-flag" weight={1} gap={10} onPress={props.open}>
+      <Row gap={12} align="center">
+        <Column weight={1}>
+          <PinName pin={props.pin} />
+          <Text testTag="pin-detail" role="small" tone="secondary" maxLines={2} visible={detail() !== ''}>
+            {detail()}
+          </Text>
+        </Column>
         <Switch
           testTag="pin-switch"
-          label={flag.label()}
+          a11yLabel={flag.label()}
           checked={flag.control()?.on ?? false}
           enabled={flag.enabled()}
           onChange={flag.press}
         />
-      }
-      footer={
-        <>
-          <Show when={flag.asking()}>
-            <Row testTag="pin-ask" gap={8} align="center">
-              <Text role="strong" weight={1}>
-                {[flag.reaction(), flag.question()].filter(Boolean).join('. ')}
-              </Text>
-              <Button small kind="ghost" testTag="pin-cancel" onPress={flag.cancel}>
-                Cancel
-              </Button>
-              <Button small kind="destructive" testTag="pin-confirm" onPress={flag.confirm}>
-                Turn on
-              </Button>
-            </Row>
-          </Show>
-          <Show when={flag.control()?.share}>
-            {(share) => (
-              <Slider
-                testTag="pin-share"
-                a11yLabel={String(share().path[0])}
-                value={share().percent}
-                min={0}
-                max={100}
-                step={Number.isInteger(share().percent) ? 1 : undefined}
-                label={`${share().path[0]} ${flag.percent() ?? 0}%`}
-                enabled={iii.env.online}
-                onChange={flag.slide}
-                onCommit={flag.slid}
-              />
-            )}
-          </Show>
-        </>
-      }
-    />
+      </Row>
+      <Show when={flag.asking()}>
+        <Row testTag="pin-ask" gap={8} align="center">
+          <Text role="strong" weight={1}>
+            {[flag.reaction(), flag.question()].filter(Boolean).join('. ')}
+          </Text>
+          <Button small kind="ghost" testTag="pin-cancel" onPress={flag.cancel}>
+            Cancel
+          </Button>
+          <Button small kind="destructive" testTag="pin-confirm" onPress={flag.confirm}>
+            Turn on
+          </Button>
+        </Row>
+      </Show>
+      <Show when={flag.control()?.share}>
+        {(share) => (
+          <Row gap={14} align="center">
+            <Slider
+              testTag="pin-share"
+              weight={1}
+              a11yLabel={`${share().path[0]} percent`}
+              value={share().percent}
+              min={0}
+              max={100}
+              step={Number.isInteger(share().percent) ? 1 : undefined}
+              enabled={iii.env.online}
+              onChange={flag.slide}
+              onCommit={flag.slid}
+            />
+            <Text testTag="pin-percent" role="heading" width={56} align="end" maxLines={1}>
+              {`${flag.percent() ?? 0}%`}
+            </Text>
+          </Row>
+        )}
+      </Show>
+    </Card>
   )
 }
 
@@ -342,14 +378,7 @@ export function PinCard(props: { pin: Pin; channel: Channel; open: () => void; w
     <Choose
       fallback={
         <Card testTag="pin-card" weight={1} gap={8} onPress={props.open}>
-          <Column>
-            <Text role="small" tone="muted" maxLines={1}>
-              {props.pin.scope}
-            </Text>
-            <Text role="strong" maxLines={1} overflow="middle">
-              {props.pin.key}
-            </Text>
-          </Column>
+          <PinName pin={props.pin} />
           <PinValue pin={props.pin} pinned={pinned} />
         </Card>
       }

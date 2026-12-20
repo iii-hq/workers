@@ -73,7 +73,7 @@ const isShare = (name: string, value: Json) =>
     .some((word) => SHARE_WORDS.has(word))
 
 /** A boolean of this name says whether the key itself is on. */
-const FLAG_NAMES = new Set(['enabled', 'on', 'active'])
+export const FLAG_NAMES = new Set(['enabled', 'on', 'active'])
 
 /**
  * The boolean that turns the key on and off: by its name, or because the

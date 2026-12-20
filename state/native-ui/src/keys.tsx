@@ -89,6 +89,7 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
               <ListRow
                 title={row.title}
                 subtitle={row.preview}
+                padding={[0, 16]}
                 selected={row.picked}
                 trailing={<Timestamp at={row.at} style="short" role="small" tone="success" />}
                 onPress={(item: KeyRow) => props.open(item.key)}

@@ -45,64 +45,66 @@ export function KeyPanel(props: {
   return (
     <Column testTag="panel" weight={1}>
       <Scroll weight={1}>
-        <Column gap={16} padding={20}>
-          <Row gap={12} align="start">
-            <Column weight={1} gap={2}>
-              <Text role="small" tone="muted" maxLines={1}>
-                {props.data.scope}
-              </Text>
-              <Text testTag="panel-title" role="title" selectable maxLines={2} overflow="middle">
-                {props.name || '(no name)'}
-              </Text>
-            </Column>
-            <IconButton testTag="close" icon="x" label="Close" onPress={props.close} />
-          </Row>
-          <Row gap={8} wrap align="center">
-            <Button
-              testTag="edit"
-              small
-              kind={editing() ? 'outline' : 'primary'}
-              enabled={editor.held().status === 'ready' && !editor.wide() && !editor.dirty() && !unread()}
-              onPress={() => setAsked((on) => !on)}
-            >
-              {editing() ? 'Editing' : 'Edit'}
-            </Button>
-            <Button
-              testTag="pin"
-              small
-              kind="outline"
-              icon={isPinned(editor.scope, editor.key) ? 'pin-off' : 'pin'}
-              onPress={() => togglePin(editor.scope, editor.key)}
-            >
-              {isPinned(editor.scope, editor.key) ? 'Unpin' : 'Pin'}
-            </Button>
-            <Button testTag="copy" small kind="outline" icon="copy" onPress={() => copyValue(editor)}>
-              Copy
-            </Button>
-            <IconButton
-              ref={(node) => (more = node)}
-              testTag="more"
-              icon="ellipsis"
-              label="More"
-              onPress={() => void keyMenu(more ?? null, editor, props.close)}
-            />
-          </Row>
-          <Row align="center" gap={12}>
-            <Segmented testTag="as" compact options={['Fields', 'JSON']} selected={as()} onSelect={setAs} />
-            <WrittenBy editor={editor} />
-          </Row>
-          <Notices editor={editor} />
-          <ValueBody editor={editor} neighbours={props.data.neighbours()} as={as()} editable={editing()} />
-          <Show when={props.compared}>
-            <Card testTag="compared" gap={4}>
-              <Text role="strong">Compared with the rest</Text>
-              <Text role="small" tone="secondary">
-                {props.compared}
-              </Text>
-            </Card>
-          </Show>
-          <LastWrites editor={editor} />
-          <WhoListens editor={editor} />
+        <Column gap={16} padding={[0, 0, 20, 0]}>
+          <Column gap={16} padding={[20, 20, 0, 20]}>
+            <Row gap={12} align="start">
+              <Column weight={1} gap={2}>
+                <Text role="small" tone="muted" maxLines={1}>
+                  {props.data.scope}
+                </Text>
+                <Text testTag="panel-title" role="title" selectable maxLines={2} overflow="middle">
+                  {props.name || '(no name)'}
+                </Text>
+              </Column>
+              <IconButton testTag="close" icon="x" label="Close" onPress={props.close} />
+            </Row>
+            <Row gap={8} wrap align="center">
+              <Button
+                testTag="edit"
+                small
+                kind={editing() ? 'outline' : 'primary'}
+                enabled={editor.held().status === 'ready' && !editor.wide() && !editor.dirty() && !unread()}
+                onPress={() => setAsked((on) => !on)}
+              >
+                {editing() ? 'Editing' : 'Edit'}
+              </Button>
+              <Button
+                testTag="pin"
+                small
+                kind="outline"
+                icon={isPinned(editor.scope, editor.key) ? 'pin-off' : 'pin'}
+                onPress={() => togglePin(editor.scope, editor.key)}
+              >
+                {isPinned(editor.scope, editor.key) ? 'Unpin' : 'Pin'}
+              </Button>
+              <Button testTag="copy" small kind="outline" icon="copy" onPress={() => copyValue(editor)}>
+                Copy
+              </Button>
+              <IconButton
+                ref={(node) => (more = node)}
+                testTag="more"
+                icon="ellipsis"
+                label="More"
+                onPress={() => void keyMenu(more ?? null, editor, props.close)}
+              />
+            </Row>
+            <Row align="center" gap={12}>
+              <Segmented testTag="as" compact options={['Fields', 'JSON']} selected={as()} onSelect={setAs} />
+              <WrittenBy editor={editor} />
+            </Row>
+            <Notices editor={editor} />
+            <ValueBody editor={editor} neighbours={props.data.neighbours()} as={as()} editable={editing()} />
+            <Show when={props.compared}>
+              <Card testTag="compared" gap={4}>
+                <Text role="strong">Compared with the rest</Text>
+                <Text role="small" tone="secondary">
+                  {props.compared}
+                </Text>
+              </Card>
+            </Show>
+          </Column>
+          <LastWrites editor={editor} inset={20} />
+          <WhoListens editor={editor} inset={20} />
         </Column>
       </Scroll>
       <SaveBar editor={editor} />

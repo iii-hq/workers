@@ -152,6 +152,7 @@ function CompactHome() {
             expandable={row.family}
             expanded={row.expanded}
             chevron
+            padding={[0, 16]}
             trailing={
               <Row gap={10} align="center">
                 <Chart

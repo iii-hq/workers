@@ -383,8 +383,10 @@ export class Feed {
     return scope === null ? [...this.rows] : this.rows.filter((row) => row.scope === scope)
   }
 
-  /** How many arrived since the pause, of one scope or all. */
-  waiting(scope: string | null = null): number {
+  /** How many arrived since the pause, of one scope or all, of one kind or any. */
+  waiting(scope: string | null = null, type: ChangeType | null = null): number {
+    if (type !== null)
+      return this.held.filter((row) => row.type === type && (scope === null || row.scope === scope)).length
     if (scope !== null) return this.heldCounts.get(scope) ?? 0
     let n = 0
     for (const held of this.heldCounts.values()) n += held

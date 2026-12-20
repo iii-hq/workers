@@ -16,9 +16,9 @@ describe('the live feed', () => {
     await host.tick(500)
     const rows = host.items('changes') as Any[]
     expect(rows.map((r) => [r.title, r.writer])).toEqual([
-      ['sessions / fresh', ''],
-      ['sessions / u_19be', 'auth::logout'],
-      ['orders / 4801', 'warehouse::ship'],
+      ['sessions / fresh, created', ''],
+      ['sessions / u_19be, deleted', 'auth::logout'],
+      ['orders / 4801, updated', 'warehouse::ship'],
     ])
     // Only the field that changed travels, and "nothing there" is not a null.
     expect([rows[2].before, rows[2].after]).toEqual([[{ status: before.status }], [{ status: 'shipped' }]])
@@ -63,9 +63,9 @@ describe('the live feed', () => {
     await fake.write('counters', 'signups-today', 2)
     await host.tick(500)
     expect((host.items('changes') as Any[]).map((r) => r.title)).toEqual([
-      'counters / signups-today',
+      'counters / signups-today, updated',
       'Nobody was watching for 4 min',
-      'counters / signups-today',
+      'counters / signups-today, updated',
     ])
   })
 
