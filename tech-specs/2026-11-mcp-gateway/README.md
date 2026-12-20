@@ -4,7 +4,7 @@ The worker is `mcp-server` (formerly `mcp`).
 
 The `mcp-server` worker becomes the way agents outside the engine (Claude Code,
 Codex, OpenCode, Cursor, any MCP client) reach a running iii engine: a
-Streamable HTTP MCP server offering a small, fixed set of tools, `iii_call` and
+Streamable HTTP MCP server offering a configurable set of gateway tools, `iii_call` and
 `iii_observe` above all, that must run behind `rbac-proxy`.
 
 Status: implemented in `mcp-server` 0.7.0 (this PR) and `rbac-proxy`
@@ -211,7 +211,8 @@ and re-initialize.
 
 ## Tools
 
-`tools/list` offers exactly these twelve, in this order.
+The table lists the gateway tools in discovery order. For current defaults
+and tool selection, see the [worker configuration](../../mcp-server/README.md#configuration).
 
 | Tool | Input | Output | Session |
 |---|---|---|---|
@@ -402,8 +403,10 @@ tools and, in Claude Code, the `iii` plugin's `/iii:*` commands.
 | `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC` | `true` or `1` to start without rbac-proxy |
 | `III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP` | `true` or `1` to serve on an http worker not bound to loopback |
 
-Keys from earlier versions (`tools`, `hidden_prefixes`, `require_expose`,
-`max_buffered_events`) are ignored. The manifest declares `http`,
+Version 0.7.0 ignored keys from earlier versions. Current builds accept
+`tools` as a list of gateway tool names and reject unknown keys, including
+`hidden_prefixes`, `require_expose` and `max_buffered_events`.
+Set `allow_void: false` to disable fire-and-forget calls. The manifest declares `http`,
 `rbac-proxy` and `secrets` as dependencies.
 
 ## Security model
@@ -424,8 +427,7 @@ Keys from earlier versions (`tools`, `hidden_prefixes`, `require_expose`,
 
 Breaking (hence 0.7.0):
 
-- clients see the twelve gateway tools, not one tool per function; the
-  per-function mode is gone.
+- clients see gateway tools. The per-function mode is gone.
 - `mcp-server` will not start unless proxied (or the flag is set), nor serve on an
   http worker that is not on loopback (or the other flag is set).
 - no prompts capability (the methods are -32601); resources come from

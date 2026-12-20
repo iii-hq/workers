@@ -427,7 +427,7 @@ impl Sessions {
                 .expect("the session cannot end while the lock is held");
             if session.observers.len() >= self.limits.max_observers {
                 return Err(format!(
-                    "this session already has {} observers (max_observers_per_session); remove one with iii_unobserve",
+                    "this session already has {} observers (max_observers_per_session). Remove an observer if available or end the session to release all observers.",
                     self.limits.max_observers
                 ));
             }
@@ -1168,7 +1168,10 @@ mod tests {
             .observe(&o, &sid, req("a::b"), Delivery::Sse, SINK)
             .await
             .unwrap_err();
-        assert!(err.contains("2") && err.contains("iii_unobserve"), "{err}");
+        assert!(
+            err.contains("2") && err.contains("end the session") && !err.contains("iii_unobserve"),
+            "{err}"
+        );
         assert_eq!(o.asked.lock().unwrap().len(), 2);
         // Another session has its own allowance.
         let other = s.create().unwrap();

@@ -17,8 +17,10 @@ pub fn build_manifest() -> ModuleManifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         description: "MCP 2025-06-18 Streamable HTTP server for the iii engine: iii_call / iii_observe gateway (poll, SSE or target observers), behind rbac-proxy.".to_string(),
         default_config: {
+            // Omit tools so generated configs follow the default tool set across upgrades.
             let cfg = McpConfig::default();
             serde_json::json!({
+                "allow_void": cfg.allow_void,
                 "api_path": cfg.api_path,
                 "allowed_origins": cfg.allowed_origins,
                 "session_idle_ttl_secs": cfg.session_idle_ttl_secs,
@@ -51,6 +53,7 @@ mod tests {
             build_manifest().default_config,
             serde_json::json!({
                 "api_path": cfg.api_path,
+                "allow_void": true,
                 "allowed_origins": [],
                 "session_idle_ttl_secs": cfg.session_idle_ttl_secs,
                 "max_sessions": 16,
