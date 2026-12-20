@@ -367,7 +367,7 @@ function SoonView() {
 
 export const last = defineWidget({
   title: 'Last run',
-  icon: 'check-check',
+  icon: 'circle-check',
   blurb: 'How a saved schedule’s last run went, and the ones before it',
   sizes: ['S', 'M', 'L'],
   size: 'M',
