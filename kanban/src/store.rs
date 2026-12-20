@@ -134,6 +134,10 @@ pub struct Ticket {
     pub deleted_at: Option<String>,
     #[serde(default = "default_actor")]
     pub created_by: String,
+    /// Where the work that created the ticket came from (`iii.started_from` of
+    /// the `kanban::ticket::create` call); none for a person on the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<String>,
     #[serde(default)]
     pub comments: Vec<Comment>,
     #[serde(default)]

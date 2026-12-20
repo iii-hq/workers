@@ -934,6 +934,29 @@ pub async fn delegate(ctx: &Arc<Ctx>, request: &CommandRequest) -> CommandRespon
     response
 }
 
+/// Whether a session the board knows of for this ticket is still working or
+/// waiting: the one the dispatcher claimed, or any that wrote on the ticket.
+async fn has_active_session(ctx: &Ctx, ticket: &Ticket) -> bool {
+    let mut sessions: Vec<String> = claim_seq(ticket)
+        .map(|seq| session_id(&ticket.key, seq))
+        .into_iter()
+        .collect();
+    for link in crate::session_links::ticket_links(ticket) {
+        if !sessions.contains(&link.session_id) {
+            sessions.push(link.session_id);
+        }
+    }
+    for session in sessions {
+        if let Ok(status) = harness_status(ctx, &session).await
+            && !status.is_null()
+            && session_alive(&status)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 async fn run_delegation(ctx: &Arc<Ctx>, request: &CommandRequest) -> CommandResponse {
     let config = config_snapshot(&ctx.config);
     let board = match ctx.store.read().await {
@@ -948,18 +971,17 @@ async fn run_delegation(ctx: &Arc<Ctx>, request: &CommandRequest) -> CommandResp
     let Some(ticket) = board.tickets.get(&request.external_id).filter(|t| live(t)) else {
         return refused("not_found", "This ticket is gone. Refresh the board.");
     };
+    if has_active_session(ctx, ticket).await {
+        return refused(
+            "has_agent",
+            &format!("{} already has an agent. Nothing started.", ticket.key),
+        );
+    }
     if ticket.status == IN_PROGRESS {
-        return if claim_seq(ticket).is_some() {
-            refused(
-                "already_running",
-                "An agent is already working on this ticket.",
-            )
-        } else {
-            refused(
-                "already_in_progress",
-                "This ticket is already in progress. Move it to To do, then assign it to an agent.",
-            )
-        };
+        return refused(
+            "already_in_progress",
+            "This ticket is already in progress. Move it to To do, then assign it to an agent.",
+        );
     }
     let requested = text_arg(&request.args, "agent")
         .or_else(|| {
@@ -1271,6 +1293,7 @@ mod tests {
             updated_at: "t".into(),
             deleted_at: None,
             created_by: actor.into(),
+            started_from: None,
             comments: Vec::new(),
             activity: vec![activity(
                 1,

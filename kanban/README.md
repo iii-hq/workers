@@ -395,11 +395,16 @@ The kanban is an activity provider (`kanban::activities::*`, kind `ticket`), so
 the local control plane shows the tickets in progress as work, under their
 project and with the agent sessions started for them as children.
 
-- **What is shown.** A ticket that was ever in a running or in-review column.
-  The column it is in now gives the state: `in_progress` running, `in_review`
-  waiting (`in_review`), `done` completed, `canceled` or deleted stopped
-  (`canceled`), back in To do or Backlog stopped (`moved_back`); it is the same
-  activity when it moves again. The name is `<KEY> · <title>` and stays on the
+- **What is shown.** A ticket in To do, and a ticket that was ever in a
+  running or in-review column. The column it is in now gives the state: `todo`
+  pending (`to_do`), `in_progress` running, `in_review` waiting (`in_review`),
+  `done` completed, `canceled` or deleted stopped (`canceled`), back in Backlog
+  stopped (`moved_back`); it is the same activity when it moves again. Backlog
+  tickets that never ran are not shown.
+- **Origin.** A ticket shows who created it: the `iii.started_from` of the
+  `kanban::ticket::create` call (an agent's chat, Slack, a terminal…), or
+  `console` for a person on the board. The sessions started under it are
+  `kanban`. The name is `<KEY> · <title>` and stays on the
   machine. Nothing else a person wrote on the ticket is published.
 - **Project.** The harness project whose folders hold the folder the ticket's
   kanban project dispatches into (`dispatch[].projects[].root`), when exactly
@@ -409,7 +414,8 @@ project and with the agent sessions started for them as children.
   ```yaml
   activity:
     columns:
-      doing: running        # running | in_review | completed | canceled
+      open: pending         # pending | running | in_review | completed | canceled
+      doing: running
       check: in_review
       shipped: completed
   ```
@@ -420,8 +426,11 @@ project and with the agent sessions started for them as children.
   assignee when none is given), and starts the session as dispatch does, with
   the person's instruction after the first message. The folder is the one of the
   dispatch rule that covers the ticket's project; without one the answer is
-  `no_folder`. A ticket already in progress is refused: move it to To do first.
-  A repeated command starts nothing new. Dispatch and delegation call
+  `no_folder`. A ticket that already has an active agent session is refused
+  (`has_agent`: "KAN-n already has an agent. Nothing started."), and one in
+  progress without an agent is refused too: move it to To do first.
+  A repeated command starts nothing new. The control plane opens a ticket on
+  the board page with the panel context `{ ticket: <id> }`. Dispatch and delegation call
   `harness::send` with the ticket as the session's parent.
 
 ## Board dispatch

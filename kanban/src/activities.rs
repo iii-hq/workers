@@ -3,10 +3,12 @@
 //!
 //! - `external_id` is the ticket's uuid; the activity id follows from it, so a
 //!   session the dispatch starts can name its ticket before anyone has seen it.
-//! - Published are the tickets that were ever in a running or in-review column
-//!   (`activity.columns`); the column they are in now gives the state. A
-//!   ticket moved back to To do or Backlog is `stopped` (`moved_back`) and is
-//!   the same activity when it moves again.
+//! - Published are the tickets in To do (`pending`, reason `to_do`) and those
+//!   that were ever in a running or in-review column (`activity.columns`); the
+//!   column they are in now gives the state. A ticket moved back to Backlog is
+//!   `stopped` (`moved_back`); to To do, `pending` again. Same activity throughout.
+//! - `started_from` is the origin of whoever created the ticket (`console`
+//!   for a person on the board).
 //! - The `name` is `<KEY> · <title>`, local only. Nothing else the ticket's
 //!   author wrote is published: not the description, the comments or the
 //!   labels.
@@ -46,6 +48,8 @@ pub const ON_CHANGED_FN: &str = "kanban::activities::on-changed";
 pub const MOVED_BACK: &str = "moved_back";
 /// Why a ticket in review waits.
 pub const IN_REVIEW: &str = "in_review";
+/// Why a ticket in To do is pending.
+pub const TO_DO: &str = "to_do";
 /// Why a canceled or deleted ticket stopped.
 pub const CANCELED: &str = "canceled";
 
@@ -94,13 +98,17 @@ pub fn work_state(
                     change.field == "status" && change.to.as_str().is_some_and(active)
                 })
             });
+    if ticket.deleted_at.is_some() {
+        return was_active.then_some((ObservedState::Stopped, Some(CANCELED)));
+    }
+    if columns.get(&ticket.status) == Some(&ColumnState::Pending) {
+        return Some((ObservedState::Pending, Some(TO_DO)));
+    }
     if !was_active {
         return None;
     }
-    if ticket.deleted_at.is_some() {
-        return Some((ObservedState::Stopped, Some(CANCELED)));
-    }
     Some(match columns.get(&ticket.status) {
+        Some(ColumnState::Pending) => (ObservedState::Pending, Some(TO_DO)),
         Some(ColumnState::Running) => (ObservedState::Running, None),
         Some(ColumnState::InReview) => (ObservedState::Waiting, Some(IN_REVIEW)),
         Some(ColumnState::Completed) => (ObservedState::Completed, None),
@@ -195,8 +203,12 @@ pub fn record_of(
         .map(|parent| activity_id(namespace, PROVIDER, KIND, &parent.id));
     record.context.project_id = dispatch::dispatch_root(board, &config.dispatch, ticket)
         .and_then(|root| folder_project(projects, root));
-    record.context.started_from = Some("kanban".into());
-    record.context.started_from_ref = Some(record.id.clone());
+    // Whoever created the ticket: a person on the board has no origin, so `console`.
+    let origin = ticket.started_from.as_deref().unwrap_or("console");
+    record.context.started_from = Some(origin.to_owned());
+    if origin == "kanban" {
+        record.context.started_from_ref = Some(record.id.clone());
+    }
     record
         .attributes
         .insert("key".into(), json!(ticket.key.clone()));

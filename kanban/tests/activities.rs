@@ -74,14 +74,28 @@ impl Fixture {
 }
 
 #[test]
-fn only_a_ticket_that_was_in_progress_is_work() {
+fn to_do_is_pending_and_backlog_or_done_without_starting_is_not_work() {
     let mut f = Fixture::new();
     let backlog = f.create("never started", "backlog");
     let straight_done = f.create("done without starting", "done");
+    let planned = f.create("planned", "todo");
     assert_eq!(f.state(&backlog), None);
     assert_eq!(f.state(&straight_done), None);
+    assert_eq!(
+        f.state(&planned),
+        Some((ObservedState::Pending, Some("to_do")))
+    );
     f.move_to(&backlog, "todo");
-    assert_eq!(f.state(&backlog), None);
+    assert_eq!(
+        f.state(&backlog),
+        Some((ObservedState::Pending, Some("to_do")))
+    );
+    f.move_to(&backlog, "backlog");
+    assert_eq!(
+        f.state(&backlog),
+        None,
+        "back in Backlog, never started: not work"
+    );
     f.move_to(&backlog, "in_progress");
     assert_eq!(f.state(&backlog), Some((ObservedState::Running, None)));
 }
@@ -104,10 +118,7 @@ fn each_column_gives_its_state() {
         Some((ObservedState::Stopped, Some("canceled")))
     );
     f.move_to(&id, "todo");
-    assert_eq!(
-        f.state(&id),
-        Some((ObservedState::Stopped, Some("moved_back")))
-    );
+    assert_eq!(f.state(&id), Some((ObservedState::Pending, Some("to_do"))));
     f.move_to(&id, "backlog");
     assert_eq!(
         f.state(&id),
@@ -123,6 +134,10 @@ fn a_deleted_ticket_that_was_work_stops_canceled() {
     let mut f = Fixture::new();
     let id = f.create("t", "in_progress");
     let never = f.create("n", "todo");
+    assert_eq!(
+        f.state(&never),
+        Some((ObservedState::Pending, Some("to_do")))
+    );
     f.tick += 1;
     delete_ticket(&mut f.board, &id, "user", &at(f.tick));
     delete_ticket(&mut f.board, &never, "user", &at(f.tick));
@@ -255,11 +270,8 @@ fn the_record_says_what_the_contract_lists_and_no_more() {
     assert_eq!(record.management, iii_activity::Management::Managed);
     assert_eq!(record.parent_id, None);
     assert_eq!(record.context.project_id.as_deref(), Some("prj_a"));
-    assert_eq!(record.context.started_from.as_deref(), Some("kanban"));
-    assert_eq!(
-        record.context.started_from_ref.as_deref(),
-        Some(record.id.as_str())
-    );
+    assert_eq!(record.context.started_from.as_deref(), Some("console"));
+    assert_eq!(record.context.started_from_ref, None);
     assert_eq!(record.attributes["key"], "KAN-1");
     assert_eq!(record.attributes["column"], "In progress");
     assert_eq!(record.attributes.len(), 2);
@@ -280,7 +292,7 @@ fn the_record_says_what_the_contract_lists_and_no_more() {
 #[test]
 fn a_subtask_hangs_under_its_parent_only_when_the_parent_is_published() {
     let mut f = Fixture::new();
-    let parent = f.create("parent", "todo");
+    let parent = f.create("parent", "backlog");
     let child = f.create("child", "in_progress");
     f.board.tickets.get_mut(&child).unwrap().parent_id = Some(parent.clone());
     let record =
@@ -309,4 +321,31 @@ fn the_manifest_is_the_ticket_kind() {
     assert!(kind.snapshot_complete && !kind.process);
     assert_eq!(kind.capabilities, ["delegate", "inspect"]);
     assert_eq!(kind.attributes, ["key", "column"]);
+}
+
+#[test]
+fn a_ticket_shows_the_origin_of_whoever_created_it() {
+    let mut f = Fixture::new();
+    let by_person = f.create("on the board", "todo");
+    let by_chat = f.create("from the chat", "todo");
+    let by_dispatch = f.create("from the board's own run", "todo");
+    f.board.tickets.get_mut(&by_chat).unwrap().started_from = Some("chat".into());
+    f.board.tickets.get_mut(&by_dispatch).unwrap().started_from = Some("kanban".into());
+    let record = |id: &str| record_of("default", &f.board, &f.config, &[], f.ticket(id)).unwrap();
+    assert_eq!(
+        record(&by_person).context.started_from.as_deref(),
+        Some("console")
+    );
+    assert_eq!(record(&by_person).context.started_from_ref, None);
+    assert_eq!(
+        record(&by_chat).context.started_from.as_deref(),
+        Some("chat")
+    );
+    assert_eq!(record(&by_chat).context.started_from_ref, None);
+    let kanban = record(&by_dispatch);
+    assert_eq!(kanban.context.started_from.as_deref(), Some("kanban"));
+    assert_eq!(
+        kanban.context.started_from_ref.as_deref(),
+        Some(kanban.id.as_str())
+    );
 }
