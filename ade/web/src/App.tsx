@@ -83,8 +83,10 @@ import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
+  paneRoot,
   requestPaneFocus,
   takePaneFocusRequest,
+  usePaneFocus,
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
@@ -143,12 +145,6 @@ function firstPartyPageTitle(screen: TabScreen): string {
   return screen
 }
 
-function paneRoot(paneId: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    `[data-workspace-pane-id="${CSS.escape(paneId)}"]`,
-  )
-}
-
 /** Focus the pane of the screen the keyboard asked for, if it is open. */
 function focusRequestedPane(tab: WorkspaceTab): void {
   const screen = takePaneFocusRequest(tab.screens)
@@ -158,7 +154,9 @@ function focusRequestedPane(tab: WorkspaceTab): void {
   const root = paneRoot(paneId)
   // Already inside it (the chat's composer takes the caret as it mounts):
   // moving focus to the pane's root would only take it away again.
-  if (root && !root.contains(document.activeElement)) focusPane(root)
+  if (!root) return
+  const active = document.activeElement
+  if (active === root || !root.contains(active)) focusPane(root)
 }
 
 /**
@@ -298,6 +296,9 @@ export function App({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the layout signature is the trigger, not a value read here.
   useEffect(() => {
     const live = new Set(workspaceRef.current.tabs.map((tab) => tab.id))
+    pruneDirty(live, paneIdsByTab(workspaceRef.current.tabs))
+    // The temporary layout may not contain the workspace being restored.
+    if (layoutSource === 'pending') return
     setMobilePanelIndexes((current) => {
       const kept = Object.fromEntries(
         Object.entries(current).filter(([id]) => live.has(id)),
@@ -307,8 +308,7 @@ export function App({
       persistMobilePanelIndexes(kept)
       return kept
     })
-    pruneDirty(live, paneIdsByTab(workspaceRef.current.tabs))
-  }, [layoutSignature])
+  }, [layoutSignature, layoutSource])
 
   // Unsaved work: the console's own dialog on close; the native prompt only for reload.
   const dirtyEntries = useDirtyEntries()
@@ -789,6 +789,11 @@ function WorkspacePanes({
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
+  const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
+  usePaneFocus(
+    workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
+    JSON.stringify([activeTab.id, paneIds, activeTab.screens]),
+  )
   const workspaceSignature = useMemo(
     () => JSON.stringify([workspace.activeTabId, workspace.tabs]),
     [workspace.activeTabId, workspace.tabs],
@@ -1004,12 +1009,19 @@ function WorkspacePanes({
       }
       return
     }
-    if (mobilePanelIndex < columns) return
+    if (workspace.layoutSource === 'pending' || mobilePanelIndex < columns)
+      return
     const next = Math.max(0, columns - 1)
     onMobilePanelIndexChange(next)
     const container = containerRef.current
     if (container) container.scrollTo({ left: container.clientWidth * next })
-  }, [activeTab.id, columns, mobilePanelIndex, onMobilePanelIndexChange])
+  }, [
+    activeTab.id,
+    columns,
+    mobilePanelIndex,
+    onMobilePanelIndexChange,
+    workspace.layoutSource,
+  ])
 
   // Fractions while a divider drag is live. Committing does NOT clear
   // them: the store notifies through useSyncExternalStore, which doesn't
@@ -1568,8 +1580,6 @@ function WorkspacePanes({
     },
     [clearPanelDrag, requestPanelReorder],
   )
-
-  const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
 
   return (
     // The edge add zones are absolutely positioned siblings of the scroller,
