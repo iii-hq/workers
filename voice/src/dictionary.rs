@@ -4,7 +4,8 @@
 //! its `say` respellings are applied before text is spoken.
 //!
 //! Optional at run time: with no such function the list is empty and every
-//! path behaves as it did. The list is shared by every caller and fetched in
+//! path behaves as it did, and the worker looks again every few seconds in
+//! case one starts later. The list is shared by every caller and fetched in
 //! the background, at start and once it is older than [`TTL`]; nothing waits
 //! for it, and a failed fetch keeps the last list and is tried again after
 //! a few seconds.
@@ -282,6 +283,8 @@ struct State {
     /// After a failed fetch: no new one before this.
     retry_at: Option<Instant>,
     refreshing: bool,
+    /// The last fetch failed (warned once, then quiet until one succeeds).
+    failing: bool,
 }
 
 /// How long after a failed fetch the next one may start.
@@ -323,9 +326,21 @@ impl Store {
         state.refreshing = false;
         let dict = match fetched {
             Ok(reply) => Arc::new(Dictionary::from_reply(&reply)),
-            Err(FetchError::Missing) => Arc::default(),
+            Err(FetchError::Missing) => {
+                // No dictionary (yet): none to use, and a look again soon,
+                // since one may start after this worker.
+                state.dict = None;
+                state.failing = false;
+                state.retry_at = Some(Instant::now() + RETRY);
+                return;
+            }
             Err(FetchError::Failed(e)) => {
-                tracing::debug!(error = %e, "dictionary refresh failed; keeping the last list");
+                if state.failing {
+                    tracing::debug!(error = %e, "dictionary refresh failed again; keeping the last list");
+                } else {
+                    tracing::warn!(error = %e, "dictionary refresh failed; keeping the last list");
+                    state.failing = true;
+                }
                 // Try again soon, in the background, whether or not there is
                 // a list to keep meanwhile.
                 state.retry_at = Some(Instant::now() + RETRY);
@@ -335,6 +350,7 @@ impl Store {
         state.dict = Some(dict);
         state.fetched_at = Some(Instant::now());
         state.retry_at = None;
+        state.failing = false;
     }
 }
 
@@ -594,6 +610,22 @@ mod tests {
             store.current().is_empty(),
             "emptied when the function is gone"
         );
+    }
+
+    #[tokio::test]
+    async fn a_dictionary_that_starts_later_is_found() {
+        let (store, calls) = counting(vec![
+            Err(FetchError::Missing),
+            Ok(json!([{ "word": "iii" }])),
+        ]);
+        store.current();
+        settle().await;
+        assert!(store.current().is_empty());
+        store.state.lock().unwrap().retry_at = Some(Instant::now());
+        store.current();
+        settle().await;
+        assert!(!store.current().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

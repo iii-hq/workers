@@ -439,7 +439,8 @@ reply, `{entries: [...]}` or a bare array of `{word, replaces?, say?:
 Only entries whose `status` is `active` (or absent) apply. The list is read
 in the background, at start and then at most every 30 seconds, and nothing
 waits for it; when a read fails, the last list stays in use and the read is
-tried again a few seconds later. A `replaces` form split across two dictated
+tried again a few seconds later, and without a dictionary the worker looks
+again every few seconds in case one starts. A `replaces` form split across two dictated
 sentences is not replaced.
 
 ## Dictation over the bus
