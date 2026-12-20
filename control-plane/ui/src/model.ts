@@ -86,8 +86,9 @@ export function fromCloud(activity: Pick<ActivitySummary, 'from_cloud'>): boolea
   return activity.from_cloud === true
 }
 
-export function managedByIii(activity: Pick<ActivitySummary, 'management'>): boolean {
-  return activity.management === 'managed' || activity.management === 'adopted'
+/** A terminal agent is controlled through tmux, as far as its capabilities say, so it counts as managed. */
+export function managedByIii(activity: Pick<ActivitySummary, 'management'> & { kind?: string }): boolean {
+  return activity.management === 'managed' || activity.management === 'adopted' || activity.kind === 'terminal.agent'
 }
 
 /** The capabilities a row offers as buttons, in the order the page shows them. */

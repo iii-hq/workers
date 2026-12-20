@@ -32,6 +32,20 @@ export interface ActivitySummary {
   ports: number[] | null
   attention_count: number
   cp_rev: number
+  /** The root's origin: console | chat | slack | telegram | whatsapp | email | kanban | cron | cloud | terminal. */
+  started_from?: string | null
+  started_from_ref?: string | null
+  /** company | project | activity | shared, on a chat session. */
+  chat_scope?: string | null
+  /** What else uses this one (a dev server's consumers). */
+  used_by_count?: number | null
+  /** Ports this activity calls. */
+  uses_ports?: number[] | null
+  /** The one that started it has ended. */
+  parent_ended?: boolean | null
+  next_run_at?: number | null
+  last_seen_at?: number | null
+  queue_position?: number | null
 }
 
 export interface ListResponse {
@@ -54,6 +68,8 @@ export interface AttentionAction {
   label: string
   style?: string
   input?: { type: string; options?: string[]; multiple?: boolean }
+  /** A page this action opens (the tmux pane of a terminal wait). */
+  open?: { page_id: string; context?: Record<string, unknown> } | null
 }
 
 export interface AttentionItem {
@@ -75,7 +91,16 @@ export interface AttentionItem {
   /** The label stored with the activity, for when it is no longer in the snapshot. */
   activity_label?: string | null
   resolved_at?: number | null
-  resolved_by?: { actor?: { id?: string; type?: string }; origin?: string } | null
+  resolved_by?: { actor?: { id?: string; type?: string }; origin?: string; account?: string | null } | null
+  /** Where the item was also sent (§1.7). */
+  deliveries?: Delivery[]
+}
+
+export interface Delivery {
+  channel: string
+  /** sent | failed | withdrawn */
+  state: string
+  at?: number | null
 }
 
 export interface AttentionList {
@@ -98,6 +123,7 @@ export interface MachineNumbers {
   /** normal | warning | critical */
   pressure: string | null
   sampled_at: number | null
+  cpu_count?: number | null
 }
 
 export interface ProjectUse {
@@ -324,6 +350,8 @@ export interface CloudLink {
   error: string | null
   /** machine_removal | history_deletion */
   pending: string[]
+  /** The base address of iii cloud, for "Open in iii cloud". */
+  url?: string | null
 }
 
 export interface SharingProject {
@@ -345,6 +373,19 @@ export interface Federation {
   history_sync: boolean
   fleet_allowance: FleetAllowance | null
   link: CloudLink
+  /** Chat from iii cloud (grant `chat`, D69); absent before the control plane has it. */
+  chat?: boolean
+  chat_keys?: ChatKey[]
+}
+
+export interface ChatKey {
+  id: string
+  label: string
+  created_at: number | null
+  blocked_at: number | null
+  /** Four groups of four hex digits. */
+  fingerprint?: string | null
+  last_chat_at?: number | null
 }
 
 export interface FleetBudget {
@@ -372,6 +413,8 @@ export interface FederationChange {
   accept_work?: { enabled?: boolean; kinds?: string[] }
   fleet_budgets?: boolean
   history_sync?: boolean
+  chat?: boolean
+  chat_key?: { id: string; blocked: boolean }
 }
 
 /** One row of `commands::list {origin: 'cloud'}`: what came from iii cloud, newest first. */
@@ -406,3 +449,92 @@ export interface CloudConnection {
   device?: DeviceCode | null
   error?: { message?: string } | null
 }
+
+// --- the company view ---------------------------------------------------------------
+
+export interface SummaryCounts {
+  advanced: { total: number; by_kind: Record<string, number> }
+  stuck: { failed: number; unknown: number; orphan: number; queued: number }
+  waiting_on_you: { approval: number; question: number; action_required: number; conflict: number }
+  running: number
+  spend: { cost_usd: number | null; input_tokens: number; output_tokens: number; budget_usd?: number | null }
+  scheduled?: number
+  tickets?: { in_progress: number; no_agent: number }
+}
+
+export interface ProjectSummary extends SummaryCounts {
+  project_id: string
+  name: string
+}
+
+export interface OtherMachines {
+  machines: number
+  needing_you: number
+  at?: number | null
+}
+
+export type SummaryWindow = 'since_last_look' | 'today' | '7d'
+
+export interface SummaryResponse {
+  at: number
+  window: { from: number; to: number }
+  projects: ProjectSummary[]
+  other_work: SummaryCounts
+  machine: { running: number; waiting_on_you: number; cost_today_usd: number | null }
+  other_machines?: OtherMachines | null
+}
+
+export interface AgentProfile {
+  id: string
+  name?: string
+  description?: string
+  model?: string
+  logo?: string | null
+  icon?: string | null
+}
+
+export interface WorkStartRequest {
+  project_id: string
+  kind: 'agent.session'
+  input: { message: string; title?: string; agent?: string }
+  ticket_id?: string
+}
+
+export interface WorkStartResponse {
+  activity_id?: string
+  session_id?: string
+  command_id?: string
+  status?: string
+}
+
+export interface ChatOpenResponse {
+  session_id: string
+  activity_id: string
+}
+
+export interface ChatScope {
+  scope: string
+  project_id?: string | null
+  activity_id?: string | null
+}
+
+export interface OriginLink {
+  started_from: string
+  link?: { url?: string; page_id?: string; context?: Record<string, unknown> } | null
+}
+
+export interface ChannelRow {
+  channel: string
+  label: string
+  found: boolean
+  enabled: boolean
+  kinds: string[]
+  /** Where the channel sends: the chat, number, address or Slack channel its worker said. */
+  sends_to?: { label?: string; since?: number | null } | null
+  last_delivery?: { state: string; at: number | null } | null
+  /** not_set_up | not_linked | on | off | error | disconnected */
+  state?: string
+  account?: string | null
+  window?: { open: boolean; until?: number | null } | null
+}
+

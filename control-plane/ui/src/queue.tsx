@@ -78,7 +78,7 @@ function AnswerDialog({
     setProblem(null)
     try {
       const answer = await respond(host.iii, item.id, action.id, input)
-      if (answer.result === 'applied') {
+      if (answer.status === 'completed') {
         onDone(null)
       } else {
         setProblem(answer.message || 'The session did not take the answer.')
@@ -152,7 +152,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
     setFeedback(null)
     try {
       const answer = await respond(handlers.host.iii, item.id, action.id)
-      if (answer.result !== 'applied') {
+      if (answer.status !== 'completed') {
         setFeedback({ tone: 'alert', text: answer.message || 'It was not applied.' })
       } else handlers.onChanged()
     } catch (cause) {

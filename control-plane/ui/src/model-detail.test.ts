@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest'
+import {
+  blastLens,
+  blastTag,
+  blastTiles,
+  bulkNote,
+  confirmLabel,
+  detailMood,
+  doneHeadline,
+  hasChat,
+  isDestructive,
+  lensOf,
+  lensSentence,
+  managementChip,
+  originAction,
+  originChip,
+  previewHeadline,
+  progressive,
+  refusalCopy,
+  takesMessages,
+} from './model-detail'
+import type { ActivityDetail, Explain, GraphResponse, Preview } from './types'
+
+function detail(over: Partial<ActivityDetail> = {}): ActivityDetail {
+  return {
+    id: 'a', kind: 'agent.session', label: 'Agent session', name: 'sess', provider: 'harness', project_id: 'p', parent_id: null, root_id: null,
+    owner: null, management: 'managed', desired_state: 'running', observed_state: 'running', health: 'healthy', reason: null, capabilities: [],
+    started_at: 1, finished_at: null, cpu_percent: null, rss_bytes: null, ports: null, attention_count: 0, cp_rev: 1, ...over,
+  }
+}
+
+function explain(over: Partial<Explain> = {}): Explain {
+  return {
+    activity: { id: 'a', name: 'sess', label: 'Agent session', kind: 'agent.session', project: { id: 'p', name: 'Project A' }, observed_state: 'running', health: 'healthy', started_at: 1, running_for_ms: 5 },
+    initiated_by: { activity_id: null, name: 'You', owner_type: 'user' },
+    reason: { code: 'started_by', activity_id: null, text: '' },
+    chain: [], resources: { cpu_percent: null, rss_bytes: null, ports: null },
+    depends_on: [], dependents: [], safe_to_stop: true, stop_impact: [], capabilities: [], ...over,
+  }
+}
+
+const graph = (n: number): GraphResponse => ({
+  nodes: Array.from({ length: n }, (_, i) => ({ ...detail({ id: `c${i}`, kind: 'shell.job', label: 'Shell job', name: 'cmd' }) })) as GraphResponse['nodes'],
+  edges: Array.from({ length: n }, (_, i) => ({ source_id: `c${i}`, target_id: 'a', relation: 'spawned_by', origin: 'x' })),
+})
+
+describe('the lens', () => {
+  it('puts You first and counts what runs inside', () => {
+    const lens = lensOf(detail({ started_from: 'console' }), explain(), graph(3))
+    expect(lens.origin).toEqual({ key: 'you', label: 'You' })
+    expect(lens.children).toHaveLength(3)
+    expect(lensSentence(detail(), lens, null, null)).toBe('You started it. Three things run inside it.')
+  })
+
+  it('says the ticket put it in your hands', () => {
+    const ticket = { activity_id: 't', name: 'KAN-7 · Fix it', kind: 'ticket' }
+    const ex = explain({ chain: [{ activity_id: 't', name: 'KAN-7 · Fix it', kind: 'ticket' }] })
+    const lens = lensOf(detail({ started_from: 'console', parent_id: 't' }), ex, graph(3))
+    expect(lens.steps.map((s) => s.id)).toEqual(['t'])
+    expect(lensSentence(detail(), lens, { kind: ticket.kind, name: ticket.name }, null)).toBe('You put KAN-7 in its hands. Three things run inside it.')
+  })
+
+  it('tells where a Slack answer goes, and marks the observed and the orphan', () => {
+    const slack = lensOf(detail({ started_from: 'slack' }), explain(), null)
+    expect(lensSentence(detail({ started_from: 'slack' }), slack, null, null)).toBe('You asked for it from Slack. Its answers go back to the same thread.')
+    const seen = detail({ management: 'observed', started_from: null })
+    expect(lensOf(seen, explain(), null).origin.label).toBe('Outside iii')
+    expect(lensSentence(seen, lensOf(seen, explain(), null), null, null)).toBe('It was running before iii saw it. iii does not know who started it.')
+    const orphan = detail({ parent_id: 'p1', parent_ended: true, kind: 'shell.job' })
+    const o = lensOf(orphan, explain({ chain: [{ activity_id: 'p1', name: 'sess', kind: 'agent.session' }] }), null)
+    expect(o.cut).toBe(true)
+    expect(o.steps[0].ended).toBe(true)
+    expect(lensSentence(orphan, o, { kind: 'agent.session', name: 'sess' }, null)).toBe('Its agent session ended and nothing uses it. Stopping it breaks nothing.')
+  })
+
+  it('tells a dev server and its consumers', () => {
+    const d = detail({ kind: 'shell.job', parent_id: 'p1' })
+    const ex = explain({ chain: [{ activity_id: 'p1', name: 's', kind: 'agent.session' }], dependents: [{ activity_id: 'x', name: 'x', relation: 'uses' }, { activity_id: 'y', name: 'y', relation: 'uses' }] })
+    const lens = lensOf(d, ex, null)
+    expect(lensSentence(d, lens, { kind: 'agent.session', name: 's' }, 3000)).toBe('Your Agent session started it. It listens on :3000, and two others use it.')
+  })
+})
+
+describe('terminal agents and messages', () => {
+  it('is controlled by its capabilities and has no chat of its own', () => {
+    const t = detail({ kind: 'terminal.agent', management: 'observed', capabilities: [] })
+    expect(managementChip(t)).toBe('In a terminal')
+    expect(detailMood(t)).toBe('live')
+    expect(takesMessages(t)).toBe(false)
+    expect(takesMessages(detail({ kind: 'terminal.agent', management: 'observed', capabilities: ['message'] }))).toBe(true)
+    expect(managementChip(detail({ management: 'adopted' }))).toBe('Adopted')
+  })
+
+  it('offers Message to agents with the capability', () => {
+    expect(takesMessages(detail({ capabilities: ['stop', 'message'] }))).toBe(true)
+    expect(takesMessages(detail({ kind: 'shell.job', capabilities: ['message'] }))).toBe(false)
+    expect(hasChat(detail())).toBe(true)
+  })
+
+  it('moods', () => {
+    expect(detailMood(detail({ observed_state: 'unknown' }))).toBe('disconnected')
+    expect(detailMood(detail({ observed_state: 'completed' }))).toBe('finished')
+    expect(detailMood(detail({ management: 'observed' }))).toBe('observed')
+    expect(detailMood(detail())).toBe('live')
+  })
+})
+
+describe('origin link', () => {
+  it('words each origin', () => {
+    expect(originChip('console')).toBeNull()
+    expect(originChip('slack')).toBe('From Slack')
+    expect(originAction({ started_from: 'chat', link: { page_id: 'x' } })?.word).toBe('Open chat')
+    expect(originAction({ started_from: 'kanban', link: { page_id: 'kanban' } }, 'KAN-2')?.word).toBe('Open KAN-2')
+    expect(originAction({ started_from: 'cloud', link: { url: 'u' } })?.word).toBe('Open in iii cloud')
+    expect(originAction({ started_from: 'terminal', link: { page_id: 'tmux' } })?.word).toBe('Open pane')
+    expect(originAction({ started_from: 'slack' })).toBeNull()
+    expect(originAction(null)).toBeNull()
+  })
+})
+
+describe('the blast', () => {
+  const preview = { will_apply: [{ activity_id: 'a', name: 'a' }, { activity_id: 'b', name: 'b' }, { activity_id: 'c', name: 'c' }], kept_shared: [{ activity_id: 'd', name: 'd' }], impacted: [], skipped: [], memory_in_use_bytes: null } as unknown as Preview
+
+  it('has four tiles and carries the count in the button', () => {
+    const tiles = blastTiles(preview, 'stop', '1.2 GiB in use')
+    expect(tiles.map((t) => `${t.word} ${t.n}`)).toEqual(['Will stop 3', 'Kept 1', 'Lose their target 0', 'Skipped 0'])
+    expect(tiles[0].hint).toBe('1.2 GiB in use')
+    expect(confirmLabel('stop', 3)).toBe('Stop 3')
+    expect(confirmLabel('pause', 2)).toBe('Pause 2')
+    expect(isDestructive('stop')).toBe(true)
+    expect(isDestructive('pause')).toBe(false)
+  })
+
+  it('titles single and bulk previews', () => {
+    expect(previewHeadline('stop', {}, 'Agent session')).toBe('Stop Agent session?')
+    expect(previewHeadline('pause', { selector: 'background' }, 'x')).toBe('Pause background work?')
+    expect(previewHeadline('stop', { selector: 'unused' }, 'x')).toBe('Stop unused work?')
+    expect(bulkNote({ selector: 'background' })).toMatch(/not background work/)
+    expect(bulkNote({})).toBeNull()
+    expect(doneHeadline('stop', 3)).toBe('Stopped 3')
+  })
+
+  it('tags rows', () => {
+    expect(blastTag('keep').text).toBe('Kept · shared')
+    expect(blastTag('aff', 3000).text).toBe('Loses :3000')
+    expect(blastTag('uses', 3000).text).toBe('Uses :3000')
+    expect(blastTag('stop').text).toBe('Will stop')
+  })
+})
+
+describe('blast lens', () => {
+  it('hangs the touched work under the target and the consumers of what is kept', () => {
+    const preview = {
+      will_apply: [{ activity_id: 'a', name: 'a' }, { activity_id: 'b', name: 'sub', label: 'Subagent' }],
+      kept_shared: [{ activity_id: 'c', name: 'srv', used_by: ['z'] }],
+      impacted: [],
+      skipped: [],
+    } as unknown as Preview
+    const lens = blastLens(preview, 'a', 'Agent session', new Map([['z', { label: 'Agent session', kind: 'agent.session' }]]))
+    expect(lens.self.name).toBe('Agent session')
+    expect(lens.children.map((c) => c.id)).toEqual(['b', 'c'])
+    expect(lens.usedBy.map((c) => c.name)).toEqual(['Agent session'])
+  })
+})
+
+describe('refusals and progress', () => {
+  it('says what was not done', () => {
+    expect(refusalCopy('preview_expired', '', 'stop', 'Agent session')).toEqual({ headline: 'This preview expired', detail: 'Work changed since it was made. Nothing was stopped.', next: 'again' })
+    expect(refusalCopy('not_found', '', 'stop', 'Agent session').detail).toBe('The Agent session ended before you confirmed. Nothing else was stopped.')
+    expect(refusalCopy('forbidden', 'No.', 'pause', 'x').next).toBe('policies')
+    expect(progressive('stop', 3)).toBe('Stopping 3…')
+  })
+})

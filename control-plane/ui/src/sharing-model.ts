@@ -61,7 +61,7 @@ export const WORK_KINDS = [
 ] as const
 
 export const GRANT_EFFECT = {
-  accept_work: 'iii cloud can send work of the kinds you tick, for shared projects only, through this machine\u2019s limits and approvals.',
+  accept_work: 'iii cloud can send work of the kinds you tick, for shared projects only, through this machine\u2019s own policies.',
   fleet_budgets: 'Limits you set in iii cloud for all your machines apply here too, and this machine\u2019s usage counts toward them. They only tighten.',
   history_sync: 'History crosses with types, states and who did what; names are masked. It starts from the moment you turn it on.',
 } as const
@@ -166,6 +166,10 @@ export function turnOnChange(chosen: ReadonlySet<string>, all: readonly { id: st
     sharing: true,
     machine_name: name.trim() || undefined,
     projects: Object.fromEntries(all.map((p) => [p.id, chosen.has(p.id)])),
+    // Defaults of turning sharing on: iii cloud may act, send work of every kind and chat. Each can be switched off after.
+    remote_commands: 'respond_and_control',
+    accept_work: { enabled: true, kinds: WORK_KINDS.map((k) => k.kind) },
+    chat: true,
   }
 }
 

@@ -1,0 +1,727 @@
+/**
+ * The company view's rules, free of React and of the console: who started
+ * what, the briefing's marks and counts, the cards a chat call becomes, the
+ * refusals of New work, the channels' states and the context chip.
+ * Every field the control plane may not send yet is read as absent.
+ */
+
+import type {
+  ActivitySummary,
+  AttentionItem,
+  ChannelRow,
+  Delivery,
+  ProjectRow,
+  ProjectSummary,
+  SummaryCounts,
+  SummaryResponse,
+} from './types'
+
+// --- started by (empresa.md §1.6) --------------------------------------------------
+
+export type OriginKey =
+  | 'you'
+  | 'chat'
+  | 'slack'
+  | 'telegram'
+  | 'whatsapp'
+  | 'email'
+  | 'ticket'
+  | 'schedule'
+  | 'cloud'
+  | 'terminal'
+
+/** The guide's channel for each `started_from` value (G1.1). */
+const ORIGIN_OF: Record<string, OriginKey> = {
+  console: 'you',
+  chat: 'chat',
+  slack: 'slack',
+  telegram: 'telegram',
+  whatsapp: 'whatsapp',
+  email: 'email',
+  kanban: 'ticket',
+  cron: 'schedule',
+  cloud: 'cloud',
+  terminal: 'terminal',
+}
+
+export const ORIGIN_WORD: Record<OriginKey, string> = {
+  you: 'You',
+  chat: 'Chat',
+  slack: 'Slack',
+  telegram: 'Telegram',
+  whatsapp: 'WhatsApp',
+  email: 'Email',
+  ticket: 'Ticket',
+  schedule: 'Schedule',
+  cloud: 'iii cloud',
+  terminal: 'Terminal',
+}
+
+/** The values of the Started by filter, in the order the Select lists them. */
+export const STARTED_BY_FILTER: { value: 'all' | OriginKey; label: string }[] = [
+  { value: 'all', label: 'All' },
+  ...(['you', 'chat', 'slack', 'telegram', 'whatsapp', 'email', 'ticket', 'schedule', 'cloud', 'terminal'] as OriginKey[]).map((value) => ({
+    value,
+    label: ORIGIN_WORD[value],
+  })),
+]
+
+/** The origin a `started_from` value stands for; `null` when the control plane did not say. */
+export function originKey(startedFrom: string | null | undefined): OriginKey | null {
+  return startedFrom ? (ORIGIN_OF[startedFrom] ?? null) : null
+}
+
+export function isTicket(kind: string): boolean {
+  return kind === 'ticket'
+}
+
+export function isTerminalAgent(kind: string): boolean {
+  return kind === 'terminal.agent'
+}
+
+/** "Started by" of a root: the ticket's key for work under a ticket, else the origin. */
+export function startedByOf(activity: ActivitySummary, parent: ActivitySummary | null): { key: OriginKey | 'ticket-key'; word: string; narrow: string } | null {
+  if (parent && isTicket(parent.kind)) {
+    const key = ticketKey(parent)
+    return { key: 'ticket-key', word: key, narrow: `by ${key}` }
+  }
+  const key = originKey(activity.started_from)
+  if (!key) return null
+  return { key, word: ORIGIN_WORD[key], narrow: key === 'you' ? 'by you' : `by ${ORIGIN_WORD[key]}` }
+}
+
+/** The ticket's key from its name, "KAN-12 · Title". */
+export function ticketKey(ticket: { name: string; label?: string }): string {
+  const head = ticket.name.split(' · ')[0]?.trim()
+  return head || ticket.label || ticket.name
+}
+
+export function ticketTitle(ticket: Pick<ActivitySummary, 'name'>): string {
+  const at = ticket.name.indexOf(' · ')
+  return at >= 0 ? ticket.name.slice(at + 3) : ticket.name
+}
+
+/** The board column of a ticket in words, from the state the kanban provider gives it. */
+export function ticketColumn(ticket: Pick<ActivitySummary, 'observed_state' | 'reason'>): string {
+  if (ticket.observed_state === 'pending') return 'To do'
+  if (ticket.observed_state === 'waiting' || ticket.reason === 'in_review') return 'In review'
+  return 'In progress'
+}
+
+/** A ticket with no active agent session under it: "No agent yet · Assign". */
+export function ticketHasNoAgent(ticket: ActivitySummary, all: readonly ActivitySummary[]): boolean {
+  return !all.some((a) => a.parent_id === ticket.id && a.kind.startsWith('agent'))
+}
+
+/** The root of an activity, found through `root_id` or the parents. */
+export function rootOf(activity: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>): ActivitySummary {
+  if (activity.root_id && activity.root_id !== activity.id) {
+    const root = byId.get(activity.root_id)
+    if (root) return root
+  }
+  let node = activity
+  for (let i = 0; i < 32 && node.parent_id; i += 1) {
+    const parent = byId.get(node.parent_id)
+    if (!parent) break
+    node = parent
+  }
+  return node
+}
+
+/** The Started by filter looks at the root: "Ticket" means a root of kind ticket, the rest the root's `started_from`. */
+export function matchesStartedBy(activity: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>, filter: 'all' | OriginKey): boolean {
+  if (filter === 'all') return true
+  const root = rootOf(activity, byId)
+  if (filter === 'ticket') return isTicket(root.kind) || originKey(root.started_from) === 'ticket'
+  return originKey(root.started_from) === filter
+}
+
+// --- terminal agents (the tmux provider) -------------------------------------------
+
+/** "Running · in a terminal", "Idle · in a terminal" or "Waits for you · in the terminal". */
+export function terminalStatus(activity: Pick<ActivitySummary, 'observed_state' | 'health'>, waits: boolean): { word: string; detail: string } {
+  if (activity.observed_state === 'unknown') return { word: "Can't see it", detail: 'tmux is disconnected' }
+  if (waits) return { word: 'Waits for you', detail: 'in the terminal' }
+  if (activity.observed_state === 'running') return { word: 'Running', detail: 'in a terminal' }
+  return { word: 'Idle', detail: 'in a terminal' }
+}
+
+/** The agent in a pane, in words: "Claude Code · pane" → "Claude Code". */
+export function terminalAgentWord(activity: Pick<ActivitySummary, 'label' | 'name'>): string {
+  const head = activity.name.split(' · ')[0]?.trim()
+  return head || activity.label || 'The agent'
+}
+
+/** An `action_required` of a `terminal.agent` is a terminal wait. */
+export function isTerminalWait(item: Pick<AttentionItem, 'kind' | 'activity_kind'>): boolean {
+  return item.kind === 'action_required' && item.activity_kind === 'terminal.agent'
+}
+
+/** "Claude Code waits for you in the terminal". */
+export function terminalWaitText(who: string): string {
+  return `${who} waits for you in the terminal`
+}
+
+/** The item of a browser asking to chat (Q7, variant A: a new key can chat; the person may block it). */
+export function isBrowserKey(item: Pick<AttentionItem, 'kind' | 'source' | 'title'>): boolean {
+  return item.kind === 'action_required' && item.source === 'federation'
+}
+
+// --- needs you: channel trail and done chips (§1.5) --------------------------------
+
+export const CHANNEL_WORD: Record<string, string> = {
+  slack: 'Slack',
+  telegram: 'Telegram',
+  whatsapp: 'WhatsApp',
+  email: 'Email',
+  cloud: 'iii cloud',
+  console: 'Console',
+  terminal: 'Terminal',
+}
+
+export function channelWord(channel: string): string {
+  return CHANNEL_WORD[channel] ?? channel
+}
+
+export interface Trail {
+  sent: string[]
+  refused: string[]
+  label: string | null
+}
+
+/** Where an item was also sent. A failed delivery shows its glyph in alert with "!". iii cloud is derived by the caller. */
+export function channelTrail(deliveries: readonly Delivery[] | undefined, viaCloud = false): Trail {
+  const sent: string[] = []
+  const refused: string[] = []
+  for (const d of deliveries ?? []) {
+    if (d.state === 'withdrawn') {
+      if (!sent.includes(d.channel)) sent.push(d.channel)
+    } else if (d.state === 'failed') refused.push(d.channel)
+    else if (!sent.includes(d.channel)) sent.push(d.channel)
+  }
+  if (viaCloud && !sent.includes('cloud')) sent.push('cloud')
+  const names = sent.map(channelWord)
+  const label = names.length === 0 ? null : `Also sent to ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`}`
+  return { sent, refused, label }
+}
+
+/** "Approved", "Approved · Slack", "Approved · iii cloud"; the verb is the action's. */
+export function doneChip(verb: string, by: { actor?: { id?: string; type?: string }; origin?: string } | null | undefined): string {
+  if (!by) return verb
+  if (by.origin === 'channel') return `${verb} · ${channelWord(by.actor?.id ?? 'channel')}`
+  if (by.origin === 'cloud') return `${verb} · iii cloud`
+  return verb
+}
+
+/** A terminal wait that closed without the person: "went on", with the chip "Answered · Terminal". */
+export function terminalWentOn(item: Pick<AttentionItem, 'resolved_by'>): boolean {
+  const type = item.resolved_by?.actor?.type
+  return type != null && type !== 'user'
+}
+
+// --- the briefing (§1.4) -------------------------------------------------------------
+
+export type MarkKind = 'wait' | 'stuck' | 'run' | 'done' | 'sched'
+
+export interface BriefingProject {
+  id: string
+  name: string
+  letter: string
+  counts: { wait: number; stuck: number; run: number; done: number; sched: number }
+  marks: MarkKind[]
+  tickets: { in_progress: number; no_agent: number } | null
+  spend: { cost: number | null; budget: number | null }
+}
+
+export function waitTotal(c: SummaryCounts): number {
+  const w = c.waiting_on_you
+  return w.approval + w.question + w.action_required + w.conflict
+}
+
+export function stuckTotal(c: SummaryCounts): number {
+  return c.stuck.failed + c.stuck.unknown + c.stuck.orphan
+}
+
+export function projectLetter(name: string): string {
+  const letter = name.trim().charAt(0)
+  return letter ? letter.toUpperCase() : '·'
+}
+
+/** One mark per piece of work in the span, in the order waits, stuck, running, done, scheduled. */
+export function marksOf(counts: BriefingProject['counts']): MarkKind[] {
+  const out: MarkKind[] = []
+  for (const kind of ['wait', 'stuck', 'run', 'done', 'sched'] as const) {
+    for (let i = 0; i < counts[kind]; i += 1) out.push(kind)
+  }
+  return out
+}
+
+export function briefingProject(id: string, name: string, c: SummaryCounts): BriefingProject {
+  const counts = { wait: waitTotal(c), stuck: stuckTotal(c), run: c.running, done: c.advanced.total, sched: c.scheduled ?? 0 }
+  return {
+    id,
+    name,
+    letter: projectLetter(name),
+    counts,
+    marks: marksOf(counts),
+    tickets: c.tickets ?? null,
+    spend: { cost: c.spend.cost_usd, budget: c.spend.budget_usd ?? null },
+  }
+}
+
+export function hasWork(p: BriefingProject): boolean {
+  const c = p.counts
+  return c.wait + c.stuck + c.run + c.done + c.sched > 0
+}
+
+/** Projects with something waiting or stuck first, then by most recent activity (the order the machine lists them in). */
+export function orderBriefing(projects: readonly BriefingProject[]): BriefingProject[] {
+  const rank = (p: BriefingProject) => (p.counts.wait > 0 ? 0 : p.counts.stuck > 0 ? 1 : 2)
+  return projects.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i).map((x) => x.p)
+}
+
+export function briefingOf(summary: SummaryResponse, projectRows: readonly ProjectRow[]): BriefingProject[] {
+  const names = new Map(projectRows.map((p) => [p.id, p.name]))
+  const rows = summary.projects.map((p: ProjectSummary) => briefingProject(p.project_id, p.name || names.get(p.project_id) || p.project_id, p))
+  return orderBriefing(rows.filter(hasWork).concat(rows.filter((r) => !hasWork(r))))
+}
+
+/** The badge at the right of a card: what waits for you, or "n stuck" when nothing waits. */
+export function projectBadge(p: BriefingProject): { tone: 'warn' | 'alert'; text: string } | null {
+  if (p.counts.wait > 0) return { tone: 'warn', text: String(p.counts.wait) }
+  if (p.counts.stuck > 0) return { tone: 'alert', text: `${p.counts.stuck} stuck` }
+  return null
+}
+
+/** The counts in words, only the non-zero ones. */
+export function countWords(p: BriefingProject): { kind: MarkKind; n: number; text: string }[] {
+  const c = p.counts
+  const out: { kind: MarkKind; n: number; text: string }[] = []
+  if (c.wait > 0) out.push({ kind: 'wait', n: c.wait, text: c.wait === 1 ? 'waits for you' : 'wait for you' })
+  if (c.stuck > 0) out.push({ kind: 'stuck', n: c.stuck, text: 'stuck' })
+  if (c.run > 0) out.push({ kind: 'run', n: c.run, text: 'running' })
+  if (c.done > 0) out.push({ kind: 'done', n: c.done, text: 'done' })
+  return out
+}
+
+export function ticketsLine(t: BriefingProject['tickets']): string | null {
+  if (!t) return null
+  if (t.no_agent > 0) return t.no_agent === 1 ? '1 ticket has no agent' : `${t.no_agent} tickets have no agent`
+  if (t.in_progress > 0) return t.in_progress === 1 ? '1 ticket in progress' : `${t.in_progress} tickets in progress`
+  return null
+}
+
+/** The spend bar's fill (0..1) and whether it passes 80% of the budget; `null` hides the bar. */
+export function spendFill(spend: BriefingProject['spend']): { fill: number; warn: boolean } | null {
+  if (spend.cost == null || spend.budget == null || spend.budget <= 0) return null
+  const fill = Math.min(1, spend.cost / spend.budget)
+  return { fill, warn: fill >= 0.8 }
+}
+
+export function money(value: number | null | undefined): string {
+  return value == null ? '—' : `$${value.toFixed(2)}`
+}
+
+/** 8 px marks plus a 3 px gap: when they no longer fit one line the strip becomes a bar. */
+export function stripFits(marks: number, width: number): boolean {
+  return marks * 11 - 3 <= width
+}
+
+/** The bar's parts: each colour as wide as its share, in the mark order. */
+export function barParts(marks: readonly MarkKind[]): { kind: MarkKind; share: number }[] {
+  const total = marks.length
+  if (total === 0) return []
+  const parts: { kind: MarkKind; share: number }[] = []
+  for (const kind of marks) {
+    const last = parts[parts.length - 1]
+    if (last && last.kind === kind) last.share += 1 / total
+    else parts.push({ kind, share: 1 / total })
+  }
+  return parts
+}
+
+export const BRIEFING_ROWS = 2
+
+/** A large company shows two rows of cards, then one line about the rest. */
+export function splitBriefing(projects: readonly BriefingProject[], columns: number): { shown: BriefingProject[]; more: { count: number; needYou: number } | null } {
+  const limit = columns * BRIEFING_ROWS
+  if (projects.length <= limit) return { shown: [...projects], more: null }
+  const rest = projects.slice(limit)
+  return { shown: projects.slice(0, limit), more: { count: rest.length, needYou: rest.filter((p) => p.counts.wait > 0).length } }
+}
+
+export function moreLine(more: { count: number; needYou: number }): string {
+  return more.needYou === 0 ? `${more.count} more projects, nothing waits` : `${more.count} more projects · ${more.needYou} need you`
+}
+
+export function quietLine(projects: number): string {
+  return `Nothing moved since you last looked. ${projects} ${projects === 1 ? 'project' : 'projects'}, all quiet.`
+}
+
+export function otherMachinesLine(machines: number, needing: number): { text: string; needs: string | null } {
+  return { text: `Your ${machines === 1 ? 'other machine' : `${machines} other machines`}`, needs: needing > 0 ? `${needing} needs you` : null }
+}
+
+export type BriefingScope = 'since_last_look' | 'today' | '7d'
+
+export const BRIEFING_SCOPES: { value: BriefingScope; label: string }[] = [
+  { value: 'since_last_look', label: 'Since you last looked' },
+  { value: 'today', label: 'Today' },
+  { value: '7d', label: 'Last 7 days' },
+]
+
+// --- the count sentence of the Work tab (work-B §2) -------------------------------------
+
+export interface SentenceInput {
+  needYou: number
+  running: number
+  projects: number
+  heavy: number
+  filteredProject: string | null
+  kindFilter: string | null
+  search: string
+}
+
+export interface SentencePart {
+  id: 'need' | 'running' | 'heavy' | 'quiet' | 'idle' | 'showing' | 'search'
+  text: string
+  tone?: 'warn' | 'ok'
+}
+
+export function countSentence(i: SentenceInput): SentencePart[] {
+  if (i.search) return [{ id: 'search', text: 'Filtered by name' }]
+  if (i.kindFilter) return [{ id: 'showing', text: `Showing ${i.kindFilter}${i.filteredProject ? ` in ${i.filteredProject}` : ''}` }]
+  const parts: SentencePart[] = []
+  if (i.needYou > 0) parts.push({ id: 'need', text: `${i.needYou} ${i.needYou === 1 ? 'needs' : 'need'} you`, tone: 'warn' })
+  else if (i.running > 0) parts.push({ id: 'quiet', text: 'Nothing needs you', tone: 'ok' })
+  if (i.running === 0 && i.needYou === 0) return [{ id: 'idle', text: 'Nothing is running', tone: 'ok' }]
+  if (i.running > 0) {
+    const where = i.filteredProject ? `in ${i.filteredProject}` : `in ${i.projects} ${i.projects === 1 ? 'project' : 'projects'}`
+    parts.push({ id: 'running', text: `${i.running} running ${where}` })
+  }
+  if (i.heavy > 0) parts.push({ id: 'heavy', text: `${i.heavy} using a lot of CPU` })
+  return parts
+}
+
+// --- the chat (§3) ---------------------------------------------------------------------
+
+export type ContextKind = 'machine' | 'project' | 'ticket' | 'agent' | 'terminal'
+
+export interface ChatContext {
+  kind: ContextKind
+  /** What the chip says. */
+  label: string
+  project_id?: string | null
+  activity_id?: string | null
+  /** Context sent as ids only. */
+  pinned?: boolean
+}
+
+export const MACHINE_CONTEXT: ChatContext = { kind: 'machine', label: 'This machine' }
+
+/** The chip for what the person looks at: a project, a ticket, an agent or a terminal agent. */
+export function contextOf(selection: { project?: { id: string; name: string } | null; activity?: ActivitySummary | null }): ChatContext {
+  const a = selection.activity
+  if (a) {
+    if (isTicket(a.kind)) return { kind: 'ticket', label: ticketKey(a), project_id: a.project_id, activity_id: a.id }
+    if (isTerminalAgent(a.kind)) return { kind: 'terminal', label: terminalAgentWord(a), project_id: a.project_id, activity_id: a.id }
+    return { kind: 'agent', label: a.label, project_id: a.project_id, activity_id: a.id }
+  }
+  if (selection.project) return { kind: 'project', label: selection.project.name, project_id: selection.project.id }
+  return MACHINE_CONTEXT
+}
+
+/** The block the chip writes into a message: ids only, never names. */
+export function contextBlock(context: ChatContext): string | null {
+  if (context.kind === 'machine') return null
+  const attrs = [`scope="${context.kind === 'project' ? 'project' : 'activity'}"`]
+  if (context.project_id) attrs.push(`project="${context.project_id}"`)
+  if (context.activity_id) attrs.push(`activity="${context.activity_id}"`)
+  return `<iii-context ${attrs.join(' ')}/>`
+}
+
+/** What the ask bar says as its placeholder. */
+export function askPlaceholder(narrow: boolean): string {
+  return narrow ? 'Ask this machine' : 'Ask about anything on this machine, or tell it what to do'
+}
+
+export const CHAT_EMPTY = {
+  title: 'New chat',
+  description: 'It reads every project, agent and ticket here, and does what you ask. Each change comes back as a card with a link to it.',
+  suggestions: ['What needs me?', 'What is stuck?', 'What did we spend today?', 'Start work on a ticket'],
+}
+
+export const CHAT_SECTION_COPY = {
+  talking: (what: string) => `Talking about ${what} on this machine. The chat uses this machine's functions: its briefing, needs you and tree.`,
+  reads: 'It reads every project, agent and ticket here, and does what you ask. Each change comes back as a card with a link to it.',
+}
+
+/** The context panel's name for what the chat is about. */
+export function contextSubject(scope: { scope: string; project?: string | null; activity?: string | null } | null): string {
+  if (!scope) return 'this machine'
+  if (scope.project) return scope.project
+  if (scope.activity) return scope.activity
+  return 'this machine'
+}
+
+// --- cards of a function call (§G1.19) ------------------------------------------------------
+
+export type CardKind = 'briefing' | 'needs_you' | 'executed' | 'responded' | 'started' | 'sharing' | null
+
+/** Which card an agent's call becomes. */
+export function cardKindOf(functionId: string, input: unknown): CardKind {
+  switch (functionId) {
+    case 'control-plane::summary::get':
+      return 'briefing'
+    case 'control-plane::attention::list':
+      return 'needs_you'
+    case 'control-plane::commands::execute':
+      return 'executed'
+    case 'control-plane::attention::respond':
+      return 'responded'
+    case 'control-plane::work::start':
+      return 'started'
+    case 'control-plane::federation::set':
+      return 'sharing'
+    default:
+      return null
+  }
+}
+
+/** The line above a card names the function that made it. */
+export function cardCaption(functionId: string, input: unknown): string {
+  const project = (input as { target?: { project_id?: string } } | null)?.target?.project_id
+  return project ? `${functionId} · ${project}` : functionId
+}
+
+// --- New work (§2) and its refusals ------------------------------------------------------------
+
+export const START_REFUSALS: Record<string, { headline: string; detail: string; action?: 'models' | 'workers' | 'folder' | 'show' }> = {
+  no_default_model: {
+    headline: "It didn't start",
+    detail: 'This machine has no default model. Nothing started. Choose one in the console: Settings › Models.',
+    action: 'models',
+  },
+  provider_unavailable: {
+    headline: "It didn't start",
+    detail: "The harness that starts agents is disconnected. Nothing started. Open Workers to see what is down.",
+    action: 'workers',
+  },
+  has_agent: {
+    headline: 'That ticket already has an agent',
+    detail: 'It was assigned while you chose. Nothing started.',
+    action: 'show',
+  },
+  no_folder: {
+    headline: "It didn't start",
+    detail: 'There is no folder to work in. Nothing started. Choose a folder for the project.',
+    action: 'folder',
+  },
+  invalid_input: {
+    headline: "It didn't start",
+    detail: 'The harness did not accept that agent or instruction. Nothing started. Change it and try again.',
+  },
+}
+
+/** Each refusal in its own sentence: what happened and where to resolve it. */
+export function startRefusal(code: string | null | undefined, message: string): { headline: string; detail: string; action?: 'models' | 'workers' | 'folder' | 'show' } {
+  const known = code ? START_REFUSALS[code] : undefined
+  if (known) return known
+  return { headline: "It didn't start", detail: message ? `${message} Nothing started.` : 'Nothing started.' }
+}
+
+/** The code a refusal carries, read from `<code>: <why>` when the error has no code of its own. */
+export function refusalCodeOf(code: string | null | undefined, message: string): string | null {
+  if (code && code in START_REFUSALS) return code
+  const head = message.split(':')[0]?.trim() ?? ''
+  return head in START_REFUSALS ? head : (code ?? null)
+}
+
+export interface NewWorkDraft {
+  project: string | null
+  folder: string
+  agent: string | null
+  ticket: string | null
+  instruction: string
+}
+
+export function canStart(draft: NewWorkDraft, mode: 'new' | 'assign'): boolean {
+  if (!draft.instruction.trim()) return false
+  if (mode === 'assign') return Boolean(draft.ticket)
+  return draft.project != null || draft.folder.trim().length > 0
+}
+
+/** The project a New work dialog starts in: the one in view, else the one with the most recent work. */
+export function defaultProject(
+  inView: string | null,
+  projects: readonly ProjectRow[],
+  active: readonly ActivitySummary[],
+): string | null {
+  if (inView) return inView
+  let best: { id: string; at: number } | null = null
+  for (const a of active) {
+    if (!a.project_id) continue
+    const at = a.started_at ?? 0
+    if (!best || at > best.at) best = { id: a.project_id, at }
+  }
+  return best?.id ?? projects[0]?.id ?? null
+}
+
+/** The tickets the picker offers: "To do", then "In progress"; those with an agent say so. */
+export function ticketChoices(
+  project: string | null,
+  active: readonly ActivitySummary[],
+): { todo: ActivitySummary[]; progress: { ticket: ActivitySummary; hasAgent: boolean }[] } {
+  const tickets = active.filter((a) => isTicket(a.kind) && (!project || a.project_id === project))
+  return {
+    todo: tickets.filter((t) => t.observed_state === 'pending'),
+    progress: tickets.filter((t) => t.observed_state !== 'pending').map((ticket) => ({ ticket, hasAgent: !ticketHasNoAgent(ticket, active) })),
+  }
+}
+
+export function assignInstruction(ticket: Pick<ActivitySummary, 'name'>): string {
+  return `Work on ${ticketKey(ticket)}: ${ticketTitle(ticket)}. Its description and comments are in the ticket.`
+}
+
+// --- channels (§4) -----------------------------------------------------------------------------
+
+export const CHANNELS = ['slack', 'telegram', 'whatsapp', 'email'] as const
+export type ChannelId = (typeof CHANNELS)[number]
+
+export const KIND_CHIPS: { id: string; label: string }[] = [
+  { id: 'approval', label: 'Approvals' },
+  { id: 'question', label: 'Questions' },
+  { id: 'failure', label: 'Failures' },
+  { id: 'terminal_wait', label: 'Agents waiting in a terminal' },
+  { id: 'orphan', label: 'Orphans' },
+]
+
+export const LEAVES = ['Who', 'Project', 'Function name']
+export const NEVER_LEAVES = ['Arguments', 'Commands', 'Prompts', 'Code', 'Logs', 'Paths', 'Outputs']
+
+export function kindsLine(kinds: readonly string[]): string {
+  const words = KIND_CHIPS.filter((k) => kinds.includes(k.id)).map((k) => k.label.toLowerCase().replace('agents waiting in a terminal', 'terminal waits'))
+  return words.length === 0 ? 'nothing selected' : words.join(', ')
+}
+
+export type ChannelState = 'not_installed' | 'not_set_up' | 'not_linked' | 'on' | 'off' | 'error' | 'disconnected'
+
+/** The state of a row: "Not installed" is a known channel missing from the list. */
+export function channelState(row: ChannelRow | undefined): ChannelState {
+  if (!row) return 'not_installed'
+  if (!row.found) return 'disconnected'
+  if (row.state && ['not_set_up', 'not_linked', 'on', 'off', 'error', 'disconnected'].includes(row.state)) return row.state as ChannelState
+  if (!row.sends_to) return 'not_linked'
+  return row.enabled ? 'on' : 'off'
+}
+
+/** The row's one status line. */
+export function channelStatus(row: ChannelRow | undefined, label: string): string {
+  const state = channelState(row)
+  switch (state) {
+    case 'not_installed':
+      return `${label}'s worker isn't installed on this machine.`
+    case 'not_set_up':
+      return "Installed. Add its token in the worker's settings."
+    case 'not_linked':
+      return row ? connectLine(row.channel) : 'Not connected yet.'
+    case 'disconnected':
+      return "Its worker is disconnected. Nothing is sent until it's back."
+    case 'error':
+      return `${label} refused the last message.`
+    case 'off':
+      return `Off · ${row?.channel === 'email' ? 'answers by reply' : kindsLine(row?.kinds ?? [])}`
+    default: {
+      const closed = row?.window && !row.window.open
+      const tail = closed ? 'the 24-hour window is closed' : row?.channel === 'email' ? 'answers by reply' : 'to you'
+      return `On · ${kindsLine(row?.kinds ?? [])} · ${tail}`
+    }
+  }
+}
+
+export function channelLinkAction(state: ChannelState): 'link' | 'settings' | 'add' | null {
+  if (state === 'not_installed') return 'add'
+  if (state === 'not_set_up' || state === 'error') return 'settings'
+  if (state === 'not_linked') return 'link'
+  return null
+}
+
+/** A switch works only when the channel is set up and linked. */
+export function channelSwitchEnabled(state: ChannelState): boolean {
+  return state === 'on' || state === 'off'
+}
+
+/** Every question leaves with its text and choices; what never leaves stays the same for every channel. */
+export function leavesFor(label: string): { who: string[]; question: { label: string; on: boolean }; never: string[]; title: string } {
+  return { who: LEAVES, question: { label: 'Question and choices', on: true }, never: NEVER_LEAVES, title: `What leaves for ${label}` }
+}
+
+/** How each channel learns where to send (its worker says it; nobody types a code). */
+export function connectLine(channel: string): string {
+  switch (channel) {
+    case 'telegram':
+      return 'Send /start to the bot from the chat that should receive.'
+    case 'whatsapp':
+      return 'Send any message to the number.'
+    case 'email':
+      return 'It sends to the configured address.'
+    case 'slack':
+      return 'Install the app; it posts to its configured channel.'
+    default:
+      return 'Not connected yet.'
+  }
+}
+
+/** Switching a kind chip on or off. */
+export function toggleChannelKind(kinds: readonly string[], kind: string): string[] {
+  return kinds.includes(kind) ? kinds.filter((k) => k !== kind) : [...kinds, kind]
+}
+
+export function lastSentLine(row: ChannelRow | undefined, now: number): string | null {
+  const at = row?.last_delivery?.at
+  if (!at) return null
+  const minutes = Math.max(0, Math.round((now - at) / 60000))
+  return minutes < 1 ? 'Last sent just now' : `Last sent ${minutes} min ago`
+}
+
+
+// --- chat from iii cloud (§4.6) ---------------------------------------------------------------------
+
+/** Four groups of four hex digits; anything else is shown as it came. */
+export function fingerprintGroups(fingerprint: string | null | undefined): string[] {
+  if (!fingerprint) return []
+  const clean = fingerprint.replace(/\s+/g, '')
+  return /^[0-9a-f]{16}$/i.test(clean) ? (clean.match(/.{4}/g) ?? []) : [fingerprint]
+}
+
+export function fingerprintText(fingerprint: string | null | undefined): string {
+  return fingerprintGroups(fingerprint).join(' ')
+}
+
+/** Chat from iii cloud needs Accept work with Agent sessions. */
+export function chatNeedsAcceptWork(accept: { enabled: boolean; kinds: string[] }): boolean {
+  return !(accept.enabled && accept.kinds.includes('agent.session'))
+}
+
+// --- the message box (§1.8) ---------------------------------------------------------------------
+
+/** A refused message: what happened and that nothing was sent. `provider_unavailable` is a disconnected harness. */
+export function messageRefusal(code: string | null | undefined, message: string): { headline: string; detail: string } {
+  if (code === 'provider_unavailable') return { headline: "It didn't take the message", detail: 'Its harness is disconnected. Nothing was sent.' }
+  if (code === 'not_found') return { headline: "It didn't take the message", detail: 'The session is no longer there. Nothing was sent.' }
+  return { headline: "It didn't take the message", detail: message ? `${message} Nothing was sent.` : 'Nothing was sent.' }
+}
+
+// --- the cards in a chat (§3.4) -----------------------------------------------------------------------
+
+/** The section of the chat's context panel, in the words of the brief. */
+export function activitySectionCopy(subject: string): { intro: string; reads: string } {
+  return { intro: CHAT_SECTION_COPY.talking(subject), reads: CHAT_SECTION_COPY.reads }
+}
+
+/** The name an `iii-context` block shows: "About Project A". */
+export function aboutLabel(block: { scope?: string; project?: string; activity?: string }, names: ReadonlyMap<string, string>): string {
+  const project = block.project ? names.get(block.project) : null
+  if (project) return `About ${project}`
+  return block.scope === 'company' || (!block.project && !block.activity) ? 'About this machine' : 'About the selection'
+}

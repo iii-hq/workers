@@ -30,6 +30,7 @@ import {
   type SharedViewAnswer,
   setFederation,
 } from './api'
+import { ChannelsPanel, ChatFromCloudPanel } from './channels'
 import { useRead } from './live'
 import {
   allowanceAgeMs,
@@ -379,7 +380,7 @@ function Grants({ f, apply, onOpen }: { f: Federation; apply: Apply; onOpen: (su
     <section className="cp-sh-grants" aria-label="Grants">
       <header className="cp-sh-grants-h">
         <h3 className="cp-sh-h3">Grants</h3>
-        <span className="cp-ui-meta">All off until you turn one on. iii cloud can:</span>
+        <span className="cp-ui-meta">Turning sharing on switched these on. Switch off any you don't want. iii cloud can:</span>
       </header>
       <div className="cp-sh-grant is-remote">
         <div className="cp-sh-grant-text">
@@ -407,7 +408,7 @@ function Grants({ f, apply, onOpen }: { f: Federation; apply: Apply; onOpen: (su
 // --- off: choose projects and name (A8c) ---------------------------------------
 
 function TurnOn({ f, apply }: { f: Federation; apply: Apply }) {
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set())
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(f.projects.map((p) => p.id)))
   const [name, setName] = useState(f.machine_name)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -802,5 +803,14 @@ export function SharingView({ host, active }: { host: Host; active: ActivitySumm
   if (live.error && !f) {
     return <StatusPanel variant="alert" role="alert" headline="Couldn't read sharing" detail={`${live.error} Your work keeps running.`} action={<Retry onClick={live.refresh} />} />
   }
-  return <div className="cp-sh">{body}</div>
+  // Channels leave this machine on their own, whatever the state of sharing; chat from iii cloud needs the link.
+  const showChannels = f != null && sub === 'main'
+  const chatKey = f != null && stageOf(f) === 'on' && sub === 'main'
+  return (
+    <div className="cp-sh">
+      {body}
+      {showChannels && <ChannelsPanel host={host} />}
+      {chatKey && f && <ChatFromCloudPanel host={host} federation={f} apply={apply} />}
+    </div>
+  )
 }

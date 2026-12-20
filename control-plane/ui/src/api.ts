@@ -142,7 +142,7 @@ export function respond(
   itemId: string,
   actionId: string,
   input?: unknown,
-): Promise<{ result: 'applied' | 'refused' | 'failed'; message?: string }> {
+): Promise<{ status: string; reason?: string; message?: string }> {
   return iii.call('control-plane::attention::respond', { item_id: itemId, action_id: actionId, input })
 }
 

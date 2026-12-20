@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest'
+import {
+  assignInstruction,
+  barParts,
+  briefingProject,
+  canStart,
+  cardKindOf,
+  channelState,
+  channelStatus,
+  connectLine,
+  channelTrail,
+  contextBlock,
+  contextOf,
+  countSentence,
+  countWords,
+  doneChip,
+  fingerprintText,
+  isTerminalWait,
+  leavesFor,
+  marksOf,
+  matchesStartedBy,
+  moreLine,
+  originKey,
+  projectBadge,
+  refusalCodeOf,
+  spendFill,
+  splitBriefing,
+  startRefusal,
+  startedByOf,
+  terminalStatus,
+  ticketChoices,
+  ticketColumn,
+  ticketsLine,
+} from './company'
+import type { ActivitySummary, ChannelRow, SummaryCounts } from './types'
+
+function act(over: Partial<ActivitySummary>): ActivitySummary {
+  return {
+    id: 'a', kind: 'agent.session', label: 'Agent session', name: 'n', provider: 'harness', project_id: 'p', parent_id: null, root_id: null,
+    owner: null, management: 'managed', desired_state: 'running', observed_state: 'running', health: 'ok', reason: null, capabilities: [],
+    started_at: 1, finished_at: null, cpu_percent: null, rss_bytes: null, ports: null, attention_count: 0, cp_rev: 1, ...over,
+  }
+}
+
+function counts(over: Partial<SummaryCounts> = {}): SummaryCounts {
+  return {
+    advanced: { total: 0, by_kind: {} },
+    stuck: { failed: 0, unknown: 0, orphan: 0, queued: 0 },
+    waiting_on_you: { approval: 0, question: 0, action_required: 0, conflict: 0 },
+    running: 0,
+    spend: { cost_usd: null, input_tokens: 0, output_tokens: 0 },
+    ...over,
+  }
+}
+
+describe('started by', () => {
+  it('maps started_from to the guide channel', () => {
+    expect(originKey('console')).toBe('you')
+    expect(originKey('kanban')).toBe('ticket')
+    expect(originKey('cron')).toBe('schedule')
+    expect(originKey('cloud')).toBe('cloud')
+    expect(originKey('nope')).toBeNull()
+    expect(originKey(undefined)).toBeNull()
+  })
+
+  it('shows the ticket key for work under a ticket, the origin otherwise', () => {
+    const ticket = act({ id: 't', kind: 'ticket', name: 'KAN-7 · Fix it' })
+    expect(startedByOf(act({ parent_id: 't' }), ticket)).toEqual({ key: 'ticket-key', word: 'KAN-7', narrow: 'by KAN-7' })
+    expect(startedByOf(act({ started_from: 'slack' }), null)).toEqual({ key: 'slack', word: 'Slack', narrow: 'by Slack' })
+    expect(startedByOf(act({ started_from: 'console' }), null)?.narrow).toBe('by you')
+    expect(startedByOf(act({}), null)).toBeNull()
+  })
+
+  it('filters on the root: Ticket is a root of kind ticket', () => {
+    const t = act({ id: 't', kind: 'ticket', name: 'KAN-1 · x', started_from: 'console' })
+    const child = act({ id: 'c', parent_id: 't', root_id: 't' })
+    const byId = new Map([t, child].map((a) => [a.id, a]))
+    expect(matchesStartedBy(child, byId, 'ticket')).toBe(true)
+    expect(matchesStartedBy(child, byId, 'you')).toBe(true)
+    expect(matchesStartedBy(child, byId, 'slack')).toBe(false)
+    expect(matchesStartedBy(child, byId, 'all')).toBe(true)
+  })
+})
+
+describe('tickets and terminal agents', () => {
+  it('names the column from the state', () => {
+    expect(ticketColumn({ observed_state: 'pending', reason: 'to_do' })).toBe('To do')
+    expect(ticketColumn({ observed_state: 'waiting', reason: 'in_review' })).toBe('In review')
+    expect(ticketColumn({ observed_state: 'running', reason: null })).toBe('In progress')
+  })
+
+  it('reads a terminal wait from the activity kind', () => {
+    expect(isTerminalWait({ kind: 'action_required', activity_kind: 'terminal.agent' })).toBe(true)
+    expect(isTerminalWait({ kind: 'action_required', activity_kind: 'workflow.run' })).toBe(false)
+    expect(terminalStatus({ observed_state: 'running', health: 'ok' }, true)).toEqual({ word: 'Waits for you', detail: 'in the terminal' })
+    expect(terminalStatus({ observed_state: 'running', health: 'ok' }, false).detail).toBe('in a terminal')
+    expect(terminalStatus({ observed_state: 'unknown', health: 'unknown' }, false).word).toBe("Can't see it")
+  })
+
+  it('offers To do tickets, then In progress ones saying which have an agent', () => {
+    const todo = act({ id: 't1', kind: 'ticket', observed_state: 'pending' })
+    const prog = act({ id: 't2', kind: 'ticket', observed_state: 'running' })
+    const agent = act({ id: 'x', parent_id: 't2' })
+    const out = ticketChoices('p', [todo, prog, agent])
+    expect(out.todo.map((t) => t.id)).toEqual(['t1'])
+    expect(out.progress).toEqual([{ ticket: prog, hasAgent: true }])
+    expect(assignInstruction({ name: 'KAN-3 · Fix it' })).toBe('Work on KAN-3: Fix it. Its description and comments are in the ticket.')
+  })
+})
+
+describe('needs you', () => {
+  it('says where an item also went and keeps a failed delivery apart', () => {
+    const trail = channelTrail([{ channel: 'slack', state: 'sent' }, { channel: 'telegram', state: 'sent' }, { channel: 'email', state: 'failed' }])
+    expect(trail.sent).toEqual(['slack', 'telegram'])
+    expect(trail.refused).toEqual(['email'])
+    expect(trail.label).toBe('Also sent to Slack and Telegram')
+    expect(channelTrail(undefined, true).sent).toEqual(['cloud'])
+    expect(channelTrail([]).label).toBeNull()
+  })
+
+  it('maps resolved_by to the done chip', () => {
+    expect(doneChip('Approved', { origin: 'local', actor: { type: 'user' } })).toBe('Approved')
+    expect(doneChip('Approved', { origin: 'channel', actor: { id: 'slack' } })).toBe('Approved · Slack')
+    expect(doneChip('Answered', { origin: 'channel', actor: { id: 'telegram' } })).toBe('Answered · Telegram')
+    expect(doneChip('Approved', { origin: 'cloud' })).toBe('Approved · iii cloud')
+  })
+})
+
+describe('the briefing', () => {
+  it('counts waits, stuck, running, done and scheduled in that order', () => {
+    const p = briefingProject('p', 'Project A', counts({
+      waiting_on_you: { approval: 1, question: 1, action_required: 0, conflict: 0 },
+      stuck: { failed: 1, unknown: 0, orphan: 1, queued: 0 },
+      running: 2,
+      advanced: { total: 1, by_kind: {} },
+      scheduled: 1,
+    }))
+    expect(p.counts).toEqual({ wait: 2, stuck: 2, run: 2, done: 1, sched: 1 })
+    expect(p.marks).toEqual(['wait', 'wait', 'stuck', 'stuck', 'run', 'run', 'done', 'sched'])
+    expect(p.letter).toBe('P')
+    expect(countWords(p).map((w) => `${w.n} ${w.text}`)).toEqual(['2 wait for you', '2 stuck', '2 running', '1 done'])
+    expect(marksOf({ wait: 0, stuck: 0, run: 0, done: 0, sched: 0 })).toEqual([])
+  })
+
+  it('says "waits" for one and badges stuck only when nothing waits', () => {
+    const one = briefingProject('p', 'A', counts({ waiting_on_you: { approval: 1, question: 0, action_required: 0, conflict: 0 }, stuck: { failed: 3, unknown: 0, orphan: 0, queued: 0 } }))
+    expect(countWords(one)[0]?.text).toBe('waits for you')
+    expect(projectBadge(one)).toEqual({ tone: 'warn', text: '1' })
+    const stuck = briefingProject('p', 'A', counts({ stuck: { failed: 3, unknown: 0, orphan: 0, queued: 0 } }))
+    expect(projectBadge(stuck)).toEqual({ tone: 'alert', text: '3 stuck' })
+    expect(projectBadge(briefingProject('p', 'A', counts()))).toBeNull()
+  })
+
+  it('phrases tickets, spend and long strips', () => {
+    expect(ticketsLine({ in_progress: 2, no_agent: 0 })).toBe('2 tickets in progress')
+    expect(ticketsLine({ in_progress: 0, no_agent: 1 })).toBe('1 ticket has no agent')
+    expect(ticketsLine(null)).toBeNull()
+    expect(spendFill({ cost: 4, budget: 10 })).toEqual({ fill: 0.4, warn: false })
+    expect(spendFill({ cost: 9, budget: 10 })?.warn).toBe(true)
+    expect(spendFill({ cost: 9, budget: null })).toBeNull()
+    const parts = barParts(['wait', 'run', 'run', 'done'])
+    expect(parts.map((x) => x.kind)).toEqual(['wait', 'run', 'done'])
+    expect(parts[1].share).toBeCloseTo(0.5)
+  })
+
+  it('folds a large company to two rows and one line', () => {
+    const many = Array.from({ length: 12 }, (_, i) => briefingProject(`p${i}`, `P${i}`, counts({ running: 1, waiting_on_you: { approval: i === 10 ? 1 : 0, question: 0, action_required: 0, conflict: 0 } })))
+    const { shown, more } = splitBriefing(many, 4)
+    expect(shown).toHaveLength(8)
+    expect(more).toEqual({ count: 4, needYou: 1 })
+    expect(moreLine(more!)).toBe('4 more projects · 1 need you')
+    expect(moreLine({ count: 3, needYou: 0 })).toBe('3 more projects, nothing waits')
+  })
+})
+
+describe('the count sentence', () => {
+  const base = { needYou: 0, running: 0, projects: 0, heavy: 0, filteredProject: null, kindFilter: null, search: '' }
+  it('reads the three cases of the tab', () => {
+    expect(countSentence({ ...base, needYou: 3, running: 5, projects: 2 }).map((p) => p.text)).toEqual(['3 need you', '5 running in 2 projects'])
+    expect(countSentence({ ...base, running: 1, projects: 1, heavy: 1 }).map((p) => p.text)).toEqual(['Nothing needs you', '1 running in 1 project', '1 using a lot of CPU'])
+    expect(countSentence(base).map((p) => p.text)).toEqual(['Nothing is running'])
+    expect(countSentence({ ...base, running: 2, filteredProject: 'Project B' })[1]?.text).toBe('2 running in Project B')
+    expect(countSentence({ ...base, kindFilter: 'Shell jobs', filteredProject: 'Project B' })[0]?.text).toBe('Showing Shell jobs in Project B')
+    expect(countSentence({ ...base, search: 'x' })[0]?.text).toBe('Filtered by name')
+  })
+})
+
+describe('the chat', () => {
+  it('writes ids only into the context block', () => {
+    expect(contextBlock(contextOf({}))).toBeNull()
+    expect(contextBlock(contextOf({ project: { id: 'prj_1', name: 'Project A' } }))).toBe('<iii-context scope="project" project="prj_1"/>')
+    const agent = contextOf({ activity: act({ id: 'act_1', project_id: 'prj_1' }) })
+    expect(agent.kind).toBe('agent')
+    expect(contextBlock(agent)).toBe('<iii-context scope="activity" project="prj_1" activity="act_1"/>')
+    expect(contextOf({ activity: act({ kind: 'ticket', name: 'KAN-4 · x' }) }).label).toBe('KAN-4')
+    expect(contextOf({ activity: act({ kind: 'terminal.agent', name: 'Claude Code · pane' }) }).label).toBe('Claude Code')
+  })
+
+  it('turns a call into the card the table names', () => {
+    expect(cardKindOf('control-plane::summary::get', {})).toBe('briefing')
+    expect(cardKindOf('control-plane::attention::list', {})).toBe('needs_you')
+    expect(cardKindOf('control-plane::commands::execute', {})).toBe('executed')
+    expect(cardKindOf('control-plane::attention::respond', {})).toBe('responded')
+    expect(cardKindOf('control-plane::work::start', {})).toBe('started')
+    expect(cardKindOf('control-plane::commands::preview', { action: 'stop' })).toBeNull()
+  })
+})
+
+describe('New work', () => {
+  it('gives each refusal its own sentence, with where to resolve it', () => {
+    for (const code of ['no_default_model', 'provider_unavailable', 'has_agent', 'no_folder', 'invalid_input']) {
+      const r = startRefusal(code, '')
+      expect(r.detail).toMatch(/Nothing started\./)
+    }
+    expect(startRefusal('no_default_model', '').action).toBe('models')
+    expect(startRefusal('has_agent', '').headline).toBe('That ticket already has an agent')
+    expect(startRefusal(null, 'Boom').detail).toBe('Boom Nothing started.')
+    expect(refusalCodeOf(null, 'no_folder: x')).toBe('no_folder')
+    expect(refusalCodeOf('has_agent', '')).toBe('has_agent')
+  })
+
+  it('needs an instruction, and a ticket to assign', () => {
+    const d = { project: 'p', folder: '', agent: null, ticket: null, instruction: 'do it' }
+    expect(canStart(d, 'new')).toBe(true)
+    expect(canStart({ ...d, instruction: ' ' }, 'new')).toBe(false)
+    expect(canStart(d, 'assign')).toBe(false)
+    expect(canStart({ ...d, ticket: 't' }, 'assign')).toBe(true)
+    expect(canStart({ ...d, project: null }, 'new')).toBe(false)
+    expect(canStart({ ...d, project: null, folder: '/x' }, 'new')).toBe(true)
+  })
+})
+
+describe('channels', () => {
+  const row = (over: Partial<ChannelRow>): ChannelRow => ({ channel: 'slack', label: 'Slack', found: true, enabled: true, kinds: ['approval', 'question', 'failure'], sends_to: { label: 'me' }, ...over })
+
+  it('derives the state and its line', () => {
+    expect(channelState(undefined)).toBe('not_installed')
+    expect(channelState(row({ found: false }))).toBe('disconnected')
+    expect(channelState(row({ sends_to: null }))).toBe('not_linked')
+    expect(channelState(row({ enabled: false }))).toBe('off')
+    expect(channelState(row({ state: 'error' }))).toBe('error')
+    expect(channelStatus(row({}), 'Slack')).toBe('On · approvals, questions, failures · to you')
+    expect(channelStatus(undefined, 'Slack')).toBe("Slack's worker isn't installed on this machine.")
+    expect(channelStatus(row({ channel: 'whatsapp', kinds: ['approval'], window: { open: false } }), 'WhatsApp')).toBe('On · approvals · the 24-hour window is closed')
+    expect(channelStatus(row({ channel: 'email', enabled: false }), 'Email')).toBe('Off · answers by reply')
+  })
+
+  it('tells each channel how to connect and always sends the question', () => {
+    expect(leavesFor('Slack').question.on).toBe(true)
+    expect(connectLine('telegram')).toBe('Send /start to the bot from the chat that should receive.')
+    expect(connectLine('whatsapp')).toBe('Send any message to the number.')
+    expect(channelStatus(row({ sends_to: null, channel: 'slack' }), 'Slack')).toBe('Install the app; it posts to its configured channel.')
+  })
+})
+
+describe('chat keys', () => {
+  it('shows the fingerprint as four groups of four', () => {
+    expect(fingerprintText('0123456789abcdef')).toBe('0123 4567 89ab cdef')
+    expect(fingerprintText('0123 4567 89ab cdef')).toBe('0123 4567 89ab cdef')
+    expect(fingerprintText(null)).toBe('')
+  })
+})
