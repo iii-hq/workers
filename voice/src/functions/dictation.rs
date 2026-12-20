@@ -123,9 +123,6 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         .stop(&req.session_id, req.discard, reason)
         .await?;
     let cfg = state.cfg.read().await.clone();
-    // Every segment settled, with the dictionary's replacements, before stop
-    // returned it.
-    let segments = transcript.segments;
     let mut text = transcript.text;
     let mut raw_text = None;
     let mut cleanup_model = None;
@@ -159,7 +156,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     Ok(StopResponse {
         session_id: req.session_id,
         text,
-        segments,
+        segments: transcript.segments,
         duration_secs: transcript.duration_secs,
         raw_text,
         cleanup_model,

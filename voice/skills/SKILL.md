@@ -23,6 +23,7 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::speak` accepts `text_format: markdown` (default) to read prose without Markdown markers, hidden link URLs or block code; `plain` preserves literal text. Chat selections use plain because they are already rendered. The character cap applies after conversion. No messages are modified and no remote links are fetched.
 - Every `voice::speak` backend returns `audio_base64` and `mime` to the caller. `host` generates WAV using say/espeak in file-output mode, never server playback. The requesting browser plays/stops its own audio; other clients are unaffected.
 - Dictation sessions idle past `session_idle_secs` are closed by the worker.
+- With a `dictionary::list` worker on the engine, its words go to the recogniser as hints (router and openai backends), its replacements apply to `voice::transcribe` text and to each dictated sentence before clean-up, and `voice::speak` applies the respellings of entries with no particular language. Without one, nothing changes.
 
 ## Functions
 
@@ -32,7 +33,6 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it).
 - `voice::dictation::list` — open sessions.
 - `voice::speak` — read text aloud; returns a `speech_id`.
-- Vocabulary: with a `dictionary::list` worker on the engine, transcription gets its words as hints (router and openai backends), finished sentences get its replacements before clean-up, and `voice::speak` applies its respellings of entries with no particular language.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).

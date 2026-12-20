@@ -4,9 +4,10 @@
 //! its `say` respellings are applied before text is spoken.
 //!
 //! Optional at run time: with no such function the list is empty and every
-//! path behaves as it did. The list is shared by every caller and refreshed
-//! in the background once it is older than [`TTL`]; a failed refresh keeps
-//! the last list it had.
+//! path behaves as it did. The list is shared by every caller and fetched in
+//! the background, at start and once it is older than [`TTL`]; nothing waits
+//! for it, and a failed fetch keeps the last list and is tried again after
+//! a few seconds.
 //!
 //! The reply is `{entries: [...]}` (or a bare array) of
 //! `{word, replaces?, say?: {respell?}, languages?, status?, uses?, added_at?}`.
@@ -55,7 +56,7 @@ pub struct Entry {
     #[serde(default)]
     pub status: Option<String>,
     /// How often the word was used, for ordering hints.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_count")]
     pub uses: Option<u64>,
     /// When the word was added: a Unix timestamp, or an RFC 3339 string in
     /// UTC (strings order as text).
@@ -76,6 +77,11 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
         OneOrMany::Many(v) => v,
         OneOrMany::Null(()) => Vec::new(),
     })
+}
+
+/// A count from any JSON number: fractions are cut, negatives read as 0.
+fn lenient_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.map(|n| n.max(0.0) as u64))
 }
 
 impl Entry {
@@ -273,12 +279,16 @@ type Fetch =
 struct State {
     dict: Option<Arc<Dictionary>>,
     fetched_at: Option<Instant>,
+    /// After a failed fetch: no new one before this.
+    retry_at: Option<Instant>,
     refreshing: bool,
 }
 
-/// The shared list: fresh copies are returned at once, a stale copy is
-/// returned while one refresh runs in the background, and only the very
-/// first use waits for a fetch.
+/// How long after a failed fetch the next one may start.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// The shared list. No caller waits for it: a missing or stale list starts
+/// one fetch in the background and callers get what there is meanwhile.
 pub struct Store {
     fetch: Fetch,
     state: Mutex<State>,
@@ -292,36 +302,22 @@ impl Store {
         })
     }
 
-    pub async fn current(self: &Arc<Self>) -> Arc<Dictionary> {
-        let stale = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            match (&state.dict, state.fetched_at) {
-                (Some(dict), Some(at)) if at.elapsed() < TTL => return dict.clone(),
-                (Some(dict), _) => {
-                    let dict = dict.clone();
-                    if !state.refreshing {
-                        state.refreshing = true;
-                        let store = self.clone();
-                        tokio::spawn(async move { store.refresh().await });
-                    }
-                    Some(dict)
-                }
-                // Another first fetch is on its way: answer without a list
-                // rather than fetch twice.
-                (None, _) if state.refreshing => return Arc::default(),
-                (None, _) => {
-                    state.refreshing = true;
-                    None
-                }
-            }
-        };
-        match stale {
-            Some(dict) => dict,
-            None => self.refresh().await,
+    /// The list as it stands, without waiting: a missing or stale list
+    /// starts one background fetch and the call answers with what there is
+    /// (an empty list before the first fetch has answered).
+    pub fn current(self: &Arc<Self>) -> Arc<Dictionary> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = state.fetched_at.is_some_and(|at| at.elapsed() < TTL);
+        let waiting = state.retry_at.is_some_and(|at| Instant::now() < at);
+        if !fresh && !waiting && !state.refreshing {
+            state.refreshing = true;
+            let store = self.clone();
+            tokio::spawn(async move { store.refresh().await });
         }
+        state.dict.clone().unwrap_or_default()
     }
 
-    async fn refresh(&self) -> Arc<Dictionary> {
+    async fn refresh(&self) {
         let fetched = (self.fetch)().await;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.refreshing = false;
@@ -330,16 +326,15 @@ impl Store {
             Err(FetchError::Missing) => Arc::default(),
             Err(FetchError::Failed(e)) => {
                 tracing::debug!(error = %e, "dictionary refresh failed; keeping the last list");
-                match &state.dict {
-                    Some(last) => last.clone(),
-                    // Nothing to keep: try again on the next use.
-                    None => return Arc::default(),
-                }
+                // Try again soon, in the background, whether or not there is
+                // a list to keep meanwhile.
+                state.retry_at = Some(Instant::now() + RETRY);
+                return;
             }
         };
-        state.dict = Some(dict.clone());
+        state.dict = Some(dict);
         state.fetched_at = Some(Instant::now());
-        dict
+        state.retry_at = None;
     }
 }
 
@@ -372,16 +367,14 @@ pub fn install(iii: Arc<IIIClient>) {
     });
     let store = Store::new(fetch);
     if STORE.set(store.clone()).is_ok() {
-        tokio::spawn(async move {
-            store.current().await;
-        });
+        store.current();
     }
 }
 
 /// The current list; empty when no dictionary runs.
 pub async fn current() -> Arc<Dictionary> {
     match STORE.get() {
-        Some(store) => store.current().await,
+        Some(store) => store.current(),
         None => Arc::default(),
     }
 }
@@ -451,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn hints_follow_the_language_and_put_the_most_used_first() {
+    fn hints_follow_the_language_and_put_the_most_used_last() {
         let d = dict();
         assert_eq!(d.hints(Some("en")).unwrap(), "Kubernetes, New York, iii");
         assert_eq!(
@@ -537,22 +530,38 @@ mod tests {
         (Store::new(fetch), calls)
     }
 
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
     #[tokio::test]
-    async fn a_first_fetch_that_fails_is_tried_again() {
+    async fn a_first_fetch_that_fails_is_tried_again_later() {
         let (store, calls) = counting(vec![
             Err(FetchError::Failed("not connected yet".into())),
             Ok(json!([{ "word": "iii" }])),
         ]);
-        assert!(store.current().await.is_empty());
-        assert!(!store.current().await.is_empty());
+        assert!(store.current().is_empty());
+        settle().await;
+        // No new fetch before the retry time.
+        assert!(store.current().is_empty());
+        settle().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        store.state.lock().unwrap().retry_at = Some(Instant::now());
+        assert!(store.current().is_empty());
+        settle().await;
+        assert!(!store.current().is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
-    async fn a_fresh_list_is_fetched_once() {
+    async fn a_fresh_list_is_fetched_once_and_nobody_waits() {
         let (store, calls) = counting(vec![Ok(json!([{ "word": "iii" }]))]);
-        assert!(!store.current().await.is_empty());
-        assert!(!store.current().await.is_empty());
+        assert!(store.current().is_empty(), "the first use does not wait");
+        assert!(store.current().is_empty());
+        settle().await;
+        assert!(!store.current().is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -563,28 +572,37 @@ mod tests {
             Err(FetchError::Failed("timeout".into())),
             Err(FetchError::Missing),
         ]);
-        assert!(!store.current().await.is_empty());
+        store.current();
+        settle().await;
+        assert!(!store.current().is_empty());
         let age = |store: &Arc<Store>| {
-            store.state.lock().unwrap().fetched_at = Some(Instant::now() - TTL * 2);
-        };
-        let settle = || async {
-            for _ in 0..10 {
-                tokio::task::yield_now().await;
-            }
+            let mut state = store.state.lock().unwrap();
+            state.fetched_at = Some(Instant::now() - TTL * 2);
+            state.retry_at = None;
         };
         age(&store);
         // The stale copy answers at once while the refresh runs.
-        assert!(!store.current().await.is_empty());
+        assert!(!store.current().is_empty());
         settle().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert!(!store.current().await.is_empty(), "kept after a failure");
+        assert!(!store.current().is_empty(), "kept after a failure");
         age(&store);
-        store.current().await;
+        store.current();
         settle().await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert!(
-            store.current().await.is_empty(),
+            store.current().is_empty(),
             "emptied when the function is gone"
         );
+    }
+
+    #[test]
+    fn counts_are_read_leniently() {
+        let d = Dictionary::from_reply(&json!([
+            { "word": "a", "uses": 2.7 },
+            { "word": "b", "uses": -1 },
+            { "word": "c", "uses": 5 }
+        ]));
+        assert_eq!(d.hints(None).as_deref(), Some("b, a, c"));
     }
 }

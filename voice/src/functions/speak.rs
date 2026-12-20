@@ -45,6 +45,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     let text = if respelled.chars().count() <= cfg.tts.max_speak_chars {
         respelled
     } else {
+        tracing::debug!("dictionary respellings left out: they would pass tts.max_speak_chars");
         text
     };
     if cfg.tts.backend == TtsBackend::Router {

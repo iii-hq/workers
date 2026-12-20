@@ -437,8 +437,10 @@ reply, `{entries: [...]}` or a bare array of `{word, replaces?, say?:
   language), unless that would take the text past `tts.max_speak_chars`.
 
 Only entries whose `status` is `active` (or absent) apply. The list is read
-in the background at most every 30 seconds; when a read fails, the last list
-stays in use.
+in the background, at start and then at most every 30 seconds, and nothing
+waits for it; when a read fails, the last list stays in use and the read is
+tried again a few seconds later. A `replaces` form split across two dictated
+sentences is not replaced.
 
 ## Dictation over the bus
 
