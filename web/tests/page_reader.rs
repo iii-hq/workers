@@ -566,12 +566,16 @@ async fn after_a_pass_the_whole_fetch_with_its_redirects_fits_the_time_left() {
         .await;
     let reader = Reader::answering(|| Ok(json!({ "pass": true })));
     let out = fetch(
-        json!({ "url": format!("{}/r1", server.uri()), "format": "markdown", "timeout_ms": 5000 }),
+        json!({ "url": format!("{}/r1", server.uri()), "format": "markdown", "offset": 0, "timeout_ms": 5000 }),
         &with_reader(),
         &reader,
     )
     .await;
     assert_eq!(out["error"], "timeout", "{out}");
+    assert!(
+        !out["message"].as_str().unwrap().contains("max_bytes"),
+        "{out}"
+    );
     assert!(out["message"].as_str().unwrap().contains("5000ms"), "{out}");
 }
 

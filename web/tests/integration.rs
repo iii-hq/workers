@@ -216,6 +216,28 @@ async fn blocked_host_for_metadata_ip() {
 }
 
 #[tokio::test]
+async fn timeout_suggests_smaller_downloads_only_without_offset() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/slow"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(2)))
+        .mount(&server)
+        .await;
+
+    let mut request = payload(json!({
+        "url": format!("{}/slow", server.uri()), "format": "text", "timeout_ms": 100
+    }));
+    for offset in [None, Some(0), Some(10)] {
+        request.offset = offset;
+        let out = execute_fetch(request.clone(), &WebConfig::default()).await;
+        assert_eq!(out["error"], "timeout", "{out}");
+        let message = out["message"].as_str().unwrap();
+        assert!(message.contains("raise timeout_ms"), "{out}");
+        assert_eq!(message.contains("max_bytes"), offset.is_none(), "{out}");
+    }
+}
+
+#[tokio::test]
 async fn offset_pages_through_the_text_of_a_page_larger_than_max_bytes() {
     let server = MockServer::start().await;
     let text = format!("{}{}", "a".repeat(3000), "é".repeat(1000));

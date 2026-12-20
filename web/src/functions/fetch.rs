@@ -13,7 +13,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use serde_json::{Value, json};
 
 use crate::config::{SharedConfig, WebConfig};
-use crate::fetch::{execute_fetch, resolve_timeout};
+use crate::fetch::{execute_fetch, resolve_timeout, timeout_envelope};
 use crate::page_reader::{self, FunctionCaller, Origin, Outcome};
 use crate::schemas::{FetchPayload, TOOL_DESCRIPTION, request_schema, response_schema};
 
@@ -49,18 +49,13 @@ pub async fn handle(
             reader_error,
         } => {
             let asked = resolve_timeout(&parsed, cfg);
+            let offset = parsed.offset;
             parsed.timeout_ms = Some(left);
             let fetched =
                 tokio::time::timeout(Duration::from_millis(left), execute_fetch(parsed, cfg)).await;
             let envelope = match fetched {
                 Ok(envelope) if envelope["error"] != "timeout" => envelope,
-                _ => json!({
-                    "ok": false,
-                    "error": "timeout",
-                    "message": format!(
-                        "request timed out after {asked}ms (raise timeout_ms or shrink response with smaller max_bytes)"
-                    ),
-                }),
+                _ => timeout_envelope(asked, offset),
             };
             with_reader_error(envelope, reader_error)
         }

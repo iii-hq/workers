@@ -143,6 +143,19 @@ fn error_envelope(code: &str, message: impl Into<String>) -> Value {
     json!({ "ok": false, "error": code, "message": message.into() })
 }
 
+pub(crate) fn timeout_envelope(timeout_ms: u64, offset: Option<u64>) -> Value {
+    // When paging, a smaller window need not shrink the download.
+    let hint = if offset.is_some() {
+        "raise timeout_ms"
+    } else {
+        "raise timeout_ms or shrink response with smaller max_bytes"
+    };
+    error_envelope(
+        "timeout",
+        format!("request timed out after {timeout_ms}ms ({hint})"),
+    )
+}
+
 /// Flatten reqwest headers into a lower-cased string map, joining repeated
 /// headers (e.g. set-cookie) with ", ".
 fn flatten_headers(h: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
@@ -258,7 +271,8 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
     } else {
         payload.response_format.unwrap_or(ResponseFormat::Text)
     };
-    let timeout = Duration::from_millis(resolve_timeout(&payload, cfg));
+    let timeout_ms = resolve_timeout(&payload, cfg);
+    let timeout = Duration::from_millis(timeout_ms);
     // With `offset` the answer is a window of the page's text, so the page
     // is read up to the ceiling and the window, not the download, is
     // `max_bytes` long.
@@ -374,15 +388,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         }
 
         let resp = match outcome {
-            Outcome::Timeout => {
-                return error_envelope(
-                    "timeout",
-                    format!(
-                        "request timed out after {}ms (raise timeout_ms or shrink response with smaller max_bytes)",
-                        timeout.as_millis()
-                    ),
-                );
-            }
+            Outcome::Timeout => return timeout_envelope(timeout_ms, payload.offset),
             Outcome::Transport(m) => return error_envelope("transport_error", m),
             Outcome::Response(r) => r,
         };
