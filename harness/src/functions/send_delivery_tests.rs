@@ -4487,6 +4487,7 @@ mod child_reports {
             &stack.deps,
             crate::functions::observers_list::ObserversListRequest {
                 session_id: Some("parent".into()),
+                function_id: None,
             },
         )
         .await

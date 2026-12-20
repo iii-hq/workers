@@ -3,6 +3,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "function_id": {
+        "default": null,
+        "description": "Only the observers of this function. Without `session_id`, across every session: for an app that shows them all, never for a turn.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "default": null,
         "description": "Owner session whose observers to list; in-turn calls may omit it (the calling session is injected).",
@@ -54,6 +62,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "engine_observer_id": {
+            "description": "The same observer in `engine::observers::list`. Absent while the engine has none for it: a binding is stored before it observes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "expires_at": {
             "format": "int64",
             "type": [
@@ -101,8 +116,22 @@
           "once": {
             "type": "boolean"
           },
+          "session_id": {
+            "description": "The session that owns it, when the list spans sessions.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "target": {
             "description": "The function a delivery calls. Absent for an observer that notifies — the delivery notifies the owner session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "That session's title, when it has one.",
             "type": [
               "string",
               "null"
