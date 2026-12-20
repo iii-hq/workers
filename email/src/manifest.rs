@@ -25,6 +25,11 @@ pub fn build_manifest() -> Value {
                 "description": "Marks a delivered item as resolved elsewhere; only the control plane may call it."
             },
             {
+                "id": "email::attention::status",
+                "stability": "beta",
+                "description": "Says whether the e-mail channel can deliver now and from which address; only the control plane may call it."
+            },
+            {
                 "id": "email::on-new-mail",
                 "stability": "beta",
                 "private": true,
