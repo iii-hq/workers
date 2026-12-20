@@ -3,7 +3,7 @@
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from '@iii-dev/native-ui'
 import { readable, state } from './api'
 import type { StateEvent } from './feed'
-import { byteOrder, isObject, isOver, type Json, same } from './json'
+import { byteOrder, isObject, type Json, same, sizeOver } from './json'
 import { Neighbours } from './kinds'
 import { type Channel, pages } from './live'
 import { type Entry, type Shape, shapeOf } from './shape'
@@ -45,10 +45,10 @@ export interface ScopeData {
   reload(): void
 }
 
-export const kept = (entry: Entry): Entry =>
-  entry.omitted === undefined && isOver(entry.value, MAX_KEPT, MAX_KEPT_FIELDS)
-    ? { key: entry.key, value: null, omitted: { bytes: JSON.stringify(entry.value).length, floor: true } }
-    : entry
+export const kept = (entry: Entry): Entry => {
+  const size = entry.omitted === undefined ? sizeOver(entry.value, MAX_KEPT, MAX_KEPT_FIELDS) : null
+  return size ? { key: entry.key, value: null, omitted: size } : entry
+}
 
 /** The fields an entry adds to what is gone over. */
 const weight = (value: Json): number =>

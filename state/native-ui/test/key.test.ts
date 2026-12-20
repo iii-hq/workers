@@ -47,7 +47,7 @@ describe('a value', () => {
     const small = await open({ fake, params: { scope: 's', key: 'k' } })
     expect(small.host.prop('value', 'value')).toEqual([1])
     await fake.write('s', 'k', list(1))
-    expect(words(small.host, 'nothing')[1]).toMatch(/^It is over \d+ KB\. Read it with state::get\.$/)
+    expect(words(small.host, 'nothing')[1]).toBe('It has over 10,000 fields. Read it with state::get.')
   })
 
   it('a stored null is a value, not a missing key', async () => {

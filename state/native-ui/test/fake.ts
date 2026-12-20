@@ -23,14 +23,19 @@ export class FakeState {
   /** Keys whose value the worker would not send: their size. */
   large = new Map<string, number>()
   host: TestHost | null = null
-  /** What each call asked. */
-  asked: { fn: string; payload: Payload }[] = []
+  /** What each call asked, and when. */
+  asked: { fn: string; payload: Payload; at: number }[] = []
   /** Answers by function (without `state::`) that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
   /** Who listens to a key (`scope/key`), as the worker answers it. null: a worker that has no such function. */
   listeners: Record<string, Payload[]> | null = {}
   /** Runs before an update is applied: somebody else writing at the same moment. */
   before: (() => void) | null = null
+  /** Whether the worker says the place of each change. A Redis user without the clock has none. */
+  ordered = true
+  private clock = NOW * 1000
+  /** Keys asked by name that one answer has room for. */
+  sent = 500
   private held: { fn: string; go: () => void; fail: (err: Error) => void }[] = []
   private holding = new Set<string>()
 
@@ -48,6 +53,11 @@ export class FakeState {
   /** The calls of `fn` so far. */
   calls(fn: string): Payload[] {
     return this.asked.filter((call) => call.fn === `state::${fn}`).map((call) => call.payload)
+  }
+
+  /** The reads of keys by name so far, the ones of `key` when asked. */
+  reads(key?: string): Payload[] {
+    return this.calls('entries').filter((p) => p.keys && (key === undefined || p.keys.includes(key)))
   }
 
   /** The next calls of `fn` wait for `release`. */
@@ -79,7 +89,19 @@ export class FakeState {
       old_value: old ?? null,
       new_value: value === undefined ? null : clone(value),
       ...(by ? { writer: { function_id: by, worker_name: by.split('::')[0] } } : {}),
+      ...this.place(1),
     }
+  }
+
+  /** Its clock goes back, as after a restart. */
+  setBack(micros: number): void {
+    this.clock -= micros
+  }
+
+  /** Where the store is now, `step` changes on. */
+  private place(step: number): { order?: number } {
+    this.clock += step
+    return this.ordered ? { order: this.clock } : {}
   }
 
   async tell(event: Payload): Promise<void> {
@@ -92,7 +114,7 @@ export class FakeState {
       const fn = `state::${name}`
       out[fn] = (payload) => {
         const p = (payload ?? {}) as Payload
-        this.asked.push({ fn, payload: clone(p) })
+        this.asked.push({ fn, payload: clone(p), at: this.host?.clock ?? 0 })
         if (!this.holding.has(fn)) return this.answer(name, p)
         return new Promise((resolve, reject) => {
           this.held.push({ fn, go: () => resolve(this.answer(name, p)), fail: reject })
@@ -104,7 +126,19 @@ export class FakeState {
 
   private answer(name: string, p: Payload): unknown {
     const override = this.overrides[name]
-    if (override) return override(p)
+    return override ? override(p) : this.own(name, p)
+  }
+
+  /** The next `times` reads of keys by name are not answered. */
+  failReads(times: number): void {
+    this.overrides.entries = (p) => {
+      if (p.keys && times-- > 0) throw new HostError('timeout', 'state::entries')
+      return this.own('entries', p)
+    }
+  }
+
+  /** What the fake answers by itself, for an override. */
+  own(name: string, p: Payload): unknown {
     switch (name) {
       case 'scopes':
         return {
@@ -115,10 +149,11 @@ export class FakeState {
         }
       case 'entries': {
         const all = [...(this.scopes.get(p.scope) ?? [])]
-          .filter(([key]) => key.startsWith(p.prefix ?? ''))
+          .filter(([key]) => p.keys || key.startsWith(p.prefix ?? ''))
           .sort((a, b) => byteOrder(a[0], b[0]))
-        const rest = p.cursor === undefined ? all : all.filter(([key]) => byteOrder(key, p.cursor) > 0)
-        const page = rest.slice(0, p.limit ?? 100)
+        const some = p.keys ? all.filter(([key]) => p.keys.includes(key)) : all
+        const rest = p.cursor === undefined ? some : some.filter(([key]) => byteOrder(key, p.cursor) > 0)
+        const page = rest.slice(0, p.keys ? this.sent : (p.limit ?? 100))
         return {
           entries: page.map(([key, value]) => {
             const size = this.large.get(`${p.scope}/${key}`)
@@ -126,6 +161,7 @@ export class FakeState {
           }),
           ...(page.length < rest.length ? { next_cursor: page[page.length - 1][0] } : {}),
           total: all.length,
+          ...this.place(0),
         }
       }
       case 'list_keys':

@@ -1,6 +1,7 @@
 /** JSON values as the store holds them: telling them apart, comparing them, and walking them without trusting a key. */
 
 import type { JsonObject, JsonValue, ValuePath } from '@iii-dev/native-ui'
+import type { Size } from './format'
 
 export type Json = JsonValue
 export type Path = ValuePath
@@ -26,6 +27,14 @@ export function same(a: Json | undefined, b: Json | undefined): boolean {
   if (!isObject(a) || !isObject(b)) return false
   const keys = Object.keys(a)
   return keys.length === Object.keys(b).length && keys.every((key) => has(b, key) && same(a[key], b[key]))
+}
+
+/** What is at a path; undefined: nothing. */
+export const at = (value: Json | undefined, path: Path): Json | undefined => path.reduce<Json | undefined>(step, value)
+
+export function step(from: Json | undefined, name: string | number): Json | undefined {
+  if (Array.isArray(from)) return typeof name === 'number' ? from[name] : undefined
+  return isObject(from) && has(from, String(name)) ? from[String(name)] : undefined
 }
 
 /** A path as a person reads it: `customer.name`, `items[0].qty`. */
@@ -71,4 +80,12 @@ export function isOver(value: Json, chars: number, fields: number): boolean {
     return text > chars
   }
   return walk(value)
+}
+
+/** What makes a value larger than `chars` of text or `fields`; null when it is not. */
+export function sizeOver(value: Json, chars: number, fields: number): Size | null {
+  if (!isOver(value, chars, fields)) return null
+  return isOver(value, chars, Number.POSITIVE_INFINITY)
+    ? { bytes: JSON.stringify(value).length, floor: true }
+    : { fields }
 }

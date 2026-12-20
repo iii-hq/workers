@@ -4,7 +4,7 @@ import { createEffect, createSignal, on, onCleanup } from '@iii-dev/native-ui'
 import { readable, state } from './api'
 import type { StateEvent } from './feed'
 import type { Size } from './format'
-import { isOver, type Json, same } from './json'
+import { type Json, same, sizeOver } from './json'
 import type { Channel } from './live'
 import { type Conflict, type Outcome, planSave, readSave } from './save'
 import type { Entry } from './shape'
@@ -18,17 +18,19 @@ export type Held =
   | { status: 'failed'; why: string }
 
 /**
- * Past so much text, or so many fields, a value is not shown nor edited: going
- * over it at each key typed, and a few times in a save, would pass the time of
- * a step.
+ * Past so much text, or so many fields, a value is not shown: going over it a
+ * few times in a save would pass the time of a step. A value of more than
+ * `MAX_FIELDS` is shown as JSON and not edited, which goes over it at each key
+ * typed; a switch of it is written all the same.
  */
 const MAX_SHOWN = 500_000
-const MAX_SHOWN_FIELDS = 3000
+const MAX_SHOWN_FIELDS = 10_000
+export const MAX_FIELDS = 3000
 
-const shown = (value: Json): Held =>
-  isOver(value, MAX_SHOWN, MAX_SHOWN_FIELDS)
-    ? { status: 'large', size: { bytes: JSON.stringify(value).length, floor: true } }
-    : { status: 'ready', value }
+const shown = (value: Json): Held => {
+  const size = sizeOver(value, MAX_SHOWN, MAX_SHOWN_FIELDS)
+  return size ? { status: 'large', size } : { status: 'ready', value }
+}
 
 const heldOf = (entry: Entry | null): Held =>
   !entry

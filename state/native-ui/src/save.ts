@@ -8,7 +8,7 @@
 import type { JsonObject } from '@iii-dev/native-ui'
 import { changedPaths } from './feed'
 import { listed } from './format'
-import { has, hasUnsafeNumber, isObject, type Json, type Path, pathText, put, same } from './json'
+import { at, has, hasUnsafeNumber, isObject, type Json, type Path, pathText, put, same, step } from './json'
 
 /** The ops of `state::update` this app sends. A string `path` is one literal first-level key; a list, literal segments. */
 export type Op =
@@ -42,29 +42,27 @@ const MAX_PATH = 32
 const MAX_MERGE_DEPTH = 16
 const MAX_MERGE_KEYS = 1024
 
-const step = (at: Json | undefined, key: string | number): Json | undefined =>
-  Array.isArray(at)
-    ? typeof key === 'number'
-      ? at[key]
-      : undefined
-    : isObject(at) && has(at, String(key))
-      ? at[String(key)]
-      : undefined
-export const at = (value: Json | undefined, path: Path): Json | undefined => path.reduce<Json | undefined>(step, value)
-
 /**
  * What the person changed: the deepest object fields that differ. A list is
  * one value, since no op reaches inside one.
  */
 export function editsOf(base: Json | undefined, mine: Json | undefined): string[][] {
   const found: string[][] = []
-  const walk = (a: Json | undefined, b: Json | undefined, path: string[]) => {
-    if (isObject(a) && isObject(b)) {
-      for (const key of Object.keys(a)) walk(a[key], has(b, key) ? b[key] : undefined, [...path, key])
-      for (const key of Object.keys(b)) if (!has(a, key)) walk(undefined, b[key], [...path, key])
-    } else if (!same(a, b)) found.push(path)
+  // One path, stepped in and out of, as in `changedPaths`.
+  const path: string[] = []
+  const go = (a: Json | undefined, b: Json | undefined, name: string) => {
+    if (a === b) return
+    path.push(name)
+    walk(a, b)
+    path.pop()
   }
-  walk(base, mine, [])
+  const walk = (a: Json | undefined, b: Json | undefined) => {
+    if (isObject(a) && isObject(b)) {
+      for (const key of Object.keys(a)) go(a[key], has(b, key) ? b[key] : undefined, key)
+      for (const key of Object.keys(b)) if (!has(a, key)) go(undefined, b[key], key)
+    } else if (!same(a, b)) found.push([...path])
+  }
+  if (base !== mine) walk(base, mine)
   return found
 }
 

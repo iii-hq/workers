@@ -19,11 +19,11 @@ import {
 } from '@iii-dev/native-ui'
 import { readable, state } from './api'
 import type { FeedRow } from './feed'
-import { listed } from './format'
-import { hasUnsafeNumber, type Json, type Path, same } from './json'
+import { count, listed } from './format'
+import { at, hasUnsafeNumber, isOver, type Json, type Path, same } from './json'
 import { beat, feed, pages } from './live'
-import { at, type Changed, type Conflict, changeCount, editsOf, meets, namesOf, planSave, withEach } from './save'
-import { type Held, type KeyValue, type Saved, save, useKey } from './values'
+import { type Changed, type Conflict, changeCount, editsOf, meets, namesOf, planSave, withEach } from './save'
+import { type Held, type KeyValue, MAX_FIELDS, type Saved, save, useKey } from './values'
 
 interface Draft {
   scope: string
@@ -52,6 +52,9 @@ function keep(scope: string, key: string, draft: Omit<Draft, 'scope' | 'key'> | 
 }
 
 export const jsonText = (value: Json): string => JSON.stringify(value, null, 2)
+/** More fields than are edited here: each key typed goes over them all. */
+const isWide = (value: Json | undefined): boolean =>
+  value !== undefined && isOver(value, Number.POSITIVE_INFINITY, MAX_FIELDS)
 /** A text longer than this is shown, not edited: the field would be slow to type in. */
 const MAX_TEXT = 60_000
 
@@ -79,8 +82,11 @@ export interface Notice {
 const MAX_ASKED = 30
 
 export interface Question {
+  /** What is asked. */
   conflicts: Conflict[]
   current: Json
+  /** The places that conflict: they are asked about as one when they are many. */
+  places: Path[]
 }
 
 export interface Editor {
@@ -94,7 +100,9 @@ export interface Editor {
   readonly dirty: () => boolean
   readonly changes: () => number
   edit(path: Path, value: Json): void
-  /** The text of the JSON tab, and why it is not JSON yet. */
+  /** It has more fields than are edited here. */
+  readonly wide: () => boolean
+  /** The text of the JSON tab, and why it cannot be saved as it is: `Not JSON yet: …`. */
   readonly text: () => string
   readonly textError: () => string | null
   type(text: string): void
@@ -118,25 +126,30 @@ export interface Editor {
 
 const open = new Map<string, { editor: Editor; users: number; close: () => void }>()
 
-/** The key's editor while the caller is there. */
+/** The key's editor while the caller is there, and until a save of it is over: what it was made from is only here. */
 export function useEditor(scope: string, key: string): Editor {
   const id = idOf(scope, key)
   let held = open.get(id)
   if (!held) {
-    held = createRoot((close) => ({ editor: createEditor(scope, key), users: 0, close }))
+    held = createRoot((close) => ({ editor: createEditor(scope, key, () => leave(mine)), users: 0, close }))
     open.set(id, held)
   }
   const mine = held
+  const leave = (one: typeof mine) => {
+    if (one.users || one.editor.saving()) return
+    open.delete(id)
+    one.close()
+  }
   mine.users++
   onCleanup(() => {
-    if (--mine.users) return
-    open.delete(id)
-    mine.close()
+    mine.users--
+    leave(mine)
   })
   return mine.editor
 }
 
-function createEditor(scope: string, key: string): Editor {
+/** `saved`: a save is over. */
+function createEditor(scope: string, key: string, saved: () => void): Editor {
   const value = useKey(pages, () => ({ scope, key }))
   const { held } = value
   const kept = drafts.get(idOf(scope, key))
@@ -155,9 +168,16 @@ function createEditor(scope: string, key: string): Editor {
   })
   const readText = (next: string) => {
     const read = readJson(next)
+    const wide = 'value' in read && isWide(read.value)
     setText(next)
-    setTextError('why' in read ? read.why : null)
-    return read
+    setTextError(
+      'why' in read
+        ? `Not JSON yet: ${read.why}`
+        : wide
+          ? `Too many fields: at most ${count(MAX_FIELDS)} are edited here`
+          : null,
+    )
+    return wide ? null : read
   }
   if (kept?.text !== undefined) readText(kept.text)
 
@@ -189,10 +209,11 @@ function createEditor(scope: string, key: string): Editor {
       remember()
     })
   // What the store holds is what is on screen, until the person changes
-  // something, and again once they took that back.
+  // something, and again once they took that back. Not while a save is out:
+  // what is typed then is told from what that save was made from.
   createEffect(
-    on([held, dirty, textError], ([now, changed, unread]) => {
-      if (now.status !== 'ready' || changed || unread !== null) return
+    on([held, dirty, textError, saving], ([now, changed, unread, busy]) => {
+      if (now.status !== 'ready' || changed || unread !== null || busy) return
       // Not when it is the same: the JSON being typed would lose its spaces.
       if (!same(now.value, untrack(base))) adopt(now.value)
     }),
@@ -288,7 +309,7 @@ function createEditor(scope: string, key: string): Editor {
           plan.conflicts.length > MAX_ASKED
             ? [{ path: [], base: from, mine: all, theirs: saved.value }]
             : plan.conflicts
-        setQuestion({ conflicts, current: saved.value })
+        setQuestion({ conflicts, current: saved.value, places: plan.conflicts.map((c) => c.path) })
         break
       }
       case 'gone':
@@ -306,15 +327,19 @@ function createEditor(scope: string, key: string): Editor {
 
   const run = async () => {
     const [from, to] = [base(), mine()]
-    if (from === undefined || to === undefined || saving()) return
+    if (from === undefined || to === undefined || saving() || textError() !== null) return
     setSaving(true)
     setResult(null)
     setQuestion(null)
     try {
-      const saved = await save(scope, key, from, to)
-      batch(() => settle(saved, from, to))
+      const done = await save(scope, key, from, to)
+      batch(() => {
+        settle(done, from, to)
+        setSaving(false)
+      })
     } finally {
       setSaving(false)
+      saved()
     }
   }
 
@@ -341,7 +366,7 @@ function createEditor(scope: string, key: string): Editor {
     const now = held()
     const [from, to] = [base(), mine()]
     const unread = textError() !== null
-    if (!(dirty() || unread) || from === undefined || to === undefined) return null
+    if (!(dirty() || unread) || from === undefined || to === undefined || saving()) return null
     if (now.status === 'gone') {
       return {
         tone: 'alert',
@@ -430,10 +455,11 @@ function createEditor(scope: string, key: string): Editor {
       batch(() => {
         const read = readText(next)
         setResult(null)
-        if ('value' in read) setMine(() => read.value)
+        if (read && 'value' in read) setMine(() => read.value)
         remember()
       })
     },
+    wide: createMemo(() => isWide(mine())),
     textEditable: () => text().length <= MAX_TEXT && !hasUnsafeNumber(base()),
     discard,
     save: run,
@@ -444,8 +470,8 @@ function createEditor(scope: string, key: string): Editor {
       const asked = question()
       const [from, to] = [base(), mine()]
       if (!asked || from === undefined || to === undefined) return
-      const { conflicts, current } = asked
-      const rest = editsOf(from, to).filter((path) => !conflicts.some((c) => meets(path, c.path)))
+      const { conflicts, current, places } = asked
+      const rest = editsOf(from, to).filter((path) => !places.some((place) => meets(path, place)))
       const picked = conflicts.filter((_, i) => keepMine[i])
       const next = withEach(
         withEach(current, rest, (path) => at(to, path)),

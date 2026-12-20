@@ -34,6 +34,7 @@ import { pages } from './live'
 import { go } from './nav'
 import { writeLine } from './rows'
 import { Failed, Loading, Nothing } from './ui'
+import { MAX_FIELDS } from './values'
 import { useWatchers } from './watchers'
 
 export const FIELDS = 0
@@ -45,7 +46,7 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
   const held = () => ed.held()
   const hints = createMemo(() => {
     const value = ed.draft()
-    return value === undefined ? [] : hintsFor(value, props.neighbours, ed.key)
+    return value === undefined || ed.wide() ? [] : hintsFor(value, props.neighbours, ed.key)
   })
   const rounded = createMemo(() => hasUnsafeNumber(ed.draft()))
   const unread = () => ed.textError() !== null
@@ -61,13 +62,18 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
           A number here is too large for this app to hold exactly, and is shown rounded. The JSON cannot be edited.
         </Text>
       </Show>
+      <Show when={ed.wide()}>
+        <Text testTag="wide" role="small" tone="warning" padding={[0, 0, 8, 0]}>
+          {`It has too many fields to be edited here, more than ${count(MAX_FIELDS)}. This is its JSON, to read.`}
+        </Text>
+      </Show>
       <Show
-        when={props.as === JSON_TEXT}
+        when={props.as === JSON_TEXT || ed.wide()}
         fallback={
           <>
             <Show when={unread()}>
               <Text testTag="unread" role="small" tone="warning" padding={[0, 0, 8, 0]}>
-                The JSON you are writing is not finished, and is not here yet.
+                The JSON you are writing cannot be saved as it is, and is not here yet.
               </Text>
             </Show>
             <ValueView
@@ -83,7 +89,7 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
         }
       >
         <Show
-          when={props.editable && ed.textEditable()}
+          when={props.editable && ed.textEditable() && !ed.wide()}
           fallback={
             <CodeView testTag="json" language="json" wrap selectable>
               {ed.text()}
@@ -96,7 +102,7 @@ export function ValueBody(props: { editor: Editor; neighbours: Neighbours; as: n
             mono
             lines={12}
             autocorrect={false}
-            error={ed.textError() ? `Not JSON yet: ${ed.textError()}` : undefined}
+            error={ed.textError() ?? undefined}
             onChange={ed.type}
           />
         </Show>
@@ -131,7 +137,7 @@ function Missing(props: { editor: Editor }) {
             <Nothing
               icon="file"
               title="Too large to show here"
-              description={`It is ${sizeText(size())}. Read it with state::get.`}
+              description={`It ${'fields' in size() ? 'has' : 'is'} ${sizeText(size())}. Read it with state::get.`}
             />
           )}
         </Show>
@@ -226,7 +232,7 @@ export function SaveBar(props: { editor: Editor }) {
           <Row align="center" gap={8} padding={[12, 16]}>
             <Column weight={1}>
               <Text testTag="changes-count" role="strong">
-                {ed.textError() === null ? plural(ed.changes(), 'change') : 'Not JSON yet'}
+                {ed.textError()?.split(':')[0] ?? plural(ed.changes(), 'change')}
               </Text>
               <Show when={ed.textError() === null}>
                 <Text testTag="see-diff" role="small" tone="secondary" onPress={() => setLooking(true)}>

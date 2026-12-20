@@ -36,14 +36,13 @@ export function listed(names: readonly string[], most = 3): string {
 export const clip = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, '')}…` : text
 
-/** A size in bytes; `floor`: it is at least this. */
-export interface Size {
-  bytes: number
-  floor?: boolean
-}
+/** How large a value is: in bytes (`floor`: at least), or more than so many fields. */
+export type Size = { bytes: number; floor?: boolean } | { fields: number }
 
-/** `6.6 MB`, `12 KB`, `over 200 KB`. */
-export function sizeText({ bytes, floor }: Size): string {
+/** `6.6 MB`, `12 KB`, `over 200 KB`, `over 3,000 fields`. */
+export function sizeText(size: Size): string {
+  if ('fields' in size) return `over ${plural(size.fields, 'field')}`
+  const { bytes, floor } = size
   const round = floor ? Math.floor : Math.round
   const text = bytes >= 1e6 ? `${decimal(round(bytes / 1e5) / 10)} MB` : `${count(Math.max(1, round(bytes / 1e3)))} KB`
   return floor ? `over ${text}` : text

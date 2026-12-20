@@ -62,7 +62,7 @@ export function KeyPanel(props: {
               testTag="edit"
               small
               kind={editing() ? 'outline' : 'primary'}
-              enabled={editor.held().status === 'ready' && !editor.dirty() && !unread()}
+              enabled={editor.held().status === 'ready' && !editor.wide() && !editor.dirty() && !unread()}
               onPress={() => setAsked((on) => !on)}
             >
               {editing() ? 'Editing' : 'Edit'}
