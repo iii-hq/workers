@@ -631,6 +631,16 @@ pub async fn respond_as(
     if state != "open" {
         return Err(remote("not_open", "This item is already closed."));
     }
+    // The person in a channel answers approvals and questions, nothing else (D55).
+    if by.origin == Origin::Channel
+        && !(matches!(kind.as_str(), "question")
+            || (kind == "approval" && matches!(request.action_id.as_str(), "approve" | "deny")))
+    {
+        return Err(remote(
+            "forbidden",
+            "A channel answers approvals and questions only.",
+        ));
+    }
     if source != "control-plane" {
         return forward(ctx, &request, &source, activity_id, &by).await;
     }
