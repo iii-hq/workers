@@ -838,6 +838,9 @@ struct Spec {
 
 struct Server {
     name: String,
+    // A leading dash cannot occur in a valid server name. Keep approvals
+    // and OAuth sessions separate even if both sources use the same URL.
+    storage_key: String,
     /// Replaced when the entry changes; the server and its registry stay.
     spec: RwLock<Arc<Spec>>,
     host: Arc<dyn Host>,
@@ -913,6 +916,7 @@ impl Server {
         opts: &ManagerOptions,
         name: &str,
         raw: &Value,
+        storage_key: String,
     ) -> Arc<Server> {
         let checked = check_entry(name, raw, opts.stdio_enabled);
         let (state, stage, error) = first_status(&checked);
@@ -924,6 +928,7 @@ impl Server {
             since: now_ms(),
         };
         let server = Arc::new(Server {
+            storage_key,
             name: name.into(),
             spec: RwLock::new(Arc::new(Spec {
                 raw: raw.clone(),
@@ -1603,7 +1608,7 @@ impl Server {
         }
         let approved = || {
             self.approvals
-                .is_approved(&self.name, &spec.checked.fingerprint)
+                .is_approved(&self.storage_key, &spec.checked.fingerprint)
         };
         if !approved() {
             let code = ErrorCode::Unapproved;
@@ -1834,8 +1839,9 @@ impl Server {
                 s.request_failed(CallFailure::LoginRequired);
             }
         });
-        let store = VaultCredentialStore::new(self.host.clone(), &self.name, resource, rejected)
-            .with_secrets(self.secrets.clone());
+        let store =
+            VaultCredentialStore::new(self.host.clone(), &self.storage_key, resource, rejected)
+                .with_secrets(self.secrets.clone());
         *held = Some((resource.into(), store.clone()));
         store
     }
@@ -1850,7 +1856,7 @@ impl Server {
         let fresh = || {
             VaultCredentialStore::new(
                 self.host.clone(),
-                &self.name,
+                &self.storage_key,
                 &entry.target(),
                 Arc::new(|| {}),
             )
@@ -2522,7 +2528,7 @@ impl Server {
             error: status.error,
             approved: self
                 .approvals
-                .is_approved(&self.name, &spec.checked.fingerprint),
+                .is_approved(&self.storage_key, &spec.checked.fingerprint),
             fingerprint: spec.checked.fingerprint.clone(),
             protocol_version: info.protocol_version.clone(),
             server_info: info.server_info.clone(),
@@ -2573,6 +2579,7 @@ impl Server {
 }
 
 pub struct Manager {
+    pub(crate) control: crate::managed::Control,
     host: Arc<dyn Host>,
     approvals: Arc<Approvals>,
     opts: ManagerOptions,
@@ -2589,6 +2596,14 @@ impl Manager {
     /// Starts reading the approvals at once, whatever the config holds, so a
     /// write by anyone else after the start is seen as one.
     pub fn new(host: Arc<dyn Host>, opts: ManagerOptions) -> Arc<Manager> {
+        Self::new_with_policy(Default::default(), host, opts)
+    }
+
+    pub fn new_with_policy(
+        policy: crate::managed::Policy,
+        host: Arc<dyn Host>,
+        opts: ManagerOptions,
+    ) -> Arc<Manager> {
         let approvals = Arc::new(Approvals::new());
         let (h, a, t) = (host.clone(), approvals.clone(), opts.timings);
         let load = tokio::spawn(async move {
@@ -2598,6 +2613,7 @@ impl Manager {
             }
         });
         Arc::new(Manager {
+            control: crate::managed::Control::new(policy),
             host,
             approvals,
             opts,
@@ -2630,13 +2646,67 @@ impl Manager {
     /// Restarts only the entries whose raw value changed: an equal entry
     /// sees no reconnect, no registry operation and no event.
     pub async fn apply_config(self: &Arc<Self>, raw: RawConfig) {
+        self.apply_entries(raw, &BTreeSet::new()).await;
+    }
+
+    pub(crate) async fn apply_unrelated(self: &Arc<Self>, mut raw: RawConfig) {
+        let mut managed = BTreeSet::new();
+        for (name, s) in self.servers.lock().await.iter() {
+            if self.control.policy.covers(name) {
+                raw.0.insert(name.clone(), s.spec().raw.clone());
+                if s.storage_key != *name {
+                    managed.insert(name.clone());
+                }
+            }
+        }
+        self.apply_entries(raw, &managed).await;
+    }
+
+    pub(crate) async fn has_managed(&self, name: &str) -> bool {
+        self.servers
+            .lock()
+            .await
+            .get(name)
+            .is_some_and(|s| s.storage_key != name)
+    }
+
+    pub(crate) async fn loaded_managed(&self, name: &str, fp: &str) -> bool {
+        self.servers
+            .lock()
+            .await
+            .get(name)
+            .is_some_and(|s| s.storage_key != name && s.spec().checked.fingerprint == fp)
+    }
+
+    pub(crate) async fn retire_managed(&self, name: &str) -> Result<(), String> {
+        if !self.has_managed(name).await {
+            return Err("missing managed entry".into());
+        }
+        self.sign_out(name).await?;
+        self.approvals
+            .forget(&*self.host, &format!("-{name}"))
+            .await
+    }
+
+    pub(crate) async fn apply_entries(
+        self: &Arc<Self>,
+        raw: RawConfig,
+        managed: &BTreeSet<String>,
+    ) {
+        let key = |name: &str| {
+            if managed.contains(name) {
+                format!("-{name}")
+            } else {
+                name.to_owned()
+            }
+        };
         let mut servers = self.servers.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
         let (kept, removed): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut *servers)
             .into_iter()
-            .partition(|(name, _)| raw.0.contains_key(name));
+            .partition(|(name, s)| raw.0.contains_key(name) && s.storage_key == key(name));
         *servers = kept;
         join_all(removed.iter().map(|(name, s)| async move {
             s.stop().await;
@@ -2648,8 +2718,8 @@ impl Manager {
             {
                 tracing::warn!("clearing the sign-in session of removed `{name}` failed: {e}");
             }
-            self.approvals.clear_pending(name);
-            if let Err(e) = self.approvals.forget(&*self.host, name).await {
+            self.approvals.clear_pending(&s.storage_key);
+            if let Err(e) = self.approvals.forget(&*self.host, &s.storage_key).await {
                 tracing::warn!("forgetting the approval of removed `{name}` failed: {e}");
             }
         }))
@@ -2659,7 +2729,7 @@ impl Manager {
             if servers.get(&name).is_some_and(|s| s.spec().raw == value) {
                 continue;
             }
-            self.promote(&name, &fingerprint(&value)).await;
+            self.promote(&key(&name), &fingerprint(&value)).await;
             match servers.get(&name) {
                 Some(s) => {
                     // Started for the entry as it was; disabling keeps the session.
@@ -2673,8 +2743,14 @@ impl Manager {
                     restarts.push(async move { s.restart(Some(spec)).await });
                 }
                 None => {
-                    let server =
-                        Server::start(&self.host, &self.approvals, &self.opts, &name, &value);
+                    let server = Server::start(
+                        &self.host,
+                        &self.approvals,
+                        &self.opts,
+                        &name,
+                        &value,
+                        key(&name),
+                    );
                     servers.insert(name, server);
                 }
             }
@@ -2699,7 +2775,11 @@ impl Manager {
     /// its write) waits in memory for that write and revokes nothing.
     pub async fn approve(&self, name: &str, fingerprint: Option<&str>) -> Result<(), String> {
         let servers = self.servers.lock().await;
+        if !crate::config::valid_name(name) {
+            return Err("invalid server name".into());
+        }
         let loaded = servers.get(name);
+        let name = loaded.map_or(name, |s| &s.storage_key);
         let current = loaded.map(|s| s.spec().checked.fingerprint.clone());
         let fingerprint = match (fingerprint, &current) {
             (Some(fp), _) if !is_fingerprint(fp) => {
@@ -2836,7 +2916,7 @@ impl Manager {
         // Discovery sends requests: only for an entry an operator approved.
         if !self
             .approvals
-            .is_approved(server, &spec.checked.fingerprint)
+            .is_approved(&s.storage_key, &spec.checked.fingerprint)
         {
             return Err(format!("approve `{server}` before signing in"));
         }
@@ -2924,6 +3004,7 @@ impl Manager {
         wait_until: Option<Instant>,
         refuse_code: bool,
     ) -> Result<(String, State), LoginFailure> {
+        let _lock = self.control.lock().await;
         let state = auth::state_of(callback_url).ok_or_else(|| {
             LoginFailure::new(
                 "this address holds no sign-in state; paste the whole address the browser ended on",

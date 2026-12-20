@@ -99,6 +99,58 @@ A server that leaves `ready` keeps its functions registered. Until it is back, a
 
 **Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
 
+## Managed OAuth accounts
+
+To let another worker add an account without replacing the console's
+`mcpServers` map, set `III_MCP_CLIENT_MANAGERS` on mcp-client and restart.
+For example, this permits the worker named `accounts` to manage entries
+such as `books-personal` at one fixed service.
+
+```json
+{"accounts":{"books-":"https://books.example.com/mcp"}}
+```
+
+Use distinct, non-overlapping prefixes ending in a hyphen. The suffix must
+begin with a lower-case letter or digit and the complete name must fit in
+24 characters. Use HTTPS without user information, query or fragment.
+Loopback HTTP on 127.0.0.1 is available for local testing. The default
+permits no managers. Enable this only on an engine where registered worker
+names are trusted. The engine must identify the direct calling worker.
+Observer activations cannot manage accounts.
+
+1. Validate the entry with `mcp-client::config::validate`. The only accepted
+   entry is `{"type":"http","url":"https://books.example.com/mcp","auth":{"type":"oauth"}}`
+   with the configured URL. Keep the fingerprint for this name.
+2. Call `mcp-client::managed::put` with `{server, entry, fingerprint}`. It
+   returns `{server, fingerprint, created}`. Repeating the same request
+   returns `created: false`. It never approves a new account. Check that the
+   deployment's agent policy covers the new tools before approving.
+3. The same worker calls `mcp-client::servers::approve` with both `server`
+   and `fingerprint`, then `mcp-client::login::start` with `{server}`.
+   The normal callback and sign-out flow apply.
+4. Join `mcp-client::managed::list` (`{}`) to `mcp-client::servers::list` by
+   name. The first returns only the calling worker's entries as
+   `{servers: [{server, fingerprint, conflict}]}`. A console entry of the
+   same name blocks both entries. Resolve the collision in the console
+   before continuing. Manual settings are never adopted or edited.
+5. Call `mcp-client::managed::remove` with `{server, fingerprint}`. It
+   signs out and forgets approval before removing the record. A failed
+   write can leave the account signed out. Retry with the same fingerprint.
+   An absent account returns `{removed: false}`.
+
+The three managed operations return `{error: {code}}` on refusal.
+`MANUAL_CONFLICT` indicates a console entry, `NOT_OWNER` a missing grant,
+`FINGERPRINT_MISMATCH` a different entry, `INVALID_ENTRY` an unsupported
+shape or name and `UNAVAILABLE` an unreadable or concurrently changed
+store. Never fall back to replacing the console configuration.
+
+The worker stores its versioned registry in `MCP_CLIENT_MANAGED` using
+the vault's compare-and-set. Managed sessions use a separate
+`MCP_CLIENT__<SERVER>_OAUTH` slot (two underscores before the server)
+and a separate approval key. Sign-out clears the stored credentials and
+retains the empty record. A build without this feature ignores the registry.
+Remove accounts before retiring a manager if its sessions should be cleared.
+
 ## Authentication
 
 An http entry authenticates in one of four ways.

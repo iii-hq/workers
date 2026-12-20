@@ -1,0 +1,299 @@
+//! A single writer reconciles the console entry and a separately persisted
+//! registry. The console's configuration is never written by a manager.
+mod api;
+mod policy;
+pub use api::*;
+pub use policy::Policy;
+use policy::{Record, entry};
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use tokio::sync::{Mutex, MutexGuard};
+
+use crate::{
+    config::RawConfig,
+    host::{Host, SecretError},
+    server::Manager,
+};
+
+const REGISTRY: &str = "MCP_CLIENT_MANAGED";
+
+pub(crate) enum Action<'a> {
+    Approve(Option<&'a str>),
+    Session,
+}
+
+pub(crate) fn caller() -> Option<String> {
+    let invocation = iii_sdk::current_invocation()?;
+    if invocation.activation.is_some() {
+        return None;
+    }
+    let caller = invocation.caller?;
+    caller.worker_id.filter(|id| !id.is_empty())?;
+    caller.worker_name
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Registry {
+    version: u8,
+    servers: BTreeMap<String, Record>,
+}
+
+struct Snapshot {
+    manual: RawConfig,
+    registry: Registry,
+    expected: Option<String>,
+}
+
+impl Snapshot {
+    async fn read(host: &dyn Host) -> Result<Self, Code> {
+        let expected = match host.resolve(&format!("secret://{REGISTRY}")).await {
+            Ok(value) => Some(value),
+            Err(SecretError::NotFound) => None,
+            Err(_) => return Err(Code::Unavailable),
+        };
+        let registry = match &expected {
+            Some(value) => serde_json::from_str(value).map_err(|_| Code::Unavailable)?,
+            None => Registry {
+                version: 1,
+                servers: BTreeMap::new(),
+            },
+        };
+        if registry.version != 1 {
+            return Err(Code::Unavailable);
+        }
+        let manual = host.manual_config().await.map_err(|_| Code::Unavailable)?;
+        Ok(Self {
+            manual,
+            registry,
+            expected,
+        })
+    }
+
+    async fn save(&self, host: &dyn Host) -> Result<(), Code> {
+        let text = serde_json::to_string(&self.registry).map_err(|_| Code::Unavailable)?;
+        if host
+            .compare_and_set(REGISTRY, self.expected.as_deref(), &text)
+            .await
+            .map_err(|_| Code::Unavailable)?
+        {
+            Ok(())
+        } else {
+            Err(Code::Unavailable)
+        }
+    }
+
+    fn no_manual(&self, name: &str) -> Result<(), Code> {
+        if self.manual.0.contains_key(name) {
+            Err(Code::ManualConflict)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn owned(&self, owner: &str, name: &str, fp: &str) -> Result<bool, Code> {
+        self.no_manual(name)?;
+        let Some(record) = self.registry.servers.get(name) else {
+            return Ok(false);
+        };
+        if record.owner != owner {
+            return Err(Code::NotOwner);
+        }
+        if record.fingerprint != fp {
+            return Err(Code::FingerprintMismatch);
+        }
+        Ok(true)
+    }
+
+    async fn reconcile(&self, manager: &Arc<Manager>) {
+        let mut raw = self.manual.clone();
+        let mut managed = BTreeSet::new();
+        for (name, record) in &self.registry.servers {
+            // A collision disables the name until the operator resolves it.
+            // Neither source may silently inherit the other's approval.
+            if !manager.control.policy.covers(name) || raw.0.remove(name).is_some() {
+                continue;
+            }
+            let value = entry(&record.url);
+            if manager
+                .control
+                .policy
+                .validate(&record.owner, name, &value, &record.fingerprint)
+                .is_ok()
+            {
+                raw.0.insert(name.clone(), value);
+                managed.insert(name.clone());
+            }
+        }
+        manager.apply_entries(raw, &managed).await;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Control {
+    pub policy: Policy,
+    serial: Mutex<()>,
+}
+
+impl Control {
+    pub(crate) fn new(policy: Policy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
+    }
+    pub(crate) async fn lock(&self) -> Option<MutexGuard<'_, ()>> {
+        if self.policy.enabled() {
+            Some(self.serial.lock().await)
+        } else {
+            None
+        }
+    }
+}
+
+impl Manager {
+    async fn snapshot(&self, caller: Option<&str>) -> Result<Snapshot, Code> {
+        if !caller.is_some_and(|c| self.control.policy.manager(c)) {
+            return Err(Code::NotOwner);
+        }
+        Snapshot::read(&*self.host()).await
+    }
+
+    pub async fn reload(self: &Arc<Self>) -> Result<(), String> {
+        let _lock = self.control.lock().await;
+        if !self.control.policy.enabled() {
+            self.apply_config(self.host().manual_config().await?).await;
+        } else {
+            match Snapshot::read(&*self.host()).await {
+                Ok(snap) => snap.reconcile(self).await,
+                Err(_) => {
+                    // Reconcile unrelated console entries. Leave existing
+                    // managed names alone until the registry can be read.
+                    let mut raw = self.host().manual_config().await?;
+                    raw.0.retain(|name, _| !self.control.policy.covers(name));
+                    self.apply_unrelated(raw).await;
+                    return Err("managed configuration unavailable".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn managed_list(&self, caller: Option<&str>) -> Result<List, Code> {
+        let _lock = self.control.lock().await;
+        let snap = self.snapshot(caller).await?;
+        let mut servers = vec![];
+        for (name, r) in &snap.registry.servers {
+            if Some(r.owner.as_str()) != caller {
+                continue;
+            }
+            self.control
+                .policy
+                .validate(&r.owner, name, &entry(&r.url), &r.fingerprint)?;
+            servers.push(Row {
+                server: name.clone(),
+                fingerprint: r.fingerprint.clone(),
+                conflict: snap.manual.0.contains_key(name),
+            });
+        }
+        Ok(List { servers })
+    }
+
+    pub async fn managed_put(
+        self: &Arc<Self>,
+        caller: Option<&str>,
+        req: Put,
+    ) -> Result<Saved, Code> {
+        let _lock = self.control.lock().await;
+        let owner = caller.ok_or(Code::NotOwner)?;
+        let record =
+            self.control
+                .policy
+                .validate(owner, &req.server, &req.entry, &req.fingerprint)?;
+        let mut snap = self.snapshot(caller).await?;
+        let created = !snap.owned(owner, &req.server, &req.fingerprint)?;
+        if created {
+            snap.registry.servers.insert(req.server.clone(), record);
+            snap.save(&*self.host()).await?;
+            snap = self.snapshot(caller).await?;
+        }
+        snap.reconcile(self).await;
+        if !snap.owned(owner, &req.server, &req.fingerprint)?
+            || !self.loaded_managed(&req.server, &req.fingerprint).await
+        {
+            return Err(Code::Unavailable);
+        }
+        Ok(Saved {
+            server: req.server,
+            fingerprint: req.fingerprint,
+            created,
+        })
+    }
+
+    pub async fn managed_remove(
+        self: &Arc<Self>,
+        caller: Option<&str>,
+        req: Remove,
+    ) -> Result<Removed, Code> {
+        let _lock = self.control.lock().await;
+        let owner = caller.ok_or(Code::NotOwner)?;
+        self.control.policy.target(owner, &req.server)?;
+        let mut snap = self.snapshot(caller).await?;
+        let removed = snap.owned(owner, &req.server, &req.fingerprint)?;
+        if removed {
+            snap.reconcile(self).await;
+            self.retire_managed(&req.server)
+                .await
+                .map_err(|_| Code::Unavailable)?;
+            snap.registry.servers.remove(&req.server);
+            snap.save(&*self.host()).await?;
+        }
+        snap.reconcile(self).await;
+        Ok(Removed { removed })
+    }
+
+    // Keep the arbitration lock through the actual operation. In particular
+    // an old request must never fall through to a later console entry.
+    pub(crate) async fn access(
+        &self,
+        name: &str,
+        action: Action<'_>,
+    ) -> Result<Option<MutexGuard<'_, ()>>, iii_sdk::errors::Error> {
+        use iii_sdk::errors::Error;
+        let refused = || Error::Handler("managed MCP entry unavailable to this caller".into());
+        let lock = self.control.lock().await;
+        if lock.is_none() {
+            return Ok(lock);
+        }
+        let actor = caller();
+        // Ordinary console operations outside the configured prefixes don't
+        // depend on the managed registry, even while its store is offline.
+        if !self.control.policy.covers(name) {
+            return Ok(lock);
+        }
+        let snap = Snapshot::read(&*self.host()).await.map_err(|_| refused())?;
+        if let Some(r) = snap.registry.servers.get(name) {
+            if Some(&r.owner) != actor.as_ref()
+                || snap.manual.0.contains_key(name)
+                || matches!(action,Action::Approve(fp) if fp!=Some(r.fingerprint.as_str()))
+                || self
+                    .control
+                    .policy
+                    .validate(&r.owner, name, &entry(&r.url), &r.fingerprint)
+                    .is_err()
+                || !self.loaded_managed(name, &r.fingerprint).await
+            {
+                return Err(refused());
+            }
+        } else if actor.is_some_and(|a| self.control.policy.manager(&a))
+            || self.has_managed(name).await
+        {
+            return Err(refused());
+        }
+        Ok(lock)
+    }
+}

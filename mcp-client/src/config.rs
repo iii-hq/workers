@@ -494,7 +494,7 @@ fn walk_expansions(sink: &mut Sink, v: &Value, at: &str) {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     (1..=24).contains(&name.len())
         && !name.starts_with('-')
         && name
