@@ -27,7 +27,8 @@ describe('an agent’s chat', () => {
     await host.type('prompt', 'Summarise open and stale PRs')
     await host.press('save')
     const [sent] = called(host, 'cron::schedules::update')
-    expect(sent.target).toEqual({ agent: { prompt: 'Summarise open and stale PRs' } })
+    // It had no profile nor model, which a chat of its own needs: the first offered.
+    expect(sent.target).toEqual({ agent: { prompt: 'Summarise open and stale PRs', profile: 'ops' } })
   })
 })
 

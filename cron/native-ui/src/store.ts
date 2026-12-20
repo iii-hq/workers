@@ -51,6 +51,7 @@ export const FN = {
   remove: 'cron::schedules::delete',
   run: 'cron::schedules::run',
   runs: 'cron::runs::list',
+  agents: 'cron::schedules::agents',
   onRun: 'cron::on-run',
   onChanged: 'cron::on-schedule-changed',
 } as const

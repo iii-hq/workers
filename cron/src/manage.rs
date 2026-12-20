@@ -147,6 +147,75 @@ impl<T: serde::de::DeserializeOwned> Sent<T> {
     }
 }
 
+/// A `create` request as the handler reads it, with every field checked
+/// that is checked before the keeper sees it.
+pub fn create_request(sent: Value) -> Result<CreateRequest, Error> {
+    let request: CreateRequest = Sent::<CreateRequest>(sent, std::marker::PhantomData).read()?;
+    refuse_unknown(&request.unknown)?;
+    Ok(request)
+}
+
+/// An `update` request as the handler reads it.
+pub fn update_request(sent: Value) -> Result<UpdateRequest, Error> {
+    let request: UpdateRequest = Sent::<UpdateRequest>(sent, std::marker::PhantomData).read()?;
+    refuse_unknown(&request.unknown)?;
+    Ok(request)
+}
+
+impl CreateRequest {
+    /// What it asks the keeper for, and who makes it: `caller` names the
+    /// calling worker when the request does not.
+    pub fn wanted(
+        self,
+        session: Option<String>,
+        caller: impl FnOnce() -> Option<String>,
+    ) -> (Wanted, String) {
+        let created_by = if self.authority.is_some() {
+            "agent".to_string()
+        } else {
+            self.created_by
+                .filter(|name| !name.trim().is_empty())
+                .or_else(caller)
+                .unwrap_or_else(|| "unknown".to_string())
+        };
+        let wanted = Wanted {
+            name: Some(self.name),
+            expression: Some(self.expression),
+            timezone: self.timezone,
+            target: Some(self.target),
+            enabled: self.enabled,
+            missed: self.missed,
+            overlap: self.overlap,
+            timeout_ms: self.timeout_ms,
+            max_fires: Some(self.max_fires),
+            expires_at: Some(self.expires_at),
+            authority: Some(self.authority.map(|by| by.of_session(session))),
+        };
+        (wanted, created_by)
+    }
+}
+
+impl UpdateRequest {
+    /// The change it asks the keeper for.
+    pub fn wanted(self, session: Option<String>) -> Wanted {
+        Wanted {
+            name: self.name,
+            expression: self.expression,
+            timezone: self.timezone,
+            target: self.target,
+            enabled: self.enabled,
+            missed: self.missed,
+            overlap: self.overlap,
+            timeout_ms: self.timeout_ms,
+            max_fires: self.max_fires,
+            expires_at: self.expires_at,
+            authority: self
+                .authority
+                .map(|sent| sent.map(|by| by.of_session(session))),
+        }
+    }
+}
+
 fn refuse_unknown(unknown: &Unknown) -> Result<(), Error> {
     match unknown.keys().find(|name| !name.starts_with('_')) {
         None => Ok(()),
@@ -466,29 +535,9 @@ impl Manager {
         let session = calling_agent()?;
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
-        let created_by = if request.authority.is_some() {
-            "agent".to_string()
-        } else {
-            request
-                .created_by
-                .filter(|name| !name.trim().is_empty())
-                .or_else(caller)
-                .unwrap_or_else(|| "unknown".to_string())
-        };
-        let wanted = Wanted {
-            name: Some(request.name),
-            expression: Some(request.expression),
-            timezone: request.timezone,
-            target: Some(request.target),
-            enabled: request.enabled,
-            missed: request.missed,
-            overlap: request.overlap,
-            timeout_ms: request.timeout_ms,
-            max_fires: Some(request.max_fires),
-            expires_at: Some(request.expires_at),
-            authority: Some(request.authority.map(|by| by.of_session(session))),
-        };
-        let written = self.keeper.create(request.id, wanted, created_by).await?;
+        let id = request.id.clone();
+        let (wanted, created_by) = request.wanted(session, caller);
+        let written = self.keeper.create(id, wanted, created_by).await?;
         self.answer(written, viewer)
     }
 
@@ -496,24 +545,10 @@ impl Manager {
         let session = calling_agent()?;
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
-        let wanted = Wanted {
-            name: request.name,
-            expression: request.expression,
-            timezone: request.timezone,
-            target: request.target,
-            enabled: request.enabled,
-            missed: request.missed,
-            overlap: request.overlap,
-            timeout_ms: request.timeout_ms,
-            max_fires: request.max_fires,
-            expires_at: request.expires_at,
-            authority: request
-                .authority
-                .map(|sent| sent.map(|by| by.of_session(session))),
-        };
+        let (id, revision) = (request.id.clone(), request.revision);
         let written = self
             .keeper
-            .update(&request.id, request.revision, wanted)
+            .update(&id, revision, request.wanted(session))
             .await?;
         self.answer(written, viewer)
     }

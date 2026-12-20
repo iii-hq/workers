@@ -42,7 +42,7 @@ describe('the typed line', () => {
         name: 'Summarise open PRs',
         expression: '0 30 18 * * Mon,Wed',
         timezone: 'America/Sao_Paulo',
-        target: { agent: { prompt: 'Summarise open PRs' } },
+        target: { agent: { prompt: 'Summarise open PRs', profile: 'ops' } },
       },
     ])
   })

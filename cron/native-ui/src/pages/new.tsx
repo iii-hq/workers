@@ -32,9 +32,12 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import {
+  type Agents,
+  type AsWhat,
   type Missed,
   type Overlap,
   type Preview,
+  readAgents,
   readPreview,
   readSchedule,
   type Schedule,
@@ -119,7 +122,45 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   const [form, setForm] = createSignal<Form>(was?.form ?? opening(props.params))
   const [timezone, setTimezone] = createSignal(was?.timezone ?? untrack(viewerZone))
   const [slot, setSlot] = createSignal<Slot | null>(s ? null : firstSlot(untrack(form)))
-  const [wakes, setWakes] = createSignal(target ? target.kind === 'agent' : true)
+  // What an agent can run as, asked once: with nothing to offer, the page calls a function.
+  const [agents, setAgents] = createSignal<Agents | null>(null)
+  const [agentsError, setAgentsError] = createSignal('')
+  iii.call(FN.agents, {}, { timeoutMs: 15_000 }).then(
+    (raw) => setAgents(readAgents(raw)),
+    (e: unknown) => setAgentsError(why(e)),
+  )
+  /** Why no agent can be woken from here, or null. */
+  const noAgent = (): string | null => {
+    const a = agents()
+    if (agentsError()) return `Couldn’t read what an agent can run as: ${agentsError()}`
+    if (!a) return null
+    if (!a.harness) return 'This engine has no harness to wake an agent with'
+    if (!a.profiles.length && !a.models.length)
+      return 'No agent profile here names a model, and no model takes tools: add one to wake an agent'
+    return null
+  }
+  const oldAgent = target?.kind === 'agent' ? target : null
+  const [chosenAs, setAs] = createSignal<AsWhat | null>(
+    oldAgent?.profile ? { profile: oldAgent.profile } : oldAgent?.model ? { model: oldAgent.model } : null,
+  )
+  /** What it runs as: the one picked, else the last one used, else the first offered. */
+  const runsAs = (): AsWhat | null => {
+    const a = agents()
+    const offered = (w: AsWhat) =>
+      'profile' in w ? a?.profiles.some((p) => p.id === w.profile) : a?.models.some((m) => m.id === w.model)
+    const picked = chosenAs()
+    if (picked) return picked
+    if (!a) return null
+    if (a.last && offered(a.last)) return a.last
+    const [profile] = a.profiles
+    const [model] = a.models
+    return profile ? { profile: profile.id } : model ? { model: model.id } : null
+  }
+  /** Whether a new chat needs it: one that goes on in a chat somebody chose has its model there. */
+  const needsAs = () => !oldAgent?.sessionId
+  const [wakesChosen, setWakes] = createSignal<boolean | null>(target ? target.kind === 'agent' : null)
+  /** Waking an agent is the first choice, when one can be woken here. */
+  const wakes = () => wakesChosen() ?? !(agentsError() || noAgent())
   const [prompt, setPrompt] = createSignal(target?.kind === 'agent' ? (target.prompt ?? '') : '')
   const [fn, setFn] = createSignal(target?.kind === 'function' ? target.fn : '')
   const firstInput =
@@ -235,13 +276,12 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   }
   const payloadTarget = (): JsonObject => {
     if (wakes()) {
-      const old = target?.kind === 'agent' ? target : null
+      const as = runsAs()
       return {
         agent: {
           prompt: prompt().trim(),
-          ...(old?.sessionId ? { session_id: old.sessionId } : {}),
-          ...(old?.profile ? { profile: old.profile } : {}),
-          ...(old?.model ? { model: old.model } : {}),
+          ...(oldAgent?.sessionId ? { session_id: oldAgent.sessionId } : {}),
+          ...(as ?? {}),
         },
       }
     }
@@ -255,7 +295,13 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   }
   const sameTarget = () => {
     if (!target || wakes() !== (target.kind === 'agent')) return false
-    if (target.kind === 'agent') return prompt().trim() === (target.prompt ?? '').trim()
+    if (target.kind === 'agent') {
+      const as = runsAs()
+      const sameAs =
+        (as && 'profile' in as ? as.profile : null) === target.profile &&
+        (as && 'model' in as ? as.model : null) === target.model
+      return prompt().trim() === (target.prompt ?? '').trim() && (sameAs || !needsAs())
+    }
     return fn().trim() === target.fn && input() === firstInput
   }
 
@@ -266,6 +312,9 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     if (refused()) return refused()
     if (preview() && !preview()?.fires.length) return 'This time has already passed'
     if (wakes() && !prompt().trim()) return 'Say what the agent should do'
+    if (wakes() && needsAs() && noAgent()) return noAgent()
+    if (wakes() && needsAs() && !runsAs())
+      return agents() ? 'Choose what the agent runs as' : 'Reading what an agent can run as'
     if (!wakes() && !FUNCTION.test(fn().trim())) return 'Give the function’s id, like billing::run'
     const g = given()
     if (!wakes() && 'error' in g) return 'The input is not JSON'
@@ -501,16 +550,52 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
                 </Column>
               }
             >
-              <TextField
-                testTag="prompt"
-                label="What it should do"
-                value={prompt()}
-                onChange={setPrompt}
-                lines={3}
-                placeholder="Summarise open PRs"
-                hint={agentHint(target)}
-              />
+              <Column gap={10}>
+                <TextField
+                  testTag="prompt"
+                  label="What it should do"
+                  value={prompt()}
+                  onChange={setPrompt}
+                  lines={3}
+                  placeholder="Summarise open PRs"
+                  hint={agentHint(target)}
+                />
+                <Show when={needsAs() && agents() && !noAgent()}>
+                  <Column gap={6} testTag="runs-as">
+                    <Text role="small" tone="muted">
+                      As
+                    </Text>
+                    <Row gap={8} wrap>
+                      <For each={agents()?.profiles ?? []}>
+                        {(p) => (
+                          <Chip
+                            testTag={`as:profile:${p.id}`}
+                            selected={(runsAs() as { profile?: string } | null)?.profile === p.id}
+                            onPress={() => setAs({ profile: p.id })}
+                          >
+                            {p.name}
+                          </Chip>
+                        )}
+                      </For>
+                      <For each={agents()?.models ?? []}>
+                        {(m) => (
+                          <Chip
+                            testTag={`as:model:${m.id}`}
+                            selected={(runsAs() as { model?: string } | null)?.model === m.id}
+                            onPress={() => setAs({ model: m.id })}
+                          >
+                            {m.name}
+                          </Chip>
+                        )}
+                      </For>
+                    </Row>
+                  </Column>
+                </Show>
+              </Column>
             </Show>
+            <Text role="small" tone="muted" testTag="no-agent" visible={!wakes() && !!noAgent()}>
+              {noAgent() ?? ''}
+            </Text>
             <TextField
               testTag="name"
               label="Name"

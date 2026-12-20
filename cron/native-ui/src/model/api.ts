@@ -435,6 +435,44 @@ export function readPreview(v: unknown): Preview {
   }
 }
 
+// ── What an agent can run as ────────────────────────────────────────────────
+
+/** A profile or a model: what a schedule that starts an agent in a chat of its own runs as. */
+export type AsWhat = { profile: string } | { model: string }
+
+export interface Agents {
+  profiles: readonly { id: string; name: string; description: string | null; model: string }[]
+  models: readonly { id: string; name: string; provider: string | null }[]
+  /** Whether there is a harness to start an agent with. */
+  harness: boolean
+  /** What the latest one saved runs as, when it is still offered. */
+  last: AsWhat | null
+}
+
+export function readAsWhat(v: unknown): AsWhat | null {
+  const o = obj(v)
+  const profile = str(o?.profile)
+  const model = str(o?.model)
+  return profile ? { profile } : model ? { model } : null
+}
+
+export function readAgents(v: unknown): Agents {
+  const o = obj(v)
+  return {
+    profiles: each(o?.profiles, (p) => {
+      const id = str(p.id)
+      const model = str(p.model)
+      return id && model ? { id, name: str(p.name) ?? id, description: str(p.description), model } : null
+    }),
+    models: each(o?.models, (m) => {
+      const id = str(m.id)
+      return id ? { id, name: str(m.name) ?? id, provider: str(m.provider) } : null
+    }),
+    harness: o?.harness === true,
+    last: readAsWhat(o?.last),
+  }
+}
+
 // ── Events ──────────────────────────────────────────────────────────────────
 
 export interface RunEvent {

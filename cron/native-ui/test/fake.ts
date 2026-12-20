@@ -22,6 +22,57 @@ export interface Cron {
   clashes: (expression: string) => Json[]
   /** What each id a create was asked with asked for. */
   made: Record<string, string>
+  /** What `cron::schedules::agents` answers. */
+  agents: Json
+}
+
+/** What an agent can run as on Acme's engine. */
+export const AGENTS: Json = {
+  profiles: [{ id: 'ops', name: 'Ops', description: 'Keeps things up', model: 'm-2' }],
+  models: [
+    { id: 'm-1', name: 'Acme One', provider: 'acme-ai' },
+    { id: 'm-2', name: 'Acme Two', provider: 'acme-ai' },
+  ],
+  harness: true,
+}
+
+const FIELDS = new Set([
+  'id',
+  'name',
+  'expression',
+  'timezone',
+  'target',
+  'enabled',
+  'missed',
+  'overlap',
+  'timeout_ms',
+  'max_fires',
+  'expires_at',
+  'created_by',
+  'viewer_timezone',
+  'revision',
+])
+
+/** What the worker refuses of a create or an update, before anything is written (cron's definition.rs). */
+function check(fields: Json, whole: boolean): void {
+  const unknown = Object.keys(fields).find((k) => !FIELDS.has(k))
+  if (unknown) throw new HostError('INVALID_SCHEDULE', `a schedule has no field '${unknown}'`)
+  if (whole) {
+    for (const k of ['name', 'expression', 'target'])
+      if (fields[k] === undefined) throw new HostError('INVALID_SCHEDULE', `missing field \`${k}\``)
+  }
+  const target = fields.target as Json | undefined
+  if (target === undefined) return
+  const agent = target.agent as Json | undefined
+  if (!agent) {
+    if (typeof target.function_id !== 'string' || !target.function_id.trim())
+      throw new HostError('INVALID_TARGET', 'target.function_id must name the function to call')
+    return
+  }
+  if (typeof agent.prompt !== 'string' || !agent.prompt.trim())
+    throw new HostError('INVALID_TARGET', 'target.agent.prompt must say what the agent should do')
+  if (!agent.session_id && !agent.model && !agent.profile)
+    throw new HostError('INVALID_TARGET', 'a new chat needs target.agent.model, or a profile that names one')
 }
 
 /** 48 runs of fifteen minutes up to 14:15; the one of 11:30 hung for 30 s. */
@@ -53,6 +104,7 @@ export function cron(more: Partial<Cron> = {}): Cron {
     broken: {},
     clashes: () => [],
     made: {},
+    agents: AGENTS,
     ...more,
   }
 }
@@ -141,12 +193,15 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
       return { schedule: row(of, host.clock), durable: world.durable }
     },
     'cron::schedules::update': ({ id, revision: read, ...fields }, host) => {
+      check(fields, false)
       if (read !== undefined && read !== row(String(id), host.clock).revision) {
         throw new HostError('REVISION_CONFLICT', 'the schedule changed meanwhile')
       }
       return change(String(id), fields, host)
     },
+    'cron::schedules::agents': () => world.agents,
     'cron::schedules::create': ({ id, ...fields }, host) => {
+      check(fields, true)
       // As the worker: asked again under the same id, the same answer, or ALREADY_EXISTS when it asks for another.
       const asked = typeof id === 'string' ? id : null
       const before = asked ? world.made[asked] : undefined
