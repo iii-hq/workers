@@ -337,6 +337,15 @@ async fn write_locked(
     // Live now, not only once the configuration worker's update arrives,
     // and announced as the worker reads it. The write is stored either way.
     match crate::configuration::fetch_config(&state.iii).await {
+        // Something saved an older record in between (a Settings form saving
+        // the copy it opened with): this write's record stays the current
+        // one, and the reload of that save puts it back.
+        Ok(mut cfg) if cfg.speech.version < next.version => {
+            cfg.speech = next.clone();
+            crate::configuration::apply_config(&state.cfg, cfg).await;
+            state.settings.announce(&state.emitter, &next).await;
+            Ok(next)
+        }
         Ok(cfg) => {
             let speech = cfg.speech.clone();
             crate::configuration::apply_config(&state.cfg, cfg).await;

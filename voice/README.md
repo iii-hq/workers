@@ -479,9 +479,9 @@ speech:
   restart, and emits `voice::on-settings-changed { version }`. Pass
   `if_version` to refuse a write when the record changed since you read it.
   A change made with `configuration::set` is announced too, and the worker
-  raises its version when it did not; when a record announced earlier is
-  saved back unchanged (a Settings form saving the copy it opened with), the
-  current record is put back. An agent reads the record freely; its writes wait for a
+  raises its version when it did not; when a record announced earlier
+  (since the worker started) is saved back unchanged, as a Settings form
+  saving the copy it opened with does, the current record is put back. An agent reads the record freely; its writes wait for a
   person (`iii-permissions.yaml`).
 
 ```bash

@@ -121,8 +121,8 @@ pub struct Preset {
     pub fallback: Fallback,
 
     /// A tag the provider reads as a direction (for example `[calm]`),
-    /// placed before each clause or sentence for the chain's first entry
-    /// only: a fallback voice reads the text without it.
+    /// placed before each clause or sentence for the first entry this worker
+    /// renders only: a fallback voice reads the text without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<PresetTags>,
 }
@@ -167,7 +167,7 @@ pub enum Fallback {
     /// Try the next entry when one fails.
     #[default]
     Chain,
-    /// Fail the call when the first entry fails.
+    /// Fail the call when the first entry this worker renders fails.
     Fail,
 }
 
