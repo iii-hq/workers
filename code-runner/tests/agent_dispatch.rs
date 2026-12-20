@@ -25,6 +25,12 @@ const FORBIDDEN: &[&str] = &[
     "provider-openai-codex::state::future-operation",
     "harness::state::get",
     "harness::state::compare-and-set",
+    "laptop::harness::state::compare-and-set",
+    "harness::schedules::fire",
+    "cron::state::get",
+    "cron::state::list",
+    "cron::state::compare-and-set",
+    "laptop::cron::state::compare-and-set",
     "state::claim-namespace",
     "engine::observers::dispose",
     "mcp-client::servers::approve",
@@ -375,6 +381,12 @@ async fn what_the_harness_answers_for_a_session_is_refused_to_guests() {
         "cron::schedules::resume",
         "cron::schedules::run",
         "laptop::cron::schedules::create",
+        "cron::schedules::list",
+        "cron::schedules::get",
+        "cron::schedules::preview",
+        "cron::schedules::pause",
+        "cron::runs::list",
+        "laptop::cron::runs::list",
     ] {
         refused(id, json!({})).await;
         validate_observer_call(id).expect_err("refused as a target");
@@ -388,9 +400,58 @@ async fn what_the_harness_answers_for_a_session_is_refused_to_guests() {
             validate_observer_call(carrier).expect_err("refused as a target");
         }
     }
-    for id in ["cron::schedules::list", "cron::schedules::pause"] {
+    for id in ["cron::schedules::delete", "cron::schedules::fires"] {
         validate_observer_call(id).expect("not one of them");
     }
+}
+
+/// The carriers call what their payload names with another worker's authority:
+/// nothing a guest may not call goes in one, a second carrier included.
+#[tokio::test]
+async fn a_carrier_takes_nothing_a_guest_may_not_call() {
+    const CARRIERS: [&str; 4] = [
+        "engine::queue::enqueue",
+        "bridge.invoke",
+        "bridge.invoke_async",
+        "gantry::middleware",
+    ];
+    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
+    let node = IIIEngine::new(iii.clone());
+    let python = IIIBridge::new(iii);
+    let inner = json!({ "function_id": "cron::schedules::create", "data": {} });
+    for carrier in CARRIERS {
+        for carried in CARRIERS.into_iter().chain([
+            "laptop::engine::queue::enqueue",
+            "cron::state::compare-and-set",
+            "laptop::cron::state::compare-and-set",
+            "harness::state::compare-and-set",
+            "harness::schedules::fire",
+            "state::claim-namespace",
+            "secrets::resolve",
+            "harness::ask::answer",
+        ]) {
+            let payload = json!({ "function_id": carried, "data": inner });
+            for call in [
+                node.call(carrier.into(), payload.clone(), 10_000, None),
+                python.call(carrier.into(), payload.clone(), 10_000),
+            ] {
+                let error = tokio::time::timeout(Duration::from_millis(100), call)
+                    .await
+                    .expect("refused before the engine")
+                    .expect_err("refused");
+                assert!(error.contains("not available through"), "{error}");
+            }
+        }
+    }
+    // What a guest may call itself still goes: this one reaches the engine.
+    let payload = json!({ "function_id": "jobs::sync", "data": {} });
+    let sent = tokio::time::timeout(
+        Duration::from_secs(1),
+        node.call("engine::queue::enqueue".into(), payload, 1, None),
+    )
+    .await
+    .expect("timed out at the engine");
+    assert!(!format!("{sent:?}").contains("not available through"));
 }
 
 const CONFIG_WRITES: [&str; 3] = [

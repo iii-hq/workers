@@ -25,6 +25,16 @@ const SCHEDULE_CALLS: [&str; 4] = [
     "cron::schedules::run",
 ];
 
+/// Their answers hold every schedule's: the harness takes out what is another
+/// conversation's where an agent calls them, from its turn.
+const SCHEDULE_READS: [&str; 5] = [
+    "cron::schedules::list",
+    "cron::schedules::get",
+    "cron::schedules::preview",
+    "cron::schedules::pause",
+    "cron::runs::list",
+];
+
 /// They call the `function_id` in their payload, with their worker's
 /// authority.
 const CARRIERS: [&str; 4] = [
@@ -43,11 +53,27 @@ fn is_any(function_id: &str, ids: &[&str]) -> bool {
     })
 }
 
+/// Whether `function_id` starts with one of `prefixes`, bare or under a
+/// machine prefix.
+fn is_under(function_id: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| {
+        function_id
+            .match_indices(prefix)
+            .any(|(at, _)| at == 0 || function_id[..at].ends_with("::"))
+    })
+}
+
 fn validate_function(function_id: &str) -> Result<(), String> {
     if is_any(function_id, &SCHEDULE_CALLS) {
         return Err(format!(
             "`{function_id}` is not available through code-runner: what the schedule calls is \
              checked against what the session may call itself. Call it from the turn"
+        ));
+    }
+    if is_any(function_id, &SCHEDULE_READS) {
+        return Err(format!(
+            "`{function_id}` is not available through code-runner: it would answer what other \
+             conversations' schedules are called with. Call it from the turn"
         ));
     }
     // It lists every session's observers for a caller that names none, and a
@@ -103,10 +129,17 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
+        || is_under(
+            function_id,
+            &[
+                "harness::state::",
+                // The schedules cron keeps: one written there runs with no check.
+                "cron::state::",
+                // The cron worker's side of a schedule an agent made.
+                "harness::schedules::",
+            ],
+        )
         || [
-            "harness::state::",
-            // The cron worker's side of a schedule an agent made.
-            "harness::schedules::",
             "harness::handoff::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
@@ -214,11 +247,18 @@ pub(crate) async fn validate_guest_call(
     timeout_ms: u64,
 ) -> Result<(), String> {
     validate_call(function_id)?;
+    // What a carrier calls is the guest's call too. A carrier in it is refused
+    // whatever it holds, so nothing below the first has to be read.
     if is_any(function_id, &CARRIERS)
         && let Some(carried) = payload.get("function_id").and_then(Value::as_str)
-        && is_any(carried, &SCHEDULE_CALLS)
     {
         validate_function(carried)?;
+        if is_any(carried, &CARRIERS) {
+            return Err(format!(
+                "`{function_id}` of `{carried}` is not available through code-runner: the \
+                 function that one would call could be one a guest may not"
+            ));
+        }
     }
     if CONFIG_WRITES.contains(&function_id)
         && written_entries(function_id).iter().any(|key| {
