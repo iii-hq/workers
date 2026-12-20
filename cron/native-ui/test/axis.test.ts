@@ -179,6 +179,14 @@ describe('tracks', () => {
     expect(runs).toBe(120)
   })
 
+  it('runs that went the same way one after another are one mark, as long as they took', () => {
+    const w = zoomWindow(1, l.clock, NOW)
+    const span = { id: 'f'.repeat(32), at: at(0, 10), status: 'failed', count: 40, until: at(0, 10, 6, 30) }
+    const t = tracks(l, windowOf(w.from, w.to, 100, ALL, { poll: [span] }), hues, 1, NOW)
+    const marks = t.tracks.find((x) => x.id === 'poll')?.marks ?? []
+    expect(marks).toEqual([{ id: span.id, at: at(0, 10), for: span.until - span.at, state: 'failed' }])
+  })
+
   it('what is left of today, for the widget', () => {
     const w = zoomWindow(1, l.clock, NOW)
     expect(leftToday(l, windowOf(w.from, w.to), NOW)).toEqual({ left: 38 + 5, failed: 0 })

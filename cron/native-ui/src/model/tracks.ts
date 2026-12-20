@@ -4,7 +4,7 @@
  */
 
 import type { DialMark, Hue, TimelineHighlight, TimelineMark, TimelineTrack, Tone } from '@iii-dev/native-ui'
-import type { Fires, Listing, Schedule, Window } from './api'
+import type { Fires, Listing, Mark, Schedule, Window } from './api'
 import { countIn, nextOf, skipOf, togetherIn } from './fires'
 import { type Clock, clockTime, dateText, daysAway, HOUR, listText, MINUTE, midnight, parts, WEEKDAYS } from './time'
 import { cadenceOf, isBad, isDense, isFrequent, markOf, nameOf, skippedText, stamp, stateOf } from './words'
@@ -93,9 +93,17 @@ function stretchesOf(at: readonly number[], every: number): { from: number; to: 
 function marksOf(f: Fires): TimelineMark[] {
   const special = new Map(f.marks.map((m) => [m.at, m]))
   const marks = f.at.filter((at) => !special.has(at)).map((at): TimelineMark => ({ id: String(at), at }))
-  for (const m of f.marks) marks.push({ id: m.id, at: m.at, state: markOf(m.status) })
+  for (const m of f.marks) marks.push(markOfSpan(m))
   return marks.sort((a, b) => a.at - b.at)
 }
+
+/** A mark, or one for runs that went the same way one after another: as long as they took. */
+const markOfSpan = (m: Mark): TimelineMark => ({
+  id: m.id,
+  at: m.at,
+  ...(m.until !== null && m.until > m.at ? { for: m.until - m.at } : {}),
+  state: markOf(m.status),
+})
 
 /** The fire to come that somebody asked to skip, if it is in the window. */
 function skipIn(s: Schedule, now: number, from: number, to: number) {
@@ -167,7 +175,7 @@ export function tracks(
       note: noteFor(s, f, clock, now),
     }
     if (!f) return lane
-    const bad = f.marks.map((m): TimelineMark => ({ id: m.id, at: m.at, state: markOf(m.status) }))
+    const bad = f.marks.map(markOfSpan)
     const skip = skipIn(s, now, from, to)
     if (skip) bad.push(skipMark(skip.at))
     const spans = f.band?.spans
