@@ -97,14 +97,18 @@ group listings, and never emit their bookkeeping writes as state events.
 ### Who reacts to a key
 
 `state::watchers` answers which functions a write of a key reaches, before it is
-written. It asks the engine who observes `state::on-changed` and evaluates
-their filters with the code that decides the deliveries:
+written. iii lets any function be observed, so it asks the engine who observes
+`state::on-changed`, which is told of every change, and who observes the
+functions that write (`state::set`, `state::update`, `state::delete`,
+`state::compare-and-set`). It evaluates their filters with the code that decides
+the deliveries, each against the input of the function it observes:
 
 - `exact: true`: every write of the key reaches it. `exact: false`: it may
   react, because that depends on the write (a filter on `input.new_value.*`,
   `input.old_value.*`, `input.writer.*`, `caller.*` or a single
-  `input.event_type`) or, without `key`, on which key it is. A function whose
-  filter cannot match is not listed.
+  `input.event_type`), because it observes only one of the functions that write,
+  or, without `key`, on which key it is. A function whose filter cannot match is
+  not listed.
 - One row per function: two observers of one target, or two replicas of its
   worker, are one. The exact ones come first. `total` counts past the 100 rows.
 - `worker` is the worker that observes, when the engine knows its name.
@@ -115,8 +119,13 @@ their filters with the code that decides the deliveries:
   chat it is, the engine does not say.
 - Left out: observers that are not delivering (suspended, pending, refused,
   disposed), and open screens, which show a value and do not react to it: the
-  ADE's tabs and the iii app (targets under `iii::` and `iii-desktop::`).
-- With `events_enabled: false` nobody reacts, so the list is empty.
+  ADE's tabs, the iii app and an `iii observe` in a terminal (targets under
+  `iii::`, `iii-desktop::` and `cli::observe::`).
+- With `events_enabled: false` no change is told, so only the observers of the
+  functions that write are listed.
+- An empty list says that nobody observes, not that nothing depends on the key:
+  a function that reads it on a schedule, one that follows the engine's traces
+  or logs, and one that observes whoever calls this worker are not seen.
 
 It tells the names of functions and workers, never the filters, which may quote
 values. Allow it to whoever may call `engine::observers::list`: the worker asks

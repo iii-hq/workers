@@ -38,7 +38,7 @@ State does not push updates to SDK clients. After every successful mutation the 
 - `state::entries` — read a scope's keys with their values, one page at a time in key order; pass `next_cursor` back as `cursor` until it is absent. Takes `prefix` and `limit` (100 by default, at most 500), or `keys` to read only the ones it names. Prefer it to `state::list` for a large scope.
 - `state::list_groups` — enumerate which scopes currently contain data.
 - `state::scopes` — the same scopes, each with how many keys it holds.
-- `state::watchers` — who reacts when a key of a scope changes (any key, without `key`): `{ watchers: [{ target, worker?, label?, exact }], total }`. `exact: false` means it only may react, because that depends on what is written or by whom. Ask it before changing a flag other workers act on.
+- `state::watchers` — who reacts when a key of a scope changes (any key, without `key`): `{ watchers: [{ target, worker?, label?, exact }], total }`. It covers the observers of `state::on-changed` and of the functions that write. `exact: false` means it only may react, because that depends on what is written, how or by whom. Ask it before changing a flag other workers act on.
 - `state::on-changed` — the change event: observe it, never call it (private to the state worker).
 
 ## Observing changes

@@ -187,7 +187,7 @@ pub struct StateWatchersInput {
     pub key: Option<String>,
 }
 
-/// A function that observes the changes of a key.
+/// A function that observes the changes of a key, or the functions that write.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct StateWatcher {
     /// The function its observer calls. For an agent's observer
@@ -201,7 +201,8 @@ pub struct StateWatcher {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Whether every write of the key reaches it. False when that depends on
-    /// what is written or by whom, or on conditions only the harness knows.
+    /// what is written, how or by whom, or on conditions only the harness
+    /// knows.
     pub exact: bool,
 }
 

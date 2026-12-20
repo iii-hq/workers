@@ -1,5 +1,12 @@
 //! `state::watchers`: who reacts to a write of a key, from the engine's list
-//! of the observers of `state::on-changed`.
+//! of observers: those of `state::on-changed`, which is told of every change,
+//! and those of the functions that write, since iii lets any function be
+//! observed. The second ones only may react: they follow calls, and a write
+//! can be made by any of the four.
+//!
+//! What this does not see: a function that reads the key on a schedule, one
+//! that follows the traces or the logs of the engine, and one that observes
+//! whoever calls this worker.
 //!
 //! An observer is judged by [`Filter`], which is what decides its deliveries
 //! too, in this worker's SDK and in the engine. What a write will carry (its
@@ -22,6 +29,14 @@ use crate::functions::event;
 use crate::on_changed::{ON_CHANGED_FN, event_json};
 use crate::structs::{StateEventType, StateWatcher, StateWatchersResult};
 
+/// The functions that write a key, all with its `scope` and `key` as input.
+const WRITE_FNS: [&str; 4] = [
+    "state::set",
+    "state::update",
+    "state::delete",
+    "state::compare-and-set",
+];
+
 /// Rows of one answer; `total` counts past them.
 pub const MAX_WATCHERS: usize = 100;
 
@@ -37,8 +52,9 @@ const AGENT_LABEL: &str = "An agent in a chat";
 
 /// Targets that are an open screen following the store, not a function that
 /// reacts to it: the listeners of the ADE's tabs and of the iii app on a phone
-/// or tablet (`iii::…::<browser id>`), and of the iii desktop app.
-const SCREEN_TARGETS: [&str; 2] = ["iii::", "iii-desktop::"];
+/// or tablet (`iii::…::<browser id>`), of the iii desktop app, and of an
+/// `iii observe` running in a terminal.
+const SCREEN_TARGETS: [&str; 3] = ["iii::", "iii-desktop::", "cli::observe::"];
 
 #[derive(Debug, Deserialize)]
 struct ObserversList {
@@ -48,6 +64,8 @@ struct ObserversList {
 /// The part read of a row of `engine::observers::list`.
 #[derive(Debug, Deserialize)]
 struct ObserverInfo {
+    /// The function it observes.
+    function_id: String,
     #[serde(default)]
     args: Value,
     #[serde(default)]
@@ -74,19 +92,36 @@ struct ObservingWorker {
     worker_name: Option<String>,
 }
 
-/// Asks the engine who observes `state::on-changed` and keeps who a write of
-/// `key` (of any key of `scope`, without one) would reach.
+/// Asks the engine who observes the changes and the functions that write, and
+/// keeps who a write of `key` (of any key of `scope`, without one) would reach.
+/// `told`: whether changes are told at all (`events_enabled`).
 pub async fn watchers(
     iii: &IIIClient,
     scope: &str,
     key: Option<&str>,
+    told: bool,
 ) -> Result<StateWatchersResult, Error> {
+    let changes = async {
+        if told {
+            observers_of(iii, ON_CHANGED_FN).await
+        } else {
+            Ok(Vec::new())
+        }
+    };
+    let [set, update, delete, swap] = WRITE_FNS.map(|function| observers_of(iii, function));
+    let (changes, set, update, delete, swap) =
+        tokio::try_join!(changes, set, update, delete, swap)?;
+    let observers = [changes, set, update, delete, swap].into_iter().flatten();
+    Ok(resolve(observers, scope, key))
+}
+
+async fn observers_of(iii: &IIIClient, function_id: &str) -> Result<Vec<ObserverInfo>, Error> {
     let namespace = iii.namespace();
     let answer = iii
         .call(CallRequest {
             function_id: LIST_OBSERVERS_FN.to_string(),
             payload: json!({
-                "function_id": ON_CHANGED_FN,
+                "function_id": function_id,
                 "namespace": namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
             }),
             action: None,
@@ -96,17 +131,21 @@ pub async fn watchers(
         .map_err(|e| Error::Handler(format!("WATCHERS_ERROR: Failed to list observers: {e}")))?;
     let list: ObserversList = serde_json::from_value(answer)
         .map_err(|e| Error::Handler(format!("WATCHERS_ERROR: Unexpected observers list: {e}")))?;
-    Ok(resolve(list.observers, scope, key))
+    Ok(list.observers)
 }
 
 /// One row per function: the same one observing twice, or in two replicas of
 /// its worker, is one function. Each agent is a row of its own.
-fn resolve(observers: Vec<ObserverInfo>, scope: &str, key: Option<&str>) -> StateWatchersResult {
-    let writes = Writes::of(scope, key);
+fn resolve(
+    observers: impl IntoIterator<Item = ObserverInfo>,
+    scope: &str,
+    key: Option<&str>,
+) -> StateWatchersResult {
+    let (changes, calls) = (Writes::told(scope, key), Writes::called(scope, key));
     let mut rows: Vec<(String, StateWatcher)> = Vec::new();
     for observer in observers {
-        // Only an active observer is delivered to, and `state::on-changed`,
-        // which returns what it is given, never fails.
+        // Only an active observer is delivered to, and one that fires on an
+        // error alone hears of no write that was made.
         let delivers = observer.state == "active"
             && observer
                 .fires_on
@@ -120,6 +159,8 @@ fn resolve(observers: Vec<ObserverInfo>, scope: &str, key: Option<&str>) -> Stat
         {
             continue;
         }
+        let change = observer.function_id == ON_CHANGED_FN;
+        let writes = if change { &changes } else { &calls };
         let Some(certain) = writes.reach(&observer.filters) else {
             continue;
         };
@@ -131,7 +172,7 @@ fn resolve(observers: Vec<ObserverInfo>, scope: &str, key: Option<&str>) -> Stat
             target,
             worker: observer.worker.worker_name,
             label: agent.then(|| AGENT_LABEL.to_string()),
-            exact: certain && no_args && !agent,
+            exact: change && certain && no_args && !agent,
         };
         let namespace = observer.target.namespace;
         let same = rows.iter_mut().find(|(ns, other)| {
@@ -151,14 +192,31 @@ fn resolve(observers: Vec<ObserverInfo>, scope: &str, key: Option<&str>) -> Stat
 
 /// The writes a key can have, as far as they are known before they happen.
 struct Writes {
-    /// One event of each type: a key can be created, updated or deleted.
-    events: [Value; 3],
-    /// The fields of an event that hold what they will hold.
+    /// The inputs an observer can be given: for `state::on-changed`, one event
+    /// of each type, since a key can be created, updated or deleted.
+    inputs: Vec<Value>,
+    /// The fields of an input that hold what they will hold.
     known: &'static [&'static str],
+    /// Whether the function returns its input, as `state::on-changed` does.
+    returned: bool,
 }
 
 impl Writes {
-    fn of(scope: &str, key: Option<&str>) -> Self {
+    /// As calls of the functions that write. What they share is all that is
+    /// known of them, whichever it will be.
+    fn called(scope: &str, key: Option<&str>) -> Self {
+        Self {
+            inputs: vec![json!({ "scope": scope, "key": key.unwrap_or_default() })],
+            known: match key {
+                Some(_) => &["scope", "key"],
+                None => &["scope"],
+            },
+            returned: false,
+        }
+    }
+
+    /// As the events of `state::on-changed`.
+    fn told(scope: &str, key: Option<&str>) -> Self {
         let write = |kind| {
             let key = key.unwrap_or_default().to_owned();
             event_json(event(
@@ -172,7 +230,7 @@ impl Writes {
             ))
         };
         Self {
-            events: [
+            inputs: vec![
                 write(StateEventType::Created),
                 write(StateEventType::Updated),
                 write(StateEventType::Deleted),
@@ -181,6 +239,7 @@ impl Writes {
                 Some(_) => &["type", "event_type", "scope", "key"],
                 None => &["type", "event_type", "scope"],
             },
+            returned: true,
         }
     }
 
@@ -193,17 +252,16 @@ impl Writes {
             // An operator of a newer engine than this worker's SDK.
             return Some(false);
         };
-        let matches = |filter: &Filter, event: &Value| {
+        let matches = |filter: &Filter, input: &Value| {
             filter.matches(&Doc {
-                input: Some(event),
-                output: Some(event),
+                input: Some(input),
                 ..Doc::default()
             })
         };
-        self.events
+        self.inputs
             .iter()
-            .any(|event| matches(&at_most, event))
-            .then(|| self.events.iter().all(|event| matches(&at_least, event)))
+            .any(|input| matches(&at_most, input))
+            .then(|| self.inputs.iter().all(|input| matches(&at_least, input)))
     }
 
     /// `filter` with each condition on an unknown part replaced by one that
@@ -223,9 +281,9 @@ impl Writes {
             .map(|(name, operand)| match name.as_str() {
                 "$and" | "$or" => json!({ name: settled(operand) }),
                 "$not" => json!({ name: self.settle(operand, !unknown) }),
-                path if self.is_known(path, operand) => json!({ path: operand }),
+                path if self.is_known(path, operand) => json!({ as_input(path): operand }),
                 _ if unknown => json!({}),
-                _ => json!({ "input.type": { "$exists": false } }),
+                _ => json!({ "input.scope": { "$exists": false } }),
             })
             .collect();
         if clauses.is_empty() {
@@ -234,14 +292,14 @@ impl Writes {
         json!({ "$and": clauses })
     }
 
-    /// Whether a condition reads only what is known of a write. The function
-    /// returns the event it is called with, so `output` is read as `input`;
-    /// and a call that succeeds has no `error`.
+    /// Whether a condition reads only what is known of a write: some fields of
+    /// the input, and that a call that succeeds has no `error`.
     fn is_known(&self, path: &str, operand: &Value) -> bool {
-        let path = match path.strip_prefix("output") {
-            Some(rest) => format!("input{rest}"),
-            None => path.to_owned(),
-        };
+        let read = as_input(path);
+        if !self.returned && read != path {
+            return false;
+        }
+        let path = read;
         let Ok(condition) = Filter::from_normalized(&json!({ path: operand })) else {
             return false;
         };
@@ -251,6 +309,15 @@ impl Writes {
             && condition
                 .input_fields()
                 .is_some_and(|fields| fields.iter().all(|f| self.known.contains(&f.as_ref())))
+    }
+}
+
+/// The path of a condition, on the input where it was on the output. They are
+/// the same for `state::on-changed`.
+fn as_input(path: &str) -> String {
+    match path.strip_prefix("output") {
+        Some(rest) => format!("input{rest}"),
+        None => path.to_owned(),
     }
 }
 
@@ -264,7 +331,7 @@ mod tests {
     }
 
     fn reach(filters: Value, scope: &str, key: Option<&str>) -> Option<bool> {
-        Writes::of(scope, key).reach(&normal(filters))
+        Writes::told(scope, key).reach(&normal(filters))
     }
 
     const NO: Option<bool> = None;
@@ -394,7 +461,8 @@ mod tests {
     #[test]
     fn a_filter_this_sdk_cannot_read_may_react() {
         let newer = json!({ "$and": [{ "input.key": { "$glob": "48*" } }] });
-        assert_eq!(Writes::of("orders", Some("1")).reach(&newer), MAY);
+        assert_eq!(Writes::told("orders", Some("1")).reach(&newer), MAY);
+        assert_eq!(Writes::called("orders", Some("1")).reach(&newer), MAY);
     }
 
     /// A settled filter never disagrees with the filter itself: whatever a
@@ -519,6 +587,7 @@ mod tests {
             screen("iii::state-ui::events::3f2a"),
             screen("iii::shell-ui::on-changed::android-3::console-3f2a"),
             screen("iii-desktop::on-event::0a1b2c3d4e5f"),
+            screen("cli::observe::7f3c"),
             with(json!({ "state": "suspended" })),
             with(json!({ "state": "pending" })),
             with(json!({ "state": "error" })),
@@ -559,6 +628,92 @@ mod tests {
                 "total": 3,
             })
         );
+    }
+
+    /// An observer of a function that writes, and not of the changes.
+    fn of_calls(function_id: &str, target: &str, filters: Value) -> Value {
+        let mut row = observer(target, Some("shop"), filters);
+        row["function_id"] = json!(function_id);
+        row
+    }
+
+    #[test]
+    fn who_observes_a_function_that_writes_may_react() {
+        let here = json!({ "input.scope": { "$eq": "orders" }, "input.key": { "$eq": "4821" } });
+        let answer = resolved(json!([
+            of_calls("state::set", "shop::any-set", json!({})),
+            of_calls("state::update", "shop::this-key", here.clone()),
+            of_calls(
+                "state::delete",
+                "shop::another-key",
+                json!({ "input.key": { "$eq": "77" } })
+            ),
+            of_calls(
+                "state::compare-and-set",
+                "shop::swapped",
+                json!({ "output.swapped": { "$eq": true } })
+            ),
+            of_calls(
+                "state::set",
+                "shop::paid",
+                json!({ "input.scope": { "$eq": "orders" }, "input.value.status": { "$eq": "paid" } })
+            ),
+            of_calls("state::set", "cli::observe::7f3c", json!({})),
+            // It follows both: every change reaches it.
+            of_calls("state::set", "shop::both", json!({})),
+            observer("shop::both", Some("shop"), here),
+        ]));
+        let rows: Vec<(&str, bool)> = answer
+            .watchers
+            .iter()
+            .map(|row| (row.target.as_str(), row.exact))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("shop::both", true),
+                ("shop::any-set", false),
+                ("shop::paid", false),
+                ("shop::swapped", false),
+                ("shop::this-key", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filter_on_a_call_is_read_as_one_on_its_own_input() {
+        let reach = |filters: Value, scope: &str, key: Option<&str>| {
+            Writes::called(scope, key).reach(&normal(filters))
+        };
+        let key = Some("4821");
+        for (filters, expected) in [
+            (json!({}), YES),
+            (json!({ "input.scope": { "$eq": "orders" } }), YES),
+            (json!({ "input.scope": { "$eq": "carts" } }), NO),
+            (json!({ "input.key": { "$prefix": "49" } }), NO),
+            (json!({ "error.code": { "$eq": "X" } }), NO),
+            // Not the event: what it returns is not what it is given.
+            (json!({ "output.scope": { "$eq": "carts" } }), MAY),
+            (
+                json!({ "input.event_type": { "$eq": "state:deleted" } }),
+                MAY,
+            ),
+            (json!({ "input.ops": { "$exists": true } }), MAY),
+            (json!({ "output.new_value.total": { "$gte": 500 } }), MAY),
+            (json!({ "caller.worker_name": { "$eq": "shop" } }), MAY),
+            (
+                json!({ "$not": { "input.value": { "$eq": 1 }, "input.scope": { "$eq": "orders" } } }),
+                MAY,
+            ),
+            (
+                json!({ "$not": { "$or": [{ "input.value": { "$eq": 1 } }, { "input.scope": { "$eq": "orders" } }] } }),
+                NO,
+            ),
+        ] {
+            assert_eq!(reach(filters.clone(), "orders", key), expected, "{filters}");
+        }
+        let one = json!({ "input.key": { "$eq": "4821" } });
+        assert_eq!(reach(one, "orders", None), MAY);
     }
 
     #[test]

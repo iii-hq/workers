@@ -21,7 +21,7 @@ use crate::structs::{
     StateDeleteInput, StateEntriesInput, StateEventData, StateEventType, StateGetGroupInput,
     StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult, StateScope,
     StateScopeOption, StateScopeOptionsResult, StateScopesInput, StateScopesResult, StateSetInput,
-    StateUpdateInput, StateWatchersInput, StateWatchersResult, StateWriter,
+    StateUpdateInput, StateWatchersInput, StateWriter,
 };
 use crate::watchers;
 
@@ -814,19 +814,18 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 let engine = engine.clone();
                 async move {
                     reject_reserved_scope(&ctx.private, &input.scope)?;
-                    // A change that is never told reaches nobody.
-                    if !ctx.snapshot().await.events_enabled.unwrap_or(true) {
-                        return Ok(StateWatchersResult::default());
-                    }
-                    watchers::watchers(&engine, &input.scope, input.key.as_deref()).await
+                    let told = ctx.snapshot().await.events_enabled.unwrap_or(true);
+                    watchers::watchers(&engine, &input.scope, input.key.as_deref(), told).await
                 }
             })
             .description(
-                "Who reacts when a key changes: the functions that observe state::on-changed \
-                 with filters that a write of this key meets (of any key of the scope, without \
-                 `key`). `exact` is false for one that only may react, because that depends on \
-                 what is written, by whom, or on a condition it checks itself. Leaves out \
-                 open screens and observers that are not delivering.",
+                "Who reacts when a key changes: the functions that observe state::on-changed, \
+                 or a function that writes (state::set, state::update, state::delete, \
+                 state::compare-and-set), with filters that a write of this key meets (of any \
+                 key of the scope, without `key`). `exact` is false for one that only may \
+                 react, because that depends on how or by whom it is written, on what, or on a \
+                 condition it checks itself. Leaves out open screens and observers that are \
+                 not delivering, and does not see who polls the key.",
             ),
         );
     }

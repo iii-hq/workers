@@ -844,6 +844,34 @@ async fn watchers_tell_who_a_write_reaches() {
         sinks.push((name, event_sink(&other, &target)));
         observers.push((name, observe_changes(&other, filters, &target).await));
     }
+    // Functions that observe not the changes but a function that writes.
+    for (name, function, filters) in [
+        ("set", "state::set", json!({"input.scope": here})),
+        ("update", "state::update", json!({})),
+        (
+            "delete",
+            "state::delete",
+            json!({"input.scope": here, "input.key": {"$eq": "9"}}),
+        ),
+        (
+            "swap",
+            "state::compare-and-set",
+            json!({"input.scope": here, "output.swapped": {"$eq": true}}),
+        ),
+    ] {
+        let target = format!("{prefix}{name}");
+        sinks.push((name, event_sink(&other, &target)));
+        let handle = other.observe(Source::function(function).filters(filters), &target);
+        tokio::time::timeout(Duration::from_secs(5), handle.ready())
+            .await
+            .expect("observer never became active")
+            .expect(function);
+        observers.push((name, handle));
+    }
+    // A terminal running `iii observe`.
+    let terminal = format!("cli::observe::{shop}");
+    let _terminal_rx = event_sink(&other, &terminal);
+    let _terminal = observe_changes(&other, json!({"input.scope": here}), &terminal).await;
     // An open page of the ADE, and an agent.
     let screen = format!("iii::state-ui::events::{shop}");
     let _screen_rx = event_sink(&other, &screen);
@@ -878,6 +906,7 @@ async fn watchers_tell_who_a_write_reaches() {
         }))
     );
     assert_eq!(row(&screen), None, "an open screen reacts to nothing");
+    assert_eq!(row(&terminal), None, "nor does a terminal");
 
     let rows = |rows: &[(&str, bool)]| -> Vec<(String, bool)> {
         rows.iter()
@@ -891,20 +920,35 @@ async fn watchers_tell_who_a_write_reaches() {
             ("every", true),
             ("key", true),
             ("deleted", false),
-            ("paid", false)
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
         ]),
     );
     assert_eq!(
         watchers_of(&iii, &prefix, ask("9")).await,
-        rows(&[("every", true), ("deleted", false), ("paid", false)]),
+        rows(&[
+            ("every", true),
+            ("delete", false),
+            ("deleted", false),
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
+        ]),
     );
     assert_eq!(
         watchers_of(&iii, &prefix, json!({"scope": scope})).await,
         rows(&[
             ("every", true),
+            ("delete", false),
             ("deleted", false),
             ("key", false),
-            ("paid", false)
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
         ]),
         "without a key, the one of a single key only may react"
     );
@@ -921,7 +965,8 @@ async fn watchers_tell_who_a_write_reaches() {
         let delivered = tokio::time::timeout(Duration::from_millis(500), rx.recv())
             .await
             .is_ok();
-        assert_eq!(delivered, ["every", "key", "paid"].contains(name), "{name}");
+        let reached = ["every", "key", "paid", "set"].contains(name);
+        assert_eq!(delivered, reached, "{name}");
     }
 
     // Disposed, it listens no more; and neither does a worker that left.
@@ -929,7 +974,14 @@ async fn watchers_tell_who_a_write_reaches() {
     every.dispose().await.expect("dispose");
     assert_eq!(
         watchers_of(&iii, &prefix, ask("4821")).await,
-        rows(&[("key", true), ("deleted", false), ("paid", false)]),
+        rows(&[
+            ("key", true),
+            ("deleted", false),
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
+        ]),
     );
     other.shutdown_async().await;
     let mut left = Vec::new();
