@@ -1,0 +1,95 @@
+/** What a person does to a schedule. Each says how it went; the worker's events bring the change to every view. */
+
+import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
+import { type Run, readRun, readSchedule, type Schedule } from './model/api'
+import type { Form } from './model/sentence'
+import { expressionOf } from './model/sentence'
+import { nameOf, why } from './model/words'
+import { canSave, FN, load, toast } from './store'
+
+/** Calls a write; a failure is a toast that begins with `what`. */
+async function act(what: string, fn: string, payload: JsonObject): Promise<JsonObject | null> {
+  if (!iii.env.online) {
+    toast('The engine is not connected', 'error')
+    return null
+  }
+  try {
+    return await iii.call<JsonObject>(fn, payload)
+  } catch (e) {
+    toast(`Couldn’t ${what}: ${why(e)}`, 'error')
+    // It may be gone, or changed by someone else: show what is there.
+    void load()
+    return null
+  }
+}
+
+export async function runNow(s: Schedule): Promise<Run | null> {
+  const answer = await act(`run ${nameOf(s)}`, FN.run, { id: s.id })
+  if (answer) toast(`${nameOf(s)} is running`)
+  return answer && readRun(answer.run)
+}
+
+export async function pause(s: Schedule): Promise<void> {
+  if (await act(`pause ${nameOf(s)}`, FN.pause, { id: s.id })) toast(`Paused ${nameOf(s)}`)
+}
+
+export async function resume(s: Schedule): Promise<void> {
+  if (await act(`resume ${nameOf(s)}`, FN.resume, { id: s.id })) toast(`${nameOf(s)} runs again`)
+}
+
+/** Resolves true when it is gone. */
+export async function remove(s: Schedule): Promise<boolean> {
+  const sure = await iii.ui.confirm({
+    title: `Delete ${nameOf(s)}?`,
+    message: 'It stops running, and its history goes with it.',
+    confirm: 'Delete',
+    destructive: true,
+  })
+  if (!sure || !(await act(`delete ${nameOf(s)}`, FN.remove, { id: s.id }))) return false
+  toast(`Deleted ${nameOf(s)}`)
+  return true
+}
+
+/** Gives a schedule another time, with a way back for as long as the toast stays. */
+export async function reschedule(s: Schedule, form: Form, timezone: string, said: string): Promise<void> {
+  const written = expressionOf(form)
+  if (!s.saved || 'error' in written) return
+  const { expression } = written
+  const answer = await act(`move ${nameOf(s)}`, FN.update, {
+    id: s.id,
+    revision: s.saved.revision,
+    expression,
+    timezone,
+  })
+  const after = answer && readSchedule(answer.schedule)
+  if (!after?.saved) return
+  if (!(await iii.ui.toast(said, { kind: 'success', action: 'Undo' }))) return
+  const back = { id: s.id, revision: after.saved.revision, expression: s.expression, timezone: s.timezone }
+  if (await act('undo', FN.update, back)) toast(`${nameOf(s)} is back at its time`)
+}
+
+/** Opens a schedule's page, at one of its runs when one is given. */
+export const open = (s: Schedule | { id: string }, run?: string): void => {
+  void iii.nav.push('schedule', run ? { id: s.id, run } : { id: s.id })
+}
+
+/** The actions of a schedule under the finger. Only a saved one can be changed from here. */
+export async function scheduleMenu(s: Schedule, anchor: NodeRef | null): Promise<void> {
+  const items: [label: string, icon: string, act: () => unknown, destructive?: boolean][] = [
+    ['Open', 'arrow-right', () => open(s)],
+  ]
+  if (s.saved && canSave()) {
+    items.push(
+      ['Run now', 'circle-play', () => runNow(s)],
+      s.enabled ? ['Pause', 'pause', () => pause(s)] : ['Resume', 'play', () => resume(s)],
+      ['Edit', 'pencil', () => iii.nav.push('new', { id: s.id })],
+      ['Delete', 'trash-2', () => remove(s), true],
+    )
+  }
+  const choice = await iii.ui.actionMenu(anchor, {
+    title: nameOf(s),
+    subtitle: s.expression,
+    actions: items.map(([label, icon, , destructive]) => ({ label, icon, destructive })),
+  })
+  await items[choice]?.[2]()
+}

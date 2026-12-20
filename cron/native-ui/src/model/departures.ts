@@ -7,7 +7,7 @@
 import type { Hue } from '@iii-dev/native-ui'
 import type { Fires, Listing, Schedule, Window } from './api'
 import { countIn, firstIn, momentOf, nextOf, rarestFirst, togetherIn } from './fires'
-import { type Clock, count, DAY, dateText, dayText, midnight, parts, WEEKDAYS } from './time'
+import { type Clock, count, DAY, dateText, daysAway, dayText, midnight, parts, WEEKDAYS } from './time'
 import { detailOf, isBad, isDense, nameOf } from './words'
 
 /** More fires than this of one schedule in a section are one row and a count. */
@@ -200,6 +200,35 @@ export function departures(
     })
   }
   return { next, live, sections }
+}
+
+/** The first `n` rows from now on, the next run among them: the widget, which has no headings to say the day. */
+export function comingUp(
+  d: Departures,
+  clock: Clock,
+  now: number,
+  hues: ReadonlyMap<string, Hue>,
+  n: number,
+): Departure[] {
+  const out: Departure[] = []
+  if (d.next) {
+    const { at, schedule, others } = d.next
+    out.push({
+      key: `${schedule.id}@${at}`,
+      at,
+      ids: [schedule, ...others].map((s) => s.id),
+      title: nameOf(schedule),
+      detail: others.length ? `Together with ${withText(others)}` : detailOf(schedule, clock, now),
+      hue: hues.get(schedule.id) ?? 'none',
+      together: others.length > 0,
+    })
+  }
+  for (const section of d.sections) if (section.key !== 'idle') out.push(...section.rows)
+  return out.slice(0, n).map((row) => {
+    const days = daysAway(clock, row.at ?? now, now)
+    // A later one says its day already.
+    return days === 1 ? { ...row, detail: `Tomorrow · ${row.detail}` } : row
+  })
 }
 
 // ── Failures ────────────────────────────────────────────────────────────────

@@ -1,0 +1,171 @@
+/** The cron worker as the app sees it: its answers over Acme's schedules, and its events. */
+import { createTestHost, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
+import { inject } from 'vitest'
+import { MINUTE } from '../src/model/time'
+import { ALL, at, clockOf, firesAnswer, firesOf, JOBS, NOW, rows, SAO_PAULO } from './data'
+
+type Json = Record<string, unknown>
+
+export interface Cron {
+  /** The schedules there are, by the id of `JOBS`. */
+  ids: string[]
+  store: 'ready' | 'starting' | 'none'
+  durable: boolean
+  /** Over a schedule's row. */
+  over: Record<string, Json>
+  /** What happened to a schedule's fires and did not go well. */
+  marks: Record<string, Json[]>
+  /** A schedule's runs, newest first. */
+  runs: Record<string, Json>
+  /** A function that fails, and how. */
+  broken: Record<string, HostError>
+  clashes: (expression: string) => Json[]
+}
+
+/** 48 runs of fifteen minutes up to 14:15; the one of 11:30 hung for 30 s. */
+export const INVENTORY_RUNS: Json = {
+  totals: { ok: 47, failed: 1, blocked: 0, interrupted: 0, skipped: 0, missed: 0 },
+  runs: Array.from({ length: 48 }, (_, i) => {
+    const scheduled = at(0, 14, 15) - i * 15 * MINUTE
+    const bad = scheduled === at(0, 11, 30)
+    return {
+      id: `run${i}`.padEnd(32, '0'),
+      status: bad ? 'failed' : 'ok',
+      scheduled_at: scheduled,
+      started_at: scheduled + 60,
+      took_ms: bad ? 30_000 : 1200,
+      ...(bad ? { error: 'warehouse-api sent no reply' } : {}),
+    }
+  }),
+}
+export const FAILED = `run${11}`.padEnd(32, '0')
+
+export function cron(more: Partial<Cron> = {}): Cron {
+  return {
+    ids: [...ALL],
+    store: 'ready',
+    durable: true,
+    over: {},
+    marks: { inventory: [{ id: FAILED, at: at(0, 11, 30), status: 'failed' }] },
+    runs: { inventory: INVENTORY_RUNS },
+    broken: {},
+    clashes: () => [],
+    ...more,
+  }
+}
+
+const notFound = (id: unknown) => new HostError('SCHEDULE_NOT_FOUND', `there is no saved schedule '${id}'`)
+
+/** The app over `world`, at 14:26:48 on Friday 18 December 2026, in São Paulo. */
+export async function app(world: Cron, options: Partial<TestHostOptions> = {}): Promise<TestHost> {
+  let revision = 3
+  const row = (id: string, now: number): Json => {
+    const [found] = world.ids.includes(id) ? rows([id], now) : []
+    if (!found) throw notFound(id)
+    return { ...found, ...world.over[id] }
+  }
+  const change = (id: string, more: Json, host: TestHost): Json => {
+    if (row(id, host.clock).origin !== 'saved') throw notFound(id)
+    world.over[id] = { ...world.over[id], ...more, revision: ++revision }
+    return { schedule: row(id, host.clock), durable: world.durable }
+  }
+  const answers: Record<string, (payload: Json, host: TestHost) => unknown> = {
+    'cron::schedules::list': (_, host) => ({
+      store: world.store,
+      durable: world.durable,
+      clock: { ...clockOf(), now: host.clock },
+      schedules: world.ids
+        .map((id) => row(id, host.clock))
+        .sort((a, b) => Number(a.next_at ?? Infinity) - Number(b.next_at ?? Infinity)),
+    }),
+    'cron::schedules::get': ({ id }, host) => {
+      const found = row(String(id), host.clock)
+      const target = found.target as Json | undefined
+      const full = target?.agent
+        ? { agent: { ...(target.agent as Json), session_id: 'cron-digest', prompt: 'Summarise open PRs' } }
+        : { ...target, input: { full: true } }
+      return { schedule: { ...found, target: full }, durable: world.durable }
+    },
+    'cron::schedules::fires': ({ from, to, max_per_schedule }) =>
+      firesAnswer(Number(from), Number(to), Number(max_per_schedule), world.ids, world.marks),
+    'cron::schedules::preview': ({ expression, count, except }, host) => {
+      const job = world.ids.map((id) => JOBS[id]).find((j) => j.row.expression === expression)
+      const from = host.clock + 1
+      const fires = job
+        ? firesOf(job, from, from + 40 * 86_400_000).slice(0, Number(count))
+        : [0, 1, 2, 3, 4].slice(0, Number(count)).map((i) => at(i < 1 ? 3 : 3 + i, 9))
+      return {
+        clock: clockOf(),
+        fires,
+        description: { kind: 'custom' },
+        per_day: job?.row.per_day ?? 1,
+        clashes: world.clashes(String(expression)).filter((c) => c.id !== except),
+      }
+    },
+    'cron::runs::list': ({ id }) => ({ id, origin: 'saved', runs: [], ...world.runs[String(id)] }),
+    'cron::schedules::pause': ({ id }, host) => change(String(id), { enabled: false, next_at: undefined }, host),
+    'cron::schedules::resume': ({ id }, host) => {
+      const { [String(id)]: job } = JOBS
+      const [next] = firesOf(job, host.clock + 1, host.clock + 40 * 86_400_000)
+      return change(String(id), { enabled: true, next_at: next }, host)
+    },
+    'cron::schedules::update': ({ id, revision: read, ...fields }, host) => {
+      if (read !== undefined && read !== row(String(id), host.clock).revision) {
+        throw new HostError('REVISION_CONFLICT', 'the schedule changed meanwhile')
+      }
+      return change(String(id), fields, host)
+    },
+    'cron::schedules::create': (fields, host) => {
+      world.ids.push('digest')
+      world.over.digest = { ...(fields as Json), target: { agent: { session_id: 'cron-digest' } } }
+      return { schedule: row('digest', host.clock), durable: world.durable }
+    },
+    'cron::schedules::delete': ({ id }, host) => {
+      row(String(id), host.clock)
+      world.ids = world.ids.filter((x) => x !== id)
+      return { deleted: true, id }
+    },
+    'cron::schedules::run': ({ id }, host) => {
+      if (row(String(id), host.clock).origin !== 'saved') throw notFound(id)
+      return { run: { id: 'new'.padEnd(32, '0'), status: 'running', started_at: host.clock } }
+    },
+  }
+  const calls = Object.fromEntries(
+    Object.entries(answers).map(([fn, answer]) => [
+      fn,
+      (payload: unknown, host: TestHost) => {
+        if (world.broken[fn]) throw world.broken[fn]
+        return JSON.parse(JSON.stringify(answer(payload as Json, host)))
+      },
+    ]),
+  )
+  return createTestHost({
+    bundle: inject('bundle'),
+    ns: 'cron',
+    now: NOW,
+    ...options,
+    env: { timeZone: SAO_PAULO, ...options.env },
+    calls: { ...calls, ...options.calls } as TestHostOptions['calls'],
+  })
+}
+
+/** Every text on screen, in order: what a person reads. */
+export function read(host: TestHost, target?: string): string[] {
+  const out: string[] = []
+  const walk = (node: ReturnType<TestHost['find']> | null) => {
+    if (!node || node.props?.visible === false) return
+    for (const name of ['title', 'text', 'subtitle', 'headline', 'detail', 'description', 'label', 'badge']) {
+      const value = node.props?.[name]
+      if (typeof value === 'string' && value) out.push(value)
+    }
+    for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)
+  }
+  walk(target ? host.find(target) : host.tree())
+  return out
+}
+
+/** The calls of a function, newest last. */
+export const called = (host: TestHost, fn: string): Json[] =>
+  host.requests
+    .filter((r) => r.method === 'call' && (r.args.fn ?? r.args.functionId) === fn)
+    .map((r) => r.args.payload as Json)

@@ -3,23 +3,11 @@
  * stretch of it, and the instants at which two or more start together.
  */
 
-import type { Hue, TimelineHighlight, TimelineMark, TimelineTrack, Tone } from '@iii-dev/native-ui'
+import type { DialMark, Hue, TimelineHighlight, TimelineMark, TimelineTrack, Tone } from '@iii-dev/native-ui'
 import type { Fires, Listing, Schedule, Window } from './api'
 import { countIn, nextOf, togetherIn } from './fires'
-import {
-  type Clock,
-  clockTime,
-  DAY,
-  dateText,
-  daysAway,
-  HOUR,
-  listText,
-  MINUTE,
-  midnight,
-  parts,
-  WEEKDAYS,
-} from './time'
-import { cadenceOf, isBad, isDense, markOf, nameOf } from './words'
+import { type Clock, clockTime, dateText, daysAway, HOUR, listText, MINUTE, midnight, parts, WEEKDAYS } from './time'
+import { cadenceOf, isBad, isDense, isFrequent, markOf, nameOf } from './words'
 
 export const ZOOMS = ['6 h', 'Today', '7 days'] as const
 export type Zoom = 0 | 1 | 2
@@ -27,6 +15,7 @@ export type Zoom = 0 | 1 | 2
 /** A fire further than this many from being drawn one by one is a stripe. */
 const MAX_MARKS = 2000
 const MAX_HIGHLIGHTS = 200
+const MAX_DIAL_MARKS = 96
 
 /** The axis: three hours each way, from today's midnight to the next, or seven days from today's. */
 export function zoomWindow(zoom: Zoom, clock: Clock, now: number): { from: number; to: number } {
@@ -183,15 +172,33 @@ export function tracks(
   return { from, to, tracks: lanes, highlights, load, together: togetherText(groups, clock) }
 }
 
+/** Today around a clock: a mark per run, without what fires every hour or more, which would fill the ring. */
+export function dialMarks(listing: Listing, window: Window, hues: ReadonlyMap<string, Hue>, now: number): DialMark[] {
+  const { clock } = listing
+  const [from, to] = [midnight(clock, now), midnight(clock, now, 1)]
+  const out: (DialMark & { minute: number })[] = []
+  for (const s of listing.schedules) {
+    const f = window.fires.get(s.id)
+    if (!f || isFrequent(s)) continue
+    for (const { id, at, state } of marksOf(f)) {
+      if (at < from || at >= to) continue
+      const { hour, minute } = parts(clock, at)
+      const label = `${nameOf(s)}, ${clockTime(clock, at)}`
+      out.push({ id: `${s.id}@${id}`, minute: hour * 60 + minute, hue: hues.get(s.id) ?? 'none', state, label })
+    }
+  }
+  return out.sort((a, b) => a.minute - b.minute).slice(0, MAX_DIAL_MARKS)
+}
+
 /** The runs still to come today, and the ones that went wrong: the tracks widget's badge. */
 export function leftToday(listing: Listing, window: Window, now: number): { left: number; failed: number } {
-  const to = midnight(listing.clock, now, 1)
+  const [from, to] = [midnight(listing.clock, now), midnight(listing.clock, now, 1)]
   let left = 0
   let failed = 0
   for (const s of listing.schedules) {
     const f = window.fires.get(s.id)
     if (!isDense(s)) left += countIn(f, now + 1, to)
-    failed += (f?.marks ?? []).filter((m) => isBad(m.status) && m.at >= to - DAY && m.at < to).length
+    failed += (f?.marks ?? []).filter((m) => isBad(m.status) && m.at >= from && m.at < to).length
   }
   return { left, failed }
 }

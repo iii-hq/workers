@@ -1,0 +1,191 @@
+/** What cron puts on Home, at each size the gallery offers. */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { SECOND } from '../src/model/time'
+import { at, NOW } from './data'
+import { app, type Cron, called, cron, read } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+
+const CELLS = {
+  S: { size: 'S', w: 170, h: 118 },
+  M: { size: 'M', w: 352, h: 118 },
+  L: { size: 'L', w: 352, h: 300 },
+  XL: { size: 'XL', w: 716, h: 300 },
+} as const
+async function home(id: string, size: keyof typeof CELLS, params: object = {}, world: Cron = cron()) {
+  host = await app(world)
+  return host.mountWidget(id, params as never, CELLS[size])
+}
+const visible = (tag: string) => host.findAll(tag).length > 0
+const frame = (id: string) => {
+  const { title, badge, tone, open, openParams } = host.find(id).props as Record<string, unknown>
+  return { title, badge, tone, open, openParams }
+}
+
+describe('every widget', () => {
+  for (const [id, sizes] of [
+    ['next', ['S', 'M']],
+    ['today', ['M', 'L', 'XL']],
+    ['soon', ['M', 'L']],
+    ['last', ['S', 'M', 'L']],
+    ['day', ['S', 'L']],
+  ] as const) {
+    it(`${id} takes its sizes in place`, async () => {
+      const inst = await home(id, sizes[0])
+      const list = called(host, 'cron::schedules::list').length
+      for (const size of sizes) {
+        await host.resizeWidget(inst, CELLS[size])
+        expect(host.find(id).type).toBe('Widget')
+        expect(visible('widget-error'), size).toBe(false)
+      }
+      expect(called(host, 'cron::schedules::list')).toHaveLength(list)
+    })
+
+    it(`${id} says why when the worker does not answer, and recovers`, async () => {
+      const world = cron({ broken: { 'cron::schedules::list': new HostError('TIMEOUT', 'no answer') } })
+      await home(id, sizes[0], {}, world)
+      expect(read(host, 'widget-error')).toHaveLength(1)
+      world.broken = {}
+      await host.emitObserved('cron::on-schedule-changed', { change: 'created' })
+      await host.tick(200)
+      expect(visible('widget-error')).toBe(false)
+    })
+
+    it(`${id} with nothing scheduled`, async () => {
+      await home(id, sizes[0], {}, cron({ ids: [] }))
+      expect(visible('widget-empty') || id === 'day').toBe(true)
+    })
+  }
+
+  it('several on one Home read the schedules once, and their windows once each', async () => {
+    host = await app(cron())
+    for (const id of ['next', 'next', 'soon', 'day']) await host.mountWidget(id, {}, CELLS.S)
+    expect(called(host, 'cron::schedules::list')).toHaveLength(1)
+    expect(called(host, 'cron::schedules::fires')).toHaveLength(1)
+    expect(host.subscriptions.size).toBe(2)
+  })
+})
+
+describe('next run', () => {
+  it('counts down, and goes on to the one after', async () => {
+    await home('next', 'S')
+    expect(frame('next')).toMatchObject({ title: 'Sync inventory', open: 'schedule', openParams: { id: 'inventory' } })
+    expect([host.prop('next-ring', 'from'), host.prop('next-ring', 'until')]).toEqual([at(0, 14, 15), at(0, 14, 30)])
+    await host.tick(at(0, 14, 30) - NOW + SECOND)
+    expect(host.prop('next-ring', 'until')).toBe(at(0, 14, 45))
+  })
+
+  it('of the schedule that was picked, or why it has none', async () => {
+    const world = cron()
+    const inst = await home('next', 'M', { schedule: 'cleanup' }, world)
+    expect(frame('next').title).toBe('Nightly cleanup')
+    expect(host.prop('next-ring', 'until')).toBe(at(1, 3))
+    world.over.cleanup = { enabled: false, next_at: undefined }
+    await host.emitObserved('cron::on-schedule-changed', { change: 'paused' })
+    await host.tick(200)
+    expect(read(host, 'widget-empty')).toEqual(['Paused'])
+    await host.setWidgetParams(inst, { schedule: 'poll' })
+    expect(read(host, 'widget-empty')).toEqual(['Every 10 seconds'])
+    await host.setWidgetParams(inst, { schedule: 'deleted-one' })
+    expect(read(host, 'widget-empty')).toEqual(['This schedule was deleted'])
+  })
+})
+
+describe('today', () => {
+  it('as many lanes as fit, and what is left to run', async () => {
+    const inst = await home('today', 'M')
+    expect(frame('today')).toMatchObject({ badge: '1 failed, 43 left', tone: 'danger' })
+    expect(host.prop('lanes', 'tracks')).toHaveLength(4)
+    expect([host.prop('lanes', 'from'), host.prop('lanes', 'to')]).toEqual([at(0), at(1)])
+    await host.resizeWidget(inst, CELLS.L)
+    const labels = (host.prop('lanes', 'tracks') as { label: string }[]).map((t) => t.label)
+    // Those that run today; the others have no lane to spend.
+    expect(labels).toContain('Back up Postgres')
+    expect(labels).not.toContain('certs::check')
+  })
+})
+
+describe('coming up', () => {
+  it('the next runs by time, as many as fit, and the failure below', async () => {
+    await home('soon', 'L')
+    const rows = host.findAll({ type: 'ListRow' }).map((n) => [n.props?.title, n.props?.time])
+    expect(rows).toEqual([
+      ['Sync inventory', at(0, 14, 30)],
+      ['Back up Postgres', at(0, 15)],
+      ['Release freeze reminder', at(0, 16)],
+      ['billing::run', at(0, 17, 30)],
+    ])
+    expect(read(host, 'soon-failed')).toEqual(['Sync inventory failed once, at 11:30'])
+  })
+
+  it('says the day of one that is not today', async () => {
+    await home('soon', 'M', {}, cron({ ids: ['cleanup'], marks: {} }))
+    expect(read(host, `soon:cleanup@${at(1, 3)}`)).toEqual(['Nightly cleanup', 'Tomorrow · Every day · cleanup::run'])
+    expect(visible('soon-failed')).toBe(false)
+  })
+})
+
+describe('last run', () => {
+  const last = (status: string, more: object = {}) => ({
+    id: `${status}`.padEnd(32, '0'),
+    status,
+    scheduled_at: at(0, 14, 15),
+    started_at: at(0, 14, 15),
+    took_ms: 1200,
+    ...more,
+  })
+
+  it('of any: the latest there was', async () => {
+    const world = cron({
+      over: {
+        inventory: { last: last('ok') },
+        cleanup: { last: last('failed', { scheduled_at: at(0, 3), started_at: at(0, 3), error: 'disk is full' }) },
+      },
+    })
+    const inst = await home('last', 'M', {}, world)
+    expect(frame('last')).toMatchObject({ title: 'Sync inventory', badge: 'Today at 14:15', open: 'schedule' })
+    expect(read(host, 'last-headline')).toEqual(['Passed in 1.2 s'])
+    expect(host.prop('last-bars', 'series')).toHaveLength(24)
+    await host.setWidgetParams(inst, { schedule: 'cleanup' })
+    await host.resizeWidget(inst, CELLS.L)
+    expect(frame('last')).toMatchObject({ title: 'Nightly cleanup', tone: 'danger' })
+    expect(read(host, 'last-headline')).toEqual(['Failed after 1.2 s'])
+    expect(read(host, 'last-note')).toEqual(['disk is full'])
+  })
+
+  it('is run from Home, and turns as the run ends', async () => {
+    await home('last', 'L', { schedule: 'inventory' }, cron({ over: { inventory: { last: last('ok') } } }))
+    await host.press('last-run')
+    expect(called(host, 'cron::schedules::run')).toEqual([{ id: 'inventory' }])
+    const run = last('failed', { id: 'q'.repeat(32), scheduled_at: undefined, started_at: NOW, error: 'no stock' })
+    await host.emitObserved('cron::on-run', { schedule_id: 'inventory', name: 'Sync inventory', run } as never)
+    expect(read(host, 'last-headline')).toEqual(['Failed after 1.2 s'])
+    expect(frame('last').tone).toBe('danger')
+  })
+
+  it('none yet, or none saved', async () => {
+    await home('last', 'S', { schedule: 'inventory' })
+    expect(read(host, 'widget-empty')).toEqual(['It has not run yet'])
+    host.dispose()
+    await home('last', 'S')
+    expect(read(host, 'widget-empty')).toEqual(['No saved schedule has run yet'])
+  })
+})
+
+describe('around the clock', () => {
+  it('a mark per run of today, and a tap names one', async () => {
+    const inst = await home('day', 'S')
+    const marks = host.prop('dial', 'marks') as { id: string; minute: number; label: string }[]
+    expect(marks.map((m) => m.minute)).toEqual([180, 180, 540, 540, 900, 960, 1050, 1260, 1260])
+    await host.resizeWidget(inst, CELLS.L)
+    expect(read(host, 'dial-said')).toEqual(['9 runs'])
+    await host.select('dial', marks[4].id)
+    expect(read(host, 'dial-said')).toEqual([marks[4].label])
+  })
+})

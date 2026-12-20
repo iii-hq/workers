@@ -182,7 +182,7 @@ describe('the week by hour', () => {
       ['Back up Postgres', 'Every 6 hours, backup::run'],
     ])
     expect(c.together.map((s) => s.id)).toEqual(['digest', 'backup'])
-    expect([c.weekday, c.date, c.time]).toEqual([0, '2026-12-21', '09:00'])
+    expect([c.weekday, c.time]).toEqual([0, '09:15'])
     const empty = cellOf(grid, window, l, hues, 22, NOW)
     expect([empty.title, empty.subtitle, empty.rows, empty.together]).toEqual([
       'Friday 18, 22:00',

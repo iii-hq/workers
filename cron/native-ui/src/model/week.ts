@@ -165,9 +165,8 @@ export interface Cell {
   rows: { id: string; at: number; title: string; detail: string; hue: Hue }[]
   /** The schedules that start in the same second in it, the rarest first. */
   together: readonly Schedule[]
-  /** For a new schedule: the weekday (0 is Monday), the date and the time of the hour. */
+  /** For a new schedule: the weekday (0 is Monday) and a time of the hour that is free. */
   weekday: number
-  date: string
   time: string
 }
 
@@ -190,6 +189,9 @@ export function cellOf(
     window.from,
     window.to,
   ).filter((g) => Math.floor((wall(clock, g.at) - Math.floor(wall(clock, now) / DAY) * DAY) / HOUR) === h)
+  // Where a new one would start: the first quarter of the hour that nothing here starts in.
+  const starts = new Set(all.map((one) => fields(wall(clock, one.at)).minute))
+  const free = [0, 15, 30, 45].find((m) => !starts.has(m)) ?? 0
   return {
     title: `${WEEKDAY_NAMES[p.weekday]} ${p.day}, ${two(p.hour)}:00`,
     subtitle: runs ? `${count(runs, 'run')} in this hour` : 'Nothing runs in this hour',
@@ -204,8 +206,7 @@ export function cellOf(
       })),
     together: groups[0]?.schedules ?? [],
     weekday: p.weekday,
-    date: `${p.year}-${two(p.month)}-${two(p.day)}`,
-    time: `${two(p.hour)}:00`,
+    time: `${two(p.hour)}:${two(free)}`,
   }
 }
 

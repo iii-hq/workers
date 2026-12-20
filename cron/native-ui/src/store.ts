@@ -1,0 +1,321 @@
+/**
+ * What the pages and the widgets share: one reading of the schedules, kept
+ * current by the worker's two events while something of the app is on
+ * screen. One VM runs them all, so a Home with three widgets asks once.
+ *
+ * Nothing here ticks every second: the host draws what moves. `now` changes
+ * when a fire passes, at midnight, and when the app comes back.
+ */
+
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createRoot,
+  createSignal,
+  iii,
+  type JsonObject,
+  onCleanup,
+  untrack,
+} from '@iii-dev/native-ui'
+import {
+  type Listing,
+  type Run,
+  type RunEvent,
+  type Runs,
+  readFires,
+  readListing,
+  readRunEvent,
+  readRuns,
+  type Schedule,
+  type Window,
+} from './model/api'
+import { isSpent, nextOf, withMark, withRun } from './model/fires'
+import { huesOf } from './model/hues'
+import { withRunIn } from './model/runs'
+import { type Clock, HOUR, midnight, SECOND, UTC } from './model/time'
+import { isDense, why } from './model/words'
+
+export const FN = {
+  list: 'cron::schedules::list',
+  get: 'cron::schedules::get',
+  fires: 'cron::schedules::fires',
+  preview: 'cron::schedules::preview',
+  create: 'cron::schedules::create',
+  update: 'cron::schedules::update',
+  pause: 'cron::schedules::pause',
+  resume: 'cron::schedules::resume',
+  remove: 'cron::schedules::delete',
+  run: 'cron::schedules::run',
+  runs: 'cron::runs::list',
+  onRun: 'cron::on-run',
+  onChanged: 'cron::on-schedule-changed',
+} as const
+
+const [listing, setListing] = createSignal<Listing | null>(null)
+const [loadError, setLoadError] = createSignal('')
+const [now, setNow] = createSignal(Date.now())
+/** Goes up when the schedules changed: the windows are read again. */
+const [version, setVersion] = createSignal(0)
+
+export { listing, loadError, now }
+
+export const hues = createRoot(() => createMemo(() => huesOf(listing()?.schedules ?? [])))
+/** The person's clock, as the worker sent it; UTC before it answers. */
+export const clock = (): Clock => listing()?.clock ?? UTC
+export const schedule = (id: string | null | undefined): Schedule | undefined =>
+  listing()?.schedules.find((s) => s.id === id)
+/** Whether a schedule can be saved and changed now. */
+export const canSave = (): boolean => iii.env.online && listing()?.store === 'ready'
+
+/** Who wants to hear of a run: the open windows and lists of runs. */
+const runHandlers = new Set<(event: RunEvent) => void>()
+
+// ── Reading ─────────────────────────────────────────────────────────────────
+
+/** The person's timezone as the worker knows it: UTC after it refused the device's. */
+let refusedZone = ''
+export const viewerZone = (): string => (iii.env.timeZone === refusedZone ? 'UTC' : iii.env.timeZone)
+
+/** Calls a read with the person's timezone; a name this engine does not know is read in UTC, and the app says so. */
+export async function read(fn: string, payload: JsonObject): Promise<unknown> {
+  const zone = viewerZone()
+  try {
+    return await iii.call(fn, { ...payload, viewer_timezone: zone }, { timeoutMs: 15_000 })
+  } catch (e) {
+    if (zone === 'UTC' || !/INVALID_TIMEZONE/.test(`${(e as { code?: string }).code} ${(e as Error).message}`)) throw e
+    // The refusal may be about a timezone of the payload's own: then it comes again.
+    const answer = await iii.call(fn, { ...payload, viewer_timezone: 'UTC' }, { timeoutMs: 15_000 })
+    refusedZone = zone
+    return answer
+  }
+}
+
+// Bumped on each read, so an older answer never overwrites a newer one.
+let generation = 0
+
+export async function load(): Promise<void> {
+  const mine = ++generation
+  try {
+    const answer = readListing(await read(FN.list, {}))
+    if (mine !== generation) return
+    setNow(Date.now())
+    setListing(answer)
+    setVersion((v) => v + 1)
+    setLoadError('')
+  } catch (e) {
+    if (mine === generation) setLoadError(why(e))
+  }
+}
+
+function onRun(payload: unknown): void {
+  const event = readRunEvent(payload)
+  const current = untrack(listing)
+  if (!event || !current) return
+  setListing({ ...current, schedules: current.schedules.map((s) => withRun(s, event)) })
+  for (const handler of [...runHandlers]) handler(event)
+}
+
+/** Follows the worker until the returned function is called. Observe first, then read: nothing falls between. */
+function follow(): () => void {
+  return createRoot((dispose) => {
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const changed = iii.on(FN.onChanged, {}, () => {
+      // Several changes come together when a worker connects: one reading for all.
+      clearTimeout(soon)
+      soon = setTimeout(() => void load(), 120)
+    })
+    const ran = iii.on(FN.onRun, {}, onRun)
+    onCleanup(() => {
+      clearTimeout(soon)
+      changed()
+      ran()
+    })
+    // A worker without the events still answers: it is read once.
+    void Promise.allSettled([changed.ready, ran.ready]).then(() => load())
+
+    let wasOnline = iii.env.online
+    createEffect(() => {
+      const online = iii.env.online
+      if (online && !wasOnline) void load()
+      wasOnline = online
+    })
+
+    createEffect(() => {
+      const l = listing()
+      const from = now()
+      if (!l) return
+      let until = midnight(l.clock, from, 1)
+      let spent = false
+      for (const s of l.schedules) {
+        if (isDense(s)) continue
+        const at = nextOf(s, undefined, from)
+        if (at !== null) until = Math.min(until, at)
+        else spent ||= isSpent(s, undefined, from)
+      }
+      const timer = setTimeout(
+        () => {
+          setNow(Date.now())
+          // Only the worker knows when one that is no plain interval fires next.
+          if (spent || untrack(() => l.schedules.some((s) => !isDense(s) && isSpent(s, undefined, now())))) void load()
+        },
+        // A little after, so the fire is past. A long wait is cut: the device may have slept.
+        Math.min(HOUR, Math.max(SECOND, until - Date.now() + 20)),
+      )
+      onCleanup(() => clearTimeout(timer))
+    })
+    return dispose
+  })
+}
+
+let followers = 0
+let stop: (() => void) | null = null
+
+/** In a page or a widget: follow the worker while it is on screen. */
+export function useCron(): void {
+  createEffect(() => {
+    if (!iii.env.visible) return
+    if (followers++ === 0) stop = untrack(follow)
+    onCleanup(() => {
+      if (--followers > 0) return
+      stop?.()
+      stop = null
+    })
+  })
+}
+
+// ── Windows of fires ────────────────────────────────────────────────────────
+
+/** The answer being read or read last per window, so two views of the same one ask once. */
+const reading = new Map<string, { version: number; answer: Promise<Window> }>()
+
+function readWindow(from: number, to: number, max: number, v: number): Promise<Window> {
+  const key = `${from} ${to} ${max}`
+  const known = reading.get(key)
+  if (known?.version === v) return known.answer
+  for (const [k, r] of reading) if (r.version !== v) reading.delete(k)
+  const answer = read(FN.fires, { from, to, max_per_schedule: max }).then((raw) => readFires(raw, from, to))
+  reading.set(key, { version: v, answer })
+  answer.catch(() => reading.delete(key))
+  return answer
+}
+
+/** The fires of a range while the calling scope lives, read again when the schedules change, marked as runs happen. */
+export function useWindow(
+  range: Accessor<{ from: number; to: number } | null>,
+  max: number,
+): { window: Accessor<Window | null>; error: Accessor<string> } {
+  const [window, setWindow] = createSignal<Window | null>(null)
+  const [error, setError] = createSignal('')
+  const stable = createMemo(range, undefined, { equals: (a, b) => a?.from === b?.from && a?.to === b?.to })
+  let mine = 0
+  createEffect(() => {
+    const r = stable()
+    const v = version()
+    if (!r || !v) return
+    const turn = ++mine
+    readWindow(r.from, r.to, max, v).then(
+      (w) => {
+        if (turn !== mine) return
+        setWindow(w)
+        setError('')
+      },
+      (e: unknown) => turn === mine && setError(why(e)),
+    )
+  })
+  const mark = (event: RunEvent) => {
+    const w = untrack(window)
+    if (w) setWindow(withMark(w, event))
+  }
+  runHandlers.add(mark)
+  onCleanup(() => {
+    mine++
+    runHandlers.delete(mark)
+  })
+  return { window, error }
+}
+
+// ── Runs ────────────────────────────────────────────────────────────────────
+
+/** A schedule's newest runs while the calling scope lives. */
+export function useRuns(
+  id: Accessor<string | null>,
+  limit: number,
+): { runs: Accessor<Runs | null>; error: Accessor<string>; latest: Accessor<Run | null> } {
+  const [runs, setRuns] = createSignal<Runs | null>(null)
+  const [error, setError] = createSignal('')
+  const [latest, setLatest] = createSignal<Run | null>(null)
+  // A run changes the schedule, not its id: what the event carries is enough.
+  const stable = createMemo(id)
+  let mine = 0
+  let shown: string | null = null
+  createEffect(() => {
+    const of = stable()
+    const v = version()
+    const turn = ++mine
+    if (of !== shown) {
+      setRuns(null)
+      shown = of
+    }
+    if (!of || !v) return
+    iii.call(FN.runs, { id: of, limit }, { timeoutMs: 15_000 }).then(
+      (raw) => {
+        if (turn !== mine) return
+        setRuns(readRuns(raw))
+        setError('')
+      },
+      (e: unknown) => turn === mine && setError(why(e)),
+    )
+  })
+  const add = (event: RunEvent) => {
+    if (event.scheduleId !== untrack(stable)) return
+    const current = untrack(runs)
+    if (current) setRuns(withRunIn(current, event.run))
+    setLatest(event.run)
+  }
+  runHandlers.add(add)
+  onCleanup(() => {
+    mine++
+    runHandlers.delete(add)
+  })
+  return { runs, error, latest }
+}
+
+// ── Failures that were opened ───────────────────────────────────────────────
+
+const SEEN = 'seen'
+const [seen, setSeen] = createSignal<Readonly<Record<string, number>>>({})
+
+export { seen }
+
+let restored: Promise<void> | null = null
+/** What was opened on this device before. Read once. */
+export function restore(): Promise<void> {
+  restored ??= iii.storage.get(SEEN).then(
+    (stored) => {
+      if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return
+      const read: Record<string, number> = {}
+      for (const [id, at] of Object.entries(stored)) if (typeof at === 'number') read[id] = at
+      // What was opened while this was being read counts too.
+      setSeen((s) => ({ ...read, ...s }))
+    },
+    () => undefined,
+  )
+  return restored
+}
+
+/** The failures of a schedule up to `at` were looked at. */
+export function markSeen(id: string, at: number): void {
+  const known = new Set(untrack(listing)?.schedules.map((s) => s.id))
+  const before = untrack(seen)
+  if ((before[id] ?? 0) >= at) return
+  const next = Object.fromEntries([...Object.entries(before).filter(([k]) => known.has(k)), [id, at]])
+  setSeen(next)
+  void restore()
+    .then(() => iii.storage.set(SEEN, untrack(seen)))
+    .catch(() => undefined)
+}
+
+export function toast(text: string, kind: 'info' | 'success' | 'error' = 'info'): void {
+  iii.ui.toast(text, kind)
+}

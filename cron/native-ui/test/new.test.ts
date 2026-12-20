@@ -1,0 +1,213 @@
+/** A schedule as a sentence (C5), new and saved. */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { at } from './data'
+import { app, type Cron, called, cron, read } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+async function page(params: object = {}, world: Cron = cron(), options: Parameters<typeof app>[1] = {}) {
+  host = await app(world, options)
+  await host.mount('new', params as never)
+  await host.tick(250)
+}
+/** The worker is asked once the last change rested. */
+const rest = () => host.tick(250)
+const visible = (tag: string) => host.findAll(tag).length > 0 && host.find(tag).props?.visible !== false
+const sentence = () =>
+  (host.prop('sentence', 'parts') as (string | { text: string })[])
+    .map((p) => (typeof p === 'string' ? p : p.text))
+    .join(' ')
+const asked = () => called(host, 'cron::schedules::preview').at(-1)
+const created = () => called(host, 'cron::schedules::create')
+
+describe('the typed line', () => {
+  it('fills the gaps, and what is left says what to do', async () => {
+    await page()
+    await host.type('line', 'mon and wed at 18:30, summarise open PRs')
+    await rest()
+    expect(sentence()).toBe('Every Mon and Wed at 18:30 in São Paulo')
+    expect(asked()).toMatchObject({ expression: '0 30 18 * * Mon,Wed', timezone: 'America/Sao_Paulo', count: 5 })
+    expect(host.prop('prompt', 'value')).toBe('Summarise open PRs')
+    expect(host.prop('save', 'enabled')).toBe(true)
+    await host.press('save')
+    expect(created()).toEqual([
+      {
+        created_by: 'iii app',
+        name: 'Summarise open PRs',
+        expression: '0 30 18 * * Mon,Wed',
+        timezone: 'America/Sao_Paulo',
+        target: { agent: { prompt: 'Summarise open PRs' } },
+      },
+    ])
+  })
+
+  it('a function’s id calls it instead', async () => {
+    await page({ line: 'every 15 minutes, billing::run' })
+    expect(host.prop('does', 'selected')).toBe(1)
+    expect(host.prop('function', 'value')).toBe('billing::run')
+    expect(asked()).toMatchObject({ expression: '0 */15 * * * *' })
+  })
+
+  it('what it does not understand it says, and leaves the gaps as they were', async () => {
+    await page()
+    await host.type('line', 'fridays at 17:00')
+    const before = sentence()
+    await host.type('line', 'when the moon is full')
+    await rest()
+    expect(sentence()).toBe(before)
+    expect(String(host.prop('line', 'hint'))).not.toBe('')
+    expect(asked()).toMatchObject({ expression: '0 0 17 * * Fri' })
+  })
+})
+
+describe('the gaps', () => {
+  it('a tap opens one: days, times, an interval, a date, a timezone', async () => {
+    await page()
+    expect(visible('weekdays')).toBe(true)
+    await host.press('day:5')
+    await host.select('sentence', 'time')
+    await host.press('add-time')
+    await host.pick('time-picker', '18:00')
+    await rest()
+    expect(asked()).toMatchObject({ expression: '0 0 9,18 * * Mon-Sat' })
+    await host.press('drop-time')
+    await host.select('sentence', 'zone')
+    await host.press('zone:UTC')
+    await rest()
+    expect(asked()).toMatchObject({ expression: '0 0 9 * * Mon-Sat', timezone: 'UTC' })
+    expect(read(host, 'on-my-clock')).toEqual(['Shown in São Paulo time.'])
+    await host.press('kind:every')
+    await rest()
+    expect(asked()?.expression).toMatch(/^0 /)
+    await host.press('kind:once')
+    await rest()
+    expect(asked()?.expression).toMatch(/ 2026$/)
+  })
+
+  it('an hour of the week opens with its day and time', async () => {
+    await page({ days: [0], time: '05:00' })
+    expect(asked()).toMatchObject({ expression: '0 0 5 * * Mon' })
+  })
+
+  it('a wheel that turns asks once, when it rests', async () => {
+    await page()
+    const before = called(host, 'cron::schedules::preview').length
+    await host.select('sentence', 'time')
+    for (const time of ['10:00', '10:05', '10:10']) await host.pick('time-picker', time)
+    await rest()
+    expect(called(host, 'cron::schedules::preview')).toHaveLength(before + 1)
+  })
+})
+
+describe('before it is saved', () => {
+  it('says what is missing, one thing at a time', async () => {
+    await page()
+    expect(read(host, 'missing')).toEqual(['Say what the agent should do'])
+    await host.select('does', 1)
+    expect(read(host, 'missing')).toEqual(['Give the function’s id, like billing::run'])
+    await host.type('function', 'billing::run')
+    await host.type('input', '{ "full": ')
+    expect(read(host, 'missing')).toEqual(['The input is not JSON'])
+    await host.type('input', '{ "full": true }')
+    expect(host.prop('save', 'enabled')).toBe(true)
+    await host.select('missed', 1)
+    await host.select('overlap', 1)
+    await host.press('save')
+    expect(created()[0]).toMatchObject({
+      name: 'billing::run',
+      target: { function_id: 'billing::run', input: { full: true } },
+      missed: 'run_once',
+      overlap: 'queue',
+    })
+  })
+
+  it('what starts with it, and five minutes later only when nothing does then', async () => {
+    const clash = [{ id: 'backup', origin: 'saved', name: 'Back up Postgres', at: at(3, 9) }]
+    const world = cron({ clashes: (e) => (e.startsWith('0 0 9') ? clash : []) })
+    await page({ line: 'weekdays at 9, summarise open PRs' }, world)
+    expect(read(host, 'clashes')).toEqual([
+      'Starts together with Back up Postgres. Five minutes later nothing else starts.',
+    ])
+    await host.press('five-later')
+    await rest()
+    expect(asked()).toMatchObject({ expression: '0 5 9 * * Mon-Fri' })
+    expect(visible('no-clash')).toBe(true)
+    world.clashes = () => clash
+    await host.select('sentence', 'time')
+    await host.pick('time-picker', '09:00')
+    await rest()
+    expect(read(host, 'clashes')).toEqual(['Starts together with Back up Postgres.'])
+    expect(visible('five-later')).toBe(false)
+  })
+
+  it('the worker’s refusal is under the sentence, and nothing can be saved', async () => {
+    const refusal = new HostError('INVALID_CRON_EXPRESSION', 'bad day')
+    await page({ line: 'weekdays at 9, summarise open PRs' }, cron({ broken: { 'cron::schedules::preview': refusal } }))
+    expect(visible('refused')).toBe(true)
+    expect(host.prop('save', 'enabled')).toBe(false)
+  })
+
+  it('without a store it says why, and a store in memory is said before and after', async () => {
+    await page({ line: 'weekdays at 9, tell me' }, cron({ store: 'none' }))
+    expect(host.prop('save', 'enabled')).toBe(false)
+    expect(read(host, 'missing')[0]).toContain('state worker')
+    host.dispose()
+    await page({ line: 'weekdays at 9, tell me' }, cron({ durable: false }))
+    expect(visible('volatile')).toBe(true)
+    await host.press('save')
+    expect(host.toasts.at(-1)?.text).toContain('in memory only')
+  })
+
+  it('a save that fails keeps what was written', async () => {
+    const broken = { 'cron::schedules::create': new HostError('STORE_UNAVAILABLE', 'the state worker did not answer') }
+    await page({ line: 'weekdays at 9, summarise open PRs' }, cron({ broken }))
+    await host.press('save')
+    expect(host.toasts.at(-1)?.text).toMatch(/^Couldn’t save it: /)
+    expect(host.deck.map((c) => c.name)).toEqual(['new'])
+    expect(host.prop('prompt', 'value')).toBe('Summarise open PRs')
+    expect(host.prop('save', 'enabled')).toBe(true)
+  })
+})
+
+describe('changing a saved one', () => {
+  const saved = () => called(host, 'cron::schedules::update')
+
+  it('sends only what changed, with the revision it read', async () => {
+    await page({ id: 'cleanup' })
+    expect(host.find('new').props).toMatchObject({ title: 'Edit schedule', subtitle: 'Nightly cleanup' })
+    expect(visible('line')).toBe(false)
+    expect(host.prop('input', 'value')).toBe('{\n  "full": true\n}')
+    await host.type('name', 'Clean up')
+    await host.press('save')
+    expect(saved()).toEqual([{ id: 'cleanup', revision: 3, name: 'Clean up' }])
+  })
+
+  it('another time, and its target is not sent: an agent’s check stays', async () => {
+    await page({ id: 'cleanup' })
+    await host.select('sentence', 'time')
+    await host.pick('time-picker', '04:20')
+    await rest()
+    await host.press('save')
+    expect(saved()).toEqual([{ id: 'cleanup', revision: 3, expression: '0 20 4 * * *', timezone: 'America/Sao_Paulo' }])
+  })
+
+  it('changed by someone else meanwhile: it says so', async () => {
+    const world = cron()
+    await page({ id: 'cleanup' }, world)
+    world.over.cleanup = { revision: 9 }
+    await host.type('name', 'Clean up')
+    await host.press('save')
+    expect(host.toasts.at(-1)?.kind).toBe('error')
+    expect(host.deck.map((c) => c.name)).toEqual(['new'])
+  })
+
+  it('one that a worker sets cannot be opened', async () => {
+    await page({ id: 'certs' })
+    expect(read(host, 'edit-error')).toEqual(['Only a schedule saved here can be changed from here.'])
+  })
+})
