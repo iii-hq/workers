@@ -169,8 +169,15 @@ The target receives the `Observed` envelope; its `output` is the event:
 A save writes each changed scope to a temporary file, syncs it to the disk and
 only then renames it over the old one: a power cut leaves the old file or the
 new one, whole, never an empty or torn scope. What was written since the last
-save is lost then; a `durable` write is not. Each changed scope costs one disk
-sync a save (a few ms on an SSD), off the request path.
+save is lost then; a `durable` write is not. The changed scopes are synced side
+by side, up to 64 at once, off the request path: on an NVMe SSD a save of 150
+takes about 30 ms and one of 3,000 about half a second, and a durable write
+asked for meanwhile waits for one round of them, about 15 ms.
+
+When the worker stops, what is not saved yet is saved first. Compose kills it
+after 10 s, so it waits for the disk for at most 5 s: past that the rest is
+written and renamed without a sync, with a warning in the log. An ordinary stop
+loses nothing then; a power cut in the next seconds could.
 
 Configuration is owned by the `configuration` worker — edit it from the
 console (**Configuration → Workers → state**) or seed it once via the

@@ -83,8 +83,9 @@ pub trait StateAdapter: Send + Sync + 'static {
     async fn reconfigure(&self, _config: &Value) -> anyhow::Result<()> {
         Ok(())
     }
-    /// Persist pending writes now (shutdown path). Default no-op — correct
-    /// for write-through adapters (redis); kv file_based overrides it.
+    /// Persist pending writes now: the worker is stopping, so it waits for a
+    /// slow disk only so long. Default no-op — correct for write-through
+    /// adapters (redis); kv file_based overrides it.
     async fn flush(&self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -176,7 +177,7 @@ impl StateAdapter for KvStoreAdapter {
         Ok(())
     }
     async fn flush(&self) -> anyhow::Result<()> {
-        self.storage.flush().await
+        self.storage.flush_to_stop().await
     }
     async fn flush_durable(&self, scope: &str) -> anyhow::Result<()> {
         self.storage.flush_durable(scope).await

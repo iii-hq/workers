@@ -14,6 +14,7 @@ pub(super) fn manual_store(dir: &Path) -> KvStore {
         dirty: Arc::new(RwLock::new(HashMap::new())),
         save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
         flush_lock: Arc::new(tokio::sync::Mutex::new(())),
+        stop_by: StopBy::default(),
         backoff: Arc::default(),
         default_interval: 60_000,
     }
@@ -898,16 +899,8 @@ async fn failing_scope_backs_off_until_the_shutdown_flush() {
     let blocker = block_scope_file(&dir, "s");
     let store = manual_store(&dir);
     store.set("s".into(), "k".into(), Value::Bool(true)).await;
-    let tick = || {
-        KvStore::flush_dirty(
-            &store.store,
-            &store.dirty,
-            &store.flush_lock,
-            &store.backoff,
-            &dir,
-            false,
-        )
-    };
+    let writer = store.writer().unwrap();
+    let tick = || writer.flush_dirty(false);
     assert!(tick().await.is_err());
     assert_eq!(lock_backoff(&store.backoff)["s"].failures, 1);
     // The next tick is inside the backoff window: nothing is written or counted.
@@ -937,8 +930,18 @@ fn retry_delay_doubles_up_to_the_cap() {
 static SYNCED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 /// Paths whose sync fails, as on a disk that reports an I/O error.
 static FAIL_SYNC: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Directories on a slow disk: how long each sync in them takes.
+static SLOW_SYNC: std::sync::Mutex<Vec<(PathBuf, Duration)>> = std::sync::Mutex::new(Vec::new());
 
 pub(super) fn on_sync(path: &Path) -> std::io::Result<()> {
+    let slow = SLOW_SYNC
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(dir, takes)| path.starts_with(dir).then_some(*takes));
+    if let Some(takes) = slow {
+        std::thread::sleep(takes);
+    }
     if FAIL_SYNC.lock().unwrap().iter().any(|fail| fail == path) {
         return Err(std::io::Error::other("test sync failure"));
     }
@@ -1037,36 +1040,34 @@ async fn a_durable_flush_fails_when_its_directory_cannot_be_synced() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A save of many scopes waits for the disk once per scope. A durable flush
-/// asked for meanwhile goes next, not after all of them.
+async fn fill(store: &KvStore, scopes: usize) {
+    for n in 0..scopes {
+        store
+            .set(format!("s{n:04}"), "k".into(), serde_json::json!(n))
+            .await;
+    }
+}
+
+/// A save of many scopes goes batch by batch. A durable flush asked for
+/// meanwhile goes next, not after all of them.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_flush_does_not_wait_for_a_whole_save() {
     let dir = directory();
     let store = Arc::new(manual_store(&dir));
-    for n in 0..50 {
-        store
-            .set(format!("s{n:02}"), "k".into(), Value::Bool(true))
-            .await;
-    }
+    let scopes = BATCH_SCOPES * 3;
+    fill(&store, scopes).await;
     // Hold data access: the save is in flight on its first scope.
     let blocked = store.store.write().await;
     let save = {
         let store = store.clone();
         tokio::spawn(async move { store.flush().await })
     };
-    while store.dirty.read().await.len() == 50 {
+    while store.dirty.read().await.len() == scopes {
         tokio::task::yield_now().await;
     }
-    let urgent = (0..50)
-        .map(|n| format!("s{n:02}"))
-        .find(|scope| {
-            store
-                .dirty
-                .try_read()
-                .is_ok_and(|dirty| dirty.contains_key(scope))
-        })
-        .unwrap();
+    // The save goes over the dirty map in its order: the last one is far off.
+    let urgent = store.dirty.read().await.keys().last().unwrap().clone();
     let mut durable = Box::pin(store.flush_durable(&urgent));
     // Polled once: it is now next in line for the lock.
     assert!(
@@ -1079,8 +1080,114 @@ async fn a_durable_flush_does_not_wait_for_a_whole_save() {
     save.await.unwrap().unwrap();
 
     let synced = take_synced(&dir);
-    assert_eq!(synced[1..3], [format!("{urgent}.bin.tmp"), String::new()]);
-    assert_eq!(synced.len(), 51, "every scope once, and one directory");
+    assert_eq!(
+        synced[BATCH_SCOPES],
+        format!("{urgent}.bin.tmp"),
+        "right after the batch in flight"
+    );
+    let files = synced.iter().filter(|name| !name.is_empty()).count();
+    assert_eq!((files, synced.len()), (scopes, scopes + 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_batch_ends_past_its_bytes() {
+    let dir = directory();
+    let store = manual_store(&dir);
+    let large = Arc::new(Value::String("a".repeat(BATCH_BYTES / 2)));
+    for scope in ["a", "b", "c"] {
+        let values = IndexMap::from([("k".to_string(), Arc::clone(&large))]);
+        store.store.blocking_write().insert(scope.into(), values);
+        store
+            .dirty
+            .blocking_write()
+            .insert(scope.into(), DirtyOp::Upsert);
+    }
+    let mut left = ["a", "b", "c"].map(String::from).into_iter();
+    let writer = store.writer().unwrap();
+    assert_eq!(writer.flush_batch(&mut left, true), Flushed::default());
+    assert_eq!(left.len(), 1);
+    assert_eq!(store.dirty.blocking_read().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_failed_sync_among_many_keeps_only_its_old_file() {
+    let dir = directory();
+    let store = manual_store(&dir);
+    fill(&store, 20).await;
+    let temp = dir.join("s0007.bin.tmp");
+    FAIL_SYNC.lock().unwrap().push(temp.clone());
+    assert!(store.flush().await.is_err());
+    FAIL_SYNC.lock().unwrap().retain(|fail| *fail != temp);
+    assert_eq!(load_store_from_dir(&dir).len(), 19);
+    assert!(!temp.exists());
+    assert!(
+        store.dirty.read().await.keys().eq(["s0007"]),
+        "retried later"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 20 ms a sync is a fast hard disk: one after the other, 200 scopes take 4 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_of_a_save_are_synced_side_by_side() {
+    let dir = directory();
+    let store = manual_store(&dir);
+    SLOW_SYNC
+        .lock()
+        .unwrap()
+        .push((dir.clone(), Duration::from_millis(20)));
+    fill(&store, 200).await;
+    let started = std::time::Instant::now();
+    store.flush().await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(take_synced(&dir).len(), 200);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A disk that does not answer: what is in flight and all that waits behind it
+/// is written before the stop's time is up, and nothing is called durable.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_writes_everything_though_the_disk_does_not_answer() {
+    let dir = directory();
+    let store = Arc::new(manual_store(&dir));
+    SLOW_SYNC
+        .lock()
+        .unwrap()
+        .push((dir.clone(), Duration::from_secs(600)));
+    let scopes = BATCH_SCOPES * 3;
+    fill(&store, scopes).await;
+    let save = {
+        let store = store.clone();
+        tokio::spawn(async move { store.flush().await })
+    };
+    while store.flush_lock.try_lock().is_ok() {
+        tokio::task::yield_now().await;
+    }
+    let started = std::time::Instant::now();
+    store
+        .stop_by
+        .set(started + Duration::from_millis(300))
+        .unwrap();
+    store.flush_to_stop().await.unwrap();
+    save.await.unwrap().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let saved = load_store_from_dir(&dir);
+    assert_eq!(saved.len(), scopes);
+    assert_eq!(*saved["s0100"]["k"], serde_json::json!(100));
+    assert!(
+        store.flush_durable("s0100").await.is_err(),
+        "written, and still not known to be on the disk"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1141,6 +1248,28 @@ async fn bench_save() {
     report("durable flush, nothing else dirty", alone);
     report("durable flush, 150 scopes dirty", among);
     report("durable flush, during a save of 150", during);
+    for scopes in [500, 3_000] {
+        let (mut save, mut during) = (vec![], vec![]);
+        for round in 0..5 {
+            dirty(&store, scopes, round).await;
+            let started = std::time::Instant::now();
+            store.flush().await.unwrap();
+            save.push(started.elapsed());
+
+            dirty(&store, scopes, round).await;
+            let saving = {
+                let store = store.clone();
+                tokio::spawn(async move { store.flush().await })
+            };
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            let started = std::time::Instant::now();
+            store.flush_durable("s149").await.unwrap();
+            during.push(started.elapsed());
+            saving.await.unwrap().unwrap();
+        }
+        report(&format!("save of {scopes} scopes"), save);
+        report(&format!("durable flush, during a save of {scopes}"), during);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
