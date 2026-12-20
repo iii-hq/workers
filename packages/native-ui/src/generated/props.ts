@@ -286,7 +286,7 @@ export interface SwitchProps extends CommonProps {
   onChange?: (checked: boolean) => void
 }
 
-/** Segmented (24). */
+/** Segmented (24). As wide as its parent gives. From catalogue 5, in a Row with neither width nor weight: its natural width, the segments of one width. */
 export interface SegmentedProps extends CommonProps {
   options?: Prop<readonly string[]>
   selected?: Prop<number>
@@ -564,7 +564,7 @@ export interface ChartProps extends CommonProps {
   axes?: Prop<boolean>
   /** After the y labels and the readout's values (ms, %). */
   unit?: Prop<string>
-  /** Series names: a legend row under the chart, and the readout's names. */
+  /** Series names: a legend row under the chart, and the readout's names. A series whose tones (Catalogue 5) are one tone for all its bars has its dot in that tone. */
   legend?: Prop<readonly string[]>
   /** Catalogue 4: how a line or an area joins its points (bar ignores it). smooth: a monotone cubic curve (Fritsch-Carlson) through every point: it never overshoots, so it never rises above the higher or dips below the lower of the two points it joins, and a flat run stays flat. straight: straight segments. A gap (null) breaks the line as before: each run between gaps is its own curve, a run of one point is a dot and a run of two a straight segment. The tangents, from the points (x_i, y_i) of a run (data or screen coordinates: the curve is the same): d_i = (y_i+1 - y_i) / (x_i+1 - x_i); m_0 = d_0, m_last = the last d; an inner m_i = 0 when d_i-1 and d_i differ in sign or either is 0, else (d_i-1 + d_i) / 2. Then for each i in order: when d_i = 0, m_i = m_i+1 = 0; else with a = m_i / d_i and b = m_i+1 / d_i, when a² + b² > 9 both are scaled by t = 3 / sqrt(a² + b²) (m_i = t·a·d_i, m_i+1 = t·b·d_i). Segment i is the cubic Bézier from point i to point i+1 with the control points (x_i + h/3, y_i + m_i·h/3) and (x_i+1 - h/3, y_i+1 - m_i+1·h/3), h = x_i+1 - x_i (Compose: Path.cubicTo; Swift Charts' interpolationMethod(.monotone) draws the same kind of curve). */
   curve?: Prop<Curve>
@@ -648,7 +648,7 @@ export interface CountdownProps extends CommonProps {
   kind?: Prop<CountdownKind>
   /** The arc's and the bar's colour; none = the accent. */
   hue?: Prop<Hue>
-  /** The ring's diameter (32 at least); the others ignore it. */
+  /** ring: its diameter (32 at least); null = 112. digits: the size of the digits (16 to 120), shrunk to fit the width it has, in weight 500, a line 1.1 times as tall and letters 0.06 em closer; null = the role's size and weight. text and bar ignore it. */
   size?: Prop<number>
   /** The text's size and weight, digits and text. */
   role?: Prop<TextRole>
