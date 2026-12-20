@@ -24,6 +24,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
+use iii_activity::{CommandRequest, CommandResponse, ExecutionContext};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, RegisterFunction, Source};
 use schemars::JsonSchema;
@@ -36,6 +37,8 @@ use crate::store::{Board, Pill, Ticket, config_snapshot};
 
 pub const ACTOR: &str = "kanban-dispatch";
 pub const SESSION_PREFIX: &str = "dispatch-";
+/// Delegations answered, by command id, so a repeat starts nothing new.
+const DELEGATIONS_KEPT: usize = 256;
 pub const ON_TURN_COMPLETED_FN: &str = "kanban::dispatch::on-turn-completed";
 const TURN_COMPLETED_SOURCE: &str = "harness::on-turn-completed";
 const TODO: &str = "todo";
@@ -430,23 +433,52 @@ pub fn send_request(
     resume: bool,
     seq: u64,
 ) -> Value {
+    send_request_as(
+        rule,
+        ticket,
+        project_id,
+        root,
+        resume,
+        seq,
+        rule.agent(),
+        None,
+    )
+}
+
+/// [`send_request`] for a session that runs as `agent` (a delegation names
+/// one) and carries `note` after the first message.
+#[allow(clippy::too_many_arguments)]
+pub fn send_request_as(
+    rule: &DispatchRule,
+    ticket: &Ticket,
+    project_id: &str,
+    root: &str,
+    resume: bool,
+    seq: u64,
+    agent: &str,
+    note: Option<&str>,
+) -> Value {
     let session = session_id(&ticket.key, seq);
     let title: String = format!("{} · {}", ticket.key, ticket.title)
         .chars()
         .take(80)
         .collect();
     let mut options = json!({
-        "agent": rule.agent(),
+        "agent": agent,
         "functions": { "allow": ["*"] },
         "metadata": { "fs_scope": { "root": root } },
     });
     if let Some(tokens) = rule.max_total_tokens {
         options["max_total_tokens"] = json!(tokens);
     }
+    let mut message = first_message(&ticket.key, project_id, resume, &rule.args);
+    if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
+        message = format!("{message}\n\n{note}");
+    }
     json!({
         "session_id": session,
         "idempotency_key": session,
-        "message": first_message(&ticket.key, project_id, resume, &rule.args),
+        "message": message,
         "model": rule.model,
         "session": { "title": title, "kind": "automation", "metadata": { "kanban_ticket": ticket.key } },
         "options": options,
@@ -498,6 +530,8 @@ pub struct Dispatcher {
     ctx: OnceLock<Weak<Ctx>>,
     running: AtomicBool,
     dirty: AtomicBool,
+    /// What each delegation answered, newest last.
+    delegated: tokio::sync::Mutex<indexmap::IndexMap<String, CommandResponse>>,
 }
 
 impl Dispatcher {
@@ -648,7 +682,82 @@ async fn start(
     let Some(ticket) = update(ctx, key, eligible, claim).await else {
         return; // moved, reassigned or gone meanwhile
     };
-    send(ctx, rule, &ticket, project_id, root, resume).await;
+    send(
+        ctx,
+        rule,
+        &ticket,
+        project_id,
+        root,
+        resume,
+        Sending::dispatch(rule),
+    )
+    .await;
+}
+
+/// Who a session runs as and what follows its first message: the rule's
+/// agent for a dispatch, the delegation's for a delegate.
+#[derive(Clone, Copy)]
+struct Sending<'a> {
+    agent: &'a str,
+    note: Option<&'a str>,
+}
+
+impl<'a> Sending<'a> {
+    fn dispatch(rule: &'a DispatchRule) -> Self {
+        Self {
+            agent: rule.agent(),
+            note: None,
+        }
+    }
+}
+
+/// The rule and project entry that map a kanban project to a repository
+/// root, preferring a rule `prefer` is assigned to.
+fn rule_covering<'a>(
+    board: &Board,
+    rules: &'a [DispatchRule],
+    project_id: &str,
+    prefer: impl Fn(&DispatchRule) -> bool,
+) -> Option<(&'a DispatchRule, &'a DispatchProject)> {
+    let covering = |rule: &'a DispatchRule| {
+        rule.projects
+            .iter()
+            .find(|p| resolve_project(board, &p.project) == Some(project_id))
+            .map(|p| (rule, p))
+    };
+    rules
+        .iter()
+        .filter(|rule| prefer(rule))
+        .find_map(covering)
+        .or_else(|| rules.iter().find_map(covering))
+}
+
+/// The repository root a ticket's project dispatches into, when a rule maps it.
+pub fn dispatch_root<'a>(
+    board: &Board,
+    rules: &'a [DispatchRule],
+    ticket: &Ticket,
+) -> Option<&'a str> {
+    let project_id = ticket.project_id.as_deref()?;
+    rule_covering(board, rules, project_id, |rule| {
+        assigned_to_rule(ticket, rule)
+    })
+    .map(|(_, project)| project.root.as_str())
+}
+
+/// The Execution Context of a session that starts under `ticket`: the
+/// ticket's activity is both its parent and its root, the origin is the
+/// kanban, and the project is the harness project that holds `root`.
+async fn ticket_context(ctx: &Ctx, ticket: &Ticket, root: &str) -> ExecutionContext {
+    let activity = crate::activities::ticket_activity_id(&ctx.iii, ticket);
+    let project = crate::activities::harness_projects(&ctx.iii).await;
+    ExecutionContext {
+        activity_id: Some(activity.clone()),
+        root_activity_id: Some(activity.clone()),
+        project_id: crate::activities::folder_project(&project, root),
+        ..ExecutionContext::default()
+    }
+    .started_from("kanban", Some(&activity))
 }
 
 async fn harness_status(ctx: &Ctx, session: &str) -> Result<Value, Error> {
@@ -684,19 +793,32 @@ async fn send(
     project_id: &str,
     root: &str,
     resume: bool,
+    sending: Sending<'_>,
 ) {
     let Some(seq) = claim_seq(ticket) else {
         return;
     };
     let session = session_id(&ticket.key, seq);
-    let payload = send_request(rule, ticket, project_id, root, resume, seq);
+    let payload = send_request_as(
+        rule,
+        ticket,
+        project_id,
+        root,
+        resume,
+        seq,
+        sending.agent,
+        sending.note,
+    );
     let request = CallRequest {
         function_id: "harness::send".into(),
         payload,
         action: None,
         timeout_ms: Some(SEND_TIMEOUT_MS),
     };
-    let error = match ctx.iii.call(request).await {
+    // The session is a child of the ticket's activity: the call carries the
+    // ticket as its Execution Context (background tasks have none of their own).
+    let context = ticket_context(ctx, ticket, root).await;
+    let error = match iii_activity::with_context(&context, ctx.iii.call(request)).await {
         Ok(_) => None,
         Err(error) => match harness_status(ctx, &session).await {
             Ok(status) if !status.is_null() => None, // it started after all
@@ -727,7 +849,7 @@ async fn send(
             comment(
                 ctx,
                 &ticket.key,
-                format!("▶ {verb} {} — session {session} in {root}.", rule.agent()),
+                format!("▶ {verb} {} — session {session} in {root}.", sending.agent),
             )
             .await;
         }
@@ -747,7 +869,7 @@ async fn send(
                     &ticket.key,
                     format!(
                         "⛔ Blocked — couldn't start {}: {error}. Fix the cause, then move this card to To do.",
-                        rule.agent()
+                        sending.agent
                     ),
                 )
                 .await;
@@ -776,6 +898,124 @@ async fn park_stopped(ctx: &Arc<Ctx>, key: &str, session: &str, seq: u64, reason
         )
         .await;
     }
+}
+
+/* ── delegating a ticket ──────────────────────────────────────────────── */
+
+fn refused(reason: &str, message: &str) -> CommandResponse {
+    CommandResponse::refused(reason, message)
+}
+
+fn text_arg(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// `kanban::activities::command {action: "delegate"}`: the dispatch the board
+/// already has, run for one ticket on a person's say-so. The ticket is
+/// claimed (In progress, `starting`), its assignee is the chosen agent, and
+/// the session starts under the ticket with the person's instruction after
+/// the first message. A repeated `command_id` starts nothing new.
+pub async fn delegate(ctx: &Arc<Ctx>, request: &CommandRequest) -> CommandResponse {
+    let mut answered = ctx.dispatch.delegated.lock().await;
+    if let Some(earlier) = answered.get(&request.command_id) {
+        return earlier.clone();
+    }
+    let response = run_delegation(ctx, request).await;
+    if response.status == iii_activity::CommandStatus::Accepted {
+        answered.insert(request.command_id.clone(), response.clone());
+        while answered.len() > DELEGATIONS_KEPT {
+            answered.shift_remove_index(0);
+        }
+    }
+    response
+}
+
+async fn run_delegation(ctx: &Arc<Ctx>, request: &CommandRequest) -> CommandResponse {
+    let config = config_snapshot(&ctx.config);
+    let board = match ctx.store.read().await {
+        Ok(board) => board,
+        Err(error) => {
+            return CommandResponse::failed(
+                "board_unreadable",
+                &format!("The board could not be read: {error}. Try again in a moment."),
+            );
+        }
+    };
+    let Some(ticket) = board.tickets.get(&request.external_id).filter(|t| live(t)) else {
+        return refused("not_found", "This ticket is gone. Refresh the board.");
+    };
+    if ticket.status == IN_PROGRESS {
+        return if claim_seq(ticket).is_some() {
+            refused(
+                "already_running",
+                "An agent is already working on this ticket.",
+            )
+        } else {
+            refused(
+                "already_in_progress",
+                "This ticket is already in progress. Move it to To do, then assign it to an agent.",
+            )
+        };
+    }
+    let requested = text_arg(&request.args, "agent")
+        .or_else(|| {
+            ticket
+                .assignee
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_string)
+        })
+        .filter(|agent| !agent.is_empty());
+    let covering = ticket.project_id.as_deref().and_then(|project_id| {
+        rule_covering(&board, &config.dispatch, project_id, |rule| {
+            requested
+                .as_deref()
+                .is_some_and(|agent| rule.assignee == agent || rule.agent() == agent)
+        })
+    });
+    let Some((rule, folder)) = covering else {
+        return refused(
+            "no_folder",
+            "This ticket has no folder to work in. In the Kanban settings, add its project to a dispatch rule with the folder the agent works in, then assign it again.",
+        );
+    };
+    let agent = requested.unwrap_or_else(|| rule.agent().to_string());
+    let note = text_arg(&request.args, "message");
+    let project_id = ticket.project_id.clone().unwrap_or_default();
+    let key = ticket.key.clone();
+
+    let claim = UpdatePatch {
+        status: Some(IN_PROGRESS.to_string()),
+        assignee: Some(Some(agent.clone())),
+        pills: Some(vec![starting_pill()]),
+        remove_labels: Some(vec!["blocked".to_string(), "unfinished".to_string()]),
+        ..UpdatePatch::default()
+    };
+    let eligible = |t: &Ticket| live(t) && t.status != IN_PROGRESS;
+    let Some(claimed) = update(ctx, &key, eligible, claim).await else {
+        return refused(
+            "changed",
+            "The ticket changed while it was being assigned. Try again.",
+        );
+    };
+    send(
+        ctx,
+        rule,
+        &claimed,
+        &project_id,
+        &folder.root,
+        is_run(&claimed),
+        Sending {
+            agent: &agent,
+            note: note.as_deref(),
+        },
+    )
+    .await;
+    CommandResponse::accepted()
 }
 
 /// The fields of `harness::on-turn-completed` the dispatcher reads.
@@ -905,13 +1145,15 @@ async fn sweep(ctx: &Arc<Ctx>) {
                     plan_for_claimed(&board, &config.dispatch, ticket)
                 {
                     let resume = is_run(ticket);
+                    let rule = &config.dispatch[rule];
                     send(
                         ctx,
-                        &config.dispatch[rule],
+                        rule,
                         ticket,
                         &project_id,
                         &root,
                         resume,
+                        Sending::dispatch(rule),
                     )
                     .await;
                 }

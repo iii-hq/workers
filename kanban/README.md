@@ -17,6 +17,7 @@ tickets on this board.
 - [Configuration](#configuration)
 - [Subtasks, releases and projects](#subtasks-releases-and-projects)
 - [Questions and decisions](#questions-and-decisions)
+- [Tickets in the local control plane](#tickets-in-the-local-control-plane)
 - [Board dispatch](#board-dispatch)
 - [Event functions](#event-functions)
 - [Console pages](#console-pages)
@@ -387,6 +388,41 @@ boot reconciliation pages through `harness::ask::list`, retrying every five
 seconds until the full replay succeeds. Question and answer comment timestamps
 retain `asked_at` and `settled_at`; ticket/activity timestamps mark the mirror
 write.
+
+## Tickets in the local control plane
+
+The kanban is an activity provider (`kanban::activities::*`, kind `ticket`), so
+the local control plane shows the tickets in progress as work, under their
+project and with the agent sessions started for them as children.
+
+- **What is shown.** A ticket that was ever in a running or in-review column.
+  The column it is in now gives the state: `in_progress` running, `in_review`
+  waiting (`in_review`), `done` completed, `canceled` or deleted stopped
+  (`canceled`), back in To do or Backlog stopped (`moved_back`); it is the same
+  activity when it moves again. The name is `<KEY> · <title>` and stays on the
+  machine. Nothing else a person wrote on the ticket is published.
+- **Project.** The harness project whose folders hold the folder the ticket's
+  kanban project dispatches into (`dispatch[].projects[].root`), when exactly
+  one does; otherwise none.
+- **`activity.columns`.** For boards with other column ids, map them:
+
+  ```yaml
+  activity:
+    columns:
+      doing: running        # running | in_review | completed | canceled
+      check: in_review
+      shipped: completed
+  ```
+
+  The default is the table above. A column that is not listed is not work.
+- **Assign to agent** (`delegate`, control plane only). Claims the ticket (In
+  progress, `starting`), sets its assignee to the chosen agent (the ticket's
+  assignee when none is given), and starts the session as dispatch does, with
+  the person's instruction after the first message. The folder is the one of the
+  dispatch rule that covers the ticket's project; without one the answer is
+  `no_folder`. A ticket already in progress is refused: move it to To do first.
+  A repeated command starts nothing new. Dispatch and delegation call
+  `harness::send` with the ticket as the session's parent.
 
 ## Board dispatch
 

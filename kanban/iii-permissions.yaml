@@ -11,6 +11,11 @@ rules:
   - '!kanban::question::on-ask'
   - '!kanban::question::on-ask-settled'
   - '!kanban::question::answer'
+  # The activity provider's functions are the local control plane's alone.
+  - '!kanban::activities::snapshot'
+  - '!kanban::activities::on-changed'
+  - '!kanban::activities::command'
+  - '!kanban::activities::inspect'
   # Deleting and restoring a ticket is the human's call, made from the
   # ticket screen (see skills/tickets/kanban-tickets.md). Agents move tickets.
   - '!kanban::ticket::delete'
