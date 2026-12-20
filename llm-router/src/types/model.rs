@@ -170,6 +170,16 @@ pub struct Model {
     /// Set on speech models only; see [`SpeechModel`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech: Option<SpeechModel>,
+    /// What the vendor documents this model takes, per route (README § Input
+    /// kinds). Absent, unreadable, or a route, kind or transport not listed,
+    /// is unknown: never read as support. What iii passes also depends on the
+    /// provider build's declared mappings.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::inputs::lenient_route_inputs"
+    )]
+    pub inputs: Option<BTreeMap<String, crate::types::inputs::RouteInputs>>,
 }
 
 impl Model {
