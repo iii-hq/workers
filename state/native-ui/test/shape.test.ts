@@ -133,6 +133,20 @@ describe('what a column says', () => {
     expect(t.hidden).toBe(21)
   })
 
+  it("the key column is as wide as the keys read, not a text's 180 dp, so more columns show", () => {
+    const width = (keys: string[], complete = false) => {
+      const rows = keys.map((key) => ({ key, value: { a: 1 } }))
+      const n = new Neighbours()
+      for (const r of rows) n.add(r.value, r.key)
+      return tableOf(rows, shapeOf(rows), n, null, complete).columns[0].grid.width
+    }
+    expect(width(['4823', '4822', '4801'])).toBe(96)
+    expect(width(['customer-12', 'customer-9'])).toBe(128)
+    expect(width(['session-0001-abcdef-ghijkl', 'a'])).toBe(180)
+    // The ends under its title, once all are read, fit too.
+    expect(width(['4829', '4801'], true)).toBe(112)
+  })
+
   it('a field called key or __proto__ does not take the key column', () => {
     const value = JSON.parse('{"key":"mine","__proto__":1}')
     const t = table(entries([value, value]))

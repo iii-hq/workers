@@ -240,7 +240,31 @@ export function tableOf(
   const least = entries[entries.length - 1]?.key
   // The worker sends keys in order, the greatest first, so the ends are the scope's once all are here.
   if (complete && entries.length > 1) key.summary = { kind: 'text', text: `${least} to ${greatest}` }
+  key.width = keyWidth(entries, key.summary?.text ?? '')
   return { columns: [{ field: '', grid: key, bars: [] }, ...columns], hidden: shape.fields.length - shown.length }
+}
+
+/**
+ * The key column fits the longest key read (and the ends under its title),
+ * from KEY_LEAST to a text's KEY_MOST: the contract gives a text column 180
+ * dp, and 4-digit keys beside a key's panel would hide the columns after it.
+ * The host draws keys in a monospaced face; the ends are small text.
+ */
+const KEY_LEAST = 96
+const KEY_MOST = 180
+const KEY_PAD = 32
+const KEY_CHAR = 8.5
+const SMALL_CHAR = 6.5
+
+function keyWidth(entries: readonly Entry[], ends: string): number {
+  let longest = 0
+  for (const entry of entries) {
+    // Code points, not UTF-16 units; anything past KEY_MOST is cut by the host anyway.
+    const length = entry.key.length < 64 ? [...entry.key].length : 64
+    if (length > longest) longest = length
+  }
+  const need = Math.max(KEY_PAD + longest * KEY_CHAR, KEY_PAD + [...ends].length * SMALL_CHAR)
+  return Math.min(KEY_MOST, Math.max(KEY_LEAST, Math.ceil(need / 8) * 8))
 }
 
 /** A value without fields has nothing for the columns: its key says what it is. */

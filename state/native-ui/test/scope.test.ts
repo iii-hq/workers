@@ -21,6 +21,8 @@ describe('a scope whose values look alike', () => {
       'items',
     ])
     expect(column(host, 'key').summary.text).toBe('4800 to 4829')
+    // As wide as the keys and their ends, not a text's 180 dp: more columns beside the panel.
+    expect(column(host, 'key').width).toBe(112)
     expect(column(host, 'status').summary.kind).toBe('split')
     expect(column(host, 'total')).toMatchObject({ detail: 'number', decimals: 1, summary: { kind: 'bars' } })
     expect(column(host, 'paid_at').type).toBe('time')
