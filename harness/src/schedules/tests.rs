@@ -30,6 +30,8 @@ type During = Box<dyn FnOnce(&mut World) + Send>;
 struct World {
     state: BTreeMap<(String, String), Value>,
     calls: Vec<(String, Value)>,
+    /// The metadata of each call, in the same order.
+    stamps: Vec<Value>,
     sessions: BTreeMap<String, Value>,
     /// No approval gate on the bus.
     no_gate: bool,
@@ -68,11 +70,14 @@ impl World {
         };
     }
 
-    fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
+    fn rpc(&mut self, function: &str, request: &Value) -> Result<Value, String> {
+        let (p, action) = (&request["data"], &request["action"]);
+        let stamp = &request["metadata"];
         if let Some(during) = self.during.remove(function) {
             during(self);
         }
         self.calls.push((function.into(), p.clone()));
+        self.stamps.push(stamp.clone());
         if let Some(error) = self.fail.get(function) {
             return Err(error.clone());
         }
@@ -83,6 +88,13 @@ impl World {
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
         let id = p["id"].as_str().unwrap_or_default();
+        // What cron does with an agent's call that nobody checked.
+        if CHECKED.contains(&function)
+            && !stamp["__harness_session"].is_null()
+            && stamp["__harness_schedule_checked"] != true
+        {
+            return Err("HARNESS_OUTDATED".into());
+        }
         match function {
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" | "harness::state::set" => {
@@ -306,11 +318,7 @@ impl Stack {
                     }
                     Some("invokefunction") => {
                         let function = request["function_id"].as_str().unwrap();
-                        let result = shared.lock().unwrap().rpc(
-                            function,
-                            &request["data"],
-                            &request["action"],
-                        );
+                        let result = shared.lock().unwrap().rpc(function, &request);
                         let mut reply = json!({
                             "type": "invocationresult",
                             "invocation_id": request["invocation_id"],
@@ -1335,6 +1343,39 @@ async fn a_fire_during_a_deletion_is_blocked() {
     // And for as long as it lasts.
     assert!(blocked(&stack.fire(&id).await).contains("being deleted"));
     assert!(stack.calls("jobs::sync").is_empty());
+}
+
+/// Cron refuses an agent's call that lacks the stamp: an older harness puts
+/// the session on it and checks nothing.
+#[tokio::test]
+async fn only_a_call_that_was_checked_says_so() {
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    let its = || json!({ "id": id });
+    for (function, arguments) in [
+        (UPDATE_ID, json!({ "id": id, "name": "Renamed" })),
+        (UPDATE_ID, json!({ "id": id, "target": sync() })),
+        (RESUME_ID, its()),
+        (RUN_ID, its()),
+        (GET_ID, its()),
+        ("cron::schedules::pause", its()),
+        ("cron::schedules::delete", its()),
+    ] {
+        stack.agent(function, arguments).await;
+    }
+    let world = stack.world();
+    let crons = world.calls.iter().zip(&world.stamps);
+    let mut seen = BTreeSet::new();
+    for ((function, _), stamp) in crons.filter(|((f, _), _)| f.starts_with("cron::")) {
+        let expected = if CHECKED.contains(&function.as_str()) {
+            json!({ "__harness_session": "s", "__harness_schedule_checked": true })
+        } else {
+            json!({ "__harness_session": "s" })
+        };
+        assert_eq!(*stamp, expected, "{function}");
+        seen.insert(function.clone());
+    }
+    assert_eq!(seen.len(), 7, "{seen:?}");
 }
 
 // ---- The ways around -----------------------------------------------------------

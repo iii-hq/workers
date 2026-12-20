@@ -89,8 +89,14 @@ pub(crate) async fn call(
             false,
         );
     }
-    let (result, outcome_unknown) =
-        call::invoke_target_classified(&engine, policy, function_id, None, &arguments).await;
+    let (result, outcome_unknown) = call::invoke_target_classified(
+        &engine.schedule_checked(),
+        policy,
+        function_id,
+        None,
+        &arguments,
+    )
+    .await;
     let Some(grant) = grant else {
         return (result, outcome_unknown);
     };

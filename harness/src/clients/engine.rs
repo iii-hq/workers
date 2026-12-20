@@ -110,6 +110,12 @@ impl std::fmt::Display for DispatchError {
 /// `metadata`, sees the session id.
 pub const SESSION_STAMP: &str = "__harness_session";
 
+/// Beside [`SESSION_STAMP`] on a call of `cron::schedules::create`, `update`,
+/// `resume` or `run` whose target was checked (`schedules::agent::call`). Cron
+/// refuses one of those with the session and without this: it comes from a
+/// harness that checks nothing.
+pub const SCHEDULE_CHECKED_STAMP: &str = "__harness_schedule_checked";
+
 /// The call metadata of a call made for `session_id`.
 pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
@@ -122,6 +128,8 @@ pub struct EngineClient {
     compose: ComposeScope,
     /// The session [`Self::dispatch`] calls for, stamped on each call.
     session: Option<String>,
+    /// Its calls carry [`SCHEDULE_CHECKED_STAMP`].
+    schedule_checked: bool,
 }
 
 impl EngineClient {
@@ -131,6 +139,7 @@ impl EngineClient {
             timeout_ms,
             compose: ComposeScope::from_env(),
             session: None,
+            schedule_checked: false,
         }
     }
 
@@ -138,6 +147,14 @@ impl EngineClient {
     pub fn for_session(&self, session_id: &str) -> Self {
         Self {
             session: Some(session_id.to_string()),
+            ..self.clone()
+        }
+    }
+
+    /// This client, for the one call of cron's whose target was checked.
+    pub(crate) fn schedule_checked(&self) -> Self {
+        Self {
+            schedule_checked: true,
             ..self.clone()
         }
     }
@@ -178,7 +195,11 @@ impl EngineClient {
         // Target the resolved namespace; the SDK defaults it when none is named.
         let mut request = request.namespace(target_namespace);
         if let Some(session) = &self.session {
-            request = request.metadata(session_stamp(session));
+            let mut metadata = session_stamp(session);
+            if self.schedule_checked {
+                metadata[SCHEDULE_CHECKED_STAMP] = json!(true);
+            }
+            request = request.metadata(metadata);
         }
         let call = self.iii.call(request);
         let result = match baseline {
