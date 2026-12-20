@@ -354,6 +354,12 @@ describe('examples/catalog5', () => {
     await h.select('dg-orders', h.keys('dg-orders')[0] as string)
     expect(h.prop('dg-count', 'text')).toMatch(/^120 of 500 loaded, order_\d+ picked$/)
     expect(h.findAll('dg-filter')).toEqual([])
+    await h.press('dg-none')
+    expect([h.keys('dg-orders').length, h.prop('dg-count', 'text')]).toEqual([
+      0,
+      expect.stringMatching(/^0 of 0 loaded/),
+    ])
+    await h.press('dg-none')
     await h.env({ windowClass: 'compact' })
     await h.select('dg-filter', 3)
     expect(h.prop('dg-filter', 'selected')).toBe(3)

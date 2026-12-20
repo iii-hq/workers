@@ -38,6 +38,7 @@ import {
   lanes,
   MIN,
   midnight,
+  next,
   ORDER,
   RUN_SECONDS,
   runTone,
@@ -216,7 +217,7 @@ export function TimeBoard() {
               <Divider testTag="tb-now" now zone={ZONE} />
               <ListRow
                 testTag="tb-after"
-                time={today + 15 * HOUR}
+                time={next(now, 15 * HOUR)}
                 zone={ZONE}
                 hue="green"
                 title="Back up Postgres"

@@ -13,6 +13,8 @@ export const DAY = 24 * HOUR
 /** The zone of every schedule here: its days start at `midnight(now)`, with no zone arithmetic in the script. */
 export const ZONE = 'UTC'
 export const midnight = (now: number) => now - (now % DAY)
+/** The next time it is `at` ms past midnight, today or tomorrow. */
+export const next = (now: number, at: number) => midnight(now) + at + (midnight(now) + at > now ? 0 : DAY)
 
 /** 0..1, the same for the same `i`. */
 export const noise = (i: number) => {

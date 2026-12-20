@@ -29,7 +29,7 @@ import {
   EXPIRED,
   HOUR,
   MIN,
-  midnight,
+  next,
   noise,
   pick,
   RUN_SECONDS,
@@ -197,7 +197,6 @@ const FAMILIES = [
 
 export function RowsPage() {
   const now = useNow()
-  const today = midnight(now)
   const [open, setOpen] = createSignal(true)
   const [last, setLast] = createSignal('none')
   return (
@@ -223,7 +222,7 @@ export function RowsPage() {
           <Divider testTag="rw-now" now zone={ZONE} />
           <ListRow
             testTag="rw-backup"
-            time={today + 15 * HOUR}
+            time={next(now, 15 * HOUR)}
             zone={ZONE}
             timeTone="warning"
             hue="green"
@@ -232,7 +231,7 @@ export function RowsPage() {
           />
           <ListRow
             testTag="rw-clean"
-            time={today + 15 * HOUR}
+            time={next(now, 15 * HOUR)}
             zone={ZONE}
             timeTone="warning"
             hue="purple"

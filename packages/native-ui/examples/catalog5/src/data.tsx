@@ -11,6 +11,7 @@ import {
   Flow,
   type GridColumn,
   type GridSort,
+  IconButton,
   iii,
   type JsonValue,
   Meter,
@@ -177,11 +178,12 @@ export function GridPage() {
   const [status, setStatus] = createSignal<string | null>(null)
   const [total, setTotal] = createSignal<number | null>(null)
   const [shown, setShown] = createSignal(PAGE)
+  const [none, setNone] = createSignal(false)
   const [picked, setPicked] = createSignal<string | number>()
   const found = createMemo(() => {
     const by = SORT_BY[sort().id]
     const sign = sort().dir === 'desc' ? -1 : 1
-    return all
+    return (none() ? [] : all)
       .filter((o) => status() === null || o.status === status())
       .filter((o) => total() === null || Math.floor(o.total / 90) === total())
       .sort((a, b) => (by(a) < by(b) ? -sign : by(a) > by(b) ? sign : 0))
@@ -231,7 +233,22 @@ export function GridPage() {
     { id: 'updated_at', title: 'updated_at', type: 'time' },
   ])
   return (
-    <Page title="DataGrid" subtitle={`${found().length} of ${ALL}`}>
+    <Page
+      title="DataGrid"
+      subtitle={`${found().length} of ${ALL}`}
+      actions={
+        <IconButton
+          testTag="dg-none"
+          icon="list-filter"
+          label="A filter that finds nothing"
+          active={none()}
+          onPress={() => {
+            setNone((v) => !v)
+            show()
+          }}
+        />
+      }
+    >
       <Show when={iii.env.windowClass === 'compact'}>
         <Column padding={16}>
           <Meter
