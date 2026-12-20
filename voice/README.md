@@ -508,6 +508,11 @@ speech:
   `final_models` when the router returned text. These are distinct
   provider and model ids for successful answers, so they cannot tell
   you about failed attempts or timeouts.
+- **The Voices page.** The voice page's Voices section lists the presets with
+  a Preview that reads a sample in this browser, edits a preset's voices
+  (models from `router::models::list`, voices from `router::voices::list`
+  when the router offers it, typed otherwise), its fallback and tag, assigns
+  each language its preset, and sets the default speed.
 - **Changes are live and announced.** `voice::settings::set` replaces the
   record and `voice::presets::set` / `remove` edit one preset; a write that
   changes something raises `version`, takes effect on the next call with no

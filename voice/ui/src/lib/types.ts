@@ -104,6 +104,12 @@ export type SpeakRequest = {
   text_format?: 'markdown' | 'plain'
   voice?: string
   rate_wpm?: number
+  /** Preset id from the speech settings; not together with `voice`. */
+  preset?: string
+  /** BCP-47 language of the text; picks the language's preset. */
+  language?: string
+  /** Speaking-rate multiplier, 0.25 to 4. */
+  speed?: number
 }
 
 /** Every backend returns audio to the caller; speech_id identifies the synthesis result.
@@ -114,6 +120,14 @@ export interface SpeakResponse {
   played: boolean
   audio_base64?: string
   mime?: string
+  provider?: string
+  model?: string
+  voice?: string
+  duration_secs?: number
+  /** The preset that read the text, and whether an entry failed before it answered. */
+  preset?: string
+  fell_back?: boolean
+  language?: string
 }
 
 export type SpeakStopRequest = {

@@ -1,0 +1,227 @@
+/**
+ * The speech settings record as the Voices section reads and edits it:
+ * typed wrappers over `voice::settings::*`, `voice::presets::*` and the
+ * router's voice and model lists, plus pure edits of the record so the
+ * section's controls stay thin and every rule is tested here.
+ */
+
+import type { ExtensionIii, JsonValue } from '@iii-dev/console-ui'
+import type { Option } from '../ui/option-select'
+
+export type Place = 'engine' | 'device'
+export type Fallback = 'chain' | 'fail'
+export type TagPlacement = 'clause' | 'sentence'
+
+export interface ChainEntry {
+  model: string
+  voice?: string
+  settings?: { [key: string]: JsonValue }
+  where?: Place
+}
+
+export interface Preset {
+  label?: string
+  chain: ChainEntry[]
+  fallback?: Fallback
+  tags?: { tag: string; placement: TagPlacement }
+}
+
+export interface LanguageSettings {
+  speak?: string
+  transcribe?: { live?: string; final: string; cleanup?: string }
+}
+
+export interface SpeechSettings {
+  version: number
+  speed: number
+  default_language?: string
+  languages: Record<string, LanguageSettings>
+  presets: Record<string, Preset>
+  cleanup: Record<string, JsonValue>
+  modes: JsonValue[]
+}
+
+/** One voice as `router::voices::list` describes it. */
+export interface RouterVoice {
+  provider: string
+  model: string
+  id: string
+  name: string
+  languages?: string[]
+  gender?: string
+  description?: string
+}
+
+export const SPEED_MIN = 0.25
+export const SPEED_MAX = 4
+
+export function speechSettings(iii: ExtensionIii): Promise<SpeechSettings> {
+  return iii.call<SpeechSettings>('voice::settings::get', {})
+}
+
+export function saveSpeechSettings(iii: ExtensionIii, settings: SpeechSettings): Promise<{ version: number }> {
+  return iii.call<{ version: number }>('voice::settings::set', { settings, if_version: settings.version })
+}
+
+export function savePreset(
+  iii: ExtensionIii,
+  id: string,
+  preset: Preset,
+  ifVersion: number,
+): Promise<{ version: number }> {
+  return iii.call<{ version: number }>('voice::presets::set', { id, preset, if_version: ifVersion })
+}
+
+export function removePreset(
+  iii: ExtensionIii,
+  id: string,
+  ifVersion: number,
+): Promise<{ removed: boolean; version: number }> {
+  return iii.call<{ removed: boolean; version: number }>('voice::presets::remove', { id, if_version: ifVersion })
+}
+
+/**
+ * Every voice the router's providers list, or `null` when the router has no
+ * voice list (an older router): the editor then takes a typed voice id.
+ */
+export async function routerVoices(iii: ExtensionIii): Promise<RouterVoice[] | null> {
+  try {
+    const reply = await iii.call<RouterVoice[] | { voices?: RouterVoice[] }>('router::voices::list', {})
+    return Array.isArray(reply) ? reply : (reply?.voices ?? [])
+  } catch {
+    return null
+  }
+}
+
+/** The router form of a voice's model, as chain entries name it. */
+export function voiceModel(voice: Pick<RouterVoice, 'provider' | 'model'>): string {
+  return voice.model.includes('::') ? voice.model : `${voice.provider}::${voice.model}`
+}
+
+/** The voices of one chain entry's model, its current voice kept, the provider's default first. */
+export function voiceOptions(voices: readonly RouterVoice[], model: string, current: string): Option[] {
+  const bare = model.includes('::') ? model.split('::').slice(1).join('::') : model
+  const options: Option[] = voices
+    .filter((v) => voiceModel(v) === model || v.model === bare)
+    .map((v) => ({
+      value: v.id,
+      label: v.name || v.id,
+      description:
+        [v.gender, v.languages?.slice(0, 3).join(', '), v.description].filter(Boolean).join(' · ') || undefined,
+    }))
+  if (current && !options.some((o) => o.value === current)) options.push({ value: current, label: current })
+  options.unshift({ value: '', label: 'Provider default', description: 'The voice the provider picks' })
+  return options
+}
+
+/** A new preset id from its name: lower-case words joined by `-`, unique among `taken`. */
+export function presetIdFrom(label: string, taken: readonly string[]): string {
+  const base =
+    label
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 56) || 'preset'
+  let id = base
+  for (let n = 2; taken.includes(id); n += 1) id = `${base}-${n}`
+  return id
+}
+
+export function presetName(id: string, preset: Preset): string {
+  return preset.label?.trim() || id
+}
+
+/** `model · voice → model · voice`, device-only entries marked. */
+export function chainSummary(preset: Preset): string {
+  return preset.chain
+    .map((e) => `${e.model}${e.voice ? ` · ${e.voice}` : ''}${e.where === 'device' ? ' (device)' : ''}`)
+    .join(' → ')
+}
+
+export function languagesUsing(settings: SpeechSettings, presetId: string): string[] {
+  return Object.entries(settings.languages)
+    .filter(([, language]) => language.speak === presetId)
+    .map(([tag]) => tag)
+}
+
+/** A BCP-47-shaped tag such as `en` or `de-CH`. */
+export function isLanguageTag(tag: string): boolean {
+  return /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag)
+}
+
+export function languageName(tag: string): string {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag) ?? tag
+  } catch {
+    return tag
+  }
+}
+
+/** The record with `tag` read by `presetId`; `''` leaves the language without a preset. */
+export function withLanguagePreset(settings: SpeechSettings, tag: string, presetId: string): SpeechSettings {
+  const current = { ...(settings.languages[tag] ?? {}) }
+  if (presetId) current.speak = presetId
+  else delete current.speak
+  return { ...settings, languages: { ...settings.languages, [tag]: current } }
+}
+
+export function withLanguage(settings: SpeechSettings, tag: string): SpeechSettings {
+  if (settings.languages[tag]) return settings
+  return { ...settings, languages: { ...settings.languages, [tag]: {} } }
+}
+
+/** The record without `tag`; the default language goes with it. */
+export function withoutLanguage(settings: SpeechSettings, tag: string): SpeechSettings {
+  const languages = { ...settings.languages }
+  delete languages[tag]
+  const next: SpeechSettings = { ...settings, languages }
+  if (next.default_language === tag) delete next.default_language
+  return next
+}
+
+export function withDefaultLanguage(settings: SpeechSettings, tag: string): SpeechSettings {
+  const next: SpeechSettings = { ...settings }
+  if (tag) next.default_language = tag
+  else delete next.default_language
+  return next
+}
+
+/** A speed the worker accepts, or `null`. */
+export function parseSpeed(raw: string): number | null {
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= SPEED_MIN && value <= SPEED_MAX ? value : null
+}
+
+/** Move one chain entry up (`-1`) or down (`1`); out of range leaves the chain as it is. */
+export function moveEntry(chain: readonly ChainEntry[], index: number, delta: -1 | 1): ChainEntry[] {
+  const target = index + delta
+  if (target < 0 || target >= chain.length) return [...chain]
+  const next = [...chain]
+  ;[next[index], next[target]] = [next[target], next[index]]
+  return next
+}
+
+/** A preset as it is saved: trimmed text, empty optional fields left out. */
+export function cleanPreset(preset: Preset): Preset {
+  const chain = preset.chain.map((entry) => {
+    const next: ChainEntry = { model: entry.model.trim() }
+    if (entry.voice?.trim()) next.voice = entry.voice.trim()
+    if (entry.settings && Object.keys(entry.settings).length > 0) next.settings = entry.settings
+    if (entry.where) next.where = entry.where
+    return next
+  })
+  const next: Preset = { chain, fallback: preset.fallback ?? 'chain' }
+  if (preset.label?.trim()) next.label = preset.label.trim()
+  if (preset.tags?.tag.trim()) next.tags = { tag: preset.tags.tag.trim(), placement: preset.tags.placement }
+  return next
+}
+
+/** Why the draft cannot be saved yet, or `null`. */
+export function presetProblem(id: string, preset: Preset): string | null {
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) return 'The id takes 1 to 64 letters, digits, -, _ or .'
+  if (preset.chain.length === 0) return 'Add at least one voice.'
+  if (preset.chain.some((entry) => !entry.model.trim())) return 'Every voice needs a model.'
+  return null
+}

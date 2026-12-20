@@ -1,0 +1,415 @@
+/**
+ * The Voices section: the speech settings record every caller of
+ * `voice::speak` reads. Presets name voices as chains of router models and
+ * voices; each language reads with one preset; the default speed applies to
+ * every call that names none. Every write goes through `voice::settings::*`
+ * or `voice::presets::*` against the version this page read, so a change
+ * made elsewhere meanwhile is refused instead of overwritten.
+ */
+
+import { ConfirmDialog, type Host, ShadcnButton, ShadcnInput, StatusPanel } from '@iii-dev/console-ui'
+import { errorMessage } from '@iii-dev/console-ui/format'
+import { Pencil, Plus, Square, Trash2, Volume2 } from '@iii-workers/icons'
+import { useCallback, useEffect, useState } from 'react'
+import { speak } from '../lib/client'
+import { useBrowserPlayback } from '../lib/playback'
+import { useRouterSpeechModels } from '../lib/router'
+import {
+  chainSummary,
+  isLanguageTag,
+  languageName,
+  languagesUsing,
+  type Preset,
+  parseSpeed,
+  presetName,
+  type RouterVoice,
+  removePreset,
+  routerVoices,
+  SPEED_MAX,
+  SPEED_MIN,
+  type SpeechSettings,
+  savePreset,
+  saveSpeechSettings,
+  speechSettings,
+  withDefaultLanguage,
+  withLanguage,
+  withLanguagePreset,
+  withoutLanguage,
+} from '../lib/speech-settings'
+import { StatusBadge } from '../ui/status'
+import { OptionSelect } from '../ui/option-select'
+import type { Notice } from './Overview'
+import { Fact, Facts, LoadingRows, PanelEmpty, SectionCard } from './shared'
+import { PresetEditor } from './PresetEditor'
+
+const SAMPLE = 'The build finished. Three tests failed in the billing module; the rest passed.'
+
+type Editing = { id: string | null; preset: Preset } | null
+
+export function VoicesSection({ host, onNotice }: { host: Host; onNotice: (notice: Notice) => void }) {
+  const [settings, setSettings] = useState<SpeechSettings | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [voices, setVoices] = useState<RouterVoice[] | null>(null)
+  const [editing, setEditing] = useState<Editing>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [sample, setSample] = useState(SAMPLE)
+  const [previewing, setPreviewing] = useState<string | null>(null)
+  const [newLanguage, setNewLanguage] = useState('')
+  const [speed, setSpeed] = useState('')
+  const { models } = useRouterSpeechModels(host.iii, 'tts', true)
+  const playback = useBrowserPlayback()
+
+  const load = useCallback(async () => {
+    try {
+      const next = await speechSettings(host.iii)
+      setSettings(next)
+      setSpeed(String(next.speed))
+      setLoadError(null)
+    } catch (err) {
+      setLoadError(errorMessage(err))
+    }
+  }, [host])
+
+  useEffect(() => {
+    void load()
+    void routerVoices(host.iii).then(setVoices)
+  }, [host, load])
+
+  // Every write reads the record again, also after a refused write, so the
+  // page never edits a stale copy.
+  const write = async (work: Promise<unknown>, done: string) => {
+    setBusy(true)
+    onNotice(null)
+    try {
+      await work
+      onNotice({ kind: 'success', text: done })
+      return true
+    } catch (err) {
+      onNotice({ kind: 'error', text: errorMessage(err) })
+      return false
+    } finally {
+      setBusy(false)
+      await load()
+    }
+  }
+
+  if (!settings) {
+    return loadError ? (
+      <StatusPanel variant="alert" headline="voice::settings::get failed" detail={loadError} />
+    ) : (
+      <LoadingRows rows={3} />
+    )
+  }
+
+  const presetIds = Object.keys(settings.presets)
+  const presetOptions = [
+    { value: '', label: 'No preset', description: 'Read on the configured read-aloud engine' },
+    ...presetIds.map((id) => ({ value: id, label: presetName(id, settings.presets[id]), description: id })),
+  ]
+  const languages = Object.keys(settings.languages)
+  const speedValue = parseSpeed(speed)
+
+  const preview = (id: string) => {
+    if (previewing === id && playback.state.phase !== 'idle' && playback.state.phase !== 'error') {
+      playback.stop()
+      setPreviewing(null)
+      return
+    }
+    setPreviewing(id)
+    void playback.play(() => speak(host.iii, { text: sample, text_format: 'plain', preset: id }))
+  }
+
+  const saveRecord = (next: SpeechSettings, done: string) => write(saveSpeechSettings(host.iii, next), done)
+
+  if (editing) {
+    return (
+      <PresetEditor
+        id={editing.id}
+        preset={editing.preset}
+        takenIds={presetIds}
+        models={models}
+        voices={voices}
+        busy={busy}
+        onCancel={() => setEditing(null)}
+        onSave={(id, preset) =>
+          void write(savePreset(host.iii, id, preset, settings.version), `${presetName(id, preset)} is saved.`).then(
+            (saved) => {
+              if (saved) setEditing(null)
+            },
+          )
+        }
+      />
+    )
+  }
+
+  return (
+    <>
+      <SectionCard
+        title="Presets"
+        description="Named voices. Each tries its voices in order through the router."
+        actions={
+          <ShadcnButton onClick={() => setEditing({ id: null, preset: { chain: [{ model: '' }], fallback: 'chain' } })}>
+            <Plus /> New preset
+          </ShadcnButton>
+        }
+      >
+        {presetIds.length === 0 ? (
+          <PanelEmpty
+            title="No presets yet"
+            description="Without presets, read aloud uses the configured engine as before."
+          />
+        ) : (
+          <>
+            <Facts>
+              <Fact label="Preview text" hint="What Preview reads." stack>
+                <ShadcnInput
+                  aria-label="Preview text"
+                  value={sample}
+                  onChange={(event) => setSample(event.target.value)}
+                />
+              </Fact>
+            </Facts>
+            <ul className="voice-model-list" aria-label="Presets">
+              {presetIds.map((id) => {
+                const preset = settings.presets[id]
+                const reads = languagesUsing(settings, id)
+                const playing =
+                  previewing === id && (playback.state.phase === 'loading' || playback.state.phase === 'speaking')
+                return (
+                  <li key={id} className="voice-model-row">
+                    <div className="voice-model-main">
+                      <span className="voice-choice">
+                        <span className="voice-row-label">{presetName(id, preset)}</span>
+                        {reads.length > 0 ? (
+                          <StatusBadge tone="ok">Reads {reads.map(languageName).join(', ')}</StatusBadge>
+                        ) : null}
+                        {preset.fallback === 'fail' ? <StatusBadge tone="off">Never falls back</StatusBadge> : null}
+                      </span>
+                      <span className="voice-row-hint">{chainSummary(preset)}</span>
+                      <span className="voice-row-hint">
+                        <span className="voice-mono">{id}</span>
+                        {preset.tags ? ` · ${preset.tags.tag} before each ${preset.tags.placement}` : ''}
+                      </span>
+                      {previewing === id && playback.state.phase === 'error' ? (
+                        <span className="voice-row-hint" role="alert">
+                          {playback.state.message}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="voice-model-actions">
+                      <ShadcnButton
+                        size="sm"
+                        variant="secondary"
+                        aria-label={`${playing ? 'Stop' : 'Preview'} ${presetName(id, preset)}`}
+                        disabled={!sample.trim()}
+                        onClick={() => preview(id)}
+                      >
+                        {playing ? <Square /> : <Volume2 />}
+                        {playing ? 'Stop' : 'Preview'}
+                      </ShadcnButton>
+                      <ShadcnButton
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Edit ${presetName(id, preset)}`}
+                        disabled={busy}
+                        onClick={() => setEditing({ id, preset })}
+                      >
+                        <Pencil /> Edit
+                      </ShadcnButton>
+                      <ShadcnButton
+                        size="sm"
+                        variant="ghost"
+                        className="voice-model-remove"
+                        aria-label={`Remove ${presetName(id, preset)}`}
+                        disabled={busy || reads.length > 0}
+                        title={reads.length > 0 ? 'Assign its languages another preset first' : undefined}
+                        onClick={() => setRemoving(id)}
+                      >
+                        <Trash2 /> Remove
+                      </ShadcnButton>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </>
+        )}
+      </SectionCard>
+
+      <SectionCard title="Languages" description="The preset that reads each language. Text without one is detected.">
+        {languages.length === 0 ? (
+          <PanelEmpty title="No languages yet" description="Add a language to give it a preset." />
+        ) : (
+          <Facts>
+            {languages.map((tag) => {
+              const language = settings.languages[tag]
+              const transcribe = language.transcribe
+              return (
+                <Fact
+                  key={tag}
+                  label={languageName(tag)}
+                  hint={
+                    <>
+                      <span className="voice-mono">{tag}</span>
+                      {' · '}
+                      {transcribe ? `transcribed by ${transcribe.final}` : 'transcription model not set'}
+                    </>
+                  }
+                >
+                  <span className="voice-choice">
+                    <OptionSelect
+                      aria-label={`Preset for ${languageName(tag)}`}
+                      value={language.speak ?? ''}
+                      options={presetOptions}
+                      disabled={busy}
+                      onChange={(id) =>
+                        void saveRecord(
+                          withLanguagePreset(settings, tag, id),
+                          id
+                            ? `${languageName(tag)} reads with ${presetName(id, settings.presets[id])}.`
+                            : `${languageName(tag)} has no preset.`,
+                        )
+                      }
+                    />
+                    <ShadcnButton
+                      size="icon-sm"
+                      variant="ghost"
+                      className="voice-model-remove"
+                      aria-label={`Remove ${languageName(tag)}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void saveRecord(withoutLanguage(settings, tag), `${languageName(tag)} is removed.`)
+                      }
+                    >
+                      <Trash2 />
+                    </ShadcnButton>
+                  </span>
+                </Fact>
+              )
+            })}
+          </Facts>
+        )}
+        <Facts>
+          <Fact label="Add a language" hint="A BCP-47 tag such as en, de or pt-BR.">
+            <form
+              className="voice-inline-actions"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const tag = newLanguage.trim()
+                if (!isLanguageTag(tag) || settings.languages[tag]) return
+                void saveRecord(withLanguage(settings, tag), `${languageName(tag)} is added.`).then((saved) => {
+                  if (saved) setNewLanguage('')
+                })
+              }}
+            >
+              <ShadcnInput
+                className="voice-tag-input"
+                aria-label="Language tag"
+                value={newLanguage}
+                onChange={(event) => setNewLanguage(event.target.value)}
+                placeholder="de"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <ShadcnButton
+                type="submit"
+                variant="secondary"
+                disabled={busy || !isLanguageTag(newLanguage.trim()) || Boolean(settings.languages[newLanguage.trim()])}
+              >
+                <Plus /> Add
+              </ShadcnButton>
+            </form>
+          </Fact>
+          <Fact label="When the language is unclear" hint="The language assumed for text with no sign of its own.">
+            <OptionSelect
+              aria-label="Default language"
+              value={settings.default_language ?? ''}
+              options={[
+                { value: '', label: 'Use the configured engine' },
+                ...languages.map((tag) => ({ value: tag, label: languageName(tag), description: tag })),
+              ]}
+              disabled={busy || languages.length === 0}
+              onChange={(tag) =>
+                void saveRecord(
+                  withDefaultLanguage(settings, tag),
+                  tag ? `Unclear text is read as ${languageName(tag)}.` : 'Unclear text uses the configured engine.',
+                )
+              }
+            />
+          </Fact>
+        </Facts>
+      </SectionCard>
+
+      <SectionCard title="Defaults">
+        <Facts>
+          <Fact
+            label="Speed"
+            hint={`From ${SPEED_MIN} to ${SPEED_MAX}; 1 is each voice's own pace. A call may ask for its own.`}
+          >
+            <form
+              className="voice-inline-actions"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (speedValue !== null && speedValue !== settings.speed)
+                  void saveRecord({ ...settings, speed: speedValue }, `Voices read at ${speedValue}×.`)
+              }}
+            >
+              <ShadcnInput
+                className="voice-tag-input"
+                aria-label="Default speed"
+                type="number"
+                inputMode="decimal"
+                min={SPEED_MIN}
+                max={SPEED_MAX}
+                step={0.05}
+                value={speed}
+                aria-invalid={speedValue === null || undefined}
+                onChange={(event) => setSpeed(event.target.value)}
+              />
+              <ShadcnButton
+                type="submit"
+                variant="secondary"
+                disabled={busy || speedValue === null || speedValue === settings.speed}
+              >
+                Save
+              </ShadcnButton>
+            </form>
+          </Fact>
+          <Fact label="Clean-up profiles" hint="For dictation clients.">
+            <span className="voice-row-value">
+              {Object.keys(settings.cleanup).length > 0 ? `${Object.keys(settings.cleanup).length} set` : 'Not set'}
+            </span>
+          </Fact>
+          <Fact label="Dictation modes" hint="Per app or site, for dictation clients.">
+            <span className="voice-row-value">
+              {settings.modes.length > 0 ? `${settings.modes.length} set` : 'Not set'}
+            </span>
+          </Fact>
+          <Fact label="Version" hint="Raised by every change; devices refresh when it moves.">
+            <span className="voice-mono voice-row-value">{settings.version}</span>
+          </Fact>
+        </Facts>
+      </SectionCard>
+
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null)
+        }}
+        title={
+          removing ? `Remove ${presetName(removing, settings.presets[removing] ?? { chain: [] })}?` : 'Remove preset?'
+        }
+        description="Callers that name this preset will get an error. This cannot be undone."
+        confirmLabel="Remove"
+        tone="danger"
+        onConfirm={async () => {
+          if (!removing) return
+          const id = removing
+          const ok = await write(removePreset(host.iii, id, settings.version), 'The preset is removed.')
+          if (ok) setRemoving(null)
+        }}
+      />
+    </>
+  )
+}

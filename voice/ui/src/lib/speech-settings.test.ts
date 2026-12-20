@@ -1,0 +1,145 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { ExtensionIii } from '@iii-dev/console-ui'
+import {
+  chainSummary,
+  cleanPreset,
+  isLanguageTag,
+  languagesUsing,
+  moveEntry,
+  parseSpeed,
+  presetIdFrom,
+  presetProblem,
+  routerVoices,
+  savePreset,
+  type SpeechSettings,
+  voiceOptions,
+  withDefaultLanguage,
+  withLanguage,
+  withLanguagePreset,
+  withoutLanguage,
+} from './speech-settings'
+
+const settings: SpeechSettings = {
+  version: 4,
+  speed: 1,
+  default_language: 'de',
+  languages: { en: { speak: 'english' }, de: { speak: 'deutsch', transcribe: { final: 'scribe' } } },
+  presets: {
+    english: {
+      label: 'English',
+      chain: [
+        { model: 'edge::edge', voice: 'Andrew' },
+        { model: 'say', where: 'device' },
+      ],
+    },
+    deutsch: { chain: [{ model: 'elevenlabs::eleven_v3' }], fallback: 'fail' },
+  },
+  cleanup: {},
+  modes: [],
+}
+
+const voices = [
+  { provider: 'edge', model: 'edge', id: 'Andrew', name: 'Andrew', gender: 'male', languages: ['en-US'] },
+  { provider: 'edge', model: 'edge', id: 'Katja', name: 'Katja', languages: ['de-DE'] },
+  { provider: 'elevenlabs', model: 'eleven_v3', id: 'v1', name: 'Rachel' },
+]
+
+describe('speech settings edits', () => {
+  it('assigns and clears a language preset without touching the rest', () => {
+    const next = withLanguagePreset(settings, 'de', 'english')
+    expect(next.languages.de).toEqual({ speak: 'english', transcribe: { final: 'scribe' } })
+    expect(withLanguagePreset(next, 'de', '').languages.de).toEqual({ transcribe: { final: 'scribe' } })
+    expect(settings.languages.de.speak).toBe('deutsch')
+  })
+
+  it('adds and removes languages, and the default goes with its language', () => {
+    expect(withLanguage(settings, 'fr').languages.fr).toEqual({})
+    expect(withLanguage(settings, 'en')).toBe(settings)
+    const without = withoutLanguage(settings, 'de')
+    expect(Object.keys(without.languages)).toEqual(['en'])
+    expect(without.default_language).toBeUndefined()
+    expect(withDefaultLanguage(settings, '').default_language).toBeUndefined()
+    expect(withDefaultLanguage(settings, 'en').default_language).toBe('en')
+  })
+
+  it('lists the languages a preset reads', () => {
+    expect(languagesUsing(settings, 'english')).toEqual(['en'])
+    expect(languagesUsing(settings, 'none')).toEqual([])
+  })
+
+  it('reads speeds only inside the range', () => {
+    expect(parseSpeed('1.25')).toBe(1.25)
+    expect(parseSpeed('0.2')).toBeNull()
+    expect(parseSpeed('5')).toBeNull()
+    expect(parseSpeed('fast')).toBeNull()
+  })
+
+  it('checks language tags', () => {
+    expect(isLanguageTag('de-CH')).toBe(true)
+    expect(isLanguageTag('en')).toBe(true)
+    expect(isLanguageTag('english!')).toBe(false)
+    expect(isLanguageTag('')).toBe(false)
+  })
+})
+
+describe('presets', () => {
+  it('makes a unique id from a name', () => {
+    expect(presetIdFrom('Morning briefing (DE)', [])).toBe('morning-briefing-de')
+    expect(presetIdFrom('Énglish', ['english'])).toBe('english-2')
+    expect(presetIdFrom('!!!', [])).toBe('preset')
+  })
+
+  it('summarises a chain', () => {
+    expect(chainSummary(settings.presets.english)).toBe('edge::edge · Andrew → say (device)')
+  })
+
+  it('moves entries within the chain only', () => {
+    const chain = settings.presets.english.chain
+    expect(moveEntry(chain, 1, -1).map((e) => e.model)).toEqual(['say', 'edge::edge'])
+    expect(moveEntry(chain, 0, -1).map((e) => e.model)).toEqual(['edge::edge', 'say'])
+  })
+
+  it('saves trimmed presets and keeps provider settings', () => {
+    expect(
+      cleanPreset({
+        label: '  ',
+        chain: [{ model: ' edge::edge ', voice: ' ', settings: { stability: 1 } }],
+        tags: { tag: ' ', placement: 'clause' },
+      }),
+    ).toEqual({ chain: [{ model: 'edge::edge', settings: { stability: 1 } }], fallback: 'chain' })
+  })
+
+  it('names what keeps a draft from saving', () => {
+    expect(presetProblem('ok', { chain: [{ model: 'm' }] })).toBeNull()
+    expect(presetProblem('has space', { chain: [{ model: 'm' }] })).toContain('id')
+    expect(presetProblem('ok', { chain: [] })).toContain('at least one')
+    expect(presetProblem('ok', { chain: [{ model: ' ' }] })).toContain('model')
+  })
+
+  it('writes a preset against the version it read', async () => {
+    const call = vi.fn().mockResolvedValue({ version: 5 })
+    await savePreset({ call } as unknown as ExtensionIii, 'english', settings.presets.english, 4)
+    expect(call).toHaveBeenCalledWith('voice::presets::set', {
+      id: 'english',
+      preset: settings.presets.english,
+      if_version: 4,
+    })
+  })
+})
+
+describe('router voices', () => {
+  it('offers the voices of the entry model, its current voice and the provider default', () => {
+    expect(voiceOptions(voices, 'edge::edge', '').map((o) => o.value)).toEqual(['', 'Andrew', 'Katja'])
+    expect(voiceOptions(voices, 'eleven_v3', 'custom').map((o) => o.value)).toEqual(['', 'v1', 'custom'])
+    expect(voiceOptions(voices, 'edge::edge', '')[1].description).toBe('male · en-US')
+  })
+
+  it('reads either reply shape and says when the router has no voice list', async () => {
+    const list = vi.fn().mockResolvedValue(voices)
+    expect(await routerVoices({ call: list } as unknown as ExtensionIii)).toHaveLength(3)
+    const wrapped = vi.fn().mockResolvedValue({ voices: voices.slice(0, 1) })
+    expect(await routerVoices({ call: wrapped } as unknown as ExtensionIii)).toHaveLength(1)
+    const missing = vi.fn().mockRejectedValue(new Error('function_not_found'))
+    expect(await routerVoices({ call: missing } as unknown as ExtensionIii)).toBeNull()
+  })
+})

@@ -1,6 +1,6 @@
 /**
  * The voice page (page `voice`): the standard page chrome with a section
- * sidebar (Setup, Overview, Dictate, Transcribe, Models, Read aloud) over one
+ * sidebar (Setup, Overview, Dictate, Transcribe, Models, Read aloud, Voices) over one
  * `voice::doctor` snapshot that every section reads. The header refreshes
  * the snapshot; notices and errors land as status panels above the section.
  * A palette command's `panelContext` (`{ action: 'dictate' | 'transcribe' }`)
@@ -21,7 +21,17 @@ import {
   WorkerConfigurationDialog,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Activity, AudioLines, FileMusic, Layers, type LucideIcon, Mic, RefreshCw, Volume2 } from '@iii-workers/icons'
+import {
+  Activity,
+  AudioLines,
+  FileMusic,
+  Layers,
+  type LucideIcon,
+  Mic,
+  RefreshCw,
+  UserRound,
+  Volume2,
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
@@ -39,8 +49,9 @@ import { SectionNav } from '../ui/section-nav'
 import { SetupSection } from './SetupSection'
 import { LoadingRows } from './shared'
 import { TranscribeSection } from './TranscribeSection'
+import { VoicesSection } from './VoicesSection'
 
-type SectionId = 'overview' | 'setup' | 'dictate' | 'transcribe' | 'models' | 'speak'
+type SectionId = 'overview' | 'setup' | 'dictate' | 'transcribe' | 'models' | 'speak' | 'voices'
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'setup', label: 'Setup', icon: AudioLines },
@@ -49,6 +60,7 @@ const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'transcribe', label: 'Transcribe', icon: FileMusic },
   { id: 'models', label: 'Models', icon: Layers },
   { id: 'speak', label: 'Read aloud', icon: Volume2 },
+  { id: 'voices', label: 'Voices', icon: UserRound },
 ]
 
 export function VoicePage({
@@ -226,6 +238,8 @@ export function VoicePage({
         )
       case 'speak':
         return <ReadAloudSection host={host} report={report} />
+      case 'voices':
+        return <VoicesSection host={host} onNotice={setNotice} />
       default:
         return null
     }
