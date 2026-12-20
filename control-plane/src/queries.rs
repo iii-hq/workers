@@ -274,12 +274,18 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 fn with_channels(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Result<()> {
     let id = item["id"].as_str().unwrap_or_default().to_owned();
     let mut statement = conn.prepare(
-        "SELECT channel, state, at FROM channel_deliveries
+        "SELECT channel, state, at,
+                (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'channel_refused:' || channel || ':' || item_ref)
+         FROM channel_deliveries
          WHERE item_id = ?1 AND state IN ('sent', 'failed', 'withdrawn') ORDER BY at, channel",
     )?;
     let deliveries = statement
         .query_map([&id], |r| {
-            Ok(json!({ "channel": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)? }))
+            let mut delivery = json!({ "channel": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)? });
+            if let Some(refused_at) = r.get::<_, Option<i64>>(3)? {
+                delivery["refused_at"] = json!(refused_at);
+            }
+            Ok(delivery)
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     item["deliveries"] = Value::Array(deliveries);
@@ -288,6 +294,22 @@ fn with_channels(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Res
             .as_str()
             .map(str::to_owned)
     {
+        // The account the answer came from stays on this machine.
+        let account = item["resolved_by"]["actor"]["person"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                conn.query_row(
+                    "SELECT label FROM channel_bindings WHERE channel = ?1",
+                    [&channel],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .ok()
+                .flatten()
+            });
+        if let Some(account) = account {
+            item["resolved_by"]["account"] = Value::String(account);
+        }
         item["resolved_by"]["channel"] = Value::String(channel);
     }
     Ok(())

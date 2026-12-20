@@ -115,7 +115,7 @@ fn channel_refusal(id: &str, channel: &crate::config::ChannelSettings) -> Option
         .find(|k| !crate::channels::KINDS.contains(&k.as_str()))
         .map(|k| {
             format!(
-                "`channels.{id}.kinds` has `{k}`: a channel receives `approval`, `question`, `action_required`, `failure` or `orphan`."
+                "`channels.{id}.kinds` has `{k}`: a channel receives `approval`, `question`, `failure`, `terminal_wait` or `orphan`."
             )
         })
 }

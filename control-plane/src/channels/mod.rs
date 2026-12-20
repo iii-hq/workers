@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use iii_activity::channel::{
-    ChannelManifest, ChannelReply, DeliverRequest, DeliverResponse, DeliverTo, PairRequest,
-    PairResponse, ReplyInput, ReplyResponse, WithdrawRequest,
+    ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest,
+    DeliverResponse, DeliverTo, PairRequest, PairResponse, ReplyInput, ReplyResponse,
+    StatusRequest, StatusResponse, WithdrawRequest,
 };
 use iii_activity::{Actor, AttentionAction, Authority, CallerCheck, Origin, now_ms};
 use iii_sdk::{CallRequest, Error, IIIClient};
@@ -29,13 +30,7 @@ use crate::functions::{db, register_async, remote};
 use crate::types::AttentionRespondRequest;
 
 /// The kinds of item a channel may receive.
-pub const KINDS: [&str; 5] = [
-    "approval",
-    "question",
-    "action_required",
-    "failure",
-    "orphan",
-];
+pub const KINDS: [&str; 5] = ["approval", "question", "failure", "terminal_wait", "orphan"];
 
 /// The items whose state changed since the channels last looked, the open
 /// pairing codes and the caller checks.
@@ -46,6 +41,9 @@ pub struct State {
     codes: pairing::Codes,
     checks: Mutex<HashMap<String, Arc<CallerCheck>>>,
     setting: tokio::sync::Mutex<()>,
+    /// What the person answered in a channel, until the item's withdrawal says
+    /// it (memory only: the text never reaches the database).
+    answers: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl State {
@@ -180,7 +178,7 @@ pub struct ChannelsSetRequest {
     pub enabled: Option<bool>,
     /// `notify` or `answer`.
     pub level: Option<String>,
-    /// Within `approval`, `question`, `action_required`, `failure`, `orphan`.
+    /// Within `approval`, `question`, `failure`, `terminal_wait`, `orphan`.
     pub kinds: Option<Vec<String>>,
 }
 
@@ -212,6 +210,12 @@ pub struct ChannelRow {
     pub kinds: Vec<String>,
     pub paired: Option<ChannelPaired>,
     pub last_delivery: Option<ChannelLastDelivery>,
+    /// `not_set_up`, `not_linked`, `on`, `off`, `error` or `disconnected`.
+    pub state: String,
+    /// The workspace or account the channel sends from, when its worker says.
+    pub account: Option<String>,
+    /// The messaging window, when the platform has one.
+    pub window: Option<ChannelWindow>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -274,26 +278,82 @@ async fn rows(ctx: &Ctx) -> Result<ChannelsResponse, Error> {
     ids.extend(bindings.keys().cloned());
     let mut bindings = bindings;
     let mut last = last;
-    let channels = ids
-        .into_iter()
-        .map(|channel| {
-            let manifest = found.iter().find(|f| f.manifest.channel == channel);
-            let setting = settings.get(&channel).cloned().unwrap_or_default();
-            ChannelRow {
-                label: manifest
-                    .map(|f| f.manifest.label.clone())
-                    .unwrap_or_else(|| channel.clone()),
-                found: manifest.is_some(),
-                enabled: setting.enabled,
-                level: setting.level,
-                kinds: setting.kinds,
-                paired: bindings.remove(&channel),
-                last_delivery: last.remove(&channel),
-                channel,
+    let mut channels = Vec::new();
+    for channel in ids {
+        let manifest = found.iter().find(|f| f.manifest.channel == channel);
+        let setting = settings.get(&channel).cloned().unwrap_or_default();
+        let status = match manifest {
+            Some(found) => status_of(ctx, found).await,
+            None => Status::Gone,
+        };
+        let paired = bindings.remove(&channel);
+        let last_delivery = last.remove(&channel);
+        let (state, account, window) = match status {
+            Status::Gone | Status::Failed => ("disconnected", None, None),
+            Status::NotReady => ("not_set_up", None, None),
+            Status::Ready(account, window) | Status::Unknown(account, window) => {
+                let state = if paired.is_none() {
+                    "not_linked"
+                } else if last_delivery.as_ref().is_some_and(|d| d.state == "failed") {
+                    "error"
+                } else if setting.enabled {
+                    "on"
+                } else {
+                    "off"
+                };
+                (state, account, window)
             }
-        })
-        .collect();
+        };
+        channels.push(ChannelRow {
+            label: manifest
+                .map(|f| f.manifest.label.clone())
+                .unwrap_or_else(|| channel.clone()),
+            found: manifest.is_some(),
+            enabled: setting.enabled,
+            level: setting.level,
+            kinds: setting.kinds,
+            paired,
+            last_delivery,
+            state: state.into(),
+            account,
+            window,
+            channel,
+        });
+    }
     Ok(ChannelsResponse { channels })
+}
+
+/// What a channel's optional `status` function says.
+enum Status {
+    /// The channel's worker is not connected.
+    Gone,
+    /// It has a status function and the call failed or timed out.
+    Failed,
+    /// Configured: not yet.
+    NotReady,
+    Ready(Option<String>, Option<ChannelWindow>),
+    /// No status function: only what this machine knows.
+    Unknown(Option<String>, Option<ChannelWindow>),
+}
+
+async fn status_of(ctx: &Ctx, found: &Found) -> Status {
+    let Some(function) = &found.manifest.status else {
+        return Status::Unknown(None, None);
+    };
+    let answer = call_channel_within(ctx, found, function, &StatusRequest {}, 1_000)
+        .await
+        .and_then(|v| {
+            serde_json::from_value::<StatusResponse>(v).map_err(|e| Error::Remote {
+                code: "invalid_response".into(),
+                message: e.to_string(),
+                stacktrace: None,
+            })
+        });
+    match answer {
+        Ok(status) if status.ready => Status::Ready(status.account, status.window),
+        Ok(_) => Status::NotReady,
+        Err(_) => Status::Failed,
+    }
 }
 
 async fn list(ctx: &Ctx) -> Result<ChannelsResponse, Error> {
@@ -350,6 +410,75 @@ async fn pair_start(ctx: &Ctx, request: ChannelRequest) -> Result<PairStartRespo
     }
     let (code, expires_at) = ctx.channels.codes.start(&request.channel, now_ms());
     Ok(PairStartResponse { code, expires_at })
+}
+
+/// "Send a test": a notice of kind `test` to the paired sender. Nothing is
+/// recorded and no item is made.
+async fn test(ctx: &Ctx, request: ChannelRequest) -> Result<DeliverResponse, Error> {
+    person_only()?;
+    let Some(found) = find(ctx, &request.channel).await else {
+        return Err(remote(
+            "not_found",
+            format!(
+                "No channel {} is connected. Start its worker and try again.",
+                request.channel
+            ),
+        ));
+    };
+    let sender: Option<String> = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT sender_id FROM channel_bindings WHERE channel = ?1",
+                [&request.channel],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .map_err(db)?;
+    let Some(sender_id) = sender else {
+        return Ok(DeliverResponse {
+            delivered: false,
+            reason: Some("not_paired".into()),
+        });
+    };
+    let item = ChannelItem {
+        contract: iii_activity::channel::CHANNEL_CONTRACT,
+        item_ref: pairing::new_item_ref(),
+        machine: crate::federation::machine_name(&ctx.store),
+        project: None,
+        kind: "test".into(),
+        severity: "info".into(),
+        who: "iii".into(),
+        function_id: None,
+        question: None,
+        actions: Vec::<ChannelAction>::new(),
+        created_at: now_ms(),
+    };
+    let answer = call_channel(
+        ctx,
+        &found,
+        &found.manifest.deliver,
+        &DeliverRequest {
+            item,
+            to: DeliverTo { sender_id },
+        },
+    )
+    .await
+    .and_then(|v| {
+        serde_json::from_value::<DeliverResponse>(v).map_err(|e| Error::Remote {
+            code: "invalid_response".into(),
+            message: e.to_string(),
+            stacktrace: None,
+        })
+    });
+    Ok(match answer {
+        Ok(done) => done,
+        Err(error) => DeliverResponse {
+            delivered: false,
+            reason: Some(error.to_string().chars().take(200).collect()),
+        },
+    })
 }
 
 async fn unpair(ctx: &Ctx, request: ChannelRequest) -> Result<UnpairResponse, Error> {
@@ -413,6 +542,25 @@ fn refused(reason: &str) -> ReplyResponse {
     }
 }
 
+/// Marks a delivery as answered by somebody other than the paired person. It
+/// lives in `settings` (key and time only), so the delivery table is unchanged.
+fn note_refusal(ctx: &Ctx, channel: &str, item_ref: &str) {
+    let _ = ctx.store.with_conn(|c| {
+        c.execute(
+            "INSERT INTO settings (key, value)
+             SELECT ?3, ?4 WHERE EXISTS (SELECT 1 FROM channel_deliveries WHERE channel = ?1 AND item_ref = ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?4",
+            params![
+                channel,
+                item_ref,
+                format!("channel_refused:{channel}:{item_ref}"),
+                now_ms().to_string()
+            ],
+        )
+        .map(|_| ())
+    });
+}
+
 /// What the channel's person says about an item they were sent.
 async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, Error> {
     let found = the_channel(ctx, &request.channel).await?;
@@ -424,21 +572,22 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
     if !setting.enabled {
         return Ok(refused("channel_off"));
     }
-    let binding: Option<String> = ctx
+    let binding: Option<(String, Option<String>)> = ctx
         .store
         .with_conn(|c| {
             c.query_row(
-                "SELECT sender_id FROM channel_bindings WHERE channel = ?1",
+                "SELECT sender_id, label FROM channel_bindings WHERE channel = ?1",
                 [&request.channel],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
         })
         .map_err(db)?;
-    let Some(bound) = binding else {
+    let Some((bound, account)) = binding else {
         return Ok(refused("not_paired"));
     };
     if request.sender.id != bound {
+        note_refusal(ctx, &request.channel, &request.item_ref);
         return Ok(refused("wrong_sender"));
     }
     if found.manifest.pairing == "email" && !request.sender.verified {
@@ -468,10 +617,10 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
     let (action_id, input) = match (row.kind.as_str(), request.action_id.as_str()) {
         ("approval", "approve" | "deny") => (request.action_id.clone(), None),
         ("question", "dismiss") if setting.level == "answer" => ("dismiss".into(), None),
-        ("question", "answer") if setting.level == "answer" => {
+        // At the `notify` level a question went without its text or choices.
+        ("question", "answer") if setting.level != "answer" => return Ok(refused("level")),
+        ("question", "answer") => {
             let given = request.input.clone().unwrap_or_default();
-            let option = given.option.filter(|o| !o.is_empty());
-            let text = given.text.filter(|t| !t.is_empty());
             let options = row
                 .actions
                 .iter()
@@ -479,6 +628,15 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
                 .and_then(|a| a.input.as_ref())
                 .map(|i| i.options.clone())
                 .unwrap_or_default();
+            // A number names the option by its place; out of range is refused.
+            let option = match given.option_index {
+                Some(index) => match options.get(index as usize) {
+                    Some(option) => Some(option.clone()),
+                    None => return Ok(refused("invalid_input")),
+                },
+                None => given.option.filter(|o| !o.is_empty()),
+            };
+            let text = given.text.filter(|t| !t.is_empty());
             let fits = match (&option, &text) {
                 (Some(o), _) => options.is_empty() || options.contains(o),
                 (None, Some(_)) => true,
@@ -486,6 +644,13 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
             };
             if !fits {
                 return Ok(refused("invalid_input"));
+            }
+            if let Some(said) = option.clone().or_else(|| text.clone()) {
+                ctx.channels
+                    .answers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(item_id.clone(), (request.channel.clone(), said));
             }
             (
                 item::answer_action(&row.actions),
@@ -505,6 +670,8 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
         origin: Origin::Channel,
         actor: Actor {
             id: Some(request.channel.clone()),
+            // The account the answer came from; it stays on this machine.
+            person: account,
             ..Actor::user()
         },
         via: None,
@@ -512,7 +679,7 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
     let answered = crate::attention::respond_as(
         ctx,
         AttentionRespondRequest {
-            item_id,
+            item_id: item_id.clone(),
             action_id,
             input,
         },
@@ -520,6 +687,13 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
         true,
     )
     .await;
+    if answered.is_err() {
+        ctx.channels
+            .answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&item_id);
+    }
     Ok(match answered {
         Ok(_) => ReplyResponse {
             result: "applied".into(),
@@ -549,6 +723,24 @@ struct ItemRow {
     namespace: Option<String>,
     /// Where the work of the item's root came from.
     started_from: Option<String>,
+    /// The `agent` attribute of the activity (a terminal agent's id).
+    agent: Option<String>,
+    parent_kind: Option<String>,
+}
+
+impl ItemRow {
+    /// The kind a channel knows the item by. `action_required` is a
+    /// `terminal_wait` only for an activity of kind `terminal.agent`; no other
+    /// one ever goes to a channel.
+    fn channel_kind(&self) -> Option<&str> {
+        match self.kind.as_str() {
+            "approval" | "question" | "failure" | "orphan" => Some(&self.kind),
+            "action_required" if self.activity_kind.as_deref() == Some("terminal.agent") => {
+                Some("terminal_wait")
+            }
+            _ => None,
+        }
+    }
 }
 
 fn read_item(ctx: &Ctx, id: &str) -> Option<ItemRow> {
@@ -558,9 +750,10 @@ fn read_item(ctx: &Ctx, id: &str) -> Option<ItemRow> {
             c.query_row(
                 "SELECT t.kind, t.severity, t.title, t.description, t.subject, t.actions, t.state,
                         t.created_at, t.resolved_by, a.project_id, a.kind, a.provider, a.namespace,
-                        COALESCE(r.started_from, a.started_from)
+                        COALESCE(r.started_from, a.started_from), json_extract(a.attributes, '$.agent'), p.kind
                  FROM attention t LEFT JOIN activities a ON a.id = t.activity_id
-                 LEFT JOIN activities r ON r.id = a.root_id WHERE t.id = ?1",
+                 LEFT JOIN activities r ON r.id = a.root_id
+                 LEFT JOIN activities p ON p.id = a.parent_id WHERE t.id = ?1",
                 [id],
                 |r| {
                     Ok(ItemRow {
@@ -580,6 +773,8 @@ fn read_item(ctx: &Ctx, id: &str) -> Option<ItemRow> {
                         provider: r.get(11)?,
                         namespace: r.get(12)?,
                         started_from: r.get(13)?,
+                        agent: r.get(14)?,
+                        parent_kind: r.get(15)?,
                     })
                 },
             )
@@ -587,6 +782,29 @@ fn read_item(ctx: &Ctx, id: &str) -> Option<ItemRow> {
         })
         .ok()
         .flatten()
+}
+
+/// Who the item is about: the terminal agent's own name on a `terminal_wait`
+/// (the fixed vocabulary of the tmux worker), "Subagent" for an agent session
+/// under another one, else the label of the kind of activity.
+fn who(ctx: &Ctx, row: &ItemRow) -> String {
+    if row.channel_kind() == Some("terminal_wait") {
+        let named = match row.agent.as_deref() {
+            Some("claude") => Some("Claude Code"),
+            Some("codex") => Some("Codex"),
+            Some("opencode") => Some("opencode"),
+            _ => None,
+        };
+        if let Some(name) = named {
+            return name.into();
+        }
+    }
+    if row.activity_kind.as_deref() == Some("agent.session")
+        && row.parent_kind.as_deref() == Some("agent.session")
+    {
+        return "Subagent".into();
+    }
+    kind_label(ctx, row)
 }
 
 /// The label the provider's manifest gives the activity's kind.
@@ -659,11 +877,21 @@ async fn call_channel<T: Serialize>(
     function_id: &str,
     payload: &T,
 ) -> Result<Value, Error> {
+    call_channel_within(ctx, found, function_id, payload, 15_000).await
+}
+
+async fn call_channel_within<T: Serialize>(
+    ctx: &Ctx,
+    found: &Found,
+    function_id: &str,
+    payload: &T,
+    timeout_ms: u64,
+) -> Result<Value, Error> {
     let request = CallRequest {
         function_id: function_id.to_owned(),
         payload: serde_json::to_value(payload).unwrap_or_default(),
         action: None,
-        timeout_ms: Some(15_000),
+        timeout_ms: Some(timeout_ms),
     };
     if found.namespace == "default" {
         ctx.iii.call(request).await
@@ -689,7 +917,12 @@ async fn deliver(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
     let settings = config::current(&ctx.policy).channels;
     let wanted: Vec<(String, ChannelSettings)> = settings
         .into_iter()
-        .filter(|(_, s)| s.enabled && s.kinds.contains(&row.kind))
+        .filter(|(_, s)| {
+            s.enabled
+                && row
+                    .channel_kind()
+                    .is_some_and(|kind| s.kinds.iter().any(|k| k == kind))
+        })
         .collect();
     if wanted.is_empty() {
         return;
@@ -795,9 +1028,9 @@ async fn source_of(ctx: &Arc<Ctx>, row: &ItemRow) -> item::Source {
     item::Source {
         machine: crate::federation::machine_name(&ctx.store),
         project,
-        kind: row.kind.clone(),
+        kind: row.channel_kind().unwrap_or(&row.kind).to_owned(),
         severity: row.severity.clone(),
-        who: kind_label(ctx, row),
+        who: who(ctx, row),
         function_id: row
             .subject
             .as_ref()
@@ -846,11 +1079,27 @@ async fn withdraw(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
         return;
     }
     let channels = discover(&ctx.iii).await;
-    let request = |item_ref: &str| WithdrawRequest {
+    // What was answered goes only to the channel where the person answered it,
+    // and only when that channel is set to `answer`.
+    let answered = ctx
+        .channels
+        .answers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(item_id);
+    let settings = config::current(&ctx.policy).channels;
+    let request = |channel: &str, item_ref: &str| WithdrawRequest {
         item_ref: item_ref.to_owned(),
         outcome: outcome(&row.kind, &row.state, row.resolved_by.as_ref()).into(),
         resolved_in: resolved_where(row.resolved_by.as_ref()),
-        answer: None,
+        answer: answered
+            .as_ref()
+            .filter(|(from, _)| {
+                from == channel
+                    && settings.get(channel).is_some_and(|s| s.level == "answer")
+                    && resolved_where(row.resolved_by.as_ref()) == channel
+            })
+            .map(|(_, said)| said.clone()),
     };
     for delivery in sent {
         let Some(found) = channels
@@ -870,7 +1119,7 @@ async fn withdraw(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) {
             ctx,
             found,
             &found.manifest.withdraw,
-            &request(&delivery.item_ref),
+            &request(&delivery.channel, &delivery.item_ref),
         )
         .await;
         // A failure is recorded; the item is closed and nothing retries it.
@@ -906,6 +1155,13 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         "channels::pair_start",
         "Starts pairing a channel: a code the person sends from their own account. People only.",
         |ctx, req: ChannelRequest| async move { pair_start(&ctx, req).await },
+    );
+    register_async(
+        iii,
+        ctx,
+        "channels::test",
+        "Sends a test notice to the person's paired account in a channel. People only.",
+        |ctx, req: ChannelRequest| async move { test(&ctx, req).await },
     );
     register_async(
         iii,
