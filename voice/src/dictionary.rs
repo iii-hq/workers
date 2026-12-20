@@ -335,12 +335,14 @@ impl Store {
                 return;
             }
             Err(FetchError::Failed(e)) => {
-                if state.failing {
+                // Warn once when a dictionary that answered stops answering; a
+                // failure before it ever answered (at start, say) is routine.
+                if state.failing || state.fetched_at.is_none() {
                     tracing::debug!(error = %e, "dictionary refresh failed again; keeping the last list");
                 } else {
                     tracing::warn!(error = %e, "dictionary refresh failed; keeping the last list");
-                    state.failing = true;
                 }
+                state.failing = true;
                 // Try again soon, in the background, whether or not there is
                 // a list to keep meanwhile.
                 state.retry_at = Some(Instant::now() + RETRY);
@@ -621,6 +623,7 @@ mod tests {
         store.current();
         settle().await;
         assert!(store.current().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         store.state.lock().unwrap().retry_at = Some(Instant::now());
         store.current();
         settle().await;
