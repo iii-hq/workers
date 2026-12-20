@@ -27,9 +27,9 @@ const SCHEDULE_CALLS: [&str; 4] = [
 
 /// The rest of the cron worker's calls about schedules answer with them,
 /// whoever they belong to: the harness takes out what is another
-/// conversation's where an agent calls them, from its turn. These two answer
-/// with ids and times.
-const SCHEDULE_IDS_ONLY: [&str; 2] = ["cron::schedules::fires", "cron::schedules::delete"];
+/// conversation's where an agent calls them, from its turn. This one answers
+/// with the id alone.
+const SCHEDULE_DELETE: [&str; 1] = ["cron::schedules::delete"];
 
 /// They call the `function_id` in their payload, with their worker's
 /// authority.
@@ -67,7 +67,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         ));
     }
     if is_under(function_id, &["cron::schedules::", "cron::runs::"])
-        && !is_any(function_id, &SCHEDULE_IDS_ONLY)
+        && !is_any(function_id, &SCHEDULE_DELETE)
     {
         return Err(format!(
             "`{function_id}` is not available through code-runner: it would answer what other \

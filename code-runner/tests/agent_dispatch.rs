@@ -388,6 +388,7 @@ async fn what_the_harness_answers_for_a_session_is_refused_to_guests() {
         "cron::schedules::preview",
         "cron::schedules::pause",
         "cron::schedules::skip",
+        "cron::schedules::fires",
         "cron::runs::list",
         "laptop::cron::runs::list",
     ] {
@@ -403,9 +404,7 @@ async fn what_the_harness_answers_for_a_session_is_refused_to_guests() {
             validate_observer_call(carrier).expect_err("refused as a target");
         }
     }
-    for id in ["cron::schedules::delete", "cron::schedules::fires"] {
-        validate_observer_call(id).expect("not one of them");
-    }
+    validate_observer_call("cron::schedules::delete").expect("not one of them");
 }
 
 /// The carriers call what their payload names with another worker's authority:

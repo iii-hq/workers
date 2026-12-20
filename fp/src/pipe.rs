@@ -348,13 +348,10 @@ fn forbidden_unprefixed_step(
         );
     }
     // The rest answer with schedules, whoever they belong to: the harness takes
-    // out what is another conversation's where the turn calls them. These two
-    // answer with ids and times.
+    // out what is another conversation's where the turn calls them. `delete`
+    // answers with the id alone.
     if (function_id.starts_with("cron::schedules::") || function_id.starts_with("cron::runs::"))
-        && !matches!(
-            function_id,
-            "cron::schedules::fires" | "cron::schedules::delete"
-        )
+        && function_id != "cron::schedules::delete"
     {
         return Some(
             "a step would get what other conversations' schedules are called with — call it from \
@@ -1334,6 +1331,7 @@ mod tests {
             ("cron::schedules::preview", "call it from the turn"),
             ("cron::schedules::pause", "call it from the turn"),
             ("cron::schedules::skip", "call it from the turn"),
+            ("cron::schedules::fires", "call it from the turn"),
             ("cron::runs::list", "call it from the turn"),
             ("laptop::cron::runs::list", "call it from the turn"),
             ("cron::schedules::options", "private functions"),

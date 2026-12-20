@@ -180,7 +180,7 @@ fp::batch { calls: [
   and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, `bridge.invoke`,
   `bridge.invoke_async` and `gantry::middleware`, which call any function), `cron::schedules::create`/`update`/`resume`/`run` (the harness checks what the
   schedule calls when the turn itself calls them), every other `cron::schedules::*` and `cron::runs::*` but
-  `cron::schedules::fires`/`delete` (their answers hold other conversations' schedules, which the harness takes out for the turn),
+  `cron::schedules::delete` (their answers hold other conversations' schedules, which the harness takes out for the turn),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), event hooks
   (any id whose last segment starts `on-` or `on_`), terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
