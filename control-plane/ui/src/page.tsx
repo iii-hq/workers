@@ -42,7 +42,6 @@ import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './vi
 import { NO_FILTERS, type Filters, WorkError, WorkSkeleton, WorkView, type WorkPageHandlers } from './work'
 import { ReviewKeyDialog } from './channels'
 import { ticketTitle } from './company'
-import { countSentence } from './company'
 
 export const PAGE_ID = 'control-plane'
 export const DETAIL_PAGE_ID = 'control-plane-activity'
@@ -422,15 +421,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     )
   }
 
-  const sentence = countSentence({
-    needYou: attentionCount,
-    running: active.filter((a) => a.observed_state === 'running').length,
-    projects: new Set(active.map((a) => a.project_id).filter(Boolean)).size,
-    heavy: 0,
-    filteredProject: null,
-    kindFilter: null,
-    search: '',
-  })
   const statusText = unresponsive
     ? snapshot
       ? `Last answer ${formatRelative(snapshot.at)} ago`
@@ -439,7 +429,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       ? 'Catching up with what happened while the control plane was stopped'
       : state === 'loading'
         ? "Loading what's running on this machine…"
-        : sentence.map((p) => p.text).join(' · ')
+        : `${active.length} active on this machine`
 
   return (
     <PageShell>

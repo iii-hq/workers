@@ -431,7 +431,7 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
   )
   const actions = (
     <span className="cp-wk-acts">
-      {!ctx.narrow &&
+      {!ctx.narrow && ctx.columns === 'full' &&
         quick.map((q) => {
           const QI = QUICK_ICON[q.id]
           return (
