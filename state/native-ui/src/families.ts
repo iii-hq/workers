@@ -60,10 +60,41 @@ interface Reading {
   strength: 'strong' | 'weak'
 }
 
+const NONE: Reading[] = []
+/** The readings of the names seen last: a store is listed again and again, and reading a name is most of the work. */
+let known = new Map<string, Reading[]>()
+
 /** The ways a name reads as a family's: each of its machine parts in turn, then all of them at once. */
 function readings(name: string): Reading[] {
+  if (!/\d/.test(name)) return NONE
+  const had = known.get(name)
+  if (had) return had
+  const read = readName(name)
+  known.set(name, read)
+  return read
+}
+
+/**
+ * Reads the names ahead, `pause` between slices: with tens of thousands of
+ * scopes they do not fit the time the host gives a step.
+ */
+export async function readNames(scopes: readonly Scope[], pause: () => Promise<void>): Promise<void> {
+  const before = known
+  known = new Map()
+  for (let i = 0; i < scopes.length; i++) {
+    if (i && i % 2000 === 0) await pause()
+    const { name } = scopes[i]
+    const had = before.get(name)
+    if (had) known.set(name, had)
+    else readings(name)
+  }
+}
+
+function readName(name: string): Reading[] {
   const parts: { start: number; end: number; strength: 'strong' | 'weak' }[] = []
-  for (const match of name.matchAll(PART)) {
+  PART.lastIndex = 0
+  // Not matchAll: QuickJS compiles the expression again for every name, 100 times slower.
+  for (let match = PART.exec(name); match; match = PART.exec(name)) {
     const found = strength(match[0])
     if (found) parts.push({ start: match.index, end: match.index + match[0].length, strength: found })
   }

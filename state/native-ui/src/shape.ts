@@ -231,27 +231,39 @@ const keyCell = (entry: Entry) => entry.key
 
 // ── Order ───────────────────────────────────────────────────────────────────
 
-/** Numbers before texts, nothing last in either direction. */
-function compare(a: Json | undefined, b: Json | undefined, field: string): number {
-  const [x, y] = [measure(a, field), measure(b, field)]
-  if (x !== null && y !== null) return x - y
-  if (x !== null || y !== null) return x !== null ? -1 : 1
-  const [s, t] = [String(a), String(b)]
-  return s < t ? -1 : s > t ? 1 : 0
+/** What a value is ordered by, worked out once: a sort compares each one a dozen times. */
+interface Sortable {
+  entry: Entry
+  /** A number, a moment or a list's length. */
+  n: number | null
+  /** Anything else; null for nothing there. */
+  text: string | null
 }
 
-/** The rows in order of a column; equal ones stay as they came. */
+/** Numbers before texts, nothing last in either direction; equal ones stay as they came. */
 export function sortRows(rows: readonly Entry[], column: string, dir: 'asc' | 'desc'): Entry[] {
   const field = fieldOf(column)
   const sign = dir === 'desc' ? -1 : 1
   if (field === null) return [...rows].sort((a, b) => (a.key < b.key ? -sign : a.key > b.key ? sign : 0))
   const read = reader(field)
-  const nothing = (value: Json | undefined) => value === undefined || value === null
-  return [...rows].sort((a, b) => {
-    const [x, y] = [read(a), read(b)]
-    if (nothing(x) || nothing(y)) return Number(nothing(x)) - Number(nothing(y))
-    return compare(x, y, field) * sign
+  const some: Sortable[] = []
+  const nothing: Entry[] = []
+  for (const entry of rows) {
+    const value = read(entry)
+    if (value === undefined || value === null) {
+      nothing.push(entry)
+      continue
+    }
+    const n = measure(value, field)
+    some.push({ entry, n, text: n === null ? String(value) : null })
+  }
+  some.sort((a, b) => {
+    if (a.n !== null && b.n !== null) return (a.n - b.n) * sign
+    if (a.n !== null || b.n !== null) return a.n !== null ? -sign : sign
+    const [s, t] = [a.text ?? '', b.text ?? '']
+    return s < t ? -sign : s > t ? sign : 0
   })
+  return [...some.map((one) => one.entry), ...nothing]
 }
 
 /** Substring of the key or of a text in the value's first level, whatever the case. */

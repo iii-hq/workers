@@ -82,7 +82,27 @@ describe('what changed', () => {
   })
 
   it('counts all the differences, also past the ones it lists', () => {
-    expect(changedPaths({ a: 1, b: 1, c: 1 }, { a: 2, b: 2, d: 1 }, 1)).toEqual({ paths: [['a']], total: 4 })
+    expect(changedPaths({ a: 1, b: 1, c: 1 }, { a: 2, b: 2, d: 1 }, 1)).toEqual({
+      paths: [['a']],
+      total: 4,
+      cut: false,
+    })
+  })
+
+  it('says when a value was too large to compare whole, and never that nothing changed', () => {
+    const big = (last: number) => ({ list: [...Array(30_000).fill(1), last] })
+    expect(changeOf(event({ before: big(1), after: big(2) }))).toEqual({
+      before: undefined,
+      after: undefined,
+      more: 0,
+      cut: true,
+    })
+    expect(changeOf(event({ before: { n: 1, ...big(1) }, after: { n: 2, ...big(2) } }))).toEqual({
+      before: { n: 1 },
+      after: { n: 2 },
+      more: 0,
+      cut: true,
+    })
   })
 })
 
@@ -122,7 +142,7 @@ describe('the feed', () => {
     expect([feed.waiting(), feed.waiting('orders'), feed.waiting('sessions'), feed.waiting('x')]).toEqual([2, 1, 1, 0])
     // The counts do not stop.
     expect(feed.rate(T0 + 2).writes).toBe(3)
-    expect(feed.lastOfKey('orders', 'b')?.key).toBe('b')
+    expect(feed.ofKey('orders', 'b')).toHaveLength(1)
     feed.resume()
     expect(feed.list().map((r) => r.key)).toEqual(['c', 'b', 'a'])
     expect(feed.list('orders').map((r) => r.key)).toEqual(['b', 'a'])
@@ -152,6 +172,22 @@ describe('the feed', () => {
     expect(pulse?.bars.slice(-3)).toEqual([2, 0, 1])
     for (let i = 0; i < 200; i++) feed.add(event(), T0 + i * 5000)
     expect(feed.pulse('orders')?.bars).toHaveLength(12)
+  })
+
+  it('what nobody watched is a gap, and the counts start over', () => {
+    const feed = new Feed(T0)
+    feed.add(event({ key: 'a' }), T0)
+    feed.add(event({ key: 'a' }), T0 + 1000)
+    feed.stop(T0 + 2000)
+    feed.start(T0 + 62_000)
+    expect([feed.minute(), feed.lastOf('orders'), feed.ofKey('orders', 'a')]).toEqual([null, null, []])
+    feed.add(event({ key: 'a' }), T0 + 63_000)
+    const rows = feed.list()
+    expect(rows).toHaveLength(3)
+    expect([feed.awayBetween(rows[0], rows[1]), feed.awayBetween(rows[1], rows[2])]).toEqual([60_000, 0])
+    expect(feed.rate(T0 + 64_000)).toEqual({ writes: 1, seconds: 2 })
+    expect(feed.ofKey('orders', 'a')).toHaveLength(1)
+    expect(feed.changesOf('orders')).toBe(1)
   })
 
   it('a clock set back breaks nothing', () => {

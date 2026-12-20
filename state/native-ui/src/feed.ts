@@ -48,12 +48,19 @@ export function readEvent(payload: unknown): StateEvent | null {
 /** Fields kept per change; the row says how many more there were. */
 const MAX_FIELDS = 3
 const MAX_TEXT = 120
+/**
+ * Fields compared per change. A value of a few megabytes has hundreds of
+ * thousands, and going over them all would pass the time the host gives a step.
+ */
+const MAX_COMPARED = 20_000
 
 export interface Change {
   before: Json | undefined
   after: Json | undefined
   /** Fields that changed and are not in `before` and `after`. */
   more: number
+  /** Only the first `MAX_COMPARED` fields were compared: there may be more. */
+  cut?: boolean
 }
 
 /**
@@ -86,36 +93,47 @@ function smallPair(a: Json | undefined, b: Json | undefined): [Json | undefined,
  * The places where two values differ, in the order of the old one: the first
  * `most`, and how many there are. Objects are compared by key and lists of one
  * length by position; a list that grew or shrank is one change, since what its
- * items became is a guess.
+ * items became is a guess. It stops after comparing `compared` fields, and
+ * says so (`cut`).
  */
 export function changedPaths(
   before: Json | undefined,
   after: Json | undefined,
   most = Number.POSITIVE_INFINITY,
-): { paths: Path[]; total: number } {
+  compared = Number.POSITIVE_INFINITY,
+): { paths: Path[]; total: number; cut: boolean } {
   const paths: Path[] = []
   let total = 0
-  const walk = (a: Json | undefined, b: Json | undefined, path: Path) => {
-    if (a === b) return
-    if (isObject(a) && isObject(b)) {
-      for (const key of Object.keys(a)) walk(a[key], has(b, key) ? b[key] : undefined, [...path, key])
-      for (const key of Object.keys(b)) if (!has(a, key)) walk(undefined, b[key], [...path, key])
-    } else if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
-      for (let i = 0; i < a.length; i++) walk(a[i], b[i], [...path, i])
+  // One path, stepped in and out of: a copy for every field of a large value would take the step's whole time.
+  const path: (string | number)[] = []
+  let left = compared
+  const step = (a: Json | undefined, b: Json | undefined, name: string | number) => {
+    if (--left < 0 || a === b) return
+    path.push(name)
+    walk(a, b)
+    path.pop()
+  }
+  const walk = (a: Json | undefined, b: Json | undefined) => {
+    if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+      for (let i = 0; i < a.length && left >= 0; i++) step(a[i], b[i], i)
+    } else if (isObject(a) && isObject(b)) {
+      for (const key of Object.keys(a)) step(a[key], has(b, key) ? b[key] : undefined, key)
+      for (const key of Object.keys(b)) if (!has(a, key)) step(undefined, b[key], key)
     } else {
       total++
-      if (paths.length < most) paths.push(path)
+      if (paths.length < most) paths.push([...path])
     }
   }
-  walk(before, after, [])
-  return { paths, total }
+  if (before !== after) walk(before, after)
+  return { paths, total, cut: left < 0 }
 }
 
 /** The part of an event worth keeping: what its first changed fields were and are. */
 export function changeOf(event: StateEvent): Change {
   const { before, after } = event
   if (event.type !== 'updated') return { before: small(before), after: small(after), more: 0 }
-  const { paths, total } = changedPaths(before, after, MAX_FIELDS)
+  const { paths, total, cut } = changedPaths(before, after, MAX_FIELDS, MAX_COMPARED)
+  if (cut && !paths.length) return { before: undefined, after: undefined, more: 0, cut }
   // Written again with the value it had: the host says "No change".
   if (!paths.length) return { before: null, after: null, more: 0 }
   if (!paths[0].length) {
@@ -130,7 +148,7 @@ export function changeOf(event: StateEvent): Change {
     graft(was, path, a)
     graft(is, path, b)
   }
-  return { before: was, after: is, more: total - paths.length }
+  return { before: was, after: is, more: total - paths.length, ...(cut ? { cut } : {}) }
 }
 
 function stepInto(at: Json | undefined, step: string | number): Json | undefined {
@@ -170,10 +188,14 @@ export interface FeedRow {
   at: number
   writer: string | null
   change: Change
+  /** Which stretch of watching it came in: between two of different ones the app was not watching. */
+  watch: number
 }
 
 /** Rows kept; older ones are dropped, and counted. */
 export const MAX_ROWS = 500
+/** Scopes whose activity is kept: a store may make one per session, all day. */
+const MAX_SCOPES = 2000
 const SECOND = 1000
 export const WINDOW = 60
 /** A scope's bars: twelve of five seconds. */
@@ -199,8 +221,12 @@ interface ScopePulse {
 const total = (beat: Beat) => beat.created + beat.updated + beat.deleted
 
 export class Feed {
-  /** When it began to watch: no count reaches further back. */
-  readonly since: number
+  /** When it began to watch, this time: no count reaches further back. */
+  private since: number
+  private watch = 0
+  /** How long nobody watched before each stretch, ms. */
+  private readonly away: number[] = [0]
+  private stoppedAt: number | null = null
   private nextId = 1
   private rows: FeedRow[] = []
   private held: FeedRow[] = []
@@ -218,6 +244,32 @@ export class Feed {
     return this.stopped
   }
 
+  /** Nothing is heard from now on (the app went to the background, the engine is gone). */
+  stop(now: number): void {
+    this.stoppedAt ??= now
+  }
+
+  /**
+   * Heard again. What the list shows did happen and stays; the counts and
+   * "last changed" would speak for a time nobody watched, and start over.
+   */
+  start(now: number): void {
+    if (this.stoppedAt === null) return
+    this.away.push(Math.max(0, now - this.stoppedAt))
+    this.watch++
+    this.stoppedAt = null
+    this.since = now
+    this.beats = []
+    this.pulses.clear()
+  }
+
+  /** How long nobody watched between two rows of the list, ms; 0 when somebody did. */
+  awayBetween(newer: FeedRow, older: FeedRow): number {
+    let ms = 0
+    for (let i = older.watch + 1; i <= newer.watch; i++) ms += this.away[i]
+    return ms
+  }
+
   /** Counts a change and, unless paused, puts it on top of the list. */
   add(event: StateEvent, now: number): FeedRow {
     const second = Math.floor(now / SECOND) * SECOND
@@ -233,8 +285,11 @@ export class Feed {
     let pulse = this.pulses.get(event.scope)
     if (!pulse) {
       pulse = { last: now, changes: 0, stretches: new Map() }
-      this.pulses.set(event.scope, pulse)
     }
+    // Last in the map is the last to change, so the first is the one to forget.
+    this.pulses.delete(event.scope)
+    this.pulses.set(event.scope, pulse)
+    if (this.pulses.size > MAX_SCOPES) this.pulses.delete(this.pulses.keys().next().value as string)
     pulse.last = now
     pulse.changes++
     const stretch = Math.floor(now / SCOPE_EVERY) * SCOPE_EVERY
@@ -245,7 +300,16 @@ export class Feed {
     }
 
     const { type, scope, key, writer } = event
-    const row: FeedRow = { id: this.nextId++, type, scope, key, at: now, writer, change: changeOf(event) }
+    const row: FeedRow = {
+      id: this.nextId++,
+      type,
+      scope,
+      key,
+      at: now,
+      writer,
+      change: changeOf(event),
+      watch: this.watch,
+    }
     if (this.stopped) {
       this.held.unshift(row)
       this.heldCounts.set(scope, (this.heldCounts.get(scope) ?? 0) + 1)
@@ -301,10 +365,19 @@ export class Feed {
     return this.pulses.get(scope)?.last ?? null
   }
 
-  /** The last change of one key still in the list (or waiting); null when there is none. */
-  lastOfKey(scope: string, key: string): FeedRow | null {
-    const its = (row: FeedRow) => row.scope === scope && row.key === key
-    return this.held.find(its) ?? this.rows.find(its) ?? null
+  /** The changes of one key since it began to watch, this time, the newest first. */
+  ofKey(scope: string, key: string): FeedRow[] {
+    return this.recent(scope).filter((row) => row.key === key)
+  }
+
+  /** The changes of a scope since it began to watch, this time, the newest first. */
+  recent(scope: string): FeedRow[] {
+    return [...this.held, ...this.rows].filter((r) => r.scope === scope && r.watch === this.watch)
+  }
+
+  /** How many changes a scope had since it began to watch. */
+  changesOf(scope: string): number {
+    return this.pulses.get(scope)?.changes ?? 0
   }
 
   /** The scopes that changed, the most active first, then the latest. */

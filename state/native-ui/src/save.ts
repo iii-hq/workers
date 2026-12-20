@@ -50,7 +50,7 @@ const step = (at: Json | undefined, key: string | number): Json | undefined =>
     : isObject(at) && has(at, String(key))
       ? at[String(key)]
       : undefined
-const at = (value: Json | undefined, path: Path): Json | undefined => path.reduce<Json | undefined>(step, value)
+export const at = (value: Json | undefined, path: Path): Json | undefined => path.reduce<Json | undefined>(step, value)
 
 /**
  * What the person changed: the deepest object fields that differ. A list is
@@ -69,7 +69,7 @@ export function editsOf(base: Json | undefined, mine: Json | undefined): string[
 }
 
 /** A copy of `value` with `next` at `path`, or without what is there when `next` is undefined. */
-function withAt(value: Json | undefined, path: Path, next: Json | undefined): Json | undefined {
+export function withAt(value: Json | undefined, path: Path, next: Json | undefined): Json | undefined {
   if (!path.length) return next
   const [first, ...rest] = path
   const source = isObject(value) ? value : {}

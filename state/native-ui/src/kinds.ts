@@ -90,8 +90,6 @@ export interface Facts {
   objects: number
 }
 
-const keyOf = (path: Path) => JSON.stringify(path)
-
 function factsFor(name: string): Facts {
   return {
     name,
@@ -136,34 +134,45 @@ function decimalsOf(n: number): number {
   return text.includes('e') ? 0 : (text.split('.')[1]?.length ?? 0)
 }
 
+interface Place {
+  facts: Facts
+  /** Its fields, when some value here is an object. */
+  under: Map<string, Place>
+}
+
 /** What the values of a page say of each field, by path. `name` is the field a scalar at the top goes by: its key. */
 export class Neighbours {
-  private readonly fields = new Map<string, Facts>()
+  private readonly top: Place = { facts: factsFor(''), under: new Map() }
+  private places = 1
   /** How many values it learned from. */
   size = 0
 
   add(value: Json, name = ''): void {
     this.size++
-    this.walk(value, [], name)
+    // At the top every value has its own name (its key).
+    this.top.facts.name = name
+    this.walk(value, this.top, 0)
   }
 
   get(path: Path): Facts | undefined {
-    return this.fields.get(keyOf(path))
+    let place: Place | undefined = this.top
+    for (const step of path) place = place?.under.get(String(step))
+    return place?.facts.seen ? place.facts : undefined
   }
 
-  private walk(value: Json, path: Path, name: string): void {
-    const key = keyOf(path)
-    let facts = this.fields.get(key)
-    if (!facts) {
-      if (this.fields.size >= MAX_FIELDS) return
-      facts = factsFor(name)
-      this.fields.set(key, facts)
+  private walk(value: Json, place: Place, depth: number): void {
+    learnOne(place.facts, value)
+    if (depth >= MAX_DEPTH || !isObject(value)) return
+    for (const field of Object.keys(value)) {
+      let next = place.under.get(field)
+      if (!next) {
+        if (this.places >= MAX_FIELDS) continue
+        this.places++
+        next = { facts: factsFor(field), under: new Map() }
+        place.under.set(field, next)
+      }
+      this.walk(value[field], next, depth + 1)
     }
-    // At the top every value has its own name (its key).
-    if (!path.length) facts.name = name
-    learnOne(facts, value)
-    if (path.length >= MAX_DEPTH || !isObject(value)) return
-    for (const field of Object.keys(value)) this.walk(value[field], [...path, field], field)
   }
 }
 
@@ -173,10 +182,13 @@ export function choicesOf(facts: Facts | undefined): string[] | null {
   // Something else among the texts: not one closed list.
   if (facts.textCount + facts.nulls !== facts.seen) return null
   if (facts.texts.size < MIN_CHOICES || facts.texts.size > MAX_CHOICES) return null
-  const found = [...facts.texts]
-  if (found.some(([, times]) => times < 2)) return null
-  return found.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([text]) => text)
+  const found = commonest(facts)
+  return found.some((text) => (facts.texts.get(text) ?? 0) < 2) ? null : found
 }
+
+/** The texts a field takes, the most common first. */
+export const commonest = (facts: Facts): string[] =>
+  [...facts.texts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([text]) => text)
 
 const STATE_HUES: Record<string, Hue> = {}
 for (const [hue, words] of [
