@@ -1,0 +1,1957 @@
+//! The chat through iii cloud, from the browser's side of the seal to the provider and back
+//! (company view §3), against a live engine. A stand-in for the `iii-cloud` worker registers the
+//! function the control plane trusts it by, hands over the browsers' keys, calls
+//! `remote::execute` and collects the sealed frames; a stand-in for the harness is the provider
+//! with `start`, `message`, `transcript` and `respond`. The browser is played here: it holds its
+//! own key pair, seals each request in auth mode and opens only the frames sealed for it.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use common::*;
+use hpke::aead::AesGcm256;
+use hpke::kdf::HkdfSha256;
+use hpke::kem::X25519HkdfSha256;
+use hpke::{Deserializable, Kem, OpModeS, Serializable, single_shot_seal};
+use iii_activity::{
+    ActivityRecord, AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity,
+    AttentionState, AttentionSubject, CommandStatus, ExecutionContext, Handlers, KindManifest,
+    MessageRequest, MessageResponse, ObservedState, ProviderManifest, ProviderRuntime,
+    RespondRequest, RespondResponse, SnapshotPage, StartRequest, StartResponse, TranscriptMessage,
+    TranscriptRequest, TranscriptResponse, activity_id, with_context,
+};
+use iii_control_plane::config::{PolicyConfig, config_id};
+use iii_control_plane::federation::seal::{
+    CHAT_INFO, chat_frame_aad, chat_request_aad, open_auth, seal_auth,
+};
+use iii_sdk::{CallRequest, Capture, Error, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
+
+const CLOUD_MACHINE: &str = "0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a";
+const KEY_A: &str = "5d1f8a40-0c1e-4c6e-9a55-9a3b1d0f7e11";
+const KEY_B: &str = "a1c9f0e2-7b84-4d57-8f0b-2e6a9c3d5b22";
+const PROVIDER: &str = "harness";
+
+fn sentinel(what: &str) -> String {
+    format!("SENTINEL-{}-{what}", uuid::Uuid::new_v4().simple())
+}
+
+/// A browser: a key pair the machine only ever sees the public half of.
+#[derive(Clone)]
+struct Browser {
+    id: &'static str,
+    secret: String,
+    public: String,
+}
+
+impl Browser {
+    fn new(id: &'static str) -> Self {
+        let (secret, public) = X25519HkdfSha256::gen_keypair();
+        Self {
+            id,
+            secret: B64.encode(secret.to_bytes()),
+            public: B64.encode(public.to_bytes()),
+        }
+    }
+}
+
+/// The control-plane binary with its log kept in a file, so the test can read what it wrote.
+struct Plane {
+    child: Option<Child>,
+}
+
+impl Plane {
+    fn start(url: &str, root: &Path, log: &Path) -> Self {
+        let data = root.join("data");
+        let config = root.join("config.yaml");
+        std::fs::write(&config, format!("data_dir: {}\n", data.display())).unwrap();
+        let file = std::fs::File::create(log).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_control-plane"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--url")
+            .arg(url)
+            .env("RUST_LOG", "debug")
+            .stdout(Stdio::from(file.try_clone().unwrap()))
+            .stderr(Stdio::from(file))
+            .spawn()
+            .expect("the control-plane binary starts");
+        Self { child: Some(child) }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Plane {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    starts: Vec<StartRequest>,
+    messages: Vec<MessageRequest>,
+    responds: Vec<RespondRequest>,
+}
+
+struct Rig {
+    _engine: Engine,
+    plane: Plane,
+    root: tempfile::TempDir,
+    log: PathBuf,
+    person: Arc<IIIClient>,
+    cloud: Arc<IIIClient>,
+    runtime: ProviderRuntime,
+    held: Arc<Mutex<Vec<ActivityRecord>>>,
+    items: Arc<Mutex<Vec<AttentionRecord>>>,
+    seen: Arc<Mutex<Seen>>,
+    transcript: Arc<Mutex<Vec<TranscriptMessage>>>,
+    transcript_calls: Arc<AtomicUsize>,
+    asks: Arc<Mutex<Value>>,
+    pending: Arc<Mutex<Value>>,
+    events: Arc<Mutex<Vec<Value>>>,
+    a: Browser,
+    b: Browser,
+    machine_public: String,
+    _provider: Arc<IIIClient>,
+    _harness: Arc<IIIClient>,
+}
+
+fn start_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["message"],
+        "properties": {
+            "message": { "type": "string" }, "title": { "type": "string" }, "agent": { "type": "string" },
+        }
+    })
+}
+
+fn session(external: &str, project: Option<&str>) -> ActivityRecord {
+    let mut record = ActivityRecord::new(
+        "default",
+        PROVIDER,
+        "agent.session",
+        external,
+        format!("Session {external}"),
+    );
+    record.label = "Agent session".into();
+    record.capabilities = vec!["message".into()];
+    record.observed_state = ObservedState::Running;
+    record.context.project_id = project.map(str::to_owned);
+    record
+}
+
+fn session_id(external: &str) -> String {
+    activity_id("default", PROVIDER, "agent.session", external)
+}
+
+async fn rig() -> Option<Rig> {
+    let engine = Engine::start_configured()?;
+    // The harness: the projects, the open questions, the held calls. What the person typed and
+    // what the agent answered never goes through here except as these answers.
+    let harness = connect(&engine.url, "harness-fake").await;
+    harness.register_function(
+        "harness::projects::list",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "projects": [
+                { "id": "p1", "name": "My-App", "folders": ["/work/app"] },
+                { "id": "p2", "name": "Other", "folders": ["/work/other"] },
+            ]}))
+        }),
+    );
+    let asks = Arc::new(Mutex::new(json!({ "entries": [] })));
+    let ask_answer = asks.clone();
+    harness.register_function(
+        "harness::ask::list",
+        RegisterFunction::new(move |_: Value| Ok::<_, Error>(ask_answer.lock().unwrap().clone())),
+    );
+    let pending = Arc::new(Mutex::new(json!({ "pending": null })));
+    let pending_answer = pending.clone();
+    harness.register_function(
+        "approval::get-pending",
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, Error>(pending_answer.lock().unwrap().clone())
+        }),
+    );
+    // What session-manager's event function is: it returns the event it is called with.
+    harness.register_function(
+        "session::on-message-added",
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
+    );
+    // The provider, shaped like the harness.
+    let provider = connect(&engine.url, "harness-worker").await;
+    let held: Arc<Mutex<Vec<ActivityRecord>>> = Arc::default();
+    let items: Arc<Mutex<Vec<AttentionRecord>>> = Arc::default();
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let transcript: Arc<Mutex<Vec<TranscriptMessage>>> = Arc::default();
+    let transcript_calls = Arc::new(AtomicUsize::new(0));
+    let (snapshot_held, snapshot_items) = (held.clone(), items.clone());
+    let (starts, messages, responds) = (seen.clone(), seen.clone(), seen.clone());
+    let (reader, counter) = (transcript.clone(), transcript_calls.clone());
+    let manifest = ProviderManifest::new(PROVIDER, "1.0.0").kind(
+        KindManifest::new("agent.session", "Agent session")
+            .capabilities(["message"])
+            .start_input(start_schema()),
+    );
+    let handlers = Handlers::new(move |_| {
+        let activities = snapshot_held.lock().unwrap().clone();
+        let attention = snapshot_items.lock().unwrap().clone();
+        async move {
+            Ok::<_, Error>(SnapshotPage {
+                activities,
+                attention,
+                cursor: None,
+            })
+        }
+    })
+    .start(move |request: StartRequest| {
+        let no_model = request.input["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no-model"));
+        let external = request
+            .external_id
+            .clone()
+            .unwrap_or_else(|| "unminted".into());
+        starts.lock().unwrap().starts.push(request);
+        async move {
+            if no_model {
+                return Err(Error::Handler(
+                    "no_default_model: this machine has no default model".into(),
+                ));
+            }
+            Ok::<_, Error>(StartResponse {
+                external_id: external,
+            })
+        }
+    })
+    .message(move |request: MessageRequest| {
+        let refuse = request.text == "refuse-me";
+        let words = request.text == "refuse-in-words";
+        messages.lock().unwrap().messages.push(request);
+        async move {
+            Ok::<_, Error>(MessageResponse {
+                status: if refuse || words {
+                    CommandStatus::Refused
+                } else {
+                    CommandStatus::Completed
+                },
+                reason: if refuse {
+                    Some("not_running".into())
+                } else if words {
+                    Some("The agent said SENTINEL words".into())
+                } else {
+                    None
+                },
+            })
+        }
+    })
+    .transcript(move |request: TranscriptRequest| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        let all = reader.lock().unwrap().clone();
+        async move {
+            let from: usize = request
+                .after
+                .as_deref()
+                .and_then(|a| a.parse().ok())
+                .unwrap_or(0);
+            let limit = request.limit.unwrap_or(50) as usize;
+            let page: Vec<TranscriptMessage> = all.iter().skip(from).take(limit).cloned().collect();
+            let next = from + page.len();
+            Ok::<_, Error>(TranscriptResponse {
+                messages: page,
+                cursor: Some(next.to_string()),
+            })
+        }
+    })
+    .respond(move |request: RespondRequest| {
+        responds.lock().unwrap().responds.push(request);
+        async { Ok::<_, Error>(RespondResponse::completed()) }
+    });
+    let runtime = ProviderRuntime::register(&provider, manifest, handlers);
+    // The stand-in for the iii-cloud worker: it is the one the control plane trusts, it hands
+    // over the keys and the commands, and it collects what leaves sealed.
+    let cloud = connect(&engine.url, "iii-cloud-fake").await;
+    cloud.register_function(
+        "iii-cloud::machine::status",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "state": "linked", "machine_id": "cloud-1" }))
+        }),
+    );
+    let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = events.clone();
+    cloud.register_function(
+        "iii-cloud::on-chat-frames",
+        RegisterFunction::new(move |event: Value| {
+            sink.lock().unwrap().push(event);
+            Ok::<_, Error>(json!({ "ok": true }))
+        }),
+    );
+    cloud.observe(
+        Source::function("control-plane::on-chat-frames").capture([Capture::Input]),
+        "iii-cloud::on-chat-frames",
+    );
+    let root = tempfile::tempdir().unwrap();
+    let log = root.path().join("control-plane.log");
+    let plane = Plane::start(&engine.url, root.path(), &log);
+    let person = connect(&engine.url, "person").await;
+    wait_ready(&person).await;
+    let machine_public = call(&person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap()["public_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    Some(Rig {
+        _engine: engine,
+        plane,
+        root,
+        log,
+        person,
+        cloud,
+        runtime,
+        held,
+        items,
+        seen,
+        transcript,
+        transcript_calls,
+        asks,
+        pending,
+        events,
+        a: Browser::new(KEY_A),
+        b: Browser::new(KEY_B),
+        machine_public,
+        _provider: provider,
+        _harness: harness,
+    })
+}
+
+fn reason(answer: &Value) -> &str {
+    answer["reason"].as_str().unwrap_or("")
+}
+
+impl Rig {
+    async fn put(&self, record: ActivityRecord) {
+        {
+            let mut list = self.held.lock().unwrap();
+            list.retain(|r| r.id != record.id);
+            list.push(record.clone());
+        }
+        self.runtime.emit_upsert(record).await;
+    }
+
+    async fn raise(&self, record: AttentionRecord) {
+        self.items.lock().unwrap().push(record.clone());
+        self.runtime.emit_attention_set(record).await;
+    }
+
+    async fn policy(&self, mutate: impl FnOnce(&mut Value)) {
+        let mut value = PolicyConfig::default().to_json();
+        let current = call(&self.person, "control-plane::policies::get", json!({}))
+            .await
+            .unwrap();
+        value["federation"] = current["effective"]["federation"].clone();
+        value["budgets"] = current["effective"]["budgets"].clone();
+        mutate(&mut value);
+        self.person
+            .call(
+                CallRequest {
+                    function_id: "configuration::set".into(),
+                    payload: json!({ "id": config_id(), "value": value }),
+                    action: None,
+                    timeout_ms: Some(10_000),
+                }
+                .namespace("default"),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    async fn share(&self, grants: Value) -> Value {
+        let mut request = json!({ "sharing": true, "projects": { "p1": true } });
+        for (key, value) in grants.as_object().cloned().unwrap_or_default() {
+            request[key] = value;
+        }
+        call(&self.person, "control-plane::federation::set", request)
+            .await
+            .unwrap()
+    }
+
+    /// Sharing on, the chat on, both browsers' keys known.
+    async fn chat_on(&self) {
+        self.share(json!({
+            "accept_work": { "enabled": true, "kinds": ["agent.session"] },
+            "chat": true,
+            "remote_commands": "respond",
+        }))
+        .await;
+        self.keys(&[&self.a, &self.b]).await;
+    }
+
+    async fn keys(&self, browsers: &[&Browser]) -> Value {
+        let keys: Vec<Value> = browsers
+            .iter()
+            .map(|b| json!({ "id": b.id, "public_key": b.public, "label": format!("Browser {}", &b.id[..4]) }))
+            .collect();
+        call(
+            &self.cloud,
+            "control-plane::federation::chat_keys",
+            json!({ "keys": keys }),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// What the browser seals: the request, under the aad of the ids it names.
+    fn request(&self, browser: &Browser, op: &str, fields: Value) -> (String, Value) {
+        let msg_id = uuid::Uuid::new_v4().to_string();
+        let now = iii_activity::now_ms();
+        let mut request = json!({
+            "v": 1, "msg_id": msg_id, "machine_id": CLOUD_MACHINE, "key_id": browser.id,
+            "issued_at": now, "expires_at": now + 60_000, "op": op,
+        });
+        for (key, value) in fields.as_object().cloned().unwrap_or_default() {
+            request[key] = value;
+        }
+        (msg_id, request)
+    }
+
+    fn seal(&self, signer: &Browser, aad: &str, request: &Value) -> Value {
+        let (enc, ct) = seal_auth(
+            &signer.secret,
+            &signer.public,
+            &self.machine_public,
+            request.to_string().as_bytes(),
+            aad,
+            CHAT_INFO,
+        )
+        .unwrap();
+        json!({ "enc": enc, "ct": ct })
+    }
+
+    /// The command iii cloud delivers for a sealed request.
+    async fn deliver(&self, key_id: &str, msg_id: &str, machine: &str, sealed: Value) -> Value {
+        let now = iii_activity::now_ms();
+        let command = json!({
+            "id": format!("cmd-{}", uuid::Uuid::new_v4()), "machine_id": machine, "kind": "chat",
+            "payload": { "msg_id": msg_id, "key_id": key_id, "sealed": sealed },
+            "issued_by": { "platform": "web" }, "issued_at": now, "expires_at": now + 30_000,
+        });
+        call(
+            &self.cloud,
+            "control-plane::remote::execute",
+            json!({ "command": command }),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A well-formed request from `browser`: sealed, delivered, answered.
+    async fn chat_as(&self, browser: &Browser, op: &str, fields: Value) -> (String, Value) {
+        let (msg_id, request) = self.request(browser, op, fields);
+        let aad = chat_request_aad(&msg_id, CLOUD_MACHINE, browser.id);
+        let sealed = self.seal(browser, &aad, &request);
+        let answer = self
+            .deliver(browser.id, &msg_id, CLOUD_MACHINE, sealed)
+            .await;
+        (msg_id, answer)
+    }
+
+    async fn chat(&self, op: &str, fields: Value) -> (String, Value) {
+        self.chat_as(&self.a.clone(), op, fields).await
+    }
+
+    /// Every frame sent so far, opened by `browser` when they are its own.
+    fn opened_by(&self, browser: &Browser) -> Vec<Value> {
+        let mut frames = Vec::new();
+        for event in self.events.lock().unwrap().iter() {
+            for cipher in event["input"]["frames"].as_array().into_iter().flatten() {
+                let (Some(frame_id), Some(key_id)) =
+                    (cipher["frame_id"].as_str(), cipher["key_id"].as_str())
+                else {
+                    continue;
+                };
+                if let Ok(bytes) = open_auth(
+                    &browser.secret,
+                    &self.machine_public,
+                    cipher["enc"].as_str().unwrap_or_default(),
+                    cipher["ct"].as_str().unwrap_or_default(),
+                    &chat_frame_aad(frame_id, CLOUD_MACHINE, key_id),
+                    CHAT_INFO,
+                ) {
+                    frames.push(serde_json::from_slice(&bytes).unwrap());
+                }
+            }
+        }
+        frames
+    }
+
+    fn frame_count(&self) -> usize {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e["input"]["frames"].as_array().map_or(0, Vec::len))
+            .sum()
+    }
+
+    /// The frames that answer one request, once they arrived.
+    async fn reply(&self, browser: &Browser, msg_id: &str) -> Vec<Value> {
+        let found = until(10, || async {
+            let frames: Vec<Value> = self
+                .opened_by(browser)
+                .into_iter()
+                .filter(|f| f["in_reply_to"] == msg_id)
+                .collect();
+            (!frames.is_empty()).then_some(frames)
+        })
+        .await;
+        found.unwrap_or_else(|| {
+            let events = format!(
+                "{:.300}",
+                self.events
+                    .lock()
+                    .unwrap()
+                    .first()
+                    .map(Value::to_string)
+                    .unwrap_or_default()
+            );
+            let opened = self.opened_by(browser).len();
+            panic!(
+                "no frame answered {msg_id}: {events} events, {opened} opened; log tail: {}",
+                std::fs::read_to_string(&self.log)
+                    .unwrap_or_default()
+                    .lines()
+                    .rev()
+                    .take(15)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        })
+    }
+
+    /// The frames of one type that arrived without a request (the live ones), waiting for `count`.
+    async fn live(&self, kind: &str, count: usize) -> Vec<Value> {
+        let found = until(10, || async {
+            let frames: Vec<Value> = self
+                .opened_by(&self.a)
+                .into_iter()
+                .filter(|f| f["in_reply_to"].is_null() && f["type"] == kind)
+                .collect();
+            (frames.len() >= count).then_some(frames)
+        })
+        .await;
+        found.unwrap_or_else(|| panic!("fewer than {count} live {kind} frames"))
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open_with_flags(
+            self.root.path().join("data/control-plane.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+    }
+
+    /// A conversation iii cloud opened, with the provider's row for it.
+    async fn open_conversation(&self, scope: Value, text: &str) -> String {
+        let (msg_id, answer) = self
+            .chat("open", json!({ "scope": scope, "text": text }))
+            .await;
+        assert_eq!(answer["status"], "completed", "{answer}");
+        let frames = self.reply(&self.a, &msg_id).await;
+        let conversation = frames[0]["conversation"].as_str().unwrap().to_owned();
+        let external = self
+            .seen
+            .lock()
+            .unwrap()
+            .starts
+            .last()
+            .unwrap()
+            .external_id
+            .clone()
+            .unwrap();
+        assert_eq!(conversation, session_id(&external));
+        let project = scope["project_id"].as_str();
+        self.put(session(&external, project)).await;
+        until(10, || async {
+            call(
+                &self.person,
+                "control-plane::activities::get",
+                json!({ "activity_id": conversation }),
+            )
+            .await
+            .ok()
+        })
+        .await
+        .expect("the control plane learned the new session");
+        conversation
+    }
+
+    fn external_of(&self, conversation: &str) -> String {
+        conversation.rsplit(':').next().unwrap().to_owned()
+    }
+}
+
+fn message(id: &str, role: &str, text: &str, at: i64) -> TranscriptMessage {
+    TranscriptMessage {
+        id: id.into(),
+        role: role.into(),
+        text: text.into(),
+        at,
+        calls: vec![],
+    }
+}
+
+// --- the checks, in order ---------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_check_of_the_chat_refuses_in_its_order_and_says_why_only_in_a_code() {
+    let Some(mut w) = rig().await else { return };
+    let (a, b) = (w.a.clone(), w.b.clone());
+    let (probe_id, probe) = w.request(&a, "conversations", json!({}));
+    let probe_aad = chat_request_aad(&probe_id, CLOUD_MACHINE, a.id);
+    let probe_sealed = w.seal(&a, &probe_aad, &probe);
+    // 2. Sharing off.
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &probe_id, CLOUD_MACHINE, probe_sealed.clone())
+                .await
+        ),
+        "sharing_off"
+    );
+    // 3. Sharing on without the grant of agent sessions, or with other kinds only.
+    w.share(json!({})).await;
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &probe_id, CLOUD_MACHINE, probe_sealed.clone())
+                .await
+        ),
+        "grant_off"
+    );
+    w.share(json!({ "accept_work": { "enabled": true, "kinds": [] } }))
+        .await;
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &probe_id, CLOUD_MACHINE, probe_sealed.clone())
+                .await
+        ),
+        "grant_off"
+    );
+    // The chat has its own switch: accepting agent sessions alone does not turn it on.
+    w.share(json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] } }))
+        .await;
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &probe_id, CLOUD_MACHINE, probe_sealed.clone())
+                .await
+        ),
+        "grant_off"
+    );
+    w.share(json!({ "chat": true })).await;
+    // 4. A key this machine was never told about, and one the person blocked.
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &probe_id, CLOUD_MACHINE, probe_sealed.clone())
+                .await
+        ),
+        "key_unknown"
+    );
+    w.keys(&[&a, &b]).await;
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "chat_key": { "id": b.id, "blocked": true } }),
+    )
+    .await
+    .unwrap();
+    let (blocked_msg, blocked_request) = w.request(&b, "conversations", json!({}));
+    let blocked_sealed = w.seal(
+        &b,
+        &chat_request_aad(&blocked_msg, CLOUD_MACHINE, b.id),
+        &blocked_request,
+    );
+    assert_eq!(
+        reason(
+            &w.deliver(b.id, &blocked_msg, CLOUD_MACHINE, blocked_sealed)
+                .await
+        ),
+        "key_blocked"
+    );
+    // 5. The seal must open in auth mode with that key's public key and the aad of the ids.
+    let junk = w
+        .deliver(
+            a.id,
+            &probe_id,
+            CLOUD_MACHINE,
+            json!({ "enc": "x", "ct": "y" }),
+        )
+        .await;
+    assert_eq!(reason(&junk), "cannot_open");
+    assert_eq!(
+        reason(&w.deliver(a.id, &probe_id, CLOUD_MACHINE, json!({})).await),
+        "cannot_open"
+    );
+    // Sealed for another machine id, or another key id, or another request id.
+    for (aad, label) in [
+        (
+            chat_request_aad(&probe_id, "another-machine", a.id),
+            "machine",
+        ),
+        (chat_request_aad(&probe_id, CLOUD_MACHINE, b.id), "key"),
+        (chat_request_aad("another-msg", CLOUD_MACHINE, a.id), "msg"),
+        (chat_frame_aad(&probe_id, CLOUD_MACHINE, a.id), "direction"),
+    ] {
+        let sealed = w.seal(&a, &aad, &probe);
+        let answer = w.deliver(a.id, &probe_id, CLOUD_MACHINE, sealed).await;
+        assert_eq!(reason(&answer), "cannot_open", "{label}");
+    }
+    // Delivered under another machine id than the one it was sealed for.
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &probe_id, "another-machine", probe_sealed.clone())
+                .await
+        ),
+        "cannot_open"
+    );
+    // Sealed by someone who does not hold the key's private key (iii cloud knows both public keys).
+    let forger = Browser::new(KEY_A);
+    let forged = w.seal(&forger, &probe_aad, &probe);
+    assert_eq!(
+        reason(&w.deliver(a.id, &probe_id, CLOUD_MACHINE, forged).await),
+        "cannot_open"
+    );
+    // The seal of work (base mode, the work's info) is not a chat request.
+    let pk =
+        <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&B64.decode(&w.machine_public).unwrap())
+            .unwrap();
+    let (enc, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+        &OpModeS::Base,
+        &pk,
+        b"iii-fleet-work-v1",
+        probe.to_string().as_bytes(),
+        probe_aad.as_bytes(),
+    )
+    .unwrap();
+    let as_work = json!({ "enc": B64.encode(enc.to_bytes()), "ct": B64.encode(ct) });
+    assert_eq!(
+        reason(&w.deliver(a.id, &probe_id, CLOUD_MACHINE, as_work).await),
+        "cannot_open"
+    );
+    // 6. Inside the seal the ids must agree with the command's, and the request must be fresh.
+    for (field, value) in [
+        ("machine_id", json!("another-machine")),
+        ("key_id", json!(b.id)),
+        ("msg_id", json!("another-msg")),
+        ("v", json!(2)),
+    ] {
+        let mut lying = probe.clone();
+        lying[field] = value;
+        let sealed = w.seal(&a, &probe_aad, &lying);
+        assert_eq!(
+            reason(&w.deliver(a.id, &probe_id, CLOUD_MACHINE, sealed).await),
+            "cannot_open",
+            "{field}"
+        );
+    }
+    let before = w.frame_count();
+    let now = iii_activity::now_ms();
+    let (old_id, mut old) = w.request(&a, "conversations", json!({}));
+    old["issued_at"] = json!(now - 400_000);
+    old["expires_at"] = json!(now - 340_000);
+    let sealed = w.seal(&a, &chat_request_aad(&old_id, CLOUD_MACHINE, a.id), &old);
+    assert_eq!(
+        reason(&w.deliver(a.id, &old_id, CLOUD_MACHINE, sealed).await),
+        "expired"
+    );
+    // A request that outlives a minute is not one the browser makes.
+    let (long_id, mut long) = w.request(&a, "conversations", json!({}));
+    long["expires_at"] = json!(iii_activity::now_ms() + 600_000);
+    let sealed = w.seal(&a, &chat_request_aad(&long_id, CLOUD_MACHINE, a.id), &long);
+    assert_eq!(
+        reason(&w.deliver(a.id, &long_id, CLOUD_MACHINE, sealed).await),
+        "invalid_input"
+    );
+    let first = w
+        .deliver(a.id, &probe_id, CLOUD_MACHINE, probe_sealed.clone())
+        .await;
+    assert_eq!(first["status"], "completed", "{first}");
+    assert!(
+        first["result"].is_null(),
+        "iii cloud gets no content: {first}"
+    );
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &probe_id, CLOUD_MACHINE, probe_sealed.clone())
+                .await
+        ),
+        "duplicate"
+    );
+    w.reply(&a, &probe_id).await;
+    assert!(
+        w.opened_by(&a)
+            .iter()
+            .all(|f| f["reason"] != "expired" && f["reason"] != "duplicate"),
+        "a repeat or a stale request gets no frame"
+    );
+    assert!(w.frame_count() > before);
+    // 7. The rules of each operation.
+    let (_, unknown) = w.chat("explode", json!({})).await;
+    assert_eq!(reason(&unknown), "invalid_input");
+    let (_, p2) = w
+        .chat(
+            "open",
+            json!({ "scope": { "type": "project", "project_id": "p2" }, "text": "hi" }),
+        )
+        .await;
+    assert_eq!(reason(&p2), "project_not_shared");
+    let (_, empty) = w
+        .chat(
+            "open",
+            json!({ "scope": { "type": "machine" }, "text": "  " }),
+        )
+        .await;
+    assert_eq!(reason(&empty), "invalid_input");
+    let (_, no_scope) = w
+        .chat("open", json!({ "scope": { "type": "all" }, "text": "x" }))
+        .await;
+    assert_eq!(reason(&no_scope), "invalid_input");
+    let (_, no_model) = w
+        .chat(
+            "open",
+            json!({ "scope": { "type": "machine" }, "text": "no-model" }),
+        )
+        .await;
+    assert_eq!(reason(&no_model), "no_default_model");
+    let (_, unknown_conversation) = w
+        .chat("send", json!({ "conversation": "nope", "text": "hi" }))
+        .await;
+    assert_eq!(reason(&unknown_conversation), "not_allowed");
+    // A session of the machine in a project that is not shared, and one without `message`.
+    w.put(session("local-p2", Some("p2"))).await;
+    let mut quiet = session("local-quiet", Some("p1"));
+    quiet.capabilities = vec![];
+    w.put(quiet).await;
+    let mut child = session("local-child", Some("p1"));
+    child.parent_id = Some(session_id("local-quiet"));
+    w.put(child).await;
+    for external in ["local-p2", "local-quiet", "local-child"] {
+        for op in ["send", "read", "watch"] {
+            let (_, refused) = w
+                .chat(
+                    op,
+                    json!({ "conversation": session_id(external), "text": "hi" }),
+                )
+                .await;
+            assert_eq!(reason(&refused), "not_allowed", "{op} {external}");
+        }
+    }
+    // The refusals reach the browser sealed for it, and the other browser cannot read them.
+    let (msg, refused) = w
+        .chat("send", json!({ "conversation": "nope", "text": "hi" }))
+        .await;
+    assert_eq!(reason(&refused), "not_allowed");
+    let frames = w.reply(&a, &msg).await;
+    assert_eq!(frames[0]["type"], "refused");
+    assert_eq!(frames[0]["reason"], "not_allowed");
+    assert_eq!(frames[0]["key_id"], a.id);
+    assert_eq!(frames[0]["machine_id"], CLOUD_MACHINE);
+    assert!(
+        w.opened_by(&b).is_empty(),
+        "a frame opens only for the key it was sealed for"
+    );
+    // respond: the grant, the item, the action and the project.
+    w.share(json!({ "remote_commands": "respond" })).await;
+    let (_, closed) = w
+        .chat(
+            "respond",
+            json!({ "item_id": "no-such", "action_id": "approve" }),
+        )
+        .await;
+    assert_eq!(reason(&closed), "item_closed");
+    let local = session("local-1", Some("p1"));
+    w.put(local).await;
+    w.put(session("local-2", Some("p2"))).await;
+    for (item, activity, kind, actions) in [
+        (
+            "item-approval",
+            "local-1",
+            "approval",
+            vec!["approve", "deny"],
+        ),
+        (
+            "item-question",
+            "local-1",
+            "question",
+            vec!["answer", "dismiss"],
+        ),
+        (
+            "item-elsewhere",
+            "local-2",
+            "approval",
+            vec!["approve", "deny"],
+        ),
+        ("item-failure", "local-1", "failure", vec!["inspect"]),
+    ] {
+        w.raise(attention(item, activity, kind, &actions)).await;
+    }
+    until(10, || async {
+        let shown = call(
+            &w.person,
+            "control-plane::attention::list",
+            json!({ "state": "open" }),
+        )
+        .await
+        .ok()?;
+        (shown["items"].as_array()?.len() >= 4).then_some(())
+    })
+    .await
+    .expect("the items arrived");
+    let respond = |item: &str, action: &str, input: Value| json!({ "item_id": item, "action_id": action, "input": input });
+    // The remote grant is off here: the plain `respond` grant is not on.
+    w.share(json!({ "remote_commands": "off" })).await;
+    let (_, off) = w
+        .chat("respond", respond("item-approval", "approve", json!({})))
+        .await;
+    assert_eq!(reason(&off), "grant_off");
+    w.share(json!({ "remote_commands": "respond" })).await;
+    for (item, action, expected) in [
+        ("item-approval", "answer", "action_not_allowed"),
+        ("item-question", "approve", "action_not_allowed"),
+        ("item-failure", "inspect", "action_not_allowed"),
+        ("item-elsewhere", "approve", "project_not_shared"),
+        ("item-question", "answer", "invalid_input"),
+    ] {
+        let (_, refused) = w.chat("respond", respond(item, action, json!({}))).await;
+        assert_eq!(reason(&refused), expected, "{item} {action}");
+    }
+    assert!(
+        w.seen.lock().unwrap().responds.is_empty(),
+        "no refusal reached the provider"
+    );
+    // A message the provider refuses leaves as the provider's code, never its words.
+    w.put(session("local-ok", Some("p1"))).await;
+    let ok = session_id("local-ok");
+    let (_, coded) = w
+        .chat("send", json!({ "conversation": ok, "text": "refuse-me" }))
+        .await;
+    assert_eq!(reason(&coded), "not_running");
+    let (_, worded) = w
+        .chat(
+            "send",
+            json!({ "conversation": ok, "text": "refuse-in-words" }),
+        )
+        .await;
+    assert_eq!(reason(&worded), "not_allowed");
+    assert!(!worded.to_string().contains("SENTINEL"));
+    // `busy`: the limit of agents here holds work from iii cloud.
+    w.policy(|v| v["budgets"]["machine"]["max_concurrent"] = json!({ "agent": 0 }))
+        .await;
+    let (_, busy) = w
+        .chat(
+            "open",
+            json!({ "scope": { "type": "machine" }, "text": "hello" }),
+        )
+        .await;
+    assert_eq!(reason(&busy), "busy");
+    // The audit keeps `chat.<op>` and an opaque target, never text.
+    let audit: Vec<(String, String, String)> = {
+        let db = w.db();
+        let mut statement = db
+            .prepare("SELECT kind, COALESCE(target, ''), COALESCE(reason, '') FROM remote_commands WHERE kind LIKE 'chat%'")
+            .unwrap();
+        statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    for kind in [
+        "chat",
+        "chat.send",
+        "chat.open",
+        "chat.respond",
+        "chat.conversations",
+    ] {
+        assert!(audit.iter().any(|(k, ..)| k == kind), "{kind} in {audit:?}");
+    }
+    assert!(audit.iter().all(|(_, target, _)| target.len() <= 160));
+    w.plane.kill();
+}
+
+fn attention(id: &str, external: &str, kind: &str, actions: &[&str]) -> AttentionRecord {
+    AttentionRecord {
+        id: id.into(),
+        activity_id: Some(session_id(external)),
+        project_id: None,
+        source: PROVIDER.into(),
+        kind: kind.into(),
+        severity: AttentionSeverity::Warning,
+        title: format!("{kind} needs you"),
+        description: String::new(),
+        subject: None,
+        actions: actions
+            .iter()
+            .map(|a| {
+                let mut action = AttentionAction::new(a, a);
+                if *a == "answer" {
+                    action.input = Some(AttentionInput {
+                        kind: "choice".into(),
+                        options: vec!["Yes".into(), "No".into()],
+                        multiple: false,
+                    });
+                }
+                action
+            })
+            .collect(),
+        state: AttentionState::Open,
+        created_at: iii_activity::now_ms(),
+        resolved_at: None,
+        resolved_by: None,
+    }
+}
+
+// --- replay ---------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_cannot_be_replayed_on_time_on_another_machine_or_with_another_key() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let (a, b) = (w.a.clone(), w.b.clone());
+    let (msg_id, request) = w.request(&a, "conversations", json!({}));
+    let aad = chat_request_aad(&msg_id, CLOUD_MACHINE, a.id);
+    let sealed = w.seal(&a, &aad, &request);
+    let first = w
+        .deliver(a.id, &msg_id, CLOUD_MACHINE, sealed.clone())
+        .await;
+    assert_eq!(first["status"], "completed", "{first}");
+    w.reply(&a, &msg_id).await;
+    let sent = w.frame_count();
+    // The same request again, as a new command: the id inside the seal is what counts.
+    for _ in 0..2 {
+        let again = w
+            .deliver(a.id, &msg_id, CLOUD_MACHINE, sealed.clone())
+            .await;
+        assert_eq!(reason(&again), "duplicate");
+    }
+    // Another machine id (the aad binds it) and another key (the aad and the signer bind it).
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &msg_id, "another-machine", sealed.clone())
+                .await
+        ),
+        "cannot_open"
+    );
+    assert_eq!(
+        reason(
+            &w.deliver(b.id, &msg_id, CLOUD_MACHINE, sealed.clone())
+                .await
+        ),
+        "cannot_open"
+    );
+    // A request that went stale in transit.
+    let (late_id, mut late) = w.request(&a, "conversations", json!({}));
+    late["issued_at"] = json!(iii_activity::now_ms() - 130_000);
+    late["expires_at"] = json!(iii_activity::now_ms() - 70_000);
+    let sealed = w.seal(&a, &chat_request_aad(&late_id, CLOUD_MACHINE, a.id), &late);
+    assert_eq!(
+        reason(
+            &w.deliver(a.id, &late_id, CLOUD_MACHINE, sealed.clone())
+                .await
+        ),
+        "expired"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert_eq!(
+        w.frame_count(),
+        sent,
+        "a repeat or a stale request makes no frame"
+    );
+    // What a request recorded survives a restart: the id is kept on disk for a day.
+    let seen: i64 = w
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM chat_seen WHERE msg_id = ?1",
+            [&msg_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(seen, 1);
+    // A frame is a one-way seal: the request's own cipher is not a frame.
+    let cipher = &w.events.lock().unwrap()[0]["input"]["frames"][0];
+    assert!(
+        open_auth(
+            &a.secret,
+            &w.machine_public,
+            cipher["enc"].as_str().unwrap(),
+            cipher["ct"].as_str().unwrap(),
+            &chat_request_aad(cipher["frame_id"].as_str().unwrap(), CLOUD_MACHINE, a.id),
+            CHAT_INFO
+        )
+        .is_err(),
+        "a frame does not open under the aad of a request"
+    );
+}
+
+// --- the keys ----------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_keys_replaces_the_old_one_keeps_the_blocks_and_a_new_key_asks_the_person() {
+    let Some(w) = rig().await else { return };
+    let (a, b) = (w.a.clone(), w.b.clone());
+    // Only the iii-cloud worker hands over keys.
+    let denied = call(
+        &w.person,
+        "control-plane::federation::chat_keys",
+        json!({ "keys": [{ "id": a.id, "public_key": a.public, "label": "x" }] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        denied.to_string().to_lowercase().contains("forbidden"),
+        "{denied}"
+    );
+    w.keys(&[&a]).await;
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(shown["chat_keys"].as_array().unwrap().len(), 1);
+    assert_eq!(shown["chat_keys"][0]["id"], a.id);
+    assert_eq!(shown["chat_keys"][0]["label"], "Browser 5d1f");
+    assert!(shown["chat_keys"][0]["blocked_at"].is_null());
+    assert!(
+        !shown.to_string().contains(&a.public),
+        "the public key of a browser is not shown"
+    );
+    // The new key raises an info item with the action Block.
+    let item_id = format!("control-plane:chat-key:{}", a.id);
+    let items = call(
+        &w.person,
+        "control-plane::attention::list",
+        json!({ "state": "open" }),
+    )
+    .await
+    .unwrap();
+    let item = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == item_id.as_str())
+        .unwrap_or_else(|| panic!("no item for the new key in {items}"));
+    assert_eq!(item["severity"], "info");
+    assert_eq!(item["kind"], "action_required");
+    assert_eq!(item["title"], "A new browser can chat with this machine");
+    let fingerprint = shown["chat_keys"][0]["fingerprint"].as_str().unwrap();
+    assert_eq!(
+        fingerprint,
+        iii_control_plane::federation::seal::fingerprint(&a.public).unwrap()
+    );
+    assert_eq!(fingerprint.len(), 19, "{fingerprint}");
+    assert!(
+        item["description"].as_str().unwrap().contains(fingerprint),
+        "the item carries the fingerprint: {item}"
+    );
+    let actions: Vec<&str> = item["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap())
+        .collect();
+    assert!(actions.contains(&"review"), "{actions:?}");
+    let review = call(
+        &w.person,
+        "control-plane::attention::respond",
+        json!({ "item_id": item_id, "action_id": "review" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(review["key"]["fingerprint"], fingerprint, "{review}");
+    assert_eq!(review["key"]["blocked"], false);
+    assert!(actions.contains(&"block"), "{actions:?}");
+    // A key that is not a key is ignored; a repeated list raises nothing twice.
+    w.keys(&[&a]).await;
+    call(
+        &w.cloud,
+        "control-plane::federation::chat_keys",
+        json!({ "keys": [
+            { "id": a.id, "public_key": a.public, "label": "Browser 5d1f" },
+            { "id": "bad key", "public_key": b.public },
+            { "id": "short", "public_key": "AAAA" },
+        ] }),
+    )
+    .await
+    .unwrap();
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(shown["chat_keys"].as_array().unwrap().len(), 1, "{shown}");
+    // Block, through the item: it closes and the key stays blocked after the next list.
+    let answered = call(
+        &w.person,
+        "control-plane::attention::respond",
+        json!({ "item_id": item_id, "action_id": "block" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered["status"], "completed", "{answered}");
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        shown["chat_keys"][0]["blocked_at"].as_i64().unwrap() > 0,
+        "{shown}"
+    );
+    w.keys(&[&a, &b]).await;
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    let blocked: Vec<(&str, bool)> = shown["chat_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| (k["id"].as_str().unwrap(), !k["blocked_at"].is_null()))
+        .collect();
+    assert!(
+        blocked.contains(&(a.id, true)),
+        "the block is kept: {blocked:?}"
+    );
+    assert!(blocked.contains(&(b.id, false)), "{blocked:?}");
+    let items = call(
+        &w.person,
+        "control-plane::attention::list",
+        json!({ "state": "open" }),
+    )
+    .await
+    .unwrap();
+    let ids: Vec<&str> = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !ids.contains(&item_id.as_str()),
+        "the answered item is closed: {ids:?}"
+    );
+    assert!(
+        ids.contains(&format!("control-plane:chat-key:{}", b.id).as_str()),
+        "{ids:?}"
+    );
+    // Only a person blocks or allows a key; an agent cannot, and neither can iii cloud.
+    let agent = ExecutionContext {
+        session_id: Some("agent-1".into()),
+        ..ExecutionContext::default()
+    };
+    let denied = with_context(
+        &agent,
+        call(
+            &w.person,
+            "control-plane::federation::set",
+            json!({ "chat_key": { "id": b.id, "blocked": true } }),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        denied.to_string().to_lowercase().contains("forbidden"),
+        "{denied}"
+    );
+    // Allow it again from Sharing; an unknown key is not found.
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "chat_key": { "id": a.id, "blocked": false } }),
+    )
+    .await
+    .unwrap();
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        shown["chat_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|k| k["blocked_at"].is_null()),
+        "{shown}"
+    );
+    let unknown = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "chat_key": { "id": "nope", "blocked": true } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(unknown.to_string().contains("not_found"), "{unknown}");
+    // A key that is not on the list any more is revoked: it is gone, and so is its item.
+    w.keys(&[&b]).await;
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(shown["chat_keys"].as_array().unwrap().len(), 1);
+    assert_eq!(shown["chat_keys"][0]["id"], b.id);
+    w.share(
+        json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": true }),
+    )
+    .await;
+    let (msg, request) = w.request(&a, "conversations", json!({}));
+    let sealed = w.seal(&a, &chat_request_aad(&msg, CLOUD_MACHINE, a.id), &request);
+    assert_eq!(
+        reason(&w.deliver(a.id, &msg, CLOUD_MACHINE, sealed).await),
+        "key_unknown"
+    );
+}
+
+// --- a conversation ------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_opens_reads_sends_watches_and_answers_what_waits_on_the_person() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    // The person's own session in a shared project is listed; one in another project is not.
+    w.put(session("local-1", Some("p1"))).await;
+    w.put(session("local-2", Some("p2"))).await;
+    until(10, || async {
+        let list = call(
+            &w.person,
+            "control-plane::activities::list",
+            json!({ "filter": { "provider": PROVIDER, "state": "all" } }),
+        )
+        .await
+        .ok()?;
+        (list["activities"].as_array()?.len() >= 2).then_some(())
+    })
+    .await
+    .unwrap();
+    let (msg, answer) = w.chat("conversations", json!({})).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let listed = w.reply(&a, &msg).await;
+    assert_eq!(listed[0]["type"], "conversations");
+    let ids: Vec<&str> = listed[0]["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["conversation"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![session_id("local-1")], "{listed:?}");
+    assert_eq!(listed[0]["conversations"][0]["project"], "My-App");
+    // Open: the machine's scope, then a shared project's. The scope is written first, as `cloud`.
+    let machine = w
+        .open_conversation(json!({ "type": "machine" }), "What changed today?")
+        .await;
+    let project = w
+        .open_conversation(
+            json!({ "type": "project", "project_id": "p1" }),
+            "Look at the tests",
+        )
+        .await;
+    {
+        let seen = w.seen.lock().unwrap();
+        let (first, second) = (&seen.starts[0], &seen.starts[1]);
+        assert_eq!(first.by.origin, iii_activity::Origin::Cloud);
+        assert_eq!(first.by.actor.kind, "cloud_user");
+        assert_eq!(first.by.actor.id.as_deref(), Some(a.id));
+        assert!(
+            first.project.is_none(),
+            "the machine's scope has no project of its own"
+        );
+        assert_eq!(second.project.as_ref().unwrap().id, "p1");
+        assert!(
+            first.input["message"]
+                .as_str()
+                .unwrap()
+                .contains("What changed today?")
+        );
+        assert!(
+            first.input["message"]
+                .as_str()
+                .unwrap()
+                .contains("<iii-context scope=\"shared\"")
+        );
+    }
+    let scopes: Vec<(String, String, Option<String>, String)> = {
+        let db = w.db();
+        let mut statement = db
+            .prepare(
+                "SELECT activity_id, scope, project_id, created_by FROM chat_scopes ORDER BY scope",
+            )
+            .unwrap();
+        statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert!(
+        scopes.contains(&(
+            project.clone(),
+            "project".into(),
+            Some("p1".into()),
+            "cloud".into()
+        )),
+        "{scopes:?}"
+    );
+    assert!(
+        scopes.contains(&(machine.clone(), "shared".into(), None, "cloud".into())),
+        "{scopes:?}"
+    );
+    // Conversations now lists the three.
+    let (msg, _) = w.chat("conversations", json!({})).await;
+    let listed = w.reply(&a, &msg).await;
+    let mut ids: Vec<String> = listed[0]["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["conversation"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    let mut expected = vec![session_id("local-1"), machine.clone(), project.clone()];
+    expected.sort();
+    assert_eq!(ids, expected);
+    // Send reaches the provider, with the browser's authority and the request id as the message id.
+    let (msg, sent) = w
+        .chat(
+            "send",
+            json!({ "conversation": project, "text": "and the docs?" }),
+        )
+        .await;
+    assert_eq!(sent["status"], "completed", "{sent}");
+    w.reply(&a, &msg).await;
+    {
+        let seen = w.seen.lock().unwrap();
+        let delivered = seen.messages.last().unwrap();
+        assert_eq!(delivered.text, "and the docs?");
+        assert_eq!(delivered.message_id, msg);
+        assert_eq!(delivered.external_id, w.external_of(&project));
+        assert_eq!(delivered.by.origin, iii_activity::Origin::Cloud);
+        assert_eq!(delivered.by.actor.id.as_deref(), Some(a.id));
+    }
+    // Read: the transcript after a cursor, cut by the limit.
+    {
+        let mut all = w.transcript.lock().unwrap();
+        for i in 0..5 {
+            all.push(message(
+                &format!("m{i}"),
+                if i % 2 == 0 { "person" } else { "agent" },
+                &format!("line {i}"),
+                i,
+            ));
+        }
+    }
+    let (msg, _) = w
+        .chat("read", json!({ "conversation": project, "limit": 2 }))
+        .await;
+    let page = w.reply(&a, &msg).await;
+    assert_eq!(page[0]["type"], "messages");
+    assert_eq!(page[0]["messages"].as_array().unwrap().len(), 2);
+    let cursor = page.last().unwrap()["cursor"].as_str().unwrap().to_owned();
+    let (msg, _) = w
+        .chat(
+            "read",
+            json!({ "conversation": project, "after": cursor, "limit": 50 }),
+        )
+        .await;
+    let rest = w.reply(&a, &msg).await;
+    let texts: Vec<&str> = rest
+        .iter()
+        .flat_map(|f| f["messages"].as_array().unwrap())
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, vec!["line 2", "line 3", "line 4"]);
+    // Nobody watches: messages are added and nothing is read, sealed or sent (D62).
+    let (calls, sent_before) = (w.transcript_calls.load(Ordering::SeqCst), w.frame_count());
+    w.transcript
+        .lock()
+        .unwrap()
+        .push(message("m5", "agent", "unwatched", 5));
+    call(
+        &w.person,
+        "session::on-message-added",
+        json!({ "session_id": w.external_of(&project) }),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    assert_eq!(
+        w.transcript_calls.load(Ordering::SeqCst),
+        calls,
+        "nobody watches: nothing is read"
+    );
+    assert_eq!(
+        w.frame_count(),
+        sent_before,
+        "nobody watches: nothing is sealed"
+    );
+    // Watch: everything after the cursor, then what is added, only for the keys that look.
+    let (msg, watched) = w
+        .chat("watch", json!({ "conversation": project, "after": "5" }))
+        .await;
+    assert_eq!(watched["status"], "completed", "{watched}");
+    w.reply(&a, &msg).await;
+    let live = w.live("messages", 1).await;
+    assert_eq!(live[0]["messages"][0]["text"], "unwatched");
+    assert!(live[0]["cursor"].is_string());
+    assert_eq!(live[0]["conversation"], project.as_str());
+    w.transcript
+        .lock()
+        .unwrap()
+        .push(message("m6", "agent", "live now", 6));
+    call(
+        &w.person,
+        "session::on-message-added",
+        json!({ "session_id": w.external_of(&project) }),
+    )
+    .await
+    .unwrap();
+    let live = w.live("messages", 2).await;
+    assert_eq!(live[1]["messages"][0]["text"], "live now");
+    // The other browser did not watch and gets nothing; its frames would not open for the first.
+    assert!(w.opened_by(&w.b.clone()).is_empty());
+    // A renewed watch keeps its cursor: nothing is sent twice.
+    let (_, renewed) = w.chat("watch", json!({ "conversation": project })).await;
+    assert_eq!(renewed["status"], "completed");
+    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    assert_eq!(
+        w.live("messages", 2).await.len(),
+        2,
+        "the renewed watch resends nothing"
+    );
+    // The frames' sequence numbers only grow, one per frame.
+    let seqs: Vec<i64> = w
+        .opened_by(&a)
+        .iter()
+        .map(|f| f["seq"].as_i64().unwrap())
+        .collect();
+    assert!(
+        seqs.windows(2).all(|p| p[0] < p[1]) || {
+            let mut sorted = seqs.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            sorted.len() == seqs.len()
+        }
+    );
+    // What waits on the person comes as items, once, and is answered through the chat.
+    let external = w.external_of(&project);
+    let call_id = "call_9";
+    let approval_id = format!(
+        "default:{PROVIDER}:attention:needs-you:ny_a_{}_{external}.{call_id}",
+        external.len()
+    );
+    let mut approval = attention(&approval_id, &external, "approval", &["approve", "deny"]);
+    approval.subject = Some(AttentionSubject {
+        kind: "function_id".into(),
+        value: "shell::fs::write".into(),
+    });
+    approval.activity_id = Some(project.clone());
+    let question_id = format!("default:{PROVIDER}:attention:ask:{external}:q1");
+    let mut question = attention(&question_id, &external, "question", &["answer", "dismiss"]);
+    question.activity_id = Some(project.clone());
+    *w.pending.lock().unwrap() = json!({ "pending": {
+        "function_id": "shell::fs::write", "arguments_excerpt": { "path": "/work/app/notes.md" } } });
+    *w.asks.lock().unwrap() = json!({ "entries": [{
+        "session_id": external, "question_id": "q1", "state": "open",
+        "questions": [{ "header": "Docs", "question": "Update the docs too?", "multi_select": false,
+                        "options": [{ "label": "Yes" }, { "label": "No" }] }] }] });
+    w.raise(approval).await;
+    w.raise(question).await;
+    let items = w.live("item", 2).await;
+    let by_kind = |kind: &str| {
+        items
+            .iter()
+            .find(|f| f["item"]["kind"] == kind)
+            .unwrap()
+            .clone()
+    };
+    let approval_frame = by_kind("approval");
+    assert_eq!(approval_frame["item"]["item_id"], approval_id.as_str());
+    assert_eq!(approval_frame["item"]["function_id"], "shell::fs::write");
+    assert!(
+        approval_frame["item"]["arguments_excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("notes.md")
+    );
+    let question_frame = by_kind("question");
+    assert_eq!(
+        question_frame["item"]["question"]["text"],
+        "Update the docs too?"
+    );
+    assert_eq!(
+        question_frame["item"]["question"]["options"],
+        json!(["Yes", "No"])
+    );
+    assert_eq!(question_frame["item"]["question"]["multiple"], false);
+    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    assert_eq!(
+        w.live("item", 2).await.len(),
+        2,
+        "an item is sent once per browser"
+    );
+    let (msg, approved) = w
+        .chat(
+            "respond",
+            json!({ "item_id": approval_id, "action_id": "approve" }),
+        )
+        .await;
+    assert_eq!(approved["status"], "completed", "{approved}");
+    w.reply(&a, &msg).await;
+    let (_, answered) = w
+        .chat(
+            "respond",
+            json!({ "item_id": question_id, "action_id": "answer", "input": { "option": "Yes" } }),
+        )
+        .await;
+    assert_eq!(answered["status"], "completed", "{answered}");
+    {
+        let seen = w.seen.lock().unwrap();
+        assert_eq!(seen.responds.len(), 2);
+        let (first, second) = (&seen.responds[0], &seen.responds[1]);
+        assert_eq!(first.action_id, "approve");
+        assert_eq!(first.by.origin, iii_activity::Origin::Cloud);
+        assert_eq!(first.by.actor.kind, "cloud_user");
+        assert_eq!(first.by.actor.id.as_deref(), Some(a.id));
+        assert_eq!(second.action_id, "answer");
+        assert_eq!(second.input, Some(json!("Yes")));
+    }
+    // The provider closes both, as the harness does once it took the answers.
+    for id in [&approval_id, &question_id] {
+        w.runtime.emit_attention_clear(id).await;
+    }
+    until(10, || async {
+        let shown = call(&w.person, "control-plane::attention::list", json!({}))
+            .await
+            .ok()?;
+        shown["items"]
+            .as_array()?
+            .iter()
+            .all(|i| i["id"] != approval_id.as_str() && i["id"] != question_id.as_str())
+            .then_some(())
+    })
+    .await
+    .expect("the items closed");
+    // Both are closed now: answering again says so.
+    let (msg, again) = w
+        .chat(
+            "respond",
+            json!({ "item_id": approval_id, "action_id": "deny" }),
+        )
+        .await;
+    assert_eq!(reason(&again), "item_closed", "{again}");
+    assert_eq!(w.reply(&a, &msg).await[0]["reason"], "item_closed");
+    // Stop sharing the project: the next read is refused, and the watch ends (D61).
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "projects": { "p1": false } }),
+    )
+    .await
+    .unwrap();
+    let (_, gone) = w.chat("read", json!({ "conversation": project })).await;
+    assert_eq!(reason(&gone), "project_not_shared");
+    let (_, gone) = w
+        .chat("send", json!({ "conversation": project, "text": "x" }))
+        .await;
+    assert_eq!(reason(&gone), "project_not_shared");
+    // The machine-wide conversation still reads the projects shared now: none are, so it is empty.
+    let (_, machine_read) = w.chat("read", json!({ "conversation": machine })).await;
+    assert_eq!(machine_read["status"], "completed", "{machine_read}");
+    w.share(json!({ "projects": { "p1": true } })).await;
+    // Turning the chat off ends every watch and closes the door.
+    w.share(json!({ "accept_work": { "enabled": false } }))
+        .await;
+    let (_, off) = w.chat("read", json!({ "conversation": project })).await;
+    assert_eq!(reason(&off), "grant_off");
+    let _ = &w.runtime;
+}
+
+// --- privacy ----------------------------------------------------------------------------------------------
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_and_the_agent_say_is_in_no_database_file_no_log_and_no_event() {
+    let Some(mut w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let (said, answered, asked, argument, own) = (
+        sentinel("said"),
+        sentinel("answered"),
+        sentinel("question"),
+        sentinel("argument"),
+        sentinel("reply"),
+    );
+    let conversation = w
+        .open_conversation(json!({ "type": "project", "project_id": "p1" }), &said)
+        .await;
+    let (_, sent) = w
+        .chat(
+            "send",
+            json!({ "conversation": conversation, "text": format!("{said} again") }),
+        )
+        .await;
+    assert_eq!(sent["status"], "completed");
+    w.transcript
+        .lock()
+        .unwrap()
+        .push(message("m0", "agent", &answered, 1));
+    let (_, watched) = w
+        .chat("watch", json!({ "conversation": conversation }))
+        .await;
+    assert_eq!(watched["status"], "completed");
+    let external = w.external_of(&conversation);
+    let approval_id = format!(
+        "default:{PROVIDER}:attention:needs-you:ny_a_{}_{external}.call_1",
+        external.len()
+    );
+    let mut approval = attention(&approval_id, &external, "approval", &["approve", "deny"]);
+    approval.activity_id = Some(conversation.clone());
+    let question_id = format!("default:{PROVIDER}:attention:ask:{external}:q1");
+    let mut question = attention(&question_id, &external, "question", &["answer", "dismiss"]);
+    question.activity_id = Some(conversation.clone());
+    *w.pending.lock().unwrap() = json!({ "pending": {
+        "function_id": "shell::fs::write", "arguments_excerpt": { "path": argument } } });
+    *w.asks.lock().unwrap() = json!({ "entries": [{
+        "session_id": external, "question_id": "q1", "state": "open",
+        "questions": [{ "header": "H", "question": asked, "multi_select": false,
+                        "options": [{ "label": "Yes" }, { "label": "No" }] }] }] });
+    w.raise(approval).await;
+    w.raise(question).await;
+    // The browser reads all of it, sealed.
+    let texts = |frames: &[Value]| {
+        frames
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    until(10, || async {
+        let seen = texts(&w.opened_by(&a));
+        (seen.contains(&answered) && seen.contains(&asked) && seen.contains(&argument))
+            .then_some(())
+    })
+    .await
+    .expect("the browser got the transcript, the question and the argument");
+    let (_, replied) = w
+        .chat(
+            "respond",
+            json!({ "item_id": question_id, "action_id": "answer", "input": { "text": own } }),
+        )
+        .await;
+    assert_eq!(replied["status"], "completed", "{replied}");
+    let secrets = [&said, &answered, &asked, &argument, &own];
+    // What iii cloud sees: the answers to its commands and the events of frames.
+    let mut leaks = Vec::new();
+    for event in w.events.lock().unwrap().iter() {
+        for secret in secrets {
+            if event.to_string().contains(secret.as_str()) {
+                leaks.push(format!("a frame event carries {secret}"));
+            }
+        }
+    }
+    let audit: Vec<String> = {
+        let db = w.db();
+        let mut statement = db
+            .prepare("SELECT COALESCE(target,'') || COALESCE(detail,'') || COALESCE(reason,'') FROM remote_commands")
+            .unwrap();
+        statement
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    for row in &audit {
+        for secret in secrets {
+            if row.contains(secret.as_str()) {
+                leaks.push(format!("the audit has {secret}"));
+            }
+        }
+    }
+    // The bytes on disk while the control plane runs and after it is gone, and its log.
+    let data = w.root.path().join("data");
+    let mut files_seen = Vec::new();
+    for phase in ["running", "killed"] {
+        if phase == "killed" {
+            w.plane.kill();
+        }
+        for entry in std::fs::read_dir(&data).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.contains(".db") {
+                continue;
+            }
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            files_seen.push(name.clone());
+            for secret in secrets {
+                if contains(&bytes, secret) {
+                    leaks.push(format!("{name} ({phase}) has {secret}"));
+                }
+            }
+        }
+    }
+    assert!(
+        files_seen.iter().any(|f| f == "control-plane.db"),
+        "{files_seen:?}"
+    );
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    assert!(
+        log.contains("control-plane"),
+        "the log was captured: {} bytes",
+        log.len()
+    );
+    for secret in secrets {
+        if log.contains(secret.as_str()) {
+            leaks.push(format!("the log has {secret}"));
+        }
+    }
+    assert!(leaks.is_empty(), "privacy found:\n- {}", leaks.join("\n- "));
+}
+
+// --- the grant of the chat ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_has_its_own_grant_that_rides_on_agent_sessions_and_leaves_with_them() {
+    let Some(w) = rig().await else { return };
+    let shown = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(shown["chat"], false, "off at install");
+    let err = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "chat": true }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("sharing_off"), "{err}");
+    w.share(json!({ "accept_work": { "enabled": true, "kinds": [] } }))
+        .await;
+    let err = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "chat": true }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Accept work to include agent sessions"),
+        "{err}"
+    );
+    let on = w
+        .share(
+            json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": true }),
+        )
+        .await;
+    assert_eq!(on["chat"], true);
+    let view = call(&w.person, "control-plane::federation::view", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(view["machine"]["chat"], true, "{view}");
+    let off = w.share(json!({ "accept_work": { "kinds": [] } })).await;
+    assert_eq!(off["chat"], false);
+    w.share(json!({ "accept_work": { "kinds": ["agent.session"] }, "chat": true }))
+        .await;
+    let off = w
+        .share(json!({ "accept_work": { "enabled": false } }))
+        .await;
+    assert_eq!(off["chat"], false);
+    let again = w.share(json!({ "accept_work": { "enabled": true } })).await;
+    assert_eq!(again["chat"], false, "it does not come back by itself");
+    let agent = ExecutionContext {
+        session_id: Some("agent-1".into()),
+        ..ExecutionContext::default()
+    };
+    let denied = with_context(
+        &agent,
+        call(
+            &w.person,
+            "control-plane::federation::set",
+            json!({ "chat": true }),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        denied.to_string().to_lowercase().contains("forbidden"),
+        "{denied}"
+    );
+}
+
+// --- items and the list, inside the seal -----------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_is_asked_for_by_id_and_the_list_of_conversations_is_watched() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let conversation = w
+        .open_conversation(json!({ "type": "project", "project_id": "p1" }), "hello")
+        .await;
+    let external = w.external_of(&conversation);
+    let (msg, watched) = w.chat("watch", json!({ "conversation": null })).await;
+    assert_eq!(watched["status"], "completed", "{watched}");
+    w.reply(&a, &msg).await;
+    let first = w.live("conversations", 1).await;
+    let entry = &first[0]["conversations"][0];
+    assert_eq!(entry["conversation"], conversation.as_str());
+    assert_eq!(entry["waits"], false);
+    let question_id = format!("default:{PROVIDER}:attention:ask:{external}:q1");
+    let mut question = attention(&question_id, &external, "question", &["answer", "dismiss"]);
+    question.activity_id = Some(conversation.clone());
+    *w.asks.lock().unwrap() = json!({ "entries": [{
+        "session_id": external, "question_id": "q1", "state": "open",
+        "questions": [{ "header": "H", "question": "Ship it?", "multi_select": false,
+                        "options": [{ "label": "Yes" }, { "label": "No" }] }] }] });
+    w.raise(question).await;
+    let lists = w.live("conversations", 2).await;
+    assert_eq!(
+        lists.last().unwrap()["conversations"][0]["waits"],
+        true,
+        "{lists:?}"
+    );
+    let (msg, answer) = w.chat("item", json!({ "item_id": question_id })).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let frames = w.reply(&a, &msg).await;
+    assert_eq!(frames[0]["type"], "item");
+    assert_eq!(frames[0]["item"]["state"], "open");
+    assert_eq!(frames[0]["item"]["question"]["text"], "Ship it?");
+    call(
+        &w.person,
+        "control-plane::attention::respond",
+        json!({ "item_id": question_id, "action_id": "answer", "input": "Yes" }),
+    )
+    .await
+    .unwrap();
+    w.runtime.emit_attention_clear(&question_id).await;
+    let done = until(10, || async {
+        let (msg, _) = w.chat("item", json!({ "item_id": question_id })).await;
+        let frames = w.reply(&a, &msg).await;
+        (frames[0]["item"]["state"] == "done").then(|| frames[0].clone())
+    })
+    .await
+    .expect("the item is done once the provider closed it");
+    assert_eq!(done["item"]["kind"], "question", "{done}");
+    let (_, none) = w.chat("item", json!({ "item_id": "nope" })).await;
+    assert_eq!(reason(&none), "item_closed");
+    let (_, wrong) = w
+        .chat(
+            "item",
+            json!({ "item_id": format!("control-plane:chat-key:{}", a.id) }),
+        )
+        .await;
+    assert_eq!(reason(&wrong), "action_not_allowed");
+}

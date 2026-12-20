@@ -103,6 +103,8 @@ pub struct Grants {
     pub remote_commands: Control,
     pub accept_work: Vec<String>,
     pub accept_work_on: bool,
+    /// The chat from iii cloud: its own switch, on only with work of agent sessions accepted.
+    pub chat: bool,
     pub fleet_budgets: bool,
     pub history_sync: bool,
 }
@@ -123,6 +125,13 @@ pub fn grants(config: &PolicyConfig) -> Grants {
         } else {
             vec![]
         },
+        chat: on
+            && f.chat
+            && f.accept_work.enabled
+            && f.accept_work
+                .kinds
+                .iter()
+                .any(|k| k == crate::chat::SESSION_KIND),
         fleet_budgets: on && f.fleet_budgets,
         history_sync: on && f.history_sync,
     }
@@ -333,6 +342,7 @@ pub async fn get(ctx: &Ctx) -> Result<FederationResponse, Error> {
             enabled: config.accept_work.enabled,
             kinds: config.accept_work.kinds,
         },
+        chat: grants(&config::current(&ctx.policy)).chat,
         fleet_budgets: config.fleet_budgets,
         history_sync: config.history_sync,
         sharing_since: config
@@ -357,6 +367,7 @@ pub async fn get(ctx: &Ctx) -> Result<FederationResponse, Error> {
                 );
                 allowance
             }),
+        chat_keys: chat::keys(&ctx.store).map_err(db)?,
         link: link(ctx).await,
     })
 }
@@ -427,6 +438,9 @@ fn person_only() -> Result<(), Error> {
 pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationResponse, Error> {
     person_only()?;
     let _one_at_a_time = ctx.federation.setting.lock().await;
+    if let Some(change) = &req.chat_key {
+        chat::set_blocked(ctx, &change.id, change.blocked).await?;
+    }
     let mut config = config::current(&ctx.policy);
     let before = grants(&config);
     let turning_on = req.sharing.unwrap_or(config.federation.sharing);
@@ -439,6 +453,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
         || req.accept_work.as_ref().is_some_and(|work| {
             work.enabled == Some(true) || work.kinds.as_ref().is_some_and(|k| !k.is_empty())
         })
+        || req.chat == Some(true)
         || req.fleet_budgets == Some(true)
         || req.history_sync == Some(true);
     if grant_asked && !turning_on {
@@ -454,6 +469,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
         f.remote_commands = "off".into();
         f.accept_work.enabled = false;
         f.accept_work.kinds.clear();
+        f.chat = false;
         f.fleet_budgets = false;
         f.history_sync = false;
     }
@@ -482,6 +498,25 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
             }
             f.accept_work.kinds = kinds;
         }
+    }
+    if let Some(value) = req.chat {
+        f.chat = value;
+    }
+    // The chat reads the conversations of the shared projects: it never outlives the work of
+    // agent sessions it rides on.
+    let works = f.accept_work.enabled
+        && f.accept_work
+            .kinds
+            .iter()
+            .any(|k| k == crate::chat::SESSION_KIND);
+    if req.chat == Some(true) && !works {
+        return Err(remote(
+            "chat_needs_agent_sessions",
+            "Chat from iii cloud needs Accept work to include agent sessions: turn that on first.",
+        ));
+    }
+    if !works {
+        f.chat = false;
     }
     if let Some(value) = req.fleet_budgets {
         f.fleet_budgets = value;
