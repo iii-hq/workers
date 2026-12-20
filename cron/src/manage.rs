@@ -13,12 +13,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
+use crate::keeper;
 use crate::keeper::{
     Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Written,
 };
 use crate::log::{Asker, Hour, Run, RunStatus, Totals};
 use crate::reader::{self, SESSION_STAMP};
-use crate::schedules::{Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
+use crate::schedules::{self, Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
+use chrono_tz::Tz;
 
 pub const GET_FN: &str = "cron::schedules::get";
 pub const CREATE_FN: &str = "cron::schedules::create";
@@ -103,6 +105,47 @@ where
 /// ignored: a schedule would be saved with another time than the one asked
 /// for. The engine adds fields of its own, whose names start with `_`.
 type Unknown = BTreeMap<String, Value>;
+
+/// A request as it was sent, read in the handler: one that does not parse
+/// is refused as `INVALID_SCHEDULE` with what is wrong, so a caller never
+/// takes it for a change that may have been made. Its schema is `T`'s.
+#[derive(Debug, Clone)]
+pub struct Sent<T>(Value, std::marker::PhantomData<T>);
+
+impl<'de, T> Deserialize<'de> for Sent<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Value::deserialize(deserializer).map(|sent| Self(sent, std::marker::PhantomData))
+    }
+}
+
+impl<T: JsonSchema> JsonSchema for Sent<T> {
+    fn schema_name() -> String {
+        T::schema_name()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        T::schema_id()
+    }
+
+    fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        T::json_schema(generator)
+    }
+
+    fn is_referenceable() -> bool {
+        T::is_referenceable()
+    }
+}
+
+impl<T: serde::de::DeserializeOwned> Sent<T> {
+    pub fn read(self) -> Result<T, Error> {
+        serde_json::from_value(self.0).map_err(|wrong| {
+            refused(
+                definition::codes::INVALID_SCHEDULE,
+                format!("the request is not one: {wrong}"),
+            )
+        })
+    }
+}
 
 fn refuse_unknown(unknown: &Unknown) -> Result<(), Error> {
     match unknown.keys().find(|name| !name.starts_with('_')) {
@@ -399,9 +442,22 @@ struct Manager {
 }
 
 impl Manager {
-    fn answer(&self, written: Written, viewer: Option<&str>) -> Result<ScheduleResponse, Error> {
+    /// What was written, as `viewer` reads it. After a write nothing is
+    /// refused: a row that cannot be made, which a checked definition never
+    /// gives, is `OUTCOME_UNKNOWN`.
+    fn answer(&self, written: Written, viewer: Tz) -> Result<ScheduleResponse, Error> {
+        let schedule = self
+            .schedules
+            .saved_row_in(&written.kept, viewer)
+            .map_err(|_| {
+                refused(
+                    keeper::codes::OUTCOME_UNKNOWN,
+                    "the change was made, but its schedule cannot be read back: read it with \
+                     cron::schedules::get before asking for it again",
+                )
+            })?;
         Ok(ScheduleResponse {
-            schedule: self.schedules.saved_row(&written.kept, viewer)?,
+            schedule,
             durable: Some(written.durable),
         })
     }
@@ -409,7 +465,7 @@ impl Manager {
     async fn create(&self, request: CreateRequest) -> Result<ScheduleResponse, Error> {
         let session = calling_agent()?;
         refuse_unknown(&request.unknown)?;
-        let viewer = request.viewer_timezone;
+        let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let created_by = if request.authority.is_some() {
             "agent".to_string()
         } else {
@@ -433,12 +489,13 @@ impl Manager {
             authority: Some(request.authority.map(|by| by.of_session(session))),
         };
         let written = self.keeper.create(request.id, wanted, created_by).await?;
-        self.answer(written, viewer.as_deref())
+        self.answer(written, viewer)
     }
 
     async fn update(&self, request: UpdateRequest) -> Result<ScheduleResponse, Error> {
         let session = calling_agent()?;
         refuse_unknown(&request.unknown)?;
+        let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let wanted = Wanted {
             name: request.name,
             expression: request.expression,
@@ -458,12 +515,13 @@ impl Manager {
             .keeper
             .update(&request.id, request.revision, wanted)
             .await?;
-        self.answer(written, request.viewer_timezone.as_deref())
+        self.answer(written, viewer)
     }
 
     /// Like a pause it changes nothing of what is called, so an agent's call
     /// needs no check of the harness.
     async fn skip(&self, request: SkipRequest) -> Result<ScheduleResponse, Error> {
+        let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
         let ask = Ask {
             at: request.scheduled_at,
@@ -471,7 +529,7 @@ impl Manager {
             by: asker(metadata.as_ref().map(|metadata| &metadata[SESSION_STAMP])),
         };
         let written = self.keeper.skip(&request.id, &ask).await?;
-        self.answer(written, request.viewer_timezone.as_deref())
+        self.answer(written, viewer)
     }
 
     async fn runs(&self, request: RunsRequest) -> Result<RunsResponse, Error> {
@@ -532,9 +590,12 @@ pub fn register(
     macro_rules! serve {
         ($id:expr, $description:expr, |$manager:ident, $request:ident: $kind:ty| $answer:expr) => {{
             let manager = manager.clone();
-            reader::serve(iii, $id, $description, move |$request: $kind| {
+            reader::serve(iii, $id, $description, move |sent: Sent<$kind>| {
                 let $manager = manager.clone();
-                async move { $answer }
+                async move {
+                    let $request = sent.read()?;
+                    $answer
+                }
             })
         }};
     }
@@ -563,8 +624,9 @@ pub fn register(
             PAUSE_FN,
             PAUSE_DESCRIPTION,
             |manager, request: IdRequest| {
+                let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
                 let written = manager.keeper.pause(&request.id).await?;
-                manager.answer(written, request.viewer_timezone.as_deref())
+                manager.answer(written, viewer)
             }
         ),
         serve!(
@@ -572,8 +634,9 @@ pub fn register(
             RESUME_DESCRIPTION,
             |manager, request: ResumeRequest| {
                 calling_agent()?;
+                let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
                 let written = manager.keeper.resume(&request.id, request.revision).await?;
-                manager.answer(written, request.viewer_timezone.as_deref())
+                manager.answer(written, viewer)
             }
         ),
         serve!(

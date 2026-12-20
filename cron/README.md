@@ -193,11 +193,13 @@ iii call cron::schedules::create --json '{
 | `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
 | `TOO_LATE` | The time to skip, or to run after all, has come. |
 | `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
-| `INVALID_SCHEDULE` | Another field is missing, unknown, too large (64 KB in all) or out of range. |
+| `INVALID_SCHEDULE` | Another field is missing, unknown, of the wrong type, too large (64 KB in all) or out of range, or the request is not an object. The message says which. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
 | `BROKEN_SCHEDULE` | What State has for it is not a schedule this worker can run. `get` and `list` say why, and it can only be deleted. |
 | `HARNESS_OUTDATED` | An agent's `create`, `update`, `resume` or `run` came from a harness that does not check schedules. Nothing was changed. |
-| `INVALID_CRON_EXPRESSION`, `INVALID_TIMEZONE` | As for `preview`. |
+| `INVALID_CRON_EXPRESSION`, `INVALID_TIMEZONE` | As for `preview`; `viewer_timezone` too. |
+
+Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is checked whole before anything is written, and once it is written the answer is the schedule, or `OUTCOME_UNKNOWN`.
 
 **Runs.** Each has an `id`, which is also the id of its trace, and a `status`:
 

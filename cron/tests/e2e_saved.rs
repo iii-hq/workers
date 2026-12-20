@@ -602,6 +602,153 @@ async fn state_may_be_late_missing_or_restarted() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
+async fn a_request_that_is_refused_changed_nothing() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    live.start_state();
+    live.start_cron();
+    let acme = live.connect("acme-orders").await;
+    ready(&live, &acme).await;
+    let named = |listed: &Value, name: &str| {
+        listed["schedules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["name"] == name)
+            .count()
+    };
+
+    // A viewer's timezone that is no IANA name is refused before anything is
+    // written, and the answer of a write is never this refusal.
+    let mut brt = schedule("0 0 9 * * *");
+    brt["name"] = json!("Read in BRT");
+    brt["viewer_timezone"] = json!("BRT");
+    refused_with(
+        call(&acme, "cron::schedules::create", brt).await,
+        "INVALID_TIMEZONE",
+    );
+    let listed = call(&acme, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(named(&listed, "Read in BRT"), 0, "{listed}");
+    let id = create(&acme, schedule("0 0 9 * * *")).await;
+    let revision = |answer: Value| answer["schedule"]["revision"].clone();
+    let before = revision(
+        call(&acme, "cron::schedules::get", json!({ "id": id }))
+            .await
+            .expect("get"),
+    );
+    for (function_id, request) in [
+        (
+            "cron::schedules::update",
+            json!({ "id": id, "name": "Renamed", "viewer_timezone": "BRT" }),
+        ),
+        (
+            "cron::schedules::pause",
+            json!({ "id": id, "viewer_timezone": "BRT" }),
+        ),
+        (
+            "cron::schedules::resume",
+            json!({ "id": id, "viewer_timezone": "BRT" }),
+        ),
+    ] {
+        refused_with(call(&acme, function_id, request).await, "INVALID_TIMEZONE");
+    }
+    let after = call(&acme, "cron::schedules::get", json!({ "id": id }))
+        .await
+        .expect("get");
+    assert_eq!(revision(after.clone()), before, "{after}");
+    assert_eq!(after["schedule"]["name"], "Sync the orders");
+
+    // A body that does not parse is refused as a schedule that is not one,
+    // with what is wrong: never a failure that may have saved it.
+    let without_name = json!({ "expression": "0 0 9 * * *", "target": { "function_id": SYNC } });
+    let with = |key: &str, value: Value| {
+        let mut request = schedule("0 0 9 * * *");
+        request[key] = value;
+        request
+    };
+    for (function_id, request, wrong) in [
+        ("cron::schedules::create", without_name, "name"),
+        (
+            "cron::schedules::create",
+            with("missed", json!("run-once")),
+            "run-once",
+        ),
+        (
+            "cron::schedules::create",
+            with("max_fires", json!("3")),
+            "\"3\"",
+        ),
+        (
+            "cron::schedules::update",
+            json!({ "id": id, "max_fires": "3" }),
+            "\"3\"",
+        ),
+        (
+            "cron::schedules::resume",
+            json!({ "id": id, "revision": "x" }),
+            "\"x\"",
+        ),
+        ("cron::schedules::run", json!({ "id": 5 }), "5"),
+    ] {
+        let answer = call(&acme, function_id, request).await;
+        let error = answer.expect_err(function_id).to_string();
+        assert!(error.contains("INVALID_SCHEDULE"), "{function_id}: {error}");
+        assert!(error.contains(wrong), "{function_id}: {error}");
+    }
+    let listed = call(&acme, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(
+        listed["schedules"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn asking_again_with_the_same_id_makes_one() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    live.start_state();
+    live.start_cron();
+    let acme = live.connect("acme-orders").await;
+    ready(&live, &acme).await;
+    let id = "0123456789abcdef0123456789abcdef";
+    let mut asked = schedule("0 0 9 * * *");
+    asked["id"] = json!(id);
+    let first = call(&acme, "cron::schedules::create", asked.clone())
+        .await
+        .expect("create");
+    let again = call(&acme, "cron::schedules::create", asked.clone())
+        .await
+        .expect("asked again");
+    assert_eq!(first["schedule"]["id"], id);
+    assert_eq!(again["schedule"], first["schedule"]);
+    asked["name"] = json!("Something else");
+    refused_with(
+        call(&acme, "cron::schedules::create", asked.clone()).await,
+        "ALREADY_EXISTS",
+    );
+    asked["id"] = json!("not-an-id");
+    refused_with(
+        call(&acme, "cron::schedules::create", asked).await,
+        "INVALID_SCHEDULE",
+    );
+    let listed = call(&acme, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(
+        listed["schedules"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
 async fn a_state_in_memory_is_not_called_durable() {
     let Some(mut live) = Live::new() else { return };
     live.start_engine().await;

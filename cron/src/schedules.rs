@@ -569,6 +569,12 @@ pub(crate) fn refused(code: &str, message: impl Into<String>) -> Error {
     }
 }
 
+/// The clock a caller reads times on: `INVALID_TIMEZONE` when it names none,
+/// asked before anything is changed.
+pub fn viewer(name: Option<&str>) -> Result<Tz, Error> {
+    timezone(name, Tz::UTC)
+}
+
 fn timezone(name: Option<&str>, default: Tz) -> Result<Tz, Error> {
     let Some(name) = name else {
         return Ok(default);
@@ -1159,7 +1165,10 @@ impl Schedules {
 
     /// The answer about one saved schedule, with what it is called with.
     pub fn saved_row(&self, kept: &Kept, viewer: Option<&str>) -> Result<ScheduleRow, Error> {
-        let viewer = timezone(viewer, Tz::UTC)?;
+        self.saved_row_in(kept, timezone(viewer, Tz::UTC)?)
+    }
+
+    pub fn saved_row_in(&self, kept: &Kept, viewer: Tz) -> Result<ScheduleRow, Error> {
         let now = Utc::now();
         let stopped = self.keeper.store() == Store::None;
         let mut row = Planned::saved(kept.clone(), now)
