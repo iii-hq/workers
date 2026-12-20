@@ -551,6 +551,15 @@ fn body_of(item: &ChannelItem) -> String {
             }
             None => lines.push(NOTHING.into()),
         }
+    } else if item.kind == "terminal_wait" && (can("approve") || can("deny") || can("answer")) {
+        lines.push(format!(
+            "{} waits for you in the terminal.",
+            printable(&item.who, 80)
+        ));
+        lines.push(
+            "To answer, reply to this message and write approve or deny on the first line, or write your answer there."
+                .into(),
+        );
     } else if item.kind == "test" {
         lines.push("This is a test from iii. There is nothing to answer.".into());
     } else {
@@ -580,6 +589,19 @@ fn parse_answer(line: &str, delivery: Option<&Delivery>) -> Option<(String, Opti
         return None;
     }
     let kind = delivery.map(|d| d.kind.as_str());
+    if kind == Some("terminal_wait") {
+        if word == "approve" || word == "deny" {
+            return Some((word, None));
+        }
+        return Some((
+            "answer".into(),
+            Some(ReplyInput {
+                option: None,
+                text: Some(line.trim().to_owned()),
+                option_index: None,
+            }),
+        ));
+    }
     if kind != Some("question") && (word == "approve" || word == "deny") {
         return Some((word, None));
     }
@@ -964,6 +986,55 @@ mod tests {
         assert!(sent[0].1.text.contains("Question: Which branch?"));
         assert!(sent[0].1.text.contains("  A. main"));
         assert!(!sent[0].1.text.contains("Turn on answers"));
+    }
+
+    #[tokio::test]
+    async fn a_terminal_wait_is_drawn_with_how_to_answer_and_its_replies_are_mapped() {
+        let (attention, fake) = setup(true, true);
+        let mut item = approval("r_tw1");
+        item.kind = "terminal_wait".into();
+        item.who = "Claude Code".into();
+        item.function_id = None;
+        item.actions = ["approve", "deny", "answer"]
+            .iter()
+            .map(|id| ChannelAction {
+                id: (*id).into(),
+                label: (*id).into(),
+            })
+            .collect();
+        attention
+            .deliver(DeliverRequest {
+                item,
+                to: to("ana@example.org"),
+            })
+            .await
+            .unwrap();
+        let text = fake.sent.lock().unwrap()[0].1.text.clone();
+        assert!(text.contains("Claude Code waits for you in the terminal."));
+        assert!(
+            text.contains("write approve or deny on the first line, or write your answer there")
+        );
+        let id = "r_tw1.iii@mail.example.com";
+        for body in ["approve", "Deny.", "use the staging branch"] {
+            attention
+                .on_mail(&reply_mail(
+                    id,
+                    "ana@example.org",
+                    body,
+                    Authentication::default(),
+                ))
+                .await;
+        }
+        let replies = fake.replies.lock().unwrap();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0].action_id, "approve");
+        assert!(replies[0].input.is_none());
+        assert_eq!(replies[1].action_id, "deny");
+        assert_eq!(replies[2].action_id, "answer");
+        assert_eq!(
+            replies[2].input.clone().unwrap().text.as_deref(),
+            Some("use the staging branch")
+        );
     }
 
     #[tokio::test]

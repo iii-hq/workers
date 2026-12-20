@@ -529,6 +529,29 @@ func TestAQuestionAlwaysCarriesItsTextAndTerminalWaitAndTestHaveNoButtons(t *tes
 	}
 }
 
+func TestATerminalWaitHasButtonsAndAQuotedTextIsAnAnswer(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	item := approvalItem("r_tw1")
+	item.Kind, item.Who, item.FunctionID = "terminal_wait", "Claude Code", ""
+	item.Actions = []attentionAction{{ID: "approve", Label: "Approve"}, {ID: "deny", Label: "Deny"}, {ID: "answer", Label: "Answer"}}
+	if !f.service.deliver(ctx, deliverTo(item, "15551234567")).Delivered {
+		t.Fatal("not delivered")
+	}
+	message := f.cloud[0].Message
+	if len(message.Buttons) != 2 || message.Buttons[0].ID != "iii:r_tw1:approve" || message.Buttons[1].ID != "iii:r_tw1:deny" || !strings.Contains(message.Text, "in your own words") || !strings.Contains(message.Text, "Claude Code is waiting for you") {
+		t.Fatalf("unexpected message: %+v", message)
+	}
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_tw1:deny", QuotedID: "wamid.OUTB"})
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", Text: "use staging", QuotedID: "wamid.OUTB"})
+	if len(f.link.replies) != 2 || f.link.replies[0].ActionID != "deny" || f.link.replies[0].Input != nil {
+		t.Fatalf("replies: %+v", f.link.replies)
+	}
+	if got := f.link.replies[1]; got.ActionID != "answer" || got.Input == nil || got.Input.Text == nil || *got.Input.Text != "use staging" {
+		t.Fatalf("text answer: %+v", got)
+	}
+}
+
 func TestTheWindowClosesTwentyFourHoursAfterThePersonsLastMessage(t *testing.T) {
 	f := newAttentionFixture(true, true)
 	ctx := context.Background()

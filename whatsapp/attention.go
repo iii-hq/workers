@@ -682,6 +682,16 @@ func attentionText(item attentionItem) (string, []attentionChoice) {
 				choices = append(choices, attentionChoice{Title: option, Action: "answer", Index: n})
 			}
 		}
+	case item.Kind == "terminal_wait" && (can("approve") || can("deny") || can("answer")):
+		if can("approve") {
+			choices = append(choices, attentionChoice{Title: "Approve", Action: "approve"})
+		}
+		if can("deny") {
+			choices = append(choices, attentionChoice{Title: "Deny", Action: "deny"})
+		}
+		if can("answer") {
+			lines = append(lines, "Reply to this message to answer in your own words.")
+		}
 	case item.Kind == "test":
 		lines = append(lines, "This is a test from iii. There is nothing to answer.")
 	default:
@@ -797,7 +807,7 @@ func answerFromText(text string, entry attentionEntry) (string, *attentionReplyI
 			return choiceAnswer(choice)
 		}
 	}
-	if entry.Kind == "question" {
+	if entry.Kind == "question" || entry.Kind == "terminal_wait" {
 		return "answer", &attentionReplyInput{Text: &line}, true
 	}
 	return "", nil, false
