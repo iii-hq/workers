@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::on_tick::{CronArgs, CronTick, ON_TICK_DESCRIPTION, ON_TICK_FN};
-use crate::schedules;
+use crate::{manage, schedules};
 
 #[derive(Serialize)]
 pub struct ModuleManifest {
@@ -66,6 +66,52 @@ pub fn build_manifest() -> ModuleManifest {
                 schedules::PREVIEW_FN,
                 schedules::PREVIEW_DESCRIPTION,
             ),
+            function::<manage::IdRequest, manage::ScheduleResponse>(
+                manage::GET_FN,
+                manage::GET_DESCRIPTION,
+            ),
+            function::<manage::CreateRequest, manage::ScheduleResponse>(
+                manage::CREATE_FN,
+                manage::CREATE_DESCRIPTION,
+            ),
+            function::<manage::UpdateRequest, manage::ScheduleResponse>(
+                manage::UPDATE_FN,
+                manage::UPDATE_DESCRIPTION,
+            ),
+            function::<manage::IdRequest, manage::ScheduleResponse>(
+                manage::PAUSE_FN,
+                manage::PAUSE_DESCRIPTION,
+            ),
+            function::<manage::IdRequest, manage::ScheduleResponse>(
+                manage::RESUME_FN,
+                manage::RESUME_DESCRIPTION,
+            ),
+            function::<manage::IdRequest, manage::DeleteResponse>(
+                manage::DELETE_FN,
+                manage::DELETE_DESCRIPTION,
+            ),
+            function::<manage::IdRequest, manage::RunResponse>(
+                manage::RUN_FN,
+                manage::RUN_DESCRIPTION,
+            ),
+            function::<manage::RunsRequest, manage::RunsResponse>(
+                manage::RUNS_LIST_FN,
+                manage::RUNS_LIST_DESCRIPTION,
+            ),
+            FunctionManifest {
+                private: true,
+                ..function::<manage::RunEvent, manage::RunEvent>(
+                    crate::keeper::ON_RUN_FN,
+                    manage::ON_RUN_DESCRIPTION,
+                )
+            },
+            FunctionManifest {
+                private: true,
+                ..function::<manage::ChangeEvent, manage::ChangeEvent>(
+                    crate::keeper::ON_SCHEDULE_CHANGED_FN,
+                    manage::ON_SCHEDULE_CHANGED_DESCRIPTION,
+                )
+            },
         ],
     }
 }
@@ -90,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_lists_the_functions_that_read_the_schedules() {
+    fn manifest_lists_the_functions_of_the_schedules() {
         let v = serde_json::to_value(build_manifest()).unwrap();
         let functions = v["functions"].as_array().unwrap();
         for (id, required) in [
@@ -100,11 +146,23 @@ mod tests {
                 "cron::schedules::preview",
                 serde_json::json!(["expression"]),
             ),
+            (
+                "cron::schedules::create",
+                serde_json::json!(["expression", "name", "target"]),
+            ),
+            ("cron::schedules::update", serde_json::json!(["id"])),
+            ("cron::schedules::delete", serde_json::json!(["id"])),
+            ("cron::runs::list", serde_json::json!(["id"])),
         ] {
             let function = functions.iter().find(|f| f["id"] == id).unwrap();
             assert_eq!(function["request_format"]["required"], required, "{id}");
             assert_eq!(function["private"], false, "{id}");
             assert!(function.get("args_format").is_none(), "{id}");
+        }
+        for id in ["cron::on-run", "cron::on-schedule-changed"] {
+            let event = functions.iter().find(|f| f["id"] == id).unwrap();
+            assert_eq!(event["private"], true, "{id}");
+            assert_eq!(event["request_format"], event["response_format"], "{id}");
         }
     }
 }

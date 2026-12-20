@@ -1,0 +1,612 @@
+//! Saved schedules against a real engine and a real State, with each of the
+//! three processes killed as a crash would (`kill -9`) at the worst moment.
+//!
+//! What must hold through all of it: a scheduled time runs at most once, and
+//! what was answered as saved is still there.
+
+mod common;
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{TimeDelta, Utc};
+use common::live::{Live, call};
+use iii_helpers::observability::opentelemetry::Context;
+use iii_helpers::observability::opentelemetry::trace::TraceContextExt;
+use iii_sdk::{Error, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
+use serial_test::serial;
+
+const SYNC: &str = "acme::sync";
+
+/// One call of the target, as the target saw it.
+#[derive(Debug, Clone, PartialEq)]
+struct Seen {
+    input: Value,
+    trace_id: String,
+}
+
+type Calls = Arc<Mutex<Vec<Seen>>>;
+
+/// `function_id` takes `delay` and answers; every call of it is noted as soon
+/// as it arrives.
+fn serve(iii: &IIIClient, function_id: &str, delay: Duration, answer: Value) -> Calls {
+    let calls = Calls::default();
+    let seen = calls.clone();
+    iii.register_function(
+        function_id,
+        RegisterFunction::new_async(move |mut input: Value| {
+            // The engine's own, in every call.
+            if let Some(fields) = input.as_object_mut() {
+                fields.retain(|name, _| !name.starts_with('_'));
+            }
+            let trace_id = Context::current()
+                .span()
+                .span_context()
+                .trace_id()
+                .to_string();
+            seen.lock().unwrap().push(Seen { input, trace_id });
+            let answer = answer.clone();
+            async move {
+                tokio::time::sleep(delay).await;
+                Ok::<_, Error>(answer)
+            }
+        }),
+    );
+    calls
+}
+
+fn count(calls: &Calls) -> usize {
+    calls.lock().unwrap().len()
+}
+
+fn schedule(expression: &str) -> Value {
+    json!({
+        "name": "Sync the orders",
+        "expression": expression,
+        "target": { "function_id": SYNC, "input": { "full": true } },
+    })
+}
+
+/// The expression of one moment, about `seconds` from now.
+fn once_in(seconds: i64) -> String {
+    (Utc::now() + TimeDelta::seconds(seconds))
+        .format("%-S %-M %-H %-d %-m * %Y")
+        .to_string()
+}
+
+async fn create(iii: &IIIClient, schedule: Value) -> String {
+    let created = call(iii, "cron::schedules::create", schedule)
+        .await
+        .expect("create");
+    created["schedule"]["id"]
+        .as_str()
+        .expect("an id")
+        .to_string()
+}
+
+async fn store(iii: &IIIClient) -> Value {
+    call(iii, "cron::schedules::list", json!({}))
+        .await
+        .map_or(Value::Null, |listed| listed["store"].clone())
+}
+
+async fn ready(live: &Live, iii: &IIIClient) {
+    live.until("the schedules are read", || async {
+        store(iii).await == "ready"
+    })
+    .await;
+}
+
+async fn runs(iii: &IIIClient, id: &str) -> Value {
+    call(iii, "cron::runs::list", json!({ "id": id, "limit": 200 }))
+        .await
+        .unwrap_or_default()
+}
+
+async fn total(iii: &IIIClient, id: &str, status: &str) -> u64 {
+    runs(iii, id).await["totals"][status].as_u64().unwrap_or(0)
+}
+
+fn refused_with(result: Result<Value, Error>, code: &str) {
+    let error = result.expect_err(code);
+    assert!(error.to_string().contains(code), "{error}");
+}
+
+/// Each call the target saw was another run.
+fn no_run_twice(calls: &Calls) {
+    let calls = calls.lock().unwrap();
+    let traces: HashSet<_> = calls.iter().map(|seen| &seen.trace_id).collect();
+    assert_eq!(
+        traces.len(),
+        calls.len(),
+        "a run called its target twice: {calls:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_saved_schedule_runs_and_says_how_it_went() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(
+        &acme,
+        SYNC,
+        Duration::from_millis(30),
+        json!({ "synced": 3 }),
+    );
+    let changes = serve(&acme, "acme::changed", Duration::ZERO, Value::Null);
+    let ran = serve(&acme, "acme::ran", Duration::ZERO, Value::Null);
+    ready(&live, &acme).await;
+    for (event, target) in [
+        ("cron::on-schedule-changed", "acme::changed"),
+        ("cron::on-run", "acme::ran"),
+    ] {
+        let observer = acme.observe(Source::function(event), target);
+        observer.ready().await.expect("the event is observed");
+        std::mem::forget(observer);
+    }
+
+    let created = call(
+        &acme,
+        "cron::schedules::create",
+        schedule("0 0 9 * * Mon-Fri"),
+    )
+    .await
+    .expect("create");
+    assert_eq!(created["durable"], true);
+    let row = &created["schedule"];
+    let id = row["id"].as_str().unwrap();
+    assert_eq!(
+        (&row["origin"], &row["revision"]),
+        (&json!("saved"), &json!(1))
+    );
+    assert_eq!(row["owner"], json!({ "kind": "person" }));
+    assert_eq!(row["created_by"], "acme-orders");
+    assert_eq!(row["target"]["input"], json!({ "full": true }));
+    assert_eq!(row["description"]["kind"], "weekdays");
+
+    let run = call(&acme, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    assert_eq!(run["run"]["status"], "running");
+    live.until("it ran", || async { total(&acme, id, "ok").await == 1 })
+        .await;
+    let history = runs(&acme, id).await;
+    let last = &history["runs"][0];
+    assert_eq!(last["id"], run["run"]["id"]);
+    assert_eq!(last["status"], "ok");
+    assert!(last["took_ms"].as_u64().unwrap() >= 30);
+    let seen = calls.lock().unwrap()[0].clone();
+    assert_eq!(seen.input, json!({ "full": true }));
+    assert_eq!(
+        json!(seen.trace_id),
+        last["id"],
+        "a run's id is its trace's"
+    );
+
+    let update = json!({ "id": id, "revision": 1, "expression": "0 30 9 * * *", "max_fires": 5 });
+    let updated = call(&acme, "cron::schedules::update", update.clone())
+        .await
+        .expect("update");
+    assert_eq!(updated["schedule"]["revision"], 2);
+    assert_eq!(updated["schedule"]["max_fires"], 5);
+    let again = call(&acme, "cron::schedules::update", update).await;
+    refused_with(again, "REVISION_CONFLICT");
+    let free = json!({ "id": id, "max_fires": null });
+    let free = call(&acme, "cron::schedules::update", free)
+        .await
+        .expect("update");
+    assert!(free["schedule"].get("max_fires").is_none());
+    call(&acme, "cron::schedules::pause", json!({ "id": id }))
+        .await
+        .expect("pause");
+    let got = call(&acme, "cron::schedules::get", json!({ "id": id }))
+        .await
+        .expect("get");
+    assert_eq!(got["schedule"]["enabled"], false);
+    assert!(got["schedule"].get("next_at").is_none());
+    call(&acme, "cron::schedules::resume", json!({ "id": id }))
+        .await
+        .expect("resume");
+    let deleted = call(&acme, "cron::schedules::delete", json!({ "id": id })).await;
+    assert_eq!(
+        deleted.expect("delete"),
+        json!({ "deleted": true, "id": id })
+    );
+    for function in ["get", "pause", "run", "delete"] {
+        let gone = call(
+            &acme,
+            &format!("cron::schedules::{function}"),
+            json!({ "id": id }),
+        )
+        .await;
+        refused_with(gone, "SCHEDULE_NOT_FOUND");
+    }
+
+    live.until("every change was told", || async { count(&changes) >= 6 })
+        .await;
+    let mut told: Vec<String> = changes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|seen| {
+            event(&seen.input)["change"]
+                .as_str()
+                .unwrap_or("?")
+                .to_string()
+        })
+        .collect();
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            "created", "deleted", "paused", "resumed", "updated", "updated"
+        ]
+    );
+    live.until("both ends of the run were told", || async {
+        count(&ran) == 2
+    })
+    .await;
+
+    for (bad, code) in [
+        (
+            json!({ "expression": "0 9 * * *" }),
+            "INVALID_CRON_EXPRESSION",
+        ),
+        (json!({ "timezone": "Mars/Olympus" }), "INVALID_TIMEZONE"),
+        (json!({ "timeout_ms": 1 }), "INVALID_SCHEDULE"),
+        (
+            json!({ "time_zone": "America/Sao_Paulo" }),
+            "INVALID_SCHEDULE",
+        ),
+        (
+            json!({ "target": { "function_id": "cron::schedules::run", "input": { "id": id } } }),
+            "INVALID_TARGET",
+        ),
+    ] {
+        let mut request = schedule("0 0 9 * * *");
+        for (key, value) in bad.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        refused_with(call(&acme, "cron::schedules::create", request).await, code);
+    }
+}
+
+/// What an observer's target gets: the event, however it is wrapped.
+fn event(input: &Value) -> &Value {
+    ["output", "input"]
+        .iter()
+        .map(|key| &input[*key])
+        .find(|value| value.is_object())
+        .unwrap_or(input)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_worker_killed_during_a_run_does_not_run_it_again() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::from_secs(5), Value::Null);
+    ready(&live, &acme).await;
+    let id = create(&acme, schedule(&once_in(3))).await;
+    live.until("the target was called", || async { count(&calls) == 1 })
+        .await;
+    live.kill_cron();
+    live.start_cron();
+    ready(&live, &acme).await;
+    live.until("it is written down", || async {
+        total(&acme, &id, "interrupted").await == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(count(&calls), 1);
+    let history = runs(&acme, &id).await;
+    assert_eq!(history["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        json!(calls.lock().unwrap()[0].trace_id),
+        history["runs"][0]["id"]
+    );
+
+    // Killed over and over, one that fires each second runs no time twice.
+    let calls = serve(&acme, "acme::poll", Duration::from_millis(400), Value::Null);
+    let mut poll = schedule("* * * * * *");
+    poll["target"] = json!({ "function_id": "acme::poll" });
+    create(&acme, poll).await;
+    for wait in [700, 1300, 900, 1600] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        live.kill_cron();
+        live.start_cron();
+        ready(&live, &acme).await;
+    }
+    let before = count(&calls);
+    live.until("it goes on", || async { count(&calls) > before })
+        .await;
+    no_run_twice(&calls);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_engine_killed_during_a_run_does_not_run_it_again() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::from_secs(3), Value::Null);
+    ready(&live, &acme).await;
+    let id = create(&acme, schedule(&once_in(3))).await;
+    let hourly = create(&acme, schedule("0 0 * * * *")).await;
+    live.until("the target was called", || async { count(&calls) == 1 })
+        .await;
+    live.kill_engine();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    live.start_engine().await;
+    live.until("it is written down", || async {
+        total(&acme, &id, "interrupted").await == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(count(&calls), 1);
+    // And the others go on.
+    live.until("another one runs", || async {
+        call(&acme, "cron::schedules::run", json!({ "id": hourly }))
+            .await
+            .is_ok()
+    })
+    .await;
+    live.until("it ran", || async {
+        total(&acme, &hourly, "ok").await == 1
+    })
+    .await;
+    no_run_twice(&calls);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn what_was_answered_as_saved_survives_everything_dying_at_once() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    ready(&live, &acme).await;
+    let mut late = schedule(&once_in(4));
+    late["missed"] = json!("run_once");
+    let late = create(&acme, late).await;
+    let missed = create(&acme, schedule(&once_in(4))).await;
+    let paused = create(&acme, schedule("* * * * * *")).await;
+    call(&acme, "cron::schedules::pause", json!({ "id": paused }))
+        .await
+        .expect("pause");
+    live.kill_everything();
+    assert_eq!(count(&calls), 0);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    live.start().await;
+    ready(&live, &acme).await;
+    live.until("one ran on return", || async {
+        total(&acme, &late, "ok").await == 1
+    })
+    .await;
+    live.until("the other was missed", || async {
+        total(&acme, &missed, "missed").await == 1
+    })
+    .await;
+    assert_eq!(runs(&acme, &late).await["runs"][0]["late"], true);
+    assert_eq!(count(&calls), 1);
+    let got = call(&acme, "cron::schedules::get", json!({ "id": paused }))
+        .await
+        .expect("get");
+    assert_eq!(got["schedule"]["enabled"], false);
+
+    // Once is once, however often it all dies.
+    live.kill_everything();
+    live.start().await;
+    ready(&live, &acme).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(count(&calls), 1);
+    assert_eq!(total(&acme, &missed, "missed").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn state_may_be_late_missing_or_restarted() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    live.start_cron();
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    let ticks = serve(&acme, "acme::tick", Duration::ZERO, Value::Null);
+
+    // Schedules in code do not wait for State.
+    let every_second = json!({ "expression": "* * * * * *" });
+    let observer = acme.observe(
+        Source::function("cron::on-tick").args(every_second),
+        "acme::tick",
+    );
+    observer.ready().await.expect("observed");
+    live.until("it ticks", || async { count(&ticks) >= 2 })
+        .await;
+    assert_eq!(store(&acme).await, "starting");
+    let refused = call(&acme, "cron::schedules::create", schedule("* * * * * *")).await;
+    refused_with(refused, "STORE_UNAVAILABLE");
+    live.until("State is given up on", || async {
+        store(&acme).await == "none"
+    })
+    .await;
+    let listed = call(&acme, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(listed["schedules"][0]["origin"], "code");
+    // What was sent to it, with no word on how it went.
+    let sent = runs(&acme, listed["schedules"][0]["id"].as_str().unwrap()).await;
+    assert_eq!(
+        (&sent["origin"], &sent["runs"][0]["status"]),
+        (&json!("code"), &json!("sent"))
+    );
+    assert!(sent["runs"].as_array().unwrap().len() >= 2 && sent.get("totals").is_none());
+
+    live.start_state();
+    ready(&live, &acme).await;
+    let id = create(&acme, schedule("* * * * * *")).await;
+    live.until("it runs", || async { total(&acme, &id, "ok").await >= 2 })
+        .await;
+
+    live.kill_state();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let called = count(&calls);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        count(&calls) <= called + 1,
+        "nothing runs that cannot be written down"
+    );
+    live.start_state();
+    live.until("it runs again", || async { count(&calls) > called + 2 })
+        .await;
+    assert!(total(&acme, &id, "missed").await >= 1);
+    no_run_twice(&calls);
+    // The records are private again after State's own restart.
+    ready(&live, &acme).await;
+    let peek = call(&acme, "state::list", json!({ "scope": "cron_schedules" })).await;
+    assert!(peek.is_err(), "{peek:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_state_in_memory_is_not_called_durable() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    live.start_state_with("in_memory");
+    live.start_cron();
+    let acme = live.connect("acme-orders").await;
+    ready(&live, &acme).await;
+    let probe = json!({
+        "scope": "cron_runs", "key": "probe", "value": null, "durable": true,
+    });
+    let said = call(&acme, "cron::state::compare-and-set", probe)
+        .await
+        .expect("probe");
+    if said.get("volatile").is_none() {
+        eprintln!("[skip] this State does not say when it keeps everything in memory");
+        return;
+    }
+    let created = call(&acme, "cron::schedules::create", schedule("0 0 9 * * *")).await;
+    assert_eq!(created.expect("create")["durable"], false);
+    let listed = call(&acme, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(
+        (&listed["store"], &listed["durable"]),
+        (&json!("ready"), &json!(false))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_target_that_is_away_fails_its_run() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let app = live.connect("acme-app").await;
+    ready(&live, &app).await;
+    let id = create(&app, schedule("0 0 9 * * *")).await;
+    call(&app, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("it failed", || async {
+        total(&app, &id, "failed").await == 1
+    })
+    .await;
+    let error = runs(&app, &id).await["runs"][0]["error"].clone();
+    assert!(error.as_str().unwrap().contains(SYNC), "{error}");
+    let acme = live.connect("acme-orders").await;
+    serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    live.until("its worker is back", || async {
+        let _ = call(&app, "cron::schedules::run", json!({ "id": id })).await;
+        total(&app, &id, "ok").await >= 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn an_agents_schedule_never_runs_without_the_harness() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    ready(&live, &acme).await;
+    let mut request = schedule("0 0 9 * * *");
+    request["authority"] = json!({ "via": "harness", "grant": "g-1" });
+    let created = call(&acme, "cron::schedules::create", request)
+        .await
+        .expect("create");
+    let row = &created["schedule"];
+    assert_eq!(
+        row["authority"],
+        json!({ "via": "harness" }),
+        "never the grant"
+    );
+    assert_eq!(row["owner"], json!({ "kind": "agent" }));
+    let id = row["id"].as_str().unwrap();
+    call(&acme, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("it failed", || async {
+        total(&acme, id, "failed").await == 1
+    })
+    .await;
+    let listed = call(&acme, "cron::schedules::list", json!({}))
+        .await
+        .expect("list");
+    assert!(!listed.to_string().contains("g-1"));
+
+    // The harness's side, as the contract has it.
+    let harness = live.connect("harness").await;
+    let answer = json!({ "status": "blocked", "error": "acme::sync needs a person's approval" });
+    let fires = serve(&harness, "harness::schedules::fire", Duration::ZERO, answer);
+    let releases = serve(
+        &harness,
+        "harness::schedules::release",
+        Duration::ZERO,
+        json!({ "released": true }),
+    );
+    live.until("it is blocked", || async {
+        let _ = call(&acme, "cron::schedules::run", json!({ "id": id })).await;
+        total(&acme, id, "blocked").await >= 1
+    })
+    .await;
+    let history = runs(&acme, id).await;
+    let rows = history["runs"].as_array().unwrap();
+    let blocked = rows.iter().find(|run| run["status"] == "blocked").unwrap();
+    assert_eq!(blocked["error"], "acme::sync needs a person's approval");
+    let fire = fires.lock().unwrap()[0].input.clone();
+    assert_eq!(
+        (&fire["grant"], &fire["schedule_id"]),
+        (&json!("g-1"), &json!(id))
+    );
+    assert_eq!(
+        (&fire["function_id"], &fire["input"]),
+        (&json!(SYNC), &json!({ "full": true }))
+    );
+    assert!(fire["scheduled_at"].is_i64() && fire["timeout_ms"] == 600_000);
+
+    // A person takes it over.
+    let taken = call(
+        &acme,
+        "cron::schedules::update",
+        json!({ "id": id, "authority": null }),
+    )
+    .await
+    .expect("update");
+    assert!(taken["schedule"].get("authority").is_none());
+    live.until("its grant is released", || async { count(&releases) == 1 })
+        .await;
+    assert_eq!(releases.lock().unwrap()[0].input, json!({ "grant": "g-1" }));
+    assert_eq!(count(&calls), 0);
+    call(&acme, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("it ran", || async { total(&acme, id, "ok").await == 1 })
+        .await;
+    assert_eq!(count(&calls), 1);
+}

@@ -8,7 +8,7 @@
 //! to the observers of that expression. The job stops when its last observer
 //! releases it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -21,15 +21,29 @@ use crate::on_tick::CronTick;
 
 /// Where each fire goes: the worker calls `cron::on-tick` with it
 /// ([`crate::on_tick::OnTickCaller`]), tests record it. Called on the job's
-/// task, so it returns at once.
+/// task, so it returns at once. Answers whether the tick went out.
 pub trait Ticker: Send + Sync + 'static {
-    fn tick(&self, tick: CronTick);
+    fn tick(&self, tick: CronTick) -> bool;
 }
+
+/// Ticks remembered for each expression, since this worker started.
+const REMEMBERED_TICKS: usize = 200;
+
+/// One tick sent: its scheduled time and when it went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sent {
+    pub scheduled: DateTime<Utc>,
+    pub at: DateTime<Utc>,
+}
+
+/// The latest ticks of an expression, the newest first.
+type SentTicks = Arc<std::sync::Mutex<VecDeque<Sent>>>;
 
 /// One running job and the observers that retain it.
 struct Job {
     observers: HashSet<String>,
     handle: JoinHandle<()>,
+    sent: SentTicks,
 }
 
 #[derive(Default)]
@@ -116,12 +130,19 @@ impl Scheduler {
             job.observers.insert(observer_id.to_string());
             return Ok(());
         }
-        let handle = spawn_job(schedule, expression.to_string(), self.ticker.clone());
+        let sent = SentTicks::default();
+        let handle = spawn_job(
+            schedule,
+            expression.to_string(),
+            self.ticker.clone(),
+            sent.clone(),
+        );
         jobs.by_expression.insert(
             expression.to_string(),
             Job {
                 observers: HashSet::from([observer_id.to_string()]),
                 handle,
+                sent,
             },
         );
         Ok(())
@@ -172,6 +193,21 @@ impl Scheduler {
             .collect()
     }
 
+    /// The latest ticks sent to `observer_id`, the newest first. `None` when
+    /// it retains nothing.
+    pub async fn sent(&self, observer_id: &str) -> Option<Vec<Sent>> {
+        let jobs = self.jobs.lock().await;
+        let held = jobs.held.get(observer_id)?;
+        let sent = &jobs.by_expression.get(&held.expression)?.sent;
+        let sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Some(
+            sent.iter()
+                .take_while(|tick| tick.at >= held.since)
+                .copied()
+                .collect(),
+        )
+    }
+
     /// Stops every job and forgets every observer.
     pub async fn shutdown(&self) {
         let mut jobs = self.jobs.lock().await;
@@ -197,7 +233,12 @@ fn next_fire(
     next_match(schedule, from)
 }
 
-fn spawn_job(schedule: Schedule, expression: String, ticker: Arc<dyn Ticker>) -> JoinHandle<()> {
+fn spawn_job(
+    schedule: Schedule,
+    expression: String,
+    ticker: Arc<dyn Ticker>,
+    sent: SentTicks,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut previous = None;
         loop {
@@ -212,11 +253,20 @@ fn spawn_job(schedule: Schedule, expression: String, ticker: Arc<dyn Ticker>) ->
             tokio::time::sleep(wait).await;
             previous = Some(next);
 
-            ticker.tick(CronTick {
+            let at = Utc::now();
+            let went = ticker.tick(CronTick {
                 expression: expression.clone(),
                 scheduled_time: next.to_rfc3339(),
-                actual_time: Utc::now().to_rfc3339(),
+                actual_time: at.to_rfc3339(),
             });
+            if went {
+                let mut sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                sent.push_front(Sent {
+                    scheduled: next,
+                    at,
+                });
+                sent.truncate(REMEMBERED_TICKS);
+            }
         }
     })
 }
@@ -253,8 +303,9 @@ pub(crate) mod tests {
     }
 
     impl Ticker for RecordingTicker {
-        fn tick(&self, tick: CronTick) {
+        fn tick(&self, tick: CronTick) -> bool {
             self.ticks.lock().unwrap().push(tick);
+            true
         }
     }
 

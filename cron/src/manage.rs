@@ -1,0 +1,594 @@
+//! What a person, a worker or an agent asks of the saved schedules: the
+//! functions that make, change, stop and run one, its runs, and the two
+//! events a live screen observes.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
+use crate::keeper::{Keeper, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, Written};
+use crate::log::{Hour, Run, RunStatus, Totals};
+use crate::schedules::{Origin, ScheduleRow, Schedules, refused};
+
+pub const GET_FN: &str = "cron::schedules::get";
+pub const CREATE_FN: &str = "cron::schedules::create";
+pub const UPDATE_FN: &str = "cron::schedules::update";
+pub const PAUSE_FN: &str = "cron::schedules::pause";
+pub const RESUME_FN: &str = "cron::schedules::resume";
+pub const DELETE_FN: &str = "cron::schedules::delete";
+pub const RUN_FN: &str = "cron::schedules::run";
+pub const RUNS_LIST_FN: &str = "cron::runs::list";
+
+pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it, with the input its target is called with: \
+     { schedule, durable? }.";
+
+pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
+     { name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, model?, \
+     profile?, session_id? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
+     timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. The expression has 6 fields \
+     (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
+     IANA name, default UTC). It is kept in the state worker and survives restarts; each \
+     scheduled time runs at most once. durable is false when State keeps everything in memory. \
+     Check the times first with cron::schedules::preview.";
+
+pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
+     cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
+     the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
+     since it was read.";
+
+pub const PAUSE_DESCRIPTION: &str =
+    "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }.";
+
+pub const RESUME_DESCRIPTION: &str = "Have a paused schedule fire again, from its next time on: { id } -> { schedule, durable }. \
+     What passed while it was paused was not missed.";
+
+pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: { id } -> { deleted: true, id }. A run in progress \
+     goes on.";
+
+pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
+     starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress.";
+
+pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, totals?, \
+     hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
+     'interrupted' | 'skipped' | 'missed', with error when it did not go well; its id is its \
+     trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
+     one in code or from a chat, runs are the ticks sent since the worker started (status \
+     'sent'): they do not say how it went.";
+
+pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, name, \
+     run }. Observe it; only the cron worker calls it.";
+
+pub const ON_SCHEDULE_CHANGED_DESCRIPTION: &str = "A schedule was made, changed or deleted: { change: 'created' | 'updated' | 'paused' | \
+     'resumed' | 'deleted', id, revision? }, or { change: 'ready' } once the saved ones were read. \
+     Observe it; only the cron worker calls it.";
+
+const DEFAULT_RUNS: usize = 50;
+const MAX_RUNS: usize = 200;
+
+/// Tells a `null` from a missing field.
+fn sent<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// Fields a request does not have. A mistyped one is refused rather than
+/// ignored: a schedule would be saved with another time than the one asked
+/// for. The engine adds fields of its own, whose names start with `_`.
+type Unknown = BTreeMap<String, Value>;
+
+fn refuse_unknown(unknown: &Unknown) -> Result<(), Error> {
+    match unknown.keys().find(|name| !name.starts_with('_')) {
+        None => Ok(()),
+        Some(name) => Err(refused(
+            definition::codes::INVALID_SCHEDULE,
+            format!("a schedule has no field '{name}'"),
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct CreateRequest {
+    /// What to call it, up to 120 characters.
+    pub name: String,
+    /// Cron expression (6 fields: sec min hour day month weekday; a 7th year
+    /// field is accepted).
+    pub expression: String,
+    /// The IANA timezone the expression is read in. Default UTC.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// What each run does: calls a function, or starts an agent.
+    pub target: Work,
+    /// Default true.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// What to do about fires that passed while the engine was off. Default
+    /// `skip`.
+    #[serde(default)]
+    pub missed: Option<Missed>,
+    /// What to do about a fire while a run is in progress. Default `skip`.
+    #[serde(default)]
+    pub overlap: Option<Overlap>,
+    /// How long a run may take. Default 10 minutes, an hour for an agent; at
+    /// most a day.
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// It ends after this many scheduled runs.
+    #[serde(default)]
+    pub max_fires: Option<u64>,
+    /// It ends at this time, epoch ms.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// Who makes it, for a person to read. Default the calling worker's name.
+    #[serde(default)]
+    pub created_by: Option<String>,
+    /// Written by the harness for a schedule an agent makes.
+    #[serde(default)]
+    pub authority: Option<Authority>,
+    /// The timezone of the reader, for the `description` in the answer.
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct UpdateRequest {
+    pub id: String,
+    /// The revision the change was made over: refused when it is another by
+    /// now.
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub expression: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub target: Option<Work>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub missed: Option<Missed>,
+    #[serde(default)]
+    pub overlap: Option<Overlap>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// `null` takes the limit away.
+    #[serde(default, deserialize_with = "sent")]
+    pub max_fires: Option<Option<u64>>,
+    /// `null` takes the limit away.
+    #[serde(default, deserialize_with = "sent")]
+    pub expires_at: Option<Option<i64>>,
+    /// Counts only with another `target`, whose fires it answers for.
+    /// `null` drops the one the schedule has: a person takes over a schedule
+    /// an agent made.
+    #[serde(default, deserialize_with = "sent")]
+    pub authority: Option<Option<Authority>>,
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct IdRequest {
+    /// The schedule's id.
+    pub id: String,
+    /// Written by the harness for an agent's call.
+    #[serde(default)]
+    pub authority: Option<Authority>,
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleResponse {
+    pub schedule: ScheduleRow,
+    /// Whether saved schedules outlive the state worker. `false` when it
+    /// keeps everything in memory. Absent before the first write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durable: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DeleteResponse {
+    pub deleted: bool,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RunResponse {
+    pub run: Run,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RunsRequest {
+    /// The schedule's id.
+    pub id: String,
+    /// How many runs. Default 50, at most 200.
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Runs older than this one, by its id: the `before` of the last answer.
+    #[serde(default)]
+    pub before: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RunsResponse {
+    pub id: String,
+    pub origin: Origin,
+    /// Since the schedule was saved. Only for a saved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals: Option<Totals>,
+    /// For a saved schedule that fires more than once a minute: its runs by
+    /// the hour, the newest first, for a week.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hours: Vec<Hour>,
+    /// The newest first; the ones in progress before all.
+    pub runs: Vec<Run>,
+    /// Where the next page starts. Absent on the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+
+/// [`ON_RUN_FN`]'s event.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RunEvent {
+    pub schedule_id: String,
+    pub name: String,
+    pub run: Run,
+}
+
+/// [`ON_SCHEDULE_CHANGED_FN`]'s event.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeEvent {
+    /// `created`, `updated`, `paused`, `resumed`, `deleted`, or `ready`.
+    pub change: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
+impl From<Refusal> for Error {
+    fn from(refusal: Refusal) -> Self {
+        refused(refusal.code, refusal.message)
+    }
+}
+
+/// The name of the worker whose call this is.
+fn caller() -> Option<String> {
+    let name = iii_sdk::current_invocation()?.caller?.worker_name?;
+    Some(without_pid(&name).to_string())
+}
+
+/// `laptop` of `laptop:5310`: a client that gives no name (the CLI is one)
+/// connects as its machine and its process, and the process is soon gone.
+fn without_pid(name: &str) -> &str {
+    match name.rsplit_once(':') {
+        Some((host, pid)) if !host.is_empty() && pid.parse::<u32>().is_ok() => host,
+        _ => name,
+    }
+}
+
+/// Runs `runs[start..]`, at most `limit`, and where the next page starts.
+fn page(runs: Vec<Run>, before: Option<&str>, limit: usize) -> (Vec<Run>, Option<String>) {
+    let start = match before {
+        // A run that is no longer kept has nothing older than it either.
+        Some(id) => runs
+            .iter()
+            .position(|run| run.id == id)
+            .map_or(runs.len(), |at| at + 1),
+        None => 0,
+    };
+    let more = runs.len() > start + limit;
+    let page: Vec<Run> = runs.into_iter().skip(start).take(limit).collect();
+    let next = page.last().filter(|_| more).map(|run| run.id.clone());
+    (page, next)
+}
+
+struct Manager {
+    keeper: Arc<Keeper>,
+    schedules: Arc<Schedules>,
+}
+
+impl Manager {
+    fn answer(&self, written: Written, viewer: Option<&str>) -> Result<ScheduleResponse, Error> {
+        Ok(ScheduleResponse {
+            schedule: self.schedules.saved_row(&written.kept, viewer)?,
+            durable: Some(written.durable),
+        })
+    }
+
+    async fn create(&self, request: CreateRequest) -> Result<ScheduleResponse, Error> {
+        refuse_unknown(&request.unknown)?;
+        let viewer = request.viewer_timezone;
+        let created_by = if request.authority.is_some() {
+            "agent".to_string()
+        } else {
+            request
+                .created_by
+                .filter(|name| !name.trim().is_empty())
+                .or_else(caller)
+                .unwrap_or_else(|| "unknown".to_string())
+        };
+        let wanted = Wanted {
+            name: Some(request.name),
+            expression: Some(request.expression),
+            timezone: request.timezone,
+            target: Some(request.target),
+            enabled: request.enabled,
+            missed: request.missed,
+            overlap: request.overlap,
+            timeout_ms: request.timeout_ms,
+            max_fires: Some(request.max_fires),
+            expires_at: Some(request.expires_at),
+            authority: Some(request.authority),
+        };
+        let written = self.keeper.create(wanted, created_by).await?;
+        self.answer(written, viewer.as_deref())
+    }
+
+    async fn update(&self, request: UpdateRequest) -> Result<ScheduleResponse, Error> {
+        refuse_unknown(&request.unknown)?;
+        let wanted = Wanted {
+            name: request.name,
+            expression: request.expression,
+            timezone: request.timezone,
+            target: request.target,
+            enabled: request.enabled,
+            missed: request.missed,
+            overlap: request.overlap,
+            timeout_ms: request.timeout_ms,
+            max_fires: request.max_fires,
+            expires_at: request.expires_at,
+            authority: request.authority,
+        };
+        let written = self
+            .keeper
+            .update(&request.id, request.revision, wanted)
+            .await?;
+        self.answer(written, request.viewer_timezone.as_deref())
+    }
+
+    async fn runs(&self, request: RunsRequest) -> Result<RunsResponse, Error> {
+        let limit = request.limit.unwrap_or(DEFAULT_RUNS).clamp(1, MAX_RUNS);
+        let before = request.before.as_deref();
+        if let Some(sent) = self.schedules.sent(&request.id).await? {
+            let (origin, sent) = sent;
+            let ticks = sent
+                .into_iter()
+                .map(|tick| Run {
+                    started_at: Some(tick.at.timestamp_millis()),
+                    ..Run::new(
+                        tick.scheduled.timestamp_millis().to_string(),
+                        RunStatus::Sent,
+                        Some(tick.scheduled.timestamp_millis()),
+                    )
+                })
+                .collect();
+            let (runs, before) = page(ticks, before, limit);
+            return Ok(RunsResponse {
+                id: request.id,
+                origin,
+                totals: None,
+                hours: Vec::new(),
+                runs,
+                before,
+            });
+        }
+        let log = self.keeper.get(&request.id)?.log;
+        let runs = log.active.iter().rev().chain(&log.runs).cloned().collect();
+        let (runs, next) = page(runs, before, limit);
+        Ok(RunsResponse {
+            id: request.id,
+            origin: Origin::Saved,
+            totals: Some(log.totals.clone()),
+            hours: if before.is_none() {
+                log.hours.clone()
+            } else {
+                Vec::new()
+            },
+            runs,
+            before: next,
+        })
+    }
+}
+
+/// Registers the functions and the two events.
+pub fn register(
+    iii: &Arc<IIIClient>,
+    keeper: Arc<Keeper>,
+    schedules: Arc<Schedules>,
+) -> Vec<FunctionRef> {
+    let manager = Arc::new(Manager { keeper, schedules });
+    macro_rules! serve {
+        ($id:expr, $description:expr, |$manager:ident, $request:ident: $kind:ty| $answer:expr) => {{
+            let manager = manager.clone();
+            iii.register_function(
+                $id,
+                RegisterFunction::new_async(move |$request: $kind| {
+                    let $manager = manager.clone();
+                    async move { $answer }
+                })
+                .description($description),
+            )
+        }};
+    }
+    vec![
+        serve!(GET_FN, GET_DESCRIPTION, |manager, request: IdRequest| {
+            let schedule = manager
+                .schedules
+                .get(&request.id, request.viewer_timezone.as_deref())
+                .await?;
+            Ok::<_, Error>(ScheduleResponse {
+                schedule,
+                durable: manager.keeper.durable(),
+            })
+        }),
+        serve!(
+            CREATE_FN,
+            CREATE_DESCRIPTION,
+            |manager, request: CreateRequest| manager.create(request).await
+        ),
+        serve!(
+            UPDATE_FN,
+            UPDATE_DESCRIPTION,
+            |manager, request: UpdateRequest| manager.update(request).await
+        ),
+        serve!(
+            PAUSE_FN,
+            PAUSE_DESCRIPTION,
+            |manager, request: IdRequest| {
+                let written = manager.keeper.pause(&request.id, request.authority).await?;
+                manager.answer(written, request.viewer_timezone.as_deref())
+            }
+        ),
+        serve!(
+            RESUME_FN,
+            RESUME_DESCRIPTION,
+            |manager, request: IdRequest| {
+                let written = manager
+                    .keeper
+                    .resume(&request.id, request.authority)
+                    .await?;
+                manager.answer(written, request.viewer_timezone.as_deref())
+            }
+        ),
+        serve!(
+            DELETE_FN,
+            DELETE_DESCRIPTION,
+            |manager, request: IdRequest| {
+                manager.keeper.delete(&request.id).await?;
+                Ok::<_, Error>(DeleteResponse {
+                    deleted: true,
+                    id: request.id,
+                })
+            }
+        ),
+        serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: IdRequest| {
+            let run = manager
+                .keeper
+                .run_now(&request.id, request.authority)
+                .await?;
+            Ok::<_, Error>(RunResponse { run })
+        }),
+        serve!(
+            RUNS_LIST_FN,
+            RUNS_LIST_DESCRIPTION,
+            |manager, request: RunsRequest| manager.runs(request).await
+        ),
+        event::<RunEvent>(iii, ON_RUN_FN, ON_RUN_DESCRIPTION),
+        event::<ChangeEvent>(iii, ON_SCHEDULE_CHANGED_FN, ON_SCHEDULE_CHANGED_DESCRIPTION),
+    ]
+}
+
+/// One of this worker's events: a private function whose handler returns
+/// what it is called with, which is what its observers observe.
+fn event<Event>(iii: &IIIClient, id: &'static str, description: &'static str) -> FunctionRef
+where
+    Event: for<'de> Deserialize<'de> + Serialize + JsonSchema + Send + 'static,
+{
+    iii.register_function(
+        id,
+        RegisterFunction::new(|event: Event| Ok::<_, Error>(event))
+            .description(description)
+            .private(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_null_is_not_a_missing_field() {
+        let update = |more: Value| {
+            let mut request = json!({ "id": "s1" });
+            for (key, value) in more.as_object().unwrap() {
+                request[key] = value.clone();
+            }
+            serde_json::from_value::<UpdateRequest>(request).unwrap()
+        };
+        let silent = update(json!({}));
+        assert_eq!((silent.max_fires, silent.expires_at), (None, None));
+        assert_eq!(silent.authority, None);
+        let null = update(json!({ "max_fires": null, "expires_at": null, "authority": null }));
+        assert_eq!((null.max_fires, null.expires_at), (Some(None), Some(None)));
+        assert_eq!(null.authority, Some(None));
+        let given = update(json!({
+            "max_fires": 5, "authority": { "via": "harness", "grant": "g" },
+        }));
+        assert_eq!(given.max_fires, Some(Some(5)));
+        let grant = Authority::Harness {
+            grant: "g".to_string(),
+        };
+        assert_eq!(given.authority, Some(Some(grant)));
+    }
+
+    #[test]
+    fn a_mistyped_field_is_refused_and_the_engines_own_is_not() {
+        let request = |field: &str| {
+            let mut request = json!({
+                "name": "Sync",
+                "expression": "0 0 9 * * *",
+                "target": { "function_id": "acme::sync" },
+            });
+            request[field] = json!("x");
+            refuse_unknown(
+                &serde_json::from_value::<CreateRequest>(request)
+                    .unwrap()
+                    .unknown,
+            )
+        };
+        assert!(request("_caller_worker_id").is_ok());
+        assert!(request("created_by").is_ok());
+        let refused = request("time_zone").unwrap_err().to_string();
+        assert!(refused.contains("time_zone"), "{refused}");
+    }
+
+    #[test]
+    fn a_client_without_a_name_is_its_machine() {
+        let names = ["laptop:5310", "acme-app", "acme:app", ":5310"];
+        assert_eq!(
+            names.map(without_pid),
+            ["laptop", "acme-app", "acme:app", ":5310"]
+        );
+    }
+
+    #[test]
+    fn a_page_starts_after_the_last_one() {
+        let runs = |ids: std::ops::Range<u32>| -> Vec<Run> {
+            ids.map(|id| Run::new(id.to_string(), RunStatus::Ok, Some(0)))
+                .collect()
+        };
+        let ids = |(page, next): (Vec<Run>, Option<String>)| {
+            let ids: Vec<_> = page.into_iter().map(|run| run.id).collect();
+            (ids.join(" "), next)
+        };
+        let first = ids(page(runs(0..5), None, 2));
+        assert_eq!(first, ("0 1".to_string(), Some("1".to_string())));
+        // A run came in between.
+        let second = ids(page(runs(0..5), Some("1"), 3));
+        assert_eq!(second, ("2 3 4".to_string(), None));
+        assert_eq!(
+            ids(page(runs(0..5), Some("gone"), 3)),
+            (String::new(), None)
+        );
+    }
+}

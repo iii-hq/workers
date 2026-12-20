@@ -1,8 +1,9 @@
 //! The read side of the Cron app: what runs, when, and what an expression
 //! would do.
 //!
-//! - [`LIST_FN`] lists the schedules: the observers of `cron::on-tick`, as
-//!   the engine reports them, that this worker runs a job for;
+//! - [`LIST_FN`] lists the schedules: the saved ones
+//!   ([`crate::keeper`]), and the observers of `cron::on-tick`, as the engine
+//!   reports them, that this worker runs a job for;
 //! - [`FIRES_FN`] gives their fires in a window, or a band for one with too
 //!   many;
 //! - [`PREVIEW_FN`] reads an expression in a timezone before it exists.
@@ -23,27 +24,35 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cadence::{Cadence, Fires};
+use crate::cadence::{Cadence, Fires, widest_gap};
+use crate::definition::{Definition, Missed, Overlap, Work};
 use crate::describe::{Description, Viewer, describe, describe_for};
+use crate::fire::chat_of;
+use crate::keeper::{Keeper, Kept};
+use crate::log::{MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Scheduler, Sent};
 use crate::zone::{self, Clock};
 
 pub const LIST_FN: &str = "cron::schedules::list";
 pub const FIRES_FN: &str = "cron::schedules::fires";
 pub const PREVIEW_FN: &str = "cron::schedules::preview";
 
-pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, clock, schedules: \
-     [{ id, origin: 'code' | 'chat', name?, owner, target?, expression, timezone, description, \
-     per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, filtered }] }, the next \
-     to run first. Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
+pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, durable?, clock, \
+     schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
+     timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
+     filtered }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
+     running, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
+     created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
+     worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
      'weekdays' | 'weekly' | 'once' | 'custom', … }), on the clock of viewer_timezone (an IANA \
      name, default UTC) when that says the same thing.";
 
 pub const FIRES_DESCRIPTION: &str = "When each schedule fires in [from, to) (epoch ms): { clock, \
-     schedules: [{ id, fires: [ms] }] }, or { id, band: { every_ms, count, spans: [{ from, to }] } \
-     } for one with more than max_per_schedule (default 200). Past fires start where this worker \
-     began to run the schedule.";
+     schedules: [{ id, fires: [ms], runs? }] }, or { id, band: { every_ms, count, spans: [{ from, \
+     to }] }, runs? } for one with more than max_per_schedule (default 200). Past fires start \
+     where this worker began to run the schedule. runs: what happened to a saved one in the \
+     window and did not simply go well, [{ id, at, status, count?, until? }].";
 
 pub const PREVIEW_DESCRIPTION: &str = "What an expression would do, read in a timezone (default \
      UTC): { clock, fires: [ms], description, per_day, clashes: [{ id, name?, at }] }, the next \
@@ -55,6 +64,10 @@ const HARNESS_DELIVER_FN: &str = "harness::observer::deliver";
 
 const OBSERVERS_LIST_FN: &str = "engine::observers::list";
 const ENGINE_TIMEOUT_MS: u64 = 10_000;
+/// Whose each chat's schedule is, as the harness knows it.
+const HARNESS_LIST_FN: &str = "harness::observers::list";
+/// Without its answer a chat's schedule shows without a name.
+const HARNESS_TIMEOUT_MS: u64 = 1_500;
 
 /// What [`LIST_FN`]'s clock covers, around now.
 const CLOCK_BEHIND: Duration = Duration::days(35);
@@ -93,6 +106,11 @@ pub struct ListRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ListResponse {
     pub store: Store,
+    /// Whether saved schedules outlive the state worker, as its last write
+    /// said: `false` when it keeps everything in memory. Absent before the
+    /// first write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durable: Option<bool>,
     /// The reader's clock, from 35 days ago to 400 days ahead.
     pub clock: Clock,
     /// The next to run first, then the ones with nothing to come.
@@ -116,13 +134,17 @@ pub enum Store {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
+    /// Made with `cron::schedules::create`: this worker keeps it, runs it and
+    /// knows how each run went.
+    Saved,
     /// A worker observes `cron::on-tick` with one of its functions.
     Code,
     /// An agent made it from a chat, through `harness::observe`.
     Chat,
 }
 
-/// Who a schedule belongs to: a worker by its name, or a chat.
+/// Who a schedule belongs to: a worker by its name, a chat, a person, or an
+/// agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Owner {
     pub kind: OwnerKind,
@@ -140,56 +162,148 @@ pub struct Owner {
 pub enum OwnerKind {
     Worker,
     Chat,
+    Person,
+    /// An agent chose what it calls: the harness checks each run.
+    Agent,
 }
 
-/// The function a schedule runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What a schedule runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum RowTarget {
+    /// Sends a message to an agent.
+    Agent { agent: AgentRow },
+    /// Calls a function.
+    Function(Target),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Target {
     pub function_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// What it is called with. Only in `cron::schedules::get`'s answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRow {
+    /// Only in `cron::schedules::get`'s answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// The chat that gets the message: the schedule's own by default, which
+    /// exists from its first run on.
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Who checks a saved schedule's runs. The grant itself is never answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorityRow {
+    /// `harness`.
+    pub via: String,
+}
+
+/// What only a saved schedule has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SavedRow {
+    /// Goes up by one at each change. Send it back to
+    /// `cron::schedules::update` to change only what was read.
+    pub revision: u64,
+    pub missed: Missed,
+    pub overlap: Overlap,
+    pub timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fires: Option<u64>,
+    /// Epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<AuthorityRow>,
+    pub created_by: String,
+    /// Epoch ms.
+    pub created_at: i64,
+    /// Epoch ms.
+    pub updated_at: i64,
+    /// The latest run that ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Run>,
+    /// Runs in progress.
+    pub running: u64,
+}
+
+impl SavedRow {
+    fn of(kept: &Kept) -> Self {
+        let Kept { definition, log } = kept;
+        Self {
+            revision: definition.revision,
+            missed: definition.missed,
+            overlap: definition.overlap,
+            timeout_ms: definition.timeout_ms,
+            max_fires: definition.max_fires,
+            expires_at: definition.expires_at,
+            authority: definition.authority.as_ref().map(|_| AuthorityRow {
+                via: "harness".to_string(),
+            }),
+            created_by: definition.created_by.clone(),
+            created_at: definition.created_at,
+            updated_at: definition.updated_at,
+            last: log.latest.clone(),
+            running: log.active.len() as u64,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ScheduleRow {
-    /// The observer's id: a new one each time a worker observes again, so it
-    /// is not a name to remember a schedule by.
+    /// A saved schedule's own. For the others the observer's: a new one each
+    /// time a worker observes again, so not a name to remember one by.
     pub id: String,
     pub origin: Origin,
-    /// What to call it: the function of a schedule in code. Absent when
-    /// nothing is known that a person would recognise.
+    /// What to call it: the name a saved one was given, the function of one in
+    /// code, what an agent called its own or else the chat's title. Absent when nothing is known that a person
+    /// would recognise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub owner: Owner,
-    /// Absent when a fire goes to a chat.
+    /// Absent when a fire goes to the chat that made it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<Target>,
+    pub target: Option<RowTarget>,
     pub expression: String,
     /// The timezone the expression is read in. Observers' are always UTC.
     pub timezone: String,
     pub description: Description,
     /// How many times it fires on a day it fires on.
     pub per_day: u64,
-    /// Whether its fires run. `false` while its worker is away.
+    /// Whether its fires run. `false` while it is paused, or its worker is
+    /// away.
     pub enabled: bool,
     /// The next fire, epoch ms. Absent when there is none to come, or not
     /// enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_at: Option<i64>,
-    /// When this worker began to run it, epoch ms: nothing fired before.
+    /// When this worker began to run it, or it was saved, epoch ms: nothing
+    /// fired before.
     pub since: i64,
     /// When it ends by itself, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<i64>,
-    /// Runs started since it was made, as the engine counts them.
+    /// Runs started since it was made: a saved one's as this worker counts
+    /// them, the others' as the engine does.
     pub fires: u64,
     /// Of those, the ones that did not complete.
     pub failed: u64,
-    /// Ticks that started no run.
+    /// Fires that started no run: skipped or missed, for a saved one.
     pub dropped: u64,
     /// Whether it skips some of the expression's fires. `next_at` and listed
     /// fires leave those out; a band does not.
     pub filtered: bool,
+    #[serde(flatten)]
+    pub saved: Option<SavedRow>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -227,6 +341,27 @@ pub struct ScheduleFires {
     pub fires: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub band: Option<BandRow>,
+    /// Of a saved schedule, what happened in the window and did not simply go
+    /// well, in order: anything but `ok`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<Mark>,
+}
+
+/// A run worth a mark of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Mark {
+    /// The run's.
+    pub id: String,
+    /// Its scheduled time, or when it started if it was asked for by hand.
+    /// Epoch ms.
+    pub at: i64,
+    pub status: RunStatus,
+    /// How many fires it stands for, when more than one was missed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// The last of them, epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 /// More fires than asked for, as the stretches they fill.
@@ -292,7 +427,7 @@ pub struct Clash {
     pub at: i64,
 }
 
-fn refused(code: &str, message: impl Into<String>) -> Error {
+pub(crate) fn refused(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
         code: code.to_string(),
         message: message.into(),
@@ -343,6 +478,39 @@ struct ObserverInfo {
     created_at_ms: i64,
 }
 
+/// The chat an observer belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Chat {
+    session_id: String,
+    title: Option<String>,
+    /// What the agent called this observer.
+    label: Option<String>,
+}
+
+/// Each chat's observers of `cron::on-tick`, by the engine's id for them,
+/// from `harness::observers::list`.
+fn chats(listing: &Value) -> HashMap<String, Chat> {
+    let text = |row: &Value, key: &str| {
+        row[key]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_string)
+    };
+    listing["observers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let chat = Chat {
+                session_id: text(row, "session_id")?,
+                title: text(row, "title"),
+                label: text(row, "label"),
+            };
+            Some((text(row, "engine_observer_id")?, chat))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 struct ObservingWorker {
     #[serde(default)]
@@ -357,7 +525,7 @@ struct Planned {
     origin: Origin,
     name: Option<String>,
     owner: Owner,
-    target: Option<Target>,
+    target: Option<RowTarget>,
     expression: String,
     cadence: Cadence,
     /// The observer's filters, when they leave some ticks out.
@@ -369,13 +537,57 @@ struct Planned {
     fires: u64,
     failed: u64,
     dropped: u64,
+    /// The whole of a saved one.
+    kept: Option<Kept>,
 }
 
 impl Planned {
+    /// A saved schedule. `None` when it cannot be read.
+    fn saved(kept: Kept, now: DateTime<Utc>) -> Option<Self> {
+        let Kept { definition, log } = &kept;
+        let cadence = definition.cadence().ok()?;
+        let kind = match definition.authority {
+            Some(_) => OwnerKind::Agent,
+            None => OwnerKind::Person,
+        };
+        let totals = &log.totals;
+        let failed = totals.failed + totals.blocked + totals.interrupted;
+        let fired = log.fired;
+        let max_fires = definition.max_fires;
+        let mut planned = Self {
+            id: definition.id.clone(),
+            origin: Origin::Saved,
+            name: Some(definition.name.clone()),
+            owner: Owner {
+                kind,
+                name: None,
+                session_id: None,
+            },
+            target: Some(target_row(definition, false)),
+            expression: definition.expression.clone(),
+            cadence,
+            filter: None,
+            enabled: definition.enabled,
+            since: instant(definition.created_at)?,
+            ends: definition.expires_at.and_then(instant),
+            fires: totals.ok + failed + log.active.len() as u64,
+            failed,
+            dropped: totals.skipped + totals.missed,
+            kept: Some(kept),
+        };
+        if let Some(max_fires) = max_fires {
+            let expires = planned.ends;
+            planned.end_after(max_fires.saturating_sub(fired), now);
+            planned.ends = planned.ends.min(expires.or(planned.ends));
+        }
+        Some(planned)
+    }
+
     /// `None` for an observer whose expression this worker does not run.
     fn from_observer(
         observer: ObserverInfo,
         running: &HashMap<String, DateTime<Utc>>,
+        chats: &HashMap<String, Chat>,
         now: DateTime<Utc>,
     ) -> Option<Self> {
         let retained_at = *running.get(&observer.id)?;
@@ -385,12 +597,15 @@ impl Planned {
         let created_at = instant(observer.created_at_ms)?;
         let from_chat = observer.target.function_id == HARNESS_DELIVER_FN;
         let (origin, name, owner, target) = if from_chat {
+            let chat = chats.get(&observer.id);
+            let title = chat.and_then(|chat| chat.title.clone());
+            let label = chat.and_then(|chat| chat.label.clone());
             let owner = Owner {
                 kind: OwnerKind::Chat,
-                name: None,
-                session_id: None,
+                name: title.clone(),
+                session_id: chat.map(|chat| chat.session_id.clone()),
             };
-            (Origin::Chat, None, owner, None)
+            (Origin::Chat, label.or(title), owner, None)
         } else {
             let owner = Owner {
                 kind: OwnerKind::Worker,
@@ -398,7 +613,8 @@ impl Planned {
                 session_id: None,
             };
             let name = Some(observer.target.function_id.clone());
-            (Origin::Code, name, owner, Some(observer.target))
+            let target = Some(RowTarget::Function(observer.target));
+            (Origin::Code, name, owner, target)
         };
         let mut planned = Self {
             id: observer.id,
@@ -420,6 +636,7 @@ impl Planned {
             fires: observer.fires,
             failed: observer.activation_failures.values().sum(),
             dropped: observer.dropped.values().sum(),
+            kept: None,
         };
         if let Some(max_fires) = observer.max_fires {
             planned.end_after(max_fires.saturating_sub(observer.fires), now);
@@ -494,6 +711,9 @@ impl Planned {
         now: DateTime<Utc>,
         max: usize,
     ) -> Fires {
+        if let Some(kept) = &self.kept {
+            return self.saved_fires(kept, from, to, now, max);
+        }
         let from = from.max(self.since);
         let mut to = self.ends.map_or(to, |ends| to.min(ends));
         if !self.enabled {
@@ -518,6 +738,89 @@ impl Planned {
         }
     }
 
+    /// A saved schedule's: behind now the runs it made, ahead of now the ones
+    /// its expression names. Runs older than the history come from the
+    /// expression too, since it last changed.
+    fn saved_fires(
+        &self,
+        kept: &Kept,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        now: DateTime<Utc>,
+        max: usize,
+    ) -> Fires {
+        let Kept { definition, log } = kept;
+        let one_by_one = self.cadence.per_day() <= MAX_PER_DAY_ONE_BY_ONE;
+        let mut ran: Vec<DateTime<Utc>> = Vec::new();
+        if one_by_one {
+            ran = log
+                .active
+                .iter()
+                .chain(&log.runs)
+                .filter(|run| run.status.started())
+                .filter_map(|run| instant(run.at()))
+                .filter(|at| from <= *at && *at < to)
+                .collect();
+            ran.sort_unstable();
+            ran.dedup();
+        }
+        // What the history does not reach.
+        let armed = instant(definition.armed_at).unwrap_or(self.since);
+        let known_from = if !one_by_one {
+            now
+        } else if log.is_full() {
+            log.runs
+                .last()
+                .and_then(|run| instant(run.at()))
+                .unwrap_or(armed)
+        } else {
+            armed
+        };
+        let stretch = |from: DateTime<Utc>, to: DateTime<Utc>| {
+            if to <= from {
+                return Fires::Each(Vec::new());
+            }
+            self.cadence.fires(from, to, max)
+        };
+        let before = stretch(from.max(armed), to.min(known_from).min(now));
+        let ahead = if self.enabled {
+            let end = self.ends.map_or(to, |ends| to.min(ends));
+            stretch(from.max(now), end)
+        } else {
+            Fires::Each(Vec::new())
+        };
+        Fires::join(
+            vec![before, Fires::Each(ran), ahead],
+            widest_gap(from, to, max),
+            max,
+        )
+    }
+
+    /// The runs of a saved schedule in `[from, to)` that did not simply go
+    /// well.
+    fn marks(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Mark> {
+        let Some(Kept { log, .. }) = &self.kept else {
+            return Vec::new();
+        };
+        let (from, to) = (from.timestamp_millis(), to.timestamp_millis());
+        let mut marks: Vec<Mark> = log
+            .active
+            .iter()
+            .chain(&log.runs)
+            .filter(|run| run.status != RunStatus::Ok)
+            .filter(|run| run.at() < to && run.until.unwrap_or(run.at()) >= from)
+            .map(|run| Mark {
+                id: run.id.clone(),
+                at: run.at(),
+                status: run.status,
+                count: run.count,
+                until: run.until,
+            })
+            .collect();
+        marks.sort_by_key(|mark| mark.at);
+        marks
+    }
+
     fn row(&self, viewer: &Viewer, now: DateTime<Utc>) -> ScheduleRow {
         ScheduleRow {
             id: self.id.clone(),
@@ -537,6 +840,7 @@ impl Planned {
             failed: self.failed,
             dropped: self.dropped,
             filtered: self.filter.is_some(),
+            saved: self.kept.as_ref().map(SavedRow::of),
         }
     }
 
@@ -545,11 +849,33 @@ impl Planned {
     }
 }
 
-/// The observers of an `engine::observers::list` answer this worker runs,
-/// the next to fire first. An entry it cannot read is left out, alone.
+/// What a saved schedule runs; what it is called with only when `whole`.
+fn target_row(definition: &Definition, whole: bool) -> RowTarget {
+    match &definition.target {
+        Work::Function(target) => RowTarget::Function(Target {
+            function_id: target.function_id.clone(),
+            namespace: target.namespace.clone(),
+            input: whole.then(|| target.input.clone()),
+        }),
+        Work::Agent { agent } => RowTarget::Agent {
+            agent: AgentRow {
+                prompt: whole.then(|| agent.prompt.clone()),
+                session_id: chat_of(definition).unwrap_or_default(),
+                profile: agent.profile.clone(),
+                model: agent.model.clone(),
+            },
+        },
+    }
+}
+
+/// The saved schedules, and the observers of an `engine::observers::list`
+/// answer this worker runs, the next to fire first. An entry it cannot read
+/// is left out, alone.
 fn plan(
+    saved: Vec<Kept>,
     listing: &Value,
     running: &HashMap<String, DateTime<Utc>>,
+    chats: &HashMap<String, Chat>,
     now: DateTime<Utc>,
 ) -> Vec<Planned> {
     let mut planned: Vec<Planned> = listing
@@ -559,7 +885,12 @@ fn plan(
         .flatten()
         .filter_map(|row| serde_json::from_value::<ObserverInfo>(row.clone()).ok())
         .filter(|observer| observer.function_id == ON_TICK_FN)
-        .filter_map(|observer| Planned::from_observer(observer, running, now))
+        .filter_map(|observer| Planned::from_observer(observer, running, chats, now))
+        .chain(
+            saved
+                .into_iter()
+                .filter_map(|kept| Planned::saved(kept, now)),
+        )
         .collect();
     planned.sort_by_cached_key(|schedule| {
         let next = schedule.next_run(now);
@@ -574,16 +905,21 @@ fn plan(
     planned
 }
 
-/// What the three functions read: the engine's observers and the jobs this
-/// worker runs.
+/// What the functions read: the saved schedules, the engine's observers and
+/// the jobs this worker runs for them.
 pub struct Schedules {
     iii: Arc<IIIClient>,
     scheduler: Arc<Scheduler>,
+    keeper: Arc<Keeper>,
 }
 
 impl Schedules {
-    pub fn new(iii: Arc<IIIClient>, scheduler: Arc<Scheduler>) -> Self {
-        Self { iii, scheduler }
+    pub fn new(iii: Arc<IIIClient>, scheduler: Arc<Scheduler>, keeper: Arc<Keeper>) -> Self {
+        Self {
+            iii,
+            scheduler,
+            keeper,
+        }
     }
 
     async fn planned(&self, now: DateTime<Utc>) -> Result<Vec<Planned>, Error> {
@@ -594,14 +930,93 @@ impl Schedules {
                 ..CallRequest::new(OBSERVERS_LIST_FN, json!({ "function_id": ON_TICK_FN }))
             })
             .await?;
-        Ok(plan(&listing, &self.scheduler.running().await, now))
+        let running = self.scheduler.running().await;
+        let from_chats = listing["observers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["target"]["function_id"] == json!(HARNESS_DELIVER_FN));
+        let chats = if from_chats {
+            self.chats().await
+        } else {
+            HashMap::new()
+        };
+        Ok(plan(self.keeper.all(), &listing, &running, &chats, now))
+    }
+
+    /// Whose each chat's schedule is. Empty with a harness that does not say,
+    /// or takes too long.
+    async fn chats(&self) -> HashMap<String, Chat> {
+        let asked = self
+            .iii
+            .call(CallRequest {
+                timeout_ms: Some(HARNESS_TIMEOUT_MS),
+                ..CallRequest::new(HARNESS_LIST_FN, json!({ "function_id": ON_TICK_FN }))
+            })
+            .await;
+        match asked {
+            Ok(listing) => chats(&listing),
+            Err(error) => {
+                tracing::debug!(%error, "the harness did not say whose its schedules are");
+                HashMap::new()
+            }
+        }
+    }
+
+    /// The answer about one saved schedule, with what it is called with.
+    pub fn saved_row(&self, kept: &Kept, viewer: Option<&str>) -> Result<ScheduleRow, Error> {
+        let viewer = timezone(viewer, Tz::UTC)?;
+        let now = Utc::now();
+        let mut row = Planned::saved(kept.clone(), now)
+            .map(|schedule| schedule.row(&Viewer::new(viewer, now), now))
+            .ok_or_else(|| {
+                refused(
+                    tick_codes::INVALID_CRON_EXPRESSION,
+                    "the saved schedule cannot be read",
+                )
+            })?;
+        row.target = Some(target_row(&kept.definition, true));
+        Ok(row)
+    }
+
+    /// One schedule of any origin.
+    pub async fn get(&self, id: &str, viewer: Option<&str>) -> Result<ScheduleRow, Error> {
+        let tz = timezone(viewer, Tz::UTC)?;
+        let missing = match self.keeper.get(id) {
+            Ok(kept) => return self.saved_row(&kept, viewer),
+            Err(refusal) => refusal,
+        };
+        let now = Utc::now();
+        self.planned(now)
+            .await?
+            .iter()
+            .find(|schedule| schedule.id == id)
+            .map(|schedule| schedule.row(&Viewer::new(tz, now), now))
+            .ok_or_else(|| missing.into())
+    }
+
+    /// The ticks sent to the observer `id`, the newest first, and whose it
+    /// is. `None` when it is none of this worker's.
+    pub async fn sent(&self, id: &str) -> Result<Option<(Origin, Vec<Sent>)>, Error> {
+        let Some(sent) = self.scheduler.sent(id).await else {
+            return Ok(None);
+        };
+        let planned = self.planned(Utc::now()).await?;
+        Ok(planned
+            .iter()
+            .find(|schedule| schedule.id == id)
+            .map(|schedule| (schedule.origin, sent)))
     }
 
     pub async fn list(&self, request: ListRequest) -> Result<ListResponse, Error> {
         let viewer = timezone(request.viewer_timezone.as_deref(), Tz::UTC)?;
         let now = Utc::now();
         let planned = self.planned(now).await?;
-        Ok(list_at(&planned, viewer, now))
+        Ok(ListResponse {
+            store: self.keeper.store(),
+            durable: self.keeper.durable(),
+            ..list_at(&planned, viewer, now)
+        })
     }
 
     pub async fn fires(&self, request: FiresRequest) -> Result<FiresResponse, Error> {
@@ -644,6 +1059,7 @@ fn list_at(planned: &[Planned], viewer: Tz, now: DateTime<Utc>) -> ListResponse 
     let reader = Viewer::new(viewer, now);
     ListResponse {
         store: Store::None,
+        durable: None,
         clock: Clock::over(viewer, now, now - CLOCK_BEHIND, now + CLOCK_AHEAD),
         schedules: planned
             .iter()
@@ -701,6 +1117,7 @@ fn fires_row(
         id: schedule.id.clone(),
         fires,
         band,
+        runs: schedule.marks(from, to),
     }
 }
 
@@ -770,9 +1187,8 @@ impl Previewed {
     }
 }
 
-/// Registers the three functions.
-pub fn register(iii: &Arc<IIIClient>, scheduler: Arc<Scheduler>) -> Vec<FunctionRef> {
-    let schedules = Arc::new(Schedules::new(iii.clone(), scheduler));
+/// Registers [`LIST_FN`], [`FIRES_FN`] and [`PREVIEW_FN`].
+pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<FunctionRef> {
     let (list, fires, preview) = (schedules.clone(), schedules.clone(), schedules);
     vec![
         iii.register_function(
@@ -848,7 +1264,13 @@ mod tests {
             .iter()
             .filter_map(|row| Some((row["id"].as_str()?.to_string(), ENGINE_START)))
             .collect();
-        plan(&json!({ "observers": observers }), &running, now())
+        plan(
+            Vec::new(),
+            &json!({ "observers": observers }),
+            &running,
+            &HashMap::new(),
+            now(),
+        )
     }
 
     fn rows(observers: &[Value]) -> Vec<ScheduleRow> {
@@ -928,6 +1350,209 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_from_a_chat_has_the_name_its_agent_gave_it() {
+        let told = chats(&json!({ "observers": [
+            {
+                "observer_id": "b1", "engine_observer_id": "observer-harness::observer::deliver",
+                "session_id": "s1", "title": "Orders are late", "label": "Look at the queue",
+            },
+            { "observer_id": "b2", "session_id": "s2" },
+            "odd",
+        ] }));
+        let row = observer("harness::observer::deliver", "0 0 12 * * *", json!({}));
+        let of = |chats: &HashMap<String, Chat>| {
+            let running = HashMap::from([(row["id"].as_str().unwrap().to_string(), ENGINE_START)]);
+            let listing = json!({ "observers": [row] });
+            let planned = plan(Vec::new(), &listing, &running, chats, now());
+            let row = &list_at(&planned, Tz::UTC, now()).schedules[0];
+            (row.name.clone(), serde_json::to_value(&row.owner).unwrap())
+        };
+        assert_eq!(
+            of(&told),
+            (
+                Some("Look at the queue".to_string()),
+                json!({ "kind": "chat", "name": "Orders are late", "session_id": "s1" })
+            )
+        );
+        assert_eq!(of(&HashMap::new()), (None, json!({ "kind": "chat" })));
+    }
+
+    fn definition(expression: &str, more: Value) -> Definition {
+        let made = ms(now() - Duration::days(30));
+        let mut fields = json!({
+            "id": "s1",
+            "name": "Sync the orders",
+            "revision": 4,
+            "expression": expression,
+            "timezone": "America/Sao_Paulo",
+            "target": { "function_id": "acme::sync", "input": { "secret": "x" } },
+            "enabled": true,
+            "missed": "skip",
+            "overlap": "queue",
+            "timeout_ms": 600_000,
+            "created_by": "acme-app",
+            "created_at": made,
+            "updated_at": made,
+            "armed_at": made,
+        });
+        for (key, value) in more.as_object().unwrap() {
+            fields[key] = value.clone();
+        }
+        serde_json::from_value(fields).unwrap()
+    }
+
+    fn saved(definition: Definition, log: Value) -> Planned {
+        let mut fields = json!({ "id": "s1" });
+        for (key, value) in log.as_object().unwrap() {
+            fields[key] = value.clone();
+        }
+        let kept = Kept {
+            definition: Arc::new(definition),
+            log: Arc::new(serde_json::from_value(fields).unwrap()),
+        };
+        Planned::saved(kept, now()).unwrap()
+    }
+
+    #[test]
+    fn a_saved_schedule_says_how_it_goes_and_never_its_grant() {
+        let definition = definition(
+            "0 0 9 * * *",
+            json!({ "authority": { "via": "harness", "grant": "g-secret" }, "max_fires": 40 }),
+        );
+        let nine = |day| ms(utc(2026, 12, day, 12, 0, 0));
+        let failed = json!({
+            "id": "r2", "status": "failed", "scheduled_at": nine(19), "started_at": nine(19) + 12,
+            "took_ms": 900, "error": "disk is full",
+        });
+        let running = json!({ "id": "r3", "status": "running", "scheduled_at": nine(20) });
+        let planned = saved(
+            definition.clone(),
+            json!({
+                "last_scheduled_at": nine(20),
+                "fired": 30,
+                "totals": { "ok": 26, "failed": 1, "blocked": 1, "interrupted": 1, "missed": 2 },
+                "active": [running],
+                "runs": [failed],
+                "latest": failed,
+            }),
+        );
+        let row = planned.row(&Viewer::new(Tz::America__Sao_Paulo, now()), now());
+        let row = serde_json::to_value(&row).unwrap();
+        assert_eq!(
+            row,
+            json!({
+                "id": "s1",
+                "origin": "saved",
+                "name": "Sync the orders",
+                "owner": { "kind": "agent" },
+                "target": { "function_id": "acme::sync" },
+                "expression": "0 0 9 * * *",
+                "timezone": "America/Sao_Paulo",
+                "description": {
+                    "kind": "daily", "times": ["09:00"], "timezone": "America/Sao_Paulo",
+                },
+                "per_day": 1,
+                "enabled": true,
+                "next_at": nine(21),
+                "since": definition.created_at,
+                // The tenth fire from now is the fortieth.
+                "ends_at": nine(30) + 1000,
+                "fires": 30,
+                "failed": 3,
+                "dropped": 2,
+                "filtered": false,
+                "revision": 4,
+                "missed": "skip",
+                "overlap": "queue",
+                "timeout_ms": 600_000,
+                "max_fires": 40,
+                "authority": { "via": "harness" },
+                "created_by": "acme-app",
+                "created_at": definition.created_at,
+                "updated_at": definition.updated_at,
+                "last": failed,
+                "running": 1,
+            })
+        );
+        // Read back by whoever calls it, as any other row.
+        let read: ScheduleRow = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), row);
+        let whole = serde_json::to_value(target_row(&definition, true)).unwrap();
+        assert_eq!(whole["input"], json!({ "secret": "x" }));
+    }
+
+    #[test]
+    fn a_saved_schedule_has_behind_it_the_runs_it_made() {
+        let at = |day, hour| ms(utc(2026, 12, day, hour, 0, 0));
+        let planned = saved(
+            definition("0 0 */6 * * *", json!({ "timezone": "UTC" })),
+            json!({
+                "runs": [
+                    { "id": "r5", "status": "ok", "started_at": at(20, 13) },
+                    { "id": "r4", "status": "blocked", "scheduled_at": at(20, 12) },
+                    { "id": "r3", "status": "missed", "scheduled_at": at(19, 18),
+                      "count": 3, "until": at(20, 6) },
+                    { "id": "r2", "status": "skipped", "scheduled_at": at(19, 12) },
+                    { "id": "r1", "status": "ok", "scheduled_at": at(19, 6) },
+                ],
+            }),
+        );
+        let (from, to) = (utc(2026, 12, 19, 0, 0, 0), utc(2026, 12, 21, 12, 0, 0));
+        let row = fires_row(&planned, from, to, now(), 200);
+        // What was missed or skipped did not run; by hand, it ran when asked.
+        assert_eq!(
+            row.fires.unwrap(),
+            [
+                at(19, 6),
+                at(20, 12),
+                at(20, 13),
+                at(20, 18),
+                at(21, 0),
+                at(21, 6)
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&row.runs).unwrap(),
+            json!([
+                { "id": "r2", "at": at(19, 12), "status": "skipped" },
+                { "id": "r3", "at": at(19, 18), "status": "missed", "count": 3, "until": at(20, 6) },
+                { "id": "r4", "at": at(20, 12), "status": "blocked" },
+            ])
+        );
+        // Paused, it has only those.
+        let paused = saved(
+            definition(
+                "0 0 */6 * * *",
+                json!({ "timezone": "UTC", "enabled": false }),
+            ),
+            json!({ "runs": [{ "id": "r1", "status": "ok", "scheduled_at": at(19, 6) }] }),
+        );
+        assert_eq!(
+            fires_row(&paused, from, to, now(), 200).fires.unwrap(),
+            [at(19, 6)]
+        );
+        assert_eq!(paused.next_run(now()), None);
+    }
+
+    #[test]
+    fn a_dense_saved_schedule_is_a_band_through_now() {
+        let planned = saved(
+            definition(
+                "*/10 * * * * *",
+                json!({ "armed_at": ms(now() - Duration::hours(2)) }),
+            ),
+            json!({ "runs": [{ "id": "r1", "status": "failed", "scheduled_at": ms(now()) - 8000 }] }),
+        );
+        let day = (now() - Duration::hours(12), now() + Duration::hours(12));
+        let row = fires_row(&planned, day.0, day.1, now(), 200);
+        let band = row.band.expect("a band");
+        assert_eq!(band.every_ms, 10_000);
+        assert_eq!(band.count, 14 * 360);
+        assert_eq!(band.spans.len(), 1);
+        assert_eq!(row.runs.len(), 1);
+    }
+
+    #[test]
     fn the_next_to_run_comes_first_and_an_unreadable_row_is_left_out_alone() {
         let listed = rows(&[
             observer("later", "0 0 18 * * *", json!({})),
@@ -960,7 +1585,16 @@ mod tests {
     #[test]
     fn an_observer_this_worker_runs_no_job_for_is_not_a_schedule() {
         let listing = json!({ "observers": [observer("pending", "0 0 18 * * *", json!({}))] });
-        assert!(plan(&listing, &HashMap::new(), now()).is_empty());
+        assert!(
+            plan(
+                Vec::new(),
+                &listing,
+                &HashMap::new(),
+                &HashMap::new(),
+                now()
+            )
+            .is_empty()
+        );
     }
 
     #[test]

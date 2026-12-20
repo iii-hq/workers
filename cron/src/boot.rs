@@ -1,15 +1,19 @@
 //! Boot sequence: the scheduler, `cron::on-tick` (whose observers retain the
-//! scheduler's jobs, see [`crate::on_tick`]), the functions that read the
-//! schedules ([`crate::schedules`]) and the console UI.
+//! scheduler's jobs, see [`crate::on_tick`]), the saved schedules
+//! ([`crate::keeper`]), the functions that read and change schedules
+//! ([`crate::schedules`], [`crate::manage`]) and the console UI.
 
 use std::sync::Arc;
 
 use iii_sdk::IIIClient;
 use iii_sdk::runtime::FunctionRef;
 
+use crate::bus::EngineBus;
+use crate::keeper::Keeper;
+use crate::manage;
 use crate::on_tick::{self, OnTickCaller};
 use crate::scheduler::Scheduler;
-use crate::schedules;
+use crate::schedules::{self, Schedules};
 
 /// A running worker: the scheduler its observers retain jobs in, and
 /// `cron::on-tick`.
@@ -17,18 +21,20 @@ pub struct BootHandle {
     pub scheduler: Arc<Scheduler>,
     /// `cron::on-tick`; each of its observers retains a job in `scheduler`.
     pub on_tick: FunctionRef,
-    /// `cron::schedules::*`.
-    schedules: Vec<FunctionRef>,
+    keeper: Arc<Keeper>,
+    /// `cron::schedules::*`, `cron::runs::list` and the events.
+    functions: Vec<FunctionRef>,
     iii: Arc<IIIClient>,
 }
 
 impl BootHandle {
     /// Unregisters the functions, clears `cron::on-tick`'s hooks and stops
-    /// every job.
+    /// every job and the timer of every saved schedule.
     /// The engine holds the function's observers until it is registered
     /// again, by a restarted worker.
     pub async fn shutdown(&self) {
-        for function in &self.schedules {
+        self.keeper.shutdown();
+        for function in &self.functions {
             function.unregister();
         }
         self.on_tick.unregister();
@@ -52,18 +58,32 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 }
 
 /// Registers this worker's functions over a fresh scheduler, and its console
-/// UI.
+/// UI, and starts to look for State. Nothing waits for it: `cron::on-tick` is
+/// served at once.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
-    let on_tick = on_tick::register(&iii, scheduler.clone());
-    let schedules = schedules::register(&iii, scheduler.clone());
+    let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
+    let changed = keeper.clone();
+    let on_tick = on_tick::register(
+        &iii,
+        scheduler.clone(),
+        Arc::new(move |id, added| changed.observer_changed(id, added)),
+    );
+    let schedules = Arc::new(Schedules::new(
+        iii.clone(),
+        scheduler.clone(),
+        keeper.clone(),
+    ));
+    let mut functions = schedules::register(&iii, schedules.clone());
+    functions.extend(manage::register(&iii, keeper.clone(), schedules));
 
     crate::ui::register(&iii);
 
     BootHandle {
         scheduler,
         on_tick,
-        schedules,
+        keeper,
+        functions,
         iii,
     }
 }

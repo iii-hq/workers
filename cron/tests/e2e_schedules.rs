@@ -65,7 +65,8 @@ async fn schedules_in_code_are_listed_with_their_fires() {
     )
     .await
     .expect("list");
-    assert_eq!(listed["store"], "none");
+    // This engine has no State: what is in code does not wait for it.
+    assert_eq!(listed["store"], "starting");
     assert_eq!(listed["clock"]["timezone"], "America/Sao_Paulo");
     let schedules = listed["schedules"].as_array().unwrap();
     let row = |name: &str| {

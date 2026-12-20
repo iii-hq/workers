@@ -6,6 +6,7 @@ pub mod describe;
 pub mod fire;
 pub mod keeper;
 pub mod log;
+pub mod manage;
 pub mod manifest;
 pub mod on_tick;
 pub mod records;
