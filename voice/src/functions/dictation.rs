@@ -123,17 +123,10 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         .stop(&req.session_id, req.discard, reason)
         .await?;
     let cfg = state.cfg.read().await.clone();
-    // Settled segments already carry the dictionary's replacements; the text
-    // still being spoken at stop gets them here, before clean-up.
-    let mut segments = transcript.segments;
+    // Every segment settled, with the dictionary's replacements, before stop
+    // returned it.
+    let segments = transcript.segments;
     let mut text = transcript.text;
-    if !req.discard {
-        let dictionary = crate::dictionary::current().await;
-        text = dictionary.replace(&text);
-        for segment in &mut segments {
-            segment.text = dictionary.replace(&segment.text);
-        }
-    }
     let mut raw_text = None;
     let mut cleanup_model = None;
     if !req.discard && cfg.stt.cleanup.enabled && !text.trim().is_empty() {

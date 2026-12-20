@@ -145,9 +145,10 @@ impl Dictionary {
         self.entries.is_empty()
     }
 
-    /// Recogniser hints for `language`: the most used words first, then the
-    /// most recently added, each once, at most [`MAX_HINT_WORDS`] words and
-    /// [`MAX_HINT_CHARS`] characters.
+    /// Recogniser hints for `language`: the most used words, then the most
+    /// recently added, each once, at most [`MAX_HINT_WORDS`] words and
+    /// [`MAX_HINT_CHARS`] characters, the most important last (Whisper keeps
+    /// the end of a prompt that runs long).
     pub fn hints(&self, language: Option<&str>) -> Option<String> {
         let mut words: Vec<&Entry> = self
             .entries
@@ -175,6 +176,7 @@ impl Dictionary {
             chars += extra;
             out.push(word);
         }
+        out.reverse();
         (!out.is_empty()).then(|| out.join(", "))
     }
 
@@ -304,7 +306,13 @@ impl Store {
                     }
                     Some(dict)
                 }
-                (None, _) => None,
+                // Another first fetch is on its way: answer without a list
+                // rather than fetch twice.
+                (None, _) if state.refreshing => return Arc::default(),
+                (None, _) => {
+                    state.refreshing = true;
+                    None
+                }
             }
         };
         match stale {
@@ -316,17 +324,21 @@ impl Store {
     async fn refresh(&self) -> Arc<Dictionary> {
         let fetched = (self.fetch)().await;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.refreshing = false;
         let dict = match fetched {
             Ok(reply) => Arc::new(Dictionary::from_reply(&reply)),
             Err(FetchError::Missing) => Arc::default(),
             Err(FetchError::Failed(e)) => {
                 tracing::debug!(error = %e, "dictionary refresh failed; keeping the last list");
-                state.dict.clone().unwrap_or_default()
+                match &state.dict {
+                    Some(last) => last.clone(),
+                    // Nothing to keep: try again on the next use.
+                    None => return Arc::default(),
+                }
             }
         };
         state.dict = Some(dict.clone());
         state.fetched_at = Some(Instant::now());
-        state.refreshing = false;
         dict
     }
 }
@@ -348,7 +360,10 @@ pub fn install(iii: Arc<IIIClient>) {
             })
             .await
             .map_err(|e| match &e {
-                Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
+                Error::Remote { code, .. }
+                    if code.eq_ignore_ascii_case("function_not_found")
+                        || code.eq_ignore_ascii_case("not_found") =>
+                {
                     FetchError::Missing
                 }
                 other => FetchError::Failed(other.to_string()),
@@ -438,13 +453,13 @@ mod tests {
     #[test]
     fn hints_follow_the_language_and_put_the_most_used_first() {
         let d = dict();
-        assert_eq!(d.hints(Some("en")).unwrap(), "iii, New York, Kubernetes");
+        assert_eq!(d.hints(Some("en")).unwrap(), "Kubernetes, New York, iii");
         assert_eq!(
             d.hints(Some("de-CH")).unwrap(),
-            "iii, New York, Zürich, Kubernetes"
+            "Kubernetes, Zürich, New York, iii"
         );
         // With no language known, words of a particular language stay out.
-        assert_eq!(d.hints(None).unwrap(), "iii, New York, Kubernetes");
+        assert_eq!(d.hints(None).unwrap(), "Kubernetes, New York, iii");
         assert_eq!(Dictionary::default().hints(None), None);
     }
 
@@ -520,6 +535,17 @@ mod tests {
             Box::pin(async move { next })
         });
         (Store::new(fetch), calls)
+    }
+
+    #[tokio::test]
+    async fn a_first_fetch_that_fails_is_tried_again() {
+        let (store, calls) = counting(vec![
+            Err(FetchError::Failed("not connected yet".into())),
+            Ok(json!([{ "word": "iii" }])),
+        ]);
+        assert!(store.current().await.is_empty());
+        assert!(!store.current().await.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

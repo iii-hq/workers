@@ -424,13 +424,14 @@ reply, `{entries: [...]}` or a bare array of `{word, replaces?, say?:
 - **Hints.** On the `router` and `openai` backends, transcription and the
   second pass of dictated sentences send the words as the recogniser's
   `prompt`: entries of the request's language and those of no language (only
-  the latter when the language is not known), the most used and then the
-  most recently added first, each once, at most 50 words and 600 characters.
+  the latter when the language is not known): the most used and then the
+  most recently added, each once, at most 50 words and 600 characters, the
+  most important last, since Whisper keeps the end of a long prompt.
 - **Replacements.** Each `replaces` form becomes its word in
-  `voice::transcribe`'s text and segments, and in each finished dictation
-  sentence (its `final` event, and the `voice::dictation::stop` reply before
-  the clean-up pass): whole words, ignoring case, the longest match first,
-  from every active entry whatever its language.
+  `voice::transcribe`'s text and segments, and in each dictated sentence as
+  it settles, so its `final` event and the `voice::dictation::stop` reply
+  (before the clean-up pass) carry it: whole words, ignoring case, the
+  longest match first, once, from every active entry whatever its language.
 - **Pronunciation.** `voice::speak` replaces each word that has a
   `say.respell` with the respelling before synthesis (entries of no
   language), unless that would take the text past `tts.max_speak_chars`.
