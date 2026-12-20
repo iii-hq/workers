@@ -81,7 +81,7 @@ const MAX_PREVIEW: usize = 100;
 
 /// A schedule that fires this many times on a day it runs, every hour, or more
 /// is always starting together with something: it takes no part in clashes. The
-/// app draws the line at the same place (native-ui/src/data/words.ts).
+/// app draws the line at the same place (native-ui/src/model/words.ts).
 pub const PER_DAY_TOO_OFTEN_TO_CLASH: u64 = 24;
 
 /// How many fires are tried against an observer's filters before giving up on

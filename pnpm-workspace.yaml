@@ -35,6 +35,7 @@ packages:
   - state/ui
   - storage/ui
   - cron/ui
+  - cron/native-ui
   - ide/ui
   - claude-code/ui
   - pi/ui

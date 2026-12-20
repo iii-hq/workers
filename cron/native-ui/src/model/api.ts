@@ -1,0 +1,400 @@
+/**
+ * What the cron worker answers, checked entry by entry: an entry that is not
+ * what it should be is left out and the others stay, so a newer or an older
+ * worker never empties a screen.
+ */
+
+import { type Clock, UTC } from './time'
+
+export type Json = Record<string, unknown>
+
+export const obj = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null)
+export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const among = <T extends string>(v: unknown, of: readonly T[]): T | null => (of.includes(v as T) ? (v as T) : null)
+const each = <T>(v: unknown, read: (entry: Json) => T | null): T[] =>
+  list(v).flatMap((entry) => {
+    const o = obj(entry)
+    const one = o && read(o)
+    return one ? [one] : []
+  })
+
+// ── Schedules ───────────────────────────────────────────────────────────────
+
+export type Origin = 'saved' | 'code' | 'chat'
+export type Missed = 'skip' | 'run_once'
+export type Overlap = 'skip' | 'queue'
+
+/** When it fires, as the worker says it: on the person's clock when that loses nothing. `custom` shows the expression. */
+export type Cadence =
+  | { kind: 'every'; everyMs: number; phaseMs: number }
+  | { kind: 'days'; days: readonly number[]; times: readonly string[]; timezone: string }
+  | { kind: 'once'; at: number }
+  | { kind: 'custom' }
+
+export interface FunctionTarget {
+  kind: 'function'
+  fn: string
+  namespace: string | null
+  input?: unknown
+}
+export interface AgentTarget {
+  kind: 'agent'
+  prompt: string | null
+  sessionId: string | null
+  profile: string | null
+  model: string | null
+}
+export type Target = FunctionTarget | AgentTarget
+
+export type RunStatus = 'running' | 'ok' | 'failed' | 'blocked' | 'interrupted' | 'skipped' | 'missed' | 'sent'
+const STATUSES: readonly RunStatus[] = [
+  'running',
+  'ok',
+  'failed',
+  'blocked',
+  'interrupted',
+  'skipped',
+  'missed',
+  'sent',
+]
+
+export interface Run {
+  /** Also the id of its trace. */
+  id: string
+  status: RunStatus
+  scheduledAt: number | null
+  startedAt: number | null
+  tookMs: number | null
+  error: string | null
+  sessionId: string | null
+  late: boolean
+  /** How many fires it stands for. */
+  count: number
+  until: number | null
+}
+
+/** What only a schedule this worker keeps has. */
+export interface Saved {
+  revision: number
+  missed: Missed
+  overlap: Overlap
+  timeoutMs: number
+  maxFires: number | null
+  expiresAt: number | null
+  /** An agent chose what it calls: the harness checks each run. */
+  checked: boolean
+  createdBy: string | null
+  last: Run | null
+  running: number
+}
+
+export interface Schedule {
+  id: string
+  origin: Origin
+  name: string | null
+  owner: { kind: 'worker' | 'chat' | 'person' | 'agent'; name: string | null; sessionId: string | null }
+  target: Target | null
+  expression: string
+  timezone: string
+  cadence: Cadence
+  /** On a day it fires on. */
+  perDay: number
+  enabled: boolean
+  nextAt: number | null
+  since: number
+  endsAt: number | null
+  fires: number
+  failed: number
+  dropped: number
+  filtered: boolean
+  saved: Saved | null
+}
+
+export interface Listing {
+  /** Whether schedules can be saved: the state worker answers, is still starting, or is not there. */
+  store: 'ready' | 'starting' | 'none'
+  /** false: what is saved is gone when the state worker stops. */
+  durable: boolean | null
+  clock: Clock
+  schedules: readonly Schedule[]
+}
+
+const DAY_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+
+export function readClock(v: unknown): Clock {
+  const o = obj(v)
+  const timezone = str(o?.timezone)
+  const offsets = each(o?.offsets, (e) => {
+    const from = num(e.from)
+    const seconds = num(e.seconds)
+    return from === null || seconds === null ? null : { from, seconds }
+  })
+  if (!timezone || !offsets.length) return UTC
+  return { timezone, now: num(o?.now) ?? 0, offsets }
+}
+
+export function readCadence(v: unknown): Cadence {
+  const o = obj(v)
+  const custom: Cadence = { kind: 'custom' }
+  if (!o) return custom
+  if (o.kind === 'every') {
+    const everyMs = num(o.every_ms)
+    return everyMs && everyMs > 0 ? { kind: 'every', everyMs, phaseMs: num(o.phase_ms) ?? 0 } : custom
+  }
+  if (o.kind === 'once') {
+    const at = num(o.at)
+    return at === null ? custom : { kind: 'once', at }
+  }
+  const all = [0, 1, 2, 3, 4, 5, 6]
+  const days =
+    o.kind === 'daily'
+      ? all
+      : o.kind === 'weekdays'
+        ? all.slice(0, 5)
+        : o.kind === 'weekly'
+          ? all.filter((d) => list(o.days).some((name) => String(name).slice(0, 3).toLowerCase() === DAY_NAMES[d]))
+          : []
+  const times = list(o.times).filter((t): t is string => typeof t === 'string')
+  return days.length && times.length ? { kind: 'days', days, times, timezone: str(o.timezone) ?? 'UTC' } : custom
+}
+
+export function readTarget(v: unknown): Target | null {
+  const o = obj(v)
+  if (!o) return null
+  const agent = obj(o.agent)
+  if (agent) {
+    return {
+      kind: 'agent',
+      prompt: str(agent.prompt),
+      sessionId: str(agent.session_id),
+      profile: str(agent.profile),
+      model: str(agent.model),
+    }
+  }
+  const fn = str(o.function_id)
+  if (!fn) return null
+  const target: FunctionTarget = { kind: 'function', fn, namespace: str(o.namespace) }
+  if ('input' in o) target.input = o.input
+  return target
+}
+
+export function readRun(v: unknown): Run | null {
+  const o = obj(v)
+  const id = str(o?.id)
+  const status = among(o?.status, STATUSES)
+  if (!o || !id || !status) return null
+  return {
+    id,
+    status,
+    scheduledAt: num(o.scheduled_at),
+    startedAt: num(o.started_at),
+    tookMs: num(o.took_ms),
+    error: str(o.error),
+    sessionId: str(o.session_id),
+    late: o.late === true,
+    count: num(o.count) ?? 1,
+    until: num(o.until),
+  }
+}
+
+export function readSchedule(v: unknown): Schedule | null {
+  const o = obj(v)
+  const id = str(o?.id)
+  const expression = str(o?.expression)
+  const origin = among(o?.origin, ['saved', 'code', 'chat'] as const)
+  if (!o || !id || !expression || !origin) return null
+  const owner = obj(o.owner)
+  const revision = num(o.revision)
+  return {
+    id,
+    origin,
+    name: str(o.name),
+    owner: {
+      kind: among(owner?.kind, ['worker', 'chat', 'person', 'agent'] as const) ?? 'worker',
+      name: str(owner?.name),
+      sessionId: str(owner?.session_id),
+    },
+    target: readTarget(o.target),
+    expression,
+    timezone: str(o.timezone) ?? 'UTC',
+    cadence: readCadence(o.description),
+    perDay: num(o.per_day) ?? 0,
+    enabled: o.enabled !== false,
+    nextAt: num(o.next_at),
+    since: num(o.since) ?? 0,
+    endsAt: num(o.ends_at),
+    fires: num(o.fires) ?? 0,
+    failed: num(o.failed) ?? 0,
+    dropped: num(o.dropped) ?? 0,
+    filtered: o.filtered === true,
+    saved:
+      origin !== 'saved' || revision === null
+        ? null
+        : {
+            revision,
+            missed: among(o.missed, ['skip', 'run_once'] as const) ?? 'skip',
+            overlap: among(o.overlap, ['skip', 'queue'] as const) ?? 'skip',
+            timeoutMs: num(o.timeout_ms) ?? 0,
+            maxFires: num(o.max_fires),
+            expiresAt: num(o.expires_at),
+            checked: obj(o.authority) !== null,
+            createdBy: str(o.created_by),
+            last: readRun(o.last),
+            running: num(o.running) ?? 0,
+          },
+  }
+}
+
+export function readListing(v: unknown): Listing {
+  const o = obj(v)
+  return {
+    store: among(o?.store, ['ready', 'starting', 'none'] as const) ?? 'none',
+    durable: typeof o?.durable === 'boolean' ? o.durable : null,
+    clock: readClock(o?.clock),
+    schedules: each(o?.schedules, readSchedule),
+  }
+}
+
+// ── Fires ───────────────────────────────────────────────────────────────────
+
+/** A run that did not simply go well, on a time axis. */
+export interface Mark {
+  id: string
+  at: number
+  status: RunStatus
+  count: number
+  until: number | null
+}
+
+/** A schedule's fires in a window: each of them, or a band when there are too many. */
+export interface Fires {
+  id: string
+  at: readonly number[]
+  band: { everyMs: number; count: number; spans: readonly { from: number; to: number }[] } | null
+  marks: readonly Mark[]
+}
+
+export interface Window {
+  from: number
+  to: number
+  clock: Clock
+  fires: ReadonlyMap<string, Fires>
+}
+
+export function readFires(v: unknown, from: number, to: number): Window {
+  const o = obj(v)
+  const rows = each(o?.schedules, (e): Fires | null => {
+    const id = str(e.id)
+    if (!id) return null
+    const band = obj(e.band)
+    const everyMs = num(band?.every_ms)
+    return {
+      id,
+      at: list(e.fires).filter((t): t is number => typeof t === 'number' && Number.isFinite(t)),
+      band:
+        band && everyMs
+          ? {
+              everyMs,
+              count: num(band.count) ?? 0,
+              spans: each(band.spans, (s) => {
+                const a = num(s.from)
+                const b = num(s.to)
+                return a === null || b === null ? null : { from: a, to: b }
+              }),
+            }
+          : null,
+      marks: each(e.runs, (m) => {
+        const mark = str(m.id)
+        const at = num(m.at)
+        const status = among(m.status, STATUSES)
+        return mark && at !== null && status
+          ? { id: mark, at, status, count: num(m.count) ?? 1, until: num(m.until) }
+          : null
+      }),
+    }
+  })
+  return { from, to, clock: readClock(o?.clock), fires: new Map(rows.map((r) => [r.id, r])) }
+}
+
+// ── Runs ────────────────────────────────────────────────────────────────────
+
+export interface Runs {
+  /** Newest first. */
+  runs: readonly Run[]
+  /** Of one that fires more than once a minute, newest first. */
+  hours: readonly { from: number; ok: number; failed: number; skipped: number; tookMs: number }[]
+  totals: Record<'ok' | 'failed' | 'blocked' | 'interrupted' | 'skipped' | 'missed', number> | null
+  /** Asks for the ones before. */
+  before: string | number | null
+}
+
+export function readRuns(v: unknown): Runs {
+  const o = obj(v)
+  const t = obj(o?.totals)
+  const total = (key: string) => num(t?.[key]) ?? 0
+  const before = o?.before
+  return {
+    runs: list(o?.runs).flatMap((r) => readRun(r) ?? []),
+    hours: each(o?.hours, (h) => {
+      const from = num(h.from)
+      if (from === null) return null
+      return {
+        from,
+        ok: num(h.ok) ?? 0,
+        failed: num(h.failed) ?? 0,
+        skipped: num(h.skipped) ?? 0,
+        tookMs: num(h.took_ms) ?? 0,
+      }
+    }),
+    totals: t && {
+      ok: total('ok'),
+      failed: total('failed'),
+      blocked: total('blocked'),
+      interrupted: total('interrupted'),
+      skipped: total('skipped'),
+      missed: total('missed'),
+    },
+    before: typeof before === 'string' || typeof before === 'number' ? before : null,
+  }
+}
+
+// ── A preview ───────────────────────────────────────────────────────────────
+
+export interface Preview {
+  clock: Clock
+  fires: readonly number[]
+  cadence: Cadence
+  perDay: number
+  clashes: readonly { id: string; name: string | null; at: number }[]
+}
+
+export function readPreview(v: unknown): Preview {
+  const o = obj(v)
+  return {
+    clock: readClock(o?.clock),
+    fires: list(o?.fires).filter((t): t is number => typeof t === 'number'),
+    cadence: readCadence(o?.description),
+    perDay: num(o?.per_day) ?? 0,
+    clashes: each(o?.clashes, (c) => {
+      const id = str(c.id)
+      const at = num(c.at)
+      return id && at !== null ? { id, name: str(c.name), at } : null
+    }),
+  }
+}
+
+// ── Events ──────────────────────────────────────────────────────────────────
+
+export interface RunEvent {
+  scheduleId: string
+  run: Run
+}
+
+export function readRunEvent(v: unknown): RunEvent | null {
+  const o = obj(v)
+  const scheduleId = str(o?.schedule_id)
+  const run = readRun(o?.run)
+  return scheduleId && run ? { scheduleId, run } : null
+}

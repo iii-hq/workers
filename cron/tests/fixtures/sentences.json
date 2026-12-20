@@ -1,5 +1,5 @@
 {
-  "comment": "What the app writes for a sentence (cron/native-ui/src/data/sentence.ts) and what this worker says of it: checked on both sides, so neither dialect drifts from the other. `now` is the present both are asked at; descriptions are for a viewer in the schedule's own timezone.",
+  "comment": "What the app writes for a sentence (cron/native-ui/src/model/sentence.ts) and what this worker says of it: checked on both sides, so neither dialect drifts from the other. `now` is the present both are asked at; descriptions are for a viewer in the schedule's own timezone.",
   "now": 1797787608000,
   "cases": [
     {
