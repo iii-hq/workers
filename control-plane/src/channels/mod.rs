@@ -550,9 +550,29 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
     let Some(row) = read_item(ctx, &item_id) else {
         return Ok(refused("unknown_item"));
     };
-    let (action_id, input) = match (row.kind.as_str(), request.action_id.as_str()) {
-        ("approval", "approve" | "deny") => (request.action_id.clone(), None),
+    let kind = row.channel_kind().unwrap_or(&row.kind).to_owned();
+    let (action_id, input) = match (kind.as_str(), request.action_id.as_str()) {
+        ("approval" | "terminal_wait", "approve" | "deny") => (request.action_id.clone(), None),
         ("question", "dismiss") => ("dismiss".into(), None),
+        // A terminal agent takes an answer in its own words (or an option's
+        // number); its pane reads it.
+        ("terminal_wait", "answer") => {
+            let given = request.input.clone().unwrap_or_default();
+            let Some(said) = given
+                .text
+                .or(given.option)
+                .or(given.option_index.map(|i| (i + 1).to_string()))
+                .filter(|t| !t.trim().is_empty())
+            else {
+                return Ok(refused("invalid_input"));
+            };
+            ctx.channels
+                .answers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(item_id.clone(), (request.channel.clone(), said.clone()));
+            ("answer".into(), Some(Value::String(said)))
+        }
         ("question", "answer") => {
             let given = request.input.clone().unwrap_or_default();
             let options = row

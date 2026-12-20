@@ -269,7 +269,8 @@ A kind whose provider says `adoptable: false` is never adopted.
 with the question's text and options. A channel's worker says where it sends with `channels::pair` (Telegram
 and WhatsApp: the chat of `/start` or of the first message; e-mail: the configured address; Slack: the channel
 the installed app posts to); `channels::unpair` forgets it until the worker says it again. Anybody in the
-channel may answer an item it was sent; the record names who answered. `channels::set` turns a channel on or
+channel may answer an item it was sent; the record names who answered. A terminal agent's wait goes with
+Approve, Deny and Answer (in the person's words); opening its pane stays on the machine. `channels::set` turns a channel on or
 off and chooses the kinds it receives; `channels::test` sends a test notice.
 
 **Sharing defaults.** Turning sharing on (`federation::set {sharing: true}`) also turns on, unless the same

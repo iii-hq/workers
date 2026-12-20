@@ -933,6 +933,85 @@ async fn a_terminal_wait_names_its_agent_and_nothing_else_needing_action_goes() 
 }
 
 #[tokio::test]
+async fn a_channel_approves_denies_and_answers_a_terminal_agent_but_never_opens_its_pane() {
+    let Some(w) = world().await else { return };
+    let mut terminal = ActivityRecord::new("default", "shell", "terminal.agent", "t1", SENTINEL);
+    terminal.attributes.insert("agent".into(), json!("claude"));
+    terminal.context.project_id = Some("p1".into());
+    w.put(terminal).await;
+    w.set(
+        "slack",
+        json!({ "enabled": true, "kinds": ["terminal_wait"] }),
+    )
+    .await
+    .unwrap();
+    w.pair("slack", "U1").await;
+    let wait = |id: &str| {
+        let mut wait = item(id, "action_required", "t1");
+        wait.activity_id = Some("default:shell:terminal.agent:t1".into());
+        wait.actions = ["approve", "deny", "answer", "open_pane"]
+            .into_iter()
+            .map(|a| action(a, None))
+            .collect();
+        wait
+    };
+    w.raise(wait("w1")).await;
+    w.raise(wait("w2")).await;
+    let got = w.delivered("slack", 2).await;
+    for request in &got {
+        let ids: Vec<&str> = request.item.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["approve", "deny", "answer"]);
+        assert_eq!(request.item.who, "Claude Code");
+        assert!(request.item.question.is_none());
+    }
+    let ref_of = |n: usize| got[n].item.item_ref.clone();
+    // Anybody in the channel answers; the pane is the provider's to touch.
+    let approved = w
+        .reply("slack", &ref_of(0), "approve", None, "U7", false)
+        .await;
+    assert_eq!(approved["result"], "applied", "{approved}");
+    let open = w
+        .reply("slack", &ref_of(1), "open_pane", None, "U7", false)
+        .await;
+    assert_eq!(reason(&open), "action_not_allowed");
+    let empty = w
+        .reply(
+            "slack",
+            &ref_of(1),
+            "answer",
+            Some(ReplyInput::default()),
+            "U7",
+            false,
+        )
+        .await;
+    assert_eq!(reason(&empty), "invalid_input");
+    let answered = w
+        .reply(
+            "slack",
+            &ref_of(1),
+            "answer",
+            Some(ReplyInput {
+                text: Some("use main".into()),
+                ..ReplyInput::default()
+            }),
+            "U8",
+            false,
+        )
+        .await;
+    assert_eq!(answered["result"], "applied", "{answered}");
+    let responds = w.responds.lock().unwrap().clone();
+    let said: Vec<(&str, Option<&Value>)> = responds
+        .iter()
+        .map(|r| (r.action_id.as_str(), r.input.as_ref()))
+        .collect();
+    assert_eq!(
+        said,
+        [("approve", None), ("answer", Some(&json!("use main")))]
+    );
+    assert_eq!(responds[1].by.actor.person.as_deref(), Some("@U8"));
+}
+
+#[tokio::test]
 async fn a_test_goes_only_where_the_channel_sends_and_leaves_no_trace() {
     let Some(w) = world().await else { return };
     let before = call(
