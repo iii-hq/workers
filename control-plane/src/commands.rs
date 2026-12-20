@@ -28,9 +28,6 @@ type DbResult<T> = Result<T, StoreError>;
 
 const TERMINAL: &str = "('stopped','completed','failed')";
 const DESTRUCTIVE: [&str; 4] = ["stop", "pause", "close", "restart"];
-/// Actions an agent may only propose (D65, D74): its preview is a card, and
-/// only the person's click runs it.
-const PERSON_RUNS: [&str; 2] = ["message", "start"];
 
 fn remote(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
@@ -485,7 +482,7 @@ fn plan_error(error: PlanError) -> Error {
 // --- preview and execute --------------------------------------------------------
 
 fn who(ctx: &Ctx) -> (Authority, Option<Scope>) {
-    let mut authority = authority::current();
+    let mut authority = authority::current_in(ctx);
     let scope = authority::scope(ctx, &mut authority);
     (authority, scope)
 }
@@ -545,15 +542,11 @@ fn store_preview(
     Ok(response)
 }
 
-/// The same requester: a person is a person, an agent is its session. The
-/// person also runs what an agent proposed (a card in the chat, D65): the plan
-/// is computed again with the person's authority.
+/// The same requester: a person is a person, an agent is its session.
 fn same_requester(stored: &Authority, now: &Authority) -> bool {
-    let same = stored.origin == now.origin
+    stored.origin == now.origin
         && stored.actor.kind == now.actor.kind
-        && stored.actor.session_id == now.actor.session_id;
-    let card = stored.origin == Origin::Agent && now.origin == Origin::Local;
-    same || card
+        && stored.actor.session_id == now.actor.session_id
 }
 
 pub fn command_json(conn: &Connection, id: &str) -> rusqlite::Result<Option<Value>> {
@@ -642,12 +635,6 @@ pub async fn execute_as(
     }
     let body: Value = serde_json::from_str(&stored.2).map_err(db)?;
     let original: PreviewRequest = serde_json::from_value(body["request"].clone()).map_err(db)?;
-    if PERSON_RUNS.contains(&original.action.as_str()) && authority.origin != Origin::Local {
-        return Err(remote(
-            "forbidden",
-            "Only the person runs this: it waits as a card for their click.",
-        ));
-    }
     // Recompute: if the plan changed, the person decides again.
     let fresh = plan(&ctx.store, &authority, scope.as_ref(), &original).map_err(plan_error)?;
     if fresh.plan_hash != stored.1 {
@@ -1826,19 +1813,13 @@ mod tests {
     }
 
     #[test]
-    fn the_person_runs_an_agents_card_and_nobody_else_runs_anothers_preview() {
+    fn only_the_requester_runs_its_preview() {
         let person = Authority::local_user();
         let agent = agent("s");
         assert!(same_requester(&person, &person));
         assert!(same_requester(&agent, &agent));
-        assert!(
-            same_requester(&agent, &person),
-            "the person clicks the card"
-        );
-        assert!(
-            !same_requester(&person, &agent),
-            "an agent never runs the person's preview"
-        );
+        assert!(!same_requester(&agent, &person));
+        assert!(!same_requester(&person, &agent));
         let mut other = agent.clone();
         other.actor.session_id = Some("s2".into());
         assert!(!same_requester(&agent, &other));

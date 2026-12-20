@@ -46,9 +46,9 @@ fn action(id: &str, label: &str) -> ChannelAction {
 
 /// The item a channel gets. `answer` is whether the channel's level lets
 /// questions be answered there.
-pub fn build(item_ref: &str, source: &Source, answer: bool) -> ChannelItem {
+pub fn build(item_ref: &str, source: &Source) -> ChannelItem {
     let is_approval = source.kind == "approval";
-    let is_question = source.kind == "question" && answer;
+    let is_question = source.kind == "question";
     let question = is_question.then(|| {
         let input = source
             .actions

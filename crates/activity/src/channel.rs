@@ -2,19 +2,18 @@
 //! (Slack, Telegram, WhatsApp, e-mail) carries "needs you" to the person and
 //! brings their answer back.
 //!
-//! The control plane decides when to deliver, what goes (only a
-//! [`ChannelItem`], a closed list of keys) and who may answer. The worker only
-//! carries the item, and says who answered the way the platform authenticated
-//! them. A worker becomes a channel by registering `<c>::attention::deliver`
+//! The control plane decides when to deliver and what goes (only a
+//! [`ChannelItem`], a closed list of keys). The worker carries the item and
+//! brings back the answer of whoever answered it in the channel. A worker becomes a channel by registering `<c>::attention::deliver`
 //! (with the [`ChannelManifest`] in its metadata) and `<c>::attention::withdraw`;
 //! the control plane finds it the way it finds providers. Both functions run
 //! only for the control-plane worker ([`crate::CallerCheck`]).
 //!
-//! The worker calls back `control-plane::channels::pair` when a message that
-//! came in through the platform's authenticated entry carries a pairing code,
-//! and `control-plane::channels::reply` when the person presses a button or
-//! answers an item. The control plane checks the caller is the worker that
-//! registers the channel's `deliver`.
+//! The worker calls back `control-plane::channels::pair` to say where to send
+//! (the chat that sent `/start` or the first message, the configured address,
+//! the channel the installed app posts to), and `control-plane::channels::reply`
+//! when somebody presses a button or answers an item. The control plane checks
+//! the caller is the worker that registers the channel's `deliver`.
 
 use crate::caller::{CONTROL_PLANE_REFERENCE, CallerCheck};
 use crate::provider::internal_metadata;
@@ -29,7 +28,7 @@ use std::sync::Arc;
 pub const CHANNEL_METADATA_KEY: &str = "iii.attention_channel";
 /// Version of this contract, written in every manifest and item.
 pub const CHANNEL_CONTRACT: u32 = 1;
-/// What a channel worker calls when a message carries a pairing code.
+/// What a channel worker calls to say where the channel sends.
 pub const PAIR_FN: &str = "control-plane::channels::pair";
 /// What a channel worker calls when the person answers an item.
 pub const REPLY_FN: &str = "control-plane::channels::reply";
@@ -45,7 +44,9 @@ pub struct ChannelManifest {
     pub label: String,
     pub deliver: String,
     pub withdraw: String,
-    /// How the person sends the pairing code: `dm`, `message` or `email`.
+    /// How the channel learns where to send: `message` (the chat that sends
+    /// `/start` or the first message) or `config` (the worker's configuration:
+    /// an e-mail address, the channel an installed app posts to).
     pub pairing: String,
     /// Optional `<c>::attention::status`: whether the channel is ready, its
     /// account and, on WhatsApp's Cloud API, the 24-hour window
@@ -184,7 +185,7 @@ pub struct WithdrawRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WithdrawResponse {}
 
-/// Who wrote, as the platform authenticated them.
+/// Where the channel sends: a chat, a user, an address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairSender {
     pub id: String,
@@ -193,11 +194,11 @@ pub struct PairSender {
     pub label: Option<String>,
 }
 
-/// The input of `control-plane::channels::pair`.
+/// The input of `control-plane::channels::pair`: the newest one says where
+/// the channel sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairRequest {
     pub channel: String,
-    pub code: String,
     pub sender: PairSender,
 }
 
@@ -222,13 +223,17 @@ pub struct ReplyInput {
     pub text: Option<String>,
 }
 
-/// Who answered: `verified` is the worker's word that the platform proved it
-/// (a signed payload, `from.id`, an HMAC webhook, DKIM aligned with `From`
-/// plus `In-Reply-To` of the delivery).
+/// Who answered, for the record: anybody in the channel may answer.
+/// `verified` is the worker's word that the platform proved it (a signed
+/// payload, `from.id`, an HMAC webhook, DKIM aligned with `From`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReplySender {
     pub id: String,
     pub verified: bool,
+    /// How the channel shows who answered ("@ana"): the record of who
+    /// answered says it, else the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// The input of `control-plane::channels::reply`.
@@ -246,7 +251,8 @@ pub struct ChannelReply {
 pub struct ReplyResponse {
     /// `applied` or `refused`.
     pub result: String,
-    /// Why it was refused: the worker answers in the channel without naming the item.
+    /// Why it was refused (an item already closed, an option that does not
+    /// exist): the worker answers in the channel without naming the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -290,26 +296,6 @@ pub struct LinkRequest {
 pub struct LinkResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-}
-
-/// The shape of a pairing code: `iii-` and two groups of four letters or digits.
-pub fn is_pairing_code(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() == 13
-        && text[..4].eq_ignore_ascii_case("iii-")
-        && bytes[8] == b'-'
-        && bytes[4..8]
-            .iter()
-            .chain(&bytes[9..13])
-            .all(u8::is_ascii_alphanumeric)
-}
-
-/// The first pairing code in a message, normalized (`iii-` and upper case).
-pub fn find_pairing_code(text: &str) -> Option<String> {
-    text.split(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '<' | '>' | '*'))
-        .map(|word| word.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?')))
-        .find(|word| is_pairing_code(word))
-        .map(|code| format!("iii-{}", code[4..].to_ascii_uppercase()))
 }
 
 /// Registers `<c>::attention::deliver` (with the manifest in its metadata) and
@@ -497,22 +483,6 @@ mod tests {
                 until: None
             })
         );
-    }
-
-    #[test]
-    fn a_pairing_code_is_found_in_a_message_whatever_its_case() {
-        assert!(is_pairing_code("iii-AB12-CD34"));
-        assert!(!is_pairing_code("iii-AB12CD34"));
-        assert!(!is_pairing_code("iii-AB1-CD345"));
-        assert_eq!(
-            find_pairing_code("here it is: iii-ab12-cd34."),
-            Some("iii-AB12-CD34".into())
-        );
-        assert_eq!(
-            find_pairing_code("`III-XY99-ZZ00`"),
-            Some("iii-XY99-ZZ00".into())
-        );
-        assert_eq!(find_pairing_code("no code in here"), None);
     }
 
     #[test]

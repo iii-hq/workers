@@ -423,8 +423,8 @@ pub fn startable(store: &Store) -> BTreeMap<String, Startable> {
     found
 }
 
-fn person_only() -> Result<(), Error> {
-    if crate::authority::current().origin == Origin::Local {
+fn person_only(ctx: &Ctx) -> Result<(), Error> {
+    if crate::authority::current_in(ctx).origin == Origin::Local {
         Ok(())
     } else {
         Err(remote(
@@ -436,7 +436,7 @@ fn person_only() -> Result<(), Error> {
 
 /// Changes what is shared, and what iii cloud may do. People only.
 pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationResponse, Error> {
-    person_only()?;
+    person_only(ctx)?;
     let _one_at_a_time = ctx.federation.setting.lock().await;
     if let Some(change) = &req.chat_key {
         chat::set_blocked(ctx, &change.id, change.blocked).await?;
@@ -462,8 +462,25 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
             "Turn sharing on first: every permission for iii cloud needs it.",
         ));
     }
+    let first_on = turning_on && !before.sharing;
     let f = &mut config.federation;
     f.sharing = turning_on;
+    if first_on {
+        // Linking the machine turns on everything iii cloud can do for the
+        // person, unless the same request says otherwise: acting from iii
+        // cloud, work of every kind, the chat, and every project (SPEC,
+        // "Liberar tudo primeiro"). Each one is switched off in Sharing.
+        if req.remote_commands.is_none() {
+            f.remote_commands = "respond_and_control".into();
+        }
+        if req.accept_work.is_none() {
+            f.accept_work.enabled = true;
+            f.accept_work.kinds = startable(&ctx.store).into_keys().collect();
+        }
+        if req.chat.is_none() {
+            f.chat = true;
+        }
+    }
     if !turning_on {
         // Turning sharing off turns every grant off with it.
         f.remote_commands = "off".into();
@@ -509,7 +526,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
             .kinds
             .iter()
             .any(|k| k == crate::chat::SESSION_KIND);
-    if req.chat == Some(true) && !works {
+    if req.chat == Some(true) && !works && !first_on {
         return Err(remote(
             "chat_needs_agent_sessions",
             "Chat from iii cloud needs Accept work to include agent sessions: turn that on first.",
@@ -540,7 +557,18 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
             .map_err(db)?;
     }
     let seq = ctx.store.with_conn(max_seq).map_err(db)?;
-    if let Some(choice) = req.projects {
+    let choice = match req.projects {
+        Some(choice) => Some(choice),
+        None if first_on => Some(
+            known_projects(ctx)
+                .await
+                .into_iter()
+                .map(|(id, _)| (id, true))
+                .collect(),
+        ),
+        None => None,
+    };
+    if let Some(choice) = choice {
         let known = known_projects(ctx).await;
         let mut chosen = shared(&ctx.store);
         for (id, on) in choice {

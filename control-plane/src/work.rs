@@ -174,8 +174,8 @@ pub async fn launch(ctx: &Ctx, launch: Launch) -> Result<Launched, LaunchError> 
     })
 }
 
-fn person_only() -> Result<(), Error> {
-    if crate::authority::current().origin == Origin::Local {
+fn person_only(ctx: &Ctx) -> Result<(), Error> {
+    if crate::authority::current_in(ctx).origin == Origin::Local {
         Ok(())
     } else {
         Err(remote(
@@ -187,7 +187,7 @@ fn person_only() -> Result<(), Error> {
 
 /// `control-plane::work::start`.
 pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStartResponse, Error> {
-    person_only()?;
+    person_only(ctx)?;
     if let Some(ticket) = request.ticket_id {
         return delegate(ctx, &ticket, &request.input).await;
     }
