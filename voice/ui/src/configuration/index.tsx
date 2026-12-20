@@ -4,7 +4,8 @@
  * working draft via `onChange`; dirty tracking, save/reset and error
  * mapping stay host-owned (the console's save bar drives
  * `configuration::set`). Every field of WorkerConfig (voice/src/config.rs)
- * is here in plain words, grouped as a person thinks about it: which
+ * but `speech`, the speech settings record with functions of its own, is
+ * here in plain words, grouped as a person thinks about it: which
  * speech model, how sentences end, how replies are read, and limits.
  */
 

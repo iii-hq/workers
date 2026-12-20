@@ -71,13 +71,6 @@ pub struct Speech {
     pub characters_billed: Option<u64>,
 }
 
-impl Speech {
-    /// The `provider::model` that produced the audio.
-    pub fn label(&self) -> String {
-        format!("{}::{}", self.provider, self.model)
-    }
-}
-
 /// One speech model the router lists.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouterSpeechModel {
@@ -232,13 +225,16 @@ pub struct SpeakOptions<'a> {
 /// hints stay off the wire, so a provider that ignores them sees the same
 /// request as before.
 fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Value {
-    let voice = opts
-        .voice
-        .and_then(non_empty)
-        .or_else(|| non_empty(&cfg.tts.router.voice));
-    let model = match opts.model {
-        Some(model) => non_empty(model),
-        None => non_empty(&cfg.tts.router.model),
+    // A chain entry names its own model, so the configured voice (chosen for
+    // the configured model) does not apply to it.
+    let (model, voice) = match opts.model {
+        Some(model) => (non_empty(model), opts.voice.and_then(non_empty)),
+        None => (
+            non_empty(&cfg.tts.router.model),
+            opts.voice
+                .and_then(non_empty)
+                .or_else(|| non_empty(&cfg.tts.router.voice)),
+        ),
     };
     let mut payload = json!({
         "model": model,
@@ -407,6 +403,21 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_entry_without_a_voice_gets_the_provider_default() {
+        let mut cfg = WorkerConfig::default();
+        cfg.tts.router.voice = "configured".into();
+        let payload = speak_payload(
+            &cfg,
+            "Hi",
+            SpeakOptions {
+                model: Some("elevenlabs::eleven_v3"),
+                ..SpeakOptions::default()
+            },
+        );
+        assert!(payload["voice"].is_null());
+    }
+
+    #[test]
     fn the_whole_speech_reply_is_kept() {
         let speech = parse_speech(json!({
             "provider": "edge", "model": "edge", "audio_base64": "AAEC", "mime": "audio/mpeg",
@@ -415,7 +426,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(speech.audio, vec![0, 1, 2]);
-        assert_eq!(speech.label(), "edge::edge");
+        assert_eq!(
+            (speech.provider.as_str(), speech.model.as_str()),
+            ("edge", "edge")
+        );
         assert_eq!(speech.voice.as_deref(), Some("en-US-AndrewNeural"));
         assert_eq!(speech.duration_secs, Some(1.5));
         assert_eq!(speech.words.unwrap()[0]["text"], "Hi");

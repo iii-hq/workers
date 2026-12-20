@@ -91,24 +91,42 @@ fn lang_of(tag: &str) -> Option<Lang> {
         .or_else(|| Lang::from_code(primary.as_str()))
 }
 
+/// What the detector made of a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detected<'a> {
+    pub language: &'a str,
+    /// False for a guess on short or mixed text.
+    pub reliable: bool,
+}
+
 /// The candidate `text` is most likely written in, or `None` when the text
 /// has no letters to go on or no candidate is a language the detector knows.
-pub fn detect<'a>(text: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+/// A single known candidate is returned as reliable.
+pub fn detect<'a>(
+    text: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<Detected<'a>> {
     let known: Vec<(&str, Lang)> = candidates
         .into_iter()
         .filter_map(|tag| lang_of(tag).map(|lang| (tag, lang)))
         .collect();
     match known.as_slice() {
         [] => None,
-        [(only, _)] => Some(*only),
+        [(only, _)] => Some(Detected {
+            language: only,
+            reliable: true,
+        }),
         _ => {
             let mut allow: Vec<Lang> = known.iter().map(|(_, lang)| *lang).collect();
             allow.dedup();
-            let found = Detector::with_allowlist(allow).detect_lang(text)?;
+            let info = Detector::with_allowlist(allow).detect(text)?;
             known
                 .iter()
-                .find(|(_, lang)| *lang == found)
-                .map(|(tag, _)| *tag)
+                .find(|(_, lang)| *lang == info.lang())
+                .map(|(tag, _)| Detected {
+                    language: tag,
+                    reliable: info.is_reliable(),
+                })
         }
     }
 }
@@ -117,22 +135,26 @@ pub fn detect<'a>(text: &str, candidates: impl IntoIterator<Item = &'a str>) -> 
 mod tests {
     use super::*;
 
+    fn lang<'a>(text: &str, candidates: [&'a str; 2]) -> Option<&'a str> {
+        detect(text, candidates).map(|d| d.language)
+    }
+
     #[test]
     fn picks_among_the_configured_languages() {
         let langs = ["de", "en"];
         assert_eq!(
-            detect("The build finished and three tests failed.", langs),
+            lang("The build finished and three tests failed.", langs),
             Some("en")
         );
         assert_eq!(
-            detect(
+            lang(
                 "Der Build ist fertig und drei Tests sind fehlgeschlagen.",
                 langs
             ),
             Some("de")
         );
         assert_eq!(
-            detect("Le build est terminé.", ["fr-CA", "en"]),
+            lang("Le build est terminé, et tout va bien.", ["fr-CA", "en"]),
             Some("fr-CA")
         );
     }
@@ -141,7 +163,19 @@ mod tests {
     fn says_nothing_without_letters_or_known_candidates() {
         assert_eq!(detect("1234 5678", ["de", "en"]), None);
         assert_eq!(detect("hello", ["xx", "yy"]), None);
-        assert_eq!(detect("hello", ["de"]), Some("de"));
+        assert_eq!(
+            detect("hello", ["de"]),
+            Some(Detected {
+                language: "de",
+                reliable: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_short_text_is_only_a_guess() {
+        let guess = detect("OK", ["de", "en"]);
+        assert!(guess.is_none_or(|d| !d.reliable), "{guess:?}");
     }
 
     #[test]

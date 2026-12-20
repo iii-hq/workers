@@ -128,16 +128,23 @@ async fn speak_preset(
     resolved: Resolved,
 ) -> Result<Spoken, String> {
     let preset = &cfg.speech.presets[&resolved.preset];
-    let text = match &preset.tags {
-        Some(tags) => crate::speech_settings::apply_tags(text, tags),
+    // Tags are directions for the preset's own voice; a fallback reads the
+    // text as it is.
+    let first = preset_speech::first_engine_entry(preset);
+    let tagged = match &preset.tags {
+        Some(tags) => preset_speech::apply_tags(text, tags),
         None => text.to_string(),
     };
     let speed = speed_for(req, cfg);
     let language = resolved.language.as_deref();
     let words = req.words;
     let walked = preset_speech::walk(&resolved.preset, preset, |entry| {
+        let text = if first.is_some_and(|f| std::ptr::eq(f, entry)) {
+            tagged.as_str()
+        } else {
+            text
+        };
         let entry = entry.clone();
-        let text = text.as_str();
         async move {
             let opts = crate::router::SpeakOptions {
                 model: Some(entry.model.as_str()),

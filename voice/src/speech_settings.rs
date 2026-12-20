@@ -120,7 +120,8 @@ pub struct Preset {
     pub fallback: Fallback,
 
     /// A tag the provider reads as a direction (for example `[calm]`),
-    /// placed before each clause or sentence.
+    /// placed before each clause or sentence for the chain's first entry
+    /// only: a fallback voice reads the text without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<PresetTags>,
 }
@@ -139,7 +140,8 @@ pub struct ChainEntry {
     pub voice: Option<String>,
 
     /// Provider-specific voice settings (for example stability), passed to
-    /// `router::speak` as `settings`.
+    /// `router::speak` as `settings`; they take effect where the router
+    /// forwards them to the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Map<String, Value>>,
 
@@ -300,6 +302,25 @@ fn blank(value: &str) -> bool {
     value.trim().is_empty()
 }
 
+/// The key among `keys` that best matches `tag`: the same tag (ignoring
+/// case), else the same primary language (`en-GB` finds `en`, `en` finds a
+/// lone `en-US`).
+pub fn match_language<'a>(
+    keys: impl Iterator<Item = &'a str> + Clone,
+    tag: &str,
+) -> Option<&'a str> {
+    let tag = tag.trim();
+    if tag.is_empty() {
+        return None;
+    }
+    if let Some(key) = keys.clone().find(|k| k.eq_ignore_ascii_case(tag)) {
+        return Some(key);
+    }
+    let primary = |t: &str| t.split('-').next().unwrap_or(t).to_ascii_lowercase();
+    let wanted = primary(tag);
+    keys.into_iter().find(|k| primary(k) == wanted)
+}
+
 impl SpeechSettings {
     /// Reject a record that parses but cannot mean anything: dangling
     /// references, empty chains, impossible speeds.
@@ -388,19 +409,7 @@ impl SpeechSettings {
     /// (ignoring case), else the same primary language (`en-GB` finds `en`,
     /// `en` finds a lone `en-US`).
     pub fn language_key(&self, tag: &str) -> Option<&str> {
-        let tag = tag.trim();
-        if tag.is_empty() {
-            return None;
-        }
-        if let Some(key) = self.languages.keys().find(|k| k.eq_ignore_ascii_case(tag)) {
-            return Some(key);
-        }
-        let primary = |t: &str| t.split('-').next().unwrap_or(t).to_ascii_lowercase();
-        let wanted = primary(tag);
-        self.languages
-            .keys()
-            .find(|k| primary(k) == wanted)
-            .map(String::as_str)
+        match_language(self.languages.keys().map(String::as_str), tag)
     }
 
     /// Ids of the languages that read with `preset`.
@@ -423,45 +432,6 @@ impl SpeechSettings {
     }
 }
 
-/// Put `tag` before every clause or sentence of `text`. A segment that
-/// already starts with the tag keeps one copy.
-pub fn apply_tags(text: &str, tags: &PresetTags) -> String {
-    let tag = tags.tag.trim();
-    if tag.is_empty() {
-        return text.to_string();
-    }
-    let is_boundary = |c: char| match tags.placement {
-        TagPlacement::Sentence => matches!(c, '.' | '!' | '?' | '…'),
-        TagPlacement::Clause => matches!(c, '.' | '!' | '?' | '…' | ',' | ';' | ':' | '—'),
-    };
-    let mut out = String::with_capacity(text.len() + tag.len() * 4);
-    let mut at_start = true;
-    let mut after_boundary = false;
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        if c.is_whitespace() {
-            if after_boundary {
-                at_start = true;
-                after_boundary = false;
-            }
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-            continue;
-        }
-        if at_start {
-            if !rest.starts_with(tag) {
-                out.push_str(tag);
-                out.push(' ');
-            }
-            at_start = false;
-        }
-        after_boundary = is_boundary(c);
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,8 +442,8 @@ mod tests {
             "version": 7,
             "speed": 1.0,
             "languages": {
-                "en": { "speak": "english", "transcribe": { "final": "parakeet-v3" } },
-                "de": { "speak": "deutsch", "transcribe": { "live": "zipformer", "final": "parakeet-v3", "cleanup": "tidy" } }
+                "en": { "speak": "english", "transcribe": { "final": "openai::whisper-1" } },
+                "de": { "speak": "deutsch", "transcribe": { "live": "zipformer-en-20m", "final": "elevenlabs::scribe_v2", "cleanup": "tidy" } }
             },
             "presets": {
                 "english": {
@@ -523,7 +493,7 @@ mod tests {
         assert_eq!(json["presets"]["english"]["chain"][2]["where"], "device");
         assert_eq!(
             json["languages"]["en"]["transcribe"]["final"],
-            "parakeet-v3"
+            "openai::whisper-1"
         );
     }
 
@@ -587,31 +557,8 @@ mod tests {
         s.languages
             .insert("pt-BR".into(), LanguageSettings::default());
         assert_eq!(s.language_key("pt"), Some("pt-BR"));
-        assert_eq!(s.transcribe_model("de-AT"), Some("parakeet-v3"));
+        assert_eq!(s.transcribe_model("de-AT"), Some("elevenlabs::scribe_v2"));
         assert_eq!(s.transcribe_model("pt"), None);
         assert_eq!(s.languages_using("english"), vec!["en"]);
-    }
-
-    #[test]
-    fn tags_go_before_each_clause_or_sentence() {
-        let clause = PresetTags {
-            tag: "[calm]".into(),
-            placement: TagPlacement::Clause,
-        };
-        let sentence = PresetTags {
-            placement: TagPlacement::Sentence,
-            ..clause.clone()
-        };
-        let text = "First, the build. Then: tests! Version 1.5 ships.";
-        assert_eq!(
-            apply_tags(text, &clause),
-            "[calm] First, [calm] the build. [calm] Then: [calm] tests! [calm] Version 1.5 ships."
-        );
-        assert_eq!(
-            apply_tags(text, &sentence),
-            "[calm] First, the build. [calm] Then: tests! [calm] Version 1.5 ships."
-        );
-        assert_eq!(apply_tags("[calm] Hi.", &sentence), "[calm] Hi.");
-        assert_eq!(apply_tags("", &sentence), "");
     }
 }

@@ -3,8 +3,8 @@
 //! back into the worker's own configuration entry.
 //!
 //! A write reads the stored value as written (environment references left
-//! alone), changes `speech` only, raises its version, validates the whole
-//! entry and stores it; the new record is live before the call returns, and
+//! alone), changes `speech` only, raises its version, validates the record
+//! and stores it; the new record is live before the call returns, and
 //! `voice::on-settings-changed` announces it. Writes are serialized in the
 //! worker, and `if_version` lets a caller refuse to overwrite a change it has
 //! not seen.
@@ -54,6 +54,19 @@ impl SettingsStore {
             write: tokio::sync::Mutex::new(()),
             announced: Mutex::new(initial.clone()),
         }
+    }
+
+    /// The version last announced: no write may go below it.
+    pub fn floor(&self) -> u64 {
+        self.announced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .version
+    }
+
+    /// Whether `speech` differs from the record last announced.
+    fn differs(&self, speech: &SpeechSettings) -> bool {
+        *self.announced.lock().unwrap_or_else(|e| e.into_inner()) != *speech
     }
 
     /// Emit `voice::on-settings-changed` when `speech` differs from the
@@ -237,12 +250,13 @@ pub async fn presets_remove(
 }
 
 /// The stored entry with `change` applied to its speech record: the record
-/// it read, the version checked against `if_version`, raised by one when
-/// `change` says it changed something, and the record validated.
-/// `None` when nothing changed.
+/// it read, the version checked against `if_version`, raised above both the
+/// stored version and `floor` when `change` says it changed something, and
+/// the record validated. `None` when nothing changed.
 pub fn change_entry(
     raw: Value,
     if_version: Option<u64>,
+    floor: u64,
     change: impl FnOnce(&mut SpeechSettings) -> Result<bool, String>,
 ) -> Result<Option<(Value, SpeechSettings)>, String> {
     let mut raw = match raw {
@@ -267,7 +281,7 @@ pub fn change_entry(
     if !change(&mut next)? {
         return Ok(None);
     }
-    next.version = current.version + 1;
+    next.version = current.version.max(floor) + 1;
     next.validate()?;
     raw["speech"] = serde_json::to_value(&next).map_err(|e| e.to_string())?;
     Ok(Some((raw, next)))
@@ -280,15 +294,37 @@ async fn write(
 ) -> Result<SpeechSettings, String> {
     let _guard = state.settings.write.lock().await;
     let raw = crate::configuration::get_raw_value(&state.iii).await?;
-    let Some((value, next)) = change_entry(raw, if_version, change)? else {
+    let floor = state.settings.floor();
+    let Some((value, _)) = change_entry(raw, if_version, floor, change)? else {
         return Ok(state.cfg.read().await.speech.clone());
     };
     crate::configuration::set_value(&state.iii, value).await?;
-    // Live now, not only once the configuration worker's update arrives.
+    // Live now, not only once the configuration worker's update arrives,
+    // and announced as the worker reads it.
     let cfg = crate::configuration::fetch_config(&state.iii).await?;
+    let speech = cfg.speech.clone();
     crate::configuration::apply_config(&state.cfg, cfg).await;
-    state.settings.announce(&state.emitter, &next).await;
-    Ok(next)
+    state.settings.announce(&state.emitter, &speech).await;
+    Ok(speech)
+}
+
+/// After the configuration reloads: announce a changed record. A change
+/// made around these functions (in Settings, or with `configuration::set`)
+/// that did not raise the version gets a raised one written back first, so
+/// the version moves with every change and `if_version` keeps meaning
+/// "nothing changed since I read it".
+pub async fn on_reload(state: &AppState, speech: &SpeechSettings) {
+    if !state.settings.differs(speech) {
+        return;
+    }
+    if speech.version > state.settings.floor() {
+        state.settings.announce(&state.emitter, speech).await;
+        return;
+    }
+    if let Err(e) = write(state, None, |_| Ok(true)).await {
+        tracing::warn!(error = %e, "could not raise the speech settings version; announcing as stored");
+        state.settings.announce(&state.emitter, speech).await;
+    }
 }
 
 #[cfg(test)]
@@ -305,7 +341,7 @@ mod tests {
     #[test]
     fn a_write_changes_only_speech_and_raises_the_version() {
         let raw = json!({ "stt": { "openai": { "api_key": "${OPENAI_API_KEY}" } }, "speech": { "version": 4 } });
-        let (value, next) = change_entry(raw, Some(4), |s| {
+        let (value, next) = change_entry(raw, Some(4), 0, |s| {
             s.presets.insert("english".into(), preset("edge"));
             Ok(true)
         })
@@ -321,15 +357,25 @@ mod tests {
     }
 
     #[test]
+    fn a_version_never_goes_below_the_one_announced() {
+        let (_, next) = change_entry(json!({ "speech": { "version": 2 } }), None, 9, |_| Ok(true))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.version, 10);
+    }
+
+    #[test]
     fn a_stale_version_is_refused() {
-        let err =
-            change_entry(json!({ "speech": { "version": 2 } }), Some(1), |_| Ok(true)).unwrap_err();
+        let err = change_entry(json!({ "speech": { "version": 2 } }), Some(1), 0, |_| {
+            Ok(true)
+        })
+        .unwrap_err();
         assert!(err.contains("version 2"), "{err}");
     }
 
     #[test]
     fn an_empty_entry_starts_at_version_one() {
-        let (value, next) = change_entry(Value::Null, None, |s| {
+        let (value, next) = change_entry(Value::Null, None, 0, |s| {
             s.speed = 1.1;
             Ok(true)
         })
@@ -341,7 +387,7 @@ mod tests {
 
     #[test]
     fn an_invalid_result_is_refused_and_nothing_is_written() {
-        let err = change_entry(Value::Null, None, |s| {
+        let err = change_entry(Value::Null, None, 0, |s| {
             s.languages.insert(
                 "en".into(),
                 crate::speech_settings::LanguageSettings {
@@ -358,7 +404,7 @@ mod tests {
     #[test]
     fn no_change_writes_nothing() {
         assert!(
-            change_entry(Value::Null, None, |_| Ok(false))
+            change_entry(Value::Null, None, 0, |_| Ok(false))
                 .unwrap()
                 .is_none()
         );
