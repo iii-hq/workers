@@ -20,6 +20,8 @@ export interface Cron {
   /** A function that fails, and how. */
   broken: Record<string, HostError>
   clashes: (expression: string) => Json[]
+  /** What each id a create was asked with asked for. */
+  made: Record<string, string>
 }
 
 /** 48 runs of fifteen minutes up to 14:15; the one of 11:30 hung for 30 s. */
@@ -50,6 +52,7 @@ export function cron(more: Partial<Cron> = {}): Cron {
     runs: { inventory: INVENTORY_RUNS },
     broken: {},
     clashes: () => [],
+    made: {},
     ...more,
   }
 }
@@ -143,7 +146,15 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
       }
       return change(String(id), fields, host)
     },
-    'cron::schedules::create': (fields, host) => {
+    'cron::schedules::create': ({ id, ...fields }, host) => {
+      // As the worker: asked again under the same id, the same answer, or ALREADY_EXISTS when it asks for another.
+      const asked = typeof id === 'string' ? id : null
+      const before = asked ? world.made[asked] : undefined
+      if (before !== undefined) {
+        if (before !== JSON.stringify(fields)) throw new HostError('ALREADY_EXISTS', `there is a schedule '${asked}'`)
+        return { schedule: row('digest', host.clock), durable: world.durable }
+      }
+      if (asked) world.made[asked] = JSON.stringify(fields)
       world.ids.push('digest')
       world.over.digest = { ...(fields as Json), target: { agent: { chat: 'cron-digest' } } }
       return { schedule: row('digest', host.clock), durable: world.durable }

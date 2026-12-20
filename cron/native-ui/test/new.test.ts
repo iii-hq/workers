@@ -37,6 +37,7 @@ describe('the typed line', () => {
     await host.press('save')
     expect(created()).toEqual([
       {
+        id: expect.stringMatching(/^[0-9a-f]{32}$/),
         created_by: 'iii app',
         name: 'Summarise open PRs',
         expression: '0 30 18 * * Mon,Wed',

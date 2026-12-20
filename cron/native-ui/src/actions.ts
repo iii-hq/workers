@@ -6,7 +6,7 @@ import { nextOf, skipOf } from './model/fires'
 import type { Form } from './model/sentence'
 import { expressionOf } from './model/sentence'
 import { isDense, nameOf, stamp, why } from './model/words'
-import { canSave, clock, FN, load, now, toast } from './store'
+import { askRun, canSave, clock, FN, load, now, ranAsked, toast } from './store'
 
 /** Calls a write; a failure is a toast that begins with `what`. */
 async function act(what: string, fn: string, payload: JsonObject): Promise<JsonObject | null> {
@@ -24,10 +24,14 @@ async function act(what: string, fn: string, payload: JsonObject): Promise<JsonO
   }
 }
 
+/** Runs it now, once for a double tap: another tap waits until that run ends. */
 export async function runNow(s: Schedule): Promise<Run | null> {
+  if (!askRun(s.id)) return null
   const answer = await act(`run ${nameOf(s)}`, FN.run, { id: s.id })
+  const run = answer && readRun(answer.run)
+  ranAsked(s.id, run && run.status === 'running' ? run.id : null, s.saved?.timeoutMs ?? 0)
   if (answer) toast(`${nameOf(s)} is running`)
-  return answer && readRun(answer.run)
+  return run
 }
 
 export async function pause(s: Schedule): Promise<void> {

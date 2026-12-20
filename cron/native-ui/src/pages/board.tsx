@@ -35,7 +35,7 @@ import { boardWindow, departures, type Failure, failures, type Next, withText } 
 import { LIVE_MINUTES, liveBars } from '../model/runs'
 import { daysAway, dayText, grouped, MINUTE, SECOND } from '../model/time'
 import { cadenceOf, detailOf, nameOf, skippedText, stamp } from '../model/words'
-import { canSave, clock, hues, listing, load, now, schedule, seen, useReasons, useWindow } from '../store'
+import { canSave, clock, hues, isStarting, listing, load, now, schedule, seen, useReasons, useWindow } from '../store'
 import { isWide, Moment, SkipButton, Waiting } from '../ui'
 
 interface BoardRow {
@@ -270,6 +270,7 @@ export function NextRun(props: { next: Next }) {
           a11yLabel={`Run ${nameOf(s())} now`}
           visible={!!s().saved}
           enabled={canSave()}
+          loading={isStarting(s().id)}
           onPress={() => void runNow(s())}
         />
       </Row>

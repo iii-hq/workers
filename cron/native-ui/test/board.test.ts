@@ -115,6 +115,8 @@ describe('what a tap does', () => {
     await host.press('next-run-now')
     expect(called(host, 'cron::schedules::run')).toEqual([{ id: 'inventory' }])
     expect(host.toasts.at(-1)?.text).toBe('Sync inventory is running')
+    const run = { id: 'new'.padEnd(32, '0'), status: 'ok', started_at: host.clock, took_ms: 5 }
+    await host.emitObserved('cron::on-run', { schedule_id: 'inventory', run } as never)
     world.broken['cron::schedules::run'] = new HostError('ALREADY_RUNNING', 'a run is in progress')
     await host.press('next-run-now')
     expect(host.toasts.at(-1)).toMatchObject({ kind: 'error' })

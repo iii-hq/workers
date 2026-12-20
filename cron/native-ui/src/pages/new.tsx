@@ -57,11 +57,13 @@ import {
   whenOf,
 } from '../model/sentence'
 import { dateText, listText, parts, spanText, two, WEEKDAY_NAMES, WEEKDAYS, whenText, zoneText } from '../model/time'
-import { nameOf, why } from '../model/words'
+import { codeOf, mayBeDone, nameOf, why } from '../model/words'
 import { canSave, clock, FN, listing, load, read, schedule, toast, viewerZone } from '../store'
 import { cantSave, Section, Waiting } from '../ui'
 
 const FUNCTION = /^[A-Za-z0-9_.-]+(::[A-Za-z0-9_.-]+)+$/
+/** 32 hexadecimal digits in lower case, as the worker takes an id. */
+const newId = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('')
 const PREVIEWS = 5
 const sentenceCase = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
@@ -129,6 +131,8 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   const [missed, setMissed] = createSignal<Missed>(s?.saved?.missed ?? 'skip')
   const [overlap, setOverlap] = createSignal<Overlap>(s?.saved?.overlap ?? 'skip')
   const [saving, setSaving] = createSignal(false)
+  // An id of this form's own: saved again after an answer that was lost, it makes no second schedule.
+  const madeAs = s ? null : newId()
 
   // ── The typed line ──
   const zones = createMemo(() => [
@@ -285,7 +289,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
       if (!sameTarget()) payload.target = payloadTarget()
       if (missed() !== (s?.saved?.missed ?? 'skip')) payload.missed = missed()
       if (overlap() !== (s?.saved?.overlap ?? 'skip')) payload.overlap = overlap()
-      const answer = await iii.call<JsonObject>(s ? FN.update : FN.create, payload)
+      const answer = madeAs === null ? await iii.call<JsonObject>(FN.update, payload) : await create(madeAs, payload)
       const saved = readSchedule(answer?.schedule)
       const next = preview()?.fires[0]
       if (answer?.durable !== true)
@@ -301,10 +305,32 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
         )
       page.pop(saved ? { id: saved.id } : null)
     } catch (e) {
-      toast(`Couldn’t save it: ${why(e)}`, 'error')
+      if (!mayBeDone(e)) toast(`Couldn’t save it: ${why(e)}`, 'error')
+      else if (madeAs)
+        toast('The engine did not say whether it was saved. Saving again does not make a second one', 'error')
+      else toast('The engine did not say whether it was saved. Look at the schedule before you save again', 'error')
       void load()
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** Makes it under the form's id; one made under it by a save whose answer was lost takes what the form says now. */
+  const create = async (id: string, payload: JsonObject): Promise<JsonObject> => {
+    try {
+      return await iii.call<JsonObject>(FN.create, { id, ...payload })
+    } catch (e) {
+      if (codeOf(e) !== 'ALREADY_EXISTS') throw e
+      const w = written()
+      const whole: JsonObject = {
+        id,
+        name: name().trim() || shortName(),
+        target: payloadTarget(),
+        missed: missed(),
+        overlap: overlap(),
+        ...('expression' in w ? { expression: w.expression, timezone: timezone() } : {}),
+      }
+      return await iii.call<JsonObject>(FN.update, whole)
     }
   }
 

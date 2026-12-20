@@ -152,8 +152,40 @@ export async function load(): Promise<void> {
   }
 }
 
+// ── Runs asked for by hand ──────────────────────────────────────────────────
+
+/** Per schedule, the run asked for here and not ended yet (null: its answer is not back). */
+const [asked, setAsked] = createSignal<ReadonlyMap<string, string | null>>(new Map())
+
+/** Whether a run of `id` was asked for here and has not ended: one tap is one run, also from a widget. */
+export const isStarting = (id: string): boolean => asked().has(id)
+
+/** Takes the turn of `id`; false when a run asked for is still going. */
+export function askRun(id: string): boolean {
+  if (untrack(asked).has(id)) return false
+  setAsked((all) => new Map(all).set(id, null))
+  return true
+}
+
+/** The run that was asked for started as `run`, or null: it did not, and the turn is free. */
+export function ranAsked(id: string, run: string | null, timeoutMs: number): void {
+  if (run === null) return void setAsked((all) => drop(all, id))
+  setAsked((all) => new Map(all).set(id, run))
+  // An end that is never heard frees it when the run would have timed out.
+  setTimeout(() => untrack(asked).get(id) === run && setAsked((all) => drop(all, id)), timeoutMs + 30 * SECOND)
+}
+
+const drop = (all: ReadonlyMap<string, string | null>, id: string) => {
+  const next = new Map(all)
+  next.delete(id)
+  return next
+}
+
 function onRun(payload: unknown): void {
   const event = readRunEvent(payload)
+  if (event && event.run.status !== 'running' && untrack(asked).get(event.scheduleId) === event.run.id) {
+    setAsked((all) => drop(all, event.scheduleId))
+  }
   const current = untrack(listing)
   if (!event || !current) return
   setListing({ ...current, schedules: current.schedules.map((s) => withRun(s, event)) })

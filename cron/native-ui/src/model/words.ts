@@ -194,9 +194,24 @@ const CODES: Record<string, string> = {
   TOO_MANY_SCHEDULES: 'There are already as many schedules as the cron worker keeps',
   INVALID_TIMEZONE: 'The engine does not know this time zone',
   INVALID_CRON_EXPRESSION: 'This is not a cron expression',
+  NO_FUTURE_FIRE: 'It would never run again: this time has passed',
+  OUTCOME_UNKNOWN: 'The engine did not say whether it was done. Look before you ask again',
+  ALREADY_EXISTS: 'There is a schedule with this id already',
   function_not_found: 'The cron worker on this engine is older than this app',
   timeout: 'The engine did not answer in time',
 }
+
+/** The code of an error: its own, or one the message names. */
+export function codeOf(error: unknown): string {
+  const e = error as { code?: unknown; message?: unknown } | null
+  const code = typeof e?.code === 'string' ? e.code : ''
+  if (code && code !== 'invocation_failed') return code
+  const message = typeof e?.message === 'string' ? e.message : ''
+  return /\b([A-Z][A-Z_]{3,})\b/.exec(message)?.[1] ?? code
+}
+
+/** Whether the answer was lost: what was asked may have been done. */
+export const mayBeDone = (error: unknown): boolean => ['OUTCOME_UNKNOWN', 'timeout'].includes(codeOf(error))
 
 /** An error as a person reads it: the codes this app knows in its words, the others as they came. */
 export function why(error: unknown): string {

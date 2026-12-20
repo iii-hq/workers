@@ -125,3 +125,101 @@ describe('the end of a schedule', () => {
     void MINUTE
   })
 })
+
+describe('run now', () => {
+  const ended = (host: TestHost, id: string) =>
+    host.emitObserved('cron::on-run', {
+      schedule_id: id,
+      run: { id: 'new'.padEnd(32, '0'), status: 'ok', started_at: host.clock, took_ms: 5 },
+    } as never)
+
+  it('starts one run for a double tap, until that run ends', async () => {
+    host = await app(cron())
+    await host.mount('root', {})
+    await host.tick(300)
+    await Promise.all([host.press('next-run-now'), host.press('next-run-now')])
+    expect(called(host, 'cron::schedules::run')).toHaveLength(1)
+    await host.press('next-run-now')
+    expect(called(host, 'cron::schedules::run')).toHaveLength(1)
+    expect(host.prop('next-run-now', 'loading')).toBe(true)
+    await ended(host, 'inventory')
+    await host.tick(50)
+    await host.press('next-run-now')
+    expect(called(host, 'cron::schedules::run')).toHaveLength(2)
+  })
+
+  it('on a schedule’s page and in the widget too', async () => {
+    host = await app(cron())
+    await host.mount('schedule', { id: 'inventory' })
+    await host.tick(250)
+    await host.press('run')
+    await host.press('run')
+    expect(called(host, 'cron::schedules::run')).toHaveLength(1)
+    host.dispose()
+    const ran = {
+      id: 'r'.padEnd(32, '0'),
+      status: 'ok',
+      scheduled_at: at(0, 14, 15),
+      started_at: at(0, 14, 15),
+      took_ms: 9,
+    }
+    host = await app(cron({ over: { inventory: { last: ran } } }))
+    await host.mountWidget('last', { schedule: 'inventory' }, L)
+    await host.tick(250)
+    await host.press('last-run')
+    await host.press('last-run')
+    expect(called(host, 'cron::schedules::run')).toHaveLength(1)
+  })
+
+  it('may be pressed again when the run could not start', async () => {
+    const world = cron()
+    host = await app(world)
+    await host.mount('schedule', { id: 'inventory' })
+    await host.tick(250)
+    const { HostError } = await import('@iii-dev/native-ui/testing')
+    world.broken['cron::schedules::run'] = new HostError('ALREADY_RUNNING', 'a run is in progress')
+    await host.press('run')
+    world.broken = {}
+    await host.press('run')
+    expect(called(host, 'cron::schedules::run')).toHaveLength(2)
+  })
+})
+
+describe('a save whose answer was lost', () => {
+  it('saved again makes one schedule, and a change meanwhile changes that one', async () => {
+    const { HostError } = await import('@iii-dev/native-ui/testing')
+    let lost = true
+    const world = cron()
+    host = await app(world, {
+      calls: {
+        'cron::schedules::create': (payload: unknown) => {
+          // The worker made it; the answer did not come back.
+          if (lost) {
+            lost = false
+            const { id, ...fields } = payload as Record<string, unknown>
+            world.made[String(id)] = JSON.stringify(fields)
+            world.ids.push('digest')
+            throw new HostError('timeout', 'no answer')
+          }
+          throw new HostError('ALREADY_EXISTS', 'there is a schedule with this id')
+        },
+      },
+    })
+    await host.mount('new', { line: 'weekdays at 9, billing::run' })
+    await host.tick(250)
+    await host.press('save')
+    expect(host.toasts.at(-1)?.text).toBe(
+      'The engine did not say whether it was saved. Saving again does not make a second one',
+    )
+    expect(host.prop('save', 'enabled')).toBe(true)
+    await host.type('name', 'Bill the customers')
+    await host.tick(250)
+    await host.press('save')
+    const [first, second] = called(host, 'cron::schedules::create')
+    expect(first.id).toMatch(/^[0-9a-f]{32}$/)
+    expect(second.id).toBe(first.id)
+    const [changed] = called(host, 'cron::schedules::update')
+    expect(changed).toMatchObject({ id: first.id, name: 'Bill the customers', expression: '0 0 9 * * Mon-Fri' })
+    expect(changed.revision).toBeUndefined()
+  })
+})

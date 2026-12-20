@@ -52,7 +52,7 @@ import {
   toneOf,
   why,
 } from '../model/words'
-import { canSave, clock, FN, hues, listing, markSeen, now, read, schedule, toast, useRuns } from '../store'
+import { canSave, clock, FN, hues, isStarting, listing, markSeen, now, read, schedule, toast, useRuns } from '../store'
 import { barHue, Fact, notHereYet, originText, Section, SkipButton, Until, Waiting } from '../ui'
 
 const copy = (text: string, said: string) => {
@@ -248,7 +248,7 @@ function Buttons(props: { schedule: Schedule; small?: boolean }) {
         icon="circle-play"
         weight={1}
         small={props.small}
-        loading={busy() === 'run'}
+        loading={busy() === 'run' || isStarting(props.schedule.id)}
         enabled={canSave()}
         onPress={() => void go('run', () => runNow(props.schedule))}
       >

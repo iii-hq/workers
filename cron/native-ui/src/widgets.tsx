@@ -41,6 +41,7 @@ import {
   canSave,
   clock,
   hues,
+  isStarting,
   listing,
   loadError,
   now,
@@ -431,6 +432,7 @@ function LastView() {
                 small
                 icon="circle-play"
                 enabled={canSave()}
+                loading={!!of() && isStarting(of()?.id ?? '')}
                 onPress={() => {
                   const s = of()
                   if (s) void runNow(s)
