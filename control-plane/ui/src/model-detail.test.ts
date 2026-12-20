@@ -9,7 +9,6 @@ import {
   doneHeadline,
   hasChat,
   isDestructive,
-  isWatchedTerminal,
   lensOf,
   lensSentence,
   managementChip,
@@ -82,13 +81,13 @@ describe('the lens', () => {
   })
 })
 
-describe('watched terminal agents and messages', () => {
-  it('is watched, takes no message and has no chat', () => {
+describe('terminal agents and messages', () => {
+  it('is controlled by its capabilities and has no chat of its own', () => {
     const t = detail({ kind: 'terminal.agent', management: 'observed', capabilities: [] })
-    expect(isWatchedTerminal(t)).toBe(true)
-    expect(managementChip(t)).toBe('Watched')
-    expect(detailMood(t)).toBe('watched')
+    expect(managementChip(t)).toBe('In a terminal')
+    expect(detailMood(t)).toBe('live')
     expect(takesMessages(t)).toBe(false)
+    expect(takesMessages(detail({ kind: 'terminal.agent', management: 'observed', capabilities: ['message'] }))).toBe(true)
     expect(managementChip(detail({ management: 'adopted' }))).toBe('Adopted')
   })
 

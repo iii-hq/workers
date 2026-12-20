@@ -22,23 +22,7 @@ function ms(value: number | string | null | undefined): number | null {
   return Number.isNaN(parsed) ? null : parsed
 }
 
-/** Whole minutes a pairing code still works, at least 1. */
-export function minutesLeft(expiresAt: number | string | null | undefined, now: number): number {
-  const at = ms(expiresAt)
-  return at == null ? 10 : Math.max(1, Math.ceil((at - now) / MIN))
-}
-
-export function codeLine(expiresAt: number | string | null | undefined, now: number): string {
-  const n = minutesLeft(expiresAt, now)
-  return `It works once, for ${n} ${n === 1 ? 'minute' : 'minutes'}.`
-}
-
-export function codeExpired(expiresAt: number | string | null | undefined, now: number): boolean {
-  const at = ms(expiresAt)
-  return at != null && at <= now
-}
-
-/** Where each channel asks the person to send the code. */
+/** Where to go to tell each channel where to send. */
 export const OPEN_WORD: Record<string, string> = {
   slack: "Open iii's app in Slack",
   telegram: "Open iii's bot in Telegram",
@@ -54,18 +38,10 @@ export const OPEN_BUTTON: Record<string, string> = {
 }
 
 export function sendsTo(row: ChannelRow | undefined): string {
-  const who = row?.paired?.label
-  if (row?.channel === 'slack') return `You, by direct message${row.account ? ` in ${row.account}` : ''}`
-  if (row?.channel === 'email') return who ?? 'Your address'
-  return who ? `You · ${who}` : 'You'
-}
-
-export function onlyOwnerLine(label: string): string {
-  return `Only this ${label} account can approve or answer. Anyone else gets “Only the owner of this machine can answer.”`
-}
-
-export function emailOnlyLine(): string {
-  return 'Only replies from this address count. Anyone else gets “Only the owner of this machine can answer.”'
+  const who = row?.sends_to?.label
+  if (who) return who
+  if (row?.channel === 'slack') return row.account ? `Its configured channel in ${row.account}` : 'Its configured channel'
+  return 'Not connected yet'
 }
 
 /** What the row says when the channel failed: the refusal's reason, or the plain line. */
@@ -85,13 +61,13 @@ export function volumeLine(sentToday: number | null | undefined): string | null 
 
 /** How each channel is reached and answered (§4.3). */
 export const ZONE: Record<string, { to: string; how: string }> = {
-  slack: { to: 'Direct message to you', how: 'Approve and Deny buttons. Only you can press them.' },
-  telegram: { to: "iii's bot · linked to you", how: 'Buttons for approvals and choices. A reply answers a question.' },
+  slack: { to: 'Its configured channel', how: 'Approve and Deny buttons. Anyone in the channel can press them.' },
+  telegram: { to: "iii's bot · the chat that sent /start", how: 'Buttons for approvals and choices. A reply answers a question.' },
   whatsapp: {
-    to: "iii's number · linked to you",
+    to: "iii's number · the chat that wrote first",
     how: 'WhatsApp lets iii write first only within 24 hours of your last message. Send the bot any message to open it again.',
   },
-  email: { to: 'Your address', how: 'No buttons: you answer by replying.' },
+  email: { to: 'The configured address', how: 'No buttons: you answer by replying.' },
 }
 
 export interface Gate {

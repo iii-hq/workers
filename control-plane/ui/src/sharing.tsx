@@ -380,7 +380,7 @@ function Grants({ f, apply, onOpen }: { f: Federation; apply: Apply; onOpen: (su
     <section className="cp-sh-grants" aria-label="Grants">
       <header className="cp-sh-grants-h">
         <h3 className="cp-sh-h3">Grants</h3>
-        <span className="cp-ui-meta">All off until you turn one on. iii cloud can:</span>
+        <span className="cp-ui-meta">Turning sharing on switched these on. Switch off any you don't want. iii cloud can:</span>
       </header>
       <div className="cp-sh-grant is-remote">
         <div className="cp-sh-grant-text">
@@ -408,7 +408,7 @@ function Grants({ f, apply, onOpen }: { f: Federation; apply: Apply; onOpen: (su
 // --- off: choose projects and name (A8c) ---------------------------------------
 
 function TurnOn({ f, apply }: { f: Federation; apply: Apply }) {
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set())
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(f.projects.map((p) => p.id)))
   const [name, setName] = useState(f.machine_name)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

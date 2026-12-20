@@ -7,6 +7,7 @@ import {
   cardKindOf,
   channelState,
   channelStatus,
+  connectLine,
   channelTrail,
   contextBlock,
   contextOf,
@@ -16,14 +17,12 @@ import {
   fingerprintText,
   isTerminalWait,
   leavesFor,
-  levelChange,
   marksOf,
   matchesStartedBy,
   moreLine,
   originKey,
   projectBadge,
   refusalCodeOf,
-  refusedElsewhere,
   spendFill,
   splitBriefing,
   startRefusal,
@@ -94,7 +93,7 @@ describe('tickets and terminal agents', () => {
     expect(isTerminalWait({ kind: 'action_required', activity_kind: 'terminal.agent' })).toBe(true)
     expect(isTerminalWait({ kind: 'action_required', activity_kind: 'workflow.run' })).toBe(false)
     expect(terminalStatus({ observed_state: 'running', health: 'ok' }, true)).toEqual({ word: 'Waits for you', detail: 'in the terminal' })
-    expect(terminalStatus({ observed_state: 'running', health: 'ok' }, false).detail).toBe('watched')
+    expect(terminalStatus({ observed_state: 'running', health: 'ok' }, false).detail).toBe('in a terminal')
     expect(terminalStatus({ observed_state: 'unknown', health: 'unknown' }, false).word).toBe("Can't see it")
   })
 
@@ -124,11 +123,6 @@ describe('needs you', () => {
     expect(doneChip('Approved', { origin: 'channel', actor: { id: 'slack' } })).toBe('Approved · Slack')
     expect(doneChip('Answered', { origin: 'channel', actor: { id: 'telegram' } })).toBe('Answered · Telegram')
     expect(doneChip('Approved', { origin: 'cloud' })).toBe('Approved · iii cloud')
-  })
-
-  it('says an answer from someone else was refused', () => {
-    expect(refusedElsewhere([{ channel: 'slack', state: 'sent', refused_at: 5 }])).toBe('still waits: an answer from someone else in Slack was refused')
-    expect(refusedElsewhere([{ channel: 'slack', state: 'sent' }])).toBeNull()
   })
 })
 
@@ -205,12 +199,10 @@ describe('the chat', () => {
   it('turns a call into the card the table names', () => {
     expect(cardKindOf('control-plane::summary::get', {})).toBe('briefing')
     expect(cardKindOf('control-plane::attention::list', {})).toBe('needs_you')
-    expect(cardKindOf('control-plane::commands::preview', { action: 'stop' })).toBe('preview')
-    expect(cardKindOf('control-plane::commands::preview', { action: 'pause' })).toBe('preview')
-    expect(cardKindOf('control-plane::commands::preview', { action: 'start' })).toBe('start')
-    expect(cardKindOf('control-plane::commands::preview', { action: 'delegate' })).toBe('start')
-    expect(cardKindOf('control-plane::commands::preview', { action: 'message' })).toBe('message')
-    expect(cardKindOf('control-plane::attention::respond', {})).toBeNull()
+    expect(cardKindOf('control-plane::commands::execute', {})).toBe('executed')
+    expect(cardKindOf('control-plane::attention::respond', {})).toBe('responded')
+    expect(cardKindOf('control-plane::work::start', {})).toBe('started')
+    expect(cardKindOf('control-plane::commands::preview', { action: 'stop' })).toBeNull()
   })
 })
 
@@ -239,12 +231,12 @@ describe('New work', () => {
 })
 
 describe('channels', () => {
-  const row = (over: Partial<ChannelRow>): ChannelRow => ({ channel: 'slack', label: 'Slack', found: true, enabled: true, level: 'notify', kinds: ['approval', 'question', 'failure'], paired: { label: 'me' }, ...over })
+  const row = (over: Partial<ChannelRow>): ChannelRow => ({ channel: 'slack', label: 'Slack', found: true, enabled: true, kinds: ['approval', 'question', 'failure'], sends_to: { label: 'me' }, ...over })
 
   it('derives the state and its line', () => {
     expect(channelState(undefined)).toBe('not_installed')
     expect(channelState(row({ found: false }))).toBe('disconnected')
-    expect(channelState(row({ paired: null }))).toBe('not_linked')
+    expect(channelState(row({ sends_to: null }))).toBe('not_linked')
     expect(channelState(row({ enabled: false }))).toBe('off')
     expect(channelState(row({ state: 'error' }))).toBe('error')
     expect(channelStatus(row({}), 'Slack')).toBe('On · approvals, questions, failures · to you')
@@ -253,11 +245,11 @@ describe('channels', () => {
     expect(channelStatus(row({ channel: 'email', enabled: false }), 'Email')).toBe('Off · answers by reply')
   })
 
-  it('starts at notify and strikes the question chip until the level is answer', () => {
-    expect(leavesFor('Slack', 'notify').question.on).toBe(false)
-    expect(leavesFor('Slack', 'answer').question.on).toBe(true)
-    expect(levelChange(true)).toEqual({ level: 'answer' })
-    expect(levelChange(false)).toEqual({ level: 'notify' })
+  it('tells each channel how to connect and always sends the question', () => {
+    expect(leavesFor('Slack').question.on).toBe(true)
+    expect(connectLine('telegram')).toBe('Send /start to the bot from the chat that should receive.')
+    expect(connectLine('whatsapp')).toBe('Send any message to the number.')
+    expect(channelStatus(row({ sends_to: null, channel: 'slack' }), 'Slack')).toBe('Install the app; it posts to its configured channel.')
   })
 })
 

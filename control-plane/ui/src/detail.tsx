@@ -27,7 +27,7 @@ import { Activity, ArrowLeft, ChevronDown, ChevronRight, Cloud, Eye, Link, Maxim
 import { useEffect, useMemo, useState } from 'react'
 import { type DetailSnapshot, } from './api'
 import { fetchOrigin } from './api-company'
-import { terminalStatus } from './company'
+import { isTerminalAgent, terminalStatus } from './company'
 import { glyphIcon } from './glyphs'
 import { Lens } from './lens'
 import { useDetail, useRelations } from './live'
@@ -47,7 +47,6 @@ import {
   detailMood,
   finishedHeadline,
   hasChat,
-  isWatchedTerminal,
   lensOf,
   lensSentence,
   managementChip,
@@ -199,7 +198,6 @@ function ResourceTiles({ activity, usage, cpuCount }: { activity: ActivityDetail
 
 /** The actions of the detail's footer: the capability buttons, Open chat, Keep, Adopt. */
 export function detailActions(activity: ActivityDetail, orphan: boolean): string[] {
-  if (isWatchedTerminal(activity)) return []
   return rowActions(activity).filter((a) => a !== 'restart' || activity.observed_state === 'failed' || orphan === false)
 }
 
@@ -240,7 +238,6 @@ function DetailBody({
   }, [host, activity.id, activity.cp_rev])
   const orphan = data.get.attention.find((a) => a.kind === 'orphan')
   const mood = detailMood(activity)
-  const watched = mood === 'watched'
   const managed = managedByIii(activity)
   const parentStep = lens.steps[lens.steps.length - 1]
   const parent = parentStep ? { kind: parentStep.kind, name: parentStep.name } : null
@@ -256,7 +253,7 @@ function DetailBody({
       <div className="cp-ui-hrow cp-ui-mast">
         <ToneDot activity={activity} />
         <span className="cp-ui-dt-word">
-          {watched ? terminalStatus(activity, activity.attention_count > 0).word : stateWord(activity.observed_state)}
+          {isTerminalAgent(activity.kind) ? terminalStatus(activity, activity.attention_count > 0).word : stateWord(activity.observed_state)}
         </span>
         {activity.started_at != null && (
           <span className="cp-ui-meta">
@@ -282,21 +279,6 @@ function DetailBody({
       )}
       {mood === 'disconnected' && (
         <StatusPanel variant="warn" icon={<Unplug size={16} />} headline="Can't see this right now" detail="Its worker disconnected. This is what iii knew when it last heard from it." />
-      )}
-      {mood === 'watched' && (
-        <StatusPanel
-          variant="info"
-          icon={<Eye size={16} />}
-          headline="Watched"
-          detail="It runs in a terminal you opened. iii sees it but can't stop it, message it or answer for it. Answer it in its pane."
-          action={
-            link ? (
-              <Button size="sm" variant="secondary" onClick={() => handlers.onOpenLink?.(link.link)}>
-                Open pane
-              </Button>
-            ) : undefined
-          }
-        />
       )}
       {mood === 'observed' && (
         <StatusPanel

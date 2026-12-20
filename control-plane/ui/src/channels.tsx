@@ -31,20 +31,16 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Ban, Check, ChevronDown, ChevronRight, Globe, Hash, KeyRound, Lock, Mail, MessageCircle, Plug, RefreshCw, Send } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LIVE_EVENTS } from './api'
-import { fetchChannels, pairStart, sendTest, setChannel, unpair } from './api-company'
+import { fetchChannels, sendTest, setChannel, unpair } from './api-company'
 import {
   activeKeys,
   CHAT_FOOT,
   chatPanelState,
-  codeExpired,
-  codeLine,
-  emailOnlyLine,
   errorLine,
   gatesOf,
   keyLine,
   OPEN_BUTTON,
   OPEN_WORD,
-  onlyOwnerLine,
   sendsTo,
   VOLUME_NOTE,
   ZONE,
@@ -56,16 +52,15 @@ import {
   channelState,
   channelStatus,
   channelSwitchEnabled,
+  connectLine,
   fingerprintText,
   KIND_CHIPS,
   lastSentLine,
   leavesFor,
-  LEVEL_SWITCH,
-  levelChange,
   toggleChannelKind,
 } from './company'
 import { useRead } from './live'
-import type { ChannelPair, ChannelRow, Federation, FederationChange } from './types'
+import type { ChannelRow, Federation, FederationChange } from './types'
 
 export type Apply = (change: FederationChange) => Promise<string | null>
 
@@ -87,39 +82,22 @@ function openWorkers(host: Host) {
   host.panels?.openScreen?.({ screen: 'workers' })
 }
 
-// --- the link dialog ---------------------------------------------------------------
+// --- the connect dialog ------------------------------------------------------------
 
+/** No code: the channel's worker says where it sends. The dialog says how, and notices when it does. */
 function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel: ChannelId; onClose: () => void; onChanged: () => void }) {
   const label = LABEL[channel]
-  const [pair, setPair] = useState<ChannelPair | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [account, setAccount] = useState<string | null>(null)
   const [linked, setLinked] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
-  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    let stale = false
-    setPair(null)
-    setError(null)
-    pairStart(host.iii, channel)
-      .then((p) => !stale && setPair(p))
-      .catch((cause) => !stale && setError(errorMessage(cause)))
-    return () => {
-      stale = true
-    }
-  }, [host, channel, attempt])
-
-  // Wait for the code: the channel's worker pairs it, then the list says so.
-  useEffect(() => {
-    if (!pair || linked) return
+    if (linked) return
     const id = window.setInterval(() => {
-      setNow(Date.now())
       fetchChannels(host.iii)
         .then((rows) => {
           const row = rows.find((r) => r.channel === channel)
-          if (row?.paired) {
-            setAccount(row.paired.label ?? row.account ?? null)
+          if (row?.sends_to) {
+            setAccount(row.sends_to.label ?? row.account ?? null)
             setLinked(true)
             onChanged()
           }
@@ -127,15 +105,13 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
         .catch(() => undefined)
     }, POLL_MS)
     return () => window.clearInterval(id)
-  }, [host, channel, pair, linked, onChanged])
+  }, [host, channel, linked, onChanged])
 
-  const expired = pair != null && !linked && codeExpired(pair.expires_at, now)
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="cp-sh-dialog">
-        <DialogTitle>{`Link ${label}`}</DialogTitle>
-        <DialogDescription>So that needs you reaches you, and only you can answer it.</DialogDescription>
-        {error && <StatusPanel variant="alert" role="alert" headline="Couldn't make a code" detail={`${error} Nothing was linked.`} action={<Retry onClick={() => setAttempt((n) => n + 1)} />} />}
+        <DialogTitle>{`Connect ${label}`}</DialogTitle>
+        <DialogDescription>{connectLine(channel)}</DialogDescription>
         <ol className="cp-ch-steps">
           <li className="cp-ch-step is-done">
             <span className="cp-ch-n">1</span>
@@ -146,43 +122,19 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
               </Button>
             </div>
           </li>
-          <li className="cp-ch-step">
-            <span className="cp-ch-n">2</span>
-            <div className="cp-ch-step-x">
-              <strong>Send it this code</strong>
-              {pair ? (
-                <>
-                  <code className="cp-ch-code">{pair.code}</code>
-                  <span className="cp-ui-meta">{expired ? 'This code expired. Make a new one.' : codeLine(pair.expires_at, now)}</span>
-                  {expired && (
-                    <Button size="sm" variant="secondary" onClick={() => setAttempt((n) => n + 1)}>
-                      New code
-                    </Button>
-                  )}
-                </>
-              ) : (
-                !error && <Skeleton className="cp-ui-sk" />
-              )}
-            </div>
-          </li>
           <li className={`cp-ch-step ${linked ? 'is-done' : ''}`}>
-            <span className="cp-ch-n">{linked ? <Check size={16} /> : 3}</span>
+            <span className="cp-ch-n">{linked ? <Check size={16} /> : 2}</span>
             <div className="cp-ch-step-x">
-              <strong>Linked</strong>
+              <strong>Connected</strong>
               <span className="cp-ui-meta" role="status">
-                {linked ? `Linked to ${account ?? label}. Only this account can answer.` : 'Waiting for the code…'}
+                {linked ? `It sends to ${account ?? label}.` : 'Waiting for it…'}
               </span>
             </div>
           </li>
         </ol>
         <div className="cp-sh-actions">
-          {!linked && (
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-          )}
-          <Button variant={linked ? 'primary' : 'secondary'} disabled={!linked} onClick={onClose}>
-            Done
+          <Button variant={linked ? 'primary' : 'secondary'} onClick={onClose}>
+            {linked ? 'Done' : 'Close'}
           </Button>
         </div>
       </DialogContent>
@@ -228,7 +180,7 @@ function ChannelItem({
   const linkAction = channelLinkAction(state)
   const [error, setError] = useState<string | null>(null)
   const [testing, setTesting] = useState<'idle' | 'busy' | 'sent'>('idle')
-  const run = async (change: { enabled?: boolean; level?: string; kinds?: string[] }) => {
+  const run = async (change: { enabled?: boolean; kinds?: string[] }) => {
     setError(null)
     try {
       await setChannel(host.iii, id, change)
@@ -249,18 +201,17 @@ function ChannelItem({
       setError(errorMessage(cause))
     }
   }
-  const change = async () => {
+  const disconnect = async () => {
     try {
       await unpair(host.iii, id)
       onChanged()
-      onLink()
     } catch (cause) {
       setError(errorMessage(cause))
     }
   }
   const status = state === 'error' ? errorLine(row, label) : channelStatus(row, label)
   const expandable = row != null && state !== 'not_installed'
-  const leaves = leavesFor(label, row?.level ?? 'notify')
+  const leaves = leavesFor(label)
   const kinds = row?.kinds ?? []
   return (
     <li className={`cp-ch-row ${open ? 'is-open' : ''}`} data-state={state}>
@@ -277,7 +228,7 @@ function ChannelItem({
         </button>
         {linkAction === 'link' && (
           <Button size="sm" variant="secondary" onClick={onLink}>
-            Link…
+            Connect…
           </Button>
         )}
         {linkAction === 'settings' && (
@@ -299,13 +250,13 @@ function ChannelItem({
             <h4 className="cp-ch-h4">Sends to</h4>
             <div className="cp-ui-hrow">
               <span>{sendsTo(row)}</span>
-              {row.paired && (
-                <Button size="sm" variant="ghost" onClick={() => void change()}>
-                  Change
+              {row.sends_to && (
+                <Button size="sm" variant="ghost" onClick={() => void disconnect()}>
+                  Disconnect
                 </Button>
               )}
             </div>
-            <p className="cp-ui-desc">{id === 'email' ? emailOnlyLine() : onlyOwnerLine(label)}</p>
+            <p className="cp-ui-desc">{row.sends_to ? `${connectLine(id)} Send it again to change where it goes.` : connectLine(id)}</p>
           </section>
           <section className="cp-ch-sec">
             <h4 className="cp-ch-h4">What it sends</h4>
@@ -319,13 +270,6 @@ function ChannelItem({
                 </li>
               ))}
             </ul>
-            <label className="cp-ch-level">
-              <Switch checked={row.level === 'answer'} aria-label={LEVEL_SWITCH} onChange={(e) => void run(levelChange(e.target.checked))} />
-              <span className="cp-ch-text">
-                <strong>{LEVEL_SWITCH}</strong>
-                <span className="cp-ui-meta">{id === 'email' ? 'Off: a question arrives as a notice, and you answer on this machine.' : 'Off: a question arrives as a notice, without its choices or buttons.'}</span>
-              </span>
-            </label>
           </section>
           <section className="cp-ch-sec">
             <h4 className="cp-ch-h4">{leaves.title}</h4>
@@ -345,7 +289,7 @@ function ChannelItem({
             </ul>
           </section>
           <div className="cp-ui-hrow">
-            <Button size="sm" variant="secondary" disabled={testing === 'busy' || state === 'disconnected' || !row.paired} onClick={() => void test()}>
+            <Button size="sm" variant="secondary" disabled={testing === 'busy' || state === 'disconnected' || !row.sends_to} onClick={() => void test()}>
               {testing === 'busy' ? 'Sending…' : 'Send a test'}
             </Button>
             <span className="cp-ui-meta" role="status">
@@ -400,7 +344,7 @@ function BoundaryDialog({ rows, onClose }: { rows: ChannelRow[]; onClose: () => 
             </ul>
             <div className="cp-sh-never">
               <span className="cp-ui-meta">Never leaves for any channel</span>
-              <Chips kind="Never leaves" items={leavesFor('', 'notify').never.map((label) => ({ label, lock: true }))} />
+              <Chips kind="Never leaves" items={leavesFor('').never.map((label) => ({ label, lock: true }))} />
               <span className="cp-ui-meta">iii cloud never sees any of this: each channel's worker sends it from this machine.</span>
             </div>
           </section>
@@ -492,7 +436,7 @@ export function ReviewKeyDialog({ fingerprint, label, onBlock, onClose }: { fing
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="cp-sh-dialog">
         <DialogTitle>Check the key</DialogTitle>
-        <DialogDescription>{`${label ?? 'A new browser'} can chat with this machine from iii cloud.`}</DialogDescription>
+        <DialogDescription>{`${label ?? 'A new browser'} can already chat with this machine from iii cloud.`}</DialogDescription>
         <code className="cp-ch-print" aria-label="Key fingerprint">
           {fingerprintText(fingerprint) || '—'}
         </code>

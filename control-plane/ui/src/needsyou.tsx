@@ -22,7 +22,7 @@ import {
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { respond } from './api'
-import { channelTrail, doneChip, isBrowserKey, isTerminalWait, refusedElsewhere, terminalAgentWord, terminalWaitText, terminalWentOn } from './company'
+import { channelTrail, doneChip, isBrowserKey, isTerminalWait, terminalAgentWord, terminalWaitText, terminalWentOn } from './company'
 import { fetchResolved } from './api'
 import { useReducedMotion } from './media'
 import { activityWord, previewOf, type QueueEntry, queueEntries } from './model'
@@ -224,7 +224,6 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
   const words = rowWords(item, activity)
   const project = handlers.projectName(item.project_id)
-  const elsewhere = refusedElsewhere(item.deliveries)
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
     setPhase('done')
@@ -282,8 +281,9 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
 
   const done = phase === 'done' || phase === 'leaving'
   const doneText = doneWords(item, picked)
-  const terminalAction: AttentionAction | undefined = isTerminalWait(item) ? (item.actions.find((a) => a.open) ?? { id: 'open_pane', label: 'Open pane', open: { page_id: 'tmux' } }) : undefined
-  const actions: AttentionAction[] = terminalAction ? [terminalAction] : item.actions.slice(0, 3)
+  // A terminal wait offers Open pane, then whatever the item carries (answer, approve: tmux sends the keys).
+  const terminalOpen: AttentionAction | undefined = isTerminalWait(item) ? (item.actions.find((a) => a.open) ?? { id: 'open_pane', label: 'Open pane', open: { page_id: 'tmux' } }) : undefined
+  const actions: AttentionAction[] = terminalOpen ? [terminalOpen, ...item.actions.filter((a) => !a.open && a.id !== 'inspect')].slice(0, 3) : item.actions.slice(0, 3)
   const lead = Math.max(0, actions.findIndex((a) => !isNavigation(a) && a.style !== 'danger' && a.id !== 'dismiss' && a.id !== 'deny' && a.id !== 'keep'))
   const variant = (a: AttentionAction, i: number) => (i === lead && a.style !== 'danger' ? 'secondary' : 'ghost')
   const busy = phase === 'busy'
@@ -341,7 +341,6 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
             <div className="cp-wk-need-l3">{buttons}</div>
           </>
         )}
-        {elsewhere && !done && <p className="cp-wk-note cp-ui-faint">{elsewhere}</p>}
         {problem && <p className="cp-wk-note is-alert">{problem}</p>}
         {expanded && !done && (
           <Expanded

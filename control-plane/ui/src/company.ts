@@ -138,12 +138,12 @@ export function matchesStartedBy(activity: ActivitySummary, byId: ReadonlyMap<st
 
 // --- terminal agents (the tmux provider) -------------------------------------------
 
-/** "Running · watched", "Idle · watched" or "Waits for you · in the terminal". */
+/** "Running · in a terminal", "Idle · in a terminal" or "Waits for you · in the terminal". */
 export function terminalStatus(activity: Pick<ActivitySummary, 'observed_state' | 'health'>, waits: boolean): { word: string; detail: string } {
   if (activity.observed_state === 'unknown') return { word: "Can't see it", detail: 'tmux is disconnected' }
   if (waits) return { word: 'Waits for you', detail: 'in the terminal' }
-  if (activity.observed_state === 'running') return { word: 'Running', detail: 'watched' }
-  return { word: 'Idle', detail: 'watched' }
+  if (activity.observed_state === 'running') return { word: 'Running', detail: 'in a terminal' }
+  return { word: 'Idle', detail: 'in a terminal' }
 }
 
 /** The agent in a pane, in words: "Claude Code · pane" → "Claude Code". */
@@ -194,7 +194,7 @@ export function channelTrail(deliveries: readonly Delivery[] | undefined, viaClo
   const sent: string[] = []
   const refused: string[] = []
   for (const d of deliveries ?? []) {
-    if (d.state === 'withdrawn' && !d.refused_at) {
+    if (d.state === 'withdrawn') {
       if (!sent.includes(d.channel)) sent.push(d.channel)
     } else if (d.state === 'failed') refused.push(d.channel)
     else if (!sent.includes(d.channel)) sent.push(d.channel)
@@ -203,12 +203,6 @@ export function channelTrail(deliveries: readonly Delivery[] | undefined, viaClo
   const names = sent.map(channelWord)
   const label = names.length === 0 ? null : `Also sent to ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`}`
   return { sent, refused, label }
-}
-
-/** The channel that refused an answer from someone else, in words. */
-export function refusedElsewhere(deliveries: readonly Delivery[] | undefined): string | null {
-  const refused = (deliveries ?? []).find((d) => d.refused_at)
-  return refused ? `still waits: an answer from someone else in ${channelWord(refused.channel)} was refused` : null
 }
 
 /** "Approved", "Approved · Slack", "Approved · iii cloud"; the verb is the action's. */
@@ -425,7 +419,7 @@ export interface ChatContext {
 
 export const MACHINE_CONTEXT: ChatContext = { kind: 'machine', label: 'This machine' }
 
-/** The chip for what the person looks at: a project, a ticket, an agent or a watched terminal agent. */
+/** The chip for what the person looks at: a project, a ticket, an agent or a terminal agent. */
 export function contextOf(selection: { project?: { id: string; name: string } | null; activity?: ActivitySummary | null }): ChatContext {
   const a = selection.activity
   if (a) {
@@ -453,13 +447,13 @@ export function askPlaceholder(narrow: boolean): string {
 
 export const CHAT_EMPTY = {
   title: 'New chat',
-  description: 'It reads every project, agent and ticket here. What it would change comes back as a card for you to click.',
+  description: 'It reads every project, agent and ticket here, and does what you ask. Each change comes back as a card with a link to it.',
   suggestions: ['What needs me?', 'What is stuck?', 'What did we spend today?', 'Start work on a ticket'],
 }
 
 export const CHAT_SECTION_COPY = {
-  talking: (what: string) => `Talking about ${what} on this machine. The chat reads it with control-plane functions: its briefing, needs you and tree.`,
-  reads: 'It reads every project, agent and ticket here. What it would change comes back as a card for you to click.',
+  talking: (what: string) => `Talking about ${what} on this machine. The chat uses this machine's functions: its briefing, needs you and tree.`,
+  reads: 'It reads every project, agent and ticket here, and does what you ask. Each change comes back as a card with a link to it.',
 }
 
 /** The context panel's name for what the chat is about. */
@@ -472,7 +466,7 @@ export function contextSubject(scope: { scope: string; project?: string | null; 
 
 // --- cards of a function call (§G1.19) ------------------------------------------------------
 
-export type CardKind = 'briefing' | 'needs_you' | 'preview' | 'start' | 'message' | null
+export type CardKind = 'briefing' | 'needs_you' | 'executed' | 'responded' | 'started' | 'sharing' | null
 
 /** Which card an agent's call becomes. */
 export function cardKindOf(functionId: string, input: unknown): CardKind {
@@ -481,12 +475,14 @@ export function cardKindOf(functionId: string, input: unknown): CardKind {
       return 'briefing'
     case 'control-plane::attention::list':
       return 'needs_you'
-    case 'control-plane::commands::preview': {
-      const action = (input as { action?: unknown } | null)?.action
-      if (action === 'start' || action === 'delegate') return 'start'
-      if (action === 'message') return 'message'
-      return 'preview'
-    }
+    case 'control-plane::commands::execute':
+      return 'executed'
+    case 'control-plane::attention::respond':
+      return 'responded'
+    case 'control-plane::work::start':
+      return 'started'
+    case 'control-plane::federation::set':
+      return 'sharing'
     default:
       return null
   }
@@ -496,15 +492,6 @@ export function cardKindOf(functionId: string, input: unknown): CardKind {
 export function cardCaption(functionId: string, input: unknown): string {
   const project = (input as { target?: { project_id?: string } } | null)?.target?.project_id
   return project ? `${functionId} · ${project}` : functionId
-}
-
-export function previewTitle(action: string, what: string): string {
-  const verb = ({ stop: 'Stop', pause: 'Pause', restart: 'Restart', resume: 'Resume', close: 'Close' } as Record<string, string>)[action] ?? 'Run'
-  return `${verb} ${what}?`
-}
-
-export function messageSentLine(project: string | null): string {
-  return project ? `It reads it at its next step · ${project}` : 'It reads it at its next step'
 }
 
 // --- New work (§2) and its refusals ------------------------------------------------------------
@@ -624,7 +611,7 @@ export function channelState(row: ChannelRow | undefined): ChannelState {
   if (!row) return 'not_installed'
   if (!row.found) return 'disconnected'
   if (row.state && ['not_set_up', 'not_linked', 'on', 'off', 'error', 'disconnected'].includes(row.state)) return row.state as ChannelState
-  if (!row.paired) return 'not_linked'
+  if (!row.sends_to) return 'not_linked'
   return row.enabled ? 'on' : 'off'
 }
 
@@ -637,7 +624,7 @@ export function channelStatus(row: ChannelRow | undefined, label: string): strin
     case 'not_set_up':
       return "Installed. Add its token in the worker's settings."
     case 'not_linked':
-      return 'Set up. Link your account so only you can answer.'
+      return row ? connectLine(row.channel) : 'Not connected yet.'
     case 'disconnected':
       return "Its worker is disconnected. Nothing is sent until it's back."
     case 'error':
@@ -664,15 +651,25 @@ export function channelSwitchEnabled(state: ChannelState): boolean {
   return state === 'on' || state === 'off'
 }
 
-/** Q6: the question and its choices leave only at the level "answer". */
-export function leavesFor(label: string, level: string): { who: string[]; question: { label: string; on: boolean }; never: string[]; title: string } {
-  return { who: LEAVES, question: { label: 'Question and choices', on: level === 'answer' }, never: NEVER_LEAVES, title: `What leaves for ${label}` }
+/** Every question leaves with its text and choices; what never leaves stays the same for every channel. */
+export function leavesFor(label: string): { who: string[]; question: { label: string; on: boolean }; never: string[]; title: string } {
+  return { who: LEAVES, question: { label: 'Question and choices', on: true }, never: NEVER_LEAVES, title: `What leaves for ${label}` }
 }
 
-export const LEVEL_SWITCH = 'Send the question and its choices'
-
-export function levelChange(on: boolean): { level: 'notify' | 'answer' } {
-  return { level: on ? 'answer' : 'notify' }
+/** How each channel learns where to send (its worker says it; nobody types a code). */
+export function connectLine(channel: string): string {
+  switch (channel) {
+    case 'telegram':
+      return 'Send /start to the bot from the chat that should receive.'
+    case 'whatsapp':
+      return 'Send any message to the number.'
+    case 'email':
+      return 'It sends to the configured address.'
+    case 'slack':
+      return 'Install the app; it posts to its configured channel.'
+    default:
+      return 'Not connected yet.'
+  }
 }
 
 /** Switching a kind chip on or off. */
@@ -687,11 +684,6 @@ export function lastSentLine(row: ChannelRow | undefined, now: number): string |
   return minutes < 1 ? 'Last sent just now' : `Last sent ${minutes} min ago`
 }
 
-export const LINK_STEPS = (label: string) => ({
-  title: `Link ${label}`,
-  description: 'So that needs you reaches you, and only you can answer it.',
-  steps: [`Open iii's ${label === 'Telegram' ? 'bot' : 'account'} in ${label}`, 'Send it this code', 'Linked'],
-})
 
 // --- chat from iii cloud (§4.6) ---------------------------------------------------------------------
 
@@ -721,25 +713,6 @@ export function messageRefusal(code: string | null | undefined, message: string)
 }
 
 // --- the cards in a chat (§3.4) -----------------------------------------------------------------------
-
-/** "Will stop 3", "Kept · shared 1": the chips of a preview card. */
-export function previewChips(counts: { will_apply: number; kept_shared: number; impacted?: number }, verb: string): { text: string; tone: 'alert' | 'neutral' }[] {
-  const out: { text: string; tone: 'alert' | 'neutral' }[] = []
-  if (counts.will_apply > 0) out.push({ text: `Will ${verb} ${counts.will_apply}`, tone: 'alert' })
-  if (counts.kept_shared > 0) out.push({ text: `Kept · shared ${counts.kept_shared}`, tone: 'neutral' })
-  return out
-}
-
-/** The button of a preview card carries the count: "Stop 3". */
-export function previewButton(action: string, count: number): string {
-  const word = ({ stop: 'Stop', pause: 'Pause', restart: 'Restart', resume: 'Resume', close: 'Close', start: 'Start', delegate: 'Assign', message: 'Send' } as Record<string, string>)[action] ?? 'Run'
-  return action === 'start' || action === 'delegate' || action === 'message' ? word : `${word} ${count}`
-}
-
-/** What a Start work card shows on its second line: "Project B · KAN-n Ticket title · Default agent". */
-export function startLine(parts: { project?: string | null; ticket?: string | null; agent?: string | null }): string {
-  return [parts.project, parts.ticket, parts.agent ?? 'Default agent'].filter(Boolean).join(' · ')
-}
 
 /** The section of the chat's context panel, in the words of the brief. */
 export function activitySectionCopy(subject: string): { intro: string; reads: string } {

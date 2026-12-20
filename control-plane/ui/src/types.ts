@@ -101,8 +101,6 @@ export interface Delivery {
   /** sent | failed | withdrawn */
   state: string
   at?: number | null
-  /** An answer from someone else was refused. */
-  refused_at?: number | null
 }
 
 export interface AttentionList {
@@ -530,10 +528,9 @@ export interface ChannelRow {
   label: string
   found: boolean
   enabled: boolean
-  /** notify | answer */
-  level: string
   kinds: string[]
-  paired?: { label?: string; paired_at?: number | null } | null
+  /** Where the channel sends: the chat, number, address or Slack channel its worker said. */
+  sends_to?: { label?: string; since?: number | null } | null
   last_delivery?: { state: string; at: number | null } | null
   /** not_set_up | not_linked | on | off | error | disconnected */
   state?: string
@@ -541,7 +538,3 @@ export interface ChannelRow {
   window?: { open: boolean; until?: number | null } | null
 }
 
-export interface ChannelPair {
-  code: string
-  expires_at: number | string
-}

@@ -1,7 +1,6 @@
 /**
  * The Message box of an agent's detail (empresa §1.8): eyebrow with "Open chat", a field, a send button,
- * and what happened. Only for agents that take messages (capability `message`; a watched terminal agent
- * has none).
+ * and what happened. Only for agents that take messages (capability `message`, a terminal agent too).
  *
  * `<MessageBox host activityId name onOpenChat />`
  * - `name`: the agent's label, for "Message Agent session…".

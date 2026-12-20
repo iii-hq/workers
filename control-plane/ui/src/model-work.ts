@@ -252,7 +252,7 @@ export function quickActions(a: ActivitySummary, rk: RowKind, opts: { noAgent: b
   const caps = rowActions(a)
   const q = (ids: QuickId[]): QuickAction[] => ids.map((id) => ({ id, label: QUICK_LABEL[id] }))
   const has = (c: string) => caps.includes(c)
-  if (rk === 'terminal') return q(['open_pane'])
+  if (rk === 'terminal') return q(['open_pane', ...(has('stop') ? (['stop'] as QuickId[]) : [])])
   if (rk === 'ticket') return q(opts.noAgent ? ['open_ticket', 'assign'] : ['open_ticket'])
   if (a.management === 'observed') return []
   if (a.observed_state === 'unknown') return []
@@ -331,8 +331,12 @@ export function menuItems(a: ActivitySummary, rk: RowKind, opts: { orphan: boole
   const m = (ids: MenuId[]): MenuItem[] => ids.map((id) => ({ id, label: MENU_LABEL[id] }))
   const out: MenuItem[] = []
   if (rk === 'terminal') {
-    out.push(...m(['open_pane', 'details', 'ask']))
-    out.push({ id: 'details', label: "Watched: iii can't stop it", disabled: true, note: true, separatorBefore: true })
+    out.push(...m(['open_pane', 'details']))
+    for (const [cap, id] of [['pause', 'pause'], ['resume', 'resume'], ['stop', 'stop'], ['close', 'close']] as const) {
+      if (caps.includes(cap)) out.push(...m([id]))
+    }
+    out.push({ id: 'ask', label: MENU_LABEL.ask, separatorBefore: true })
+    if (caps.includes('message')) out.push({ id: 'message', label: MENU_LABEL.message })
     return out
   }
   if (rk === 'ticket') {

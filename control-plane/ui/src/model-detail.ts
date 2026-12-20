@@ -8,16 +8,11 @@ import { isTerminalAgent, isTicket, ORIGIN_WORD, originKey, type OriginKey, term
 import { kindWord, managedByIii, pathOf } from './model'
 import type { ActivityDetail, Explain, GraphResponse, OriginLink, Preview, PreviewItem } from './types'
 
-// --- watched, message and the footer ------------------------------------------------
-
-/** A terminal agent is watched, never controlled: no Stop, no Message, no Adopt. */
-export function isWatchedTerminal(activity: Pick<ActivityDetail, 'kind' | 'management'>): boolean {
-  return isTerminalAgent(activity.kind) && !managedByIii(activity)
-}
+// --- message and the footer ------------------------------------------------
 
 /** The Message box is for agents that take messages (the capability `message`). */
 export function takesMessages(activity: Pick<ActivityDetail, 'capabilities' | 'kind'>): boolean {
-  return activity.capabilities.includes('message') && activity.kind.startsWith('agent')
+  return activity.capabilities.includes('message') && (activity.kind.startsWith('agent') || isTerminalAgent(activity.kind))
 }
 
 /** "Open chat" is offered for agent sessions the chat can reach. */
@@ -25,8 +20,9 @@ export function hasChat(activity: Pick<ActivityDetail, 'kind'>): boolean {
   return activity.kind.startsWith('agent')
 }
 
-export function managementChip(activity: Pick<ActivityDetail, 'management'>): string {
+export function managementChip(activity: Pick<ActivityDetail, 'management'> & { kind?: string }): string {
   if (activity.management === 'adopted') return 'Adopted'
+  if (activity.kind && isTerminalAgent(activity.kind)) return 'In a terminal'
   return managedByIii(activity) ? 'Managed' : 'Watched'
 }
 
@@ -154,7 +150,7 @@ function runsInside(n: number): string | null {
 export function lensSentence(activity: ActivityDetail, lens: LensModel, parent: { kind: string; name: string } | null, port: number | null): string {
   const inside = runsInside(lens.children.length)
   const join = (head: string) => (inside ? `${head} ${inside}` : head)
-  if (isWatchedTerminal(activity)) return "Started by hand in a terminal. iii watches it: it can see it, but can't stop it or answer for it."
+  if (isTerminalAgent(activity.kind)) return join('Started in a terminal.')
   if (lens.origin.key === 'outside') return 'It was running before iii saw it. iii does not know who started it.'
   if (lens.cut) return `Its ${parent ? kindWord(parent.kind).toLowerCase() : 'starter'} ended and nothing uses it. Stopping it breaks nothing.`
   if (parent && isTicket(parent.kind)) return join(`You put ${ticketKey(parent)} in its hands.`)
@@ -204,10 +200,9 @@ export function pillText(p: LensPill): { head: string; tail: string | null } {
 
 // --- detail states (§6.2) --------------------------------------------------------------
 
-export type DetailMood = 'loading' | 'finished' | 'disconnected' | 'watched' | 'observed' | 'live'
+export type DetailMood = 'loading' | 'finished' | 'disconnected' | 'observed' | 'live'
 
 export function detailMood(activity: Pick<ActivityDetail, 'kind' | 'management' | 'observed_state'>): DetailMood {
-  if (isWatchedTerminal(activity)) return 'watched'
   if (!managedByIii(activity)) return 'observed'
   if (activity.observed_state === 'unknown') return 'disconnected'
   if (['completed', 'stopped', 'failed'].includes(activity.observed_state)) return 'finished'

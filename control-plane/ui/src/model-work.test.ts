@@ -68,10 +68,10 @@ describe('status', () => {
     expect(statusOf(act({ kind: 'schedule.task', next_run_at: 40 * 60000 }), 'schedule', ctx).detail).toBe('next run in 30 min')
   })
 
-  it('shows tickets by column and terminal agents as watched', () => {
+  it('shows tickets by column and terminal agents by what they do', () => {
     expect(statusOf(act({ kind: 'ticket', observed_state: 'pending' }), 'ticket', { ...ctx, noAgent: true })).toMatchObject({ word: 'To do', detail: 'No agent yet', hollow: true })
     expect(statusOf(act({ kind: 'ticket', observed_state: 'running' }), 'ticket', ctx).word).toBe('In progress')
-    expect(statusOf(act({ kind: 'terminal.agent' }), 'terminal', ctx)).toMatchObject({ word: 'Running', detail: 'watched' })
+    expect(statusOf(act({ kind: 'terminal.agent' }), 'terminal', ctx)).toMatchObject({ word: 'Running', detail: 'in a terminal' })
     expect(statusOf(act({ kind: 'terminal.agent' }), 'terminal', { ...ctx, terminalWaits: true })).toMatchObject({ word: 'Waits for you', detail: 'in the terminal', pulse: true })
   })
 })
@@ -89,12 +89,13 @@ describe('started by and actions', () => {
     expect(startedByCell(act({}), null, 'agent')).toBeNull()
   })
 
-  it('gives a terminal agent Open pane and no stop, and an agentless ticket Assign', () => {
-    const term = act({ kind: 'terminal.agent', management: 'observed', capabilities: [] })
-    expect(quickActions(term, 'terminal', { noAgent: false, orphan: false }).map((q) => q.id)).toEqual(['open_pane'])
+  it('gives a terminal agent Open pane and the controls its capabilities carry, and an agentless ticket Assign', () => {
+    const bare = act({ kind: 'terminal.agent', management: 'observed', capabilities: [] })
+    expect(quickActions(bare, 'terminal', { noAgent: false, orphan: false }).map((q) => q.id)).toEqual(['open_pane'])
+    const term = act({ kind: 'terminal.agent', management: 'observed', capabilities: ['stop', 'message'] })
+    expect(quickActions(term, 'terminal', { noAgent: false, orphan: false }).map((q) => q.id)).toEqual(['open_pane', 'stop'])
     const menu = menuItems(term, 'terminal', { orphan: false, fromCloud: false, noAgent: false })
-    expect(menu.map((m) => m.label)).toEqual(['Open pane', 'Open details', 'Ask about this', "Watched: iii can't stop it"])
-    expect(menu[3]?.disabled).toBe(true)
+    expect(menu.map((m) => m.id)).toEqual(['open_pane', 'details', 'stop', 'ask', 'message'])
     const ticket = act({ kind: 'ticket', capabilities: ['delegate'] })
     expect(quickActions(ticket, 'ticket', { noAgent: true, orphan: false }).map((q) => q.id)).toEqual(['open_ticket', 'assign'])
     expect(quickActions(ticket, 'ticket', { noAgent: false, orphan: false }).map((q) => q.id)).toEqual(['open_ticket'])

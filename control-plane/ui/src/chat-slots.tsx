@@ -1,12 +1,11 @@
 /**
- * What control-plane adds to the console's own Chat (empresa §3, G1.19, D64, D65).
+ * What control-plane adds to the console's own Chat (empresa §3, G1.19, D64).
  *
  * `registerChat(host)` returns one disposer. Every registration is feature-detected.
- * - Cards come from `host.functionCalls.register`: the chat agent only reads and proposes, and each card runs
- *   only on the person's click, with origin `local`:
- *     summary::get → Briefing · attention::list → Needs you (buttons call attention::respond) ·
- *     commands::preview {stop|pause|restart…} → Stop preview · {start|delegate} → Start work ·
- *     {message} → "Send to Agent session?" and, after the click, "Sent".
+ * - Cards come from `host.functionCalls.register`. The chat agent acts directly (no confirmation), so a card says
+ *   what it did, with an Open link: commands::execute → "Stopped X" · attention::respond → "Approved" ·
+ *   work::start → "Started work" · federation::set → "Sharing changed". The reads are cards too:
+ *     summary::get → Briefing · attention::list → Needs you (buttons call attention::respond).
  * - `registerMessageBlockRenderer` only for the `iii-context` block ("About Project A").
  * - `registerComposerControl` is the context chip, `registerContextSection` the "Activity" section,
  *   `registerSessionChip` the chip in the conversation header. All three show only for a conversation the
@@ -33,11 +32,11 @@ import {
 import { errorMessage, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { CircleHelp, CircleX, Gauge, GitCompareArrows, Hand, LoaderCircle, Lock, MessageSquare, Shield, Unplug } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { executePreview, respond } from './api'
+import { respond } from './api'
 import { chatScope } from './api-company'
 import { ContextMenu } from './askbar'
 import { ContextChip } from './askbar'
-import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, messageSentLine, previewButton, previewChips, previewTitle, startLine, terminalAgentWord, terminalWaitText } from './company'
+import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
 import { activityWord, attentionKindWord, outcomeOf, sortQueue } from './model'
@@ -54,7 +53,14 @@ export interface NewWorkContext {
   instruction?: string
 }
 
-const HANDLED = new Set(['control-plane::summary::get', 'control-plane::attention::list', 'control-plane::commands::preview'])
+const HANDLED = new Set([
+  'control-plane::summary::get',
+  'control-plane::attention::list',
+  'control-plane::commands::execute',
+  'control-plane::attention::respond',
+  'control-plane::work::start',
+  'control-plane::federation::set',
+])
 
 // --- project names ---------------------------------------------------------------------------
 
@@ -249,178 +255,99 @@ function NeedsCardView({ host, message }: { host: Host; message: FunctionCallMes
   )
 }
 
-type Run = { phase: 'ready' } | { phase: 'running' } | { phase: 'cancelled' } | { phase: 'done'; command: Command } | { phase: 'failed'; text: string }
+// --- results: the chat acts directly, and says what it did -----------------------------------------
 
-/** Runs `commands::execute` on the person's click. */
-function useRun(host: Host, preview: Preview | null): [Run, () => void, () => void] {
-  const [run, setRun] = useState<Run>({ phase: 'ready' })
-  const go = () => {
-    if (!preview || run.phase === 'running') return
-    setRun({ phase: 'running' })
-    executePreview(host.iii, preview.preview_id, `chat-${preview.preview_id}`)
-      .then((out) => {
-        if ('preview' in out) setRun({ phase: 'failed', text: 'Work changed since it was made. Nothing was changed. Ask the chat again.' })
-        else setRun({ phase: 'done', command: out })
-      })
-      .catch((cause) => setRun({ phase: 'failed', text: `${errorMessage(cause)} Nothing was changed.` }))
-  }
-  return [run, go, () => setRun({ phase: 'cancelled' })]
-}
+const DETAIL_PAGE_ID = 'control-plane-activity'
 
-function Outcome({ run, doneText }: { run: Run; doneText: string }) {
-  if (run.phase === 'failed') return <StatusPanel variant="alert" headline="Not done" detail={run.text} />
-  if (run.phase === 'cancelled') return <span className="cp-ui-faint">Cancelled. Nothing changed.</span>
-  if (run.phase === 'done') {
-    const o = outcomeOf(run.command)
-    if (o === 'completed') return <Chip tone="success">{doneText}</Chip>
-    if (o === 'awaiting_approval') return <StatusPanel variant="info" headline="Waiting for your approval" detail="A policy asks for approval first. Nothing changes until you approve it in Attention." />
-    return <StatusPanel variant="warn" headline={o === 'partial' ? 'Done, partly' : 'Not done'} detail={run.command.results?.find((r) => r.reason)?.reason ?? 'Nothing else changed.'} />
-  }
-  return null
-}
+const PAST: Record<string, string> = { stop: 'Stopped', pause: 'Paused', restart: 'Restarted', resume: 'Resumed', close: 'Closed', message: 'Sent a message to', start: 'Started', delegate: 'Assigned' }
+const RESPONSE: Record<string, string> = { approve: 'Approved', deny: 'Denied', answer: 'Answered', dismiss: 'Dismissed', block: 'Blocked', allow: 'Allowed' }
 
-function PreviewCardView({ host, message }: { host: Host; message: FunctionCallMessage }) {
-  const preview = parse<Preview>(message.output)
-  const [run, go, cancel] = useRun(host, preview)
-  if (!preview || !Array.isArray(preview.will_apply)) return null
-  const action = preview.action
-  const verb = ({ stop: 'stop', pause: 'pause', restart: 'restart', resume: 'resume', close: 'close' } as Record<string, string>)[action] ?? action
-  const first = preview.will_apply[0]
-  const what = first?.label || first?.name || 'work'
-  const kept = preview.kept_shared
-  const sentence = [
-    preview.will_apply.length > 0 ? `${preview.will_apply.map((i) => i.label || i.name).join(', ')} ${verb === 'stop' ? 'stop' : `will ${verb}`}.` : null,
-    kept.length > 0 ? `${kept.map((i) => i.label || i.name).join(', ')} ${kept.length === 1 ? 'is' : 'are'} kept: ${kept[0]?.used_by?.length ? `${kept[0].used_by.join(', ')} uses ${kept.length === 1 ? 'it' : 'them'}` : 'other work uses it'}.` : null,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  const chips = previewChips(preview.counts, verb === 'stop' ? 'stop' : verb)
-  const open = run.phase === 'ready' || run.phase === 'running'
-  return (
-    <Card
-      caption={cardCaption(message.functionId, message.input)}
-      title={previewTitle(action, what)}
-      chips={chips.map((c) => (
-        <Chip key={c.text} tone={c.tone === 'alert' ? 'danger' : 'neutral'}>
-          {c.text}
-        </Chip>
-      ))}
-      note={open ? `Nothing ${verb === 'stop' ? 'stops' : 'changes'} until you click.` : undefined}
-      actions={
-        open ? (
-          <>
-            <Button size="sm" variant="ghost" onClick={cancel} disabled={run.phase === 'running'}>
-              Cancel
-            </Button>
-            <Button size="sm" variant={action === 'stop' || action === 'restart' ? 'destructive' : 'primary'} disabled={run.phase === 'running' || preview.counts.will_apply === 0} onClick={go}>
-              {run.phase === 'running' ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
-              {previewButton(action, preview.counts.will_apply)}
-            </Button>
-          </>
-        ) : null
-      }
-    >
-      <p className="cp-co-p">{sentence || 'Nothing would change.'}</p>
-      {preview.requires_approval && open && <p className="cp-ui-desc">A policy asks for your approval before this goes ahead.</p>}
-      <Outcome run={run} doneText={`${verb === 'stop' ? 'Stopped' : 'Done'} ${preview.counts.will_apply}`} />
-    </Card>
-  )
-}
-
-function StartCardView({ host, message }: { host: Host; message: FunctionCallMessage }) {
-  const rows = useProjects(host)
-  const preview = parse<Preview>(message.output)
-  const [run, go] = useRun(host, preview)
-  const input = (message.input ?? {}) as { action?: string; target?: { project_id?: string; activity_id?: string }; args?: { kind?: string; input?: { message?: string; agent?: string }; ticket_id?: string; message?: string; agent?: string } }
-  if (!preview) return null
-  const target = input.target ?? {}
-  const args = input.args ?? {}
-  const projectName = target.project_id ? rows.find((p) => p.id === target.project_id)?.name : null
-  const ticketId = args.ticket_id ?? (input.action === 'delegate' ? target.activity_id : undefined)
-  const instruction = args.input?.message ?? args.message ?? ''
-  const agent = args.input?.agent ?? args.agent ?? null
-  const open = run.phase === 'ready' || run.phase === 'running'
-  return (
-    <Card
-      caption={cardCaption(message.functionId, message.input)}
-      title="Start work?"
-      actions={
-        open ? (
-          <>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => openPage(host, { new_work: { mode: input.action === 'delegate' ? 'assign' : 'new', project_id: target.project_id ?? null, ticket_id: ticketId ?? null, agent, instruction } satisfies NewWorkContext })}
-            >
-              Edit in New work
-            </Button>
-            <Button size="sm" variant="primary" disabled={run.phase === 'running'} onClick={go}>
-              {run.phase === 'running' ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
-              Start
-            </Button>
-          </>
-        ) : null
-      }
-    >
-      <p className="cp-co-p">{startLine({ project: projectName, ticket: ticketId ? 'a ticket' : null, agent: agent ?? undefined })}</p>
-      {instruction && <blockquote className="cp-co-quote">{instruction}</blockquote>}
-      <Outcome run={run} doneText="Started" />
-    </Card>
-  )
-}
-
-function MessageCardView({ host, message }: { host: Host; message: FunctionCallMessage }) {
-  const rows = useProjects(host)
-  const preview = parse<Preview>(message.output)
-  const [run, go, cancel] = useRun(host, preview)
-  if (!preview) return null
-  const input = (message.input ?? {}) as { target?: { activity_id?: string }; args?: { text?: string } }
-  const text = input.args?.text ?? ''
-  const id = input.target?.activity_id
-  const sent = run.phase === 'done' && outcomeOf(run.command) === 'completed'
-  const projectName = rows.find((p) => p.id === (preview.target as { project_id?: string })?.project_id)?.name ?? null
-  const openChat = async () => {
+function useActivityName(host: Host, id: string | undefined): string | null {
+  const [name, setName] = useState<string | null>(null)
+  useEffect(() => {
     if (!id) return
-    try {
-      const got = await host.iii.call<{ activity: { external_id?: string | null } }>('control-plane::activities::get', { activity_id: id })
-      const session = got.activity.external_id
-      if (session) host.chat?.openConversation?.(session)
-    } catch {
-      /* the conversation stays in Chat's list */
+    let stale = false
+    host.iii
+      .call<{ activity: { name?: string; label?: string | null } }>('control-plane::activities::get', { activity_id: id })
+      .then((r) => !stale && setName(r.activity.label || r.activity.name || null))
+      .catch(() => undefined)
+    return () => {
+      stale = true
     }
-  }
-  if (sent) {
+  }, [host, id])
+  return name
+}
+
+function openActivityPane(host: Host, id: string) {
+  host.panels?.open({ pageId: DETAIL_PAGE_ID, context: { activity_id: id } as never })
+}
+
+function OpenButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button size="sm" variant="secondary" onClick={onClick}>
+      Open
+    </Button>
+  )
+}
+
+function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
+  const command = parse<Command>(message.output)
+  const results = command?.results ?? []
+  const done = results.filter((r) => r.status === 'completed' || r.status === 'applied' || r.status === 'ok')
+  const first = (done[0] ?? results[0])?.activity_id
+  const name = useActivityName(host, first)
+  if (!command) return null
+  const word = PAST[command.action ?? ''] ?? 'Done'
+  const outcome = outcomeOf(command)
+  const caption = cardCaption(message.functionId, message.input)
+  if (outcome === 'awaiting_approval') {
     return (
-      <Card caption={cardCaption(message.functionId, message.input)} title="Sent to Agent session" actions={<Button size="sm" variant="secondary" onClick={() => void openChat()}>Open its chat</Button>}>
-        <blockquote className="cp-co-quote">{text}</blockquote>
-        <p className="cp-ui-desc">{messageSentLine(projectName)}</p>
+      <Card caption={caption} title="Waiting for your approval" actions={<OpenButton onClick={() => openPage(host, { view: 'attention' })} />}>
+        <p className="cp-ui-desc">A policy asks for approval first. It is in Attention.</p>
       </Card>
     )
   }
-  const open = run.phase === 'ready' || run.phase === 'running'
+  const what = done.length > 1 ? `${done.length} items` : (name ?? 'it')
+  if (outcome === 'failed' || done.length === 0) {
+    return (
+      <Card caption={caption} title="Not done">
+        <p className="cp-ui-desc">{results.find((r) => r.message || r.reason)?.message ?? results.find((r) => r.reason)?.reason ?? 'Nothing changed.'}</p>
+      </Card>
+    )
+  }
+  const failed = results.length - done.length
   return (
-    <Card
-      caption={cardCaption(message.functionId, message.input)}
-      title="Send to Agent session?"
-      note={open ? 'Nothing is sent until you click.' : undefined}
-      actions={
-        open ? (
-          <>
-            <Button size="sm" variant="ghost" onClick={cancel} disabled={run.phase === 'running'}>
-              Cancel
-            </Button>
-            <Button size="sm" variant="primary" disabled={run.phase === 'running'} onClick={go}>
-              {run.phase === 'running' ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
-              Send
-            </Button>
-          </>
-        ) : null
-      }
-    >
-      <blockquote className="cp-co-quote">{text}</blockquote>
-      <Outcome run={run} doneText="Sent" />
+    <Card caption={caption} title={`${word} ${what}`} actions={first ? <OpenButton onClick={() => openActivityPane(host, first)} /> : null}>
+      {failed > 0 && <p className="cp-ui-desc">{`${failed} could not be changed: ${results.find((r) => !done.includes(r))?.message ?? 'it did not answer'}.`}</p>}
     </Card>
   )
+}
+
+function RespondResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
+  const out = parse<{ result?: string; message?: string }>(message.output)
+  const input = (message.input ?? {}) as { action_id?: string }
+  if (!out) return null
+  const caption = cardCaption(message.functionId, message.input)
+  if (out.result && out.result !== 'applied') {
+    return (
+      <Card caption={caption} title="Not done">
+        <p className="cp-ui-desc">{out.message || 'The item had already moved on. Nothing was changed.'}</p>
+      </Card>
+    )
+  }
+  return <Card caption={caption} title={RESPONSE[input.action_id ?? ''] ?? 'Done'} actions={<OpenButton onClick={() => openPage(host, { view: 'attention' })} />} />
+}
+
+function StartResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
+  const out = parse<{ activity_id?: string }>(message.output)
+  if (!out) return null
+  return (
+    <Card caption={cardCaption(message.functionId, message.input)} title="Started work" actions={out.activity_id ? <OpenButton onClick={() => openActivityPane(host, out.activity_id as string)} /> : <OpenButton onClick={() => openPage(host, { view: 'work' })} />} />
+  )
+}
+
+function SharingResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
+  return <Card caption={cardCaption(message.functionId, message.input)} title="Sharing changed" actions={<OpenButton onClick={() => openPage(host, { view: 'sharing' })} />} />
 }
 
 function CardView({ host, message, kind }: { host: Host; message: FunctionCallMessage; kind: CardKind }) {
@@ -429,18 +356,20 @@ function CardView({ host, message, kind }: { host: Host; message: FunctionCallMe
       return <BriefingCardView host={host} message={message} />
     case 'needs_you':
       return <NeedsCardView host={host} message={message} />
-    case 'preview':
-      return <PreviewCardView host={host} message={message} />
-    case 'start':
-      return <StartCardView host={host} message={message} />
-    case 'message':
-      return <MessageCardView host={host} message={message} />
+    case 'executed':
+      return <ExecuteResult host={host} message={message} />
+    case 'responded':
+      return <RespondResult host={host} message={message} />
+    case 'started':
+      return <StartResult host={host} message={message} />
+    case 'sharing':
+      return <SharingResult host={host} message={message} />
     default:
       return null
   }
 }
 
-/** The renderer that claims the three functions the chat agent reads and proposes with. */
+/** The renderer that claims the functions the chat agent reads and acts with. */
 export function createCardRenderer(host: Host): FunctionCallRenderer {
   const render = (message: FunctionCallMessage) => {
     const kind = cardKindOf(message.functionId, message.input)
@@ -457,9 +386,10 @@ export function createCardRenderer(host: Host): FunctionCallRenderer {
       const kind = cardKindOf(message.functionId, message.input)
       if (kind === 'briefing') return { title: 'Briefing · this machine', subtitle: message.functionId }
       if (kind === 'needs_you') return { title: 'Needs you', subtitle: message.functionId }
-      if (kind === 'start') return { title: 'Start work?', subtitle: message.functionId }
-      if (kind === 'message') return { title: 'Send to Agent session?', subtitle: message.functionId }
-      if (kind === 'preview') return { title: 'Preview', subtitle: message.functionId }
+      if (kind === 'executed') return { title: 'Ran a command', subtitle: message.functionId }
+      if (kind === 'responded') return { title: 'Answered Needs you', subtitle: message.functionId }
+      if (kind === 'started') return { title: 'Started work', subtitle: message.functionId }
+      if (kind === 'sharing') return { title: 'Changed sharing', subtitle: message.functionId }
       return null
     },
   }

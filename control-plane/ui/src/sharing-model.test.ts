@@ -73,6 +73,9 @@ describe('turning sharing on', () => {
       sharing: true,
       machine_name: 'Mac',
       projects: { p1: true, p2: false },
+      remote_commands: 'respond_and_control',
+      accept_work: { enabled: true, kinds: ['agent.session', 'workflow.run', 'shell.job'] },
+      chat: true,
     })
   })
 })

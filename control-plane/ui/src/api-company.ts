@@ -3,7 +3,6 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import type {
   AgentProfile,
-  ChannelPair,
   ChannelRow,
   ChatOpenResponse,
   ChatScope,
@@ -66,12 +65,8 @@ export async function fetchChannels(iii: ExtensionIii): Promise<ChannelRow[]> {
   return out.channels ?? []
 }
 
-export function setChannel(iii: ExtensionIii, channel: string, change: { enabled?: boolean; level?: string; kinds?: string[] }): Promise<{ channels: ChannelRow[] }> {
+export function setChannel(iii: ExtensionIii, channel: string, change: { enabled?: boolean; kinds?: string[] }): Promise<{ channels: ChannelRow[] }> {
   return iii.call('control-plane::channels::set', { channel, ...change })
-}
-
-export function pairStart(iii: ExtensionIii, channel: string): Promise<ChannelPair> {
-  return iii.call<ChannelPair>('control-plane::channels::pair_start', { channel })
 }
 
 export function unpair(iii: ExtensionIii, channel: string): Promise<unknown> {

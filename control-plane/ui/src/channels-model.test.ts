@@ -1,20 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { activeKeys, ageWords, chatPanelState, codeExpired, codeLine, gatesOf, keyLine, minutesLeft, onlyOwnerLine, sendsTo, volumeLine } from './channels-model'
+import { activeKeys, ageWords, chatPanelState, gatesOf, keyLine, sendsTo, volumeLine } from './channels-model'
 import type { ChannelRow } from './types'
 
-const row = (over: Partial<ChannelRow>): ChannelRow => ({ channel: 'slack', label: 'Slack', found: true, enabled: true, level: 'notify', kinds: ['approval'], paired: { label: 'me' }, ...over })
-
-describe('pairing code', () => {
-  it('counts minutes left, never below one', () => {
-    expect(minutesLeft(10 * 60_000, 0)).toBe(10)
-    expect(minutesLeft(30_000, 0)).toBe(1)
-    expect(minutesLeft(new Date(5 * 60_000).toISOString(), 0)).toBe(5)
-    expect(codeLine(60_000, 0)).toBe('It works once, for 1 minute.')
-    expect(codeLine(3 * 60_000, 0)).toBe('It works once, for 3 minutes.')
-    expect(codeExpired(1000, 2000)).toBe(true)
-    expect(codeExpired(3000, 2000)).toBe(false)
-  })
-})
+const row = (over: Partial<ChannelRow>): ChannelRow => ({ channel: 'slack', label: 'Slack', found: true, enabled: true, kinds: ['approval'], sends_to: { label: 'me' }, ...over })
 
 describe('ages and keys', () => {
   it('words an age', () => {
@@ -41,9 +29,9 @@ describe('ages and keys', () => {
 
 describe('rows and gates', () => {
   it('words who an item goes to', () => {
-    expect(sendsTo(row({ account: 'Workspace name' }))).toBe('You, by direct message in Workspace name')
-    expect(sendsTo(row({ channel: 'email', paired: { label: 'a@b.c' } }))).toBe('a@b.c')
-    expect(onlyOwnerLine('Slack')).toContain('Only the owner of this machine can answer.')
+    expect(sendsTo(row({ sends_to: { label: '#alerts' } }))).toBe('#alerts')
+    expect(sendsTo(row({ sends_to: null, account: 'Workspace name' }))).toBe('Its configured channel in Workspace name')
+    expect(sendsTo(row({ channel: 'telegram', sends_to: null }))).toBe('Not connected yet')
   })
 
   it('gives each channel one gate, closed when the window is', () => {
