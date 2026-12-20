@@ -507,6 +507,12 @@ export interface ConfigFormProps {
    * responsibility. Absent when the editor was not opened via a field link.
    */
   focusField?: readonly string[]
+  /**
+   * Ask workspace Settings to close after host.panels.open(). The user can
+   * cancel and keep editing. Standalone pages, embedded forms and older
+   * hosts omit this callback.
+   */
+  requestCloseSettings?(): void
 }
 
 /** Layout the Console should reserve for a configuration-form override. */

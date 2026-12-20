@@ -467,6 +467,12 @@ export interface ConfigFormProps {
   errors?: ReadonlyMap<string, string>
   /** Deep-link focus request; honoring it is the override's job. */
   focusField?: readonly string[]
+  /**
+   * Ask workspace Settings to close after host.panels.open(). The user can
+   * cancel and keep editing. Standalone pages, embedded forms and older
+   * hosts omit this callback.
+   */
+  requestCloseSettings?(): void
 }
 
 /** Layout the Console should reserve for a configuration-form override. */

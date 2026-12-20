@@ -25,6 +25,7 @@ import { wt } from './typography'
 interface WorkerEditorProps {
   entry: ConfigurationSchemaView
   onDirtyChange: (dirty: boolean) => void
+  requestCloseSettings?: () => void
   /**
    * Drill-out affordance for the narrow (one-pane-at-a-time) flow: when
    * set, the header renders a ← back button that returns to the list.
@@ -63,6 +64,7 @@ interface WorkerEditorProps {
 export function WorkerEditor({
   entry,
   onDirtyChange,
+  requestCloseSettings,
   onBack,
   embedded = false,
   onSaved,
@@ -129,6 +131,16 @@ export function WorkerEditor({
   useEffect(() => {
     onDirtyChange(dirty)
   }, [dirty, onDirtyChange])
+
+  // A form may call onChange and request a close in the same event. Wait
+  // until the effect above has reported the latest draft to the guard.
+  const [closeRequested, setCloseRequested] = useState(false)
+  const queueSettingsClose = useCallback(() => setCloseRequested(true), [])
+  useEffect(() => {
+    if (!closeRequested) return
+    setCloseRequested(false)
+    requestCloseSettings?.()
+  }, [closeRequested, requestCloseSettings])
 
   useEffect(() => {
     if (draft === undefined) return
@@ -252,6 +264,9 @@ export function WorkerEditor({
                   schema={isObjectSchema(entry.schema) ? entry.schema : null}
                   value={draft}
                   onChange={handleDraftChange}
+                  requestCloseSettings={
+                    requestCloseSettings ? queueSettingsClose : undefined
+                  }
                   errors={displayErrors}
                   focusField={fieldPathFromHash(entry.id)?.map(String)}
                 />
