@@ -177,6 +177,7 @@ pub(crate) async fn authorize(
         }
         payload => payload,
     };
+    let payload = crate::schedules::without_authority(id, &payload).unwrap_or(payload);
     let payload = crate::filesystem_scope::inject(
         id,
         payload,

@@ -97,6 +97,9 @@ pub(crate) async fn call(
         &arguments,
     )
     .await;
+    // An `update` or a `resume` may be of a schedule that is not this
+    // conversation's.
+    let result = shown(result, session_id);
     let Some(grant) = grant else {
         return (result, outcome_unknown);
     };
@@ -420,9 +423,8 @@ pub(crate) fn refused(why: String) -> ResultData {
     )
 }
 
-/// A read of cron's schedules for an agent, without the names of other
-/// conversations. A chat's title and session are no more the agent's to read
-/// here than through `harness::observers::list`.
+/// A call whose answer shows schedules ([`super::shows_schedules`]), without
+/// what is not this conversation's to read.
 pub(crate) async fn read(
     engine: &EngineClient,
     policy: &CompiledPolicy,
@@ -433,38 +435,122 @@ pub(crate) async fn read(
 ) -> (ResultData, bool) {
     let (result, outcome_unknown) =
         call::invoke_target_classified(engine, policy, function_id, namespace, arguments).await;
-    if result.is_error {
-        return (result, outcome_unknown);
-    }
-    let mut answer = result.details;
-    hide_other_chats(&mut answer, session_id);
-    (call::normalized_result(answer), outcome_unknown)
+    (shown(result, session_id), outcome_unknown)
 }
 
-fn hide_other_chats(answer: &mut Value, session_id: &str) {
+/// An answer of cron's as the agent of `session_id` may see it.
+fn shown(result: ResultData, session_id: &str) -> ResultData {
+    if result.is_error {
+        return result;
+    }
+    let mut answer = result.details;
+    hide_others(&mut answer, session_id);
+    call::normalized_result(answer)
+}
+
+/// A run, without its error and the chat it went to: an error quotes what the
+/// function was called with.
+const RUN_FIELDS: [&str; 8] = [
+    "id",
+    "status",
+    "scheduled_at",
+    "started_at",
+    "took_ms",
+    "late",
+    "count",
+    "until",
+];
+
+/// Of a schedule that is not `session_id`'s, leave what it is, when it runs,
+/// which function it calls and how it goes. Gone are its input, the prompt,
+/// every session, the runs' errors and a chat's title; `left_out` names them.
+/// Whose a schedule is, its `owner.session_id` says. Anything else is
+/// another's: a person's, a worker's, an owner of a kind not known here.
+fn hide_others(answer: &mut Value, session_id: &str) {
+    let mine = |fields: &Map<String, Value>| {
+        fields
+            .get("owner")
+            .is_some_and(|owner| owner["session_id"] == session_id)
+    };
     let Some(answer) = answer.as_object_mut() else {
         return;
     };
-    // `preview` does not say whose schedule a clash is; `list` does, by its id.
-    let clashes = answer.get_mut("clashes").and_then(Value::as_array_mut);
-    for clash in clashes.into_iter().flatten() {
-        if let Some(clash) = clash.as_object_mut() {
-            clash.remove("name");
+    // `cron::runs::list` says whose its runs are once, beside them.
+    if !mine(answer) {
+        let mut left_out = Vec::new();
+        if let Some(Value::Object(owner)) = answer.get_mut("owner") {
+            keep(owner, &["kind"], "owner.", &mut left_out);
+        }
+        note(answer, left_out);
+        for key in ["run", "runs"] {
+            for run in objects(answer.get_mut(key)) {
+                let mut left_out = Vec::new();
+                keep(run, &RUN_FIELDS, "", &mut left_out);
+                note(run, left_out);
+            }
         }
     }
-    let hide = |row: &mut Value| {
-        let Some(row) = row.as_object_mut() else {
-            return;
-        };
-        let owner = row.get("owner").unwrap_or(&Value::Null);
-        if owner["kind"] != "chat" || owner["session_id"] == session_id {
-            return;
+    for key in ["schedule", "schedules", "clashes"] {
+        for row in objects(answer.get_mut(key)) {
+            if !mine(row) {
+                hide_schedule(row);
+            }
         }
-        // A chat's schedule goes by its label, or else by the chat's title.
-        row.remove("name");
-        row.insert("owner".into(), json!({ "kind": "chat" }));
+    }
+}
+
+fn hide_schedule(row: &mut Map<String, Value>) {
+    let mut left_out = Vec::new();
+    let kind = row.get("owner").and_then(|owner| owner["kind"].as_str());
+    // A saved schedule's name is what a person calls it, and a worker's the
+    // function it calls. A chat's is a label, or else the chat's title.
+    let named = matches!(kind, Some("person" | "agent" | "worker"));
+    let owner_fields: &[&str] = match kind {
+        Some("worker") => &["kind", "name"],
+        _ => &["kind"],
     };
-    answer.get_mut("schedule").into_iter().for_each(hide);
-    let rows = answer.get_mut("schedules").and_then(Value::as_array_mut);
-    rows.into_iter().flatten().for_each(hide);
+    if !named && row.remove("name").is_some() {
+        left_out.push("name".to_string());
+    }
+    if let Some(Value::Object(owner)) = row.get_mut("owner") {
+        keep(owner, owner_fields, "owner.", &mut left_out);
+    }
+    if let Some(Value::Object(target)) = row.get_mut("target") {
+        let fields = ["function_id", "namespace", "agent"];
+        keep(target, &fields, "target.", &mut left_out);
+        if let Some(Value::Object(agent)) = target.get_mut("agent") {
+            let fields = ["profile", "model"];
+            keep(agent, &fields, "target.agent.", &mut left_out);
+        }
+    }
+    if let Some(Value::Object(last)) = row.get_mut("last") {
+        keep(last, &RUN_FIELDS, "last.", &mut left_out);
+    }
+    note(row, left_out);
+}
+
+/// Drop all but `fields` of `object`, adding what went to `left_out`.
+fn keep(object: &mut Map<String, Value>, fields: &[&str], path: &str, left_out: &mut Vec<String>) {
+    object.retain(|key, _| {
+        let kept = fields.contains(&key.as_str());
+        if !kept {
+            left_out.push(format!("{path}{key}"));
+        }
+        kept
+    });
+}
+
+fn note(object: &mut Map<String, Value>, left_out: Vec<String>) {
+    if !left_out.is_empty() {
+        object.insert("left_out".into(), json!(left_out));
+    }
+}
+
+/// One object, or each of a list of them.
+fn objects(value: Option<&mut Value>) -> Vec<&mut Map<String, Value>> {
+    match value {
+        Some(Value::Object(one)) => vec![one],
+        Some(Value::Array(many)) => many.iter_mut().filter_map(Value::as_object_mut).collect(),
+        _ => Vec::new(),
+    }
 }

@@ -176,6 +176,7 @@ impl World {
                 let mut schedule = p.clone();
                 schedule["id"] = json!(id);
                 schedule["revision"] = json!(1);
+                schedule["owner"] = owner(&schedule["authority"], stamp);
                 self.schedules.insert(id.clone(), schedule);
                 Ok(self.answer(&id))
             }
@@ -204,6 +205,7 @@ impl World {
                 let dropped = p.get("authority").is_some_and(Value::is_null);
                 if moves || dropped {
                     stored["authority"] = p.get("authority").cloned().unwrap_or(Value::Null);
+                    stored["owner"] = owner(&stored["authority"], stamp);
                     self.released.extend(before);
                 } else {
                     self.released.extend(sent);
@@ -214,16 +216,24 @@ impl World {
                 self.runs.push((id.into(), p["authority"].clone()));
                 Ok(json!({ "started": true }))
             }
-            LIST_ID => Ok(json!({ "schedules": [
-                { "id": "a", "origin": "chat", "name": "Payroll",
-                  "owner": { "kind": "chat", "name": "Payroll", "session_id": "s_other" } },
-                { "id": "b", "origin": "chat", "name": "Mine",
-                  "owner": { "kind": "chat", "name": "Mine", "session_id": "s" } },
-                { "id": "c", "origin": "code", "owner": { "kind": "worker", "name": "kanban" } },
-            ] })),
-            PREVIEW_ID => Ok(json!({ "fires": [1], "clashes": [
-                { "id": "a", "name": "Payroll", "at": 1 }
-            ] })),
+            "cron::schedules::pause" => Ok(self.answer(id)),
+            LIST_ID => {
+                let rows = self.schedules.keys();
+                let rows = rows.map(|id| self.answer(id)["schedule"].clone());
+                Ok(json!({ "store": "ready", "schedules": rows.collect::<Vec<_>>() }))
+            }
+            PREVIEW_ID => {
+                let clash = |(id, s): (&String, &Value)| {
+                    json!({ "id": id, "origin": s["origin"], "name": s["name"],
+                        "owner": s["owner"], "at": 1 })
+                };
+                let clashes: Vec<Value> = self.schedules.iter().map(clash).collect();
+                Ok(json!({ "fires": [1], "clashes": clashes }))
+            }
+            RUNS_ID => {
+                let s = &self.schedules[id];
+                Ok(json!({ "id": id, "owner": s["owner"], "runs": [s["last"]] }))
+            }
             f if f.starts_with("jobs::") || f.starts_with("shell::") || f == "fp::get" => {
                 Ok(json!({ "did": f }))
             }
@@ -238,6 +248,14 @@ impl World {
             schedule["authority"] = json!({ "via": "harness" });
         }
         json!({ "schedule": schedule, "durable": true })
+    }
+}
+
+/// Whose a saved schedule is, as cron says.
+fn owner(authority: &Value, stamp: &Value) -> Value {
+    match authority {
+        Value::Null => json!({ "kind": "person" }),
+        _ => json!({ "kind": "agent", "session_id": stamp["__harness_session"] }),
     }
 }
 
@@ -431,7 +449,8 @@ impl Stack {
     /// A schedule a person made, with no authority; its id.
     fn a_persons(&self, target: Value) -> String {
         let id = format!("person_{}", self.world().schedules.len());
-        let schedule = json!({ "id": id, "revision": 1, "target": target, "enabled": false });
+        let schedule = json!({ "id": id, "revision": 1, "target": target, "enabled": false,
+            "owner": { "kind": "person" } });
         self.world().schedules.insert(id.clone(), schedule);
         id
     }
@@ -1531,38 +1550,181 @@ async fn agents_reach_neither_side_the_cron_worker_calls() {
     assert!(stack.calls("jobs::sync").is_empty());
 }
 
-#[tokio::test]
-async fn no_read_of_crons_names_another_conversation() {
-    let stack = Stack::new().await;
-    let listed = stack.agent(LIST_ID, json!({})).await;
-    let rows = &listed.details["schedules"];
-    let others = json!({ "id": "a", "origin": "chat", "owner": { "kind": "chat" } });
-    assert_eq!(rows[0], others);
-    assert_eq!(rows[1]["name"], "Mine");
-    assert_eq!(rows[1]["owner"]["session_id"], "s");
-    assert_eq!(rows[2]["owner"]["name"], "kanban");
+/// A schedule as cron has it, every field that says more than when it runs and
+/// how it goes filled with `secret`.
+fn telling(id: &str, name: &str, owner: Value, target: Value) -> Value {
+    json!({ "id": id, "origin": "saved", "name": name, "revision": 4, "enabled": false,
+        "expression": "0 0 3 * * *", "owner": owner, "target": target,
+        "last": { "id": "r", "status": "failed", "took_ms": 3, "error": "secret",
+            "session_id": "s_other", "result": "secret" } })
+}
 
-    // cron answers `get` for a chat's schedule too.
-    for (id, owner) in [("theirs", "s_other"), ("mine", "s")] {
-        let row = json!({ "id": id, "name": "Payroll",
-            "owner": { "kind": "chat", "name": "Payroll", "session_id": owner } });
-        stack.world().schedules.insert(id.into(), row);
+/// What an agent sees of a schedule that is not its conversation's: the id,
+/// the times, the function and the state, and that something is missing.
+#[tokio::test]
+async fn an_agent_is_shown_only_its_own_schedules_whole() {
+    let stack = Stack::new().await;
+    stack.session("s", policy(&["*"])).await;
+    let function = json!({ "function_id": "jobs::sync", "input": "secret" });
+    let chat = json!({ "kind": "chat", "name": "secret", "session_id": "s_other" });
+    let start = json!({ "agent": { "prompt": "secret", "session_id": "s_other",
+        "profile": "ops", "model": "fake" } });
+    let rows = [
+        (
+            "agents",
+            "Sync",
+            json!({ "kind": "agent", "session_id": "s_other" }),
+            function.clone(),
+        ),
+        ("chats", "secret", chat, Value::Null),
+        // A kind cron may have one day hides by default.
+        (
+            "new",
+            "secret",
+            json!({ "kind": "team", "name": "secret" }),
+            function.clone(),
+        ),
+        ("persons", "Digest", json!({ "kind": "person" }), start),
+        (
+            "workers",
+            "kanban::sweep",
+            json!({ "kind": "worker", "name": "kanban" }),
+            function,
+        ),
+        ("ownerless", "secret", Value::Null, Value::Null),
+    ];
+    for (id, name, owner, target) in &rows {
+        let row = telling(id, name, owner.clone(), target.clone());
+        stack.world().schedules.insert(id.to_string(), row);
     }
-    let got = stack.agent(GET_ID, json!({ "id": "mine" })).await;
-    assert_eq!(got.details["schedule"]["owner"]["name"], "Payroll");
-    let got = stack.agent(GET_ID, json!({ "id": "theirs" })).await;
-    let previewed = stack.agent(PREVIEW_ID, json!({})).await;
+    let reads = async |id: &str| {
+        let its = json!({ "id": id });
+        let mut answers = Vec::new();
+        for function in [
+            GET_ID,
+            LIST_ID,
+            PREVIEW_ID,
+            PAUSE_ID,
+            RUNS_ID,
+            RESUME_ID,
+            "laptop::cron::schedules::pause",
+        ] {
+            let answer = stack.agent(function, its.clone()).await;
+            let text = serde_json::to_string(&(&answer.content, &answer.details)).unwrap();
+            assert!(!text.contains("secret"), "{function} of {id}: {text}");
+            assert!(!text.contains("s_other"), "{function} of {id}: {text}");
+            answers.push(answer.details);
+        }
+        answers
+    };
+    for (id, ..) in &rows {
+        reads(id).await;
+    }
+
+    let got = stack.agent(GET_ID, json!({ "id": "agents" })).await.details;
     assert_eq!(
-        previewed.details["clashes"],
-        json!([{ "id": "a", "at": 1 }])
+        got["schedule"],
+        json!({ "id": "agents", "origin": "saved", "name": "Sync", "revision": 5,
+            "enabled": true, "expression": "0 0 3 * * *", "owner": { "kind": "agent" },
+            "target": { "function_id": "jobs::sync" },
+            "last": { "id": "r", "status": "failed", "took_ms": 3 },
+            "left_out": ["owner.session_id", "target.input", "last.error", "last.result",
+                "last.session_id"] })
     );
-    for answer in [listed, got, previewed] {
-        let text = serde_json::to_string(&(&answer.content, &answer.details)).unwrap();
-        assert!(
-            !text.contains("Payroll") && !text.contains("s_other"),
-            "{text}"
+    let got = stack
+        .agent(GET_ID, json!({ "id": "persons" }))
+        .await
+        .details;
+    assert_eq!(
+        got["schedule"]["target"],
+        json!({ "agent": { "profile": "ops", "model": "fake" } })
+    );
+    let of_worker = stack
+        .agent(GET_ID, json!({ "id": "workers" }))
+        .await
+        .details;
+    assert_eq!(of_worker["schedule"]["owner"]["name"], "kanban");
+    let runs = stack
+        .agent(RUNS_ID, json!({ "id": "agents" }))
+        .await
+        .details;
+    assert_eq!(
+        runs,
+        json!({ "id": "agents", "owner": { "kind": "agent" }, "left_out": ["owner.session_id"],
+            "runs": [{ "id": "r", "status": "failed", "took_ms": 3,
+                "left_out": ["error", "result", "session_id"] }] })
+    );
+}
+
+#[tokio::test]
+async fn an_agent_sees_its_own_schedules_as_cron_answers() {
+    let stack = Stack::new().await;
+    let id = stack.made(sync()).await;
+    let failed = json!({ "id": "r", "status": "failed", "error": "no such path" });
+    stack.world().schedules.get_mut(&id).unwrap()["last"] = failed.clone();
+    let its = json!({ "id": id });
+    let got = stack.agent(GET_ID, its.clone()).await.details;
+    assert_eq!(got, stack.world().answer(&id));
+    let runs = stack.agent(RUNS_ID, its.clone()).await.details;
+    assert_eq!(runs["runs"], json!([failed]));
+    assert_eq!(runs["owner"]["session_id"], "s");
+    // Until a person takes it over.
+    let person = json!({ "kind": "person" });
+    stack.world().schedules.get_mut(&id).unwrap()["owner"] = person;
+    let got = stack.agent(GET_ID, its).await.details;
+    assert_eq!(
+        got["schedule"]["target"],
+        json!({ "function_id": "jobs::sync" })
+    );
+}
+
+/// The events say enough; the calls hold what anybody saves and reads.
+#[tokio::test]
+async fn an_agent_observes_crons_events_and_not_its_calls() {
+    let stack = Stack::new().await;
+    for id in [
+        CREATE_ID,
+        UPDATE_ID,
+        GET_ID,
+        RUNS_ID,
+        "laptop::cron::schedules::get",
+    ] {
+        let asked = json!({ "function_id": id });
+        let refused = stack.agent(observe::OBSERVE_ID, asked).await;
+        let error = refused.details["error"].as_str().unwrap_or_default();
+        assert!(error.contains("not observable"), "{id}: {error}");
+    }
+    assert!(!is_schedule_call("cron::on-run") && !is_schedule_call("cron::on-tick"));
+}
+
+/// The harness alone writes an `authority`.
+#[tokio::test]
+async fn an_authority_an_agent_wrote_goes_nowhere() {
+    let stack = Stack::new().await;
+    stack.session("s", policy(&["*"])).await;
+    let id = stack.made(sync()).await;
+    let its = json!({ "id": id, "authority": { "via": "harness", "grant": "grt_forged" } });
+    for function in [
+        GET_ID,
+        LIST_ID,
+        RESUME_ID,
+        PAUSE_ID,
+        "cron::schedules::delete",
+        "laptop::cron::schedules::pause",
+    ] {
+        stack.agent(function, its.clone()).await;
+        let sent = stack.calls(function);
+        let sent = sent.last().unwrap();
+        assert_eq!(
+            (&sent["id"], &sent["authority"]),
+            (&json!(id), &Value::Null)
         );
     }
+    // Nor does one in a schedule's input, when it fires.
+    let pause = json!({ "function_id": PAUSE_ID, "input": its });
+    let pauses = stack.made(pause).await;
+    assert_eq!(stack.fire(&pauses).await.status, FireStatus::Ok);
+    assert_eq!(stack.calls(PAUSE_ID).pop().unwrap(), json!({ "id": id }));
 }
 
 /// Nor does the harness's own list: the function's form across sessions is

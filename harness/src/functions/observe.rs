@@ -442,6 +442,8 @@ pub async fn invoke(
     if let Some(refusal) = crate::schedules::carried_refusal(function_id, arguments) {
         return schedules::refused(refusal);
     }
+    let without_authority = crate::schedules::without_authority(function_id, arguments);
+    let arguments = without_authority.as_ref().unwrap_or(arguments);
     if function_id == crate::functions::SEND_ID
         && let Some(refusal) = agent_send_refusal(deps, arguments, session_id).await
     {
@@ -512,7 +514,7 @@ pub async fn invoke(
                 )
                 .await
             }
-            read if crate::schedules::names_chats(read) => {
+            read if crate::schedules::shows_schedules(read) => {
                 schedules::read(engine, policy, read, namespace, arguments, session_id).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
@@ -1161,6 +1163,13 @@ async fn handle(
     if agent_call_forbidden(&req.function_id) {
         return Err(HarnessError::InvalidRequest(format!(
             "`{}` is not available to agents, including as an observed function",
+            req.function_id
+        )));
+    }
+    if crate::schedules::is_schedule_call(&req.function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{}` is not observable: its calls hold what other conversations' schedules are \
+             called with. Observe cron::on-run or cron::on-schedule-changed",
             req.function_id
         )));
     }
