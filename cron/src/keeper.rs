@@ -1,0 +1,1270 @@
+//! Keeps the saved schedules: reads them from State, waits for their fires,
+//! runs each one at most once, and writes down how it went.
+//!
+//! **At most once.** A fire is claimed before anything is called: a
+//! compare-and-set moves the schedule's cursor to the fire's time and is on
+//! disk before the call is made. Whoever finds the cursor there, after a
+//! crash, a restart or a lost answer, does not run that time again. What is
+//! claimed and never answered becomes `interrupted`.
+//!
+//! **State can come and go.** [`Keeper::start`] looks for it without holding
+//! anything up. A fire that cannot be claimed waits a minute for State, and
+//! is missed after that; when State is back, every schedule makes up for the
+//! time it was away as it does at boot ([`Keeper::make_up`]).
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Duration;
+
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+use crate::bus::{Bus, Outgoing};
+use crate::cadence::Cadence;
+use crate::definition::{Authority, Definition, Missed, Overlap, Refusal, Wanted};
+use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
+use crate::log::{Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
+use crate::records::{RUNS, Records, SCHEDULES, Unavailable};
+use crate::schedules::Store;
+
+pub const ON_RUN_FN: &str = "cron::on-run";
+pub const ON_SCHEDULE_CHANGED_FN: &str = "cron::on-schedule-changed";
+
+/// The longest sleep between two looks at the wall clock: a computer that
+/// slept wakes up to another time.
+const LONGEST_SLEEP: Duration = Duration::from_secs(30);
+const FIRST_RETRY: Duration = Duration::from_millis(500);
+const LAST_RETRY: Duration = Duration::from_secs(15);
+/// Fires of one schedule waiting for their turn.
+const MAX_WAITING: usize = 100;
+/// Schedules this worker keeps.
+pub const MAX_SCHEDULES: usize = 500;
+const SWAPS: usize = 8;
+
+pub mod codes {
+    pub const STORE_UNAVAILABLE: &str = "STORE_UNAVAILABLE";
+    pub const SCHEDULE_NOT_FOUND: &str = "SCHEDULE_NOT_FOUND";
+    pub const REVISION_CONFLICT: &str = "REVISION_CONFLICT";
+    pub const ALREADY_RUNNING: &str = "ALREADY_RUNNING";
+    pub const TOO_MANY_SCHEDULES: &str = "TOO_MANY_SCHEDULES";
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+fn instant(ms: i64) -> DateTime<Utc> {
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or(DateTime::UNIX_EPOCH)
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Waits between two tries, longer each time.
+struct Retry(Duration);
+
+impl Retry {
+    fn new() -> Self {
+        Self(FIRST_RETRY)
+    }
+
+    async fn wait(&mut self) {
+        tokio::time::sleep(self.0).await;
+        self.0 = (self.0 * 2).min(LAST_RETRY);
+    }
+}
+
+/// How long to wait for what is late. The tests wait less.
+#[derive(Debug, Clone, Copy)]
+pub struct Patience {
+    /// A fire reached later than this was missed: the computer slept, or
+    /// State did not answer.
+    pub grace: TimeDelta,
+    /// State that has not answered for this long is not on the engine.
+    pub starting: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            grace: TimeDelta::seconds(60),
+            starting: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A saved schedule as it stands.
+#[derive(Debug, Clone)]
+pub struct Kept {
+    pub definition: Arc<Definition>,
+    pub log: Arc<Log>,
+}
+
+/// A record and the exact value State has for it, which is what the next
+/// compare-and-set expects.
+struct Held<T> {
+    value: Arc<T>,
+    stored: Value,
+}
+
+struct Entry {
+    id: String,
+    definition: RwLock<Held<Definition>>,
+    log: RwLock<Held<Log>>,
+    /// Held while a record is written: one write at a time.
+    editing: tokio::sync::Mutex<()>,
+    logging: tokio::sync::Mutex<()>,
+    timer: Mutex<Option<JoinHandle<()>>>,
+    /// Runs this process started and has not written the end of.
+    alive: Mutex<HashSet<String>>,
+    /// Held by a run from its claim to its target's answer: one at a time.
+    turn: tokio::sync::Mutex<()>,
+    /// Scheduled times on their way to be claimed: not missed yet.
+    due: Mutex<BTreeSet<i64>>,
+    /// Its deletion was asked of State, whose answer was lost.
+    deleting: AtomicBool,
+    deleted: AtomicBool,
+}
+
+impl Entry {
+    fn new(definition: Definition, stored: Value, log: Log, stored_log: Value) -> Arc<Self> {
+        Arc::new(Self {
+            id: definition.id.clone(),
+            definition: RwLock::new(Held {
+                value: Arc::new(definition),
+                stored,
+            }),
+            log: RwLock::new(Held {
+                value: Arc::new(log),
+                stored: stored_log,
+            }),
+            editing: tokio::sync::Mutex::default(),
+            logging: tokio::sync::Mutex::default(),
+            timer: Mutex::default(),
+            alive: Mutex::default(),
+            turn: tokio::sync::Mutex::default(),
+            due: Mutex::default(),
+            deleting: AtomicBool::new(false),
+            deleted: AtomicBool::new(false),
+        })
+    }
+
+    fn read<T, R>(held: &RwLock<Held<T>>, read: impl FnOnce(&Held<T>) -> R) -> R {
+        read(&held.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    fn write<T>(held: &RwLock<Held<T>>, value: T, stored: Value) {
+        *held
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Held {
+            value: Arc::new(value),
+            stored,
+        };
+    }
+
+    fn definition(&self) -> Arc<Definition> {
+        Self::read(&self.definition, |held| held.value.clone())
+    }
+
+    fn log(&self) -> Arc<Log> {
+        Self::read(&self.log, |held| held.value.clone())
+    }
+
+    fn kept(&self) -> Kept {
+        Kept {
+            definition: self.definition(),
+            log: self.log(),
+        }
+    }
+
+    fn stop(&self) {
+        if let Some(timer) = lock(&self.timer).take() {
+            timer.abort();
+        }
+    }
+
+    fn is_deleted(&self) -> bool {
+        self.deleted.load(Ordering::SeqCst)
+    }
+
+    /// Whether a fire at `at` still belongs to the schedule: it is enabled,
+    /// and its times were the ones that named it.
+    fn expects(&self, definition: &Definition, log: &Log, at: i64) -> bool {
+        !self.is_deleted()
+            && definition.enabled
+            && at > definition.armed_at
+            && definition.expires_at.is_none_or(|expires| at < expires)
+            && definition.max_fires.is_none_or(|max| log.fired < max)
+    }
+}
+
+/// A scheduled time that is being dealt with, until dropped.
+struct Due<'a> {
+    entry: &'a Entry,
+    at: i64,
+}
+
+impl<'a> Due<'a> {
+    fn new(entry: &'a Entry, at: i64) -> Self {
+        lock(&entry.due).insert(at);
+        Self { entry, at }
+    }
+}
+
+impl Drop for Due<'_> {
+    fn drop(&mut self) {
+        lock(&self.entry.due).remove(&self.at);
+    }
+}
+
+/// How a try to take a fire ended.
+enum Claim {
+    Taken(Run),
+    /// Somebody dealt with that time already, or the schedule changed.
+    NotOurs,
+    /// State did not answer in time: nothing ran.
+    Missed,
+}
+
+/// Why a run starts.
+enum Cause {
+    /// Its time came.
+    OnTime(i64),
+    /// It makes up for the fires missed until this one.
+    Late(i64),
+    /// Somebody asked for it, perhaps under an authority of its own.
+    ByHand(Option<Authority>),
+}
+
+struct Standing {
+    store: Store,
+    /// What State last said of a durable write: `Some(false)` for a store in
+    /// memory.
+    durable: Option<bool>,
+}
+
+pub struct Keeper {
+    bus: Arc<dyn Bus>,
+    records: Records,
+    entries: RwLock<HashMap<String, Arc<Entry>>>,
+    /// Held while schedules come or go: what State lists and what is kept
+    /// agree when it is free. Taken before an entry's own locks.
+    membership: tokio::sync::Mutex<()>,
+    standing: Mutex<Standing>,
+    /// Asks the watch for another look at State.
+    lost: Notify,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+    patience: Patience,
+}
+
+type Outcomes<T> = Result<T, Refusal>;
+
+fn refuse<T>(code: &'static str, message: impl Into<String>) -> Outcomes<T> {
+    Err(Refusal {
+        code,
+        message: message.into(),
+    })
+}
+
+fn not_found<T>(id: &str) -> Outcomes<T> {
+    refuse(
+        codes::SCHEDULE_NOT_FOUND,
+        format!("there is no saved schedule '{id}'"),
+    )
+}
+
+/// A write's answer: the schedule, and whether it outlives State.
+pub struct Written {
+    pub kept: Kept,
+    pub durable: bool,
+}
+
+impl Keeper {
+    /// Starts to look for State, and to keep what it has. Returns at once.
+    pub fn start(bus: Arc<dyn Bus>) -> Arc<Self> {
+        Self::start_with(bus, Patience::default())
+    }
+
+    pub fn start_with(bus: Arc<dyn Bus>, patience: Patience) -> Arc<Self> {
+        let keeper = Arc::new(Self {
+            records: Records::new(bus.clone()),
+            bus,
+            entries: RwLock::default(),
+            membership: tokio::sync::Mutex::default(),
+            standing: Mutex::new(Standing {
+                store: Store::Starting,
+                durable: None,
+            }),
+            lost: Notify::new(),
+            tasks: Mutex::default(),
+            patience,
+        });
+        let watch = tokio::spawn(keeper.clone().watch());
+        lock(&keeper.tasks).push(watch);
+        keeper
+    }
+
+    /// Stops every timer. Runs in progress are left to their targets: the
+    /// next boot marks them interrupted.
+    pub fn shutdown(&self) {
+        for task in lock(&self.tasks).drain(..) {
+            task.abort();
+        }
+        for entry in self.entries() {
+            entry.stop();
+        }
+    }
+
+    pub fn store(&self) -> Store {
+        lock(&self.standing).store
+    }
+
+    /// `Some(false)` when State keeps everything in memory.
+    pub fn durable(&self) -> Option<bool> {
+        lock(&self.standing).durable
+    }
+
+    fn entries(&self) -> Vec<Arc<Entry>> {
+        self.entries
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn entry(&self, id: &str) -> Outcomes<Arc<Entry>> {
+        let found = self
+            .entries
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .cloned();
+        match found {
+            Some(entry) => Ok(entry),
+            None if self.store() == Store::Ready => not_found(id),
+            None => Err(self.unavailable()),
+        }
+    }
+
+    fn insert(&self, entry: Arc<Entry>) {
+        self.entries
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(entry.id.clone(), entry);
+    }
+
+    pub fn all(&self) -> Vec<Kept> {
+        self.entries().iter().map(|entry| entry.kept()).collect()
+    }
+
+    pub fn get(&self, id: &str) -> Outcomes<Kept> {
+        Ok(self.entry(id)?.kept())
+    }
+
+    // ── State ─────────────────────────────────────────────────────────────
+
+    fn unavailable(&self) -> Refusal {
+        let message = match self.store() {
+            Store::None => {
+                "saved schedules need the state worker, which is not on this engine: \
+                 `iii call compose::add worker=state`"
+            }
+            Store::Starting | Store::Ready => {
+                "the state worker did not answer: nothing was changed. Try again in a moment"
+            }
+        };
+        Refusal {
+            code: codes::STORE_UNAVAILABLE,
+            message: message.to_string(),
+        }
+    }
+
+    /// State did not answer a write it may have made.
+    fn uncertain(&self) -> Refusal {
+        Refusal {
+            code: codes::STORE_UNAVAILABLE,
+            message: "the state worker did not answer, so the change may have been made or not. \
+                      Look at the schedule again in a moment"
+                .to_string(),
+        }
+    }
+
+    /// State did not answer: look for it again.
+    fn lose(&self, error: &Unavailable) {
+        let mut standing = lock(&self.standing);
+        if standing.store == Store::Ready {
+            tracing::warn!(%error, "State does not answer; looking for it again");
+            standing.store = Store::Starting;
+        }
+        drop(standing);
+        self.lost.notify_one();
+    }
+
+    fn note_durable(&self, durable: bool) {
+        let mut standing = lock(&self.standing);
+        if standing.durable != Some(durable) && !durable {
+            tracing::warn!("State keeps everything in memory: saved schedules end with it");
+        }
+        standing.durable = Some(durable);
+    }
+
+    /// Finds State, reads the schedules, and starts again when it is lost.
+    async fn watch(self: Arc<Self>) {
+        loop {
+            let looking_since = tokio::time::Instant::now();
+            let mut retry = Retry::new();
+            while let Err(error) = self.load().await {
+                if looking_since.elapsed() > self.patience.starting {
+                    let mut standing = lock(&self.standing);
+                    if standing.store != Store::None {
+                        tracing::warn!(%error, "State is not on this engine; still looking");
+                        standing.store = Store::None;
+                    }
+                }
+                retry.wait().await;
+            }
+            lock(&self.standing).store = Store::Ready;
+            self.changed("ready", None);
+            self.lost.notified().await;
+        }
+    }
+
+    /// Reads every record, and has each schedule make up for what it missed.
+    /// What is already kept stays as this process knows it.
+    async fn load(self: &Arc<Self>) -> Result<(), Unavailable> {
+        let _as_listed = self.membership.lock().await;
+        self.records.claim().await?;
+        let schedules = self.records.list(SCHEDULES).await?;
+        let mut logs: HashMap<String, Value> = HashMap::new();
+        for stored in self.records.list(RUNS).await? {
+            if let Some(id) = stored["id"].as_str() {
+                logs.insert(id.to_string(), stored);
+            }
+        }
+        for entry in self.entries() {
+            logs.remove(&entry.id);
+            self.read_log_again(&entry).await?;
+        }
+        let saved: HashSet<&str> = schedules
+            .iter()
+            .filter_map(|stored| stored["id"].as_str())
+            .collect();
+        let known: HashSet<String> = self
+            .entries()
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        for entry in self.entries() {
+            let _one_at_a_time = entry.editing.lock().await;
+            if !saved.contains(entry.id.as_str()) && !entry.is_deleted() {
+                if entry.deleting.load(Ordering::SeqCst) {
+                    self.forget(&entry);
+                    continue;
+                }
+                // State lost it: it keeps everything in memory, and restarted.
+                let value = Entry::read(&entry.definition, |held| held.stored.clone());
+                self.records
+                    .swap(SCHEDULES, &entry.id, &Value::Null, &value, true)
+                    .await?;
+            }
+            self.keep_time(&entry);
+        }
+        let mut found = 0;
+        for stored in schedules {
+            let definition = match serde_json::from_value::<Definition>(stored.clone()) {
+                Ok(definition) => definition,
+                Err(error) => {
+                    // A newer worker's, perhaps: left as it is.
+                    tracing::error!(%error, id = %stored["id"], "a saved schedule cannot be read");
+                    if let Some(id) = stored["id"].as_str() {
+                        logs.remove(id);
+                    }
+                    continue;
+                }
+            };
+            let stored_log = logs.remove(&definition.id).unwrap_or(Value::Null);
+            if known.contains(&definition.id) {
+                continue;
+            }
+            let Some(log) = read_log(&definition.id, &stored_log) else {
+                continue;
+            };
+            found += 1;
+            let entry = Entry::new(definition, stored, log, stored_log);
+            self.insert(entry.clone());
+            self.keep_time(&entry);
+        }
+        tracing::info!(found, "saved schedules read from State");
+        // What a deleted schedule left behind.
+        for (id, stored) in logs {
+            let cleared = self
+                .records
+                .swap(RUNS, &id, &stored, &Value::Null, false)
+                .await;
+            if let Err(error) = cleared {
+                tracing::warn!(%id, %error, "the runs of a deleted schedule were not cleared");
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes what State has of the schedule's runs: a write whose answer was
+    /// lost may be there.
+    async fn read_log_again(&self, entry: &Entry) -> Result<(), Unavailable> {
+        let _one_at_a_time = entry.logging.lock().await;
+        let stored = self.records.get(RUNS, &entry.id).await?;
+        // Nothing there: State lost it, and the next write puts it back.
+        if !stored.is_null()
+            && let Some(log) = read_log(&entry.id, &stored)
+        {
+            Entry::write(&entry.log, log, stored);
+        }
+        Ok(())
+    }
+
+    /// Writes the log `change` makes of the stored one. `Ok(false)` when it
+    /// had nothing to change.
+    async fn write_log(
+        &self,
+        entry: &Entry,
+        durable: bool,
+        change: impl Fn(&Definition, &Log) -> Option<Log>,
+    ) -> Result<bool, Unavailable> {
+        let _one_at_a_time = entry.logging.lock().await;
+        for _ in 0..SWAPS {
+            if entry.is_deleted() {
+                return Ok(false);
+            }
+            let (log, stored) =
+                Entry::read(&entry.log, |held| (held.value.clone(), held.stored.clone()));
+            let Some(next) = change(&entry.definition(), &log) else {
+                return Ok(false);
+            };
+            let value = serde_json::to_value(&next).unwrap_or(Value::Null);
+            let swap = self
+                .records
+                .swap(RUNS, &entry.id, &stored, &value, durable)
+                .await
+                .inspect_err(|error| self.lose(error))?;
+            if durable {
+                self.note_durable(swap.durable);
+            }
+            if swap.stored(&value) {
+                Entry::write(&entry.log, next, value);
+                return Ok(true);
+            }
+            if swap.current.is_null() && !stored.is_null() {
+                // State lost it (it keeps everything in memory, and
+                // restarted). What ran still ran: write all of it again.
+                let log = Log::clone(&log);
+                Entry::write(&entry.log, log, Value::Null);
+                continue;
+            }
+            // Not what this process last wrote: an answer that was lost, or
+            // another writer. Decide again over what is there.
+            match read_log(&entry.id, &swap.current) {
+                Some(current) => Entry::write(&entry.log, current, swap.current),
+                None => {
+                    return Err(Unavailable("the schedule's runs cannot be read".into()));
+                }
+            }
+        }
+        Err(Unavailable("the schedule's runs keep changing".into()))
+    }
+
+    // ── Time ──────────────────────────────────────────────────────────────
+
+    /// Starts the schedule's timer over.
+    fn keep_time(self: &Arc<Self>, entry: &Arc<Entry>) {
+        let task = tokio::spawn(self.clone().time(entry.clone()));
+        if let Some(before) = lock(&entry.timer).replace(task) {
+            before.abort();
+        }
+    }
+
+    /// Makes up for the time nothing kept, then waits for each fire.
+    async fn time(self: Arc<Self>, entry: Arc<Entry>) {
+        // Up to now it makes up, and from now on it waits, however long
+        // making up takes.
+        let mut dealt_with = Utc::now();
+        self.make_up_to(&entry, dealt_with).await;
+        let definition = entry.definition();
+        if !definition.enabled {
+            return;
+        }
+        let Ok(cadence) = definition.cadence() else {
+            return;
+        };
+        loop {
+            let Some(next) = cadence.next(dealt_with) else {
+                return;
+            };
+            if !entry.expects(&definition, &entry.log(), next.timestamp_millis()) {
+                return;
+            }
+            if sleep_until(next).await > self.patience.grace {
+                // The computer slept through it, and maybe through others.
+                dealt_with = Utc::now();
+                self.make_up_to(&entry, dealt_with).await;
+                continue;
+            }
+            dealt_with = next;
+            let give_up = cadence
+                .next(next)
+                .map_or(next + self.patience.grace, |after| {
+                    after.min(next + self.patience.grace)
+                });
+            let due = next.timestamp_millis();
+            let keeper = self.clone();
+            let entry = entry.clone();
+            // On its own: a new timer does not stop a run on its way.
+            lock(&entry.due).insert(due);
+            tokio::spawn(async move {
+                let _due = Due::new(&entry, due);
+                keeper.on_time(&entry, due, give_up).await;
+            });
+        }
+    }
+
+    /// A fire's time came.
+    async fn on_time(self: &Arc<Self>, entry: &Arc<Entry>, at: i64, give_up: DateTime<Utc>) {
+        let (_turn, give_up) = match entry.definition().overlap {
+            Overlap::Skip => match entry.turn.try_lock() {
+                Ok(turn) => (turn, give_up),
+                Err(_) => {
+                    self.skip(entry, at).await;
+                    return;
+                }
+            },
+            Overlap::Queue => {
+                if lock(&entry.due).len() > MAX_WAITING {
+                    // It is found missing when the next one is claimed.
+                    tracing::warn!(id = %entry.id, at, "too many fires waiting; one was dropped");
+                    return;
+                }
+                let turn = entry.turn.lock().await;
+                // Having waited for its turn it is not late: it starts now.
+                (turn, give_up.max(Utc::now() + self.patience.grace))
+            }
+        };
+        self.run(entry, Cause::OnTime(at), give_up).await;
+    }
+
+    /// A fire came while a run was in progress.
+    async fn skip(&self, entry: &Entry, at: i64) {
+        let (id, gap_id) = (new_id(), new_id());
+        let durable = claims_on_disk(&entry.definition());
+        let written = self
+            .write_log(entry, durable, |definition, log| {
+                entry.expects(definition, log, at).then(|| {
+                    let missed = gap(definition, log, instant(at - 1));
+                    log.skipped(
+                        at,
+                        &id,
+                        missed.map(|gap| (gap, gap_id.as_str())),
+                        one_by_one(definition),
+                    )
+                })?
+            })
+            .await;
+        if let Ok(true) = written {
+            self.ran(entry, &Run::new(id, RunStatus::Skipped, Some(at)));
+        }
+    }
+
+    /// [`Self::make_up`] in a task of its own: the timer that asks for it can
+    /// be stopped at any point, a claim cannot.
+    async fn make_up_to(self: &Arc<Self>, entry: &Arc<Entry>, now: DateTime<Utc>) {
+        let keeper = self.clone();
+        let entry = entry.clone();
+        let _ = tokio::spawn(async move { keeper.make_up(&entry, now).await }).await;
+    }
+
+    /// Deals with the time until `now` this schedule was not kept: a run
+    /// nobody waits for any more was interrupted, and the fires that passed
+    /// were missed, or run once.
+    async fn make_up(self: &Arc<Self>, entry: &Arc<Entry>, now: DateTime<Utc>) {
+        let interrupted = self
+            .write_log(entry, true, |definition, log| {
+                let alive = lock(&entry.alive);
+                log.interrupted(|id| alive.contains(id), one_by_one(definition))
+            })
+            .await;
+        if interrupted.is_err() {
+            return;
+        }
+        let definition = entry.definition();
+        if !definition.enabled {
+            return;
+        }
+        // Fires on their way to be claimed are not missed.
+        let now = lock(&entry.due)
+            .first()
+            .map_or(now, |due| now.min(instant(due - 1)));
+        let Some(gap) = gap(&definition, &entry.log(), now) else {
+            return;
+        };
+        if definition.missed == Missed::RunOnce {
+            let keeper = self.clone();
+            let entry = entry.clone();
+            lock(&entry.due).insert(gap.last);
+            tokio::spawn(async move {
+                let _due = Due::new(&entry, gap.last);
+                let patience = keeper.patience.grace.to_std().unwrap_or_default();
+                target_is_there(keeper.bus.as_ref(), &definition, patience).await;
+                let _turn = entry.turn.lock().await;
+                let give_up = Utc::now() + keeper.patience.grace;
+                keeper.run(&entry, Cause::Late(gap.last), give_up).await;
+            });
+            return;
+        }
+        let id = new_id();
+        let written = self
+            .write_log(entry, true, |definition, log| {
+                entry
+                    .expects(definition, log, gap.last)
+                    .then(|| log.missed(gap, &id))?
+            })
+            .await;
+        if let Ok(true) = written {
+            let mut run = Run::new(id, RunStatus::Missed, Some(gap.first));
+            if gap.count > 1 {
+                run.count = Some(gap.count);
+                run.until = Some(gap.last);
+            }
+            self.ran(entry, &run);
+        }
+    }
+
+    // ── Runs ──────────────────────────────────────────────────────────────
+
+    /// Takes the fire, makes the call, and writes down how it went.
+    async fn run(self: &Arc<Self>, entry: &Arc<Entry>, cause: Cause, give_up: DateTime<Utc>) {
+        if let Claim::Taken(run) = self.claim(entry, &cause, give_up).await {
+            self.carry_out(entry, cause, run).await;
+        }
+    }
+
+    /// Writes down that the run starts, before it does. A claim State may
+    /// have written without saying so is tried again under the same id.
+    async fn claim(&self, entry: &Entry, cause: &Cause, give_up: DateTime<Utc>) -> Claim {
+        let definition = entry.definition();
+        let at = match cause {
+            Cause::OnTime(at) | Cause::Late(at) => Some(*at),
+            Cause::ByHand(_) => None,
+        };
+        let mut run = Run::new(new_id(), RunStatus::Running, at);
+        run.late = matches!(cause, Cause::Late(_));
+        run.session_id = chat_of(&definition);
+        let gap_id = new_id();
+        // Known before it is written: whoever makes up for lost time
+        // meanwhile must not take it for a run nobody waits for.
+        lock(&entry.alive).insert(run.id.clone());
+        let mut retry = Retry::new();
+        loop {
+            run.started_at = Some(now_ms());
+            let durable = claims_on_disk(&entry.definition());
+            let written = self
+                .write_log(entry, durable, |definition, log| {
+                    let Some(at) = at else {
+                        return log.claimed(&run, None, &gap_id);
+                    };
+                    if !entry.expects(definition, log, at) {
+                        return None;
+                    }
+                    // The fires between the last one dealt with and this one.
+                    let missed = gap(definition, log, instant(at - 1));
+                    log.claimed(&run, missed, &gap_id)
+                })
+                .await;
+            match written {
+                Ok(true) => {
+                    let claimed = entry.log().active.iter().find(|r| r.id == run.id).cloned();
+                    return Claim::Taken(claimed.unwrap_or(run));
+                }
+                Ok(false) => {
+                    lock(&entry.alive).remove(&run.id);
+                    return Claim::NotOurs;
+                }
+                Err(error) if Utc::now() >= give_up => {
+                    tracing::warn!(id = %entry.id, ?at, %error, "a fire was not run: State did not answer");
+                    lock(&entry.alive).remove(&run.id);
+                    return Claim::Missed;
+                }
+                Err(_) => retry.wait().await,
+            }
+        }
+    }
+
+    async fn carry_out(self: &Arc<Self>, entry: &Arc<Entry>, cause: Cause, mut run: Run) {
+        self.ran(entry, &run);
+        let definition = entry.definition();
+        let started = tokio::time::Instant::now();
+        let outcome = {
+            let authority = match &cause {
+                Cause::ByHand(Some(own)) => Some(own),
+                _ => definition.authority.as_ref(),
+            };
+            Firing {
+                definition: &definition,
+                authority,
+                run_id: &run.id,
+                scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
+            }
+            .run(self.bus.as_ref())
+            .await
+        };
+        run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        (run.status, run.error) = match outcome {
+            Outcome::Ok => (RunStatus::Ok, None),
+            Outcome::Failed(why) => (RunStatus::Failed, Some(why)),
+            Outcome::Blocked(why) => (RunStatus::Blocked, Some(why)),
+            Outcome::Interrupted(why) => (RunStatus::Interrupted, Some(why)),
+        };
+        // On its own: a queued fire does not wait for State to come back.
+        let keeper = self.clone();
+        let entry = entry.clone();
+        tokio::spawn(async move { keeper.settle(&entry, run).await });
+    }
+
+    /// Writes down how a run went, for as long as that takes.
+    async fn settle(&self, entry: &Entry, run: Run) {
+        let mut retry = Retry::new();
+        let durable = one_by_one(&entry.definition());
+        while self
+            .write_log(entry, durable, |definition, log| {
+                log.settled(&run, one_by_one(definition))
+            })
+            .await
+            .is_err()
+        {
+            retry.wait().await;
+        }
+        lock(&entry.alive).remove(&run.id);
+        self.ran(entry, &run);
+    }
+
+    // ── What a person, or an agent, asks for ──────────────────────────────
+
+    pub async fn create(self: &Arc<Self>, wanted: Wanted, created_by: String) -> Outcomes<Written> {
+        let definition = Definition::new(new_id(), wanted, created_by, Utc::now())?;
+        if self.store() != Store::Ready {
+            return Err(self.unavailable());
+        }
+        if self.entries().len() >= MAX_SCHEDULES {
+            return refuse(
+                codes::TOO_MANY_SCHEDULES,
+                format!("there are {MAX_SCHEDULES} saved schedules, the most one engine keeps"),
+            );
+        }
+        let value = serde_json::to_value(&definition).unwrap_or(Value::Null);
+        let _comes = self.membership.lock().await;
+        let written = self
+            .records
+            .swap(SCHEDULES, &definition.id, &Value::Null, &value, true)
+            .await;
+        let swap = match written {
+            Ok(swap) if swap.stored(&value) => swap,
+            Ok(_) => return Err(self.unavailable()),
+            Err(error) => {
+                self.lose(&error);
+                // It may have been written all the same, and would run after
+                // a restart although its maker was told it was not made.
+                let keeper = self.clone();
+                tokio::spawn(async move { keeper.erase(SCHEDULES, &definition.id, value).await });
+                return Err(self.unavailable());
+            }
+        };
+        self.note_durable(swap.durable);
+        let log = Log::of(&definition.id);
+        let entry = Entry::new(definition, value, log, Value::Null);
+        self.insert(entry.clone());
+        self.keep_time(&entry);
+        self.changed("created", Some(&entry.definition()));
+        Ok(Written {
+            kept: entry.kept(),
+            durable: swap.durable,
+        })
+    }
+
+    /// Takes `value` out of State, for as long as that takes.
+    async fn erase(&self, scope: &str, key: &str, value: Value) {
+        let mut retry = Retry::new();
+        while let Err(error) = self
+            .records
+            .swap(scope, key, &value, &Value::Null, true)
+            .await
+        {
+            tracing::debug!(%scope, %key, %error, "not erased yet");
+            retry.wait().await;
+        }
+    }
+
+    /// Writes the schedule `change` makes of the stored one. Everything about
+    /// it, whose authority it fires under included, is decided over what is
+    /// stored at that moment.
+    async fn edit(
+        self: &Arc<Self>,
+        id: &str,
+        what: &'static str,
+        sent: Option<&Authority>,
+        change: impl Fn(&Definition) -> Outcomes<Definition>,
+    ) -> Outcomes<Written> {
+        let entry = self.entry(id)?;
+        let _one_at_a_time = entry.editing.lock().await;
+        for _ in 0..SWAPS {
+            if entry.is_deleted() {
+                return not_found(id);
+            }
+            let (before, stored) = Entry::read(&entry.definition, |held| {
+                (held.value.clone(), held.stored.clone())
+            });
+            let next = change(&before)?;
+            let value = serde_json::to_value(&next).unwrap_or(Value::Null);
+            let written = self
+                .records
+                .swap(SCHEDULES, id, &stored, &value, true)
+                .await;
+            let swap = match written {
+                Ok(swap) => swap,
+                Err(error) => {
+                    self.lose(&error);
+                    let keeper = self.clone();
+                    let entry = entry.clone();
+                    tokio::spawn(async move { keeper.read_again(&entry).await });
+                    return Err(self.uncertain());
+                }
+            };
+            self.note_durable(swap.durable);
+            if !swap.stored(&value) {
+                if swap.current.is_null() {
+                    // State lost it: it keeps everything in memory, and
+                    // restarted.
+                    let before = Definition::clone(&before);
+                    Entry::write(&entry.definition, before, Value::Null);
+                } else {
+                    self.adopt(&entry, swap.current);
+                }
+                continue;
+            }
+            let kept_grant = next.authority.clone();
+            Entry::write(&entry.definition, next, value);
+            self.keep_time(&entry);
+            for replaced in [before.authority.as_ref(), sent].into_iter().flatten() {
+                if Some(replaced) != kept_grant.as_ref() {
+                    self.release(replaced);
+                }
+            }
+            self.changed(what, Some(&entry.definition()));
+            return Ok(Written {
+                kept: entry.kept(),
+                durable: swap.durable,
+            });
+        }
+        Err(self.unavailable())
+    }
+
+    /// Takes what State has for the schedule, in place of what this process
+    /// thought it had.
+    fn adopt(self: &Arc<Self>, entry: &Arc<Entry>, stored: Value) {
+        match serde_json::from_value::<Definition>(stored.clone()) {
+            Ok(definition) => {
+                Entry::write(&entry.definition, definition, stored);
+                self.keep_time(entry);
+            }
+            Err(error) => {
+                tracing::error!(id = %entry.id, %error, "a saved schedule cannot be read");
+            }
+        }
+    }
+
+    /// After a write whose answer was lost: what does State have? Only a
+    /// deletion leaves nothing there.
+    async fn read_again(self: &Arc<Self>, entry: &Arc<Entry>) {
+        let mut retry = Retry::new();
+        loop {
+            let goes = self.membership.lock().await;
+            let editing = entry.editing.lock().await;
+            if entry.is_deleted() {
+                return;
+            }
+            if let Ok(stored) = self.records.get(SCHEDULES, &entry.id).await {
+                let same = Entry::read(&entry.definition, |held| held.stored == stored);
+                let deleting = entry.deleting.swap(false, Ordering::SeqCst);
+                if stored.is_null() {
+                    if deleting {
+                        self.forget(entry);
+                    }
+                } else if !same {
+                    self.adopt(entry, stored);
+                    self.changed("updated", Some(&entry.definition()));
+                }
+                return;
+            }
+            drop(editing);
+            drop(goes);
+            retry.wait().await;
+        }
+    }
+
+    pub async fn update(
+        self: &Arc<Self>,
+        id: &str,
+        revision: Option<u64>,
+        wanted: Wanted,
+    ) -> Outcomes<Written> {
+        let sent = wanted.authority.clone().flatten();
+        self.edit(id, "updated", sent.as_ref(), |stored| {
+            if let Some(revision) = revision
+                && revision != stored.revision
+            {
+                return refuse(
+                    codes::REVISION_CONFLICT,
+                    format!(
+                        "the schedule changed meanwhile: it is at revision {}, not {revision}",
+                        stored.revision
+                    ),
+                );
+            }
+            stored.changed(wanted.clone(), Utc::now())
+        })
+        .await
+    }
+
+    pub async fn pause(self: &Arc<Self>, id: &str, sent: Option<Authority>) -> Outcomes<Written> {
+        self.edit(id, "paused", sent.as_ref(), |stored| {
+            Ok(stored.paused(Utc::now()))
+        })
+        .await
+    }
+
+    pub async fn resume(self: &Arc<Self>, id: &str, sent: Option<Authority>) -> Outcomes<Written> {
+        self.edit(id, "resumed", sent.as_ref(), |stored| {
+            let on = Wanted {
+                enabled: Some(true),
+                ..Wanted::default()
+            };
+            stored.changed(on, Utc::now())
+        })
+        .await
+    }
+
+    pub async fn delete(self: &Arc<Self>, id: &str) -> Outcomes<Kept> {
+        let entry = self.entry(id)?;
+        let _goes = self.membership.lock().await;
+        let _one_at_a_time = entry.editing.lock().await;
+        for _ in 0..SWAPS {
+            if entry.is_deleted() {
+                break;
+            }
+            let stored = Entry::read(&entry.definition, |held| held.stored.clone());
+            let swap = self
+                .records
+                .swap(SCHEDULES, id, &stored, &Value::Null, true)
+                .await
+                .map_err(|error| {
+                    self.lose(&error);
+                    entry.deleting.store(true, Ordering::SeqCst);
+                    let keeper = self.clone();
+                    let entry = entry.clone();
+                    tokio::spawn(async move { keeper.read_again(&entry).await });
+                    self.uncertain()
+                })?;
+            if !swap.swapped && !swap.current.is_null() {
+                self.adopt(&entry, swap.current);
+                continue;
+            }
+            let kept = entry.kept();
+            self.forget(&entry);
+            return Ok(kept);
+        }
+        not_found(id)
+    }
+
+    /// The schedule is gone from State: stops it, and clears what it left.
+    fn forget(self: &Arc<Self>, entry: &Arc<Entry>) {
+        entry.deleted.store(true, Ordering::SeqCst);
+        entry.stop();
+        self.entries
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&entry.id);
+        let definition = entry.definition();
+        if let Some(authority) = &definition.authority {
+            self.release(authority);
+        }
+        self.changed("deleted", Some(&definition));
+        let keeper = self.clone();
+        let entry = entry.clone();
+        tokio::spawn(async move {
+            let _last_write = entry.logging.lock().await;
+            let log = Entry::read(&entry.log, |held| held.stored.clone());
+            if !log.is_null() {
+                keeper.erase(RUNS, &entry.id, log).await;
+            }
+        });
+    }
+
+    /// Runs it now, whether or not it is enabled. Answers as soon as the run
+    /// is written down.
+    pub async fn run_now(
+        self: &Arc<Self>,
+        id: &str,
+        authority: Option<Authority>,
+    ) -> Outcomes<Run> {
+        let entry = self.entry(id)?;
+        if self.store() != Store::Ready {
+            return Err(self.unavailable());
+        }
+        let cause = Cause::ByHand(authority);
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let keeper = self.clone();
+        // On its own: the call that asked for it may end first.
+        tokio::spawn(async move {
+            let Ok(_turn) = entry.turn.try_lock() else {
+                let name = &entry.definition().name;
+                let _ = told.send(refuse(
+                    codes::ALREADY_RUNNING,
+                    format!("'{name}' is already running"),
+                ));
+                return;
+            };
+            match keeper.claim(&entry, &cause, Utc::now()).await {
+                Claim::Taken(run) => {
+                    let _ = told.send(Ok(run.clone()));
+                    keeper.carry_out(&entry, cause, run).await;
+                }
+                Claim::NotOurs | Claim::Missed => {
+                    let _ = told.send(Err(keeper.unavailable()));
+                }
+            }
+        });
+        answer.await.unwrap_or_else(|_| Err(self.unavailable()))
+    }
+
+    /// Tells the harness that no schedule carries this grant any more. Best
+    /// effort: one it never hears of only takes room there.
+    fn release(&self, authority: &Authority) {
+        let bus = self.bus.clone();
+        let request = json!({ "grant": authority.grant() });
+        tokio::spawn(async move {
+            for wait in [0, 5, 60] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let call =
+                    Outgoing::new(HARNESS_RELEASE_FN, request.clone(), Duration::from_secs(10));
+                match bus.call(call).await {
+                    Ok(_) => return,
+                    Err(error) => tracing::warn!(%error, "a schedule's grant was not released"),
+                }
+            }
+        });
+    }
+
+    // ── Events ────────────────────────────────────────────────────────────
+
+    fn ran(&self, entry: &Entry, run: &Run) {
+        self.bus.emit(
+            ON_RUN_FN,
+            json!({ "schedule_id": entry.id, "name": entry.definition().name, "run": run }),
+        );
+    }
+
+    /// An observer of `cron::on-tick`, which is a schedule too, came or went.
+    pub fn observer_changed(&self, id: &str, added: bool) {
+        let bus = self.bus.clone();
+        let change = if added { "created" } else { "deleted" };
+        let event = json!({ "change": change, "id": id });
+        tokio::spawn(async move {
+            // The engine lists it as it is now once this worker's hook for it
+            // has answered.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            bus.emit(ON_SCHEDULE_CHANGED_FN, event);
+        });
+    }
+
+    fn changed(&self, change: &'static str, definition: Option<&Definition>) {
+        let mut event = json!({ "change": change });
+        if let Some(definition) = definition {
+            event["id"] = json!(definition.id);
+            event["revision"] = json!(definition.revision);
+        }
+        self.bus.emit(ON_SCHEDULE_CHANGED_FN, event);
+    }
+}
+
+/// `Null` is a schedule that never ran. `None` when it cannot be read: a
+/// schedule whose cursor is unknown must not run.
+fn read_log(id: &str, stored: &Value) -> Option<Log> {
+    if stored.is_null() {
+        return Some(Log::of(id));
+    }
+    serde_json::from_value(stored.clone())
+        .inspect_err(|error| tracing::error!(%id, %error, "the runs of a schedule cannot be read"))
+        .ok()
+}
+
+/// Whether each run is kept, or counted by the hour.
+fn one_by_one(definition: &Definition) -> bool {
+    definition
+        .cadence()
+        .is_ok_and(|cadence| cadence.per_day() <= MAX_PER_DAY_ONE_BY_ONE)
+}
+
+/// Whether a claim waits for the disk. A schedule that fires many times a
+/// minute and skips what it missed does not need it: after a restart it only
+/// runs times still to come. State writes it within its save interval.
+fn claims_on_disk(definition: &Definition) -> bool {
+    one_by_one(definition) || definition.missed == Missed::RunOnce
+}
+
+/// The fires of `definition` up to `now` that `log` has not dealt with.
+fn gap(definition: &Definition, log: &Log, now: DateTime<Utc>) -> Option<Gap> {
+    let cadence = definition.cadence().ok()?;
+    let since = log
+        .last_scheduled_at
+        .unwrap_or(i64::MIN)
+        .max(definition.armed_at);
+    let until = definition
+        .expires_at
+        .map_or(now, |expires| now.min(instant(expires - 1)));
+    missed_between(&cadence, instant(since), until)
+}
+
+fn missed_between(cadence: &Cadence, since: DateTime<Utc>, until: DateTime<Utc>) -> Option<Gap> {
+    let first = cadence.next(since).filter(|first| *first <= until)?;
+    Some(Gap {
+        first: first.timestamp_millis(),
+        last: cadence
+            .last_in(since, until)
+            .unwrap_or(first)
+            .timestamp_millis(),
+        count: cadence.count(first, until + TimeDelta::milliseconds(1)),
+    })
+}
+
+/// Sleeps until the wall clock reads `at`; by how much it overslept.
+async fn sleep_until(at: DateTime<Utc>) -> TimeDelta {
+    loop {
+        let left = at - Utc::now();
+        let Ok(left) = left.to_std() else {
+            return -left;
+        };
+        tokio::time::sleep(left.min(LONGEST_SLEEP)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests;

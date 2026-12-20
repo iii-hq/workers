@@ -737,6 +737,7 @@ dependencies = [
  "clap",
  "cron",
  "iii-console-ui",
+ "iii-helpers",
  "iii-sdk",
  "schemars",
  "serde",
@@ -745,6 +746,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

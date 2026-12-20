@@ -53,6 +53,52 @@ pub struct Band {
     pub spans: Vec<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
+impl Fires {
+    /// Parts of one window, in order, as one: each fire if there are at most
+    /// `max` in all, else the stretches they fill.
+    pub fn join(parts: Vec<Self>, widest: Duration, max: usize) -> Self {
+        let count: u64 = parts
+            .iter()
+            .map(|part| match part {
+                Self::Each(each) => each.len() as u64,
+                Self::Band(band) => band.count,
+            })
+            .sum();
+        let listed = parts.iter().all(|part| matches!(part, Self::Each(_)));
+        if listed && count <= max as u64 {
+            return Self::Each(
+                parts
+                    .into_iter()
+                    .flat_map(|part| match part {
+                        Self::Each(each) => each,
+                        Self::Band(_) => Vec::new(),
+                    })
+                    .collect(),
+            );
+        }
+        let mut spans: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+        for part in parts {
+            let more = match part {
+                Self::Each(each) => each.into_iter().map(|fire| (fire, fire)).collect(),
+                Self::Band(band) => band.spans,
+            };
+            for (first, last) in more {
+                match spans.last_mut() {
+                    Some((_, end)) if first - *end <= widest => *end = last,
+                    _ => spans.push((first, last)),
+                }
+            }
+        }
+        Self::Band(Band { count, spans })
+    }
+}
+
+/// The widest gap inside a stretch of a window with more than `max` fires.
+pub fn widest_gap(from: DateTime<Utc>, to: DateTime<Utc>, max: usize) -> Duration {
+    let pieces = i64::try_from(max).unwrap_or(i64::MAX).max(1);
+    Duration::seconds(((to - from).num_seconds() / pieces).max(1))
+}
+
 impl Band {
     /// The time between two fires inside the spans, on average: exact for a
     /// regular expression.
@@ -183,9 +229,7 @@ impl Cadence {
         to: DateTime<Utc>,
         max: usize,
     ) -> Band {
-        let window = (to - from).num_seconds();
-        let pieces = i64::try_from(max).unwrap_or(i64::MAX).max(1);
-        let widest = Duration::seconds((window / pieces).max(1));
+        let widest = widest_gap(from, to, max);
         let end = to - Duration::milliseconds(1);
         let mut spans = Vec::new();
         let mut start = Some(first);
@@ -204,7 +248,7 @@ impl Cadence {
     }
 
     /// The last fire in `(after, until]`.
-    fn last_in(&self, after: DateTime<Utc>, until: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn last_in(&self, after: DateTime<Utc>, until: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let within = |at: DateTime<Utc>| self.next(at).filter(|fire| *fire <= until);
         let mut last = within(after)?;
         // Nothing fires in (beyond, until].

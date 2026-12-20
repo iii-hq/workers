@@ -99,13 +99,16 @@ pub struct ListResponse {
     pub schedules: Vec<ScheduleRow>,
 }
 
-/// Whether this worker keeps schedules of its own.
+/// Whether schedules can be saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Store {
-    /// It keeps none: every schedule belongs to the worker or the chat that
-    /// made it.
+    /// The state worker is not on this engine, so none can be saved: every
+    /// schedule belongs to the worker or the chat that made it.
     None,
+    /// The state worker has not answered yet, or stopped answering.
+    Starting,
+    Ready,
 }
 
 /// Where a schedule comes from, which is also who makes it exist again after

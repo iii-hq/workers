@@ -1,0 +1,684 @@
+//! A saved schedule: what a person, or an agent, asked for.
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::cadence::Cadence;
+use crate::on_tick::codes::INVALID_CRON_EXPRESSION;
+use crate::schedules::codes::INVALID_TIMEZONE;
+use crate::zone;
+
+/// How long a run may take when nothing says otherwise.
+const DEFAULT_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+/// An agent's turn takes longer than a function.
+const DEFAULT_AGENT_TIMEOUT_MS: u64 = 60 * 60 * 1000;
+const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_NAME: usize = 120;
+/// State writes every schedule each time one changes.
+const MAX_BYTES: usize = 64 * 1024;
+
+/// The functions that make a target run later. As a schedule's target they
+/// would get around the check the harness makes of an agent's call.
+const NOT_TARGETS: [&str; 4] = [
+    "cron::schedules::create",
+    "cron::schedules::update",
+    "cron::schedules::resume",
+    "cron::schedules::run",
+];
+
+pub mod codes {
+    /// The target is one a schedule may not have.
+    pub const INVALID_TARGET: &str = "INVALID_TARGET";
+    /// Another field is missing, too long or out of range.
+    pub const INVALID_SCHEDULE: &str = "INVALID_SCHEDULE";
+}
+
+/// Why a schedule is refused: a code and a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub message: String,
+}
+
+fn refuse<T>(code: &'static str, message: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal {
+        code,
+        message: message.into(),
+    })
+}
+
+/// What each run does.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Work {
+    /// Sends a message to an agent.
+    Agent { agent: AgentWork },
+    /// Calls a function and waits for its answer.
+    Function(FunctionWork),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FunctionWork {
+    pub function_id: String,
+    /// The engine namespace of the function, when it is not this worker's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// What the function is called with. Default `{}`.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub input: Value,
+}
+
+/// By its fields, so that what is wrong in one is what the error says.
+impl<'de> Deserialize<'de> for Work {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Agent {
+            agent: AgentWork,
+        }
+        let fields = Value::deserialize(deserializer)?;
+        let work = if fields.get("agent").is_some() {
+            Agent::deserialize(fields).map(|Agent { agent }| Self::Agent { agent })
+        } else {
+            FunctionWork::deserialize(fields).map(Self::Function)
+        };
+        work.map_err(|error| serde::de::Error::custom(format!("target: {error}")))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWork {
+    pub prompt: String,
+    /// The chat that gets the prompt. Without one, the schedule has a chat of
+    /// its own, made by its first run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The agent profile of a new chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The model. A new chat needs one, or a profile that names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// What to do about fires that passed while nothing could run them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Missed {
+    /// Nothing: the history says how many there were.
+    #[default]
+    Skip,
+    /// Run once on return, however many there were.
+    RunOnce,
+}
+
+/// What to do about a fire while a run is still in progress.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Overlap {
+    /// Nothing: the history says it was skipped.
+    #[default]
+    Skip,
+    /// It waits for its turn.
+    Queue,
+}
+
+/// Who checks what the schedule may call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum Authority {
+    /// An agent made it: the harness checks each fire against `grant`.
+    Harness { grant: String },
+}
+
+impl Authority {
+    pub fn grant(&self) -> &str {
+        let Self::Harness { grant } = self;
+        grant
+    }
+}
+
+/// A schedule as it is stored. Unknown fields are a newer worker's: such a
+/// record is left alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub id: String,
+    pub name: String,
+    pub revision: u64,
+    pub expression: String,
+    pub timezone: String,
+    pub target: Work,
+    pub enabled: bool,
+    pub missed: Missed,
+    pub overlap: Overlap,
+    pub timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fires: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<Authority>,
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Since when its fires count: when it was made, resumed, or last given
+    /// other times. Nothing before it was missed.
+    pub armed_at: i64,
+}
+
+/// The fields of a schedule as they are asked for, for a new one or over one
+/// that exists.
+#[derive(Debug, Clone, Default)]
+pub struct Wanted {
+    pub name: Option<String>,
+    pub expression: Option<String>,
+    pub timezone: Option<String>,
+    pub target: Option<Work>,
+    pub enabled: Option<bool>,
+    pub missed: Option<Missed>,
+    pub overlap: Option<Overlap>,
+    pub timeout_ms: Option<u64>,
+    /// `Some(None)` takes the limit away.
+    pub max_fires: Option<Option<u64>>,
+    pub expires_at: Option<Option<i64>>,
+    /// `None` says nothing about it, `Some(None)` drops the one it has.
+    pub authority: Option<Option<Authority>>,
+}
+
+impl Definition {
+    /// A new schedule, checked.
+    pub fn new(
+        id: String,
+        wanted: Wanted,
+        created_by: String,
+        now: DateTime<Utc>,
+    ) -> Result<Self, Refusal> {
+        let (Some(name), Some(expression), Some(target)) =
+            (wanted.name, wanted.expression, wanted.target)
+        else {
+            return refuse(
+                codes::INVALID_SCHEDULE,
+                "a schedule needs a name, an expression and a target",
+            );
+        };
+        let default_timeout = match target {
+            Work::Agent { .. } => DEFAULT_AGENT_TIMEOUT_MS,
+            Work::Function(_) => DEFAULT_TIMEOUT_MS,
+        };
+        let now_ms = now.timestamp_millis();
+        let mut definition = Self {
+            id,
+            name,
+            revision: 1,
+            expression,
+            timezone: wanted.timezone.unwrap_or_else(|| "UTC".to_string()),
+            target,
+            enabled: wanted.enabled.unwrap_or(true),
+            missed: wanted.missed.unwrap_or_default(),
+            overlap: wanted.overlap.unwrap_or_default(),
+            timeout_ms: wanted.timeout_ms.unwrap_or(default_timeout),
+            max_fires: wanted.max_fires.flatten(),
+            expires_at: wanted.expires_at.flatten(),
+            authority: wanted.authority.flatten(),
+            created_by,
+            created_at: now_ms,
+            updated_at: now_ms,
+            armed_at: now_ms,
+        };
+        definition.tidy();
+        definition.check()?;
+        definition.check_future(now)?;
+        Ok(definition)
+    }
+
+    /// The schedule with `wanted` over it and the next revision.
+    ///
+    /// Its authority follows its target: whoever chooses what it calls is
+    /// who its fires answer for. A change to anything else keeps the
+    /// authority it has, so an agent that only moves the hour does not free
+    /// its schedule from the check, and one that resumes a person's does not
+    /// take it.
+    fn with(&self, wanted: Wanted, now: DateTime<Utc>) -> Self {
+        let mut next = Self {
+            name: wanted.name.unwrap_or_else(|| self.name.clone()),
+            revision: self.revision + 1,
+            expression: wanted.expression.unwrap_or_else(|| self.expression.clone()),
+            timezone: wanted.timezone.unwrap_or_else(|| self.timezone.clone()),
+            target: wanted.target.unwrap_or_else(|| self.target.clone()),
+            enabled: wanted.enabled.unwrap_or(self.enabled),
+            missed: wanted.missed.unwrap_or(self.missed),
+            overlap: wanted.overlap.unwrap_or(self.overlap),
+            timeout_ms: wanted.timeout_ms.unwrap_or(self.timeout_ms),
+            max_fires: wanted.max_fires.unwrap_or(self.max_fires),
+            expires_at: wanted.expires_at.unwrap_or(self.expires_at),
+            updated_at: now.timestamp_millis(),
+            ..self.clone()
+        };
+        next.tidy();
+        next.authority = match wanted.authority {
+            Some(None) => None,
+            _ if next.target == self.target => self.authority.clone(),
+            sent => sent.flatten(),
+        };
+        let other_times = next.expression != self.expression || next.timezone != self.timezone;
+        if other_times || (next.enabled && !self.enabled) {
+            next.armed_at = next.updated_at;
+        }
+        next
+    }
+
+    /// [`Self::with`], checked.
+    pub fn changed(&self, wanted: Wanted, now: DateTime<Utc>) -> Result<Self, Refusal> {
+        let next = self.with(wanted, now);
+        next.check()?;
+        // One that is over may still be renamed.
+        if next.armed_at != self.armed_at {
+            next.check_future(now)?;
+        }
+        Ok(next)
+    }
+
+    /// The schedule, paused: also when it has no fire to come.
+    pub fn paused(&self, now: DateTime<Utc>) -> Self {
+        let off = Wanted {
+            enabled: Some(false),
+            ..Wanted::default()
+        };
+        self.with(off, now)
+    }
+
+    fn tidy(&mut self) {
+        self.name = self.name.trim().to_string();
+        self.expression = self.expression.trim().to_string();
+        if let Work::Function(target) = &mut self.target {
+            if target.input.is_null() {
+                target.input = json!({});
+            }
+            target.namespace = target
+                .namespace
+                .take()
+                .filter(|namespace| !namespace.trim().is_empty());
+        }
+    }
+
+    fn check_future(&self, now: DateTime<Utc>) -> Result<(), Refusal> {
+        if self.cadence()?.next(now).is_none() {
+            return refuse(
+                INVALID_CRON_EXPRESSION,
+                format!("cron expression '{}' has no future fire", self.expression),
+            );
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        if self.name.is_empty() || self.name.chars().count() > MAX_NAME {
+            return refuse(
+                codes::INVALID_SCHEDULE,
+                format!("the name must have 1 to {MAX_NAME} characters"),
+            );
+        }
+        self.cadence()?;
+        self.check_target()?;
+        if self.timeout_ms < 1000 || self.timeout_ms > MAX_TIMEOUT_MS {
+            return refuse(
+                codes::INVALID_SCHEDULE,
+                "timeout_ms must be from 1000 (a second) to 86400000 (a day)",
+            );
+        }
+        if self.max_fires == Some(0) {
+            return refuse(codes::INVALID_SCHEDULE, "max_fires must be at least 1");
+        }
+        let bytes = serde_json::to_vec(self).map_or(usize::MAX, |bytes| bytes.len());
+        if bytes > MAX_BYTES {
+            return refuse(
+                codes::INVALID_SCHEDULE,
+                "the schedule is too large: keep its input under 64 KB, and a larger one in \
+                 storage or State",
+            );
+        }
+        Ok(())
+    }
+
+    fn check_target(&self) -> Result<(), Refusal> {
+        match &self.target {
+            Work::Function(target) => {
+                let function_id = target.function_id.trim();
+                if function_id.is_empty() || function_id != target.function_id {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.function_id must name the function to call",
+                    );
+                }
+                if let Some(named) = NOT_TARGETS
+                    .iter()
+                    .find(|named| is_named(function_id, named))
+                {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        format!("a schedule cannot call {named}: call it yourself"),
+                    );
+                }
+            }
+            Work::Agent { agent } => {
+                if self.authority.is_some() {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "only a person's schedule starts an agent: an agent's calls a function",
+                    );
+                }
+                if agent.prompt.trim().is_empty() {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.agent.prompt must say what the agent should do",
+                    );
+                }
+                if agent.session_id.is_none() && agent.model.is_none() && agent.profile.is_none() {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "a new chat needs target.agent.model, or a profile that names one",
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// When it fires.
+    pub fn cadence(&self) -> Result<Cadence, Refusal> {
+        let Some(tz) = zone::parse(&self.timezone) else {
+            return refuse(
+                INVALID_TIMEZONE,
+                format!(
+                    "'{}' is not an IANA timezone name, such as America/Sao_Paulo",
+                    self.timezone
+                ),
+            );
+        };
+        Cadence::parse(&self.expression, tz)
+            .or_else(|error| refuse(INVALID_CRON_EXPRESSION, error.to_string()))
+    }
+
+    pub fn timezone(&self) -> Tz {
+        zone::parse(&self.timezone).unwrap_or(Tz::UTC)
+    }
+}
+
+/// Whether `function_id` is `named`, or it under a machine's prefix
+/// (`laptop::cron::schedules::run`).
+fn is_named(function_id: &str, named: &str) -> bool {
+    function_id
+        .strip_suffix(named)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("::"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cadence::tests::utc;
+
+    fn now() -> DateTime<Utc> {
+        utc(2026, 12, 20, 14, 26, 48)
+    }
+
+    fn function(input: Value) -> Work {
+        Work::Function(FunctionWork {
+            function_id: "acme::sync".to_string(),
+            namespace: None,
+            input,
+        })
+    }
+
+    fn wanted() -> Wanted {
+        Wanted {
+            name: Some("  Sync the orders ".to_string()),
+            expression: Some(" 0 0 9 * * Mon-Fri ".to_string()),
+            target: Some(function(Value::Null)),
+            ..Wanted::default()
+        }
+    }
+
+    fn made(wanted: Wanted) -> Result<Definition, Refusal> {
+        Definition::new("s1".to_string(), wanted, "Acme".to_string(), now())
+    }
+
+    fn code(refused: Result<Definition, Refusal>) -> &'static str {
+        refused.expect_err("a refusal").code
+    }
+
+    #[test]
+    fn a_new_one_is_tidied_and_given_its_defaults() {
+        let definition = made(wanted()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&definition).unwrap(),
+            json!({
+                "id": "s1",
+                "name": "Sync the orders",
+                "revision": 1,
+                "expression": "0 0 9 * * Mon-Fri",
+                "timezone": "UTC",
+                "target": { "function_id": "acme::sync", "input": {} },
+                "enabled": true,
+                "missed": "skip",
+                "overlap": "skip",
+                "timeout_ms": 600_000,
+                "created_by": "Acme",
+                "created_at": now().timestamp_millis(),
+                "updated_at": now().timestamp_millis(),
+                "armed_at": now().timestamp_millis(),
+            })
+        );
+        let read: Definition =
+            serde_json::from_value(serde_json::to_value(&definition).unwrap()).unwrap();
+        assert_eq!(read, definition);
+    }
+
+    #[test]
+    fn a_target_says_what_is_wrong_with_it() {
+        let work = |target: Value| serde_json::from_value::<Work>(target);
+        let agent = work(json!({ "agent": { "prompt": "Look at the failed runs" } })).unwrap();
+        assert!(matches!(agent, Work::Agent { .. }));
+        for (target, why) in [
+            (json!({ "agent": { "promt": "x" } }), "promt"),
+            (json!({ "agent": { "prompt": "x" }, "input": {} }), "input"),
+            (json!({ "input": {} }), "function_id"),
+            (json!({ "function_id": "a", "payload": {} }), "payload"),
+            (json!("acme::sync"), "target"),
+        ] {
+            let error = work(target).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_run_is_refused() {
+        let with = |change: fn(&mut Wanted)| {
+            let mut wanted = wanted();
+            change(&mut wanted);
+            made(wanted)
+        };
+        type Change = fn(&mut Wanted);
+        let refusals: [(Change, &str); 12] = [
+            (|w| w.name = Some("  ".into()), "INVALID_SCHEDULE"),
+            (|w| w.name = Some("x".repeat(121)), "INVALID_SCHEDULE"),
+            (|w| w.name = None, "INVALID_SCHEDULE"),
+            (
+                |w| w.expression = Some("0 9 * * *".into()),
+                "INVALID_CRON_EXPRESSION",
+            ),
+            (
+                |w| w.expression = Some("0 0 0 1 1 * 2025".into()),
+                "INVALID_CRON_EXPRESSION",
+            ),
+            (
+                |w| w.timezone = Some("Mars/Olympus".into()),
+                "INVALID_TIMEZONE",
+            ),
+            (|w| w.timeout_ms = Some(999), "INVALID_SCHEDULE"),
+            (|w| w.timeout_ms = Some(86_400_001), "INVALID_SCHEDULE"),
+            (|w| w.max_fires = Some(Some(0)), "INVALID_SCHEDULE"),
+            (
+                |w| w.target = Some(function(json!("x".repeat(70_000)))),
+                "INVALID_SCHEDULE",
+            ),
+            (
+                |w| {
+                    w.target = Some(Work::Function(FunctionWork {
+                        function_id: " acme::sync".into(),
+                        namespace: None,
+                        input: Value::Null,
+                    }));
+                },
+                "INVALID_TARGET",
+            ),
+            (
+                |w| {
+                    w.target = Some(Work::Agent {
+                        agent: AgentWork {
+                            prompt: "Look at the failed runs".into(),
+                            session_id: None,
+                            profile: None,
+                            model: None,
+                        },
+                    });
+                },
+                "INVALID_TARGET",
+            ),
+        ];
+        for (at, (change, expected)) in refusals.into_iter().enumerate() {
+            assert_eq!(code(with(change)), expected, "refusal {at}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_cannot_make_change_or_run_another() {
+        let calling = |function_id: String| {
+            made(Wanted {
+                target: Some(Work::Function(FunctionWork {
+                    function_id,
+                    namespace: Some("elsewhere".to_string()),
+                    input: Value::Null,
+                })),
+                ..wanted()
+            })
+        };
+        for name in ["create", "update", "resume", "run"] {
+            let id = format!("cron::schedules::{name}");
+            assert_eq!(code(calling(id.clone())), "INVALID_TARGET");
+            assert_eq!(code(calling(format!("laptop::{id}"))), "INVALID_TARGET");
+            assert!(
+                calling(format!("my{id}")).is_ok(),
+                "another function's name"
+            );
+        }
+        assert!(calling("cron::schedules::pause".to_string()).is_ok());
+    }
+
+    #[test]
+    fn only_a_persons_schedule_starts_an_agent() {
+        let by = |authority: Option<Authority>| {
+            made(Wanted {
+                target: Some(Work::Agent {
+                    agent: AgentWork {
+                        prompt: "Look at the failed runs".to_string(),
+                        session_id: None,
+                        profile: None,
+                        model: Some("acme/small".to_string()),
+                    },
+                }),
+                authority: Some(authority),
+                ..wanted()
+            })
+        };
+        assert_eq!(by(None).unwrap().timeout_ms, 3_600_000);
+        let grant = Authority::Harness {
+            grant: "g".to_string(),
+        };
+        assert_eq!(code(by(Some(grant))), "INVALID_TARGET");
+    }
+
+    #[test]
+    fn its_fires_count_from_when_it_was_made_resumed_or_given_other_times() {
+        let definition = made(wanted()).unwrap();
+        let later = now() + chrono::TimeDelta::days(1);
+        let armed = |change: Wanted| {
+            let next = definition.changed(change, later).unwrap();
+            assert_eq!(
+                (next.revision, next.updated_at),
+                (2, later.timestamp_millis())
+            );
+            next.armed_at == later.timestamp_millis()
+        };
+        assert!(!armed(Wanted {
+            name: Some("Orders".to_string()),
+            expression: Some("0 0 9 * * Mon-Fri".to_string()),
+            enabled: Some(true),
+            ..Wanted::default()
+        }));
+        assert!(armed(Wanted {
+            expression: Some("0 0 10 * * Mon-Fri".to_string()),
+            ..Wanted::default()
+        }));
+        assert!(armed(Wanted {
+            timezone: Some("America/Sao_Paulo".to_string()),
+            ..Wanted::default()
+        }));
+        let paused = definition.paused(later);
+        assert!(!paused.enabled && paused.armed_at == definition.armed_at);
+        let on = Wanted {
+            enabled: Some(true),
+            ..Wanted::default()
+        };
+        let resumed = paused.changed(on, later).unwrap();
+        assert!(resumed.enabled && resumed.armed_at == later.timestamp_millis());
+    }
+
+    #[test]
+    fn one_that_is_over_can_be_renamed_and_paused_but_not_resumed() {
+        let once = made(Wanted {
+            expression: Some("0 0 16 24 12 * 2026".to_string()),
+            ..wanted()
+        })
+        .unwrap();
+        let after = utc(2027, 1, 5, 0, 0, 0);
+        let rename = Wanted {
+            name: Some("Was once".to_string()),
+            ..Wanted::default()
+        };
+        assert_eq!(once.changed(rename, after).unwrap().name, "Was once");
+        let paused = once.paused(after);
+        let on = Wanted {
+            enabled: Some(true),
+            ..Wanted::default()
+        };
+        assert_eq!(code(paused.changed(on, after)), "INVALID_CRON_EXPRESSION");
+    }
+
+    #[test]
+    fn a_limit_goes_only_when_it_is_taken_away() {
+        let limited = made(Wanted {
+            max_fires: Some(Some(5)),
+            expires_at: Some(Some(now().timestamp_millis() + 1)),
+            ..wanted()
+        })
+        .unwrap();
+        let same = limited.changed(Wanted::default(), now()).unwrap();
+        assert_eq!(
+            (same.max_fires, same.expires_at),
+            (Some(5), limited.expires_at)
+        );
+        let free = Wanted {
+            max_fires: Some(None),
+            expires_at: Some(None),
+            ..Wanted::default()
+        };
+        let free = limited.changed(free, now()).unwrap();
+        assert_eq!((free.max_fires, free.expires_at), (None, None));
+    }
+}
