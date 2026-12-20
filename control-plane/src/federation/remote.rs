@@ -31,6 +31,8 @@ pub(super) struct Outcome {
     pub(super) activity_id: Option<String>,
     /// The provider's own words, kept with the audit row.
     pub(super) detail: Option<String>,
+    /// The kind the audit row carries when it is not the command's (`chat.<op>`).
+    pub(super) audit_kind: Option<String>,
 }
 
 pub(super) fn refused(reason: &str) -> Outcome {
@@ -40,6 +42,7 @@ pub(super) fn refused(reason: &str) -> Outcome {
         result: None,
         activity_id: None,
         detail: None,
+        audit_kind: None,
     }
 }
 
@@ -54,6 +57,7 @@ fn refused_with(code: &str, message: &str) -> Outcome {
         result: None,
         activity_id: None,
         detail: Some(text),
+        audit_kind: None,
     }
 }
 
@@ -71,23 +75,25 @@ pub(crate) fn provider_refusal(message: &str) -> Option<(&'static str, &str)> {
     })
 }
 
-fn failed(reason: &str) -> Outcome {
+pub(super) fn failed(reason: &str) -> Outcome {
     Outcome {
         status: "failed",
         reason: Some(reason.into()),
         result: None,
         activity_id: None,
         detail: None,
+        audit_kind: None,
     }
 }
 
-fn completed(result: Value) -> Outcome {
+pub(super) fn completed(result: Value) -> Outcome {
     Outcome {
         status: "completed",
         reason: None,
         result: Some(result),
         activity_id: None,
         detail: None,
+        audit_kind: None,
     }
 }
 
@@ -195,7 +201,7 @@ fn record(ctx: &Ctx, command: &Command, target: &str, outcome: &Outcome) {
                (id, kind, target, issued_by, issued_at, expires_at, status, reason, received_at, finished_at, activity_id, detail)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11)",
             params![
-                command.id, command.kind, target, command.platform, command.issued_at,
+                command.id, outcome.audit_kind.as_deref().unwrap_or(&command.kind), target, command.platform, command.issued_at,
                 command.expires_at, outcome.status, outcome.reason, now, outcome.activity_id, outcome.detail
             ],
         )
@@ -585,5 +591,6 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
         result: Some(json!({ "state": "started", "activity_id": activity })),
         activity_id: Some(activity),
         detail: None,
+        audit_kind: None,
     }
 }

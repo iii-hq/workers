@@ -743,6 +743,31 @@ pub async fn respond_as(
                 .ok_or_else(|| remote("not_found", "the activity is gone"))?;
             Ok(json!({ "status": "inspect", "explain": explain }))
         }
+        ("action_required", "review")
+            if request
+                .item_id
+                .starts_with(crate::federation::chat::KEY_ITEM_PREFIX) =>
+        {
+            let key = request
+                .item_id
+                .trim_start_matches(crate::federation::chat::KEY_ITEM_PREFIX);
+            let shown = crate::federation::chat::review_key(&ctx.store, key)
+                .ok_or_else(|| remote("not_found", "no such browser key"))?;
+            Ok(json!({ "status": "inspect", "key": shown }))
+        }
+        ("action_required", "block")
+            if request
+                .item_id
+                .starts_with(crate::federation::chat::KEY_ITEM_PREFIX) =>
+        {
+            // A browser's chat key that arrived from iii cloud: the person says no (company view §3.1).
+            let key = request
+                .item_id
+                .trim_start_matches(crate::federation::chat::KEY_ITEM_PREFIX);
+            crate::federation::chat::set_blocked(ctx, key, true).await?;
+            close_and_tell(ctx, &request.item_id, &by, "resolved").await;
+            Ok(json!({ "status": "completed" }))
+        }
         (_, "dismiss") => {
             close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
             Ok(json!({ "status": "completed" }))

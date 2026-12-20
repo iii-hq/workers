@@ -72,6 +72,7 @@ fn machine(ctx: &Ctx, grants: &Grants) -> Value {
             super::Control::RespondAndControl => "respond_and_control",
         },
         "accept_work": grants.accept_work,
+        "chat": grants.chat,
         "fleet_budgets": grants.fleet_budgets,
         "history_sync": grants.history_sync,
         "public_key": super::seal::public_key(&ctx.store),

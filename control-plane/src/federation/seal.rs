@@ -11,11 +11,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;
-use hpke::{Deserializable, Kem, OpModeR, Serializable, single_shot_open};
+use hpke::{
+    Deserializable, Kem, OpModeR, OpModeS, Serializable, single_shot_open, single_shot_seal,
+};
 
 use crate::store::{Result, Store};
 
 pub const INFO: &[u8] = b"iii-fleet-work-v1";
+/// The chat (§3.2) uses the same suite in auth mode (RFC 9180 §5.1.3), under an `info` of its own,
+/// so a chat cipher never opens as work and work never opens as chat.
+pub const CHAT_INFO: &[u8] = b"iii-fleet-chat-v1";
 /// The most the sealed input may weigh once opened.
 pub const MAX_INPUT: usize = 64 * 1024;
 const SECRET: &str = "machine_secret_key";
@@ -48,6 +53,161 @@ pub fn public_key(store: &Store) -> Option<String> {
 /// The aad of §7.11.
 pub fn aad(work_id: &str, machine_id: &str, kind: &str) -> String {
     format!("{work_id}:{machine_id}:{kind}")
+}
+
+/// The aad of a request the browser sealed (§3.2).
+pub fn chat_request_aad(msg_id: &str, machine_id: &str, key_id: &str) -> String {
+    format!("chat:{msg_id}:{machine_id}:{key_id}")
+}
+
+/// The aad of a frame the machine sealed (§3.2).
+pub fn chat_frame_aad(frame_id: &str, machine_id: &str, key_id: &str) -> String {
+    format!("frame:{frame_id}:{machine_id}:{key_id}")
+}
+
+/// Why a seal was not made.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SealError {
+    /// A key is not a key (encoding, size).
+    Malformed,
+    /// The plaintext passes [`MAX_INPUT`].
+    TooLarge,
+    /// The cipher failed.
+    Failed,
+}
+
+/// Seals `plaintext` for `recipient_public` in auth mode, proving `sender_secret`/`sender_public`
+/// (all base64url). Returns `(enc, ct)` in base64url.
+pub fn seal_auth(
+    sender_secret_b64: &str,
+    sender_public_b64: &str,
+    recipient_public_b64: &str,
+    plaintext: &[u8],
+    aad: &str,
+    info: &[u8],
+) -> std::result::Result<(String, String), SealError> {
+    if plaintext.len() > MAX_INPUT {
+        return Err(SealError::TooLarge);
+    }
+    let decode = |text: &str| B64.decode(text).map_err(|_| SealError::Malformed);
+    let secret = <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&decode(sender_secret_b64)?)
+        .map_err(|_| SealError::Malformed)?;
+    let public = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&decode(sender_public_b64)?)
+        .map_err(|_| SealError::Malformed)?;
+    let recipient =
+        <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&decode(recipient_public_b64)?)
+            .map_err(|_| SealError::Malformed)?;
+    let (encapped, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+        &OpModeS::Auth((secret, public)),
+        &recipient,
+        info,
+        plaintext,
+        aad.as_bytes(),
+    )
+    .map_err(|_| SealError::Failed)?;
+    Ok((B64.encode(encapped.to_bytes()), B64.encode(ct)))
+}
+
+/// Opens, in auth mode, what `sender_public` (base64url) sealed for the holder of `secret`.
+pub fn open_auth(
+    secret_b64: &str,
+    sender_public_b64: &str,
+    enc_b64: &str,
+    ct_b64: &str,
+    aad: &str,
+    info: &[u8],
+) -> std::result::Result<Vec<u8>, OpenError> {
+    let decode = |text: &str| B64.decode(text).map_err(|_| OpenError::Malformed);
+    let secret = <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&decode(secret_b64)?)
+        .map_err(|_| OpenError::Malformed)?;
+    let sender = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&decode(sender_public_b64)?)
+        .map_err(|_| OpenError::Malformed)?;
+    let encapped = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(&decode(enc_b64)?)
+        .map_err(|_| OpenError::Malformed)?;
+    let ct = decode(ct_b64)?;
+    if ct.len() > MAX_INPUT + 16 {
+        return Err(OpenError::Malformed);
+    }
+    single_shot_open::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+        &OpModeR::Auth(sender),
+        &secret,
+        &encapped,
+        info,
+        &ct,
+        aad.as_bytes(),
+    )
+    .map_err(|_| OpenError::Refused)
+}
+
+/// Opens a chat request this machine's browser key sealed (§3.2).
+pub fn open_chat_request(
+    store: &Store,
+    browser_public: &str,
+    (msg_id, machine_id, key_id): (&str, &str, &str),
+    enc: &str,
+    ct: &str,
+) -> std::result::Result<Vec<u8>, OpenError> {
+    let secret = store
+        .setting(SECRET)
+        .ok()
+        .flatten()
+        .ok_or(OpenError::Refused)?;
+    open_auth(
+        &secret,
+        browser_public,
+        enc,
+        ct,
+        &chat_request_aad(msg_id, machine_id, key_id),
+        CHAT_INFO,
+    )
+}
+
+/// Seals a chat frame for a browser's key, proving this machine's key (§3.2).
+pub fn seal_chat_frame(
+    store: &Store,
+    browser_public: &str,
+    (frame_id, machine_id, key_id): (&str, &str, &str),
+    plaintext: &[u8],
+) -> std::result::Result<(String, String), SealError> {
+    let (Some(secret), Some(public)) = (
+        store.setting(SECRET).ok().flatten(),
+        store.setting(PUBLIC).ok().flatten(),
+    ) else {
+        return Err(SealError::Failed);
+    };
+    seal_auth(
+        &secret,
+        &public,
+        browser_public,
+        plaintext,
+        &chat_frame_aad(frame_id, machine_id, key_id),
+        CHAT_INFO,
+    )
+}
+
+/// The fingerprint a person compares between two screens: the first 8 bytes of SHA-256 over the
+/// raw 32-byte public key, lowercase hex, in four groups of four separated by spaces.
+pub fn fingerprint(public_key_b64: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let raw = B64.decode(public_key_b64).ok().filter(|b| b.len() == 32)?;
+    let hex: String = Sha256::digest(&raw)[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(
+        hex.as_bytes()
+            .chunks(4)
+            .map(|c| String::from_utf8_lossy(c).into_owned())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// Whether `text` is a base64url X25519 public key.
+pub fn is_public_key(text: &str) -> bool {
+    B64.decode(text).ok().is_some_and(|bytes| {
+        <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&bytes).is_ok() && bytes.len() == 32
+    })
 }
 
 /// Opens `enc`/`ct` with the secret key (base64url) for the given aad.
@@ -98,7 +258,6 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hpke::{OpModeS, single_shot_seal};
     use serde_json::Value;
 
     fn fixture(name: &str) -> Value {
@@ -211,5 +370,170 @@ mod tests {
         )
         .unwrap();
         assert_eq!(opened, b"{\"command\":\"ls\"}");
+    }
+
+    #[test]
+    fn the_rfc_9180_auth_mode_vector_opens() {
+        let v = fixture("hpke-auth-x25519-sha256-aes256gcm.json");
+        assert_eq!(v["mode"], 2);
+        let first = &v["encryptions"][0];
+        // Only the first encryption is under the sequence 0 the single-shot API uses.
+        assert_eq!(first["nonce"], v["base_nonce"]);
+        let secret = B64.encode(hex(v["skRm"].as_str().unwrap()));
+        let enc = B64.encode(hex(v["enc"].as_str().unwrap()));
+        let ct = B64.encode(hex(first["ct"].as_str().unwrap()));
+        let aad = String::from_utf8(hex(first["aad"].as_str().unwrap())).unwrap();
+        let info = hex(v["info"].as_str().unwrap());
+        let opened = open_auth(
+            &secret,
+            &B64.encode(hex(v["pkSm"].as_str().unwrap())),
+            &enc,
+            &ct,
+            &aad,
+            &info,
+        )
+        .unwrap();
+        assert_eq!(opened, hex(first["pt"].as_str().unwrap()));
+        // Another sender key is another shared secret: the cipher refuses.
+        let (_, stranger) = X25519HkdfSha256::gen_keypair();
+        assert_eq!(
+            open_auth(
+                &secret,
+                &B64.encode(stranger.to_bytes()),
+                &enc,
+                &ct,
+                &aad,
+                &info
+            ),
+            Err(OpenError::Refused)
+        );
+    }
+
+    fn pair() -> (String, String) {
+        let (secret, public) = X25519HkdfSha256::gen_keypair();
+        (B64.encode(secret.to_bytes()), B64.encode(public.to_bytes()))
+    }
+
+    #[test]
+    fn a_chat_seal_opens_only_for_its_recipient_its_sender_its_aad_and_its_info() {
+        let (browser_secret, browser_public) = pair();
+        let (machine_secret, machine_public) = pair();
+        let aad = chat_request_aad("m1", "machine", "key");
+        let (enc, ct) = seal_auth(
+            &browser_secret,
+            &browser_public,
+            &machine_public,
+            b"hello",
+            &aad,
+            CHAT_INFO,
+        )
+        .unwrap();
+        let open = |sender: &str, aad: &str, info: &[u8]| {
+            open_auth(&machine_secret, sender, &enc, &ct, aad, info)
+        };
+        assert_eq!(open(&browser_public, &aad, CHAT_INFO).unwrap(), b"hello");
+        // Whoever knows both public keys but not the browser's private key cannot speak for it.
+        let (_, forger) = pair();
+        assert_eq!(open(&forger, &aad, CHAT_INFO), Err(OpenError::Refused));
+        for wrong in [
+            chat_request_aad("m2", "machine", "key"),
+            chat_request_aad("m1", "other-machine", "key"),
+            chat_request_aad("m1", "machine", "other-key"),
+            chat_frame_aad("m1", "machine", "key"),
+        ] {
+            assert_eq!(
+                open(&browser_public, &wrong, CHAT_INFO),
+                Err(OpenError::Refused),
+                "{wrong}"
+            );
+        }
+        assert_eq!(open(&browser_public, &aad, INFO), Err(OpenError::Refused));
+        let (other_secret, _) = pair();
+        assert_eq!(
+            open_auth(&other_secret, &browser_public, &enc, &ct, &aad, CHAT_INFO),
+            Err(OpenError::Refused)
+        );
+        // The plaintext has a ceiling of 64 KiB.
+        let seal = |size: usize| {
+            seal_auth(
+                &browser_secret,
+                &browser_public,
+                &machine_public,
+                &vec![0; size],
+                &aad,
+                CHAT_INFO,
+            )
+        };
+        assert_eq!(seal(MAX_INPUT + 1), Err(SealError::TooLarge));
+        assert!(seal(MAX_INPUT).is_ok());
+        assert_eq!(
+            open_auth(&machine_secret, "***", &enc, &ct, &aad, CHAT_INFO),
+            Err(OpenError::Malformed)
+        );
+        assert!(is_public_key(&machine_public));
+        assert!(!is_public_key("abc"));
+        assert!(!is_public_key(&B64.encode([1u8; 31])));
+    }
+
+    #[test]
+    fn chat_v1_fixture_opens_on_both_sides_and_only_for_its_binding() {
+        let v = fixture("chat-v1.json");
+        for side in ["machine", "browser"] {
+            assert_eq!(
+                fingerprint(v[side]["public_key"].as_str().unwrap()).as_deref(),
+                v[side]["fingerprint"].as_str(),
+                "{side}"
+            );
+        }
+        assert_eq!(fingerprint("abc"), None);
+        let (machine, key) = (
+            v["machine_id"].as_str().unwrap(),
+            v["key_id"].as_str().unwrap(),
+        );
+        let (ms, mp) = (
+            v["machine"]["private_key"].as_str().unwrap(),
+            v["machine"]["public_key"].as_str().unwrap(),
+        );
+        let (bs, bp) = (
+            v["browser"]["private_key"].as_str().unwrap(),
+            v["browser"]["public_key"].as_str().unwrap(),
+        );
+        // Browser to machine: the machine opens what the browser sealed.
+        let r = &v["request"];
+        let aad = chat_request_aad(r["msg_id"].as_str().unwrap(), machine, key);
+        assert_eq!(aad, r["aad"].as_str().unwrap());
+        let (enc, ct) = (
+            r["sealed"]["enc"].as_str().unwrap(),
+            r["sealed"]["ct"].as_str().unwrap(),
+        );
+        let opened = open_auth(ms, bp, enc, ct, &aad, CHAT_INFO).unwrap();
+        assert_eq!(opened, r["plaintext"].as_str().unwrap().as_bytes());
+        assert_eq!(
+            open_auth(ms, mp, enc, ct, &aad, CHAT_INFO),
+            Err(OpenError::Refused)
+        );
+        // Machine to browser: the browser opens what the machine sealed.
+        let f = &v["frame"];
+        let aad = chat_frame_aad(f["frame_id"].as_str().unwrap(), machine, key);
+        assert_eq!(aad, f["aad"].as_str().unwrap());
+        let (enc, ct) = (
+            f["sealed"]["enc"].as_str().unwrap(),
+            f["sealed"]["ct"].as_str().unwrap(),
+        );
+        let opened = open_auth(bs, mp, enc, ct, &aad, CHAT_INFO).unwrap();
+        assert_eq!(opened, f["plaintext"].as_str().unwrap().as_bytes());
+        assert_eq!(
+            open_auth(bs, bp, enc, ct, &aad, CHAT_INFO),
+            Err(OpenError::Refused)
+        );
+        let other = chat_frame_aad(f["frame_id"].as_str().unwrap(), "other-machine", key);
+        assert_eq!(
+            open_auth(bs, mp, enc, ct, &other, CHAT_INFO),
+            Err(OpenError::Refused)
+        );
+        assert_eq!(
+            open_auth(bs, mp, enc, ct, &aad, INFO),
+            Err(OpenError::Refused)
+        );
     }
 }
