@@ -241,18 +241,21 @@ describe('what is written while it is open', () => {
 describe('a scope of different things', () => {
   it('is a list that says what each key holds', async () => {
     const { host, fake } = await open('sessions')
-    // The greatest key first; a key heard changing goes to the top, with when (board S6).
+    // The greatest key first (board S6).
     expect((host.items('keys') as Any[]).map((r) => [r.title, r.preview])).toEqual([
       ['u_19be', `ana · ${NOW + 3_600_000}`],
       ['note', 'free text'],
       ['n', '7'],
     ])
+    // A key heard changing keeps its place and says when; one created while it is open comes at the top.
     await fake.write('sessions', 'n', 8)
+    await fake.write('sessions', 'a_new', 1)
     await host.tick(500)
-    expect((host.items('keys') as Any[])[0]).toMatchObject({ title: 'n', preview: '8', at: NOW + 1000 })
-    expect((host.items('keys') as Any[]).slice(1).map((r) => [r.title, r.at ?? null])).toEqual([
-      ['u_19be', null],
-      ['note', null],
+    expect((host.items('keys') as Any[]).map((r) => [r.title, r.preview, r.at ?? null])).toEqual([
+      ['a_new', '1', NOW + 1000],
+      ['u_19be', `ana · ${NOW + 3_600_000}`, null],
+      ['note', 'free text', null],
+      ['n', '8', NOW + 1000],
     ])
   })
 

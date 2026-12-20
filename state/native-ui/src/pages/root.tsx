@@ -23,19 +23,18 @@ import {
   Show,
   Text,
   Timestamp,
+  untrack,
 } from '@iii-dev/native-ui'
 import { count, plural } from '../format'
 import { KeysList } from '../keys'
 import { beat, feed, groups, live, loadScopes, MAX_GROUPED, scopes, scopesError, stale, useLive } from '../live'
-import { go } from '../nav'
+import { go, returns } from '../nav'
 import { Overview } from '../overview'
 import { KeyPanel } from '../panel'
 import { byActivity, type ScopeRow, scopeRows } from '../rows'
 import { useScope } from '../scope'
 import { Failed, Heading, Loading, Named, Nothing } from '../ui'
 
-/** Rows move to the order of activity at most this often: not from under a finger. */
-const REORDER = 10_000
 /** Rows the list gets at a time. */
 const PAGE = 300
 
@@ -44,18 +43,36 @@ function useScopeRows(picked: () => string | null) {
   const rows = createList<ScopeRow>({ key: 'key' })
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set())
   const [shown, setShown] = createSignal(PAGE)
+  // The order is taken when the page opens and each time the person comes back
+  // to it, never under a finger or the pointer: while it is open a scope keeps
+  // its place, a new one goes at the end, and counts and times change in place.
   const [order, setOrder] = createSignal(0)
-  let ordered = 0
+  createEffect(on(returns, () => setOrder((n) => n + 1), { defer: true }))
   createEffect(
-    on(beat, () => {
-      if (Date.now() - ordered < REORDER) return
-      ordered = Date.now()
-      setOrder((n) => n + 1)
-    }),
+    on(
+      () => iii.env.visible,
+      (shown) => shown && setOrder((n) => n + 1),
+      { defer: true },
+    ),
   )
+  let places: Map<string, number> | null = null
+  let taken = -1
+  /** The order taken was the most active first. */
+  let byChanges = false
   const sorted = createMemo(() => {
-    order()
-    return byActivity(groups(), feed)
+    const all = groups()
+    const now = order()
+    if (places === null || taken !== now || (places.size === 0 && all.length)) {
+      const list = untrack(() => byActivity(all, feed))
+      places = new Map(list.map((group, i) => [group.id, i]))
+      taken = now
+      byChanges = untrack(() => feed.scopes().length > 0)
+      return list
+    }
+    const at = places
+    const known = all.filter((group) => at.has(group.id))
+    known.sort((a, b) => (at.get(a.id) ?? 0) - (at.get(b.id) ?? 0))
+    return [...known, ...all.filter((group) => !at.has(group.id))]
   })
   createEffect(() => {
     beat()
@@ -63,6 +80,11 @@ function useScopeRows(picked: () => string | null) {
   })
   return {
     rows,
+    /** The order on screen is the most active first. */
+    ranked: () => {
+      sorted()
+      return byChanges
+    },
     more: () => rows.items().length >= shown() && setShown((n) => n + PAGE),
     toggle(id: string) {
       const next = new Set(expanded())
@@ -115,11 +137,8 @@ export function RootPage() {
 }
 
 function CompactHome() {
-  const { rows, more, toggle } = useScopeRows(() => null)
-  const order = createMemo(() => {
-    beat()
-    return feed.scopes().length ? 'Most active first' : ''
-  })
+  const { rows, more, toggle, ranked } = useScopeRows(() => null)
+  const order = () => (ranked() ? 'Most active first' : '')
   const press = (row: ScopeRow) => {
     if (row.scope === null) toggle(row.key)
     else go('scope', { scope: row.scope })

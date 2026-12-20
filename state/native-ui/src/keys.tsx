@@ -42,14 +42,26 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
     for (const row of feed.recent(props.data.scope)) if (!at.has(row.key)) at.set(row.key, row.at)
     return at
   })
-  /** The keys heard changing first, the latest first, then the others in the worker's order. */
+  /**
+   * Nothing moves while the list is open: a key heard changing says when in
+   * its place. The keys created meanwhile come first, the latest first (the
+   * place of a key that grows, read the greatest first).
+   */
+  const since = Date.now()
+  const created = createMemo(() => {
+    beat()
+    const at = new Map<string, number>()
+    for (const row of feed.recent(props.data.scope))
+      if (row.type === 'created' && row.at >= since && !at.has(row.key)) at.set(row.key, row.at)
+    return at
+  })
   const ordered = createMemo(() => {
-    const at = seen()
+    const fresh = created()
     const list = found()
-    if (!at.size) return list
-    const heard = list.filter((entry) => at.has(entry.key))
-    heard.sort((a, b) => (at.get(b.key) ?? 0) - (at.get(a.key) ?? 0))
-    return [...heard, ...list.filter((entry) => !at.has(entry.key))]
+    if (!fresh.size) return list
+    const top = list.filter((entry) => fresh.has(entry.key))
+    top.sort((a, b) => (fresh.get(b.key) ?? 0) - (fresh.get(a.key) ?? 0))
+    return [...top, ...list.filter((entry) => !fresh.has(entry.key))]
   })
   createEffect(() =>
     rows.set(

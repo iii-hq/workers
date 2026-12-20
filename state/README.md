@@ -181,7 +181,9 @@ published as `state::native-ui` and built from [`native-ui/`](native-ui) with
 the `@iii-dev/native-ui` SDK. It needs catalogue 5.
 
 - **Home**: the keys the person pinned, as the control each value asks for, then
-  the scopes, the most active first. A number is a figure with what it did since
+  the scopes, the most active first. Nothing moves while a page is open: the
+  order is taken when it opens and when the person comes back to it, a new
+  scope goes at the end, and counts and times change in place. A number is a figure with what it did since
   the app opened. A boolean is a switch when it is the flag of the key: the whole
   value, a field named `enabled`, `on` or `active`, or the only field besides a
   percentage, which is a slider. The card names the field it writes when its
@@ -197,7 +199,8 @@ the `@iii-dev/native-ui` SDK. It needs catalogue 5.
 - **A scope**: a table with a summary per column when at least 80 % of its
   values are objects that share their fields, else a list. Both open with the
   greatest keys first, the newest of keys that grow (`order-4822`, a time), read
-  with `reverse`; in the list the keys heard changing go to the top with when.
+  with `reverse`; in the list a key heard changing keeps its place and says
+  when, and a key created while it is open comes at the top.
   In a wide window the table opens with its first row beside it. It reads up to
   2,000 keys and says how many of the scope that is. A search looks at the keys and at
   every text and number in their values; past the 2,000 it also asks for the

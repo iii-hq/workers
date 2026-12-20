@@ -31,19 +31,33 @@ describe('the scopes', () => {
     expect(host.deck.at(-1)).toMatchObject({ name: 'scope', params: { scope: 'console-a1b2c3d4e5f6-batch' } })
   })
 
-  it('say nothing of activity before a change is seen, then put the active one first', async () => {
+  it('say nothing of activity before a change is seen, then put the active one first when the person comes back', async () => {
     const { host, fake } = await start()
+    const titles = () => (host.items('scopes') as Row[]).map((r) => r.title)
     const row = () => (host.items('scopes') as Row[]).find((r) => r.title === 'sessions')
     expect(row()).toMatchObject({ at: null, active: false })
     expect(host.find('scopes-order').props?.text ?? '').toBe('')
     expect(words(host, 'activity')).toContain('Live')
+    const before = titles()
     await host.tick(10_000)
     await fake.write('sessions', 'n', 8)
-    await host.tick(1000)
+    await fake.write('sessions', 'n', 9)
+    await host.tick(30_000)
+    // While the page is open nothing moves under the finger or the pointer: the row says it in place.
     expect(row()).toMatchObject({ at: NOW + 11_000, active: true })
-    expect((host.items('scopes') as Row[])[0].title).toBe('sessions')
+    expect(titles()).toEqual(before)
+    expect(host.find('scopes-order').props?.text ?? '').toBe('')
+    expect(host.prop('rate', 'text')).toMatch(/^2 writes in /)
+    // A scope that comes while it is open goes at the end.
+    await fake.write('aaa-new', 'k', 1)
+    await host.tick(6000)
+    expect(titles()).toEqual([...before, 'aaa-new'])
+    // Back from another page: the most active first.
+    await host.itemPress('scopes', row()?.key)
+    await host.back()
+    await host.tick(500)
+    expect(titles()[0]).toBe('sessions')
     expect(host.prop('scopes-order', 'text')).toBe('Most active first')
-    expect(host.prop('rate', 'text')).toBe('1 write in 12 s')
   })
 
   it('count again when a key comes or goes', async () => {
@@ -329,8 +343,10 @@ describe('a wide window', () => {
     expect((fake.get('orders', '4801') as Row).status).toBe('shipped')
     await fake.write('orders', '4801', { gone: true }, 'shop::clean')
     await host.tick(1000)
-    // Heard changing, it goes to the top with when.
-    expect((host.items('keys') as Row[])[0]).toMatchObject({ title: '4801', preview: 'gone: yes', at: NOW + 1000 })
+    // Heard changing, it keeps its place and says when.
+    const keys = host.items('keys') as Row[]
+    expect(keys.findIndex((r) => r.title === '4801')).toBe(keys.length - 2)
+    expect(keys.find((r) => r.title === '4801')).toMatchObject({ preview: 'gone: yes', at: NOW + 1000 })
     expect(words(host)).toContain('by shop::clean')
   })
 
