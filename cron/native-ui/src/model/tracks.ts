@@ -7,7 +7,7 @@ import type { DialMark, Hue, TimelineHighlight, TimelineMark, TimelineTrack, Ton
 import type { Fires, Listing, Schedule, Window } from './api'
 import { countIn, nextOf, skipOf, togetherIn } from './fires'
 import { type Clock, clockTime, dateText, daysAway, HOUR, listText, MINUTE, midnight, parts, WEEKDAYS } from './time'
-import { cadenceOf, isBad, isDense, isFrequent, markOf, nameOf, skippedText, stamp } from './words'
+import { cadenceOf, isBad, isDense, isFrequent, markOf, nameOf, skippedText, stamp, stateOf } from './words'
 
 export const ZOOMS = ['6 h', 'Today', '7 days'] as const
 export type Zoom = 0 | 1 | 2
@@ -52,9 +52,9 @@ export interface Tracks {
   together: string | null
 }
 
-/** Why a lane is empty: `Next Mon 08:00`, `Paused`. */
+/** Why a lane is empty: `Next Mon 08:00`, `Paused`, `Can’t run`. */
 function noteFor(s: Schedule, f: Fires | undefined, clock: Clock, now: number): string {
-  if (!s.enabled) return s.origin === 'saved' ? 'Paused' : 'Its worker is away'
+  if (!s.enabled) return stateOf(s)
   const at = nextOf(s, f, now)
   if (at === null) return 'Nothing left to run'
   const days = daysAway(clock, at, now)

@@ -60,6 +60,21 @@ describe('tracks', () => {
     expect(by.get('poll')?.marks).toEqual([{ id: 'p', at: at(0, 10), state: 'failed' }])
   })
 
+  it('an empty lane says why: paused, or that it can’t run', () => {
+    const [cleanup, digest] = rows(['cleanup', 'digest'])
+    const off = { enabled: false, next_at: undefined }
+    const both = readListing({
+      clock: clockOf(),
+      schedules: [
+        { ...cleanup, ...off },
+        { ...digest, ...off, broken: 'unknown field `format`' },
+      ],
+    })
+    const w = zoomWindow(1, both.clock, NOW)
+    const { tracks: lanes } = tracks(both, windowOf(w.from, w.to, 100, []), hues, 1, NOW)
+    expect(lanes.map((x) => x.note).sort()).toEqual(['Can’t run', 'Paused'])
+  })
+
   it('what starts together is lit down the lanes and said in a sentence', () => {
     const t = show(1)
     expect(t.highlights.map((h) => [h.at, h.label])).toEqual([
