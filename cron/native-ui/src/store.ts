@@ -33,7 +33,7 @@ import {
   type Window,
 } from './model/api'
 import { isSpent, nextOf, skipOf, withMark, withReason, withRun } from './model/fires'
-import { huesOf } from './model/hues'
+import { huesOf, type Kept, readKept } from './model/hues'
 import { withRunIn } from './model/runs'
 import { type Clock, HOUR, midnight, SECOND, UTC } from './model/time'
 import { isDense, isUntold, why } from './model/words'
@@ -76,7 +76,34 @@ const [version, setVersion] = createSignal(0)
 
 export { listing, loadError, now }
 
-export const hues = createRoot(() => createMemo(() => huesOf(listing()?.schedules ?? [])))
+// ── Colors ──────────────────────────────────────────────────────────────────
+
+const HUES = 'hues'
+const [keptHues, setKeptHues] = createSignal<Kept>({})
+let huesRead: Promise<void> | null = null
+/** The colors this device gave before: read before the first listing is shown, so none changes. */
+function readHues(): Promise<void> {
+  huesRead ??= iii.storage.get(HUES).then(
+    (stored) => {
+      setKeptHues(readKept(stored))
+    },
+    () => undefined,
+  )
+  return huesRead
+}
+const sameHues = (a: Kept, b: Kept) =>
+  Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v)
+
+export const hues = createRoot(() => {
+  const both = createMemo(() => huesOf(listing()?.schedules ?? [], keptHues()))
+  createEffect(() => {
+    const { kept } = both()
+    if (!untrack(listing) || sameHues(kept, untrack(keptHues))) return
+    setKeptHues(kept)
+    void iii.storage.set(HUES, kept as JsonObject).catch(() => undefined)
+  })
+  return () => both().hues
+})
 /** The person's clock, as the worker sent it; UTC before it answers. */
 export const clock = (): Clock => listing()?.clock ?? UTC
 export const schedule = (id: string | null | undefined): Schedule | undefined =>
@@ -113,7 +140,8 @@ let generation = 0
 export async function load(): Promise<void> {
   const mine = ++generation
   try {
-    const answer = readListing(await read(FN.list, {}))
+    const [raw] = await Promise.all([read(FN.list, {}), readHues()])
+    const answer = readListing(raw)
     if (mine !== generation) return
     setNow(Date.now())
     setListing(answer)

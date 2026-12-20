@@ -20,7 +20,6 @@ import {
   For,
   type Hue,
   Icon,
-  IconButton,
   iii,
   List,
   ListRow,
@@ -37,10 +36,7 @@ import { LIVE_MINUTES, liveBars } from '../model/runs'
 import { daysAway, dayText, grouped, MINUTE, SECOND } from '../model/time'
 import { cadenceOf, detailOf, nameOf, skippedText, stamp } from '../model/words'
 import { canSave, clock, hues, listing, load, now, schedule, seen, useReasons, useWindow } from '../store'
-import { Moment, SkipButton, Waiting } from '../ui'
-
-/** More failures than this are a count until asked for. */
-const FAILURES = 3
+import { isWide, Moment, SkipButton, Waiting } from '../ui'
 
 interface BoardRow {
   key: string
@@ -121,9 +117,12 @@ export function Board(props: { matches: (s: Schedule) => boolean; searching: boo
         refreshing={pulling()}
         onRefresh={refresh}
         header={
-          <Column gap={16} padding={[16, 16, 4, 16]}>
-            <Failures window={window() as Window} />
-            <Show when={view()?.next}>{(next: Accessor<Next>) => <NextRun next={next()} />}</Show>
+          // A ListRow has its own inset: the rows of the skipped are not in the page's margin, so their text starts where the rest does.
+          <Column gap={16} padding={[16, 0, 4, 0]}>
+            <Column gap={16} padding={[0, 16]}>
+              <Failures window={window() as Window} />
+              <Show when={view()?.next}>{(next: Accessor<Next>) => <NextRun next={next()} />}</Show>
+            </Column>
             <Show when={view()?.skipped.length}>
               <Column testTag="skipped">
                 <For each={view()?.skipped ?? []}>
@@ -131,7 +130,9 @@ export function Board(props: { matches: (s: Schedule) => boolean; searching: boo
                 </For>
               </Column>
             </Show>
-            <For each={view()?.live ?? []}>{(s) => <LiveRow schedule={s} window={window() as Window} />}</For>
+            <Column gap={16} padding={[0, 16]} visible={!!view()?.live.length}>
+              <For each={view()?.live ?? []}>{(s) => <LiveRow schedule={s} window={window() as Window} />}</For>
+            </Column>
           </Column>
         }
         templates={[
@@ -223,6 +224,9 @@ function Skipped(props: { schedule: Schedule; skip: Skip; undo: boolean }) {
   )
 }
 
+/** The digits of the next run: they are the page. */
+const DIGITS = { compact: 72, wide: 96 }
+
 /** The next run, counted down by the host, with what it waited and what it does. */
 export function NextRun(props: { next: Next }) {
   const s = () => props.next.schedule
@@ -235,29 +239,40 @@ export function NextRun(props: { next: Next }) {
         </Text>
         <Moment at={props.next.at} clock={clock()} tone="muted" />
       </Row>
-      <Countdown testTag="next-left" kind="digits" until={props.next.at} role="display" />
-      <Countdown testTag="next-bar" kind="bar" from={props.next.from} until={props.next.at} hue={hue()} />
-      <ListRow
-        testTag="next-open"
-        title={nameOf(s())}
-        subtitle={detailOf(s(), clock(), now())}
-        onPress={() => open(s())}
-        onLongPress={() => void scheduleMenu(s(), null)}
-        trailing={
-          <Row gap={8}>
-            <SkipButton schedule={s()} testTag="next-skip" />
-            <IconButton
-              testTag="next-run-now"
-              icon="circle-play"
-              label={`Run ${nameOf(s())} now`}
-              size={48}
-              visible={!!s().saved}
-              enabled={canSave()}
-              onPress={() => void runNow(s())}
-            />
-          </Row>
-        }
+      <Countdown
+        testTag="next-left"
+        kind="digits"
+        until={props.next.at}
+        role="display"
+        size={isWide() ? DIGITS.wide : DIGITS.compact}
       />
+      <Countdown testTag="next-bar" kind="bar" from={props.next.from} until={props.next.at} hue={hue()} />
+      <Row testTag="next-open" gap={12} align="center" padding={[4, 0, 0, 0]}>
+        <Column weight={1} gap={2}>
+          <Text
+            testTag="next-name"
+            role="heading"
+            maxLines={2}
+            onPress={() => open(s())}
+            onLongPress={() => void scheduleMenu(s(), null)}
+          >
+            {nameOf(s())}
+          </Text>
+          <Text role="small" tone="muted" maxLines={2} onPress={() => open(s())}>
+            {detailOf(s(), clock(), now())}
+          </Text>
+        </Column>
+        <SkipButton schedule={s()} testTag="next-skip" large />
+        <Button
+          testTag="next-run-now"
+          kind="primary"
+          icon="circle-play"
+          a11yLabel={`Run ${nameOf(s())} now`}
+          visible={!!s().saved}
+          enabled={canSave()}
+          onPress={() => void runNow(s())}
+        />
+      </Row>
       <Text role="small" tone="warning" testTag="next-with" visible={props.next.others.length > 0}>
         {`Together with ${withText(props.next.others)}`}
       </Text>
@@ -291,6 +306,7 @@ function LiveRow(props: { schedule: Schedule; window: Window }) {
           </Text>
         </Column>
         <Chart
+          testTag={`live-bars:${props.schedule.id}`}
           a11yLabel={`Starts per minute, the last ${LIVE_MINUTES} minutes`}
           kind="bar"
           width={132}
@@ -304,10 +320,23 @@ function LiveRow(props: { schedule: Schedule; window: Window }) {
   )
 }
 
-/** The runs that went wrong and nobody opened. */
+/** What one failure says: which run, and when. */
+const failedText = (f: Failure) =>
+  `${nameOf(f.schedule)} failed ${f.times > 1 ? `${f.times} times, last ` : ''}at ${stamp(clock(), f.at, now())}`
+
+/** The names of the schedules that failed: two, then how many more. */
+export function failedNames(list: readonly Failure[]): string {
+  const names = list.map((f) => nameOf(f.schedule))
+  if (names.length <= 2) return `${names.join(' and ')} failed`
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more failed`
+}
+
+/**
+ * The runs that went wrong and nobody opened, in one line over the next run:
+ * it opens the one, or asks which of them.
+ */
 function Failures(props: { window: Window }) {
   useReasons()
-  const [all, setAll] = createSignal(false)
   const list = createMemo(() => {
     const l = listing()
     return l ? failures(l, props.window, seen(), now()) : []
@@ -316,34 +345,32 @@ function Failures(props: { window: Window }) {
     const last = f.schedule.saved?.last
     return last?.id === f.runId ? last.error : null
   }
+  const one = () => (list().length === 1 ? list()[0] : null)
+  const press = async () => {
+    const all = list()
+    let picked = all[0]
+    if (all.length > 1) {
+      const i = await iii.ui.actionMenu(null, {
+        title: 'They failed',
+        actions: all.map((f) => ({ label: failedText(f), icon: 'circle-alert' })),
+      })
+      picked = all[i]
+    }
+    if (picked) open(picked.schedule, picked.runId)
+  }
   return (
     <Show when={list().length}>
-      <Column gap={8} testTag="failures">
-        <For each={all() ? list() : list().slice(0, FAILURES)}>
-          {(f) => (
-            <Card tone="danger" gap={4} testTag={`failure:${f.schedule.id}`} onPress={() => open(f.schedule, f.runId)}>
-              <Row gap={8}>
-                <Icon name="circle-alert" tone="danger" />
-                <Text role="strong" weight={1}>
-                  {`${nameOf(f.schedule)} failed ${f.times > 1 ? `${f.times} times, last ` : ''}at ${stamp(clock(), f.at, now())}`}
-                </Text>
-              </Row>
-              <Text role="small" tone="secondary" maxLines={2} visible={!!reason(f)}>
-                {reason(f) ?? ''}
-              </Text>
-            </Card>
-          )}
-        </For>
-        <Button
-          testTag="all-failures"
-          kind="ghost"
-          small
-          visible={!all() && list().length > FAILURES}
-          onPress={() => setAll(true)}
-        >
-          {`${list().length - FAILURES} more that failed`}
-        </Button>
-      </Column>
+      <Card tone="danger" testTag="failures" onPress={() => void press()}>
+        <Row gap={8} align="center">
+          <Icon name="circle-alert" tone="danger" />
+          <Text role="strong" maxLines={1}>
+            {one() ? failedText(one() as Failure) : failedNames(list())}
+          </Text>
+          <Text role="small" tone="secondary" maxLines={1} weight={1} visible={!!(one() && reason(one() as Failure))}>
+            {(one() && reason(one() as Failure)) ?? ''}
+          </Text>
+        </Row>
+      </Card>
     </Show>
   )
 }

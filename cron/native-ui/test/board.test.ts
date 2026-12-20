@@ -30,9 +30,11 @@ describe('the board at 14:26:48', () => {
     await board()
     expect(host.prop('next-left', 'until')).toBe(at(0, 14, 30))
     expect(host.prop('next-bar', 'from')).toBe(at(0, 14, 15))
-    expect(read(host, 'next-open')).toEqual(
-      ['Sync inventory', 'Every 15 minutes · inventory::run'].concat('Skip', 'Run Sync inventory now'),
-    )
+    expect(read(host, 'next-open')).toEqual(['Sync inventory', 'Every 15 minutes · inventory::run', 'Skip'])
+    expect(host.prop('next-left', 'size')).toBe(72)
+    expect(host.prop('next-name', 'role')).toBe('heading')
+    expect(host.prop('next-skip', 'small')).toBeFalsy()
+    expect(host.find('next-run-now')).toMatchObject({ type: 'Button', props: { kind: 'primary', icon: 'circle-play' } })
     expect(lines()).toEqual([
       '# LATER TODAY | 37 more runs of Sync inventory',
       'Back up Postgres',
@@ -68,7 +70,7 @@ describe('the board at 14:26:48', () => {
     expect(host.prop('next-left', 'until')).toBe(at(0, 14, 45))
     await host.tick(at(0, 14, 45) - at(0, 14, 30))
     // Two start at 15:00: the rarest one names it.
-    expect(host.prop('next-open', 'title')).toBe('Back up Postgres')
+    expect(host.prop('next-name', 'text')).toBe('Back up Postgres')
     expect(read(host, 'next-run')).toContain('Together with Sync inventory')
     expect(called(host, 'cron::schedules::list')).toHaveLength(1)
   })
@@ -77,9 +79,9 @@ describe('the board at 14:26:48', () => {
     await board()
     const bars = host.find({ type: 'Chart' })
     expect(bars.props?.live).toEqual({ at: at(0, 14, 26), every: 60_000 })
-    expect((bars.props?.series as number[]).slice(-2)).toEqual([6, 5])
+    expect((bars.props?.series as number[] | undefined)?.slice(-2)).toEqual([6, 5])
     await host.tick(20 * SECOND)
-    expect((host.find({ type: 'Chart' }).props?.series as number[]).slice(-2)).toEqual([6, 1])
+    expect((host.find({ type: 'Chart' }).props?.series as number[] | undefined)?.slice(-2)).toEqual([6, 1])
     expect(read(host, 'live:poll')).toEqual(['payments::poll', 'Every 10 seconds · 8,640 a day'])
   })
 })
@@ -124,12 +126,12 @@ describe('a failure', () => {
   it('stays on top until it is opened, also after the app is closed', async () => {
     await board()
     expect(read(host, 'failures')[0]).toBe('Sync inventory failed at 11:30')
-    await host.press('failure:inventory')
+    await host.press('failures')
     expect(deck().at(-1)).toEqual(['schedule', { id: 'inventory', run: FAILED }])
     await host.back()
     expect(visible('failures')).toBe(false)
     const storage = Object.fromEntries(host.storage)
-    expect(storage).toEqual({ seen: { inventory: at(0, 11, 30) } })
+    expect(storage.seen).toEqual({ inventory: at(0, 11, 30) })
     host.dispose()
     const world = cron()
     await board(world, { storage })
@@ -140,6 +142,45 @@ describe('a failure', () => {
     expect(read(host, 'failures')).toEqual(['Sync inventory failed at 14:15'])
     await host.tick(SECOND)
     expect(read(host, 'failures')).toEqual(['Sync inventory failed at 14:15', 'no stock'])
+  })
+})
+
+describe('failures of several', () => {
+  it('are one line that names them, and asks which to open', async () => {
+    const picks = [1]
+    const world = cron()
+    await board(world, { ui: { actionMenu: () => picks.shift() ?? -1 } })
+    const failed = (id: string, n: number) =>
+      runs(host, world, id, { id: `${id}${n}`.padEnd(32, '0'), status: 'failed', started_at: host.clock, took_ms: 9 })
+    await failed('backup', 1)
+    expect(read(host, 'failures')).toEqual(['Back up Postgres and Sync inventory failed'])
+    await failed('cleanup', 1)
+    expect(read(host, 'failures')).toEqual(['Back up Postgres, Nightly cleanup and 1 more failed'])
+    expect(host.findAll({ type: 'Card' }).filter((c) => c.props?.tone === 'danger')).toHaveLength(1)
+    await host.press('failures')
+    const labels = (host.menus.at(-1) as { actions: { label: string }[] }).actions.map((a) => a.label)
+    expect(labels).toEqual([
+      'Back up Postgres failed at 14:26:48',
+      'Nightly cleanup failed at 14:26:48',
+      'Sync inventory failed at 11:30',
+    ])
+    expect(deck().at(-1)).toEqual(['schedule', { id: 'cleanup', run: 'cleanup1'.padEnd(32, '0') }])
+  })
+
+  it('a minute of them among the live bars is red; the others are muted, and the minute now is the ink', async () => {
+    const world = cron()
+    await board(world)
+    await runs(host, world, 'poll', {
+      id: 'p'.repeat(32),
+      status: 'failed',
+      scheduled_at: at(0, 14, 25, 30),
+      started_at: at(0, 14, 25, 30),
+      took_ms: 9,
+    })
+    const tones = host.prop('live-bars:poll', 'tones') as (string | null)[]
+    expect(tones.at(-1)).toBeNull()
+    expect(tones.at(-2)).toBe('danger')
+    expect(new Set(tones.slice(0, -2))).toEqual(new Set(['muted']))
   })
 })
 
@@ -155,20 +196,20 @@ describe('why a run failed', () => {
   const lists = () => called(host, 'cron::schedules::list').length
 
   it('is read once for a burst of them', async () => {
-    const world = cron()
+    const world = cron({ marks: {} })
     await board(world)
-    for (let n = 0; n < 20; n++) await fail(world, n % 2 ? 'backup' : 'cleanup', n)
+    for (let n = 0; n < 20; n++) await fail(world, 'backup', n)
     expect(lists()).toBe(1)
     await host.tick(SECOND)
     expect(lists()).toBe(2)
-    expect(read(host, 'failures')).toEqual(expect.arrayContaining(['reason 19 of backup', 'reason 18 of cleanup']))
+    expect(read(host, 'failures')).toContain('reason 19 of backup')
     expect(called(host, 'cron::schedules::fires')).toHaveLength(1)
     await host.tick(60 * SECOND)
     expect(lists()).toBe(2)
   })
 
   it('each one counts as it comes, before the clock on screen moves', async () => {
-    const world = cron()
+    const world = cron({ marks: {} })
     await board(world)
     for (const n of [1, 2, 3]) {
       await host.tick(SECOND)
@@ -179,7 +220,7 @@ describe('why a run failed', () => {
   })
 
   it('is read every ten seconds at most for one that fails all the time', async () => {
-    const world = cron({ over: { backup: { per_day: 86_400 } } })
+    const world = cron({ marks: {}, over: { backup: { per_day: 86_400 } } })
     await board(world)
     for (let n = 0; n < 35; n++) {
       await fail(world, 'backup', n)
@@ -194,9 +235,9 @@ describe('why a run failed', () => {
   })
 
   it('is not read under another page, and is when that one closes', async () => {
-    const world = cron()
+    const world = cron({ marks: {} })
     await board(world)
-    await host.press('next-open')
+    await host.press('next-name')
     const asked = called(host, 'cron::runs::list').length
     await fail(world, 'backup', 1)
     await host.tick(10 * SECOND)
@@ -208,7 +249,7 @@ describe('why a run failed', () => {
   })
 
   it('one that cannot be read is a failure all the same', async () => {
-    const world = cron()
+    const world = cron({ marks: {} })
     await board(world)
     world.broken['cron::schedules::list'] = new HostError('TIMEOUT', 'no answer')
     await fail(world, 'backup', 1)
@@ -256,9 +297,9 @@ describe('searching', () => {
           .map((r) => r.title),
       ),
     ).toEqual(new Set(['Back up Postgres']))
-    expect(host.prop('next-open', 'title')).toBe('Back up Postgres')
+    expect(host.prop('next-name', 'text')).toBe('Back up Postgres')
     await host.type('query', 'release')
-    expect(host.prop('next-open', 'title')).toBe('Release freeze reminder')
+    expect(host.prop('next-name', 'text')).toBe('Release freeze reminder')
     await host.type('query', 'nothing here')
     expect(read(host, 'empty')[0]).toBe('No schedule matches')
     await host.press('search')
@@ -329,7 +370,7 @@ describe('following the worker', () => {
     for (let i = 0; i < 5; i++) await host.emitObserved('cron::on-schedule-changed', { change: 'created' })
     await host.tick(200)
     expect(called(host, 'cron::schedules::list')).toHaveLength(2)
-    expect(host.prop('next-open', 'title')).toBe('Nightly cleanup')
+    expect(host.prop('next-name', 'text')).toBe('Nightly cleanup')
   })
 
   it('off screen it follows nothing; back, it reads again', async () => {

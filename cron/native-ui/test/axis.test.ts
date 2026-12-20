@@ -8,7 +8,7 @@ import { cellOf, offAtFirst, quietStretch, week, weekWindow } from '../src/model
 import { ALL, at, clockOf, listing, NOW, rows, windowOf } from './data'
 
 const l = listing()
-const hues = huesOf(l.schedules)
+const hues = huesOf(l.schedules).hues
 
 const show = (zoom: Zoom, marks = {}, max = 100) => {
   const w = zoomWindow(zoom, l.clock, NOW)

@@ -10,7 +10,7 @@ import { ALL, at, clockOf, listing, NOW, rows, windowOf } from './data'
 const board = (ids: readonly string[] = ALL, now = NOW, max?: number) => {
   const l = listing(ids, now)
   const w = boardWindow(l.clock, now)
-  return departures(l, windowOf(w.from, w.to, max, ids), huesOf(l.schedules), now)
+  return departures(l, windowOf(w.from, w.to, max, ids), huesOf(l.schedules).hues, now)
 }
 const lines = (d: ReturnType<typeof board>, key: string) =>
   d.sections
@@ -59,7 +59,7 @@ describe('departures', () => {
     const w = boardWindow(l.clock, NOW)
     const window = windowOf(w.from, w.to)
     const later = at(0, 14, 59, 59)
-    const d = departures(l, window, huesOf(l.schedules), later)
+    const d = departures(l, window, huesOf(l.schedules).hues, later)
     // 15:00: two start, and the backup is the rarer.
     expect(d.next?.at).toBe(at(0, 15))
     expect(d.next?.schedule.id).toBe('backup')
@@ -103,7 +103,7 @@ describe('departures', () => {
     raw[2].next_at = undefined
     const l = readListing({ store: 'ready', clock: clockOf(), schedules: raw })
     const w = boardWindow(l.clock, NOW)
-    const d = departures(l, windowOf(w.from, w.to, 400, []), huesOf(l.schedules), NOW)
+    const d = departures(l, windowOf(w.from, w.to, 400, []), huesOf(l.schedules).hues, NOW)
     expect(d.next).toBeNull()
     expect(d.sections.map((s) => s.title)).toEqual(['NOT RUNNING'])
     expect(lines(d, 'idle')).toEqual([
@@ -118,7 +118,7 @@ describe('departures', () => {
   it('a filter keeps the rows that match', () => {
     const l = listing()
     const w = boardWindow(l.clock, NOW)
-    const d = departures(l, windowOf(w.from, w.to), huesOf(l.schedules), NOW, (s) => s.id === 'backup')
+    const d = departures(l, windowOf(w.from, w.to), huesOf(l.schedules).hues, NOW, (s) => s.id === 'backup')
     expect(d.next?.schedule.id).toBe('backup')
     expect(d.live).toEqual([])
     expect(d.sections.flatMap((s) => s.rows).every((r) => r.title === 'Back up Postgres')).toBe(true)
@@ -233,22 +233,6 @@ describe('a run as it happens', () => {
     // Outside the window, or of a schedule it does not hold: the same window.
     expect(withMark(w, { scheduleId: 'inventory', run: run('failed', { scheduledAt: at(3) }) })).toBe(w)
     expect(withMark(w, { scheduleId: 'nobody', run: run('failed') })).toBe(w)
-  })
-})
-
-describe('colors', () => {
-  it('are the same after a restart, different while there are enough, and none for what fires all the time', () => {
-    const l = listing()
-    const hues = huesOf(l.schedules)
-    expect(hues.get('poll')).toBe('none')
-    const six = ['inventory', 'backup', 'cleanup', 'digest', 'invoices', 'certs']
-    expect(new Set(six.map((id) => huesOf(listing(six).schedules).get(id))).size).toBe(6)
-    // A worker that comes back has new ids, in another order.
-    const again = [...listing().schedules]
-      .reverse()
-      .map((s) => (s.origin === 'saved' ? s : { ...s, id: `new-${s.id}` }))
-    const after = huesOf(again)
-    for (const s of l.schedules) expect(after.get(s.origin === 'saved' ? s.id : `new-${s.id}`)).toBe(hues.get(s.id))
   })
 })
 

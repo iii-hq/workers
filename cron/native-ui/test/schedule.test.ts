@@ -288,10 +288,10 @@ describe('the tracks, and the column beside them', () => {
 
   it('looking is not opening: the failure stays until its schedule is picked', async () => {
     await wide()
-    expect(host.storage.size).toBe(0)
+    expect(host.storage.has('seen')).toBe(false)
     await host.select('tracks', 'backup', null)
     expect(read(host, 'beside')).toContain('Back up Postgres')
-    expect(host.storage.size).toBe(0)
+    expect(host.storage.has('seen')).toBe(false)
     await host.select('tracks', 'inventory', null)
     expect(host.storage.get('seen')).toEqual({ inventory: at(0, 11, 30) })
   })

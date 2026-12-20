@@ -131,7 +131,11 @@ export function withRunIn(answer: Runs, run: Run): Runs {
 /** Bars of the live row: a minute each. */
 export const LIVE_MINUTES = 24
 
-/** How many times it started in each of the last minutes, the last one still going; a minute with a failure in danger. */
+/**
+ * How many times it started in each of the last minutes, the last one still
+ * going. They are the ground: muted, the minute now in the ink, a minute with
+ * a failure in danger.
+ */
 export function liveBars(
   s: Schedule,
   window: Window,
@@ -144,7 +148,8 @@ export function liveBars(
   for (let i = LIVE_MINUTES - 1; i >= 0; i--) {
     const from = at - i * MINUTE
     counts.push(countIn(f, Math.max(from, s.since), Math.min(from + MINUTE, now + 1)))
-    tones.push(f?.marks.some((m) => isBad(m.status) && m.at >= from && m.at < from + MINUTE) ? 'danger' : null)
+    const bad = f?.marks.some((m) => isBad(m.status) && m.at >= from && m.at < from + MINUTE)
+    tones.push(bad ? 'danger' : i === 0 ? null : 'muted')
   }
   return { at, counts, tones }
 }

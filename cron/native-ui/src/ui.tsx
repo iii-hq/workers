@@ -144,7 +144,7 @@ export function cantSave(): string | null {
 }
 
 /** Keeps the next run from happening, or lets it happen after all. */
-export function SkipButton(props: { schedule: Schedule; testTag: string; whole?: boolean }) {
+export function SkipButton(props: { schedule: Schedule; testTag: string; whole?: boolean; large?: boolean }) {
   const skipped = () => skipOf(props.schedule, now())
   const next = () => canSkip(props.schedule)
   const [busy, setBusy] = createSignal(false)
@@ -163,7 +163,7 @@ export function SkipButton(props: { schedule: Schedule; testTag: string; whole?:
     <Button
       testTag={props.testTag}
       kind="outline"
-      small
+      small={!props.large}
       visible={skipped() !== null || next() !== null}
       enabled={canSave()}
       loading={busy()}

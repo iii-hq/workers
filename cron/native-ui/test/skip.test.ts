@@ -57,7 +57,7 @@ describe('the board', () => {
   it('when another one runs next, the way back stays in sight', async () => {
     const world = skipping('backup', at(0, 14, 28), at(0, 21))
     await page(world, 'root')
-    expect(host.prop('next-open', 'title')).toBe('Sync inventory')
+    expect(host.prop('next-name', 'text')).toBe('Sync inventory')
     expect(read(host, 'skipped')).toEqual(['Back up Postgres', 'Skipped by an agent', 'Undo skip'])
     await host.press('undo:backup')
     expect(called(host, SKIP)).toEqual([{ id: 'backup', scheduled_at: at(0, 14, 28), undo: true }])
@@ -109,7 +109,7 @@ describe('the board', () => {
     const menu = () => (host.menus.at(-1) as { actions: { label: string }[] }).actions.map((a) => a.label)
     const dense = { origin: 'saved', revision: 1 }
     await page(cron({ ids: ['poll', 'freeze', 'invoices'], over: { poll: dense } }), 'root')
-    expect(host.prop('next-open', 'title')).toBe('Release freeze reminder')
+    expect(host.prop('next-name', 'text')).toBe('Release freeze reminder')
     expect(visible('next-skip')).toBe(false)
     await host.longPress('live:poll')
     expect(menu()).toEqual(['Open', 'Run now', 'Pause', 'Edit', 'Delete'])
