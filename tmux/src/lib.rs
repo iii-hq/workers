@@ -12,6 +12,7 @@ pub mod install;
 pub mod manifest;
 pub mod model;
 pub mod procs;
+pub mod provider;
 pub mod terminal;
 pub mod tmux_cli;
 pub mod transcript;

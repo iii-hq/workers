@@ -3,6 +3,7 @@
 # defaults in src/config.rs, including the built-in agent matchers.
 tmux_binary: tmux
 poll_interval_ms: 1000
+activity_poll_interval_ms: 5000
 ports_interval_ms: 3000
 max_terminals: 8
 terminal_idle_timeout_ms: 30000

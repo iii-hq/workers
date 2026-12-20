@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+
+- **Agents in panes are activities of the control plane.** The worker registers the
+  `tmux` activity provider (`tmux::activities::snapshot`, `on-changed`, `inspect`):
+  each Claude Code, Codex or opencode in a pane is a `terminal.agent` activity,
+  `observed` and not adoptable, with the agent's process as its identity, the
+  harness project whose folders hold the pane's directory, and `started_from:
+  terminal`. While one waits for you there is an `action_required` item with the
+  action "Open pane", which opens this page on that pane.
+- **`activity_poll_interval_ms`** (default 5000): how often agents are looked at while
+  the control plane observes the provider, with no tmux page open.
+- **The page takes `context: { pane }`** and selects that pane.
+
 ## 0.4.0
 
 ### Added

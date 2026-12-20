@@ -6,6 +6,8 @@ import {
   CLAUDE_MISSING,
   claudeMissing,
   compactRequest,
+  contextPane,
+  findPane,
   findSession,
   groupPorts,
   newerSnapshot,
@@ -424,5 +426,38 @@ describe('helpers', () => {
     expect(terminalGone(new Error('terminal t1 not found'))).toBe(true)
     expect(terminalGone({ code: 'x', message: 'terminal credentials are invalid' })).toBe(true)
     expect(terminalGone(new Error('timeout'))).toBe(false)
+  })
+})
+
+describe('the pane a page context asks for', () => {
+  it('reads { pane } and nothing else', () => {
+    expect(contextPane({ pane: '%5' })).toBe('%5')
+    expect(contextPane({ pane: ' %5 ' })).toBe('%5')
+    expect(contextPane({ pane: '' })).toBeNull()
+    expect(contextPane({ pane: 5 })).toBeNull()
+    expect(contextPane({})).toBeNull()
+    expect(contextPane(null)).toBeNull()
+    expect(contextPane('%5')).toBeNull()
+  })
+
+  it('finds the session and window that hold the pane, and none once it is gone', () => {
+    const snapshot = {
+      tmux,
+      generated_at_ms: 1,
+      sessions: [
+        {
+          id: '$1',
+          name: 'work',
+          windows: [{ id: '@1', panes: [{ id: '%1' }] }, { id: '@2', panes: [{ id: '%2' }, { id: '%5' }] }],
+        },
+        { id: '$2', name: 'other', windows: [{ id: '@3', panes: [{ id: '%7' }] }] },
+      ],
+    } as unknown as SessionsSnapshot
+    const place = findPane(snapshot, '%5')
+    expect(place?.session.id).toBe('$1')
+    expect(place?.window.id).toBe('@2')
+    expect(findPane(snapshot, '%7')?.session.id).toBe('$2')
+    expect(findPane(snapshot, '%9')).toBeNull()
+    expect(findPane(null, '%5')).toBeNull()
   })
 })
