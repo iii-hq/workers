@@ -407,7 +407,7 @@ fn plan_error(error: PlanError) -> Error {
 
 fn who(ctx: &Ctx) -> (Authority, Option<Scope>) {
     let mut authority = authority::current();
-    let scope = authority::scope(&ctx.store, &mut authority);
+    let scope = authority::scope(ctx, &mut authority);
     (authority, scope)
 }
 
@@ -1421,9 +1421,7 @@ mod tests {
             "managed",
             "other",
         );
-        let scope = Scope {
-            project_id: Some("p".into()),
-        };
+        let scope = Scope::project(Some("p".into()));
         let agent = agent("session");
         let inside = plan(
             &store,

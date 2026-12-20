@@ -716,6 +716,21 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         ".projects[].usage",
         ".projects[].usage.cost_today_usd",
         ".projects[].usage.agents_active",
+        ".projects[].summary",
+        ".projects[].summary.advanced",
+        ".projects[].summary.advanced.total",
+        ".projects[].summary.advanced.by_kind",
+        ".projects[].summary.stuck",
+        ".projects[].summary.stuck.failed",
+        ".projects[].summary.stuck.unknown",
+        ".projects[].summary.stuck.orphan",
+        ".projects[].summary.stuck.queued",
+        ".projects[].summary.waiting_on_you",
+        ".projects[].summary.waiting_on_you.approval",
+        ".projects[].summary.waiting_on_you.question",
+        ".projects[].summary.waiting_on_you.action_required",
+        ".projects[].summary.waiting_on_you.conflict",
+        ".projects[].summary.running",
         ".activities[].id",
         ".activities[].kind",
         ".activities[].label",
@@ -732,6 +747,7 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         ".activities[].cpu_percent",
         ".activities[].rss_bytes",
         ".activities[].work_id",
+        ".activities[].started_from",
         ".attention[].id",
         ".attention[].activity_id",
         ".attention[].project_id",
@@ -745,7 +761,9 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
     ];
     for key in &found {
         assert!(
-            allowed.contains(&key.as_str()) || key.starts_with(".machine.resources."),
+            allowed.contains(&key.as_str())
+                || key.starts_with(".machine.resources.")
+                || key.starts_with(".projects[].summary.advanced.by_kind."),
             "a key outside the list: {key}"
         );
     }

@@ -70,6 +70,10 @@ pub struct PolicyConfig {
     pub resources: ResourceSettings,
     #[serde(default)]
     pub federation: FederationSettings,
+    /// The channels that carry "needs you" (company view §1.7), by channel id.
+    /// A channel not listed has the defaults: off.
+    #[serde(default)]
+    pub channels: BTreeMap<String, ChannelSettings>,
 }
 
 impl Default for PolicyConfig {
@@ -88,6 +92,7 @@ impl Default for PolicyConfig {
             admission: AdmissionSettings::default(),
             resources: ResourceSettings::default(),
             federation: FederationSettings::default(),
+            channels: BTreeMap::new(),
         }
     }
 }
@@ -443,6 +448,37 @@ pub struct AcceptWorkSettings {
     pub enabled: bool,
     #[serde(default)]
     pub kinds: Vec<String>,
+}
+
+/// One channel of "needs you" (§1.7). Off until the person turns it on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    /// `notify` (approvals by their function id, and that a question waits) or
+    /// `answer` (also the text and the options of the questions).
+    #[serde(default = "notify")]
+    pub level: String,
+    /// The kinds of item it receives: `approval`, `question`, `action_required`,
+    /// `failure`, `orphan`.
+    #[serde(default = "channel_kinds")]
+    pub kinds: Vec<String>,
+}
+fn notify() -> String {
+    "notify".into()
+}
+fn channel_kinds() -> Vec<String> {
+    vec!["approval".into(), "question".into()]
+}
+
+impl Default for ChannelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            level: notify(),
+            kinds: channel_kinds(),
+        }
+    }
 }
 
 /// The live policy, swapped when the entry changes.

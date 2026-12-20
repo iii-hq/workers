@@ -94,6 +94,30 @@ pub struct ActivitySummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_cloud: Option<bool>,
     pub cp_rev: i64,
+    /// Active activities that use this one (through a port it listens on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by_count: Option<u32>,
+    /// The ports it uses that another activity listens on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses_ports: Option<Vec<u16>>,
+    /// Whether the parent it was started by has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_ended: Option<bool>,
+    /// When a schedule runs next (ms), as its provider declares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<i64>,
+    /// When its provider last said it exists (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<i64>,
+    /// Its place in the queue while it waits for a slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<u32>,
+    /// Where its root came from (`console`, `chat`, `slack`, ...): the type only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<String>,
+    /// The scope of a conversation: `company`, `project`, `activity` or `shared`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_scope: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

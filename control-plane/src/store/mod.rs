@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
+    include_str!("schema_4.sql"),
 ];
 
 /// The columns [`summary_row`] reads.
@@ -29,7 +30,38 @@ pub const SUMMARY_COLUMNS: &str =
     owner_id, management, desired_state, observed_state, health, reason, capabilities, started_at,
     finished_at, cp_rev, listening_ports,
     (SELECT COUNT(*) FROM attention a WHERE a.activity_id = activities.id AND a.state = 'open'),
-    cpu_permille, rss_bytes, CASE WHEN work_id IS NOT NULL THEN 1 END";
+    cpu_permille, rss_bytes, CASE WHEN work_id IS NOT NULL THEN 1 END,
+    (SELECT COUNT(*) FROM relations r JOIN activities u ON u.id = r.source_id
+      WHERE r.target_id = activities.id AND r.relation = 'uses'
+        AND u.observed_state NOT IN ('stopped','completed','failed')),
+    local_port_targets,
+    (SELECT group_concat(t.listening_ports, '') FROM relations r JOIN activities t ON t.id = r.target_id
+      WHERE r.source_id = activities.id AND r.relation = 'uses'),
+    (SELECT p.observed_state IN ('stopped','completed','failed') FROM activities p WHERE p.id = activities.parent_id),
+    json_extract(attributes, '$.next_run_at'), last_seen_at,
+    (SELECT l.position FROM leases l WHERE l.activity_id = activities.id AND l.state = 'queued'
+      ORDER BY l.created_at DESC LIMIT 1),
+    COALESCE((SELECT r.started_from FROM activities r WHERE r.id = activities.root_id AND r.id <> activities.id),
+             started_from),
+    (SELECT c.scope FROM chat_scopes c WHERE c.activity_id = activities.id)";
+
+/// The ports an activity targets that an activity it uses listens on.
+fn used_ports(targets: Option<String>, listened: Option<String>) -> Option<Vec<u16>> {
+    let targets: Vec<u16> = targets
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    // `group_concat` of JSON arrays: `[3000][5432]`.
+    let listened: Vec<u16> = listened
+        .and_then(|l| serde_json::from_str(&l.replace("][", ",").replace("[]", "")).ok())
+        .unwrap_or_default();
+    let mut used: Vec<u16> = targets
+        .into_iter()
+        .filter(|p| listened.contains(p))
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    (!used.is_empty()).then_some(used)
+}
 
 pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary> {
     let owner_type: Option<String> = row.get(8)?;
@@ -67,6 +99,14 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
         attention_count: row.get::<_, i64>(20)? as u32,
         from_cloud: row.get::<_, Option<i64>>(23)?.map(|_| true),
         cp_rev: row.get::<_, Option<i64>>(18)?.unwrap_or(0),
+        used_by_count: Some(row.get::<_, i64>(24)?.max(0) as u32),
+        uses_ports: used_ports(row.get(25)?, row.get(26)?),
+        parent_ended: row.get::<_, Option<bool>>(27)?,
+        next_run_at: row.get::<_, Option<i64>>(28).ok().flatten(),
+        last_seen_at: row.get(29)?,
+        queue_position: row.get::<_, Option<i64>>(30)?.map(|p| p.max(0) as u32),
+        started_from: row.get(31)?,
+        chat_scope: row.get(32)?,
     })
 }
 
@@ -318,15 +358,19 @@ impl Store {
                 .map(|k| format!("'{k}'"))
                 .collect::<Vec<_>>()
                 .join(",");
-            match &scope.project_id {
-                Some(project) => {
-                    params.push(SqlValue::Text(project.clone()));
-                    clauses.push(format!(
-                        "(project_id = ?{} OR kind IN ({infra}))",
-                        params.len()
-                    ));
+            let readable = scope.readable();
+            if readable.is_empty() {
+                clauses.push(format!("kind IN ({infra})"));
+            } else {
+                let mut marks = Vec::new();
+                for project in readable {
+                    params.push(SqlValue::Text(project));
+                    marks.push(format!("?{}", params.len()));
                 }
-                None => clauses.push(format!("kind IN ({infra})")),
+                clauses.push(format!(
+                    "(project_id IN ({}) OR kind IN ({infra}))",
+                    marks.join(",")
+                ));
             }
         }
         if let Some(text) = filter.text.as_ref().filter(|t| !t.is_empty()) {
@@ -407,7 +451,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 3);
+        assert_eq!(first.schema_version().unwrap(), 4);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);

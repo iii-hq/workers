@@ -29,6 +29,15 @@ rules:
   # them to their own project. start runs work sent from iii cloud.
   - '!*::activities::snapshot'
   - '!*::activities::start'
+  # Company view: new work, conversations with a scope, the channels and the
+  # chat keys are the person's; a running agent's messages and transcript go
+  # through the control plane only.
+  - '!control-plane::work::start'
+  - '!control-plane::chat::open'
+  - '!control-plane::channels::*'
+  - '!control-plane::federation::chat_keys'
+  - '!*::activities::message'
+  - '!*::activities::transcript'
   - '!system::processes::stop'
   # Read-only verdict probe. The harness calls it worker-to-worker before
   # an observer calls an ordinary function; an agent probing its own

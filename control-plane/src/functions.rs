@@ -25,7 +25,7 @@ use crate::{commands, ingest, providers, queries, recovery, resources};
 /// worker that registers it.
 pub const STATUS_FN: &str = "control-plane::status";
 
-fn remote(code: &str, message: impl Into<String>) -> Error {
+pub(crate) fn remote(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
         code: code.into(),
         message: message.into(),
@@ -33,7 +33,7 @@ fn remote(code: &str, message: impl Into<String>) -> Error {
     }
 }
 
-fn db(error: StoreError) -> Error {
+pub(crate) fn db(error: StoreError) -> Error {
     remote("database_error", error.to_string())
 }
 
@@ -41,8 +41,13 @@ fn not_found(what: &str) -> Error {
     remote("not_found", format!("no such {what}"))
 }
 
-fn register<Req, Res, F>(iii: &IIIClient, ctx: &Arc<Ctx>, id: &str, description: &str, handler: F)
-where
+pub(crate) fn register<Req, Res, F>(
+    iii: &IIIClient,
+    ctx: &Arc<Ctx>,
+    id: &str,
+    description: &str,
+    handler: F,
+) where
     Req: DeserializeOwned + JsonSchema + Send + 'static,
     Res: Serialize + JsonSchema + Send + 'static,
     F: Fn(&Ctx, Req) -> Result<Res, Error> + Send + Sync + 'static,
@@ -54,7 +59,7 @@ where
     );
 }
 
-fn register_async<Req, Res, F, Fut>(
+pub(crate) fn register_async<Req, Res, F, Fut>(
     iii: &IIIClient,
     ctx: &Arc<Ctx>,
     id: &str,
@@ -75,13 +80,13 @@ fn register_async<Req, Res, F, Fut>(
 }
 
 /// What the caller of the current invocation may read.
-fn read_scope(ctx: &Ctx) -> Option<Scope> {
+pub(crate) fn read_scope(ctx: &Ctx) -> Option<Scope> {
     let mut authority = authority::current();
-    authority::scope(&ctx.store, &mut authority)
+    authority::scope(ctx, &mut authority)
 }
 
 /// A private event function: its handler returns the event it is called with.
-fn event<T>(iii: &IIIClient, id: &str, description: &str)
+pub(crate) fn event<T>(iii: &IIIClient, id: &str, description: &str)
 where
     T: Serialize + DeserializeOwned + JsonSchema + Send + 'static,
 {
@@ -100,7 +105,40 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     attention(iii, ctx);
     state(iii, ctx);
     federation(iii, ctx);
+    company(iii, ctx);
+    crate::channels::register(iii, ctx);
+    crate::federation::chat::register(iii, ctx);
     events(iii);
+}
+
+/// The company view (§1.4, §1.5, §2).
+fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    register_async(
+        iii,
+        ctx,
+        "summary::get",
+        "What advanced, what is stuck and what waits for the person, per project.",
+        |ctx, req: crate::summary::SummaryRequest| async move {
+            let scope = read_scope(&ctx);
+            crate::summary::get(&ctx, req, scope).await
+        },
+    );
+    register_async(
+        iii,
+        ctx,
+        "work::start",
+        "Starts new work in a project, or delegates a ticket. People only.",
+        |ctx, req: crate::work::WorkStartRequest| async move { crate::work::start(&ctx, req).await },
+    );
+    register_async(
+        iii,
+        ctx,
+        "chat::open",
+        "Opens a conversation about the company, a project or an activity. People only.",
+        |ctx, req: crate::chat::ChatOpenRequest| async move {
+            crate::chat::open_for_person(&ctx, req).await
+        },
+    );
 }
 
 fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {

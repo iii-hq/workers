@@ -654,7 +654,7 @@ pub async fn respond_as(
                 .trim_start_matches("control-plane:approval:")
                 .to_owned();
             let (original, mut requester, hash) = stored_request(ctx, &command_id)?;
-            let scope = crate::authority::scope(&ctx.store, &mut requester);
+            let scope = crate::authority::scope(ctx, &mut requester);
             let plan = commands::plan(&ctx.store, &requester, scope.as_ref(), &original)
                 .map_err(|_| remote("not_found", "the activities are gone"))?;
             close_and_tell(ctx, &request.item_id, &by, "resolved").await;

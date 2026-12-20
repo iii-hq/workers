@@ -20,6 +20,10 @@ pub struct Ctx {
     pub resources: Resources,
     /// What the federation keeps between announcements.
     pub federation: crate::federation::State,
+    /// Items the channels have not looked at yet (company view §1.7).
+    pub channels: crate::channels::State,
+    /// What the chat through iii cloud keeps (company view §3).
+    pub chat: crate::federation::chat::State,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -48,6 +52,8 @@ impl Ctx {
                 iii,
                 resources: Resources::default(),
                 federation: crate::federation::State::default(),
+                channels: crate::channels::State::default(),
+                chat: crate::federation::chat::State::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,
@@ -172,6 +178,13 @@ impl Ctx {
                 .sharing
         {
             self.federation.kick();
+        }
+        for emit in &emits {
+            if emit.function == crate::ingest::ATTENTION
+                && let Some(item) = emit.payload["item_id"].as_str()
+            {
+                self.channels.item_changed(item);
+            }
         }
         for emit in emits {
             if !self.iii.is_observed(emit.function) {

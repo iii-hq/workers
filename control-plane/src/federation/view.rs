@@ -101,7 +101,9 @@ fn activities(
     }
     let sql = format!(
         "SELECT id, kind, project_id, parent_id, root_id, owner_type, desired_state, observed_state, health,
-                capabilities, started_at, finished_at, cpu_permille, rss_bytes, work_id
+                capabilities, started_at, finished_at, cpu_permille, rss_bytes, work_id,
+                COALESCE((SELECT r.started_from FROM activities r
+                          WHERE r.id = activities.root_id AND r.id <> activities.id), started_from)
          FROM activities WHERE project_id IN ({})
            AND (observed_state NOT IN {FINAL} OR COALESCE(finished_at, 0) >= ?)
          ORDER BY id",
@@ -130,6 +132,7 @@ fn activities(
                     "started_at": r.get::<_, Option<i64>>(10)?, "finished_at": finished,
                     "cpu_percent": r.get::<_, Option<i64>>(12)?.map(|p| p as f64 / 10.0),
                     "rss_bytes": r.get::<_, Option<i64>>(13)?, "work_id": r.get::<_, Option<String>>(14)?,
+                    "started_from": r.get::<_, Option<String>>(15)?.filter(|o| STARTED_FROM.contains(&o.as_str())),
                 }),
                 id,
                 project,
@@ -240,8 +243,9 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         .iter()
         .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
         .collect();
-    let (rows, items, usage_by_project, history_seq, active, attention_count) = ctx.store.with_conn(|conn| {
+    let (rows, items, usage_by_project, history_seq, active, attention_count, mut summaries) = ctx.store.with_conn(|conn| {
         let rows = activities(conn, &chosen, &labels, now)?;
+        let summaries = crate::summary::counts(conn, None, now - DAY_MS, now, day_start)?;
         let items = attention(conn, &chosen)?;
         let mut usage = HashMap::new();
         if grants.fleet_budgets {
@@ -266,7 +270,7 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
                 *attention_count.entry(project.to_owned()).or_default() += 1;
             }
         }
-        Ok((rows, items, usage, history_seq, active, attention_count))
+        Ok((rows, items, usage, history_seq, active, attention_count, summaries))
     })?;
     let projects: Vec<Value> = chosen
         .iter()
@@ -280,6 +284,7 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             if let Some((cost, agents)) = usage_by_project.get(id) {
                 value["usage"] = json!({ "cost_today_usd": cost, "agents_active": agents });
             }
+            value["summary"] = summary(summaries.remove(&Some(id.clone())).unwrap_or_default());
             value
         })
         .collect();
@@ -293,6 +298,32 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         "attention": items,
     });
     Ok(Built { json, history_seq })
+}
+
+/// The origins that may leave, by type only (company view §1.1, §4.3).
+const STARTED_FROM: [&str; 10] = [
+    "console", "chat", "terminal", "slack", "telegram", "email", "whatsapp", "kanban", "cron",
+    "cloud",
+];
+const DAY_MS: i64 = 86_400_000;
+/// At most this many kinds in `advanced.by_kind`.
+const KINDS_MAX: usize = 50;
+
+/// A project's counts as they leave: no spend (that is `usage`, under its own grant).
+fn summary(counts: crate::summary::Counts) -> Value {
+    let mut kinds: Vec<(String, u64)> = counts.advanced.by_kind.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    kinds.truncate(KINDS_MAX);
+    let by_kind: serde_json::Map<String, Value> = kinds
+        .into_iter()
+        .map(|(kind, n)| (kind, json!(n)))
+        .collect();
+    json!({
+        "advanced": { "total": counts.advanced.total, "by_kind": by_kind },
+        "stuck": counts.stuck,
+        "waiting_on_you": counts.waiting_on_you,
+        "running": counts.running,
+    })
 }
 
 fn is_final(activity: &Value) -> bool {

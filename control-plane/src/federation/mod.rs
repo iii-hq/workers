@@ -7,6 +7,7 @@
 //! Nothing here is on until the person turns sharing on, and each thing iii
 //! cloud may ask or send has a grant of its own, all off by default (§7.10).
 
+pub mod chat;
 pub mod remote;
 pub mod seal;
 pub mod view;

@@ -13,6 +13,9 @@
 use iii_activity::{Actor, Authority, ExecutionContext, Origin, Via};
 use serde_json::Value;
 
+use rusqlite::OptionalExtension;
+
+use crate::ctx::Ctx;
 use crate::store::Store;
 use crate::store::rows;
 
@@ -23,12 +26,33 @@ pub const SESSION_STAMP: &str = "__harness_session";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scope {
     pub project_id: Option<String>,
+    /// More projects it may read: a conversation iii cloud opened about the
+    /// machine reads the shared ones (company view §3.7).
+    pub projects: Vec<String>,
 }
 
 impl Scope {
+    pub fn project(project_id: Option<String>) -> Self {
+        Self {
+            project_id,
+            projects: Vec::new(),
+        }
+    }
+
     pub fn allows(&self, project_id: Option<&str>, kind: &str) -> bool {
         crate::graph::INFRASTRUCTURE_KINDS.contains(&kind)
-            || (self.project_id.is_some() && self.project_id.as_deref() == project_id)
+            || project_id.is_some_and(|p| {
+                self.project_id.as_deref() == Some(p) || self.projects.iter().any(|x| x == p)
+            })
+    }
+
+    /// Every project it reads.
+    pub fn readable(&self) -> Vec<String> {
+        self.project_id
+            .iter()
+            .chain(self.projects.iter())
+            .cloned()
+            .collect()
     }
 }
 
@@ -103,18 +127,89 @@ pub fn resolve_agent(store: &Store, authority: &mut Authority) -> Option<String>
     }
 }
 
-/// What the caller may read: nothing is hidden from the person.
-pub fn scope(store: &Store, authority: &mut Authority) -> Option<Scope> {
+/// What the caller may read: nothing is hidden from the person. An agent
+/// reads its project, unless its conversation has a scope the person gave
+/// (`chat_scopes`, company view §2): `company` reads everything, like the
+/// person; one iii cloud opened reads only what is shared now.
+pub fn scope(ctx: &Ctx, authority: &mut Authority) -> Option<Scope> {
     match authority.origin {
         Origin::Agent => {
-            let from_store = resolve_agent(store, authority);
+            let from_store = resolve_agent(&ctx.store, authority);
+            if let Some(chat) = authority
+                .actor
+                .activity_id
+                .as_deref()
+                .and_then(|session| chat_scope(&ctx.store, session))
+            {
+                return chat.reads(ctx);
+            }
             let project = from_store.or_else(|| ExecutionContext::current().project_id);
-            Some(Scope {
-                project_id: project,
-            })
+            Some(Scope::project(project))
         }
         Origin::Cloud | Origin::Local | Origin::Channel => None,
     }
+}
+
+/// A conversation's scope, as `chat_scopes` keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatScope {
+    /// `company`, `project`, `activity` or `shared`.
+    pub scope: String,
+    pub project_id: Option<String>,
+    /// `local` (the person, through `chat::open`) or `cloud`.
+    pub created_by: String,
+}
+
+impl ChatScope {
+    /// What an agent of this conversation reads.
+    fn reads(&self, ctx: &Ctx) -> Option<Scope> {
+        if self.created_by == "cloud" {
+            let sharing = crate::config::current(&ctx.policy).federation.sharing;
+            let shared: Vec<String> = if sharing {
+                crate::federation::shared(&ctx.store).into_keys().collect()
+            } else {
+                Vec::new()
+            };
+            return Some(match &self.project_id {
+                Some(project) if self.scope != "shared" => {
+                    Scope::project(shared.contains(project).then(|| project.clone()))
+                }
+                _ => Scope {
+                    project_id: None,
+                    projects: shared,
+                },
+            });
+        }
+        match self.scope.as_str() {
+            "company" => None,
+            _ => Some(Scope::project(self.project_id.clone())),
+        }
+    }
+}
+
+/// The scope of the conversation `session_activity_id` belongs to: its own
+/// row, or its root's (a subagent reads what its conversation reads).
+pub fn chat_scope(store: &Store, session_activity_id: &str) -> Option<ChatScope> {
+    store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT c.scope, c.project_id, c.created_by FROM chat_scopes c
+                 WHERE c.activity_id = ?1
+                    OR c.activity_id = (SELECT root_id FROM activities WHERE id = ?1)
+                 ORDER BY c.activity_id = ?1 DESC LIMIT 1",
+                [session_activity_id],
+                |r| {
+                    Ok(ChatScope {
+                        scope: r.get(0)?,
+                        project_id: r.get(1)?,
+                        created_by: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
 }
 
 /// Whether `id` is the agent's session or below it (the agent's own tree).
@@ -155,9 +250,7 @@ mod tests {
 
     #[test]
     fn an_agent_reads_its_project_and_infrastructure_only() {
-        let scope = Scope {
-            project_id: Some("prj_1".into()),
-        };
+        let scope = Scope::project(Some("prj_1".into()));
         assert!(scope.allows(Some("prj_1"), "shell.job"));
         assert!(!scope.allows(Some("prj_2"), "shell.job"));
         assert!(!scope.allows(None, "shell.job"));

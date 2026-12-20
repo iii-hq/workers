@@ -429,8 +429,42 @@ pub fn reason_text(code: &str, by: Option<&str>) -> String {
         ("started_by_worker", None) => "Started by a worker.".into(),
         ("scheduled", _) => "Started by a schedule.".into(),
         ("started_from_cloud", _) => "Started from iii cloud by you.".into(),
+        ("started_from", Some(origin)) => started_from_text(origin).into(),
         _ => "Started on this machine.".into(),
     }
+}
+
+/// The fixed sentence of each origin (company view §1.1); provisional until
+/// the design hands its words over.
+pub fn started_from_text(origin: &str) -> &'static str {
+    match origin {
+        "console" => "Started from the Console by you.",
+        "chat" => "Started from the Chat.",
+        "terminal" => "Started in a terminal.",
+        "slack" => "Started from Slack by you.",
+        "telegram" => "Started from Telegram by you.",
+        "email" => "Started from e-mail by you.",
+        "whatsapp" => "Started from WhatsApp by you.",
+        "kanban" => "Started from a ticket.",
+        "cron" => "Started by a schedule.",
+        "cloud" => "Started from iii cloud by you.",
+        _ => "Started outside iii.",
+    }
+}
+
+/// Where the work came from: its root's origin, else its own.
+fn started_from(conn: &rusqlite::Connection, id: &str, row: &Value) -> Option<String> {
+    let root = row["root_id"].as_str().filter(|r| *r != id);
+    root.and_then(|root| {
+        conn.query_row(
+            "SELECT started_from FROM activities WHERE id = ?1",
+            [root],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+    })
+    .or_else(|| row["started_from"].as_str().map(str::to_owned))
 }
 
 pub fn explain(store: &Store, id: &str, scope: Option<&Scope>, now: i64) -> Result<Option<Value>> {
@@ -457,18 +491,25 @@ pub fn explain(store: &Store, id: &str, scope: Option<&Scope>, now: i64) -> Resu
         let owner_type = text("owner_type").unwrap_or_else(|| "user".into());
         let owner_id = text("owner_id");
         let parent_name = text("parent_id").map(|p| name_of(conn, &p).0);
+        let origin = started_from(conn, id, &row);
         let code = if row["work_id"].is_string() {
             "started_from_cloud"
         } else if text("kind").as_deref() == Some("schedule.run") {
             "scheduled"
         } else if text("parent_id").is_some() {
             "spawned_by"
+        } else if origin.is_some() {
+            "started_from"
         } else if owner_type == "worker" {
             "started_by_worker"
         } else {
             "started_by_user"
         };
-        let by = if code == "started_by_worker" { owner_id.as_deref().map(str::to_owned) } else { parent_name.clone() };
+        let by = match code {
+            "started_by_worker" => owner_id.as_deref().map(str::to_owned),
+            "started_from" => origin.clone(),
+            _ => parent_name.clone(),
+        };
         let initiated_by = match (owner_type.as_str(), owner_id.as_deref()) {
             ("agent", Some(owner)) => {
                 json!({ "activity_id": owner, "name": name_of(conn, owner).0, "owner_type": "agent" })
@@ -529,6 +570,7 @@ pub fn explain(store: &Store, id: &str, scope: Option<&Scope>, now: i64) -> Resu
                 "id": id, "name": row["name"], "label": row["label"], "kind": row["kind"],
                 "project": { "id": row["project_id"] },
                 "observed_state": row["observed_state"], "health": row["health"], "started_at": started,
+                "started_from": origin,
                 "running_for_ms": started.map(|s| (finished.unwrap_or(now) - s).max(0)),
             },
             "initiated_by": initiated_by,
@@ -704,12 +746,8 @@ mod tests {
     fn scope_hides_what_belongs_to_another_project() {
         let store = Store::open_in_memory().unwrap();
         put(&store, "mine", "Mine", None, "running", "[]", "{}");
-        let own = Scope {
-            project_id: Some("prj_1".into()),
-        };
-        let other = Scope {
-            project_id: Some("prj_2".into()),
-        };
+        let own = Scope::project(Some("prj_1".into()));
+        let other = Scope::project(Some("prj_2".into()));
         assert!(explain(&store, "mine", Some(&own), 1).unwrap().is_some());
         assert!(explain(&store, "mine", Some(&other), 1).unwrap().is_none());
         assert!(get(&store, "mine", Some(&other)).unwrap().is_none());

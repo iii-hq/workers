@@ -24,16 +24,16 @@ use crate::types::{
 };
 
 /// How a command ended, for the audit and for iii cloud.
-struct Outcome {
-    status: &'static str,
-    reason: Option<String>,
-    result: Option<Value>,
-    activity_id: Option<String>,
+pub(super) struct Outcome {
+    pub(super) status: &'static str,
+    pub(super) reason: Option<String>,
+    pub(super) result: Option<Value>,
+    pub(super) activity_id: Option<String>,
     /// The provider's own words, kept with the audit row.
-    detail: Option<String>,
+    pub(super) detail: Option<String>,
 }
 
-fn refused(reason: &str) -> Outcome {
+pub(super) fn refused(reason: &str) -> Outcome {
     Outcome {
         status: "refused",
         reason: Some(reason.into()),
@@ -62,7 +62,7 @@ fn refused_with(code: &str, message: &str) -> Outcome {
 const PROVIDER_REFUSALS: [&str; 2] = ["invalid_input", "no_default_model"];
 
 /// A provider's refusal, `<code>: <why>`, as its code and its words.
-fn provider_refusal(message: &str) -> Option<(&'static str, &str)> {
+pub(crate) fn provider_refusal(message: &str) -> Option<(&'static str, &str)> {
     let message = message.trim();
     let message = message.strip_prefix("handler error: ").unwrap_or(message);
     PROVIDER_REFUSALS.iter().find_map(|code| {
@@ -92,14 +92,14 @@ fn completed(result: Value) -> Outcome {
 }
 
 /// What iii cloud told us, once read.
-struct Command {
-    id: String,
-    machine_id: String,
-    kind: String,
-    payload: Value,
-    platform: String,
-    issued_at: i64,
-    expires_at: i64,
+pub(super) struct Command {
+    pub(super) id: String,
+    pub(super) machine_id: String,
+    pub(super) kind: String,
+    pub(super) payload: Value,
+    pub(super) platform: String,
+    pub(super) issued_at: i64,
+    pub(super) expires_at: i64,
 }
 
 fn read(command: &Value) -> Option<Command> {
@@ -270,6 +270,7 @@ async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome) {
             let work = payload["work_id"].as_str().unwrap_or_default().to_owned();
             (work, offer(ctx, command, &grants).await)
         }
+        "chat" => super::chat::judge(ctx, command).await,
         _ => (String::new(), refused("unknown_kind")),
     }
 }
