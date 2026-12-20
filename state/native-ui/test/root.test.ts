@@ -152,6 +152,10 @@ describe('the pinned keys', () => {
     await fake.write('counters', 'signups-today', 129)
     expect([host.prop('pin-figure', 'text'), host.prop('pin-delta', 'text')]).toEqual(['129', '+1'])
     expect(host.prop('pin-series', 'series')).toEqual([128, 129])
+    // Its own range, not one from 0: a count of hundreds that went up by one still draws a slope.
+    expect(host.prop('pin-series', 'min')).toBeCloseTo(127.9)
+    await fake.write('counters', 'signups-today', 129)
+    expect(host.prop('pin-series', 'min')).toBeCloseTo(127.9)
   })
 
   it('a flag switches, writing only its field', async () => {

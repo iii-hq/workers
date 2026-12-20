@@ -155,6 +155,23 @@ export class Series {
   get line(): number[] | null {
     return this.points.length > 1 ? [...this.points] : null
   }
+  /**
+   * The bottom of the line's own range (a Chart's `min`): the lowest point a
+   * tenth of the span over it, a flat line at the top; null with no line. An
+   * area's range otherwise begins at 0, and a count of hundreds that moves by
+   * ones draws flat.
+   */
+  get floor(): number | null {
+    if (this.points.length < 2) return null
+    let lowest = Number.POSITIVE_INFINITY
+    let highest = Number.NEGATIVE_INFINITY
+    for (const point of this.points) {
+      if (point < lowest) lowest = point
+      if (point > highest) highest = point
+    }
+    const span = highest - lowest
+    return span > 0 && Number.isFinite(span) ? lowest - span / 10 : lowest - 1
+  }
   /** The last step, `+1`; null before anything changed. */
   get delta(): string | null {
     if (this.points.length < 2) return null

@@ -130,7 +130,14 @@ function PinBody(props: { pin: Pin; small: boolean }) {
           <Text testTag="step" role="small" tone={line().delta?.startsWith('-') ? 'secondary' : 'success'}>
             {line().delta ?? ''}
           </Text>
-          <Chart visible={line().series.length > 1} kind="area" weight={1} series={line().series} />
+          <Chart
+            testTag="figure-series"
+            visible={line().series.length > 1}
+            kind="area"
+            weight={1}
+            series={line().series}
+            min={line().floor}
+          />
         </Column>
       </Match>
       <Match when={pinned.control()?.kind === 'switch'}>

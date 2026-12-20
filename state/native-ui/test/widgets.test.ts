@@ -48,6 +48,7 @@ describe('a pinned key', () => {
     expect(host.prop('figure', 'text')).toBe('128')
     await fake.write('counters', 'signups-today', 130)
     expect([host.prop('figure', 'text'), host.prop('step', 'text')]).toEqual(['130', '+2'])
+    expect(host.prop('figure-series', 'min')).toBeCloseTo(127.8)
   })
 
   it('the second one, a flag with its share', async () => {

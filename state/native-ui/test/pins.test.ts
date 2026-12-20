@@ -122,6 +122,20 @@ it("a figure's line and last step", () => {
   expect(series.line).toHaveLength(120)
 })
 
+it("a figure's line is drawn in its own range, its lowest a tenth of the span over the bottom", () => {
+  const floor = (points: number[]) => {
+    const series = new Series(points[0])
+    for (const point of points.slice(1)) series.push(point)
+    return series.floor
+  }
+  expect(floor([5])).toBeNull()
+  expect(floor([415, 416])).toBeCloseTo(414.9)
+  expect(floor([10, 30, 20])).toBeCloseTo(8)
+  expect(floor([-4, 6])).toBeCloseTo(-5)
+  // A flat line sits at the top, not on the bottom edge.
+  expect(floor([7, 7])).toBe(6)
+})
+
 it('words', () => {
   expect(decimal(-1204.567)).toBe('-1,204.57')
   expect(decimal(1e21)).toBe('1e+21')

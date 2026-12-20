@@ -37,14 +37,18 @@ const nobody = new Neighbours()
 
 /** A figure's recent values and its last step, as far as it was seen. */
 export function useSeries(pinned: Pinned) {
-  const [line, setLine] = createSignal<{ series: number[]; delta: string | null }>({ series: [], delta: null })
+  const [line, setLine] = createSignal<{ series: number[]; delta: string | null; floor: number | null }>({
+    series: [],
+    delta: null,
+    floor: null,
+  })
   let series: Series | undefined
   createEffect(
     on(pinned.control, (now) => {
       if (now?.kind !== 'number') return
       if (!series) series = new Series(now.value)
       else series.push(now.value)
-      setLine({ series: series.line ?? [], delta: series.delta })
+      setLine({ series: series.line ?? [], delta: series.delta, floor: series.floor })
     }),
   )
   return line
@@ -173,6 +177,7 @@ export function PinNumber(props: { pin: Pin; pinned: Pinned; open?: () => void }
         kind="area"
         height={34}
         series={line().series}
+        min={line().floor}
         a11yLabel={`${props.pin.key}, as it changed since the app began to watch`}
       />
     </Card>
