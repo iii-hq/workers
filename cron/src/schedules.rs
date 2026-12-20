@@ -79,9 +79,10 @@ const MAX_WINDOW: Duration = Duration::days(400);
 const DEFAULT_PREVIEW: usize = 5;
 const MAX_PREVIEW: usize = 100;
 
-/// A schedule that fires more often than this on a day it runs is always
-/// starting together with something: it takes no part in clashes.
-pub const MAX_PER_DAY_TO_CLASH: u64 = 24;
+/// A schedule that fires this many times on a day it runs, every hour, or more
+/// is always starting together with something: it takes no part in clashes. The
+/// app draws the line at the same place (native-ui/src/data/words.ts).
+pub const PER_DAY_TOO_OFTEN_TO_CLASH: u64 = 24;
 
 /// How many fires are tried against an observer's filters before giving up on
 /// finding one they accept.
@@ -413,7 +414,7 @@ pub struct PreviewResponse {
     /// How many times it fires on a day it fires on.
     pub per_day: u64,
     /// The schedules that start in the same second as one of `fires`, the
-    /// first time they do. Those that fire more than 24 times a day are left
+    /// first time they do. Those that fire 24 times a day or more are left
     /// out, and an expression that does has none.
     pub clashes: Vec<Clash>,
 }
@@ -1046,7 +1047,7 @@ impl Schedules {
     pub async fn preview(&self, request: PreviewRequest) -> Result<PreviewResponse, Error> {
         let now = Utc::now();
         let previewed = Previewed::of(&request, now)?;
-        let planned = if previewed.cadence.per_day() > MAX_PER_DAY_TO_CLASH {
+        let planned = if previewed.cadence.per_day() >= PER_DAY_TOO_OFTEN_TO_CLASH {
             Vec::new()
         } else {
             self.planned(now).await?
@@ -1163,8 +1164,8 @@ impl Previewed {
     ) -> PreviewResponse {
         let mut clashes: Vec<Clash> = planned
             .iter()
-            .filter(|_| self.cadence.per_day() <= MAX_PER_DAY_TO_CLASH)
-            .filter(|other| other.cadence.per_day() <= MAX_PER_DAY_TO_CLASH)
+            .filter(|_| self.cadence.per_day() < PER_DAY_TOO_OFTEN_TO_CLASH)
+            .filter(|other| other.cadence.per_day() < PER_DAY_TOO_OFTEN_TO_CLASH)
             .filter(|other| Some(other.id.as_str()) != except)
             .filter_map(|other| {
                 let at = self.fires.iter().find(|fire| other.runs_at(**fire))?;
@@ -1701,6 +1702,7 @@ mod tests {
             observer("backup::snapshot", "0 0 */6 * * *", json!({})),
             observer("jobs::noon", "0 0 12 * * *", json!({})),
             observer("poll", "*/10 * * * * *", json!({})),
+            observer("hourly", "0 0 * * * *", json!({})),
             observer("away", "0 0 12 * * *", json!({ "state": "suspended" })),
         ];
         let previewed = preview(
@@ -1733,8 +1735,10 @@ mod tests {
         .unwrap();
         assert_eq!(edited.clashes.len(), 1);
         // What runs all the time starts with everything.
-        let dense = preview(json!({ "expression": "0 * * * * *" }), &others).unwrap();
-        assert_eq!(dense.clashes, []);
+        for expression in ["0 * * * * *", "0 0 * * * *"] {
+            let often = preview(json!({ "expression": expression }), &others).unwrap();
+            assert_eq!(often.clashes, [], "{expression}");
+        }
     }
 
     #[test]

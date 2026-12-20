@@ -680,6 +680,28 @@ mod tests {
         );
     }
 
+    /// The app writes these expressions from a sentence and reads a sentence
+    /// back from what this says of them (native-ui/test/sentence.test.ts has
+    /// the same table).
+    #[test]
+    fn the_sentences_of_the_app_are_read_as_they_were_meant() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/sentences.json")).unwrap();
+        let now = DateTime::from_timestamp_millis(table["now"].as_i64().unwrap()).unwrap();
+        let cases = table["cases"].as_array().unwrap();
+        assert!(cases.len() > 20);
+        for case in cases {
+            let expression = case["expression"].as_str().unwrap();
+            let tz = parse(case["timezone"].as_str().unwrap()).unwrap();
+            let says = describe(&Cadence::parse(expression, tz).unwrap(), now);
+            assert_eq!(
+                serde_json::to_value(says).unwrap(),
+                case["description"],
+                "{expression} in {tz}"
+            );
+        }
+    }
+
     #[test]
     fn it_is_tagged_by_its_kind() {
         assert_eq!(

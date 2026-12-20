@@ -278,8 +278,8 @@ from before `since`. Behind now, a saved schedule's are the runs it made, and
 `cron::schedules::preview { expression, timezone?, count?, except?,
 viewer_timezone? }` answers `{ clock, fires, description, per_day, clashes }`:
 the next `count` fires (default 5) and, as `{ id, name?, at }`, the schedules
-that start in the same second as one of them. What fires more than 24 times a
-day is always starting with something and takes no part in `clashes`.
+that start in the same second as one of them. What fires 24 times a day or
+more is always starting with something and takes no part in `clashes`.
 
 | Code | When |
 |---|---|
