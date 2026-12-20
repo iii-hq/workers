@@ -90,9 +90,51 @@ pub struct RbacConfig {
     /// `filters` and `metadata`; anything else denies (`FORBIDDEN`).
     #[serde(default)]
     pub on_observer_registration_function_id: Option<String>,
+    /// The longest a worker (`/`) or telemetry (`/otel`) session stays open,
+    /// in milliseconds from its authentication. Past it the proxy closes the
+    /// session (close code 4001, reason `session expired`) and its engine
+    /// connection, and the client reconnects and is authenticated again, so
+    /// a revoked credential or a narrowed grant reaches every session within
+    /// this bound. Unset or `0`: no bound, a session lasts until it
+    /// disconnects. At least 1000 when set. A change applies to sessions
+    /// opened after it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_session_max_age"
+    )]
+    pub session_max_age_ms: Option<u64>,
+}
+
+/// The smallest `rbac.session_max_age_ms` other than `0`.
+pub const MIN_SESSION_MAX_AGE_MS: u64 = 1000;
+
+/// `rbac.session_max_age_ms`, refused between 1 and 999: a bound shorter than
+/// a reconnect is a configuration error, not a session that never opens.
+fn deserialize_session_max_age<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let ms = Option::<u64>::deserialize(deserializer)?;
+    if let Some(ms) = ms
+        && ms != 0
+        && ms < MIN_SESSION_MAX_AGE_MS
+    {
+        return Err(serde::de::Error::custom(format!(
+            "rbac.session_max_age_ms must be 0 (no bound) or at least {MIN_SESSION_MAX_AGE_MS}, not {ms}"
+        )));
+    }
+    Ok(ms)
 }
 
 impl RbacConfig {
+    /// The bound on a session's age in force: `None` when unset or `0`.
+    pub fn session_max_age(&self) -> Option<std::time::Duration> {
+        self.session_max_age_ms
+            .filter(|ms| *ms != 0)
+            .map(std::time::Duration::from_millis)
+    }
+
     /// The authentication in force for new connections.
     pub fn auth_mode(&self) -> AuthMode {
         match (&self.auth_function_id, &self.loopback_auth) {

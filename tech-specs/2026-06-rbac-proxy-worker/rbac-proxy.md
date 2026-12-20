@@ -148,6 +148,7 @@ pub struct RbacConfig {
     #[serde(default)] pub expose_endpoints: Option<Vec<EndpointFilter>>, // "/", "/otel", "/ws/channels/*"; unset = "/" only
     #[serde(default)] pub on_function_registration_function_id: Option<String>,
     #[serde(default)] pub on_observer_registration_function_id: Option<String>,
+    #[serde(default)] pub session_max_age_ms: Option<u64>,         // unset or 0: no bound; else at least 1000
 }
 ```
 
@@ -172,7 +173,7 @@ The proxy uses the Tier-1 `ConfigCell + targeted rebuild` pattern
 |---|---|---|
 | `host`, `port` | **structural** | rebind the public listener: bind the new `host:port`, swap the live listener, drop the old; **bind failure keeps the previous listener and config (last-good)** |
 | `engine_url` | **structural** | new data connections dial the new engine; existing connections finish on the old upstream (no forced cutover) |
-| `rbac.*`, `middleware_function_id`, `expose_worker_internals` | **tuning** | read from the live `ConfigCell` snapshot per connection/per call — next connection picks up new auth/expose/hook/middleware/leak settings; in-flight connections keep the session derived at their upgrade |
+| `rbac.*`, `middleware_function_id`, `expose_worker_internals` | **tuning** | read from the live `ConfigCell` snapshot per connection/per call — next connection picks up new auth/expose/hook/middleware/leak settings; in-flight connections keep the session derived at their upgrade, until `rbac.session_max_age_ms` ends it (close 4001) when that is set |
 
 `boot_signature()` returns `{ host, port, engine_url }`; the
 `rbac-proxy::on-config-change` handler compares signatures to decide rebind vs

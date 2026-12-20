@@ -226,6 +226,21 @@ impl WorkerConfig {
                 }),
             );
         }
+        // `session_max_age_ms` between 1 and 999 is refused by `from_json`;
+        // `configuration::set` refuses it too.
+        if let Some(prop) = definitions
+            .pointer_mut("/RbacConfig/properties/session_max_age_ms")
+            .and_then(Value::as_object_mut)
+        {
+            prop.insert(
+                "not".into(),
+                serde_json::json!({
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": rbac::MIN_SESSION_MAX_AGE_MS - 1
+                }),
+            );
+        }
         if let Some(obj) = schema.as_object_mut() {
             if !root.definitions.is_empty() {
                 obj.insert("definitions".into(), definitions);
@@ -488,6 +503,71 @@ mod tests {
         }
         // The built-in default leaves it unset: no change unless asked for.
         assert!(schema["example"]["rbac"].get("loopback_auth").is_none());
+    }
+
+    #[test]
+    fn session_max_age_is_off_unless_set_and_refused_under_a_second() {
+        use std::time::Duration;
+        let off = WorkerConfig::from_json(&json!({})).unwrap();
+        assert_eq!(off.rbac.session_max_age_ms, None);
+        assert_eq!(off.rbac.session_max_age(), None);
+        // The default writes no key: nothing changes for a stored entry.
+        assert!(
+            WorkerConfig::default().to_seed_json()["rbac"]
+                .get("session_max_age_ms")
+                .is_none()
+        );
+        let parse =
+            |v: Value| WorkerConfig::from_json(&json!({ "rbac": { "session_max_age_ms": v } }));
+        assert_eq!(parse(json!(null)).unwrap().rbac.session_max_age(), None);
+        assert_eq!(parse(json!(0)).unwrap().rbac.session_max_age(), None);
+        assert_eq!(
+            parse(json!(1000)).unwrap().rbac.session_max_age(),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            parse(json!(3_600_000)).unwrap().rbac.session_max_age(),
+            Some(Duration::from_secs(3600))
+        );
+        for bad in [
+            json!(1),
+            json!(999),
+            json!(-1),
+            json!(1.5),
+            json!("1000"),
+            json!(true),
+        ] {
+            let err = parse(bad.clone()).unwrap_err();
+            assert!(err.contains("json parse"), "{bad}: {err}");
+        }
+        let err = parse(json!(999)).unwrap_err();
+        assert!(err.contains("session_max_age_ms"), "{err}");
+        // A stored value round-trips.
+        let set = parse(json!(5000)).unwrap();
+        assert_eq!(WorkerConfig::from_json(&set.to_json()).unwrap(), set);
+    }
+
+    #[test]
+    fn session_max_age_is_in_the_schema_with_the_same_bound() {
+        let schema = WorkerConfig::json_schema();
+        let prop = &schema["definitions"]["RbacConfig"]["properties"]["session_max_age_ms"];
+        let doc = prop["description"].as_str().unwrap();
+        for needle in ["4001", "/otel", "1000", "`0`"] {
+            assert!(doc.contains(needle), "{needle}: {doc}");
+        }
+        assert_eq!(
+            prop["not"],
+            json!({ "type": "integer", "minimum": 1, "maximum": 999 }),
+            "{prop}"
+        );
+        assert!(prop["type"].to_string().contains("integer"), "{prop}");
+        assert!(prop["type"].to_string().contains("null"), "{prop}");
+        assert_eq!(prop["minimum"], 0.0, "{prop}");
+        assert!(
+            schema["example"]["rbac"]
+                .get("session_max_age_ms")
+                .is_none()
+        );
     }
 
     #[test]
