@@ -15,8 +15,8 @@ pub(crate) struct RulesetAttr {
 pub(crate) const KNOWN_ABI: u32 = 9;
 
 /// Every right Landlock ABI `abi` handles, and the attribute size it reads.
-/// ABI 0 does not exist: it gets every known right with no net or scope
-/// right, which no kernel accepts (the ruleset fails closed).
+/// ABI 0 does not exist (the version query never returns it); it keeps the
+/// jail view's earlier answer: every known filesystem right, size 24.
 pub(crate) fn ruleset(abi: u32) -> (RulesetAttr, usize) {
     let abi = abi.min(KNOWN_ABI);
     let fs_rights = match abi {
@@ -64,7 +64,7 @@ mod tests {
     }
 
     #[test]
-    fn abi_0_gets_a_ruleset_no_kernel_accepts() {
+    fn abi_0_keeps_the_earlier_jail_view_answer() {
         assert_eq!(rights(0), (0x1ffff, 0, 0, 24));
     }
 
