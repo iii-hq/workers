@@ -164,6 +164,20 @@ pub fn voice_targets(
                 ),
             ));
         }
+        // A provider may know a model before the catalog does. A known
+        // transcription or chat model cannot acquire voices by naming its owner.
+        if let Some(id) = model.as_deref()
+            && catalog.iter().any(|m| {
+                m.provider == provider
+                    && m.id == id
+                    && m.speech_modality() != Some(SpeechModality::Tts)
+            })
+        {
+            return Err(RouterError::new(
+                RouterCode::NoProviderForModel,
+                format!("Model {provider}::{id} is not a text-to-speech model."),
+            ));
+        }
         return Ok(VoiceTargets {
             providers: vec![provider.to_string()],
             model,
@@ -304,50 +318,72 @@ async fn ask(
         })
         .await
         .map_err(|e| {
-            if is_function_not_found(&e) && declares {
-                Error::Handler(format!(
-                    "router/provider_unavailable: provider \"{provider}\" is not connected \
-                     ({function_id} is not registered)"
-                ))
-            } else if is_function_not_found(&e) {
-                Error::Handler(format!(
-                    "router/no_voice_listing: provider \"{provider}\" has no voices surface ({function_id})"
-                ))
+            if is_function_not_found(&e) && !declares {
+                RouterError::new(
+                    RouterCode::NoVoiceListing,
+                    format!("Provider {provider} has no voices surface ({function_id})."),
+                )
+                .into()
+            } else if is_function_not_found(&e) || matches!(e, Error::Timeout) {
+                RouterError::new(
+                    RouterCode::ProviderUnavailable,
+                    format!("Provider {provider} did not answer {function_id}."),
+                )
+                .into()
             } else {
-                // Unchanged, so a caller keeps the provider's own error code.
-                e
+                provider_failure(provider, &e)
             }
         })?;
-    serde_json::from_value(reply).map_err(|e| {
-        Error::Handler(format!(
-            "router/bad_provider_response: provider::{provider}::voices returned no voices: {e}"
-        ))
+    serde_json::from_value(reply).map_err(|_| {
+        RouterError::new(
+            RouterCode::BadProviderResponse,
+            format!("{function_id} did not return a voices array."),
+        )
+        .into()
     })
 }
 
-/// An asked provider's failure as `errors[].message`: the error's own text
-/// without the SDK's wrapping, so it starts with the code the provider or
-/// router gave.
-fn failure_message(provider: &str, error: &Error) -> String {
-    let coded = |text: &str| {
-        text.split_once(':')
-            .is_some_and(|(code, _)| code.contains('/') && !code.contains(' '))
-    };
-    match error {
-        Error::Handler(text) => text.clone(),
-        Error::Remote { code, message, .. } => {
-            let text = message.strip_prefix("handler error: ").unwrap_or(message);
-            if coded(text) {
-                text.to_string()
-            } else {
-                format!("{code}: {text}")
-            }
+/// Providers may include excerpts of a failed HTTP response in their
+/// errors. Keep the code, but leave the response body and stack behind.
+fn provider_failure(provider: &str, error: &Error) -> Error {
+    let (code, message) = match error {
+        Error::Remote { code, message, .. } => (code.as_str(), message.as_str()),
+        Error::Handler(text) => ("invocation_failed", text.as_str()),
+        _ => {
+            return RouterError::new(
+                RouterCode::ProviderUnavailable,
+                format!("Could not reach {provider} to list voices."),
+            )
+            .into();
         }
-        Error::Timeout => format!(
-            "router/provider_unavailable: provider \"{provider}\" did not answer within {} s",
-            VOICES_TIMEOUT_MS / 1000
-        ),
-        other => other.to_string(),
+    };
+    // Older providers return handler errors with a provider/<code> prefix.
+    let mut code = code;
+    if code.eq_ignore_ascii_case("invocation_failed")
+        && let Some((prefix, _)) = message
+            .strip_prefix("handler error: ")
+            .unwrap_or(message)
+            .split_once(':')
+        && let Some(name) = prefix.strip_prefix("provider/")
+        && !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    {
+        code = prefix;
+    }
+    Error::Remote {
+        code: code.to_owned(),
+        message: format!("Provider {provider} could not list its voices."),
+        stacktrace: None,
+    }
+}
+
+fn failure_message(error: &Error) -> String {
+    match error {
+        Error::Remote { code, message, .. } => format!("{code}: {message}"),
+        _ => "router/provider_unavailable: could not list voices".to_string(),
     }
 }
 
@@ -388,7 +424,7 @@ pub fn make_voices_list(
                     Err(error) if targets.named => return Err(error),
                     Err(error) => errors.push(VoiceListingFailure {
                         provider: provider.clone(),
-                        message: failure_message(provider, &error),
+                        message: failure_message(&error),
                     }),
                 }
             }
@@ -511,8 +547,21 @@ mod tests {
             languages: vec![],
             streaming: false,
         });
-        let err = voice_targets(None, Some("listen"), &reg, &[stt]).unwrap_err();
-        assert_eq!(err.code, RouterCode::NoProviderForModel);
+        let mut chat = tts("chat", "p");
+        chat.speech = None;
+        let catalog = [stt, chat, tts("listen", "other")];
+        for model in ["listen", "chat"] {
+            let composite = format!("p::{model}");
+            for (provider, id) in [
+                (None, model),
+                (Some("p"), model),
+                (None, composite.as_str()),
+            ] {
+                let err = voice_targets(provider, Some(id), &reg, &catalog).unwrap_err();
+                assert_eq!(err.code, RouterCode::NoProviderForModel);
+            }
+        }
+        assert!(voice_targets(Some("p"), Some("uncatalogued"), &reg, &catalog).is_ok());
     }
 
     #[test]
@@ -528,31 +577,35 @@ mod tests {
     }
 
     #[test]
-    fn failure_messages_start_with_the_code_not_the_sdk_wrapping() {
-        let remote = |code: &str, message: &str| Error::Remote {
-            code: code.into(),
-            message: message.into(),
-            stacktrace: None,
-        };
-        assert_eq!(
-            failure_message(
-                "p",
-                &remote(
-                    "invocation_failed",
-                    "handler error: provider/not_configured: no key"
-                )
+    fn voice_failures_keep_the_code_and_drop_provider_response_excerpts() {
+        for (code, message, expected) in [
+            (
+                "invocation_failed",
+                "handler error: provider/not_configured: private-marker",
+                "provider/not_configured",
             ),
-            "provider/not_configured: no key"
-        );
-        assert_eq!(
-            failure_message("p", &remote("invocation_failed", "boom")),
-            "invocation_failed: boom"
-        );
-        assert_eq!(
-            failure_message("p", &Error::Handler("router/no_voice_listing: x".into())),
-            "router/no_voice_listing: x"
-        );
-        assert!(failure_message("p", &Error::Timeout).starts_with("router/provider_unavailable"));
+            (
+                "provider/rate_limited",
+                "private-marker",
+                "provider/rate_limited",
+            ),
+            (
+                "invocation_failed",
+                "private-marker: bad request",
+                "invocation_failed",
+            ),
+        ] {
+            let failure = provider_failure(
+                "p",
+                &Error::Remote {
+                    code: code.into(),
+                    message: message.into(),
+                    stacktrace: Some("private-marker".into()),
+                },
+            );
+            assert!(failure_message(&failure).starts_with(expected));
+            assert!(!format!("{failure:?}").contains("private-marker"));
+        }
     }
 
     fn reply(voices: serde_json::Value) -> ProviderVoicesReply {

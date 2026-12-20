@@ -572,7 +572,9 @@ A provider that can list its voices declares `supports_voice_listing: true`
 and serves `provider::<id>::voices`. `router::voices::list` asks every such
 provider at once (a provider declared without the flag is asked only when a
 caller names it), stamps `provider` on each voice, and sets `model` from
-the voice's own `model` or else from the caller's. `model` and `language`
+the voice's own `model` or else from the caller's. Naming a provider
+allows an uncatalogued model. A known chat or transcription model returns
+`router/no_provider_for_model` before the provider is called. `model` and `language`
 are hints a provider may apply; the router applies them again: a voice tied
 to another model is dropped, and so is one whose `languages` all differ
 from the caller's (`de` matches `de-DE`; a voice that lists no languages is
@@ -584,7 +586,9 @@ that is not connected or does not list voices; a named provider's failure
 is the caller's error, with the provider's own code
 (`router/no_voice_listing` when it never declared `supports_voice_listing`
 and has no voices surface, `router/provider_unavailable` when it declared
-it but its surface is not registered now). Each provider gets 10 seconds.
+it but its surface is not registered now, `router/bad_provider_response`
+when the reply lacks a voices array). The router keeps provider error
+codes and drops upstream response excerpts. Each provider gets 10 seconds.
 
 The first real provider implementing this protocol is
 [`provider-anthropic/`](https://github.com/iii-hq/workers/tree/main/provider-anthropic) — useful as a reference

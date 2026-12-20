@@ -3589,7 +3589,15 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
     provider.register_function(
         "provider::keyless::voices",
         RegisterFunction::new_async(|_: Value| async move {
-            Err::<Value, Error>(Error::Handler("provider/not_configured: no api key".into()))
+            Err::<Value, Error>(Error::Handler(
+                "provider/not_configured: private-marker".into(),
+            ))
+        }),
+    );
+    provider.register_function(
+        "provider::malformed::voices",
+        RegisterFunction::new_async(|_: Value| async move {
+            Ok::<Value, Error>(json!({ "voices": "not an array" }))
         }),
     );
     // Has a voices function but declared before the flag: never asked.
@@ -3606,6 +3614,7 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
     for (id, flag, model) in [
         ("talker", Some(true), "talk-1"),
         ("legacy", None, "old-1"),
+        ("malformed", None, "bad-1"),
         // Declares the flag but registers no voices function.
         ("mute", Some(true), "mute-1"),
         // Neither declares the flag nor serves a voices function.
@@ -3613,6 +3622,11 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
         ("keyless", Some(true), "keyless-1"),
     ] {
         let mut declaration = json!({ "id": id, "models": [tts(model, id)] });
+        if id == "talker" {
+            let mut listen = tts("listen", id);
+            listen["speech"]["modality"] = json!("stt");
+            declaration["models"].as_array_mut().unwrap().push(listen);
+        }
         if let Some(flag) = flag {
             declaration["supports_voice_listing"] = json!(flag);
         }
@@ -3666,6 +3680,18 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
     assert_eq!(german["voices"][0]["model"], json!("talk-1"));
     assert!(german.get("errors").is_none(), "{german}");
 
+    // Talker ignores the model hint. Neither spelling may stamp a
+    // transcription model onto the voices it returns.
+    for input in [
+        json!({ "provider": "talker", "model": "listen" }),
+        json!({ "model": "talker::listen" }),
+    ] {
+        let err = call(&router_iii, "router::voices::list", input)
+            .await
+            .expect_err("not a speech synthesis model");
+        assert_eq!(remote_code(&err), "router/no_provider_for_model");
+    }
+
     // A model whose only owner does not list voices says so.
     let old = call(
         &router_iii,
@@ -3687,29 +3713,22 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
     .await
     .expect("named legacy provider");
     assert_eq!(legacy["voices"][0]["id"], json!("ghost"));
-    let mute = call(
-        &router_iii,
-        "router::voices::list",
-        json!({ "provider": "mute" }),
-    )
-    .await
-    .expect_err("declared, but its surface is gone");
-    assert!(
-        format!("{mute:?}").contains("router/provider_unavailable"),
-        "{mute:?}"
-    );
-    let plain = call(
-        &router_iii,
-        "router::voices::list",
-        json!({ "provider": "plain" }),
-    )
-    .await
-    .expect_err("no voices surface");
-    assert!(
-        format!("{plain:?}").contains("router/no_voice_listing"),
-        "{plain:?}"
-    );
-    // A named provider's own error reaches the caller unchanged.
+    for (id, code) in [
+        ("mute", "router/provider_unavailable"),
+        ("plain", "router/no_voice_listing"),
+        ("malformed", "router/bad_provider_response"),
+    ] {
+        let err = call(
+            &router_iii,
+            "router::voices::list",
+            json!({ "provider": id }),
+        )
+        .await
+        .expect_err("named provider should fail");
+        assert_eq!(remote_code(&err), code, "{id}: {err:?}");
+    }
+    // Retain the provider code without exposing its upstream response.
+    assert!(!all.to_string().contains("private-marker"));
     let keyless = call(
         &router_iii,
         "router::voices::list",
@@ -3717,10 +3736,8 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
     )
     .await
     .expect_err("provider error");
-    assert!(
-        format!("{keyless:?}").contains("provider/not_configured"),
-        "{keyless:?}"
-    );
+    assert_eq!(remote_code(&keyless), "provider/not_configured");
+    assert!(!format!("{keyless:?}").contains("private-marker"));
     let ghost = call(
         &router_iii,
         "router::voices::list",
