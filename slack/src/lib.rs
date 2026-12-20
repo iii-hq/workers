@@ -1,3 +1,4 @@
+pub mod channel;
 pub mod clients;
 pub mod config;
 pub mod configuration;

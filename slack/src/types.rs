@@ -83,6 +83,9 @@ pub struct InteractionPayload {
     pub kind: String,
     #[serde(default)]
     pub user: Option<InteractionUser>,
+    /// The workspace the click came from.
+    #[serde(default)]
+    pub team: Option<IdObject>,
     #[serde(default)]
     pub actions: Vec<BlockAction>,
     #[serde(default)]
@@ -94,6 +97,8 @@ pub struct InteractionPayload {
 #[derive(Debug, Clone, Deserialize)]
 pub struct InteractionUser {
     pub id: String,
+    #[serde(default)]
+    pub team_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

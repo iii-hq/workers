@@ -112,6 +112,12 @@ async fn handle_message(
     let chat_id = message.chat.id;
     let cfg = deps.cfg().await;
 
+    // A pairing code, or a reply to an item that needs the person, belongs to
+    // the attention channel, not to the harness.
+    if crate::channel::on_message(deps, &message).await {
+        return Ok(());
+    }
+
     if let Some(text) = message.text.as_deref()
         && text.starts_with('/')
     {
@@ -478,6 +484,24 @@ async fn handle_callback(
         return Ok(());
     }
 
+    // The buttons of an item delivered by the control plane.
+    if crate::channel::is_channel_callback(&data) {
+        let cb = crate::types::TelegramCallbackQuery {
+            data: Some(data),
+            ..cb
+        };
+        crate::channel::on_callback(deps, &cb).await;
+        return Ok(());
+    }
+
+    // Once the channel is paired, only the paired person approves here too.
+    let approval_button = ["a:", "d:", "w:"].iter().any(|p| data.starts_with(p));
+    if approval_button && !crate::channel::thread_button_allowed(deps, cb.from.as_ref()).await {
+        telegram::answer_callback_query(deps, &cb.id, Some(crate::channel::only_paired_text()))
+            .await?;
+        return Ok(());
+    }
+
     if let Some(token) = data.strip_prefix("a:") {
         resolve_callback(deps, token, ResolveDecision::Allow, false, &cfg).await?;
         telegram::answer_callback_query(deps, &cb.id, Some("Approved")).await?;
@@ -594,21 +618,28 @@ pub async fn send_user_message(
     };
 
     let resp = telemetry::with_baggage(&session_id, &message_id, || async {
-        harness::send(
-            &deps.iii,
-            harness::HarnessSendRequest {
-                session_id: Some(session_id.clone()),
-                message: text.to_string(),
-                model: model.id.clone(),
-                provider: model.provider.clone(),
-                idempotency_key: idempotency_key.map(|id| id.to_string()),
-                session: Some(harness::SessionSeed {
-                    title: Some(format!("Telegram {chat_id}")),
-                    metadata: Some(harness::metadata_for_chat(chat_id, model)),
-                }),
-                options: Some(options),
-            },
-            cfg.timeout_ms,
+        // The session this opens says where it came from: this chat, by an
+        // opaque id (never a name or a number in clear).
+        let origin = iii_activity::ExecutionContext::current()
+            .started_from("telegram", Some(&origin_ref(chat_id)));
+        iii_activity::with_context(
+            &origin,
+            harness::send(
+                &deps.iii,
+                harness::HarnessSendRequest {
+                    session_id: Some(session_id.clone()),
+                    message: text.to_string(),
+                    model: model.id.clone(),
+                    provider: model.provider.clone(),
+                    idempotency_key: idempotency_key.map(|id| id.to_string()),
+                    session: Some(harness::SessionSeed {
+                        title: Some(format!("Telegram {chat_id}")),
+                        metadata: Some(harness::metadata_for_chat(chat_id, model)),
+                    }),
+                    options: Some(options),
+                },
+                cfg.timeout_ms,
+            ),
         )
         .await
     })
@@ -619,6 +650,15 @@ pub async fn send_user_message(
         .insert(resp.session_id.clone(), resp.turn_id.clone());
 
     Ok(())
+}
+
+/// The first 16 bytes of the SHA-256 of `chat:{id}`, as 32 hex characters.
+pub fn origin_ref(chat_id: i64) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("chat:{chat_id}").as_bytes())[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Compose the per-send system prompt the bot hands to the harness: the
@@ -693,6 +733,16 @@ fn header_matches(headers: &Option<serde_json::Map<String, Value>>, secret: &str
 mod tests {
     use super::*;
     use crate::config::ChannelContext;
+
+    #[test]
+    fn the_origin_ref_is_32_hex_chars_and_hides_the_chat_id() {
+        let a = origin_ref(123456789);
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(a, origin_ref(123456789));
+        assert_ne!(a, origin_ref(123456780));
+        assert!(!a.contains("123456789"));
+    }
 
     #[test]
     fn parses_model_callback() {

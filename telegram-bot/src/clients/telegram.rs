@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::deps::Deps;
 use crate::types::TelegramUpdate;
 
-const API_BASE: &str = "https://api.telegram.org/bot";
+pub const API_BASE: &str = "https://api.telegram.org/bot";
 
 pub async fn send_message(
     deps: &Deps,
@@ -49,6 +49,12 @@ pub async fn edit_message_text(
         body["parse_mode"] = json!(mode);
     }
     api_call(deps, "editMessageText", body).await?;
+    Ok(())
+}
+
+pub async fn delete_message(deps: &Deps, chat_id: i64, message_id: i64) -> Result<(), Error> {
+    let body = json!({ "chat_id": chat_id, "message_id": message_id });
+    api_call(deps, "deleteMessage", body).await?;
     Ok(())
 }
 
@@ -249,7 +255,7 @@ async fn api_call_with_timeout(
 ) -> Result<Value, Error> {
     let cfg = deps.cfg().await;
     let token = cfg.bot_token.clone();
-    let url = format!("{API_BASE}{token}/{method}");
+    let url = format!("{}{token}/{method}", deps.api_base);
     let resp = deps
         .runtime
         .http
