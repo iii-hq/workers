@@ -710,3 +710,45 @@ export function fingerprintText(fingerprint: string | null | undefined): string 
 export function chatNeedsAcceptWork(accept: { enabled: boolean; kinds: string[] }): boolean {
   return !(accept.enabled && accept.kinds.includes('agent.session'))
 }
+
+// --- the message box (§1.8) ---------------------------------------------------------------------
+
+/** A refused message: what happened and that nothing was sent. `provider_unavailable` is a disconnected harness. */
+export function messageRefusal(code: string | null | undefined, message: string): { headline: string; detail: string } {
+  if (code === 'provider_unavailable') return { headline: "It didn't take the message", detail: 'Its harness is disconnected. Nothing was sent.' }
+  if (code === 'not_found') return { headline: "It didn't take the message", detail: 'The session is no longer there. Nothing was sent.' }
+  return { headline: "It didn't take the message", detail: message ? `${message} Nothing was sent.` : 'Nothing was sent.' }
+}
+
+// --- the cards in a chat (§3.4) -----------------------------------------------------------------------
+
+/** "Will stop 3", "Kept · shared 1": the chips of a preview card. */
+export function previewChips(counts: { will_apply: number; kept_shared: number; impacted?: number }, verb: string): { text: string; tone: 'alert' | 'neutral' }[] {
+  const out: { text: string; tone: 'alert' | 'neutral' }[] = []
+  if (counts.will_apply > 0) out.push({ text: `Will ${verb} ${counts.will_apply}`, tone: 'alert' })
+  if (counts.kept_shared > 0) out.push({ text: `Kept · shared ${counts.kept_shared}`, tone: 'neutral' })
+  return out
+}
+
+/** The button of a preview card carries the count: "Stop 3". */
+export function previewButton(action: string, count: number): string {
+  const word = ({ stop: 'Stop', pause: 'Pause', restart: 'Restart', resume: 'Resume', close: 'Close', start: 'Start', delegate: 'Assign', message: 'Send' } as Record<string, string>)[action] ?? 'Run'
+  return action === 'start' || action === 'delegate' || action === 'message' ? word : `${word} ${count}`
+}
+
+/** What a Start work card shows on its second line: "Project B · KAN-n Ticket title · Default agent". */
+export function startLine(parts: { project?: string | null; ticket?: string | null; agent?: string | null }): string {
+  return [parts.project, parts.ticket, parts.agent ?? 'Default agent'].filter(Boolean).join(' · ')
+}
+
+/** The section of the chat's context panel, in the words of the brief. */
+export function activitySectionCopy(subject: string): { intro: string; reads: string } {
+  return { intro: CHAT_SECTION_COPY.talking(subject), reads: CHAT_SECTION_COPY.reads }
+}
+
+/** The name an `iii-context` block shows: "About Project A". */
+export function aboutLabel(block: { scope?: string; project?: string; activity?: string }, names: ReadonlyMap<string, string>): string {
+  const project = block.project ? names.get(block.project) : null
+  if (project) return `About ${project}`
+  return block.scope === 'company' || (!block.project && !block.activity) ? 'About this machine' : 'About the selection'
+}
