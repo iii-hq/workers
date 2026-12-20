@@ -82,6 +82,9 @@ its `input` and `output` and the observer's id as `observer_id`.
 | Function | Args | What it is |
 |---|---|---|
 | `cron::on-tick` | `{ expression }` | One call per fire of a cron expression. Observers observe the tick; each observer receives the ticks of its own expression. |
+| `cron::schedules::list` | — | Every schedule this worker runs, the next to fire first. |
+| `cron::schedules::fires` | — | When each schedule fires in a window of time. |
+| `cron::schedules::preview` | — | What an expression would do, before it exists. |
 
 ### `cron::on-tick`
 
@@ -131,6 +134,81 @@ The event, the function's input and what its observers observe:
 
 A target that needs to know which schedule fired reads `observer_id` from the
 envelope, or observes with its own target per schedule.
+
+### Reading the schedules
+
+Three functions, for a screen that shows what runs and when. They change
+nothing. Every instant is in epoch milliseconds.
+
+`cron::schedules::list { viewer_timezone? }` answers `{ store, clock,
+schedules }`, the next to fire first:
+
+| Field | Description |
+|---|---|
+| `id` | The observer's id. A worker that restarts observes again under a new one. |
+| `origin` | `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
+| `name`, `owner`, `target` | The function it runs, and `{ kind: 'worker' \| 'chat', name?, session_id? }`. A chat schedule has no target: its ticks go to the chat. |
+| `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
+| `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
+| `enabled` | `false` while its worker is away: none of its fires run. |
+| `next_at` | Its next fire. Absent when there is none to come. |
+| `since`, `ends_at` | When this worker began to run it, and when its `policy` ends it. |
+| `fires`, `failed`, `dropped` | Runs started, the ones that did not complete, and the ticks that started none, as the engine counts them. |
+| `filtered` | Its filters leave some fires out. `next_at` and listed fires leave them out too; a band does not. |
+
+`store` is `none`: this worker keeps no schedules of its own. Each one belongs
+to the worker or the chat that made it.
+
+`cron::schedules::fires { from, to, max_per_schedule?, ids?, viewer_timezone? }`
+answers `{ clock, schedules: [{ id, fires }] }`, for a window of up to 400
+days. A schedule with more than `max_per_schedule` fires in it (default 200, at
+most 2000) comes as `band: { every_ms, count, spans: [{ from, to }] }`, the
+stretches they fill, worked out without computing each one. No fire is listed
+from before `since`.
+
+`cron::schedules::preview { expression, timezone?, count?, except?,
+viewer_timezone? }` answers `{ clock, fires, description, per_day, clashes }`:
+the next `count` fires (default 5) and, as `{ id, name?, at }`, the schedules
+that start in the same second as one of them. What fires more than 24 times a
+day is always starting with something and takes no part in `clashes`.
+
+| Code | When |
+|---|---|
+| `INVALID_CRON_EXPRESSION` | The expression does not parse, or never fires again. |
+| `INVALID_TIMEZONE` | `timezone` or `viewer_timezone` is not an IANA name. |
+| `INVALID_WINDOW` | `from` is not before `to`, or they are more than 400 days apart. |
+
+**`description`** is read off the values each field matches, never off the
+text, and says the same as the expression or nothing:
+
+| `kind` | Fields | Example |
+|---|---|---|
+| `every` | `every_ms`, `phase_ms`: it fires at every instant `t` with `t % every_ms == phase_ms` | `*/10 * * * * *` |
+| `daily`, `weekdays` | `times`, `timezone` | `0 0 9 * * Mon-Fri` |
+| `weekly` | `days` (`Mon` … `Sun`), `times`, `timezone` | `0 30 9 * * Mon,Thu` |
+| `once` | `at` | `0 0 16 24 12 * 2026` |
+| `custom` | none: show the expression | `0 */7 * * * *` |
+
+`times` are `HH:MM` (`HH:MM:SS` off the minute) on the clock of `timezone`.
+`list` writes them on the reader's clock when that one is always the same
+number of hours away. New York is five hours behind UTC in winter and four in
+summer, so for a reader there `0 0 12 * * *` stays 12:00 in UTC.
+
+**`clock`** is `{ timezone, now, offsets: [{ from, seconds }] }`: what to add
+to UTC, from each instant on, to read `viewer_timezone`'s clock. It lets a
+reader without timezone data (a worker's native app) write local times and
+tell the days apart.
+
+**Daylight saving.** An expression that runs in every hour of the day (`*`
+hours) follows elapsed time: a skipped hour adds nothing and a repeated hour
+runs twice. Any other runs once per time it names: a local time that does not
+exist runs at the moment the clock jumps over it, and one that happens twice
+runs the first time.
+
+### Agents' permissions
+
+`iii-permissions.yaml` allows the three functions: they read. `cron::on-tick`
+is private to the worker; an agent observes it with `harness::observe`.
 
 ## Configuration
 

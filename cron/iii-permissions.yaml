@@ -1,0 +1,8 @@
+# Agent permissions for the cron worker.
+version: 1
+
+rules:
+  # Reading what is scheduled, and what an expression would do, is safe.
+  - cron::schedules::list
+  - cron::schedules::fires
+  - cron::schedules::preview

@@ -651,6 +651,11 @@ rules:
   - system::interfaces
   - system::disks
   - system::sensors
+  # cron: reading what is scheduled, and what an expression would do, is
+  # safe. An agent makes a schedule with harness::observe on cron::on-tick.
+  - cron::schedules::list
+  - cron::schedules::fires
+  - cron::schedules::preview
   # ui-runtime: the iii app's plumbing. It opens, feeds, renews and closes the
   # VMs that draw workers' native UIs on a device; on-vm-event and fence are
   # the worker's own (private: only it calls them). None is for agents.

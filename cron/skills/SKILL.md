@@ -74,6 +74,19 @@ Reach for it when:
 - One function should be driven by several schedules; observe once per
   expression and branch on the tick's `expression`.
 
+### See what is scheduled
+
+`cron::schedules::list {}` answers every schedule on the engine, the next to
+run first: its function or chat, the expression, what it says
+(`description`), `next_at` (epoch ms), and the runs so far. Read it before
+adding one, to not schedule a job twice.
+
+`cron::schedules::preview { expression, timezone, count }` answers the next
+fires of an expression and what starts in the same second. Use it to check an
+expression before observing with it, and to convert a person's local time:
+observers' expressions are UTC. `cron::schedules::fires { from, to }` gives
+every schedule's fires in a window.
+
 ### How to observe
 
 1. Register a handler: `iii.registerFunction('jobs::cleanup-old-data', handler)`.

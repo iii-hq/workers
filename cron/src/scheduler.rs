@@ -35,8 +35,14 @@ struct Job {
 #[derive(Default)]
 struct Jobs {
     by_expression: HashMap<String, Job>,
-    /// The expression each observer retains, by observer id.
-    expression_of: HashMap<String, String>,
+    /// What each observer retains, by observer id.
+    held: HashMap<String, Held>,
+}
+
+struct Held {
+    expression: String,
+    /// When this worker began to run it for the observer.
+    since: DateTime<Utc>,
 }
 
 pub struct Scheduler {
@@ -93,14 +99,19 @@ impl Scheduler {
     pub async fn retain(&self, observer_id: &str, expression: &str) -> anyhow::Result<()> {
         let schedule = parse_expression(expression)?;
         let mut jobs = self.jobs.lock().await;
-        if let Some(held) = jobs.expression_of.get(observer_id) {
-            if held == expression {
+        if let Some(held) = jobs.held.get(observer_id) {
+            if held.expression == expression {
                 return Ok(());
             }
             Self::take(&mut jobs, observer_id);
         }
-        jobs.expression_of
-            .insert(observer_id.to_string(), expression.to_string());
+        jobs.held.insert(
+            observer_id.to_string(),
+            Held {
+                expression: expression.to_string(),
+                since: Utc::now(),
+            },
+        );
         if let Some(job) = jobs.by_expression.get_mut(expression) {
             job.observers.insert(observer_id.to_string());
             return Ok(());
@@ -120,7 +131,7 @@ impl Scheduler {
     /// observer. `false` when the observer retained nothing.
     pub async fn release(&self, observer_id: &str) -> bool {
         let mut jobs = self.jobs.lock().await;
-        if !jobs.expression_of.contains_key(observer_id) {
+        if !jobs.held.contains_key(observer_id) {
             return false;
         }
         Self::take(&mut jobs, observer_id);
@@ -130,7 +141,7 @@ impl Scheduler {
     /// Takes `observer_id` out of its job, and stops the job when it was the
     /// last.
     fn take(jobs: &mut Jobs, observer_id: &str) {
-        let Some(expression) = jobs.expression_of.remove(observer_id) else {
+        let Some(Held { expression, .. }) = jobs.held.remove(observer_id) else {
             return;
         };
         let now_empty = jobs.by_expression.get_mut(&expression).is_some_and(|job| {
@@ -149,11 +160,16 @@ impl Scheduler {
 
     /// Whether `observer_id` retains a job.
     pub async fn retains(&self, observer_id: &str) -> bool {
-        self.jobs
-            .lock()
-            .await
-            .expression_of
-            .contains_key(observer_id)
+        self.jobs.lock().await.held.contains_key(observer_id)
+    }
+
+    /// Every observer that retains a job, with when it began to.
+    pub async fn running(&self) -> HashMap<String, DateTime<Utc>> {
+        let jobs = self.jobs.lock().await;
+        jobs.held
+            .iter()
+            .map(|(observer_id, held)| (observer_id.clone(), held.since))
+            .collect()
     }
 
     /// Stops every job and forgets every observer.
@@ -162,7 +178,7 @@ impl Scheduler {
         for (_, job) in jobs.by_expression.drain() {
             job.handle.abort();
         }
-        jobs.expression_of.clear();
+        jobs.held.clear();
     }
 }
 

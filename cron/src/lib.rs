@@ -4,5 +4,6 @@ pub mod describe;
 pub mod manifest;
 pub mod on_tick;
 pub mod scheduler;
+pub mod schedules;
 pub mod ui;
 pub mod zone;
