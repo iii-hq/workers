@@ -722,6 +722,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -1748,7 +1763,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tmux"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1757,6 +1772,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "icu_normalizer",
+ "iii-activity",
  "iii-config-client",
  "iii-console-ui",
  "iii-sdk",

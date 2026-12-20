@@ -1000,7 +1000,8 @@ scripts that write files or call tmux refuse to run outside the container
 tmux_binary: tmux            # name on PATH or absolute path (never this worker's own binary)
 socket_name: null            # tmux -L <name>; null = your default tmux server
 socket_path: null            # tmux -S <path>; wins over socket_name
-poll_interval_ms: 1000       # live feed cadence for sessions and agent state
+poll_interval_ms: 1000       # live feed cadence for sessions and agent state (only while a tmux page is open)
+activity_poll_interval_ms: 5000  # how often agents in panes are looked at for the control plane (only while it observes)
 ports_interval_ms: 3000      # process and listening-port re-scan cadence
 busy_window_ms: 2000         # agents without working patterns: "working" while the pane changed this recently
 command_timeout_ms: 5000     # one tmux command
@@ -1017,6 +1018,37 @@ agents:                      # first match wins; patterns are case-insensitive r
 The built-in list also recognises `codex`, `opencode` and `gemini`; see
 [`src/config.rs`](src/config.rs). Edit the configuration from the page's
 settings action or with `configuration::set`.
+
+## Terminal agents in the control plane
+
+The worker is an activity provider (`tmux::activities::*`, the contract of
+[`crates/activity`](../crates/activity)). Every Claude Code, Codex or opencode
+open in a tmux pane is one `terminal.agent` activity, so "what is running on
+this machine" includes the agents you started by hand in a terminal.
+
+| Field | Value |
+|---|---|
+| `external_id` | `<pane id>-<pid>-<start time>` of the agent's process (tmux reuses a pane id, so a new process is a new activity) |
+| `management` | `observed`: visible, never controlled; the kind is `adoptable: false`, so the control plane offers no `adopt` |
+| `name` | the agent's label and its position, `Claude Code work:0.1` (local only) |
+| `context.project_id` | the harness project whose folders contain the pane's directory; exactly one, else none |
+| `context.started_from` | `terminal` |
+| state | working is `running`, waiting for you is `waiting` (reason `waiting_in_terminal`), idle is `completed`, the pane or process gone is `stopped` |
+| attributes | `agent` (the matcher id) and `pane` (the pane id) |
+
+While an agent waits for you, the worker publishes an `action_required` item
+(source `tmux`, severity `warning`) titled with the agent's label and position,
+never what the screen says, with one action, **Open pane**. The action carries
+`open: { page_id: "tmux", context: { pane } }`: the Console opens this page on
+that pane (the page selects it with `tmux::panes::select`), and nobody answers
+the item through `respond`. The item closes when the agent leaves the waiting
+state or ends.
+
+While the control plane observes `tmux::activities::on-changed`, a slow loop
+looks at the panes every `activity_poll_interval_ms`: one tmux listing and a
+capture of only the panes that have an agent. Claude Code's session file is read
+with the screen, as for the page, and an agent that asks for you in either shows
+as waiting. The page's own one-second loop runs only while the page is open.
 
 ## Observable functions
 
