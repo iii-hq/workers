@@ -226,6 +226,18 @@ describe('env.timeZone', () => {
   })
 })
 
+describe('env.width and env.height', () => {
+  it('reach a host of catalogue 5, and an older one is not sent the keys', async () => {
+    const bundle = await fixture('widgets')
+    const now = await createTestHost({ bundle, env: { width: 981, height: 818 } })
+    expect(now.initInfo()).toMatchObject({ env: { width: 981, height: 818 } })
+    const older = await createTestHost({ bundle, catalog: 4, env: { width: 981 } })
+    const env = (older.initInfo() as { env: object }).env
+    expect(env).not.toHaveProperty('width')
+    expect(env).not.toHaveProperty('height')
+  })
+})
+
 describe('valueAt and withValueAt', () => {
   const order: JsonValue = { status: 'paid', 'tax.rate': 0.17, items: [{ qty: 1 }, { qty: 2 }], note: null }
 

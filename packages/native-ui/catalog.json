@@ -1002,7 +1002,9 @@
       "theme": ["dark", "light"],
       "locale": "string (BCP 47)",
       "online": "bool",
-      "timeZone": "string (an IANA name: the device's zone, America/Sao_Paulo). Catalogue 5: an older host does not send it."
+      "timeZone": "string (an IANA name: the device's zone, America/Sao_Paulo). Catalogue 5: an older host does not send it.",
+      "width": "number (dp): the box the app's pages are drawn in, the window less the host's rail and bars; sent again when it changes, at most ten times a second. Catalogue 5: an older host does not send it (0).",
+      "height": "number (dp): as width."
     },
     "rootPage": "root"
   }

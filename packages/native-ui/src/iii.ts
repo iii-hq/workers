@@ -36,6 +36,14 @@ export interface Env {
    * it, and this stays `UTC`.
    */
   timeZone: string
+  /**
+   * The box the app's pages are drawn in, in dp: the window less the host's
+   * own rail and bars. For a layout `windowClass` doesn't settle, as a third
+   * pane that only fits past some width. Catalogue 5: an older iii app does
+   * not send them, and they stay 0.
+   */
+  width: number
+  height: number
 }
 
 export interface CallOptions {
@@ -194,6 +202,8 @@ const ENV_DEFAULTS: Env = {
   locale: 'en-US',
   online: true,
   timeZone: 'UTC',
+  width: 0,
+  height: 0,
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>

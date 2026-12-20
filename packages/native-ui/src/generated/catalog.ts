@@ -526,6 +526,8 @@ export const ENV_KEYS = [
   'locale',
   'online',
   'timeZone',
+  'width',
+  'height',
 ] as const
 
 export const ROOT_PAGE = 'root'
