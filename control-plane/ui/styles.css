@@ -861,5 +861,9 @@
 [data-iii-ui='control-plane'] .cp-wk-need.is-narrow .cp-wk-need-l3 button { min-height: 40px; }
 @media (prefers-reduced-motion: reduce) {
   [data-iii-ui='control-plane'] .cp-wk-need, [data-iii-ui='control-plane'] .cp-wk-bar i, [data-iii-ui='control-plane'] .cp-wk-row { transition: none; }
-  [data-iii-ui='control-plane'] .cp-wk-tick
+  [data-iii-ui='control-plane'] .cp-wk-tick { animation: none; }
 }
+
+/* ---- the page: detail beside the tree, ask bar at the foot ---- */
+[data-iii-ui='control-plane'] .cp-ui-split { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; align-items: start; }
+[data-iii-ui='control-plane'] .cp-co-askdock { position: sticky; bottom: 0; z-index: 2; margin-top: auto; padding-top: 8px; background: linear-gradient(to top, var(--color-panel) 70%, transparent); }
