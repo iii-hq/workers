@@ -153,7 +153,7 @@ async fn post(
 ) -> Response {
     let mut r = Request::builder()
         .method(Method::POST)
-        .header("host", "127.0.0.1:8000")
+        .header("host", "mcp.example.org")
         .header("authorization", format!("Bearer {key}"));
     if let Some(id) = sid {
         r = r.header(SESSION_HEADER, id)
@@ -260,16 +260,13 @@ fn only_expected_hosts_with_the_right_port_are_admitted() {
         }
         expected_host(&policy(), &builder.body(Body::empty()).unwrap())
     };
-    for h in [
-        "localhost:8000",
-        "127.0.0.1:8000",
-        "mcp.example.org",
-        "MCP.example.org:443",
-    ] {
+    for h in ["mcp.example.org", "MCP.example.org:443"] {
         assert!(allowed(&[h], "/mcp"));
     }
     for h in [
         "localhost",
+        "localhost:8000",
+        "127.0.0.1:8000",
         "127.0.0.1:9000",
         "mcp.example.org:80",
         "mcp.example.org.invalid",
@@ -278,16 +275,47 @@ fn only_expected_hosts_with_the_right_port_are_admitted() {
         assert!(!allowed(&[h], "/mcp"));
     }
     assert!(!allowed(&[], "/mcp"));
-    assert!(!allowed(&["localhost:8000", "localhost:8000"], "/mcp"));
+    assert!(!allowed(&["mcp.example.org", "mcp.example.org"], "/mcp"));
     assert!(!allowed(
-        &["localhost:8000"],
+        &["mcp.example.org"],
         "http://other.example.org/mcp"
     ));
 }
 
 #[test]
+fn loopback_hosts_are_only_for_direct_local_mode() {
+    let mut local = policy();
+    local.public_host = None;
+    for host in ["127.0.0.1:8000", "LOCALHOST:8000"] {
+        let request = || Request::builder().uri("/mcp").header("host", host);
+        let direct = request().body(Body::empty()).unwrap();
+        assert!(expected_host(&local, &direct));
+        assert!(!expected_host(&policy(), &direct));
+        for header in ["x-forwarded-for", "x-forwarded-host", "forwarded"] {
+            let forwarded = request()
+                .header(header, "example.org")
+                .body(Body::empty())
+                .unwrap();
+            assert!(!expected_host(&local, &forwarded));
+            assert!(!expected_host(&policy(), &forwarded));
+        }
+    }
+    let proxied = Request::builder()
+        .uri("/mcp")
+        .header("host", "mcp.example.org")
+        .header("x-forwarded-for", "192.0.2.1")
+        .body(Body::empty())
+        .unwrap();
+    assert!(expected_host(&policy(), &proxied));
+    assert!(!expected_host(&local, &proxied));
+}
+
+#[test]
 fn a_nonstandard_https_port_is_required_exactly_as_configured() {
     for bad in [
+        "127.0.0.1:8000",
+        "LocalHost",
+        "localhost:9443",
         ":9443",
         "name:",
         "name:0",
@@ -319,7 +347,8 @@ fn a_nonstandard_https_port_is_required_exactly_as_configured() {
         assert!(!allowed("mcp.example.org:8443"));
         assert!(!allowed(&format!("{authority}:443")));
         assert!(!allowed("other.example.org:9443"));
-        assert!(allowed("127.0.0.1:8000"));
+        assert!(!allowed("127.0.0.1:8000"));
+        assert!(!allowed("localhost:8000"));
     }
 }
 

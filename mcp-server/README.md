@@ -460,12 +460,18 @@ Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding clien
 synchronous reads. This is an alternative transport in the same binary.
 It binds `127.0.0.1` at the specified port, accepts JSON responses over
 Streamable HTTP at `/mcp` and never registers the usual http routes or
-observer sink. Keep the listener private. A remote client needs a trusted
-HTTPS proxy that forwards the exact path and preserves Authorization and
-Mcp-Session-Id. Send Host as the local address with its port
-(`127.0.0.1` or `localhost`), or set `public_host` to the exact DNS name
-of the HTTPS proxy. Include the port for HTTPS on a nonstandard port
-(e.g. `mcp.example.org:9443`). Only port 443 can be omitted from Host.
+observer sink. Keep the listener private. Without `public_host`, Host must
+be `127.0.0.1:<port>` or `localhost:<port>`. The worker rejects requests
+carrying Forwarded, X-Forwarded-For or X-Forwarded-Host in this mode.
+Absence of those headers does not prove a direct connection. Never expose
+this mode through a proxy or rewrite Host to the loopback address.
+
+For remote access, the trusted HTTPS proxy must be the only way remote
+clients can reach the configured Host. Preserve Host, the exact path,
+Authorization and Mcp-Session-Id. Set `public_host` to the proxy's DNS name
+and include any nonstandard port (e.g. `mcp.example.org:9443`). Only port
+443 can be omitted from Host. Once configured, even a local health check
+must send this Host while connecting to the loopback socket.
 Other hosts, duplicate Host headers,
 browser origins and query strings are refused. GET returns
 405 because this mode offers no server stream.

@@ -82,12 +82,14 @@ fn valid_public_host(authority: &str) -> bool {
         }
         None => authority,
     };
-    name.split('.').all(|label| {
-        !label.is_empty()
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    !name.eq_ignore_ascii_case("localhost")
+        && name != "127.0.0.1"
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn expected_host(policy: &Policy, req: &Request) -> bool {
@@ -101,16 +103,19 @@ fn expected_host(policy: &Policy, req: &Request) -> bool {
     {
         return false;
     }
-    host == format!("127.0.0.1:{}", policy.port)
-        || host.eq_ignore_ascii_case(&format!("localhost:{}", policy.port))
-        || policy.public_host.as_ref().is_some_and(|authority| {
-            let name = authority.strip_suffix(":443").unwrap_or(authority);
-            host.eq_ignore_ascii_case(name)
-                || (!name.contains(':')
-                    && host
-                        .strip_suffix(":443")
-                        .is_some_and(|h| h.eq_ignore_ascii_case(name)))
-        })
+    let Some(authority) = policy.public_host.as_deref() else {
+        return !["forwarded", "x-forwarded-for", "x-forwarded-host"]
+            .iter()
+            .any(|key| req.headers().contains_key(*key))
+            && (host == format!("127.0.0.1:{}", policy.port)
+                || host.eq_ignore_ascii_case(&format!("localhost:{}", policy.port)));
+    };
+    let name = authority.strip_suffix(":443").unwrap_or(authority);
+    host.eq_ignore_ascii_case(name)
+        || (!name.contains(':')
+            && host
+                .strip_suffix(":443")
+                .is_some_and(|h| h.eq_ignore_ascii_case(name)))
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
