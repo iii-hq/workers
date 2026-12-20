@@ -209,7 +209,7 @@ Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is check
 | `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
-| `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name, session_id? }`. |
+| `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name?, session_id? }`. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
 
 **Records.** What State has is checked as a new schedule is, each time it is
@@ -308,7 +308,12 @@ A schedule changes hands with its target: an agent that gives a person's
 schedule, or another chat's, a target of its own owns it from then on. Of the
 runs made before (`runs`, `last`, `last_failed`, the marks of `fires`) it reads
 what any other agent does, and the answer has `redacted: true`; `totals` and
-`hours` are counts, and stay.
+`hours` are counts, and stay. It reads no `created_by` either: who made it is
+told to an agent only when its own chat did.
+
+Of its own schedules, `skipped_by` names who asked only when it was that chat.
+For anybody else it is `{}`, or `{ "name": "agent" }` when another chat's agent
+asked, and the answer has `redacted: true`. A person reads every name.
 
 For those schedules the cron worker must be in the harness's namespace: the
 harness answers only the connection that serves `cron::schedules::create` there,

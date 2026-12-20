@@ -56,8 +56,10 @@ impl RunStatus {
 /// Who asked for a fire not to run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Asker {
-    /// The calling worker's name, or `agent`.
-    pub name: String,
+    /// The calling worker's name, or `agent`. Absent for an agent when
+    /// somebody outside its chat asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The chat of the agent that asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -554,7 +556,7 @@ mod tests {
     #[test]
     fn a_skipped_time_is_written_down_by_whatever_goes_past_it() {
         let by = Asker {
-            name: "laptop".to_string(),
+            name: Some("laptop".to_string()),
             session_id: None,
         };
         let log = Log {

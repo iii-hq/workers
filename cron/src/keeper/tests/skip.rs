@@ -17,7 +17,7 @@ fn ask(at: i64) -> Ask {
         at,
         undo: false,
         by: Asker {
-            name: "Acme app".to_string(),
+            name: Some("Acme app".to_string()),
             session_id: None,
         },
     }

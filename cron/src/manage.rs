@@ -484,7 +484,7 @@ fn asker(session: Option<&Value>) -> Asker {
         None => caller(),
     };
     Asker {
-        name: name.unwrap_or_else(|| "unknown".to_string()),
+        name: Some(name.unwrap_or_else(|| "unknown".to_string())),
         session_id,
     }
 }

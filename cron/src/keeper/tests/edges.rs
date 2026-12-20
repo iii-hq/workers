@@ -332,7 +332,7 @@ async fn only_a_state_that_is_not_there_changed_nothing_for_sure() {
                 at: next_of(&keeper, &id).unwrap(),
                 undo: false,
                 by: Asker {
-                    name: "Acme".to_string(),
+                    name: Some("Acme".to_string()),
                     session_id: None,
                 },
             };

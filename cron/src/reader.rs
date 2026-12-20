@@ -21,7 +21,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::keeper::codes::BROKEN_SCHEDULE;
-use crate::log::Run;
+use crate::log::{Asker, Run};
 use crate::manage::{DeleteResponse, RunResponse, RunsResponse, ScheduleResponse};
 use crate::schedules::{
     AgentRow, Clash, FiresResponse, ListResponse, Mark, OptionsResponse, Origin, Owner,
@@ -69,6 +69,19 @@ impl Reader {
         match self {
             Self::Anybody => true,
             Self::Agent(own) => own.is_some() && own.as_deref() == session,
+        }
+    }
+
+    /// Who asked, as they may know it: an agent hears names only from its
+    /// own chat. Of anybody else, that it was an agent, or nothing.
+    fn asker(&self, asker: Asker) -> Asker {
+        if self.is_of(asker.session_id.as_deref()) {
+            return asker;
+        }
+        let agent = asker.session_id.is_some();
+        Asker {
+            name: agent.then(|| "agent".to_string()),
+            session_id: None,
         }
     }
 
@@ -191,11 +204,15 @@ fn owner_of_others(owner: Owner) -> Owner {
 }
 
 /// A run as the agent whose schedule it is now may see it: whole, unless it
-/// was made for who had the schedule before.
-fn run_of_the_owners(run: Run, since: Option<i64>) -> Run {
+/// was made for who had the schedule before; who asked for it not to run
+/// named only when it was their chat.
+fn run_of_the_owners(run: Run, since: Option<i64>, reader: &Reader) -> Run {
     match since.is_some_and(|since| run.started_at.unwrap_or(run.at()) < since) {
         true => run_of_others(run),
-        false => run,
+        false => Run {
+            skipped_by: run.skipped_by.map(|by| reader.asker(by)),
+            ..run
+        },
     }
 }
 
@@ -324,10 +341,16 @@ impl Told for ScheduleRow {
         let since = reader.reads_since(&self.owner);
         if let Some(saved) = &mut self.saved {
             for run in [&mut saved.last, &mut saved.last_failed] {
-                let told = run.clone().map(|run| run_of_the_owners(run, since));
+                let told = run.clone().map(|run| run_of_the_owners(run, since, reader));
                 self.redacted |= told != *run;
                 *run = told;
             }
+            let skipped_by = saved.skipped_by.clone().map(|by| reader.asker(by));
+            // Who made it is theirs to know when their chat did: it has had
+            // it since it was made.
+            let created_by = saved.created_by.clone().filter(|_| since.is_none());
+            self.redacted |= skipped_by != saved.skipped_by || created_by != saved.created_by;
+            (saved.skipped_by, saved.created_by) = (skipped_by, created_by);
         }
         self
     }
@@ -370,9 +393,12 @@ impl Told for FiresResponse {
             if let Some(owner) = row.owner.as_ref().filter(|owner| reader.owns(owner)) {
                 let since = reader.reads_since(owner);
                 for mark in &mut row.runs {
-                    if since.is_some_and(|since| mark.at < since) {
-                        row.redacted |= mark.skipped_by.take().is_some();
-                    }
+                    let told = match since.is_some_and(|since| mark.at < since) {
+                        true => None,
+                        false => mark.skipped_by.clone().map(|by| reader.asker(by)),
+                    };
+                    row.redacted |= told != mark.skipped_by;
+                    mark.skipped_by = told;
                 }
                 return row;
             }
@@ -447,7 +473,7 @@ impl Told for RunsResponse {
         if reader.owns(&self.owner) {
             let since = reader.reads_since(&self.owner);
             for run in &mut self.runs {
-                let told = run_of_the_owners(run.clone(), since);
+                let told = run_of_the_owners(run.clone(), since, reader);
                 self.redacted |= told != *run;
                 *run = told;
             }
@@ -511,7 +537,7 @@ mod tests {
     use super::*;
     use crate::definition::{Missed, Overlap};
     use crate::describe::Description;
-    use crate::log::{Asker, RunStatus};
+    use crate::log::RunStatus;
     use crate::schedules::{AuthorityRow, OwnerKind};
 
     const SECRET: &str = "secret";
@@ -533,10 +559,11 @@ mod tests {
         }
     }
 
+    /// The chat's own agent: an owner reads it whole.
     fn asker() -> Asker {
         Asker {
-            name: SECRET.into(),
-            session_id: Some(SECRET.into()),
+            name: Some(SECRET.into()),
+            session_id: Some("s-1".into()),
         }
     }
 
@@ -783,5 +810,104 @@ mod tests {
         let told = history.told_to(&own);
         assert_eq!(told.runs, [after, run_of_others(before)]);
         assert!(told.redacted);
+    }
+
+    fn named_asker(name: &str, session: Option<&str>) -> Asker {
+        Asker {
+            name: Some(name.into()),
+            session_id: session.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn who_made_it_is_told_to_an_agent_only_when_its_chat_did() {
+        let own = Reader::Agent(Some("s-1".into()));
+        let mut made_here = row("s-1");
+        made_here.saved.as_mut().unwrap().created_by = Some("agent".into());
+        let told = made_here.clone().told_to(&own);
+        assert_eq!(told.saved.unwrap().created_by.as_deref(), Some("agent"));
+        // A person made it, on a machine with a name; the chat took it over.
+        let mut taken = made_here;
+        taken.owner.since = Some(4);
+        taken.saved.as_mut().unwrap().created_by = Some("laptop".into());
+        let told = taken.clone().told_to(&own);
+        assert_eq!(told.saved.unwrap().created_by, None);
+        assert!(told.redacted);
+        let whole = taken.clone().told_to(&Reader::Anybody);
+        assert_eq!(whole.saved.unwrap().created_by.as_deref(), Some("laptop"));
+        // The same in a list, and in the answer to a change.
+        let list = ListResponse {
+            store: crate::schedules::Store::Ready,
+            durable: Some(true),
+            clock: crate::zone::Clock {
+                timezone: "UTC".into(),
+                now: 0,
+                offsets: Vec::new(),
+            },
+            schedules: vec![taken.clone()],
+        };
+        let told = json!(list.told_to(&own));
+        assert!(!told.to_string().contains("laptop"), "{told}");
+        let answer = ScheduleResponse {
+            schedule: taken,
+            durable: Some(true),
+        };
+        let told = json!(answer.told_to(&own));
+        assert!(!told.to_string().contains("laptop"), "{told}");
+    }
+
+    #[test]
+    fn who_asked_to_skip_is_told_to_an_agent_only_when_its_chat_did() {
+        let own = Reader::Agent(Some("s-1".into()));
+        let asked = |by: Asker| Run {
+            status: RunStatus::Skipped,
+            skipped_by: Some(by),
+            ..run()
+        };
+        let here = named_asker("agent", Some("s-1"));
+        let person = named_asker("laptop", None);
+        let elsewhere = named_asker("agent", Some("s-2"));
+        let history = RunsResponse {
+            id: "s-1".into(),
+            origin: Origin::Saved,
+            owner: owner("s-1"),
+            totals: None,
+            hours: Vec::new(),
+            runs: vec![
+                asked(here.clone()),
+                asked(person.clone()),
+                asked(elsewhere.clone()),
+            ],
+            before: None,
+            redacted: false,
+        };
+        let told = history.clone().told_to(&own);
+        let by: Vec<_> = told.runs.iter().map(|run| run.skipped_by.clone()).collect();
+        assert_eq!(
+            by,
+            [
+                Some(here.clone()),
+                Some(Asker {
+                    name: None,
+                    session_id: None
+                }),
+                Some(named_asker("agent", None)),
+            ]
+        );
+        assert!(told.redacted);
+        // A person reads who it was.
+        let whole = history.told_to(&Reader::Anybody);
+        assert_eq!(whole.runs[1].skipped_by, Some(person.clone()));
+        // The time to come somebody asked to skip, on the schedule itself.
+        let mut skipping = row("s-1");
+        skipping.saved.as_mut().unwrap().skipped_by = Some(person);
+        let told = skipping.told_to(&own);
+        assert_eq!(
+            told.saved.unwrap().skipped_by,
+            Some(Asker {
+                name: None,
+                session_id: None
+            })
+        );
     }
 }
