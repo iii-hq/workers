@@ -55,6 +55,8 @@ use crate::cli::vm_boot::{
 use crate::cli::worker_manager::oci;
 use crate::daemon_exit::Lifeline;
 use crate::sandbox_daemon::SandboxError;
+#[cfg(any(sealed_hvf, test))]
+use crate::sandbox_daemon::errors::SandboxErrorCode;
 use crate::wire::{
     BaseImageRef, LogRecord, LogStream, State, WorkerBuildRef, WorkerBuildRequest,
     WorkerBuildResponse, WorkerDestroyRequest, WorkerDestroyResponse, WorkerLogsRequest,
@@ -3117,12 +3119,20 @@ pub(crate) fn home_state_refusal() -> Option<String> {
     let home = TEST_STATE_HOME.with(|home| home.borrow().clone())?;
     let root = home.join(".iii/sandbox");
     if let Err(e) = state_dir::ensure(&root, &root.join("workers")) {
-        return Some(e.to_string());
+        return Some(with_docs(&e, e.code()));
     }
     // `$HOME` and `~/.iii` also take the group rule of sealed staging.
+    // S300, as a start gives any `home_folders` error (`sandbox::create`).
     home_folders(&home.join(".iii"))
         .err()
-        .map(|e| e.to_string())
+        .map(|e| with_docs(&e, SandboxErrorCode::S300))
+}
+
+/// A refusal as a reason of `adapter::info`: its text, then the docs link of
+/// its S-code, as the same refusal on a start shows it.
+#[cfg(any(sealed_hvf, test))]
+fn with_docs(text: &dyn std::fmt::Display, code: SandboxErrorCode) -> String {
+    format!("{text} ({})", code.docs_url())
 }
 
 #[cfg(all(test, sealed_hvf))]
@@ -3910,6 +3920,26 @@ mod tests {
 
     fn vms(t: &Path, token: Option<&str>, roots: Vec<PathBuf>) -> WorkerVms {
         WorkerVms::new(t.join("workers"), token.map(str::to_string), roots)
+    }
+
+    /// Smoke case a69: a folder refusal that `adapter::info` gives keeps the
+    /// docs link of its S-code after the remedy, the link of the start's own
+    /// refusal.
+    #[test]
+    fn an_info_refusal_ends_with_its_docs_link() {
+        let refusal = SandboxError::StateFolderRefused("x".into());
+        let text = "`~/.iii` is writable by a group that other users share; run `chmod g-w ~/.iii`";
+        assert_eq!(
+            with_docs(&text, refusal.code()),
+            format!(
+                "{text} ({})",
+                refusal.to_payload()["docs_url"].as_str().unwrap()
+            )
+        );
+        assert_eq!(
+            with_docs(&text, SandboxErrorCode::S300),
+            format!("{text} (https://iii.dev/docs/creating-workers/sandboxes#S300)")
+        );
     }
 
     fn local(host_path: &Path) -> WorkerSource {

@@ -57,8 +57,9 @@ pub(crate) const MIN_DOOR_REV: u32 = 1;
 pub(crate) const READY_TTL: Duration = Duration::from_secs(60);
 /// How long a failed check is kept before the next try (as `jail::usable`).
 pub(crate) const UNREADY_TTL: Duration = Duration::from_secs(10);
-/// The longest reason line (Compose's limit). A longer text names
-/// `<adapter folder>` in place of the folder.
+/// The longest reason line: the limit of a Compose before 400 (it cuts a
+/// reason there). A longer text names `<adapter folder>` in place of the
+/// folder.
 pub(crate) const REASON_MAX: usize = 200;
 /// Whether this build self-signs with a dev key (cfg `door_dev_sign`: every
 /// build but a release, see `build.rs`). A release build never names
