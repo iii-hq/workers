@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iii_activity::{ActivityRecord, AttentionRecord, ObservedState, SnapshotPage, SnapshotRequest};
+use iii_activity::{
+    ActivityRecord, AttentionRecord, Authority, CommandRequest, CommandStatus, MessageRequest,
+    ObservedState, RespondRequest, SnapshotPage, SnapshotRequest,
+};
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::functions::{Ctx, sessions};
@@ -239,7 +242,7 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
     for record in &page.activities {
         assert_eq!(record.kind, "terminal.agent");
         assert_eq!(record.provider, "tmux");
-        assert_eq!(record.management, iii_activity::Management::Observed);
+        assert_eq!(record.management, iii_activity::Management::Managed);
         assert_eq!(record.context.started_from.as_deref(), Some("terminal"));
         let process = record.process.as_ref().expect("the agent's process");
         assert_eq!(
@@ -278,8 +281,14 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
         let item = item_of(&page, record).expect("an item for the waiting agent");
         assert_eq!(item.source, "tmux");
         assert_eq!(item.kind, "action_required");
-        assert_eq!(item.actions.len(), 1);
-        let open = item.actions[0].open.as_ref().expect("opens a page");
+        let ids: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["approve", "deny", "answer", "open_pane"]);
+        let open = item
+            .actions
+            .iter()
+            .find(|a| a.id == "open_pane")
+            .and_then(|a| a.open.as_ref())
+            .expect("opens a page");
         assert_eq!(open.page_id, "tmux");
         assert_eq!(open.context["pane"], record.attributes["pane"]);
         assert!(
@@ -426,4 +435,441 @@ async fn a_new_process_in_a_pane_is_another_activity_and_the_old_one_stops() {
     })
     .await;
     assert_ne!(second.external_id, first.external_id);
+}
+
+// --- control through tmux ------------------------------------------------------
+
+/// A pane whose "agent" (a process named `agent`) shows `screen` and then runs
+/// `script` with `$OUT` set: what it reads from the keyboard ends up in `out`.
+async fn open_scripted(
+    w: &World,
+    name: &str,
+    screen: &Path,
+    agent: &str,
+    script: &str,
+    out: &Path,
+) {
+    let body = out.with_extension("sh");
+    std::fs::write(&body, script).unwrap();
+    let command = format!(
+        "env OUT={out} SCREEN={screen} bash -c 'cat \"$SCREEN\"; exec -a {agent} bash {body}'",
+        out = out.display(),
+        screen = screen.display(),
+        body = body.display(),
+    );
+    sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some(name.into()),
+            cwd: Some("/".into()),
+            command: Some(command),
+            window_name: None,
+            remain_on_exit: false,
+            claude: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn respond_request(
+    item: &AttentionRecord,
+    record: &ActivityRecord,
+    action: &str,
+    input: Option<&str>,
+) -> RespondRequest {
+    RespondRequest {
+        attention_id: item.id.clone(),
+        activity_id: Some(record.id.clone()),
+        external_id: Some(record.external_id.clone()),
+        action_id: action.into(),
+        input: input.map(|text| serde_json::Value::String(text.into())),
+        by: Authority::local_user(),
+    }
+}
+
+fn stop_request(record: &ActivityRecord, action: &str) -> CommandRequest {
+    CommandRequest {
+        command_id: "c1".into(),
+        activity_id: record.id.clone(),
+        external_id: record.external_id.clone(),
+        kind: "terminal.agent".into(),
+        action: action.into(),
+        args: serde_json::Value::Null,
+        keep_external_ids: Vec::new(),
+        lease_id: None,
+        authority: Authority::local_user(),
+    }
+}
+
+async fn read_out(out: &Path, what: &str) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(bytes) = std::fs::read(out)
+            && !bytes.is_empty()
+        {
+            return bytes;
+        }
+        assert!(Instant::now() < deadline, "nothing typed: {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn tools() -> bool {
+    installed("tmux", "-V") && installed("bash", "--version") && installed("sleep", "--version")
+}
+
+/// The waiting agent `name` (a Claude Code showing its permission prompt that
+/// writes the first key it receives to `out`), and its item.
+async fn waiting_agent(
+    w: &World,
+    name: &str,
+    out: &Path,
+    script: &str,
+) -> (ActivityRecord, AttentionRecord) {
+    open_scripted(
+        w,
+        name,
+        &fixture("claude-permission.txt"),
+        "claude",
+        script,
+        out,
+    )
+    .await;
+    let label = format!("Claude Code · {name}:");
+    eventually("the waiting agent and its item", w, |page| {
+        let record = named(page, &label).filter(|a| a.observed_state == ObservedState::Waiting)?;
+        Some((record.clone(), item_of(page, record)?.clone()))
+    })
+    .await
+}
+
+#[tokio::test]
+async fn approve_and_deny_type_the_keys_the_prompt_expects() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+    let one_key = r#"read -rsn1 k; printf %s "$k" > $OUT; sleep 120"#;
+
+    let yes_out = scratch.0.join("yes");
+    let (record, item) = waiting_agent(&w, "yes", &yes_out, one_key).await;
+    let answer = w
+        .provider
+        .respond(respond_request(&item, &record, "approve", None))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
+    assert_eq!(read_out(&yes_out, "approve").await, b"1");
+
+    // "No, and tell Claude ..." opens a feedback field: deny is Escape.
+    let no_out = scratch.0.join("no");
+    let (record, item) = waiting_agent(&w, "no", &no_out, one_key).await;
+    let answer = w
+        .provider
+        .respond(respond_request(&item, &record, "deny", None))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
+    assert_eq!(read_out(&no_out, "deny").await, b"\x1b");
+}
+
+#[tokio::test]
+async fn an_answer_is_an_option_number_or_the_text_and_enter() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+
+    let number_out = scratch.0.join("number");
+    let (record, item) = waiting_agent(
+        &w,
+        "number",
+        &number_out,
+        r#"read -rsn1 k; printf %s "$k" > $OUT; sleep 120"#,
+    )
+    .await;
+    let answer = w
+        .provider
+        .respond(respond_request(&item, &record, "answer", Some("2")))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
+    assert_eq!(read_out(&number_out, "option number").await, b"2");
+
+    let text_out = scratch.0.join("text");
+    let (record, item) = waiting_agent(
+        &w,
+        "text",
+        &text_out,
+        r#"read -r line; printf %s "$line" > $OUT; sleep 120"#,
+    )
+    .await;
+    let empty = w
+        .provider
+        .respond(respond_request(&item, &record, "answer", Some("  ")))
+        .await;
+    assert_eq!(empty.status, CommandStatus::Refused);
+    assert_eq!(empty.reason.as_deref(), Some("invalid_input"));
+    let answer = w
+        .provider
+        .respond(respond_request(
+            &item,
+            &record,
+            "answer",
+            Some("use the staging database"),
+        ))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
+    assert_eq!(
+        read_out(&text_out, "typed text").await,
+        b"use the staging database"
+    );
+}
+
+#[tokio::test]
+async fn a_response_only_reaches_the_pane_that_waits() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+    let one_key = r#"read -rsn1 k; printf %s "$k" > $OUT; sleep 120"#;
+    let target_out = scratch.0.join("target");
+    let other_out = scratch.0.join("other");
+    let (record, item) = waiting_agent(&w, "target", &target_out, one_key).await;
+    let _other = waiting_agent(&w, "other", &other_out, one_key).await;
+
+    let unknown = RespondRequest {
+        external_id: Some("%99-1-1".into()),
+        ..respond_request(&item, &record, "approve", None)
+    };
+    let refused = w.provider.respond(unknown).await;
+    assert_eq!(refused.status, CommandStatus::Refused);
+    assert_eq!(refused.reason.as_deref(), Some("unknown_activity"));
+    let open = w
+        .provider
+        .respond(respond_request(&item, &record, "open_pane", None))
+        .await;
+    assert_eq!(open.reason.as_deref(), Some("action_not_allowed"));
+
+    let answer = w
+        .provider
+        .respond(respond_request(&item, &record, "approve", None))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Completed);
+    read_out(&target_out, "the target pane").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!other_out.exists(), "the other agent's pane got nothing");
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_wait_is_not_answered() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+    let out = scratch.0.join("idle");
+    open_scripted(
+        &w,
+        "idle",
+        &fixture("claude-idle.txt"),
+        "claude",
+        r#"read -rsn1 k; printf %s "$k" > $OUT; sleep 120"#,
+        &out,
+    )
+    .await;
+    let record = eventually("the idle agent", &w, |page| {
+        named(page, "Claude Code · idle:").cloned()
+    })
+    .await;
+    let item = waiting_item_for(&record);
+    let answer = w
+        .provider
+        .respond(respond_request(&item, &record, "approve", None))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Refused);
+    assert_eq!(answer.reason.as_deref(), Some("not_waiting"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!out.exists());
+}
+
+fn waiting_item_for(record: &ActivityRecord) -> AttentionRecord {
+    let mut seen_item = provider::attention_of(
+        record,
+        &provider::Seen {
+            pane_id: record.attributes["pane"].as_str().unwrap().into(),
+            position: String::new(),
+            cwd: String::new(),
+            agent_id: "claude".into(),
+            label: "Claude Code".into(),
+            title: None,
+            pid: 0,
+            start_time: 0,
+            state: tmux::model::AgentState::Waiting,
+            since_ms: 0,
+        },
+        0,
+    );
+    seen_item.id = format!("tmux:waiting:{}", record.external_id);
+    seen_item
+}
+
+#[tokio::test]
+async fn a_message_is_typed_with_enter_once_per_id() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+    let out = scratch.0.join("messages");
+    open_scripted(
+        &w,
+        "chat",
+        &fixture("claude-idle.txt"),
+        "claude",
+        r#"while read -r line; do printf '%s\n' "$line" >> $OUT; done"#,
+        &out,
+    )
+    .await;
+    let record = eventually("the agent", &w, |page| {
+        named(page, "Claude Code · chat:").cloned()
+    })
+    .await;
+    let send = |id: &str, text: &str| MessageRequest {
+        external_id: record.external_id.clone(),
+        message_id: id.into(),
+        text: text.into(),
+        by: Authority::local_user(),
+    };
+    let first = w.provider.message(send("m1", "run the tests")).await;
+    assert_eq!(first.status, CommandStatus::Completed, "{first:?}");
+    assert_eq!(read_out(&out, "message").await, b"run the tests\n");
+    // The same id again types nothing; another id does.
+    let again = w.provider.message(send("m1", "run the tests")).await;
+    assert_eq!(again.status, CommandStatus::Completed);
+    let second = w.provider.message(send("m2", "and then lint")).await;
+    assert_eq!(second.status, CommandStatus::Completed);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read(&out).unwrap_or_default() != b"run the tests\nand then lint\n" {
+        assert!(
+            Instant::now() < deadline,
+            "got {:?}",
+            std::fs::read_to_string(&out)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let empty = w.provider.message(send("m3", "   ")).await;
+    assert_eq!(empty.reason.as_deref(), Some("invalid_input"));
+    let unknown = w
+        .provider
+        .message(MessageRequest {
+            external_id: "%99-1-1".into(),
+            ..send("m4", "hi")
+        })
+        .await;
+    assert_eq!(unknown.reason.as_deref(), Some("unknown_activity"));
+}
+
+#[tokio::test]
+async fn stop_interrupts_and_says_so_when_the_agent_settles() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+    let out = scratch.0.join("stop");
+    // Works until it gets Escape, then shows its idle screen.
+    let script = format!(
+        r#"read -rsn1 k; printf %s "$k" > $OUT; printf "\\033c"; cat {}; sleep 120"#,
+        fixture("claude-idle.txt").display()
+    );
+    open_scripted(
+        &w,
+        "work",
+        &fixture("claude-working.txt"),
+        "claude",
+        &script,
+        &out,
+    )
+    .await;
+    let record = eventually("the working agent", &w, |page| {
+        named(page, "Claude Code · work:")
+            .filter(|a| a.observed_state == ObservedState::Running)
+            .cloned()
+    })
+    .await;
+    let answer = w.provider.command(stop_request(&record, "stop")).await;
+    assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
+    assert_eq!(answer.reason.as_deref(), Some("interrupted"));
+    assert!(answer.message.unwrap().contains("Escape"));
+    assert_eq!(read_out(&out, "interrupt").await, b"\x1b");
+    // The pane is still there: only the turn stopped.
+    let page = w.provider.snapshot(SnapshotRequest::default()).await;
+    assert!(
+        named(&page, "Claude Code · work:")
+            .is_some_and(|a| a.observed_state != ObservedState::Stopped)
+    );
+    let other = w.provider.command(stop_request(&record, "pause")).await;
+    assert_eq!(other.reason.as_deref(), Some("unsupported_action"));
+}
+
+#[tokio::test]
+async fn stop_closes_the_pane_when_the_agent_keeps_running_or_is_idle() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+    let ignore = r#"trap '' INT; sleep 120"#;
+    open_scripted(
+        &w,
+        "stuck",
+        &fixture("claude-working.txt"),
+        "claude",
+        ignore,
+        &scratch.0.join("a"),
+    )
+    .await;
+    open_scripted(
+        &w,
+        "quiet",
+        &fixture("claude-idle.txt"),
+        "claude",
+        ignore,
+        &scratch.0.join("b"),
+    )
+    .await;
+    let stuck = eventually("the stuck agent", &w, |page| {
+        named(page, "Claude Code · stuck:")
+            .filter(|a| a.observed_state == ObservedState::Running)
+            .cloned()
+    })
+    .await;
+    let quiet = eventually("the idle agent", &w, |page| {
+        named(page, "Claude Code · quiet:")
+            .filter(|a| a.observed_state == ObservedState::Completed)
+            .cloned()
+    })
+    .await;
+
+    let answer = w.provider.command(stop_request(&stuck, "stop")).await;
+    assert_eq!(answer.reason.as_deref(), Some("pane_closed"), "{answer:?}");
+    assert!(answer.message.unwrap().contains("kept running"));
+    let answer = w.provider.command(stop_request(&quiet, "stop")).await;
+    assert_eq!(answer.reason.as_deref(), Some("pane_closed"), "{answer:?}");
+    assert!(answer.message.unwrap().contains("idle"));
+
+    for record in [&stuck, &quiet] {
+        eventually("the closed pane to be stopped", &w, |page| {
+            page.activities
+                .iter()
+                .find(|a| a.external_id == record.external_id)
+                .filter(|a| a.observed_state == ObservedState::Stopped)
+                .map(|_| ())
+        })
+        .await;
+        let again = w.provider.command(stop_request(record, "stop")).await;
+        assert_eq!(again.status, CommandStatus::Refused);
+    }
 }

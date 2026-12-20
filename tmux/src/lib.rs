@@ -9,6 +9,7 @@ pub mod configuration;
 pub mod events;
 pub mod functions;
 pub mod install;
+pub mod keys;
 pub mod manifest;
 pub mod model;
 pub mod procs;

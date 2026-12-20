@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- **Terminal agents are controlled through tmux.** A `terminal.agent` activity is
+  `managed` and declares `inspect`, `open`, `message` and `stop`. The
+  `action_required` item it raises offers Approve, Deny, Answer and Open pane;
+  `respond` types the option number, `y`/`n` or the text plus Enter into that
+  pane, chosen from what the screen shows. `message` types text and Enter.
+  `stop` sends the agent's interrupt and closes the pane if the agent keeps
+  running.
+
+### Removed
+
+- The `adoptable: false` mark and the `observed` management of terminal agents:
+  they are no longer only watched.
+
 ## 0.5.1
 
 ### Changed
