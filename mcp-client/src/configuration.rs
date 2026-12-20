@@ -114,8 +114,8 @@ pub fn register_config_observer(
         move || {
             let manager = manager.clone();
             async move {
-                if let Err(error) = manager.reload().await {
-                    tracing::error!(%error,"could not reload all MCP servers");
+                if let Err(error) = manager.reload_after_change().await {
+                    tracing::error!(%error, "could not reload all MCP servers");
                 }
             }
         },

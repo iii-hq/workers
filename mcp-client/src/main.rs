@@ -126,8 +126,9 @@ async fn boot(
     ui::register(iii);
     iii_console_ui::register_configuration_identity(iii, "mcp-client", configuration::config_id());
     let route = functions::observe_callback_route(iii, public_callback);
+    manager.set_callback_observer(route.id());
     if let Err(error) = manager.reload().await {
-        tracing::warn!(%error,"could not load all MCP servers");
+        tracing::warn!(%error, "could not load all MCP servers");
     }
     // An equal map is a no-op, so this pass only catches an edit made since the read.
     configuration::register_config_observer(iii, manager.clone())

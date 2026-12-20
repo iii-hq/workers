@@ -286,6 +286,7 @@ impl std::fmt::Debug for LoginStart {
 /// to, the resolved URL that store is bound to, and the issuer rule of the
 /// provider's metadata.
 struct Login {
+    managed: bool,
     session: AuthorizationSession,
     store: VaultCredentialStore,
     url: String,
@@ -2973,6 +2974,7 @@ impl Manager {
         let state = auth::state_of(&authorize_url).ok_or("sign-in failed")?;
         let now = std::time::Instant::now();
         let login = Login {
+            managed: s.storage_key != s.name,
             session,
             store,
             url,
@@ -3011,10 +3013,19 @@ impl Manager {
             )
         })?;
         let now = std::time::Instant::now();
+        // A managed sign-in is completed by the HTTP route only. A pasted
+        // address or a direct call must leave its pending state untouched.
+        let native = iii_sdk::current_invocation().is_some_and(|ctx| {
+            ctx.function_id == crate::functions::OAUTH_CALLBACK
+                && ctx
+                    .activation
+                    .is_some_and(|a| self.control.callback.get() == Some(&a.observer_id))
+        });
+        let allowed = |login: &Login| !login.managed || native;
         if refuse_code {
             // Spent only when its issuer passes, as rmcp spends a code's state.
             let issuer = auth::issuer_of(callback_url);
-            let pass = |login: &Login| login.issuer.accepts(issuer.as_deref());
+            let pass = |login: &Login| allowed(login) && login.issuer.accepts(issuer.as_deref());
             let (name, _) = self
                 .logins
                 .take_if(&state, now, pass)
@@ -3025,7 +3036,7 @@ impl Manager {
         }
         let (name, login) = self
             .logins
-            .take(&state, now)
+            .take_if(&state, now, allowed)
             .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
         self.emit_login(&name);
         let answered_without_code = auth::answered_without_code(callback_url, &login.issuer);

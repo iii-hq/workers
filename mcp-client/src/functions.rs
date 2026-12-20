@@ -320,7 +320,7 @@ pub fn observe_callback_route(iii: &Arc<IIIClient>, public: bool) -> ObserverHan
         let ready = tokio::time::timeout(Duration::from_secs(30), watch.ready()).await;
         if !matches!(ready, Ok(Ok(()))) {
             tracing::warn!(
-                "the http worker did not take the sign-in callback route; finish sign-in by pasting the address on the MCP client page"
+                "the http worker did not take the sign-in callback route; only manual entries can finish sign-in by pasting the address on the MCP client page"
             );
         }
     });

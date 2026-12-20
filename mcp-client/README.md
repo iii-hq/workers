@@ -127,7 +127,8 @@ Observer activations cannot manage accounts.
    deployment's agent policy covers the new tools before approving.
 3. The same worker calls `mcp-client::servers::approve` with both `server`
    and `fingerprint`, then `mcp-client::login::start` with `{server}`.
-   The normal callback and sign-out flow apply.
+   Use the HTTP callback. Pasting the callback into `login::complete`
+   is supported only for manual accounts.
 4. Join `mcp-client::managed::list` (`{}`) to `mcp-client::servers::list` by
    name. The first returns only the calling worker's entries as
    `{servers: [{server, fingerprint, conflict}]}`. A console entry of the
@@ -136,7 +137,8 @@ Observer activations cannot manage accounts.
 5. Call `mcp-client::managed::remove` with `{server, fingerprint}`. It
    signs out and forgets approval before removing the record. A failed
    write can leave the account signed out. Retry with the same fingerprint.
-   An absent account returns `{removed: false}`.
+   An unused name returns `{removed: false}`. A name
+   occupied by a manual account always returns `MANUAL_CONFLICT`.
 
 The three managed operations return `{error: {code}}` on refusal.
 `MANUAL_CONFLICT` indicates a console entry, `NOT_OWNER` a missing grant,

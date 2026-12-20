@@ -137,6 +137,7 @@ impl Snapshot {
 pub(crate) struct Control {
     pub policy: Policy,
     serial: Mutex<()>,
+    pub callback: std::sync::OnceLock<String>,
 }
 
 impl Control {
@@ -161,6 +162,31 @@ impl Manager {
             return Err(Code::NotOwner);
         }
         Snapshot::read(&*self.host()).await
+    }
+
+    /// Only the observer that serves this process's HTTP callback may
+    /// complete managed sign-ins. The route is registered once at boot.
+    pub fn set_callback_observer(&self, id: &str) {
+        self.control
+            .callback
+            .set(id.to_owned())
+            .expect("callback already registered");
+    }
+
+    /// A vault starting after configuration won't produce a configuration
+    /// event. Retry a failed read without holding the arbitration lock.
+    pub async fn reload_after_change(self: &Arc<Self>) -> Result<(), String> {
+        let mut result = self.reload().await;
+        if self.control.policy.enabled() {
+            for seconds in [1, 2, 4] {
+                if result.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+                result = self.reload().await;
+            }
+        }
+        result
     }
 
     pub async fn reload(self: &Arc<Self>) -> Result<(), String> {

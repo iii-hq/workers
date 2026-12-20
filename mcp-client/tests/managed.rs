@@ -197,3 +197,105 @@ async fn registry_outage_does_not_block_unrelated_console_edits() {
     assert_eq!(m.managed_list(OWNER).await.err(), Some(Code::Unavailable));
     m.shutdown().await;
 }
+
+#[tokio::test]
+async fn managed_login_uses_only_the_native_callback_and_its_own_session_slot() {
+    use mcp_client::functions::{CallbackOutcome, OAUTH_CALLBACK, callback_page, handle_callback};
+    use mcp_client::server::State;
+    use support::{
+        WAIT,
+        as_mock::{AsMock, frame},
+        mcp_mock::echo_mock,
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mock = echo_mock().await;
+    let issuer = AsMock::start(&mock).await;
+    let host = FakeHost::new();
+    host.set_http_port(Some(4321));
+    let policy = Policy::parse(&json!({"accounts":{"books-":mock.url()}}).to_string()).unwrap();
+    let m = Manager::new_with_policy(
+        policy,
+        host.clone(),
+        ManagerOptions {
+            public_url: None,
+            stdio_enabled: false,
+            timings: fast_timings(),
+            worker_cwd: std::env::current_dir().unwrap(),
+        },
+    );
+    let mut req = put(BOOK);
+    req.entry["url"] = json!(mock.url());
+    req.fingerprint = fingerprint(&req.entry);
+    let saved = m.managed_put(OWNER, req).await.unwrap();
+    m.approve(BOOK, Some(&saved.fingerprint)).await.unwrap();
+    assert!(m.wait_for(BOOK, State::NeedsLogin, WAIT).await);
+    let start = m.login_start(BOOK).await.unwrap();
+    let callback = issuer.authorize_redirect(&start.authorize_url);
+    assert!(m.login_complete(&callback).await.is_err());
+    assert!(issuer.token_requests().await.is_empty());
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: OAUTH_CALLBACK.into(),
+        invocation_id: "callback".into(),
+        caller: None,
+        activation: Some(iii_sdk::protocol::Activation {
+            observer_id: "route".into(),
+            activation_id: None,
+        }),
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    m.set_callback_observer("route");
+    let mut unrelated = ctx.clone();
+    unrelated.activation.as_mut().unwrap().observer_id = "other".into();
+    assert!(
+        iii_sdk::scope(unrelated, m.login_complete(&callback))
+            .await
+            .is_err()
+    );
+    assert!(issuer.token_requests().await.is_empty());
+    let page = iii_sdk::scope(ctx, handle_callback(&m, &*host, frame(&callback))).await;
+    assert_eq!(
+        serde_json::to_value(page).unwrap(),
+        serde_json::to_value(callback_page(CallbackOutcome::Connected)).unwrap()
+    );
+    assert!(host.vault("MCP_CLIENT_BOOKS_ONE_OAUTH").is_none());
+    assert!(host.vault("MCP_CLIENT__BOOKS_ONE_OAUTH").is_some());
+    m.managed_remove(
+        OWNER,
+        Remove {
+            server: BOOK.into(),
+            fingerprint: saved.fingerprint,
+        },
+    )
+    .await
+    .unwrap();
+    let saved: Value =
+        serde_json::from_str(&host.vault("MCP_CLIENT__BOOKS_ONE_OAUTH").unwrap()).unwrap();
+    assert_eq!(saved.get("credentials"), Some(&Value::Null));
+    m.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_vault_can_start_after_the_configuration_observer() {
+    let host = FakeHost::new();
+    let m = manager(&host);
+    m.managed_put(OWNER, put(BOOK)).await.unwrap();
+    m.shutdown().await;
+    let fresh = manager(&host);
+    host.set_unreachable(true);
+    let reboot = fresh.reload_after_change();
+    let restore = async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        host.set_unreachable(false);
+    };
+    let (result, ()) = tokio::join!(reboot, restore);
+    result.unwrap();
+    assert!(
+        fresh
+            .wait_for(BOOK, mcp_client::server::State::Unapproved, support::WAIT)
+            .await
+    );
+    fresh.shutdown().await;
+}
