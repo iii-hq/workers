@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-use cron::Schedule;
+use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use cron::{Schedule, TimeUnitSpec};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -44,17 +44,39 @@ pub struct Scheduler {
     jobs: Mutex<Jobs>,
 }
 
-/// Parses an observer's expression; the message is the rejection's.
-pub fn parse_expression(expression: &str) -> anyhow::Result<Schedule> {
+/// Parses the fields of an expression, whether or not it still has a fire to
+/// come.
+pub fn parse_fields(expression: &str) -> anyhow::Result<Schedule> {
     if expression.trim().is_empty() {
         anyhow::bail!("Cron expression is required");
     }
-    let schedule = Schedule::from_str(expression)
-        .map_err(|e| anyhow::anyhow!("invalid cron expression '{expression}': {e}"))?;
-    if schedule.upcoming(Utc).next().is_none() {
+    Schedule::from_str(expression)
+        .map_err(|e| anyhow::anyhow!("invalid cron expression '{expression}': {e}"))
+}
+
+/// Parses an observer's expression; the message is the rejection's.
+pub fn parse_expression(expression: &str) -> anyhow::Result<Schedule> {
+    let schedule = parse_fields(expression)?;
+    if next_match(&schedule, Utc::now()).is_none() {
         anyhow::bail!("cron expression '{expression}' has no future fire");
     }
     Ok(schedule)
+}
+
+/// The first time `schedule` matches after `after`.
+///
+/// The crate searches the first year it tries from `after`'s month and day,
+/// also when that year is a later one: asked in December 2026,
+/// `0 0 9 5 1 * 2027` has no match for it. So from a year the expression
+/// leaves out, the search starts with the next year it names.
+pub fn next_match(schedule: &Schedule, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let year = u32::try_from((after + Duration::seconds(1)).year()).unwrap_or(0);
+    if schedule.years().includes(year) {
+        return schedule.after(&after).next();
+    }
+    let named = i32::try_from(schedule.years().range(year..).next()?).ok()?;
+    let start = Utc.with_ymd_and_hms(named, 1, 1, 0, 0, 0).single()?;
+    schedule.after(&(start - Duration::seconds(1))).next()
 }
 
 impl Scheduler {
@@ -156,7 +178,7 @@ fn next_fire(
     previous: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     let from = previous.map_or(current, |previous| previous.max(current));
-    schedule.after(&from).next()
+    next_match(schedule, from)
 }
 
 fn spawn_job(schedule: Schedule, expression: String, ticker: Arc<dyn Ticker>) -> JoinHandle<()> {
@@ -245,7 +267,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_job_that_wakes_before_its_fire_on_the_wall_clock_fires_the_next_one() {
-        use chrono::TimeZone;
         let schedule = Schedule::from_str(EVERY_SECOND).unwrap();
         let fire = Utc.with_ymd_and_hms(2026, 10, 30, 14, 1, 14).unwrap();
         let early = fire - chrono::Duration::microseconds(500);
@@ -259,7 +280,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_job_skips_the_fires_it_missed() {
-        use chrono::TimeZone;
         let schedule = Schedule::from_str(EVERY_SECOND).unwrap();
         let previous = Utc.with_ymd_and_hms(2026, 10, 30, 14, 1, 14).unwrap();
         let late = previous + chrono::Duration::milliseconds(5_300);
@@ -268,6 +288,33 @@ pub(crate) mod tests {
             Some(previous + chrono::Duration::seconds(6)),
             "the next fire after the current time, with no catch-up"
         );
+    }
+
+    #[test]
+    fn a_year_still_to_come_has_its_fires() {
+        let after = Utc.with_ymd_and_hms(2026, 12, 20, 14, 0, 0).unwrap();
+        for (expression, fires) in [
+            ("0 0 9 5 1 * 2027", vec!["2027-01-05T09:00:00+00:00"]),
+            ("0 0 9 10 12 * 2027", vec!["2027-12-10T09:00:00+00:00"]),
+            (
+                "0 0 9 5 1 * 2028,2030",
+                vec!["2028-01-05T09:00:00+00:00", "2030-01-05T09:00:00+00:00"],
+            ),
+            ("0 0 9 5 1 * 2025", vec![]),
+            (
+                "30 59 23 31 12 * 2026-2027",
+                vec!["2026-12-31T23:59:30+00:00", "2027-12-31T23:59:30+00:00"],
+            ),
+        ] {
+            let schedule = Schedule::from_str(expression).unwrap();
+            let mut at = after;
+            let mut found = Vec::new();
+            while let Some(fire) = next_match(&schedule, at) {
+                found.push(fire.to_rfc3339());
+                at = fire;
+            }
+            assert_eq!(found, fires, "{expression}");
+        }
     }
 
     #[tokio::test]
