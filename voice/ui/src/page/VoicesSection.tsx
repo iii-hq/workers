@@ -47,8 +47,8 @@ import { PresetEditor } from './PresetEditor'
 
 const SAMPLE = 'The build finished. Three tests failed in the billing module; the rest passed.'
 
-/** The preset being edited, and the record version it was opened at. */
-type Editing = { id: string | null; preset: Preset; version: number } | null
+/** The preset being edited, the record version it was opened at, and the ids taken then. */
+type Editing = { id: string | null; preset: Preset; version: number; taken: string[] } | null
 
 export function VoicesSection({
   host,
@@ -118,13 +118,14 @@ export function VoicesSection({
 
   // Every write reads the record again, also after a refused write, so the
   // page never edits a stale copy; the controls wait for that read.
-  const write = async (work: Promise<unknown>, done: string) => {
+  const write = async (work: Promise<unknown>, done: string, onSuccess?: () => void) => {
     setBusy(true)
     onNotice(null)
     let failure: string | null = null
     lastFailure.current = null
     try {
       await work
+      onSuccess?.()
     } catch (err) {
       failure = errorMessage(err)
       lastFailure.current = failure
@@ -184,17 +185,17 @@ export function VoicesSection({
       <PresetEditor
         id={editing.id}
         preset={editing.preset}
-        takenIds={presetIds}
+        takenIds={editing.taken}
         models={models}
         voices={voices}
         busy={busy}
-        notice={editingStale ? 'This preset changed elsewhere since it was opened; Cancel and edit it again.' : null}
+        notice={
+          editingStale && !busy ? 'This preset changed elsewhere since it was opened; Cancel and edit it again.' : null
+        }
         onCancel={() => setEditing(null)}
         onSave={(id, preset) =>
-          void write(savePreset(host.iii, id, preset, editing.version), `${presetName(id, preset)} is saved.`).then(
-            (saved) => {
-              if (saved) setEditing(null)
-            },
+          void write(savePreset(host.iii, id, preset, editing.version), `${presetName(id, preset)} is saved.`, () =>
+            setEditing(null),
           )
         }
       />
@@ -210,7 +211,12 @@ export function VoicesSection({
           <ShadcnButton
             onClick={() => {
               playback.stop()
-              setEditing({ id: null, preset: { chain: [{ model: '' }], fallback: 'chain' }, version: settings.version })
+              setEditing({
+                id: null,
+                preset: { chain: [{ model: '' }], fallback: 'chain' },
+                version: settings.version,
+                taken: presetIds,
+              })
             }}
           >
             <Plus /> New preset
@@ -290,7 +296,7 @@ export function VoicesSection({
                         disabled={busy}
                         onClick={() => {
                           playback.stop()
-                          setEditing({ id, preset, version: settings.version })
+                          setEditing({ id, preset, version: settings.version, taken: presetIds })
                         }}
                       >
                         <Pencil /> Edit
@@ -405,7 +411,10 @@ export function VoicesSection({
               value={settings.default_language ?? ''}
               options={[
                 { value: '', label: 'Best guess', description: 'The language the text most likely is' },
-                ...languages.map((tag) => ({ value: tag, label: languageName(tag), description: tag })),
+                // Only a language with a preset of its own can read unclear text.
+                ...languages
+                  .filter((tag) => settings.languages[tag].speak || tag === settings.default_language)
+                  .map((tag) => ({ value: tag, label: languageName(tag), description: tag })),
               ]}
               disabled={busy || languages.length === 0}
               onChange={(tag) =>
@@ -423,7 +432,7 @@ export function VoicesSection({
         <Facts>
           <Fact
             label="Speed"
-            hint={`From ${SPEED_MIN} to ${SPEED_MAX}; 1 is each voice's own pace. A call may ask for its own.`}
+            hint={`From ${SPEED_MIN} to ${SPEED_MAX}; 1 is each voice's own pace. For presets and router voices; a call may ask for its own.`}
           >
             <form
               className="voice-inline-actions"

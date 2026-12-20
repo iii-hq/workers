@@ -111,7 +111,7 @@ export function PresetEditor({
             Cancel
           </ShadcnButton>
           <ShadcnButton
-            disabled={busy || problem !== null}
+            disabled={busy || problem !== null || notice !== null}
             onClick={() => onSave(id, cleanPreset(draft))}
             aria-describedby={problem ? `${formId}-problem` : undefined}
           >
