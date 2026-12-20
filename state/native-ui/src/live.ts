@@ -5,10 +5,10 @@
  * connected, observes first and reads after.
  */
 
-import { createEffect, createSignal, iii, onCleanup } from '@iii-dev/native-ui'
+import { batch, createEffect, createSignal, iii, onCleanup } from '@iii-dev/native-ui'
 import { observe, readable, state } from './api'
 import { loadDevice } from './device'
-import { readNames, type Scope } from './families'
+import { type Group, groupScopes, type Scope } from './families'
 import { Feed, type StateEvent } from './feed'
 
 /** Where a piece of the app hears of changes: the pages' one observer, or a widget's own. */
@@ -139,7 +139,10 @@ export function useChannel(only: () => { scope?: string; key?: string } | null):
 const [scopes, setScopes] = createSignal<Scope[] | null>(null)
 const [scopesError, setScopesError] = createSignal<string | null>(null)
 
-export { scopes, scopesError }
+/** The scopes as rows, the ones a machine names together. */
+const [groups, setGroups] = createSignal<readonly Group[]>([])
+
+export { groups, scopes, scopesError }
 
 /** Scopes shown at most, the first by name: the search goes over them all. */
 export const MAX_GROUPED = 20_000
@@ -150,10 +153,13 @@ export async function loadScopes(): Promise<void> {
   readAt = Date.now()
   try {
     const list = await state.scopes()
-    await readNames(list.slice(0, MAX_GROUPED), () => new Promise((go) => setTimeout(go, 0)))
+    const rows = await groupScopes(list.slice(0, MAX_GROUPED), () => new Promise((go) => setTimeout(go, 0)))
     if (read !== reads) return
-    setScopes(list)
-    setScopesError(null)
+    batch(() => {
+      setScopes(list)
+      setGroups(rows)
+      setScopesError(null)
+    })
   } catch (err) {
     if (read === reads) setScopesError(readable(err))
   }

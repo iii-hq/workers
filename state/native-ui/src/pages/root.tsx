@@ -24,10 +24,9 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { groupScopes } from '../families'
 import { count, plural } from '../format'
 import { KeysList } from '../keys'
-import { beat, feed, live, loadScopes, MAX_GROUPED, scopes, scopesError, useLive } from '../live'
+import { beat, feed, groups, live, loadScopes, MAX_GROUPED, scopes, scopesError, useLive } from '../live'
 import { Overview } from '../overview'
 import { KeyPanel } from '../panel'
 import { byActivity, type ScopeRow, scopeRows } from '../rows'
@@ -44,7 +43,6 @@ function useScopeRows(picked: () => string | null) {
   const rows = createList<ScopeRow>({ key: 'key' })
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set())
   const [shown, setShown] = createSignal(PAGE)
-  const groups = createMemo(() => groupScopes((scopes() ?? []).slice(0, MAX_GROUPED)))
   const [order, setOrder] = createSignal(0)
   let ordered = 0
   createEffect(

@@ -73,22 +73,6 @@ function readings(name: string): Reading[] {
   return read
 }
 
-/**
- * Reads the names ahead, `pause` between slices: with tens of thousands of
- * scopes they do not fit the time the host gives a step.
- */
-export async function readNames(scopes: readonly Scope[], pause: () => Promise<void>): Promise<void> {
-  const before = known
-  known = new Map()
-  for (let i = 0; i < scopes.length; i++) {
-    if (i && i % 2000 === 0) await pause()
-    const { name } = scopes[i]
-    const had = before.get(name)
-    if (had) known.set(name, had)
-    else readings(name)
-  }
-}
-
 function readName(name: string): Reading[] {
   const parts: { start: number; end: number; strength: 'strong' | 'weak' }[] = []
   PART.lastIndex = 0
@@ -117,18 +101,37 @@ function readName(name: string): Reading[] {
   return out.filter((r) => /[\p{L}\p{N}]/u.test(r.template.slice(0, r.template.indexOf('…'))))
 }
 
-/** The scopes as rows: families where they are sure, every other scope on its own, in the order given. */
-export function groupScopes(scopes: readonly Scope[]): Group[] {
+/** Scopes gone over in one step: tens of thousands of them do not fit the time the host gives one. */
+const SLICE = 500
+
+/**
+ * The scopes as rows: families where they are sure, every other scope on its
+ * own, in the order given. `pause` ends a step of the host.
+ */
+export async function groupScopes(scopes: readonly Scope[], pause: () => Promise<void>): Promise<Group[]> {
+  const each = async (seen: (scope: Scope, i: number) => void) => {
+    for (let i = 0; i < scopes.length; i++) {
+      if (i && i % SLICE === 0) await pause()
+      seen(scopes[i], i)
+    }
+    if (scopes.length > SLICE) await pause()
+  }
+
+  const before = known
+  known = new Map()
   const sizes = new Map<string, { strong: number; all: number }>()
-  const read = scopes.map((scope) => {
-    const list = readings(scope.name)
+  const read: Reading[][] = []
+  await each(({ name }) => {
+    const had = before.get(name)
+    if (had) known.set(name, had)
+    const list = had ?? readings(name)
     for (const r of list) {
       const size = sizes.get(r.template) ?? { strong: 0, all: 0 }
       size.all++
       if (r.strength === 'strong') size.strong++
       sizes.set(r.template, size)
     }
-    return list
+    read.push(list)
   })
   const holds = (template: string) => {
     const size = sizes.get(template)
@@ -136,31 +139,25 @@ export function groupScopes(scopes: readonly Scope[]): Group[] {
   }
 
   const families = new Map<string, Family>()
-  const chosen = scopes.map((scope, i) => {
+  const chosen: (Family | undefined)[] = []
+  await each((scope, i) => {
     let best: string | undefined
     for (const { template } of read[i]) {
       if (!holds(template)) continue
       if (best === undefined || (sizes.get(template)?.all ?? 0) > (sizes.get(best)?.all ?? 0)) best = template
     }
-    if (best !== undefined) {
-      const family = families.get(best) ?? {
-        kind: 'family',
-        id: `family ${best}`,
-        label: best,
-        members: [],
-        keys: 0,
-      }
-      family.members.push(scope)
-      family.keys += scope.keys
-      families.set(best, family)
-    }
-    return best
+    if (best === undefined) return chosen.push(undefined)
+    const family = families.get(best) ?? { kind: 'family', id: `family ${best}`, label: best, members: [], keys: 0 }
+    family.members.push(scope)
+    family.keys += scope.keys
+    families.set(best, family)
+    chosen.push(family)
   })
 
   const out: Group[] = []
   const done = new Set<string>()
-  scopes.forEach((scope, i) => {
-    const family = chosen[i] === undefined ? undefined : families.get(chosen[i] as string)
+  await each((scope, i) => {
+    const family = chosen[i]
     // Choosing the larger of two readings can leave the other one short.
     if (!family || family.members.length < MIN_MEMBERS) {
       out.push({ kind: 'scope', id: `scope ${scope.name}`, ...scope })

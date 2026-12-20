@@ -18,9 +18,8 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { readJson, writeNew } from '../editor'
-import { groupScopes } from '../families'
 import { hasUnsafeNumber, type Json } from '../json'
-import { scopes, useLive } from '../live'
+import { groups, useLive } from '../live'
 import { readNumber } from '../number'
 
 const KINDS = ['Text', 'Number', 'Yes or no', 'JSON']
@@ -53,7 +52,7 @@ export function NewPage() {
   const [busy, setBusy] = createSignal(false)
   // A person's own scopes: a machine's families are not where a key is added by hand.
   const suggested = createMemo(() =>
-    groupScopes(scopes() ?? [])
+    groups()
       .flatMap((group) => (group.kind === 'scope' && group.name ? [group.name] : []))
       .filter((name) => name !== scope() && name.toLowerCase().includes(scope().trim().toLowerCase()))
       .slice(0, 8),

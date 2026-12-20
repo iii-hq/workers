@@ -3,36 +3,37 @@ import { groupScopes } from '../src/families'
 
 const of = (...names: string[]) => names.map((name) => ({ name, keys: 2 }))
 /** `label ×members` for a family, the name for a scope alone. */
-const rows = (...names: string[]) =>
-  groupScopes(of(...names)).map((g) => (g.kind === 'family' ? `${g.label} ×${g.members.length}` : g.name))
+const grouped = (...names: string[]) => groupScopes(of(...names), async () => {})
+const rows = async (...names: string[]) =>
+  (await grouped(...names)).map((g) => (g.kind === 'family' ? `${g.label} ×${g.members.length}` : g.name))
 const hash = (i: number) => `a${i}b3c4d5e6f7`.slice(0, 12)
 
 describe('machine-made scopes', () => {
-  it('are one row with a count, from three members up', () => {
+  it('are one row with a count, from three members up', async () => {
     const names = [0, 1, 2].map((i) => `console-${hash(i)}-batch`)
-    expect(rows('orders', ...names)).toEqual(['orders', 'console-…-batch ×3'])
-    expect(rows('orders', ...names.slice(0, 2))).toEqual(['orders', ...names.slice(0, 2)])
+    expect(await rows('orders', ...names)).toEqual(['orders', 'console-…-batch ×3'])
+    expect(await rows('orders', ...names.slice(0, 2))).toEqual(['orders', ...names.slice(0, 2)])
   })
 
-  it('differ by a uuid, a hash, a number or a date', () => {
+  it('differ by a uuid, a hash, a number or a date', async () => {
     const uuid = (i: number) => `3f2b1c4d-5e6f-4a1b-8c2d-00000000000${i}`
-    expect(rows(...[1, 2, 3].map((i) => `session:${uuid(i)}`))).toEqual(['session:… ×3'])
-    expect(rows('run-104120', 'run-104130', 'run-109990')).toEqual(['run-… ×3'])
-    expect(rows('daily-2026-12-01', 'daily-2026-12-02', 'daily-2026-12-03')).toEqual(['daily-… ×3'])
-    expect(rows('log.2026-12-01T10:00:00Z', 'log.2026-12-01T11:00:00Z', 'log.2026-12-02T10:00:00Z')).toEqual([
+    expect(await rows(...[1, 2, 3].map((i) => `session:${uuid(i)}`))).toEqual(['session:… ×3'])
+    expect(await rows('run-104120', 'run-104130', 'run-109990')).toEqual(['run-… ×3'])
+    expect(await rows('daily-2026-12-01', 'daily-2026-12-02', 'daily-2026-12-03')).toEqual(['daily-… ×3'])
+    expect(await rows('log.2026-12-01T10:00:00Z', 'log.2026-12-01T11:00:00Z', 'log.2026-12-02T10:00:00Z')).toEqual([
       'log.… ×3',
     ])
   })
 
-  it('may have more than one such part', () => {
-    expect(rows('run-104120/step-501', 'run-104130/step-777', 'run-109990/step-502')).toEqual(['run-…/step-… ×3'])
+  it('may have more than one such part', async () => {
+    expect(await rows('run-104120/step-501', 'run-104130/step-777', 'run-109990/step-502')).toEqual(['run-…/step-… ×3'])
     // What they have in common stays in the name.
     const steps = Array.from({ length: 10 }, (_, i) => `run-104120/step-${i + 1}`)
-    expect(rows(...steps)).toEqual(['run-104120/step-… ×10'])
+    expect(await rows(...steps)).toEqual(['run-104120/step-… ×10'])
   })
 
-  it('keep the keys and members of the family, where its first member was', () => {
-    const groups = groupScopes(of('a', 'run-104120', 'b', 'run-104130', 'run-109990'))
+  it('keep the keys and members of the family, where its first member was', async () => {
+    const groups = await grouped('a', 'run-104120', 'b', 'run-104130', 'run-109990')
     expect(groups.map((g) => g.kind)).toEqual(['scope', 'family', 'scope'])
     const family = groups[1]
     expect(family.kind === 'family' && family.members.map((m) => m.name)).toEqual([
@@ -60,28 +61,32 @@ describe("a person's names stay on their own", () => {
     ['only a separator before it', ['-10412', '-10413', '-10999']],
     ['a short hex', ['x-a1b2', 'x-c3d4', 'x-e5f6']],
     ['different suffixes', ['run-10412-a', 'run-10413-b', 'run-10999-c']],
-  ])('%s', (_, names) => {
-    expect(rows(...names)).toEqual(names)
+  ])('%s', async (_, names) => {
+    expect(await rows(...names)).toEqual(names)
   })
 
-  it('a number a person could type groups only when there are many', () => {
+  it('a number a person could type groups only when there are many', async () => {
     const ten = Array.from({ length: 10 }, (_, i) => `worker-${i + 1}`)
-    expect(rows(...ten)).toEqual(['worker-… ×10'])
-    expect(rows(...ten.slice(0, 9))).toEqual(ten.slice(0, 9))
+    expect(await rows(...ten)).toEqual(['worker-… ×10'])
+    expect(await rows(...ten.slice(0, 9))).toEqual(ten.slice(0, 9))
   })
 
-  it('no scope is lost or repeated, whatever the names', () => {
+  it('no scope is lost or repeated, whatever the names', async () => {
     const names = ['run-10412-501', 'run-10412-502', 'run-10413-501', 'run-10999-501', 'a-501', '', '…', 'family x']
-    const all = groupScopes(of(...names)).flatMap((g) => (g.kind === 'family' ? g.members.map((m) => m.name) : g.name))
+    const all = (await grouped(...names)).flatMap((g) => (g.kind === 'family' ? g.members.map((m) => m.name) : g.name))
     expect([...all].sort()).toEqual([...names].sort())
-    const ids = groupScopes(of(...names)).map((g) => g.id)
+    const ids = (await grouped(...names)).map((g) => g.id)
     expect(new Set(ids).size).toBe(ids.length)
   })
 })
 
-it('reads thousands of names in one step of the VM', () => {
-  const names = Array.from({ length: 5000 }, (_, i) => `console-${(i * 7919).toString(16).padStart(8, '0')}-${i}-batch`)
-  const start = performance.now()
-  groupScopes(of(...names))
-  expect(performance.now() - start).toBeLessThan(150)
+it('goes over tens of thousands of names a few at a time', async () => {
+  const names = Array.from({ length: 20_000 }, (_, i) => `tenant-${i}:run-${(i * 7919).toString(16)}-${i}:batch`)
+  let steps = 1
+  const groups = await groupScopes(of(...names), async () => {
+    steps++
+  })
+  expect(groups[0]).toMatchObject({ kind: 'family', label: 'tenant-…:run-…-…:batch' })
+  // Each of the three times it goes over them.
+  expect(steps).toBeGreaterThanOrEqual(60)
 })
