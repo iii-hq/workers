@@ -122,6 +122,7 @@ impl Store {
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
             "approval::evaluate" => Ok(json!({ "verdict": "allow" })),
             "sink::record" => Ok(json!({ "recorded": true })),
+            "shell::exec_bg" => Ok(json!({ "job_id": "job_1" })),
             "engine::workers::register" => Ok(json!({ "success": true })),
             "engine::observers::dispose" => Ok(json!({ "disposed": true })),
             _ => Err(format!("unexpected mock RPC {function}")),
@@ -408,6 +409,75 @@ async fn a_binding_that_fires_before_its_deadline_cancels_its_timer() {
             .unwrap()
             .appended("e_obsexpired_sub_fired")
     );
+}
+
+/// What a target receives: its payload template, the event at its pointer,
+/// and the owner's folder on a shell call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_carries_the_payload_of_its_binding() {
+    let stack = Stack::new().await;
+    {
+        let mut store = stack.store.lock().unwrap();
+        store.put(
+            "harness_turn",
+            "s_owner",
+            json!({
+                "session_id": "s_owner", "turn_id": "t1", "status": "completed",
+                "step": 1, "turn_count": 1, "depth": 0,
+                "options": { "model": "fake", "max_turns": 16,
+                    "metadata": { "fs_scope": { "root": "/work/orders" } } },
+                "created_at": 1, "updated_at": 1
+            }),
+        );
+        store.put(
+            "harness_filesystem_grants",
+            "s_owner",
+            json!({ "roots": ["/work/reports"] }),
+        );
+    }
+    let event = json!({ "type": "state", "scope": "watched", "key": "k", "new_value": 1 });
+    let job = json!({ "command": "make", "args": ["report"], "session_id": "s_owner" });
+    let scope = json!({
+        "root": "/work/orders", "grants": ["/work/reports"], "boundary": "configured_roots"
+    });
+    for (target, template, received) in [
+        (
+            "sink::record",
+            json!({ "table": "orders", "nested": { "keep": [1, null] } }),
+            json!({ "table": "orders", "nested": { "keep": [1, null] }, "event": event }),
+        ),
+        (
+            "shell::exec_bg",
+            job,
+            json!({ "command": "make", "args": ["report"], "session_id": "s_owner",
+                "event": event, "fs_scope": scope }),
+        ),
+    ] {
+        let mut binding = call_binding("sub_call", true, AgentMessage::now_ms() + 60_000);
+        binding.target = BindingTarget::new(target);
+        binding.target.payload = Some(template);
+        binding.capability.as_mut().unwrap().allow = vec![target.into()];
+        stack.insert_binding(&binding);
+
+        let result = harness::functions::observer_deliver::handle(
+            &stack.deps,
+            event.clone(),
+            Some(json!({ "__binding": "sub_call" })),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(result.delivered, "{target}: {result:?}");
+        let store = stack.store.lock().unwrap();
+        let sent: Vec<&Value> = store
+            .calls
+            .iter()
+            .filter(|(function, _, _)| function == target)
+            .map(|(_, data, _)| data)
+            .collect();
+        assert_eq!(sent, [&received], "{target}");
+    }
 }
 
 /// The e2e regression: a once Compose wake's terminal event reached the
