@@ -426,7 +426,7 @@ function History(props: { schedule: Schedule; run: string | null; compact?: bool
             hues={[barHue(hues().get(props.schedule.id))]}
             min={0}
             max={bars()?.max}
-            unit=" s"
+            unit="s"
             selected={index() + (slots()?.offset ?? 0)}
             onSelect={(i: number) => setPicked(bars()?.runs[i - (slots()?.offset ?? 0)]?.id ?? null)}
           />

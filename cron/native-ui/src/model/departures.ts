@@ -8,7 +8,7 @@ import type { Hue } from '@iii-dev/native-ui'
 import type { Fires, Listing, Schedule, Skip, Window } from './api'
 import { countIn, firstIn, momentOf, nextOf, rarestFirst, skipOf, togetherIn } from './fires'
 import { type Clock, count, DAY, dateText, daysAway, dayText, midnight, parts, WEEKDAYS } from './time'
-import { brokenText, detailOf, isBad, isDense, nameOf, skippedText, stateOf } from './words'
+import { brokenText, cadenceBeside, detailOf, isBad, isDense, nameOf, skippedText, stateOf } from './words'
 
 /** More fires than this of one schedule in a section are one row and a count. */
 export const REPEATS = 4
@@ -21,6 +21,8 @@ export interface Departure {
   ids: readonly string[]
   title: string
   detail: string
+  /** The detail without what it calls, for a row with little room; none when the detail is short already. */
+  brief?: string
   hue: Hue
   /** Two or more start in the same second. */
   together: boolean
@@ -163,6 +165,7 @@ export function departures(
           ids: [s, ...rest].map((g) => g.id),
           title: nameOf(s),
           detail: rest.length ? `Together with ${withText(rest)}` : detailOf(s, clock, now),
+          ...(rest.length ? {} : { brief: cadenceBeside(s, clock, now) }),
           hue: hues.get(s.id) ?? 'none',
           together: rest.length > 0,
           skipped: false,
@@ -195,6 +198,7 @@ export function departures(
       ids: [s.id],
       title: nameOf(s),
       detail: `${farDay(clock, at, now)} · ${detailOf(s, clock, now)}`,
+      brief: `${farDay(clock, at, now)} · ${cadenceBeside(s, clock, now)}`,
       hue: hues.get(s.id) ?? 'none',
       together: false,
       skipped: false,
@@ -236,6 +240,8 @@ export function comingUp(
   now: number,
   hues: ReadonlyMap<string, Hue>,
   n: number,
+  /** Little room for each row: what it calls is left out, so the rest is read whole. */
+  brief = false,
 ): Departure[] {
   const out: Departure[] = []
   if (d.next) {
@@ -246,6 +252,7 @@ export function comingUp(
       ids: [schedule, ...others].map((s) => s.id),
       title: nameOf(schedule),
       detail: others.length ? `Together with ${withText(others)}` : detailOf(schedule, clock, now),
+      ...(others.length ? {} : { brief: cadenceBeside(schedule, clock, now) }),
       hue: hues.get(schedule.id) ?? 'none',
       together: others.length > 0,
       skipped: false,
@@ -254,8 +261,9 @@ export function comingUp(
   for (const section of d.sections) if (section.key !== 'idle') out.push(...section.rows.filter((r) => !r.skipped))
   return out.slice(0, n).map((row) => {
     const days = daysAway(clock, row.at ?? now, now)
+    const detail = brief ? (row.brief ?? row.detail) : row.detail
     // A later one says its day already.
-    return days === 1 ? { ...row, detail: `Tomorrow · ${row.detail}` } : row
+    return { ...row, detail: days === 1 ? `Tomorrow · ${detail}` : detail }
   })
 }
 

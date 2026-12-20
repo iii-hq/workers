@@ -24,6 +24,8 @@ describe('a saved schedule', () => {
     await schedule({ id: 'inventory' })
     expect(read(host, 'words')).toEqual(['Every 15 minutes, all day'])
     expect(host.prop('bars', 'series')).toHaveLength(48)
+    // The host puts the space before a unit.
+    expect(host.prop('bars', 'unit')).toBe('s')
     expect(host.prop('bars', 'selected')).toBe(36)
     expect(read(host, 'history').slice(0, 2)).toEqual(['LAST 48 RUNS', '47 of 48 passed'])
     expect(read(host, 'run-card')).toEqual([

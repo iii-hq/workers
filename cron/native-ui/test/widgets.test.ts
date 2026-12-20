@@ -144,8 +144,19 @@ describe('coming up', () => {
 
   it('says the day of one that is not today', async () => {
     await home('soon', 'M', {}, cron({ ids: ['cleanup'], marks: {} }))
-    expect(read(host, `soon:cleanup@${at(1, 3)}`)).toEqual(['Nightly cleanup', 'Tomorrow · Every day · cleanup::run'])
+    // A phone's cell: the cadence alone, which fits whole.
+    expect(read(host, `soon:cleanup@${at(1, 3)}`)).toEqual(['Nightly cleanup', 'Tomorrow · Every day'])
     expect(visible('soon-failed')).toBe(false)
+  })
+
+  it('in a wide cell says what each one calls too', async () => {
+    host = await app(cron({ ids: ['cleanup', 'inventory'], marks: {} }))
+    await host.mountWidget('soon', {}, { size: 'L', w: 600, h: 300 })
+    expect(read(host, `soon:cleanup@${at(1, 3)}`)).toEqual(['Nightly cleanup', 'Tomorrow · Every day · cleanup::run'])
+    host.dispose()
+    host = await app(cron({ ids: ['cleanup', 'inventory'], marks: {} }))
+    await host.mountWidget('soon', {}, CELLS.L)
+    expect(read(host, `soon:inventory@${at(0, 14, 30)}`)).toEqual(['Sync inventory', 'Every 15 minutes'])
   })
 })
 

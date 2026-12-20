@@ -303,6 +303,9 @@ export const soon = defineWidget({
   view: SoonView,
 })
 
+/** The cell's width, in dp, under which a row says its cadence without what it calls. */
+const BRIEF = 400
+
 function SoonView() {
   const w = useWidget<typeof soon>()
   const { window, error, view } = useBoard(() => ANY)
@@ -315,7 +318,8 @@ function SoonView() {
   const rows = () => {
     const d = view()
     const room = Math.max(1, Math.floor((w.box().h - (failed().length ? LINE : 0)) / ROW))
-    return d ? comingUp(d, clock(), now(), hues(), room) : []
+    // A phone's cell: the cadence alone, which fits whole, rather than a line cut in its middle.
+    return d ? comingUp(d, clock(), now(), hues(), room, w.box().w < BRIEF) : []
   }
   const line = () => {
     const [f, ...others] = failed()
