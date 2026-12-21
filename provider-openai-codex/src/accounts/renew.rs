@@ -1,24 +1,39 @@
 //! A sign-in renewed by the CLI it belongs to (D310): `codex app-server`, told
 //! to look at its account with a new token, writes its own `auth.json`.
 //! Nothing here reads a refresh token.
+//!
+//! OpenAI takes a refresh token once: a CLI that is ended between asking for
+//! another and writing it down loses the sign-in. With a token that ran out it
+//! asks as it starts, before it is told anything. So from its start on it is
+//! told to go by the end of its input, on which it finishes what it began and
+//! leaves, and gets a signal only when it still hasn't.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use iii_harness_accounts::wire::Refusal;
 use iii_harness_accounts::{Accounts, Place};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::file::{self, AuthFile};
-use super::{Codex, Runs, runs_on};
+use super::{Codex, Runs, locked, runs_on};
 
 /// How long before its end a token is renewed. While it still runs, the turn
 /// that found it so goes on with it.
 pub const EARLY: i64 = 24 * 60 * 60;
 /// How often at most, for one account.
 const EVERY_MS: u64 = 60 * 60 * 1000;
-/// How long the CLI has for it, and then to go by itself.
-pub const WITHIN: Duration = Duration::from_secs(30);
+/// How soon after a turn that found a token near its end another one tries: it
+/// looks at every process first, and a Codex may run on the account all day.
+pub const AGAIN: Duration = Duration::from_secs(5 * 60);
+/// How long the CLI has before its input ends.
+pub const WITHIN: Duration = Duration::from_secs(2 * 60);
+/// How long it then has to go: after its answer, when nothing of it is under
+/// way any more, and without one.
 const GRACE: Duration = Duration::from_secs(5);
+const LAST: Duration = Duration::from_secs(30);
+/// More than all of it takes.
+const LIMIT: Duration = Duration::from_secs(4 * 60);
 
 /// Whether the CLI wasn't asked within the last hour.
 async fn is_due(codex: &Codex, account: &str) -> bool {
@@ -29,34 +44,54 @@ async fn is_due(codex: &Codex, account: &str) -> bool {
 
 /// [`renew`], with nobody waiting for it.
 pub fn in_the_background(accounts: Accounts<Codex>, place: Place, token: Option<String>) {
+    {
+        let mut tried = locked(&accounts.harness().tried);
+        let last = tried.get(&place.account);
+        if last.is_some_and(|last| last.elapsed() < AGAIN) {
+            return;
+        }
+        tried.insert(place.account.clone(), Instant::now());
+    }
     tokio::spawn(async move {
         if is_due(accounts.harness(), &place.account).await {
-            renew(&accounts, &place, token).await;
+            let _ = renew(&accounts, &place, token).await;
         }
     });
 }
 
 /// Have the CLI put another token in place of `token`, unless it is there by
-/// now. What came of it is in the account's file.
-pub async fn renew(accounts: &Accounts<Codex>, place: &Place, token: Option<String>) {
-    let (account, renewing) = (&place.account, (accounts.clone(), place.clone()));
-    let act = async move {
-        let (accounts, place) = renewing;
-        Ok(ask_the_cli(accounts.harness(), &place, token).await)
-    };
-    match accounts
-        .with_account(account, "renewing its sign-in", act)
-        .await
-    {
-        Ok(came) => tracing::info!(account, came, "a Codex sign-in to renew"),
-        Err(refusal) => {
-            tracing::info!(account, came = refusal.message, "a Codex sign-in to renew");
+/// now. What came of it is in the account's file. An error when that isn't over
+/// yet, and goes on, or something else has the account.
+pub async fn renew(
+    accounts: &Accounts<Codex>,
+    place: &Place,
+    token: Option<String>,
+) -> Result<(), Refusal> {
+    let act = {
+        let (accounts, place) = (accounts.clone(), place.clone());
+        async move {
+            let came = ask_the_cli(&accounts, &place, token).await;
+            tracing::info!(account = place.account, came, "a Codex sign-in to renew");
+            Ok(())
         }
+    };
+    let account = &place.account;
+    let renewed = accounts
+        .with_account(account, "renewing its sign-in", LIMIT, act)
+        .await;
+    if let Err(refusal) = &renewed {
+        tracing::info!(account, came = refusal.message, "a Codex sign-in to renew");
     }
+    renewed
 }
 
 /// While nothing else touches the account. What it says is for the log.
-async fn ask_the_cli(codex: &Codex, place: &Place, token: Option<String>) -> &'static str {
+async fn ask_the_cli(
+    accounts: &Accounts<Codex>,
+    place: &Place,
+    token: Option<String>,
+) -> &'static str {
+    let codex = accounts.harness();
     let Some(home) = &place.folder else {
         return "it has no folder";
     };
@@ -88,7 +123,7 @@ async fn ask_the_cli(codex: &Codex, place: &Place, token: Option<String>) -> &'s
         json!({ "method": "initialized" }),
         json!({ "id": 2, "method": "account/read", "params": { "refreshToken": true } }),
     ];
-    let answered = timeout(codex.renew_within, async {
+    let conversation = async {
         for ask in asks {
             if cli.say(&ask.to_string()).await.is_err() {
                 return false;
@@ -101,14 +136,20 @@ async fn ask_the_cli(codex: &Codex, place: &Place, token: Option<String>) -> &'s
             }
         }
         false
-    })
-    .await;
-    cli.stop(GRACE).await;
-    match (now(home).await != token, answered) {
-        (true, _) => "Codex renewed it",
-        (_, Ok(true)) => "Codex could not renew it",
-        (_, Ok(false)) => "Codex stopped before it renewed it",
-        (_, Err(_)) => "Codex took too long to renew it",
+    };
+    let (grace, came) = tokio::select! {
+        answered = timeout(codex.renew_within, conversation) => match answered {
+            Ok(true) => (GRACE, "Codex could not renew it"),
+            Ok(false) => (LAST, "Codex stopped before it renewed it"),
+            Err(_) => (LAST, "Codex took too long to renew it"),
+        },
+        // The worker waits for this as long as it may.
+        () = accounts.closed() => (LAST, "this worker stopped before Codex renewed it"),
+    };
+    cli.stop(grace).await;
+    match now(home).await != token {
+        true => "Codex renewed it",
+        false => came,
     }
 }
 

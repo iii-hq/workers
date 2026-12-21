@@ -5,7 +5,8 @@
 # It signs in once $CODEX_HOME/approved is there, and writes it as auth.json.
 # `codex app-server` renews with $CODEX_HOME/renewed. The file `play` beside it
 # is how it behaves; `calls` says how it was run, `renewals` how often it was
-# asked to renew.
+# asked to renew. While it `hangs` it renews nothing; `late` it does so that
+# many seconds after its input ended.
 
 here=$(dirname "$0")
 home=${CODEX_HOME:-$HOME/.codex}
@@ -18,12 +19,15 @@ if [ "$1" = app-server ]; then
         *'"method":"initialize"'*) printf '{"id":1,"result":{}}\n' ;;
         *'"method":"account/read","params":{"refreshToken":true}'*)
             printf x >>"$here/renewals"
-            [ "$play" = hangs ] && continue
+            case "$play" in hangs | late*) continue ;; esac
             [ -e "$home/renewed" ] && mv "$home/renewed" "$home/auth.json"
             printf '{"method":"account/updated","params":{}}\n{"id":2,"result":{"account":null}}\n'
             ;;
         esac
     done
+    case "$play" in
+    late*) sleep "${play#late}" && mv "$home/renewed" "$home/auth.json" ;;
+    esac
     exit 0
 fi
 

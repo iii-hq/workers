@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use iii_harness_accounts::{Accounts, DEFAULT, GLOBAL, Place};
+use iii_harness_accounts::wire::Refusal;
+use iii_harness_accounts::{Accounts, Place};
 use serde_json::Value;
 
 use super::file::{self, AuthFile, ChatGpt};
@@ -57,7 +58,7 @@ impl CodexAuth {
         let Some(accounts) = &self.accounts else {
             return Ok(self.session.clone().into());
         };
-        let place = place(accounts, account.filter(|id| *id != GLOBAL)).await?;
+        let place = place(accounts, account).await?;
         let call = OnAccount::new(accounts.clone(), place);
         // A removal that looked before this call was there has it off the list.
         let id = &call.place.account;
@@ -72,33 +73,17 @@ impl CodexAuth {
     }
 }
 
-/// Where the account `asked` for is. A list that can't be read never stops a
-/// call that asked for none: it runs on the default account this worker saw
-/// last, else on the built-in one.
+/// Where the account `asked` for is, the default one for none. While the list
+/// can't be read and nobody knows which one that is, a call runs on nobody.
 async fn place(accounts: &Accounts<Codex>, asked: Option<&str>) -> Result<Place, SessionError> {
-    let codex = accounts.harness();
-    let refusal = match accounts.place(asked).await {
-        Ok(place) => {
-            if asked.is_none() {
-                *locked(&codex.last_default) = Some(place.clone());
-            }
-            return Ok(place);
-        }
-        Err(refusal) => refusal,
-    };
-    if refusal.code == "unknown_account" {
-        return Err(unknown_account(asked.unwrap_or_default()));
-    }
-    tracing::warn!(error = refusal.message, "the Codex accounts can't be read");
-    let last = locked(&codex.last_default).clone();
-    match asked {
-        None => Ok(last.unwrap_or_else(|| codex.builtin())),
-        Some(DEFAULT) => Ok(codex.builtin()),
-        Some(_) => Err(account_error(
+    let place = accounts.place(asked).await;
+    place.map_err(|refusal| match refusal.code == "unknown_account" {
+        true => unknown_account(asked.unwrap_or_default()),
+        false => account_error(
             "accounts_unavailable",
             "The Codex accounts could not be read. Try again.".into(),
-        )),
-    }
+        ),
+    })
 }
 
 fn unknown_account(id: &str) -> SessionError {
@@ -182,7 +167,7 @@ impl OnAccount {
         session: &Arc<AuthManager>,
         rejected: Option<&str>,
     ) -> Result<Option<ResolvedCredential>, SessionError> {
-        let mut renewed = false;
+        let mut renewed: Option<Result<(), Refusal>> = None;
         loop {
             let read = match self.place.builtin {
                 true => match self.accounts.harness().who().await? {
@@ -215,7 +200,13 @@ impl OnAccount {
                     source: CredentialSource::Local,
                 }));
             }
-            if renewed {
+            // It isn't over: Codex goes on, or something else has the account.
+            if let Some(Err(refusal)) = &renewed
+                && refusal.code == "busy"
+            {
+                return Err(account_error("busy", refusal.message.clone()));
+            }
+            if renewed.is_some() {
                 let what = match refused {
                     true => "was refused by OpenAI",
                     false => "has expired, and Codex could not renew it",
@@ -226,8 +217,7 @@ impl OnAccount {
                     format!("{whose} {what}. Sign in again, then try again."),
                 ));
             }
-            renewed = true;
-            renew::renew(&self.accounts, &self.place, chatgpt.token()).await;
+            renewed = Some(renew::renew(&self.accounts, &self.place, chatgpt.token()).await);
         }
     }
 

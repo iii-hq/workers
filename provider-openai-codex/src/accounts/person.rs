@@ -84,6 +84,7 @@ impl Codex {
             held: if refused { Held::Refused } else { Held::SignIn },
             token_expired: expires_at.is_some_and(|at| at <= crate::now_ms() / 1000),
             email: person.email,
+            workspace: person.account,
             plan: person.plan,
             ..Identity::default()
         }

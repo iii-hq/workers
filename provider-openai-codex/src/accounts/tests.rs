@@ -1,11 +1,11 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use iii_harness_accounts::Accounts;
 use iii_harness_accounts::wire::{
     Account, AccountState, AddRequest, FamilyState, ListRequest, RemoveRequest, SetDefaultRequest,
     SignIn, SignInCancelRequest, SignInStartRequest, SignInState, SignInStatusRequest, WindowKind,
 };
+use iii_harness_accounts::{Accounts, Clocks, DEFAULT};
 use llm_router::types::events::ErrorKind;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -46,15 +46,19 @@ fn demo() -> Demo {
     }
 }
 
-/// This worker, just started.
-fn codex_in(root: &Path, session: Arc<AuthManager>) -> CodexAuth {
-    let codex = Codex::on_computer(
+fn on_computer(root: &Path, session: &Arc<AuthManager>) -> Codex {
+    Codex::on_computer(
         Some(root.join("codex")),
         true,
         Some(root.join("accounts")),
         Some(root.join("bin/codex")),
         session.clone(),
-    );
+    )
+}
+
+/// This worker, just started.
+fn codex_in(root: &Path, session: Arc<AuthManager>) -> CodexAuth {
+    let codex = on_computer(root, &session);
     CodexAuth::new(session, Accounts::new(codex))
 }
 
@@ -599,6 +603,34 @@ async fn nobody_has_the_usage_of_another() {
     assert_eq!(demo.used(DEFAULT).await, None);
 }
 
+/// The list keeps a reading for a while, but not over a change of person.
+#[tokio::test]
+async fn the_same_e_mail_in_another_workspace_is_somebody_else() {
+    let demo = demo();
+    demo.add("Studio").await;
+    let shown = || async {
+        let row = demo.row("studio").await;
+        assert_eq!(row.email.as_deref(), Some(ANA));
+        assert_eq!(row.organization, None);
+        let used = row.usage.map(|usage| usage.windows[0].used_percent);
+        (row.state, used)
+    };
+    demo.sign_in("studio", ANA, "ws-one");
+    demo.runs_a_session("studio", "a", "100.0");
+    assert_eq!(shown().await, (AccountState::AtLimit, Some(100.0)));
+    // In a terminal, a moment later.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    demo.sign_in("studio", ANA, "ws-two");
+    assert_eq!(shown().await, (AccountState::Ok, None));
+    // So it is with the provider's own sign-in.
+    demo.providers(ANA, "ws-one", None).await;
+    let place = demo.accounts().place(Some(DEFAULT)).await.unwrap();
+    let identity = demo.accounts().harness().identity(&place).await;
+    assert_eq!(identity.workspace.as_deref(), Some("ws-one"));
+    let list = demo.accounts().list(ListRequest::default()).await.unwrap();
+    assert!(!serde_json::to_string(&list).unwrap().contains("ws-"));
+}
+
 // ── the credential of a call ──
 
 /// Whoever never signs in through the accounts.
@@ -665,8 +697,9 @@ async fn a_call_runs_on_the_account_it_names_or_the_default_one() {
     assert_eq!(error.error_kind(), ErrorKind::Permanent);
 }
 
+/// A call that names no account runs on nobody but the default one.
 #[tokio::test]
-async fn a_list_that_cannot_be_read_stops_no_call_that_names_no_account() {
+async fn while_the_list_cannot_be_read_no_call_guesses_whose_it_is() {
     let demo = demo();
     demo.add("Studio").await;
     demo.add("Client").await;
@@ -674,15 +707,40 @@ async fn a_list_that_cannot_be_read_stops_no_call_that_names_no_account() {
     demo.sign_in("studio", ANA, "acc-studio");
     demo.default_is("studio").await;
     assert_eq!(demo.runs_on(None).await.unwrap(), "acc-studio");
-    std::fs::write(demo.root.path().join("accounts/accounts.json"), "{ half").unwrap();
-    // The default one as it was, else the one that is always there.
+    let list = demo.root.path().join("accounts/accounts.json");
+    let text = std::fs::read(&list).unwrap();
+    std::fs::write(&list, "{ half").unwrap();
+    // The default one as this worker knows it.
     assert_eq!(demo.runs_on(None).await.unwrap(), "acc-studio");
     assert_eq!(demo.runs_on(Some(DEFAULT)).await.unwrap(), "acc-1");
-    let auth = codex_in(demo.root.path(), demo.auth.session().clone());
-    let demo = Demo { auth, ..demo };
+    // One that just started doesn't: the CLI's own may be another person.
+    let again = |demo: Demo| Demo {
+        auth: codex_in(demo.root.path(), demo.auth.session().clone()),
+        ..demo
+    };
+    let demo = again(demo);
+    for account in [None, Some("studio")] {
+        let error = demo.runs_on(account).await.unwrap_err();
+        assert_eq!(error.code, "accounts_unavailable");
+        assert_eq!(error.error_kind(), ErrorKind::Transient);
+    }
+    let token = || crate::token::token(&demo.auth, Some("judge-openai"), None);
+    assert_eq!(token().await.err().unwrap().code, "accounts_unavailable");
+    assert_eq!(demo.runs_on(Some(DEFAULT)).await.unwrap(), "acc-1");
+    std::fs::write(&list, &text).unwrap();
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-studio");
+    assert!(token().await.unwrap().access_token.is_some());
+    // The built-in one, when that is what the list said last.
+    demo.default_is(DEFAULT).await;
+    std::fs::write(&list, "{ half").unwrap();
     assert_eq!(demo.runs_on(None).await.unwrap(), "acc-1");
-    let error = demo.runs_on(Some("studio")).await.unwrap_err();
-    assert_eq!(error.error_kind(), ErrorKind::Transient);
+    // And when no other can be, as the CLI's own folder is among theirs.
+    std::fs::write(&list, &text).unwrap();
+    std::fs::remove_dir_all(demo.home(DEFAULT)).unwrap();
+    std::os::unix::fs::symlink(demo.home("client"), demo.home(DEFAULT)).unwrap();
+    demo.sign_in(DEFAULT, ANA, "acc-1");
+    let demo = again(demo);
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-1");
 }
 
 #[tokio::test]
@@ -823,13 +881,7 @@ async fn a_renewal_takes_its_time_and_no_more() {
     let demo = demo();
     demo.add("Studio").await;
     demo.write("studio", signed_in(ANA, "acc-1", -5));
-    let mut codex = Codex::on_computer(
-        Some(demo.home(DEFAULT)),
-        true,
-        Some(demo.root.path().join("accounts")),
-        Some(demo.root.path().join("bin/codex")),
-        demo.auth.session().clone(),
-    );
+    let mut codex = on_computer(demo.root.path(), demo.auth.session());
     codex.renew_within = Duration::from_millis(300);
     let auth = CodexAuth::new(demo.auth.session().clone(), Accounts::new(codex));
     let demo = Demo { auth, ..demo };
@@ -845,6 +897,104 @@ async fn a_renewal_takes_its_time_and_no_more() {
         assert!(Instant::now() < until, "it is still there");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// OpenAI may have taken the refresh token already: what it gives for it is
+/// lost with a Codex that is ended before it wrote it down.
+#[tokio::test]
+async fn a_renewal_is_not_cut_short() {
+    let demo = demo();
+    demo.add("Studio").await;
+    let old = demo.write("studio", signed_in(ANA, "acc-1", -5));
+    demo.renews_as("studio", signed_in(ANA, "acc-1", LONG));
+    let mut codex = on_computer(demo.root.path(), demo.auth.session());
+    codex.renew_within = Duration::from_millis(300);
+    let short = Clocks {
+        act: Duration::from_millis(500),
+        alone: Duration::from_millis(500),
+        ..Clocks::default()
+    };
+    let accounts = Accounts::with_clocks(codex, short);
+    let auth = CodexAuth::new(demo.auth.session().clone(), accounts);
+    let demo = Demo { auth, ..demo };
+    // Longer than one that answered has to go.
+    demo.play("late7");
+    let began = Instant::now();
+    // The turn waits as long as it does, and is told to try again, like one
+    // that begins meanwhile.
+    for _ in 0..2 {
+        let error = demo.runs_on(Some("studio")).await.unwrap_err();
+        assert_eq!(error.error_kind(), ErrorKind::Transient, "{error}");
+        assert!(error.message.contains("still renewing"), "{error}");
+    }
+    // A sign-in and a removal are told why they wait.
+    let (start, remove) = tokio::join!(demo.start(Some("studio")), demo.remove("studio"));
+    for refusal in [refused(start), remove.unwrap_err()] {
+        assert_eq!(refusal.code, "busy");
+        let why = "Codex is still renewing its sign-in";
+        assert!(refusal.message.contains(why), "{}", refusal.message);
+    }
+    let auth = demo.home("studio").join("auth.json");
+    assert_eq!(std::fs::read_to_string(&auth).unwrap(), old, "too late");
+    while demo.runs_on(Some("studio")).await.is_err() {
+        assert!(began.elapsed() < Duration::from_secs(60), "it is lost");
+    }
+    assert!(began.elapsed() > Duration::from_secs(7));
+    assert_eq!(demo.renewals(), 1);
+    assert!(demo.remove("studio").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_worker_that_stops_lets_codex_finish_first() {
+    let demo = demo();
+    demo.add("Studio").await;
+    let old = demo.write("studio", signed_in(ANA, "acc-1", -5));
+    demo.renews_as("studio", signed_in(ANA, "acc-1", LONG));
+    demo.play("late1");
+    let began = Instant::now();
+    let turn = async { demo.runs_on(Some("studio")).await };
+    let stop = async {
+        while demo.renewals() == 0 {
+            assert!(began.elapsed() < Duration::from_secs(60), "it never began");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let stopping = Instant::now();
+        demo.accounts().shutdown().await;
+        stopping.elapsed()
+    };
+    let (_, took) = tokio::join!(turn, stop);
+    let auth = std::fs::read_to_string(demo.home("studio").join("auth.json")).unwrap();
+    assert!(auth != old, "it is lost");
+    // Codex is told at once, not when the worker has waited for long enough.
+    assert!(took < Duration::from_secs(15), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_codex_that_runs_all_day_is_not_looked_for_on_each_turn() {
+    let demo = demo();
+    demo.add("Studio").await;
+    demo.write("studio", signed_in(ANA, "acc-1", 3600));
+    demo.renews_as("studio", signed_in(ANA, "acc-1", LONG));
+    let mut codex = std::process::Command::new(program(demo.root.path(), "codex-runs"));
+    codex.env("CODEX_HOME", demo.home("studio"));
+    let codex = Running::on(&demo.home("studio"), codex, true).await;
+    let turns = || async {
+        for _ in 0..3 {
+            assert_eq!(demo.runs_on(Some("studio")).await.unwrap(), "acc-1");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    turns().await;
+    drop(codex);
+    // It is gone, and nobody looks again yet.
+    turns().await;
+    assert_eq!(demo.renewals(), 0);
+    // A few minutes later.
+    locked(&demo.accounts().harness().tried)
+        .values_mut()
+        .for_each(|at| *at -= renew::AGAIN);
+    turns().await;
+    assert_eq!(demo.renewals(), 1);
 }
 
 #[tokio::test]
@@ -879,7 +1029,8 @@ async fn nothing_renews_what_a_codex_runs_on() {
     // Nor is it asked for what is there by now.
     demo.sign_in(DEFAULT, ANA, "acc-1");
     let place = demo.accounts().place(Some(DEFAULT)).await.unwrap();
-    renew::renew(demo.accounts(), &place, Some("an-older-token".into())).await;
+    let renewed = renew::renew(demo.accounts(), &place, Some("an-older-token".into())).await;
+    assert!(renewed.is_ok());
     assert_eq!(demo.renewals(), 1);
 }
 
@@ -972,13 +1123,7 @@ async fn nobody_is_sure_of_what_hides_its_folder() {
     demo.add("Studio").await;
     demo.write("studio", signed_in(ANA, "acc-1", -5));
     demo.renews_as("studio", signed_in(ANA, "acc-1", LONG));
-    let mut codex = Codex::on_computer(
-        Some(demo.home(DEFAULT)),
-        true,
-        Some(demo.root.path().join("accounts")),
-        Some(demo.root.path().join("bin/codex")),
-        demo.auth.session().clone(),
-    );
+    let mut codex = on_computer(demo.root.path(), demo.auth.session());
     // Not a name another test looks for at this moment.
     codex.named = String::leak(format!("w{}-", std::process::id()));
     let named = codex.named;

@@ -11,11 +11,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iii_harness_accounts::wire::{AccountUsage, PinKind, Refusal, Shape};
 use iii_harness_accounts::{
-    Command, DEFAULT, Harness, Held, Identity, Page, Place, Printed, Said, Spec, data_root,
+    Command, Harness, Held, Identity, Page, Place, Printed, Said, Spec, data_root,
 };
 
 use crate::auth;
@@ -53,9 +53,9 @@ pub struct Codex {
     session: Arc<AuthManager>,
     notes: Notes,
     calls: Calls,
-    /// The default account when the list of them was last read.
-    last_default: Mutex<Option<Place>>,
     rollouts: Arc<Mutex<HashMap<String, Rollouts>>>,
+    /// When a turn last tried to have an account's sign-in renewed behind it.
+    tried: Mutex<HashMap<String, Instant>>,
     /// How long its CLI has to renew a sign-in.
     renew_within: Duration,
     /// What a process of the CLI is called, at least at its beginning.
@@ -111,8 +111,8 @@ impl Codex {
             program,
             session,
             calls: Calls::default(),
-            last_default: Mutex::default(),
             rollouts: Arc::default(),
+            tried: Mutex::default(),
             renew_within: renew::WITHIN,
             named: "codex",
         }
@@ -136,18 +136,11 @@ impl Codex {
                     held: if refused { Held::Refused } else { Held::SignIn },
                     token_expired: chatgpt.expired(),
                     email: chatgpt.person.email,
+                    workspace: chatgpt.person.account,
                     plan: chatgpt.person.plan,
                     ..Identity::default()
                 }
             }
-        }
-    }
-
-    fn builtin(&self) -> Place {
-        Place {
-            account: DEFAULT.into(),
-            folder: self.home.clone(),
-            builtin: true,
         }
     }
 

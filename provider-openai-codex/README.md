@@ -157,14 +157,22 @@ session only.
 
 A turn runs on the account in its `provider_options.account` (an id; `global`
 or none is the default account) and stays on it. It never goes on with another
-account. When the list of accounts can't be read, one that names none runs on
-the default account this worker saw last, else on `default`.
+account. While the list of accounts can't be read, one that names none runs on
+the account the list last said is the default one. A worker that never read it
+doesn't know who that is, and doesn't guess: the turn, the model catalog,
+`image::generate` and `auth::token` fail with `accounts_unavailable`, to be tried
+again.
 
 This worker never writes an `auth.json`. When the token in one is in its last
 day, ran out or was refused by OpenAI, it has the CLI renew it (`codex
-app-server`, `account/read`): at most once an hour for an account, for at most
-30 s, and never while a Codex runs on it. When that doesn't help, a turn fails
-with `auth_expired` until the account is signed in again.
+app-server`, `account/read`): at most once an hour for an account, and never
+while a Codex runs on it. OpenAI takes a refresh token once, so that Codex isn't
+ended halfway: after its answer, or 2 minutes, its input is closed, on which it
+finishes and leaves; only one that is still there 30 s later is killed. A turn
+waits 20 s for it and is then told to try again, and so are a sign-in and a
+removal of the account. A worker that stops closes that input at once and waits
+as long as it may. When renewing doesn't help, a turn fails with `auth_expired`
+until the account is signed in again.
 
 An account a turn or a Codex runs on isn't removed. A process is on the folder
 its environment names; a Codex whose environment can't be read may be on any, so
