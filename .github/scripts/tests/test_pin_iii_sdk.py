@@ -153,7 +153,7 @@ def test_lock_readers(tmp_path: Path) -> None:
 
 # `feat/effects` only: `state` runs the iii alpha of iii fx. Remove this when
 # `state` moves back to the release pin.
-ALPHA = {"0.28.0-alpha.1": {"state/Cargo.toml"}}
+ALPHA = {"0.28.0-alpha.1": {"state/Cargo.toml", "session-manager/Cargo.toml"}}
 
 
 def test_repository_pins_one_sdk_version_in_supported_forms() -> None:
