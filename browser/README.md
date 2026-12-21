@@ -407,7 +407,7 @@ Each call uses a separate Chromium context with downloads denied. On the
 render page, CDP Fetch answers intercepted GETs for
 `https://render-pdf.invalid/document.pdf` with the supplied PDF and rejects
 other intercepted requests. The entire context uses a non-listening HTTP
-proxy with the loopback bypass removed for HTTP(S) and WebSocket traffic,
+proxy with the loopback bypass removed for HTTP(S) traffic,
 including targets outside page interception. Proxy failures are excluded
 from the Fetch counts. A capture waits for pending Fetch acknowledgements
 and fails if a command fails. This is not an operating-system network sandbox.
