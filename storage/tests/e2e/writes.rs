@@ -103,17 +103,13 @@ async fn common(provider: &str, state: &AppState) {
     .await
     .unwrap();
     assert!(moved.server_side && moved.source_deleted, "{p}: {moved:?}");
-    // MinIO ignores `If-Match` on DeleteObject: the source is removed after
-    // a HEAD, and the answer says so. Local and GCS delete atomically.
-    let expected_check = if provider == "s3" {
-        "head"
-    } else {
-        "conditional"
-    };
-    assert_eq!(
-        serde_json::to_value(moved.source_check).unwrap(),
-        expected_check,
-        "{p}"
+    // Local and GCS delete atomically. An S3-compatible store does when it
+    // honours `If-Match` on DeleteObject (AWS); MinIO ignores it: the source
+    // is removed after a HEAD, and the answer says so.
+    let check = serde_json::to_value(moved.source_check).unwrap();
+    assert!(
+        check == "conditional" || (provider == "s3" && check == "head"),
+        "{p}: {check}"
     );
     assert_eq!(moved.size, 6, "{p}");
     assert_eq!(body(state, "w3/to.txt").await.unwrap(), b"moving", "{p}");

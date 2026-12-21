@@ -165,6 +165,7 @@ mod tests {
                 checksum_sha256: None,
                 checksum_type: None,
                 content_type: "application/pdf".into(),
+                cache_control: None,
                 etag: "\"e\"".into(),
                 last_modified: chrono::Utc::now(),
                 size: 4,
@@ -176,6 +177,7 @@ mod tests {
                 last_modified: chrono::Utc::now(),
                 size: 4,
                 offset: 0,
+                headers: None,
             }));
         }
         let put = super::handle(
