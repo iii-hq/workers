@@ -6719,11 +6719,61 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "session::get",
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
           "from": {
             "function": "session::get",
-            "grade": "unknown"
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "from": {
+            "function": "session::get",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::get",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
           }
         }
       ]
@@ -6947,11 +6997,61 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "session::get",
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
           "from": {
             "function": "session::get",
-            "grade": "unknown"
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "from": {
+            "function": "session::get",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::get",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
           }
         }
       ]
