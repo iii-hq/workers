@@ -4,6 +4,21 @@
 
 ### Added
 
+- One contract for the accounts of every harness, `harness::accounts::*` (harness-hub W1):
+  `list`, `usage::read` and `pins` (public; agents may read them), `sign_in::start`, `status`,
+  `input` and `cancel`, `set_default`, `pin`, `update`, `remove`, `rules`, `dismiss` and
+  `resolve` (internal), and the private event `harness::accounts::on-changed`. Accounts come by
+  family: `claude-code`, still held by the tmux worker, whose `tmux::accounts::*` stay as they
+  are, and `codex` (its usage) where tmux reads it. `start` without an account makes one and
+  signs it in; it goes away again when the sign-in ends without `done`, unless it holds a sign-in
+  all the same. `input` takes the code as `secret_value`, which iii's traces mask. `cancel` answers
+  `checking` while Claude Code may still save the sign-in. `remove` with `delete_files` is refused
+  (`in_use`) while a Chat turn runs on the account, and a turn that starts there meanwhile doesn't
+  run on it. Errors are one JSON object with a `code`. The event is a hint to read again, carries no link or code, and has the
+  harness observe `tmux::on-changed` only while something observes it. A row of
+  `harness::harnesses::list` names its family in `account_family`.
+- Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
+  and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
