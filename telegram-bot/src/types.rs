@@ -22,6 +22,9 @@ pub struct TelegramUpdate {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TelegramMessage {
     pub message_id: i64,
+    /// When it was sent, in Unix seconds.
+    #[serde(default)]
+    pub date: Option<i64>,
     pub chat: TelegramChat,
     /// Who wrote it (absent on some channel posts).
     #[serde(default)]

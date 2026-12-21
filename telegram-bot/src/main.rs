@@ -74,6 +74,16 @@ async fn main() -> Result<()> {
     );
     let iii = Arc::new(iii);
 
+    // Only the process, never the configuration, may let the bot token go to a
+    // loopback API root (a local stand-in for Telegram).
+    if std::env::var(telegram_bot::config::ALLOW_LOOPBACK_ENV).as_deref() == Ok("1") {
+        telegram_bot::config::allow_loopback_api_base(true);
+        tracing::warn!(
+            "{} is set: loopback API roots are accepted",
+            telegram_bot::config::ALLOW_LOOPBACK_ENV
+        );
+    }
+
     configuration::register_config(&iii, seed.as_ref())
         .await
         .map_err(anyhow::Error::msg)

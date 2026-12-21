@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
-    DeliverResponse, LinkRequest, LinkResponse, PairRequest, PairSender, ReplyInput, ReplySender,
-    StatusResponse, WithdrawRequest, WithdrawResponse,
+    DeliverResponse, InboundManifest, LinkRequest, LinkResponse, PairRequest, PairSender,
+    ReplyInput, ReplySender, SendsAs, StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -70,6 +70,8 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     manifest.withdraw = "telegram-bot::attention::withdraw".to_string();
     manifest.status = Some("telegram-bot::attention::status".to_string());
     manifest.link = Some("telegram-bot::origin::link".to_string());
+    // What other chats write to the bot is reported; the answer goes out from the bot.
+    manifest.inbound = Some(InboundManifest::new("telegram-bot", SendsAs::Bot));
     let (for_deliver, for_withdraw) = (deps.clone(), deps.clone());
     channel::register(
         iii,
@@ -92,6 +94,11 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     channel::register_link(iii, &manifest, move |req| {
         let deps = for_link.clone();
         async move { Ok(link(&deps, req).await) }
+    });
+    let for_reply = deps.clone();
+    channel::register_inbound_reply(iii, &manifest, move |req| {
+        let deps = for_reply.clone();
+        async move { crate::inbound::reply(&deps, req).await }
     });
 }
 
@@ -178,7 +185,7 @@ pub fn identity_proven(cfg: &WorkerConfig) -> bool {
     }
 }
 
-fn destination_key() -> &'static str {
+pub(crate) fn destination_key() -> &'static str {
     "channel:sender"
 }
 
@@ -202,7 +209,7 @@ async fn remember_destination(deps: &Deps, chat_id: i64) {
     .await;
 }
 
-fn label_of(user: &TelegramUser) -> String {
+pub(crate) fn label_of(user: &TelegramUser) -> String {
     match (&user.username, &user.first_name) {
         (Some(name), _) if !name.is_empty() => format!("@{name}"),
         (_, Some(name)) if !name.is_empty() => name.clone(),
