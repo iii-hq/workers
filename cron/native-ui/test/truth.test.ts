@@ -188,24 +188,9 @@ describe('run now', () => {
 
 describe('a save whose answer was lost', () => {
   it('saved again makes one schedule, and a change meanwhile changes that one', async () => {
-    const { HostError } = await import('@iii-dev/native-ui/testing')
-    let lost = true
-    const world = cron()
-    host = await app(world, {
-      calls: {
-        'cron::schedules::create': (payload: unknown) => {
-          // The worker made it; the answer did not come back.
-          if (lost) {
-            lost = false
-            const { id, ...fields } = payload as Record<string, unknown>
-            world.made[String(id)] = JSON.stringify(fields)
-            world.ids.push('digest')
-            throw new HostError('timeout', 'no answer')
-          }
-          throw new HostError('ALREADY_EXISTS', 'there is a schedule with this id')
-        },
-      },
-    })
+    // The worker made it; the answer did not come back.
+    const world = cron({ ids: [], lost: new Set(['cron::schedules::create']) })
+    host = await app(world)
     await host.mount('new', { line: 'weekdays at 9, billing::run' })
     await host.tick(250)
     await host.press('save')
@@ -222,6 +207,9 @@ describe('a save whose answer was lost', () => {
     const [changed] = called(host, 'cron::schedules::update')
     expect(changed).toMatchObject({ id: first.id, name: 'Bill the customers', expression: '0 0 9 * * Mon-Fri' })
     expect(changed.revision).toBeUndefined()
+    // One schedule, with the name it was given last.
+    expect(world.ids).toEqual([first.id])
+    expect(world.over[String(first.id)]).toMatchObject({ name: 'Bill the customers', target: first.target })
   })
 })
 

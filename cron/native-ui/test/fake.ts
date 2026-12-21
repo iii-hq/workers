@@ -2,13 +2,15 @@
 import { createTestHost, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
 import { MINUTE } from '../src/model/time'
-import { ALL, at, clockOf, firesAnswer, firesOf, JOBS, NOW, rows, SAO_PAULO } from './data'
+import { ALL, at, clockOf, firesAnswer, firesOf, JOBS, type Job, NOW, rows, SAO_PAULO } from './data'
 
 type Json = Record<string, unknown>
 
 export interface Cron {
-  /** The schedules there are, by the id of `JOBS`. */
+  /** The schedules there are, by the id of `JOBS` or the one they were made under. */
   ids: string[]
+  /** The ones that were made here: each fires as `digest` does. */
+  saved: Record<string, Job>
   store: 'ready' | 'starting' | 'none'
   durable: boolean
   /** Over a schedule's row. */
@@ -19,6 +21,8 @@ export interface Cron {
   runs: Record<string, Json>
   /** A function that fails, and how. */
   broken: Record<string, HostError>
+  /** The functions whose next call is done, and whose answer does not come back. */
+  lost: Set<string>
   clashes: (expression: string) => Json[]
   /** What each id a create was asked with asked for. */
   made: Record<string, string>
@@ -96,12 +100,14 @@ export const FAILED = `run${11}`.padEnd(32, '0')
 export function cron(more: Partial<Cron> = {}): Cron {
   return {
     ids: [...ALL],
+    saved: {},
     store: 'ready',
     durable: true,
     over: {},
     marks: { inventory: [{ id: FAILED, at: at(0, 11, 30), status: 'failed' }] },
     runs: { inventory: INVENTORY_RUNS },
     broken: {},
+    lost: new Set(),
     clashes: () => [],
     made: {},
     agents: AGENTS,
@@ -128,8 +134,10 @@ export async function app(
   { hold, ...options }: Partial<TestHostOptions> & { hold?: Held } = {},
 ): Promise<TestHost> {
   let revision = 3
+  const jobOf = (id: string): Job => world.saved[id] ?? JOBS[id]
+  const jobs = () => ({ ...JOBS, ...world.saved })
   const row = (id: string, now: number): Json => {
-    const [found] = world.ids.includes(id) ? rows([id], now) : []
+    const [found] = world.ids.includes(id) ? rows([id], now, jobs()) : []
     if (!found) throw notFound(id)
     return { ...found, ...world.over[id] }
   }
@@ -156,14 +164,14 @@ export async function app(
       return { schedule: { ...found, target: full }, durable: world.durable }
     },
     'cron::schedules::fires': ({ from, to, max_per_schedule }) => {
-      const answer = firesAnswer(Number(from), Number(to), Number(max_per_schedule), world.ids, world.marks)
+      const answer = firesAnswer(Number(from), Number(to), Number(max_per_schedule), world.ids, world.marks, jobs())
       for (const s of answer.schedules as { id: string; fires?: number[] }[]) {
         s.fires = s.fires?.filter((t) => t !== world.over[s.id]?.skipped_at)
       }
       return answer
     },
     'cron::schedules::preview': ({ expression, count, except }, host) => {
-      const job = world.ids.map((id) => JOBS[id]).find((j) => j.row.expression === expression)
+      const job = world.ids.map(jobOf).find((j) => j.row.expression === expression)
       const from = host.clock + 1
       const fires = job
         ? firesOf(job, from, from + 40 * 86_400_000).slice(0, Number(count))
@@ -179,8 +187,7 @@ export async function app(
     'cron::runs::list': ({ id }) => ({ id, origin: 'saved', runs: [], ...world.runs[String(id)] }),
     'cron::schedules::pause': ({ id }, host) => change(String(id), { enabled: false, next_at: undefined }, host),
     'cron::schedules::resume': ({ id }, host) => {
-      const { [String(id)]: job } = JOBS
-      const [next] = firesOf(job, host.clock + 1, host.clock + 40 * 86_400_000)
+      const [next] = firesOf(jobOf(String(id)), host.clock + 1, host.clock + 40 * 86_400_000)
       return change(String(id), { enabled: true, next_at: next }, host)
     },
     'cron::schedules::skip': ({ id, scheduled_at, undo }, host) => {
@@ -189,7 +196,7 @@ export async function app(
       const { next_at, skipped_at } = row(of, host.clock)
       if (at <= host.clock) throw new HostError('TOO_LATE', 'the time has come already')
       if (at !== (undo ? skipped_at : next_at)) throw new HostError('INVALID_SKIP', 'only the next time can be skipped')
-      const [after] = firesOf(JOBS[of], at + 1, at + 40 * 86_400_000)
+      const [after] = firesOf(jobOf(of), at + 1, at + 40 * 86_400_000)
       const now = undo
         ? { next_at: at, skipped_at: undefined, skipped_by: undefined }
         : { next_at: after, skipped_at: at, skipped_by: { name: 'iii app' } }
@@ -207,16 +214,17 @@ export async function app(
     'cron::schedules::create': ({ id, ...fields }, host) => {
       check(fields, true)
       // As the worker: asked again under the same id, the same answer, or ALREADY_EXISTS when it asks for another.
-      const asked = typeof id === 'string' ? id : null
-      const before = asked ? world.made[asked] : undefined
-      if (before !== undefined) {
-        if (before !== JSON.stringify(fields)) throw new HostError('ALREADY_EXISTS', `there is a schedule '${asked}'`)
-        return { schedule: row('digest', host.clock), durable: world.durable }
+      const of = typeof id === 'string' ? id : 'made-here'.padEnd(32, '0')
+      const before = world.made[of]
+      if (before !== undefined && before !== JSON.stringify(fields))
+        throw new HostError('ALREADY_EXISTS', `there is a schedule '${of}'`)
+      if (before === undefined) {
+        world.made[of] = JSON.stringify(fields)
+        world.saved[of] = { ...JOBS.digest, row: { ...JOBS.digest.row, id: of } }
+        world.ids.push(of)
+        world.over[of] = { ...(fields as Json), revision: 1 }
       }
-      if (asked) world.made[asked] = JSON.stringify(fields)
-      world.ids.push('digest')
-      world.over.digest = { ...(fields as Json), target: { agent: { chat: 'cron-digest' } } }
-      return { schedule: row('digest', host.clock), durable: world.durable }
+      return { schedule: row(of, host.clock), durable: world.durable }
     },
     'cron::schedules::delete': ({ id }, host) => {
       row(String(id), host.clock)
@@ -234,6 +242,7 @@ export async function app(
       (payload: unknown, host: TestHost) => {
         if (world.broken[fn]) throw world.broken[fn]
         const said = JSON.parse(JSON.stringify(answer(payload as Json, host)))
+        if (world.lost.delete(fn)) throw new HostError('timeout', 'no answer')
         return hold ? hold.pass(fn, said) : said
       },
     ]),

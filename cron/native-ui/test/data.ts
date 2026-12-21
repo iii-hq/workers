@@ -191,9 +191,9 @@ export function firesOf(job: Job, from: number, to: number): number[] {
 
 export const ALL = Object.keys(JOBS)
 
-export function rows(ids: readonly string[] = ALL, now = NOW): Json[] {
+export function rows(ids: readonly string[] = ALL, now = NOW, jobs = JOBS): Json[] {
   return ids.map((id) => {
-    const { row, ...job } = JOBS[id]
+    const { row, ...job } = jobs[id]
     const next_at = row.enabled === false ? undefined : firesOf({ row, ...job }, now + 1, now + 40 * DAY).at(0)
     return { ...row, ...(next_at === undefined ? {} : { next_at }) }
   })
@@ -209,17 +209,18 @@ export function firesAnswer(
   max = 400,
   ids: readonly string[] = ALL,
   marks: Record<string, Json[]> = {},
+  jobs = JOBS,
 ): Json {
   return {
     clock: clockOf(),
     schedules: ids.map((id) => {
-      const fires = firesOf(JOBS[id], from, to)
+      const fires = firesOf(jobs[id], from, to)
       const runs = marks[id] ? { runs: marks[id] } : {}
       return fires.length > max
         ? {
             id,
             band: {
-              every_ms: JOBS[id].every ?? (to - from) / fires.length,
+              every_ms: jobs[id].every ?? (to - from) / fires.length,
               count: fires.length,
               spans: [{ from: fires[0], to: fires[fires.length - 1] }],
             },

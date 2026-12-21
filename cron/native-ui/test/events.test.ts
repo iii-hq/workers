@@ -24,8 +24,7 @@ const failed = {
 
 describe('a run that ends while an answer is on its way', () => {
   const said = () => read(host, 'beside')[0]
-  const wide = (world: Cron, hold: Held) =>
-    app(world, { hold, env: { windowClass: 'wide', width: 1200 } })
+  const wide = (world: Cron, hold: Held) => app(world, { hold, env: { windowClass: 'wide', width: 1200 } })
 
   it('of the listing, is not undone by it, nor is one that starts', async () => {
     const world = cron({ ids: ['inventory'] })
