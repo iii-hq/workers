@@ -543,10 +543,12 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
             via: None,
         },
     };
+    // It came from iii cloud's Send work, as this order (D-42).
     let context = ExecutionContext {
         project_id: Some(project.to_owned()),
         ..ExecutionContext::default()
-    };
+    }
+    .started_from("cloud", Some(work_id));
     let started = with_context(
         &context,
         ctx.iii.call(CallRequest {

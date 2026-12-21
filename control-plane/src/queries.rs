@@ -53,6 +53,8 @@ pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Valu
         // What the map shows of it, under the names its summary uses.
         row["cpu_percent"] = json!(row["cpu_permille"].as_f64().map(|p| p / 10.0));
         row["ports"] = row["listening_ports"].clone();
+        // When a schedule runs next, at the top as the list has it (D-32).
+        row["next_run_at"] = json!(row["attributes"]["next_run_at"].as_i64());
         // Where the work came from is its root's; a conversation shows its scope.
         row["started_from"] = json!(started_from(conn, id, &row));
         if let Some(object) = row.as_object_mut() {
@@ -679,6 +681,40 @@ mod tests {
                 .map(|_| ())
             })
             .unwrap();
+    }
+
+    /// D-32: the detail read `get`, which had no `next_run_at`, and showed
+    /// the schedule's age instead of its next run.
+    #[test]
+    fn get_says_when_a_schedule_runs_next_as_the_list_does() {
+        let store = Store::open_in_memory().unwrap();
+        put(
+            &store,
+            "nightly",
+            "Resumo diário",
+            None,
+            "waiting",
+            "[]",
+            r#"{"target":"harness::send","next_run_at":1900000000000}"#,
+        );
+        put(&store, "job", "Job", None, "running", "[]", "{}");
+        let got = get(&store, "nightly", None).unwrap().unwrap();
+        assert_eq!(
+            got["activity"]["next_run_at"], 1_900_000_000_000_i64,
+            "{got}"
+        );
+        let (listed, _) = store
+            .list_activities(
+                &crate::types::ActivityFilter::default(),
+                crate::types::ListOrder::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        let row = listed.iter().find(|a| a.id == "nightly").unwrap();
+        assert_eq!(json!(row.next_run_at), got["activity"]["next_run_at"]);
+        let job = get(&store, "job", None).unwrap().unwrap();
+        assert_eq!(job["activity"]["next_run_at"], Value::Null);
     }
 
     #[test]

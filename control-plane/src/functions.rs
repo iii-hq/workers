@@ -172,6 +172,16 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
             crate::origin::origin(&ctx, req, scope).await
         },
     );
+    register(
+        iii,
+        ctx,
+        "authority::of",
+        "Whether a harness session is one of the person's conversations (the machine's chat, \
+         the terminal, a conversation iii cloud opened), which act as the person: `acts_as` is \
+         `person` or `agent`. The cron asks it for an agent's schedule call the harness did not \
+         check.",
+        |ctx, req: crate::authority::OfRequest| Ok(crate::authority::of(&ctx.store, &req)),
+    );
     register_async(
         iii,
         ctx,
