@@ -96,9 +96,15 @@ pub fn parse_credentials(text: &str) -> Result<Credentials, String> {
 
 /// [`parse_credentials`] of a store already read.
 pub fn credentials_of(raw: &Raw) -> Credentials {
+    known_credentials_of(raw).unwrap_or_default()
+}
+
+/// [`credentials_of`], `None` when the Claude sign-in there has a shape
+/// this worker doesn't know.
+pub fn known_credentials_of(raw: &Raw) -> Option<Credentials> {
     serde_json::from_value::<CredentialsFile>(serde_json::Value::Object(raw.clone()))
         .map(from_file)
-        .unwrap_or_default()
+        .ok()
 }
 
 fn from_file(file: CredentialsFile) -> Credentials {

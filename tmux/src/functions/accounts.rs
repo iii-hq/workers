@@ -35,7 +35,7 @@ const LOGIN_START_DESC: &str = "Start signing a Claude Code account in: runs `cl
 const LOGIN_CODE_DESC: &str = "Pass the code from the sign-in page to a sign-in under way (tmux::accounts::login_start), as `secret_code` (iii masks it in its traces) or `code`, one of them: its whitespace is taken out, and a code without Claude Code's shape (`<code>#<state>`) is refused (`invalid_code`) without reaching Claude Code. Then waits up to a minute for Claude Code to check it with Anthropic and answers `{state: \"done\", account}` (the account signed in; on ~/.claude the global one, which may be another account than asked for when the person signed in to it), or an error, one JSON object `{code, message}`: `invalid_code` (the sign-in still waits), `rejected` (Anthropic didn't accept the code; Claude Code ended, so a new link is needed: a code only works with the link it came from), `expired` (the 10 minutes ran out, also for a code typed after them), `gone` (no such sign-in, cancelled, replaced, its account removed, or over) or `failed` (anything else). A second call while a code is checked waits for the same outcome; a call after the sign-in ended answers how it ended while it is listed, then `gone`. `done` means a new sign-in is where it belongs (the account's folder, or ~/.claude taken in as the global account); Claude Code saying it signed in while the one there is still the one from before is `failed`. The code is never logged or kept.";
 const LOGIN_CANCEL_DESC: &str = "Stop a sign-in under way (tmux::accounts::login_start): Claude Code is stopped and the sign-in leaves the feed's `logins`; a tmux::accounts::login_code waiting on it answers `gone`. Nothing happens for one that is over or unknown.";
 const UPDATE_DESC: &str = "Rename or recolour a Claude Code account, or change what it shares with ~/.claude (links are made for groups added and the worker's links removed for groups dropped; files of the account's own are never touched).";
-const REMOVE_DESC: &str = "Take a Claude Code account off the list. Not the default account, the global one, nor one a switch waits to make global. Claude Code panes on its folder keep running. A sign-in of it from the app stops. With delete_files, its folder (sign-in, history of its own) is deleted too, never what its links point at; refused while Claude Code runs on it (a pane, or a sign-in until its Claude Code is gone).";
+const REMOVE_DESC: &str = "Take a Claude Code account off the list. Not the default account, the global one, nor one a switch waits to make global. Claude Code panes on its folder keep running. A sign-in of it from the app stops. With delete_files, its folder (sign-in, history of its own) is deleted too, never what its links point at; refused while Claude Code runs on it (a pane, or a sign-in until its Claude Code is gone). With only_if_signed_out (for a caller that cleans up without asking anybody), an account that holds a sign-in stays whatever delete_files says; the error is then one JSON object `{code, message}`: `signed_in`, `signing_in` (a sign-in of it runs, or its Claude Code is still there) or `unreadable` (nothing tells whether it holds one). The other refusals stay sentences.";
 
 const GLOBAL_DESC: &str = "Make a Claude Code account the global one (it must be signed in), like /login: its sign-in moves into ~/.claude and the old global account's goes to that account's folder. Every Claude Code on ~/.claude that isn't pinned, started by the worker or by hand, uses the new account with its next message, without a restart (`following`; within `switch_delay_s` seconds on macOS). Windows pinned to the new account are restarted on ~/.claude and windows pinned to the old one on its folder, resuming their conversations (`restarted`; working ones after their turn: `after_turn`). While a window pinned to the new account is in a turn, or a Claude Code on its folder outside tmux (a background session such as the Chat's conversations on that account, `claude --bg` by hand, or Claude Code in a terminal) is working or waiting on the person for a permission or a dialog, the switch waits (`state: waiting`, `waiting_for`, `waiting_for_sessions` with each session's name and folder, `sessions_error` when they could not be listed, the snapshot's `pending_global`) and the worker finishes it once they are idle (idle sessions don't hold it: the Chat moves each conversation to ~/.claude at its next message; after 5 minutes of listings that only failed it goes on, and `last_switch.sessions_error` says why) (a failure that may pass is tried again; one that can't calls it off, and the panes it waited for say why in `move_error`); another switch replaces it, switching to the current global account cancels it. A window pinned to the old account that can't be moved stays on ~/.claude and follows the new account from then on (counted in `following`, with a `move_error`). Errors are one JSON object `{code, message, blocked_by?}` with `code` `not_signed_in`, `busy` (Claude Code is renewing its sign-in), `blocked` (a Claude Code on that account's folder can't be restarted: `blocked_by`), `owner_check_on`, `signing_in` (a sign-in from tmux::accounts::login_start runs on ~/.claude or on either account's folder: finish or cancel it first; the rules and a waiting switch go on after it) or `failed` (anything else).";
 const MOVE_IDLE_DESC: &str = "Move the idle Claude Code panes using account `from` (on its folder, or on ~/.claude when it is the global one) to account `to` and pin them there, resuming their conversations: those that follow the global account, are pinned to `from` or were started by hand (never those pinned elsewhere, nor working or waiting ones).";
@@ -145,6 +145,9 @@ pub struct RemoveAccountInput {
     /// Delete its folder too (default false: the folder stays where it was).
     #[serde(default)]
     pub delete_files: bool,
+    /// Remove it only if it holds no sign-in (default false), decided while nothing can sign it in: an account that holds one, or may, stays, and the error is one JSON object `{code, message}`.
+    #[serde(default)]
+    pub only_if_signed_out: bool,
 }
 
 /// `claude` on tmux::windows::create and tmux::sessions::create.
@@ -666,7 +669,14 @@ pub async fn remove(ctx: &Ctx, input: RemoveAccountInput) -> Result<EmptyOutput,
             0
         };
         let accounts = collector.accounts().clone();
-        blocking(move || accounts.remove(&input.account, input.delete_files, running)).await
+        blocking(move || {
+            if input.only_if_signed_out {
+                accounts.remove_if_signed_out(&input.account, input.delete_files, running)
+            } else {
+                accounts.remove(&input.account, input.delete_files, running)
+            }
+        })
+        .await
     })
     .await??;
     ctx.monitor.poke();
@@ -734,6 +744,16 @@ pub async fn login_start(ctx: &Ctx, input: LoginStartInput) -> Result<LoginStart
 pub async fn login_code(ctx: &Ctx, input: LoginCodeInput) -> Result<LoginCodeOutput, String> {
     use crate::accounts::login::to_wire;
     use crate::model::LoginError;
+    let code = match (input.secret_code, input.code) {
+        (Some(code), None) | (None, Some(code)) => code,
+        _ => {
+            return Err(to_wire(&LoginError {
+                code: "invalid_code".into(),
+                message: "Give the code the sign-in page shows as `secret_code` or as `code`, one of them."
+                    .into(),
+            }));
+        }
+    };
     let id = ctx
         .collector
         .accounts()
@@ -745,16 +765,6 @@ pub async fn login_code(ctx: &Ctx, input: LoginCodeInput) -> Result<LoginCodeOut
         to_wire(&LoginError {
             code: "failed".into(),
             message,
-    let code = match (input.secret_code, input.code) {
-        (Some(code), None) | (None, Some(code)) => code,
-        _ => {
-            return Err(to_wire(&LoginError {
-                code: "invalid_code".into(),
-                message: "Give the code the sign-in page shows as `secret_code` or as `code`, one of them."
-                    .into(),
-            }));
-        }
-    };
         })
     })?;
     Ok(LoginCodeOutput {

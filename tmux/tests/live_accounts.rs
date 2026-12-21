@@ -766,6 +766,7 @@ async fn claude_starts_on_the_account_asked_for() {
         account_fns::RemoveAccountInput {
             account: "personal".into(),
             delete_files: true,
+            only_if_signed_out: false,
         },
     )
     .await
@@ -778,6 +779,7 @@ async fn claude_starts_on_the_account_asked_for() {
             account_fns::RemoveAccountInput {
                 account: "default".into(),
                 delete_files: false,
+                only_if_signed_out: false,
             },
         )
         .await
@@ -1041,6 +1043,7 @@ async fn a_switch_waits_for_a_pinned_window_in_a_turn() {
             account_fns::RemoveAccountInput {
                 account: "personal".into(),
                 delete_files: false,
+                only_if_signed_out: false,
             },
         )
         .await
@@ -2614,6 +2617,7 @@ async fn moves_removals_and_starts_wait_for_a_running_switch() {
         account_fns::RemoveAccountInput {
             account: "side".into(),
             delete_files: false,
+            only_if_signed_out: false,
         },
     );
     assert!(tokio::time::timeout(short, remove).await.is_err());
@@ -2630,6 +2634,7 @@ async fn moves_removals_and_starts_wait_for_a_running_switch() {
         account_fns::RemoveAccountInput {
             account: "side".into(),
             delete_files: false,
+            only_if_signed_out: false,
         },
     )
     .await
@@ -2728,6 +2733,7 @@ async fn a_switch_whose_caller_goes_away_finishes_holding_the_gate() {
         account_fns::RemoveAccountInput {
             account: "personal".into(),
             delete_files: true,
+            only_if_signed_out: false,
         },
     )
     .await

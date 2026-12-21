@@ -1,6 +1,9 @@
 //! Adding, changing and removing accounts, and what signs one in
 //! (agent-accounts §3.4, D1, D2, D17, G2, G10).
 
+use std::time::{Duration, Instant};
+
+use super::credentials::known_credentials_of;
 use super::launch::Target;
 use super::paths::ClaudePaths;
 use super::registry::{self, Entry, Registry};
@@ -14,6 +17,16 @@ pub const SWAP_UNDER_WAY: &str =
 
 /// `remove` with `delete_files` while the account signs in.
 pub const SIGNING_IN_THERE: &str = "A sign-in runs on it: cancel it (tmux::accounts::login_cancel) and let Claude Code stop, or remove the account and keep its folder.";
+
+/// `remove_if_signed_out`'s refusals ([`Accounts::remove_if_signed_out`]).
+pub const SIGNED_IN: &str = "It is signed in, so it was not removed.";
+pub const SIGNING_IN: &str = "A sign-in runs on it, so it was not removed.";
+pub const MAY_HOLD_A_SIGN_IN: &str =
+    "Its sign-in can't be read, so nothing tells whether it holds one: it was not removed.";
+
+/// How long `remove_if_signed_out` waits for a Claude Code saving a sign-in
+/// in the account's folder: it holds the locks there for moments.
+const SIGN_IN_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 pub fn no_account(id: &str) -> String {
     format!("There is no Claude Code account \"{id}\".")
@@ -144,6 +157,65 @@ impl Accounts {
     /// never what its links point at), refused while `running` Claude Code
     /// panes still run on it, or a sign-in does.
     pub fn remove(&self, id: &str, delete_files: bool, running: u32) -> Result<(), String> {
+        self.remove_unless(id, delete_files, running, || Ok(()))
+    }
+
+    /// [`Accounts::remove`], only when account `id` holds no sign-in: what
+    /// a caller that cleans up by itself asks for. Decided with what a
+    /// sign-in takes held: the swap gate (the caller's) a sign-in from the
+    /// app starts under, and the locks of its folder Claude Code saves one
+    /// under. What can't be told counts as a sign-in. The refusal is one
+    /// JSON object: `signing_in`, `signed_in` or `unreadable`.
+    pub fn remove_if_signed_out(
+        &self,
+        id: &str,
+        delete_files: bool,
+        running: u32,
+    ) -> Result<(), String> {
+        let stays = |code: &str, message: &str| {
+            super::login::to_wire(&crate::model::LoginError {
+                code: code.into(),
+                message: message.into(),
+            })
+        };
+        let unreadable = |why: String| {
+            tracing::info!(account = %id, %why, "an account not removed: it may hold a sign-in");
+            stays("unreadable", MAY_HOLD_A_SIGN_IN)
+        };
+        let stores = self
+            .stores()
+            .ok_or_else(|| unreadable("no home folder".into()))?;
+        let place = Place::Folder(id.to_string());
+        // A folder that is gone has nothing to lock, and none is made.
+        let known = self.registry().has(id);
+        let _locks = (known && self.paths_or_err()?.account_dir(id).is_dir())
+            .then(|| stores.lock_place(&place, Instant::now() + SIGN_IN_LOCK_WAIT))
+            .transpose()
+            .map_err(|error| unreadable(error.sentence()))?;
+        self.remove_unless(id, delete_files, running, || {
+            if self.logins.signing_in(id) {
+                return Err(stays("signing_in", SIGNING_IN));
+            }
+            let Some(raw) = stores.read(&place).map_err(unreadable)? else {
+                return Ok(());
+            };
+            match known_credentials_of(&raw) {
+                Some(credentials) if !credentials.signed_in() => Ok(()),
+                Some(_) => Err(stays("signed_in", SIGNED_IN)),
+                None => Err(unreadable("a sign-in of a shape it doesn't know".into())),
+            }
+        })
+    }
+
+    /// `check` runs once everything else allows the removal, with the
+    /// registry held.
+    fn remove_unless(
+        &self,
+        id: &str,
+        delete_files: bool,
+        running: u32,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let paths = self.paths_or_err()?;
         if id == DEFAULT {
             return Err("The default account can't be removed.".into());
@@ -181,6 +253,7 @@ impl Accounts {
                     "{running} Claude Code {panes} still {run} on it: move or close {them} first, or remove the account and keep its folder."
                 ));
             }
+            check()?;
             // Claude Code would save that sign-in in the folder deleted.
             if delete_files && self.logins.signing_in(id) {
                 return Err(SIGNING_IN_THERE.into());
@@ -465,5 +538,78 @@ mod tests {
         std::fs::create_dir_all(home.paths.claude_home.join("plans")).unwrap();
         accounts.relink_all();
         assert!(std::fs::symlink_metadata(dir.join("plans")).is_ok());
+    }
+
+    #[test]
+    fn an_account_that_may_hold_a_sign_in_stays_when_asked_so() {
+        let home = Home::new("signed-out");
+        let accounts = home.accounts();
+        let id = accounts.add("Personal", "green", Some(vec![])).unwrap();
+        let dir = home.paths.account_dir(&id);
+        let store = dir.join(".credentials.json");
+        let code = |refused: Result<(), String>| {
+            let error: serde_json::Value = serde_json::from_str(&refused.unwrap_err()).unwrap();
+            assert!(error["message"].as_str().is_some_and(|m| !m.is_empty()));
+            error["code"].as_str().unwrap().to_string()
+        };
+        for delete_files in [false, true] {
+            let refused = |why: &str| {
+                let refused = accounts.remove_if_signed_out(&id, delete_files, 0);
+                assert_eq!(code(refused), why);
+                assert!(accounts.registry().has(&id) && dir.is_dir());
+            };
+            // Read as it is now, not as it was last loaded.
+            home.sign_in(&dir, "at-personal", u64::MAX);
+            refused("signed_in");
+            for odd in ["{", "[]", r#"{"claudeAiOauth":"at-personal"}"#] {
+                std::fs::write(&store, odd).unwrap();
+                refused("unreadable");
+            }
+            std::fs::remove_file(&store).unwrap();
+            // A sign-in from the app, starting.
+            let starting = accounts.logins.reserve("l1", &id, false);
+            refused("signing_in");
+            drop(starting);
+        }
+        // A Claude Code saving its sign-in there: waited for, then seen.
+        let saving = accounts
+            .stores()
+            .unwrap()
+            .lock_place(&Place::Folder(id.clone()), Instant::now())
+            .unwrap();
+        let refused = std::thread::scope(|scope| {
+            let removing = scope.spawn(|| accounts.remove_if_signed_out(&id, true, 0));
+            std::thread::sleep(Duration::from_millis(100));
+            home.sign_in(&dir, "at-personal", u64::MAX);
+            drop(saving);
+            removing.join().unwrap()
+        });
+        assert_eq!(code(refused), "signed_in");
+        assert!(store.is_file());
+        // What the caller of `remove` decides stays its own to decide, and
+        // the other refusals stay as they are.
+        assert_eq!(
+            accounts.remove_if_signed_out("nobody", true, 0),
+            Err(no_account("nobody"))
+        );
+        accounts.remove(&id, false, 0).unwrap();
+
+        // Signed out: never signed in, cleared by Claude Code after a
+        // refusal, or its folder gone.
+        let other = accounts.add("Other", "blue", Some(vec![])).unwrap();
+        accounts.remove_if_signed_out(&other, true, 0).unwrap();
+        assert!(!accounts.registry().has(&other));
+        assert!(!home.paths.account_dir(&other).exists());
+        let cleared = accounts.add("Cleared", "blue", Some(vec![])).unwrap();
+        std::fs::write(
+            home.paths.account_dir(&cleared).join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0},"mcpOAuth":{}}"#,
+        )
+        .unwrap();
+        accounts.remove_if_signed_out(&cleared, false, 0).unwrap();
+        let gone = accounts.add("Gone", "blue", Some(vec![])).unwrap();
+        std::fs::remove_dir_all(home.paths.account_dir(&gone)).unwrap();
+        accounts.remove_if_signed_out(&gone, true, 0).unwrap();
+        assert!(!home.paths.account_dir(&gone).exists());
     }
 }
