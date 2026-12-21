@@ -1873,20 +1873,46 @@ One contract for the accounts the harnesses run on, whoever holds them, so a
 client needs no code per harness (harness-hub, iii-hq/app
 `projects/harness-hub/contract.md`). The accounts are listed by **family**:
 the accounts one or more Chat harnesses share. `harness` in every call is a
-family's id (`claude-code`, `codex`), not a Chat harness's; a row of
-`harness::harnesses::list` names its family in `account_family`.
+family's id (`claude-code`, `codex`, `antigravity`), not a Chat harness's; a
+row of `harness::harnesses::list` names its family in `account_family`.
 
-Today the facade stands in front of the tmux worker, which holds Claude
-Code's accounts, and stores no account itself: everything
-`tmux::accounts::*` answers and does stays as it is. Codex's own sign-in is
-listed as a family of one account, for its usage, where tmux reads it.
+The facade stores no account itself: each family has an owner.
+
+- **`claude-code`** is held by the tmux worker, and everything
+  `tmux::accounts::*` answers and does stays as it is.
+- **Every other family** is held by the worker that describes it with
+  `<prefix>::accounts::describe` (`provider::openai-codex` for `codex`,
+  `provider::antigravity` for `antigravity`), and is read and driven through
+  that worker's functions, which speak this same contract (the shared crate
+  [`crates/harness-accounts`](../crates/harness-accounts/README.md)). A new
+  family needs no change here.
+- **`codex` without its worker** is a family of one account, for its usage,
+  where tmux reads it. Its worker replaces that: a family is never listed
+  twice.
+
+A worker says itself what it holds, so its word is checked. It has to answer
+`contract: 1` and `owner: true`. `claude-code` is tmux's, and `codex` and
+`antigravity` belong to the prefixes above, whoever else claims them; any
+other family belongs to the worker that has its name
+(`provider::acme` for `acme`), else to the one that holds it already. Two that
+claim it as well (both have its name, or neither has) and hold it not yet get
+nothing, until one of them is left. What is ignored is logged once. A worker
+that speaks another contract is asked for nothing, and its families stay
+listed, as `unavailable` with `not_supported` (update it): the ones it held,
+else the one it has the name of while no other worker holds that. Workers are
+asked what they hold when the engine's functions change, when one of them says
+that something changed, and when one refuses with `not_owner`. A family that
+another worker holds by then is read there, and a new account made there; a
+request that names an account or a sign-in is not sent on, since those are of
+the worker they came from: it is `owner_unavailable`, and the client reads
+`list` again.
 
 | Function | Request | Response |
 |---|---|---|
 | `harness::accounts::list` | `{ harness? }` | `{ contract: 1, harnesses }` |
 | `harness::accounts::usage::read` | `{ harness?, account?, refresh? }` | `{ harnesses: [{ id, accounts: [{ id, usage }] }] }` |
 | `harness::accounts::pins` | `{ harness? }` | `{ pins: [{ harness, target, account }] }` |
-| `harness::accounts::sign_in::start` | `{ harness, account?, name?, color?, browser?, make_default?, client_ref? }` | a sign-in |
+| `harness::accounts::sign_in::start` | `{ harness, account?, name?, color?, shape?, browser?, make_default?, client_ref? }` | a sign-in |
 | `harness::accounts::sign_in::status` | `{ harness, login_id, version?, wait_ms? }` | a sign-in |
 | `harness::accounts::sign_in::input` | `{ harness, login_id, secret_value }` | a sign-in |
 | `harness::accounts::sign_in::cancel` | `{ harness, login_id }` | `{ state }` |
@@ -1911,11 +1937,21 @@ error? }`. `default` is the default account's id (tmux's `global`); an
 account says `builtin: true` when it is the one of `~/.claude`. An account's
 `state` is the first that applies of `signed_out`, `needs_sign_in` (the
 provider refused its renewal), `at_limit` (a five-hour or week window is full
-and its reset is ahead) and `ok`; `used_by` counts the top-level
-conversations whose last turn ran on it, and the tmux windows on it now. A
-family that fails answers `state: "unavailable"` and an `error`; the others
-still answer. That is so for Codex too, whether it was asked for by name or
-not: it is left out only where tmux has no reading of it. The reads change no
+and its reset is ahead) and `ok`. A signed-in account with `usage: null` has none
+read yet, or none to tell: Antigravity's right after its worker starts, say.
+That is no error and not 0 %. A usage's `as_of_ms` says when it was read:
+`refresh` in `usage::read` asks for a reading now, which its worker makes once
+a minute per account at most, or as often as it reads that family anyway
+(Codex's every 30 s). `used_by` counts the top-level
+conversations whose last turn ran on it, and the tmux windows on it now.
+Outside Claude Code a turn doesn't record its account yet, so conversations
+are counted only in a family that has one account (`multi: false`). The
+families are read at the same time. One that fails answers
+`state: "unavailable"` and an `error` (`owner_unavailable` when its worker
+doesn't answer within 10 s, finding out who holds it included, as in
+`usage::read`; `not_supported` when its `list` is of another contract); the
+others still answer. That is so for Codex too, whether it was asked for by name or
+not: it is left out only where nobody holds it and tmux has no reading of it. The reads change no
 account. With no tmux worker
 Claude Code's state is `install`, and `list` of `codex` alone fails with
 `owner_unavailable`. A tmux worker too old to sign in leaves `sign_in` empty
@@ -1923,11 +1959,11 @@ and `can.add` false.
 
 **Signing in.** `start` with `account` signs that account in again. Without
 it, a new account is made at once (`Account <n>` and the next free colour,
-unless named), listed as `signed_out` meanwhile; it needs a `client_ref`, and
-a start with the `client_ref` of a live sign-in answers that sign-in, so a
-retry makes no second account. Once that sign-in is over the same
-`client_ref` starts another, on another new account: to try again on the
-account it made, name it. A sign-in is `{ login_id, harness, account,
+unless named), listed as `signed_out` meanwhile; it needs a `client_ref`, new
+for each sign-in a person asks for. A start with the `client_ref` of a sign-in
+still told (under way, or ended within the last minute) answers that one, so a
+call sent twice makes one account; with another `account` or `shape` it is
+`invalid_input`. To try again on the account it made, name it. A sign-in is `{ login_id, harness, account,
 new, shape, state, version, expires_at_ms, url?, problem?, result?, … }`;
 open `url`, then hand what the page shows to `input`. `status` answers once
 the sign-in's `version` is above the one given, or when `wait_ms` (at most
@@ -1936,7 +1972,11 @@ waits) or `rejected` / `expired` (`retry: "new_link"`: start again with the
 same `account`). An ended sign-in is kept a minute, then `gone`. The field is
 `secret_value` because iii's traces keep a call's payload and mask a field by
 its name; the call it makes to tmux (`tmux::accounts::login_code`) is still
-recorded there, as `code`.
+recorded there, as `code`. A sign-in asked about before its `start` answered
+is told with `version: 0`.
+
+The rest of this section, and **Removing**, is how Claude Code's go; the other
+owners' are in the shared crate's README.
 
 Asking twice is safe: a second sign-in of an account ends the first as
 `cancelled`, `input` while a code is being checked waits for that same check,
@@ -1951,7 +1991,17 @@ ends `cancelled`, and the account works either way. A sign-in given up is
 never made the default account.
 
 A sign-in on `~/.claude` as another account lands on that account, which
-becomes the default: `result.account` names it. One finished in the browser of
+becomes the default: `result.account` names it. `result.default` is whether
+that account is the default one now, as tmux says, or said last when it can't
+be asked: a client that sent `make_default` compares the two. When tmux
+refused the switch, or somebody chose another account while the default one
+signed in, `done` also has a `problem` with the code `default_unchanged`, what
+tmux said, and `retry: "none"`: the sign-in is good, and `set_default` is the
+way to try again. A switch that waits has none: `switch.pending` in `list`
+shows it. When nothing tells which
+account it landed on (the default changed again meanwhile), it is `done` with
+no `result`, a `problem` with the code `unreadable`, and no switch of the
+default account. One finished in the browser of
 the engine's computer is completed (`make_default` included) within 15 s when
 no client asks.
 
@@ -1969,15 +2019,19 @@ same: nothing is removed, as one with that name may be somebody else's.
 
 What a sign-in was started with is kept in memory. A harness that restarts
 takes the sign-ins still under way up from tmux, without their `client_ref`
-and `make_default`, answers `created: false` for an account it made before,
+and `make_default` (`result.default` still says how it is; that it was asked
+for, only the client knows), answers `created: false` for an account it made before,
 and leaves that account when its sign-in ends without `done`.
 
 **Removing.** `remove` keeps the account's folder unless `delete_files`. With
 it, it is refused with `in_use` (`retry: true`) while a turn of the Chat runs
 on the account, a sub-agent's and the Claude Code harness's included: Claude
-Code runs in that folder. A turn that starts there while the folder goes is not
+Code runs in that folder. The account is held until tmux is through with the
+folder, also when its answer is lost: only tmux's answer to a later call, or a
+restart of the harness, lets it go. A turn that starts there meanwhile is not
 run on it: one of iii's asks for its account again, another harness's fails
-as `harness.accounts_unavailable`, to be retried. A turn whose stored record
+as `harness.accounts_unavailable`, to be retried. Its detail says when it is
+tmux that isn't answering. A turn whose stored record
 this harness can't read (another version wrote it) may run there too: `failed`,
 and the folder stays until that conversation goes on or is deleted. tmux refuses
 for its own panes and sign-ins, in plain words (`failed`). `remove` of an
@@ -1991,11 +2045,18 @@ already the default), or `waiting` when the switch waits for the agents on the n
 `{ window }` (a tmux pane id). `account` is an id, `"global"` (follow the
 default account, even in a pinned project) or `null` (no pin: inherit). A pin
 is written where it is read today: the conversation's
-`metadata.claude_account`, the project's `account`, tmux's pane. `pin` and
+`metadata.claude_account`, the project's `account`, tmux's pane. The other
+families' are an entry of `accounts` by family id, in the conversation's
+metadata (`{ "codex": "studio" }`) and in the project
+(`{ "codex": { "mode": "pinned", "account_id": "studio" } }`,
+`harness::projects::update { accounts }`); a family's `can.pin` says which
+targets it takes, never a window. Their turns don't follow a pin yet. `pin` and
 `update` with what is already there change nothing. A project
 has no level to inherit from, so `"global"` and `null` are one there and
 answer `null`. `resolve` gives the account of the project whose folder holds
-a folder: the deepest folder, the oldest project on a tie, else `global`.
+a folder: the deepest folder, the oldest project on a tie, else `global`. A pin
+to an account its owner no longer has is `global` too (`source: "default"`);
+when the owner doesn't say within 1.5 s, the pin stands.
 
 **`harness::accounts::on-changed`** is a private event for clients to
 observe: `{ revision, harness, change: "accounts" | "default" | "sign_in" |
@@ -2003,15 +2064,19 @@ observe: `{ revision, harness, change: "accounts" | "default" | "sign_in" |
 read `list` again (and `pins`, when shown): changes of one family within
 250 ms go out as one event, named by the first of those kinds. It carries no
 link, code or key. While something observes it the harness observes
-`tmux::on-changed`; otherwise it does not, as tmux polls every second while
-observed. `revision` is the family's change counter, the same in `list`:
+`tmux::on-changed` and every owner's `<prefix>::accounts::on-changed`;
+otherwise it does not, as tmux polls every second while observed. Events may
+come out of order: the `state` of another owner's sign-in is read as the event
+goes out, and left out when it can't be. A family whose worker joins, leaves
+or stops answering is told as `accounts`. `revision` is the family's change counter, the same in `list`:
 compare it for inequality only.
 
 **Errors** are one JSON object, `{ code, message, retry?, … }`:
 `invalid_input`, `unknown_harness`, `owner_unavailable`, `not_supported`,
 `unknown_account`, `unknown_target`, `gone`, `in_use`, `busy` and `failed`.
-`owner_unavailable` is worth trying again; a function a too old tmux worker
-lacks is `not_supported`, and asks for an update. tmux's own
+`owner_unavailable` is worth trying again; a function a too old worker
+lacks is `not_supported`, and asks for an update. Another owner's codes pass
+through as they are. tmux's own
 codes (`not_signed_in`, `blocked`, `owner_check_on`, `signing_in`,
 `invalid_code`, `rejected`, `expired`, `no_browser`) pass through with their
 fields; its plain sentences come as `failed`.

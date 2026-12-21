@@ -650,6 +650,8 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
         "harness::accounts::resolve",
         "harness::accounts::on-changed",
         "harness::accounts::on-tmux-changed",
+        "harness::accounts::on-owner-changed",
+        "acme::accounts::credential",
         "claude-code::accounts::credential",
         "provider::openai-codex::accounts::list",
         "provider::antigravity::accounts::list",

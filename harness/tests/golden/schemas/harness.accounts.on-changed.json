@@ -2,7 +2,6 @@
   "function_id": "harness::accounts::on-changed",
   "request_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
     "definitions": {
       "ChangeKind": {
         "description": "What changed (the event's `change`). In order: of several changes that go out as one event, the first names it.",
@@ -77,7 +76,6 @@
   },
   "response_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
     "definitions": {
       "ChangeKind": {
         "description": "What changed (the event's `change`). In order: of several changes that go out as one event, the first names it.",
