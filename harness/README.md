@@ -2080,8 +2080,11 @@ Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).
 `account_family` (always in the answer) names the family of
-`harness::accounts::list` its turns run on, `null` for none: what its
-description says, else `claude-code` for a harness that declares `accounts`.
+`harness::accounts::list` its turns run on, `null` for none: `claude-code`
+for a harness that declares `accounts`, unless its description names another.
+A description may name a family harnesses share (`codex`, `antigravity`) or
+the harness's own id; any other name is left out, and `claude-code` counts
+only with `accounts`, which is what puts its turns on those accounts.
 `retry` says it takes `harness::retry`. `steer` says a message sent while
 one of its turns runs goes into that turn (below). `background` says its
 worker keeps each conversation's background shells and monitors in

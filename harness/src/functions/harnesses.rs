@@ -536,6 +536,11 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         .as_ref()
         .and_then(Value::as_str)
         .and_then(accepted_icon_svg);
+    let account_family = account_family_of(
+        &description.id,
+        description.account_family.as_ref(),
+        &capabilities,
+    );
     Ok(HarnessEntry {
         id: description.id,
         name: clipped(name, MAX_NAME_CHARS),
@@ -548,28 +553,36 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
             .filter(|d| !d.is_empty()),
         mark,
         icon_svg,
-        account_family: account_family_of(description.account_family.as_ref(), &capabilities),
+        account_family,
         capabilities,
     })
 }
 
-/// The family a description names, when it is a family id; else, for a
-/// harness that declares `accounts` (today's meaning: Claude Code's
-/// accounts, P43), `claude-code`; else none (harness-hub D101).
+/// The families several harnesses share besides `claude-code` (harness-hub
+/// contract §1.1).
+const SHARED_FAMILIES: [&str; 2] = [crate::accounts_facade::tmux::CODEX, "antigravity"];
+
+/// The account family harness `id` runs on (harness-hub D101): what its
+/// description names, when that is a shared family or the harness's own id;
+/// else, for one that declares `accounts` (today's meaning: Claude Code's
+/// accounts, P43), `claude-code`; else none. `claude-code` is never taken
+/// from the name alone: only a harness with `accounts` is given one of its
+/// accounts, so the family's `runs` lists no harness that isn't on them.
 fn account_family_of(
+    id: &str,
     declared: Option<&Value>,
     capabilities: &HarnessCapabilities,
 ) -> Option<String> {
-    declared
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|family| is_harness_id(family))
-        .map(str::to_string)
-        .or_else(|| {
-            capabilities
-                .accounts
-                .then(|| crate::accounts_facade::tmux::CLAUDE_CODE.to_string())
-        })
+    let declared = declared.and_then(Value::as_str).map(str::trim);
+    if let Some(family) = declared
+        && (family == id || SHARED_FAMILIES.contains(&family))
+        && family != crate::accounts_facade::tmux::CLAUDE_CODE
+    {
+        return Some(family.to_string());
+    }
+    capabilities
+        .accounts
+        .then(|| crate::accounts_facade::tmux::CLAUDE_CODE.to_string())
 }
 
 /// The `<svg>` document a description gives, trimmed, when it is one and
@@ -1493,10 +1506,7 @@ mod tests {
                 "capabilities": { "accounts": accounts } })
         };
         let list = catalogue(vec![
-            (
-                "a::harness::describe",
-                describe("a", json!("cursor"), false),
-            ),
+            ("a::harness::describe", describe("a", json!("a"), false)),
             // Before the field, `accounts` meant Claude Code's.
             ("b::harness::describe", describe("b", Value::Null, true)),
             ("c::harness::describe", describe("c", Value::Null, false)),
@@ -1505,6 +1515,17 @@ mod tests {
                 describe("d", json!({ "id": "x" }), false),
             ),
             ("e::harness::describe", describe("e", json!("codex"), true)),
+            // Not a family it runs on: another harness's, or Claude Code's
+            // with no account of it given to its turns.
+            ("f::harness::describe", describe("f", json!("a"), false)),
+            (
+                "g::harness::describe",
+                describe("g", json!("claude-code"), false),
+            ),
+            (
+                "h::harness::describe",
+                describe("h", json!("claude-code"), true),
+            ),
         ]);
         let families: Vec<Option<&str>> = list
             .harnesses
@@ -1515,11 +1536,14 @@ mod tests {
             families,
             [
                 Some("claude-code"),
-                Some("cursor"),
+                Some("a"),
                 Some("claude-code"),
                 None,
                 None,
                 Some("codex"),
+                None,
+                None,
+                Some("claude-code"),
             ]
         );
         let wire = serde_json::to_value(&list).unwrap();
