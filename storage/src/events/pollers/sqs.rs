@@ -2,7 +2,9 @@
 //! and yields `ObjectEventNormalized`s for the dispatcher to deliver.
 
 use crate::events::normalize::{EventKind, NormalizeError, ObjectEventNormalized, normalize_s3};
+use crate::fx::Sqs;
 use aws_sdk_sqs::Client;
+use iii_sdk::fx::{Fx, Post};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,6 +48,7 @@ impl SqsPoller {
             .max_number_of_messages(10)
             .wait_time_seconds(20)
             .send()
+            .fx::<Post<Sqs>>()
             .await
         {
             Ok(o) => o,
@@ -103,6 +106,7 @@ impl SqsPoller {
                     .queue_url(&self.queue_url)
                     .receipt_handle(&rh)
                     .send()
+                    .fx::<Post<Sqs>>()
                     .await
             {
                 // Non-fatal: SQS will redeliver after visibility

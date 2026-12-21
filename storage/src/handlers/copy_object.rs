@@ -48,7 +48,7 @@ pub struct CopyResp {
     pub server_side: bool,
 }
 
-pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> {
+pub async fn handle_copy(state: &AppState, req: CopyReq) -> Result<CopyResp, String> {
     validate_key(&req.source_key).map_err(err_to_str)?;
     validate_key(&req.key).map_err(err_to_str)?;
     if req.source_bucket == req.bucket && req.source_key == req.key {
@@ -100,7 +100,7 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
             max.min(COPY_THROUGH_WORKER_CAP)
         });
     let read = source
-        .get(GetReq {
+        .read_object(GetReq {
             key: req.source_key.clone(),
             max_inline_bytes: Some(cap),
             ..Default::default()
@@ -110,7 +110,7 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
     let metadata = match copy.metadata {
         Some(metadata) => metadata,
         None => source
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: req.source_key.clone(),
                 ..Default::default()
             })
@@ -194,7 +194,7 @@ mod tests {
             "sha256".to_string(),
             "abc".to_string(),
         )])))));
-        let resp = handle(
+        let resp = handle_copy(
             &st,
             req(json!({
                 "source_bucket": "staging", "source_key": "staging/1/a.dmg",
@@ -231,7 +231,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::backend::worker::FunctionCaller for Silent {
-        async fn call(
+        async fn call_function(
             &self,
             function_id: &str,
             _payload: serde_json::Value,
@@ -260,7 +260,7 @@ mod tests {
         let mut big = object(b"x");
         big.size = crate::handlers::INLINE_BODY_CAP + 1;
         source.responses.lock().unwrap().get = Some(Ok(big));
-        let err = handle(
+        let err = handle_copy(
             &st,
             req(json!({ "source_bucket": "staging", "source_key": "a",
                         "bucket": "drive", "key": "a" })),
@@ -282,7 +282,7 @@ mod tests {
     async fn the_stated_content_type_and_metadata_replace_the_sources() {
         let (st, source, target) = state();
         source.responses.lock().unwrap().get = Some(Ok(object(b"hello")));
-        handle(
+        handle_copy(
             &st,
             req(json!({
                 "source_bucket": "staging", "source_key": "a",
@@ -317,7 +317,7 @@ mod tests {
         let mut big = object(b"x");
         big.size = COPY_THROUGH_WORKER_CAP + 1;
         source.responses.lock().unwrap().get = Some(Ok(big));
-        let err = handle(
+        let err = handle_copy(
             &st,
             req(
                 json!({"source_bucket": "staging", "source_key": "a", "bucket": "cdn", "key": "b"}),
@@ -332,7 +332,7 @@ mod tests {
     #[tokio::test]
     async fn a_missing_source_names_the_source() {
         let (st, _source, _target) = state();
-        let err = handle(
+        let err = handle_copy(
             &st,
             req(json!({"source_bucket": "staging", "source_key": "gone", "bucket": "cdn", "key": "b"})),
         )
@@ -363,7 +363,7 @@ mod tests {
             ),
         ] {
             let (st, source, target) = state();
-            let err = handle(&st, req(body.clone())).await.unwrap_err();
+            let err = handle_copy(&st, req(body.clone())).await.unwrap_err();
             assert!(err.contains(code), "{body}: {err}");
             assert!(source.calls.lock().unwrap().is_empty(), "{body}");
             assert!(target.calls.lock().unwrap().is_empty(), "{body}");

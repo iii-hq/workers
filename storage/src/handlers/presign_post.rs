@@ -33,7 +33,10 @@ pub struct PresignPostResp {
     pub expires_at: DateTime<Utc>,
 }
 
-pub async fn handle(state: &AppState, req: PresignPostReq) -> Result<PresignPostResp, String> {
+pub async fn handle_presign_post(
+    state: &AppState,
+    req: PresignPostReq,
+) -> Result<PresignPostResp, String> {
     if req.key.is_empty() || req.content_type.is_empty() {
         return Err(err_to_str(StorageError::InvalidPresignParams {
             reason: "key and content_type must not be empty".into(),

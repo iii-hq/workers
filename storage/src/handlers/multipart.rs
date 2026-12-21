@@ -290,7 +290,7 @@ mod tests {
                         stream.write_all(format!("HTTP/1.1 {status} Response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
                     }
                 });
-                let backend = S3Backend::build(
+                let backend = S3Backend::from_opts(
                     S3BackendOpts {
                         region: "us-east-1",
                         credentials: Some(S3StaticCreds {
@@ -421,7 +421,7 @@ mod tests {
                 }
                 requests
             });
-            let backend = S3Backend::build(
+            let backend = S3Backend::from_opts(
                 S3BackendOpts {
                     region: "auto",
                     credentials: Some(S3StaticCreds {

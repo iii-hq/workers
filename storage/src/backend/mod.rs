@@ -66,8 +66,8 @@ pub trait Backend: Send + Sync {
         ))
     }
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError>;
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError>;
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError>;
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError>;
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError>;
     async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError>;
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError>;
     async fn presign(&self, req: PresignReq) -> Result<PresignResp, BackendError>;
@@ -483,7 +483,7 @@ pub mod mock {
                 })
         }
 
-        async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+        async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
             // Mirror real backends: reject oversized reads BEFORE returning
             // the body so handler tests exercise the same cap path as production.
             let cap = req.max_inline_bytes;
@@ -509,7 +509,7 @@ pub mod mock {
             Ok(resp)
         }
 
-        async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+        async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
             self.calls.lock().unwrap().push(MockCall::Head(req));
             self.responses
                 .lock()
@@ -647,7 +647,7 @@ mod backend_tests {
     async fn mock_get_returns_not_found_by_default() {
         let m = MockBackend::default();
         let err = m
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 ..Default::default()
             })
@@ -660,7 +660,7 @@ mod backend_tests {
     async fn mock_head_returns_not_found_by_default() {
         let m = MockBackend::default();
         let err = m
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "k".into(),
                 ..Default::default()
             })
@@ -683,7 +683,7 @@ mod backend_tests {
         };
         m.responses.lock().unwrap().head = Some(Ok(canned.clone()));
         let resp = m
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "img.png".into(),
                 version_id: None,
                 checksum_mode: false,
