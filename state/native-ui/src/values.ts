@@ -69,8 +69,9 @@ interface Known {
   /** The place of the change that left it, when that one was heard. */
   from: number | null
 }
-/** A key is quiet when nothing more is heard of it for this, in ms. */
+/** A key is quiet when nothing more is heard of it for this, in ms; twice as long after each check that found it right. */
 const QUIET = 1000
+const MAX_QUIET = 30_000
 const NOTHING: Known = { held: { status: 'loading' }, order: -1, from: null }
 
 /**
@@ -121,9 +122,14 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
    * not: only after the last one is there the store to ask.
    */
   let check: number | undefined
+  let quiet = QUIET
   const checkOnceQuiet = () => {
     clearTimeout(check)
-    check = setTimeout(() => doubt(), QUIET)
+    check = setTimeout(() => {
+      quiet = Math.min(MAX_QUIET, 2 * quiet)
+      const key = at()?.key
+      if (key !== undefined) channel.doubts.check(who, key)
+    }, quiet)
   }
 
   const know = (held: Held, order: number | null, from: number | null) => {
@@ -155,7 +161,9 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
             if (!blank()) return
           }
           if (over) setMine(undefined)
-          know(heldOf(page.entries.find((entry) => entry.key === key) ?? null), page.order, null)
+          const says = heldOf(page.entries.find((entry) => entry.key === key) ?? null)
+          if (!sameHeld(says, known().held)) quiet = QUIET
+          know(says, page.order, null)
           // Those heard before it was asked are in it.
           late = late.filter((change) => change.heard > heardThen)
           if (wentBack()) distrust()
@@ -168,6 +176,7 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     },
   }
   const doubt = (now = false) => {
+    quiet = QUIET
     const key = at()?.key
     if (key !== undefined) channel.doubts.doubt(who, key, now)
   }

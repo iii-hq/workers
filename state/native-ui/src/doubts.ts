@@ -19,6 +19,7 @@ const SHARE = 10
 const MAX_PAUSE = 30_000
 /** In doubt for longer than this, in ms, and the page no longer says it is live. */
 const PATIENCE = 3000
+const NEVER = Number.POSITIVE_INFINITY
 
 /** Somebody who shows keys of a scope. */
 export interface Doubter {
@@ -33,6 +34,11 @@ export interface Doubter {
 export interface Doubts {
   /** Asks what a key holds, soon; `now`: somebody waits for it. */
   doubt(who: Doubter, key: string, now?: boolean): void
+  /**
+   * Asks too, after the keys in doubt: what is shown is most likely right, and
+   * the page is no less live while it waits.
+   */
+  check(who: Doubter, key: string): void
   /** The key is certain again. */
   settle(who: Doubter, key: string): void
   /** `who` shows nothing anymore. */
@@ -65,6 +71,7 @@ export function inTurn<T>(scope: string, key: string, write: () => Promise<T>): 
 }
 
 interface Doubt {
+  /** Never, for one that is only checked. */
   since: number
   /** The store is being asked for it, and nothing was heard of it since. */
   asked: boolean
@@ -91,7 +98,7 @@ export function createDoubts(): Doubts {
   const look = () => {
     clearTimeout(lateTimer)
     lateTimer = undefined
-    let first = Number.POSITIVE_INFINITY
+    let first = NEVER
     each((_, _key, doubt, out) => {
       if (!out) first = Math.min(first, doubt.since)
     })
@@ -109,7 +116,11 @@ export function createDoubts(): Doubts {
   }
 
   const ask = async (scope: string, wanted: ReadonlyMap<Doubter, string[]>): Promise<boolean> => {
-    const keys = [...new Set([...wanted.values()].flat())].slice(0, MAX_ASKED)
+    const inDoubt = [...wanted].flatMap(([who, all]) => {
+      const doubts = open.get(who)
+      return all.filter((key) => doubts?.get(key)?.since !== NEVER)
+    })
+    const keys = [...new Set([...inDoubt, ...[...wanted.values()].flat()])].slice(0, MAX_ASKED)
     const chosen = new Set(keys)
     const asked = [...wanted].map(([who, all]) => {
       const mine = all.filter((key) => chosen.has(key))
@@ -174,14 +185,23 @@ export function createDoubts(): Doubts {
     go()
   }
 
+  const raise = (who: Doubter, key: string, since: number) => {
+    const mine = open.get(who) ?? new Map<string, Doubt>()
+    open.set(who, mine)
+    const had = mine.get(key)
+    if (!had || had.asked) mine.set(key, { since, asked: false })
+    else had.since = Math.min(had.since, since)
+  }
+
   return {
     doubt(who, key, now = false) {
-      const mine = open.get(who) ?? new Map<string, Doubt>()
-      open.set(who, mine)
-      const had = mine.get(key)
-      if (!had || had.asked) mine.set(key, { since: Date.now(), asked: false })
+      raise(who, key, Date.now())
       urgent ||= now
       lateTimer ??= setTimeout(look, PATIENCE)
+      go()
+    },
+    check(who, key) {
+      raise(who, key, NEVER)
       go()
     },
     settle(who, key) {

@@ -440,6 +440,28 @@ describe('what it costs the store', () => {
     expect(store.asked()).toHaveLength(1)
   })
 
+  it.each([0, 500])('a key that goes on changing is checked less and less often: a store of %i ms', async (takes) => {
+    const fake = busy()
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'key', params: { scope: 's', key: 'k10001' } })
+    const store = slow(host, fake, takes)
+    for (let i = 0; i < 30; i++) {
+      await fake.write('s', 'k10001', { n: i, status: 'b' })
+      for (let t = 0; t < 2000; t += 100) {
+        await host.tick(100)
+        await store.answer()
+        expect(subtitle(host)).not.toContain('not live')
+      }
+    }
+    expect(store.asked().length).toBeLessThanOrEqual(3)
+    // One that does not go on from there is asked about at once, all the same.
+    const asked = store.asked().length
+    fake.change('s', 'k10001', { n: 100, status: 'b' }, null)
+    await fake.write('s', 'k10001', { n: 101, status: 'b' })
+    await host.tick(500)
+    expect(store.asked()).toHaveLength(asked + 1)
+  })
+
   it('a key is read by its name alone, and its neighbours once', async () => {
     const { host, fake } = await open()
     const reads = fake.calls('entries')
