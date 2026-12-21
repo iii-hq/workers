@@ -358,9 +358,11 @@ sign-in, or may, stays, `delete_files` or not. The worker decides with
 switches and new sign-ins held off and with the locks under which Claude Code
 saves a sign-in in that folder, from the sign-in as it is stored then. It
 answers with one JSON object `{"code", "message"}`: `signed_in`, `signing_in`
-(a sign-in of it runs, or its Claude Code is still there) or `unreadable`
-(its sign-in can't be read, or something holds its folder's locks). The
-refusals above come first, as the sentences they are.
+(a sign-in of it runs, or its Claude Code is still there; or one on
+`~/.claude` does, whose person may turn out to be this account's) or
+`unreadable` (its sign-in can't be read, is stored in a way this version
+doesn't know, or something holds its folder's locks). The refusals above come
+first, as the sentences they are.
 
 ### Signing in
 
@@ -441,9 +443,12 @@ or `expired`), `url`, `expires_at_ms`, `browser`, and `email` and `error`
 when there are. A cancelled one leaves the list at once. A sign-in on
 `~/.claude` to someone else is a sign-in by hand there: it makes that
 account global ([below](#the-global-account)). So a `done` one carries
-`landed_on`, the account it signed in, whatever was switched since; one that
-`failed` with `unreadable: true` did sign someone in on `~/.claude`, where a
-switch left half-way keeps the worker from telling who, for now. While a sign-in runs on
+`landed_on`, the account that has the sign-in, whatever was switched since. In
+an account's own folder that is the account, whoever signed in: its `email`
+says who. One that `failed` with `unreadable: true` did sign someone in, and
+the worker can't tell on which account: a switch left half-way holds
+`~/.claude`, for now, or the folder's account was taken off the list or became
+the global one meanwhile. While a sign-in runs on
 `~/.claude` or on an account's folder, `tmux::accounts::global` refuses to
 switch the global account away from or to the accounts it involves
 (`signing_in`), and the rules and a waiting switch go on once it is over:
@@ -702,8 +707,9 @@ account. With `account: global`, a pane in a project's folder is pinned to
 that project's account: nobody chose another. The worker asks the harness
 (`harness::accounts::resolve`) for the pane's folder as it was asked for (its
 `cwd`; without one, a window has its session's folder, or the home folder on
-tmux before 3.2, which can't tell it), waits two seconds, and five more a
-second time. An account id is the caller's choice and nothing is asked;
+tmux before 3.2, which can't tell it), then, when no project has that, for its
+real path (a link into a project). It waits two seconds for an answer, and
+five more a second time. An account id is the caller's choice and nothing is asked;
 `over_project: true` with `global` takes the global account all the same.
 
 - Without a harness (it isn't installed, or is one that has no such
@@ -719,7 +725,8 @@ second time. An account id is the caller's choice and nothing is asked;
 Marks are tmux user options of the pane: `@iii_claude_account` (`global` or
 an account id), `@iii_account_from` (who pinned it: `window`, someone who
 chose the account, or `project:<id>`), `@iii_folder` (the folder it was
-opened for), `@iii_skip_permissions` (`1`) and `@iii_claude_pending` (the
+opened for, or last started again in by `tmux::panes::respawn` with a `cwd`),
+`@iii_skip_permissions` (`1`) and `@iii_claude_pending` (the
 account a move waits to reach). They go with the pane when its window is
 moved or renamed. tmux before 3.0 has no pane options, so there
 they are options of the pane's window, and a window with more than one Claude
@@ -748,11 +755,13 @@ ended, `account` is the account the pane is pinned to.
 account (it runs on `~/.claude`), with an account id pins it there (on
 `~/.claude` while that account is global, on its folder otherwise; pinning a
 pane on `~/.claude` to the account that is global now restarts nothing).
-In a folder of a project pinned to an account, `global` pins the pane to
-that account, as opening it would (`accounts_unavailable` when the harness
-doesn't say; nothing changes then), and `over_project: true` makes it follow
-the global account all the same. The folder is the one the pane was opened
-for, else the one its Claude Code was started in. The answer has the pane's
+`global` with `over_project: false` gives the pane back to its folder's
+project: pinned to the project's account, or following the global one when no
+project pins any, as opening it would (`accounts_unavailable` when the harness
+doesn't say; nothing changes then). Without `over_project` nothing is asked,
+unlike when a pane is opened: `global` was someone's choice. The folder is the
+pane's `@iii_folder`, else the one its Claude Code was started in. The answer
+has the pane's
 `account`, and `pinned_by` with its `project_id` as in the feed.
 When Claude Code has to run elsewhere for that, the account must be signed
 in, and the pane moves:
@@ -806,8 +815,9 @@ a waiting move (`cancelled`).
 
 `tmux::accounts::move_idle` moves every idle pane using account `from` (its
 folder, or `~/.claude` when it is global) to `to` and pins it there: those
-that follow the global account, are pinned to `from` or were started by
-hand, never one pinned elsewhere.
+that follow the global account, are pinned to `from` (by a project too) or
+were started by hand, never one pinned elsewhere. The account was chosen, so
+`pinned_by` is `window` then.
 
 ### Usage readings
 

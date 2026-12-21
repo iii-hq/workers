@@ -10,24 +10,29 @@
   folder is pinned to, and pin the window there. A harness without that function, or none,
   leaves it as before: the global account. One that is there and doesn't answer in 2 seconds,
   then in 5 more, fails the create with `{code: "accounts_unavailable", message, retry: true}`,
-  and no window is made. An account the worker doesn't have is the global one. A pin that
-  changes later moves no open window.
-- `over_project: true` beside `account: global`, there and on `tmux::panes::account`: the
-  global account, whatever the project says. Without it `tmux::panes::account` with `global`
-  gives a pane back to its project's account.
+  and no window is made. An account the worker doesn't have is the global one. A folder no
+  project has is asked for once more by its real path (a link into a project). A pin that
+  changes later moves no open window. `over_project: true` beside `account: global` takes the
+  global account, whatever the project says.
+- `over_project: false` beside `account: global` on `tmux::panes::account` gives an open pane
+  back to its folder's project. Without it, `global` follows the global account as before.
 - The feed's `claude` object of a pinned pane says who pinned it: `pinned_by` (`window` or
   `project`) and `project_id`, and so does `tmux::panes::account`'s answer. `follow` stays
   `pinned`. tmux keeps both, and the folder the
-  pane was opened for, as `@iii_account_from` and `@iii_folder`.
+  pane was opened for (or was started again in, by `tmux::panes::respawn` with a `cwd`), as
+  `@iii_account_from` and `@iii_folder`.
 - `sign_in_refused` on an account whose sign-in Anthropic refused to renew. A new sign-in
   clears it; it is kept in memory, so a restarted worker says it again once the renewal is
   refused again.
 - `tmux::accounts::login_code` takes the code as `secret_code`, which iii masks in its traces,
   or as `code`, as before: one of them, else `invalid_code`.
 - `tmux::accounts::remove` with `only_if_signed_out: true` never removes an account that holds
-  a sign-in, or may: `signed_in`, `signing_in` or `unreadable`, as one JSON object.
-- An entry of `logins` that is `done` has `landed_on`, the account signed in. One that `failed`
-  because the worker couldn't tell yet who signed in on `~/.claude` has `unreadable: true`.
+  a sign-in, or may: `signed_in`, `signing_in` or `unreadable`, as one JSON object. A sign-in
+  under way on `~/.claude` may be for any account, and one stored in a way this version doesn't
+  know counts as one.
+- An entry of `logins` that is `done` has `landed_on`, the account that has the sign-in. One
+  that `failed` though someone signed in, as the worker can't tell on which account (a switch
+  left half-way holds `~/.claude`, or the account changed meanwhile), has `unreadable: true`.
 
 ### Changed
 
