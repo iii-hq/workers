@@ -284,6 +284,7 @@ pub async fn register_erroring_backend(iii: &Arc<IIIClient>, api_path: &str, htt
                 code: "CUSTOM_BOOM".to_string(),
                 message: "backend exploded".to_string(),
                 stacktrace: None,
+                details: None,
             })
         }),
     );
