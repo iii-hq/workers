@@ -130,6 +130,12 @@ async fn handle_message(
         return Ok(());
     }
 
+    // Another chat writing to the bot is a message for the person, not work for
+    // the agent.
+    if crate::inbound::route(deps, &message).await == crate::inbound::Verdict::Taken {
+        return Ok(());
+    }
+
     let session_id = kv::chat_session(deps, chat_id).await;
     if let Some(ref sid) = session_id {
         catch_up_approvals(deps, sid, &cfg).await;

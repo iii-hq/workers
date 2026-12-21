@@ -24,8 +24,6 @@ pub struct Deps {
     pub config: ConfigCell,
     pub runtime: Arc<RuntimeState>,
     pub approval_gate: Arc<ApprovalGateStatus>,
-    /// The Bot API root the token is appended to (a stand-in's origin in tests).
-    pub api_base: String,
 }
 
 impl Deps {
@@ -39,14 +37,7 @@ impl Deps {
             config,
             runtime: Arc::new(RuntimeState::new()),
             approval_gate,
-            api_base: crate::clients::telegram::API_BASE.to_string(),
         }
-    }
-
-    /// These deps call the Bot API at `base` instead of Telegram (tests only).
-    pub fn with_api_base(mut self, base: &str) -> Self {
-        self.api_base = base.to_string();
-        self
     }
 
     pub async fn cfg(&self) -> Arc<crate::config::WorkerConfig> {

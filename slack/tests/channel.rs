@@ -562,7 +562,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     ));
     channel::register(&iii, &deps);
     let mut seen = HashMap::new();
-    while seen.len() < 4 {
+    while seen.len() < 5 {
         let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("registered")
@@ -578,6 +578,12 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     assert_eq!(manifest["link"], "slack::origin::link");
     assert!(seen.contains_key("slack::attention::status"));
     assert!(seen.contains_key("slack::origin::link"));
+    // No user token: an answer goes out as the bot.
+    assert_eq!(
+        manifest["inbound"],
+        json!({ "reply": "slack::inbound::reply", "sends_as": "bot" })
+    );
+    assert!(seen.contains_key("slack::inbound::reply"));
     iii.shutdown_async().await;
 }
 

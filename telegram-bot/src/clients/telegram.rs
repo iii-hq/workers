@@ -7,8 +7,6 @@ use tokio_util::sync::CancellationToken;
 use crate::deps::Deps;
 use crate::types::TelegramUpdate;
 
-pub const API_BASE: &str = "https://api.telegram.org/bot";
-
 pub async fn send_message(
     deps: &Deps,
     chat_id: i64,
@@ -29,6 +27,23 @@ pub async fn send_message(
     let message_id = api_call(deps, "sendMessage", body).await?;
     message_id
         .get("message_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Handler("telegram sendMessage: missing message_id".into()))
+}
+
+/// A message that answers `reply_to` in the same chat.
+pub async fn send_reply(
+    deps: &Deps,
+    chat_id: i64,
+    text: &str,
+    reply_to: Option<i64>,
+) -> Result<i64, Error> {
+    let mut body = json!({ "chat_id": chat_id, "text": text });
+    if let Some(message_id) = reply_to {
+        body["reply_to_message_id"] = json!(message_id);
+    }
+    let sent = api_call(deps, "sendMessage", body).await?;
+    sent.get("message_id")
         .and_then(Value::as_i64)
         .ok_or_else(|| Error::Handler("telegram sendMessage: missing message_id".into()))
 }
@@ -263,7 +278,9 @@ async fn api_call_with_timeout(
 ) -> Result<Value, Error> {
     let cfg = deps.cfg().await;
     let token = cfg.bot_token.clone();
-    let url = format!("{}{token}/{method}", deps.api_base);
+    let root = crate::config::api_base(&cfg.api_base_url)
+        .map_err(|e| Error::Handler(format!("telegram api_base_url: {e}")))?;
+    let url = format!("{root}/bot{token}/{method}");
     let resp = deps
         .runtime
         .http
