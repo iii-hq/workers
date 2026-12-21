@@ -54,6 +54,8 @@ struct Tracked {
     /// What `status` answers. No `browser_url`: only `start` gives it.
     shown: SignIn,
     client_ref: Option<String>,
+    /// The account its start named; `None` for a new one.
+    asked: Option<String>,
     make_default: bool,
     started: Instant,
     ended: Option<Instant>,
@@ -77,6 +79,7 @@ impl Tracked {
         Self {
             shown,
             client_ref: None,
+            asked: None,
             make_default: false,
             started: Instant::now(),
             ended: None,
@@ -375,11 +378,31 @@ impl Book {
             .any(|tracked| tracked.live() && tracked.shown.account == account)
     }
 
-    /// The sign-in `client_ref` started, unless the person gave it up.
-    fn live_by_ref(&self, client_ref: &str) -> Option<&Tracked> {
-        self.sign_ins.values().find(|tracked| {
-            tracked.live() && !tracked.given_up && tracked.client_ref.as_deref() == Some(client_ref)
-        })
+    /// The sign-in `client_ref` started, for as long as it is told: under
+    /// way, or over a moment ago. With another `account` than its start named,
+    /// the ref isn't that sign-in's to have.
+    fn started_by(
+        &self,
+        client_ref: &str,
+        account: Option<&str>,
+    ) -> Result<Option<SignIn>, HarnessError> {
+        let mut told = self.sign_ins.values();
+        let tracked = told.find(|tracked| tracked.client_ref.as_deref() == Some(client_ref));
+        let Some(tracked) = tracked else {
+            return Ok(None);
+        };
+        let same = match account {
+            None => tracked.asked.is_none(),
+            Some(account) => {
+                tracked.asked.as_deref() == Some(account) || tracked.shown.account == account
+            }
+        };
+        if same {
+            return Ok(Some(tracked.shown.clone()));
+        }
+        Err(invalid_input(
+            "This client_ref is another sign-in's: a new sign-in needs its own.",
+        ))
     }
 
     /// tmux is stopping a Claude Code that signed `account` in.
@@ -512,11 +535,14 @@ async fn start_one(
     client_ref: Option<String>,
 ) -> Result<SignIn, HarnessError> {
     let snapshot = look(deps).await?;
-    if let Some(client_ref) = &client_ref
-        && let Some(live) = deps.accounts_facade.book().live_by_ref(client_ref)
-    {
-        return Ok(live.shown.clone());
+    if let Some(client_ref) = &client_ref {
+        let mut book = deps.accounts_facade.book();
+        book.purge(deps.accounts_facade.timings().ended_kept);
+        if let Some(told) = book.started_by(client_ref, account.as_deref())? {
+            return Ok(told);
+        }
     }
+    let asked = account.clone();
     let made = account.is_none();
     let account = match account {
         Some(account) if snapshot.account(&account).is_none() => {
@@ -587,6 +613,7 @@ async fn start_one(
         // Nobody took it up before ([`Mark::Starting`]).
         let mut tracked = Tracked::new(shown, before);
         tracked.client_ref = client_ref;
+        tracked.asked = asked;
         tracked.make_default = request.make_default.unwrap_or(false);
         let login_id = started.login_id.clone();
         let tracked = book.sign_ins.entry(login_id).insert_entry(tracked);

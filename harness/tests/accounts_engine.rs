@@ -967,6 +967,8 @@ async fn a_new_account_signs_in_with_its_code() {
     assert_eq!(waiting["state"], "waiting");
     assert_eq!(waiting["problem"]["retry"], "input");
     assert_eq!(waiting["url"], LINK);
+    stack.event("for the refused code", |_| true).await;
+    stack.events.lock().unwrap().clear();
 
     // A status that waits answers as soon as something changes.
     let payload = json!({ "harness": "claude-code", "login_id": login["login_id"],
@@ -1113,6 +1115,35 @@ async fn a_cancelled_sign_in_takes_its_account_with_it() {
     ] {
         assert_eq!(stack.err(function_id, payload).await["code"], code);
     }
+    stack.finish();
+}
+
+// Prevents: a second account made by a call sent again after its answer was
+// lost, however far the first one's sign-in got meanwhile; and a ref used
+// twice taken for the other sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_ref_answers_its_sign_in_for_as_long_as_it_is_told() {
+    let Some(stack) = stack().await else { return };
+    let start = json!({ "harness": "claude-code", "client_ref": "phone-1" });
+    let login = stack.start("phone-1").await;
+    stack.input(&login, "demo-ok#x").await.unwrap();
+    let again = stack.start("phone-1").await;
+    assert_eq!(again["login_id"], login["login_id"]);
+    assert_eq!(again["state"], "done");
+    let mut named = start.clone();
+    named["account"] = login["account"].clone();
+    let again = stack.ok(facade::SIGN_IN_START_ID, named).await;
+    assert_eq!(again["login_id"], login["login_id"]);
+    let mut other = start.clone();
+    other["account"] = json!("personal");
+    let error = stack.err(facade::SIGN_IN_START_ID, other).await;
+    assert_eq!(error["code"], "invalid_input");
+    assert_eq!(stack.tmux.calls("tmux::accounts::add").len(), 1);
+    assert_eq!(stack.tmux.calls("tmux::accounts::login_start").len(), 1);
+    // Told no more: the ref is free.
+    tokio::time::sleep(LINGER * 2).await;
+    assert_eq!(stack.start("phone-1").await["state"], "waiting");
+    assert_eq!(stack.tmux.calls("tmux::accounts::add").len(), 2);
     stack.finish();
 }
 
@@ -1916,8 +1947,8 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
 
     // Removed by hand or elsewhere, and added again before its minute is
     // over: that one is somebody else's.
-    for by_hand in [true, false] {
-        let login = stack.start("phone-8").await;
+    for (client_ref, by_hand) in [("phone-8", true), ("phone-9", false)] {
+        let login = stack.start(client_ref).await;
         assert!(stack.input(&login, "nope#x").await.is_err());
         let account = login["account"].as_str().unwrap().to_string();
         let payload = json!({ "harness": "claude-code", "account": account, "delete_files": true });
@@ -1951,9 +1982,13 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_during_a_check_claims_nothing_it_cannot_know() {
     let Some(stack) = stack().await else { return };
-    let again = json!({ "harness": "claude-code", "account": "personal", "make_default": true,
-        "client_ref": "phone-1" });
-    let start = || stack.ok(facade::SIGN_IN_START_ID, again.clone());
+    let starts = std::cell::Cell::new(0);
+    let start = || {
+        starts.set(starts.get() + 1);
+        let again = json!({ "harness": "claude-code", "account": "personal", "make_default": true,
+            "client_ref": format!("phone-{}", starts.get()) });
+        stack.ok(facade::SIGN_IN_START_ID, again)
+    };
 
     // The code's answer comes with the cancel, and says it all.
     let login = start().await;
