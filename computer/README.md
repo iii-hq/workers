@@ -189,10 +189,17 @@ catalog, or a remote endpoint. It is injected into any running console at
 registration time — nothing to install, nothing to rebuild. Every `computer::*`
 call in chat and traces renders through the same asset.
 
-On a phone or tablet the viewport takes touch: tap to click, tap twice to
-double-click, press and hold (or tap with two fingers) to right-click, drag
-with one finger, and scroll with two. The keyboard button in the status bar
-opens the soft keyboard, and what you type there goes to the desktop.
+On a phone or tablet the viewport takes touch: tap to click (at once), tap
+twice to double-click, press and hold (or tap with two fingers) to right-click,
+drag with one finger, and scroll with two. A pinch zooms the picture (up to
+4×, back with Fit in the status bar) to reach small targets; taps still land
+where they look. The keyboard button in the status bar opens the soft
+keyboard, and what you type there goes to the desktop. On a narrow pane the
+session list opens each desktop with one tap, and Stop sits in the open
+desktop's header (at every width); stopping a sandbox, which throws its
+desktop away, asks first. While the console's connection is down the viewport
+says so and sends nothing, and a browser tab in the background (or a locked
+phone) stops the screencast until it is shown again.
 
 When an agent drives a session (`computer::act`, `computer::run`), a live
 preview of it floats in a corner of the console, like the browser's and the
@@ -298,11 +305,14 @@ iii.observe(
 `computer::screencast::start` / `stop`, `computer::frame` and the observable
 function `computer::on-frame-changed` drive the live viewport. The worker
 captures at `screencast_fps` and keeps only the newest frame per session in
-memory (no history). After each frame it calls `computer::on-frame-changed`
-with a small, image-free notification; the viewer reads the frame with
-`computer::frame` (notify, then fetch), so the console and any number of
-watchers follow the desktop without polling, and a slow watcher skips frames
-instead of queueing them.
+memory (no history). After each frame that differs from the last it calls
+`computer::on-frame-changed` with a small, image-free notification; the viewer
+reads the frame with `computer::frame` (notify, then fetch), so the console and
+any number of watchers follow the desktop without polling, and a slow watcher
+skips frames instead of queueing them. A still screen sends nothing: after 2
+seconds without a change the capture slows to at most 4 a second, and each
+`computer::act` asks for a capture right after it, so the result of a click
+shows without waiting for the next tick.
 
 Each viewer (the page, a corner preview, in any console window) calls `start`
 when it opens and `stop` when it closes; the capture runs while one remains,

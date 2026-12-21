@@ -83,6 +83,7 @@ export const keptDraft = (d: Draft): JsonObject => JSON.parse(JSON.stringify(d))
 
 /** What a draft is, in a few words: its name, what it does, or the sentence it began with. */
 export function draftText(d: Draft): string {
-  const what = d.name.trim() || (d.runsAgent === false ? d.fn.trim() : d.prompt.trim()) || d.fn.trim() || d.prompt.trim()
+  const what =
+    d.name.trim() || (d.runsAgent === false ? d.fn.trim() : d.prompt.trim()) || d.fn.trim() || d.prompt.trim()
   return what || d.line.trim() || 'Nothing named yet'
 }

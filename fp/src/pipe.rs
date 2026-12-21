@@ -469,12 +469,13 @@ fn forbidden_unprefixed_step(
     }
     if function_id.starts_with("configuration::")
         || function_id.starts_with("oauth::")
+        // An account's token, whoever holds the account (chat-projects phase
+        // 4, harness-hub).
+        || function_id.ends_with("::accounts::credential")
         || matches!(
             function_id,
             "email::config-status"
                 | "claude::auth::status"
-                // A Claude Code account's access token (chat-projects phase 4).
-                | "tmux::accounts::credential"
                 | "pi::auth::status"
                 | "storage::getBucket"
                 | "storage::saveBucket"
@@ -1721,6 +1722,7 @@ mod tests {
             ("email::config-status", "credential"),
             ("claude::auth::status", "credential"),
             ("tmux::accounts::credential", "credential"),
+            ("acme::accounts::credential", "credential"),
             ("context::compact", "turn-control"),
             ("judge-openai::on-secret-change", "lifecycle"),
             ("telegram-bot::on-message-added", "lifecycle"),

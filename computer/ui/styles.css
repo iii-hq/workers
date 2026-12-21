@@ -169,11 +169,46 @@
 [data-iii-ui="computer"] .cp-ui-rail-stop {
   flex-shrink: 0;
 }
-/* Touch-sized targets in the drill-in flow. */
+/* The drill-in flow (a phone): each row is one tall target that opens its
+   desktop, the chevron included (the pick's hit area stretches over the
+   row); Stop lives in the open desktop's header. */
 [data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-row {
-  min-height: 44px;
-  padding-top: 10px;
-  padding-bottom: 10px;
+  min-height: 72px;
+  gap: 12px;
+  padding: 10px 8px 10px 14px;
+  border-radius: var(--radius-md);
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-pick {
+  gap: 6px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-pick::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-head {
+  gap: 8px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-id {
+  font-size: 15px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-meta {
+  padding-left: 14px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+[data-iii-ui="computer"] .cp-ui-rail-open {
+  flex-shrink: 0;
+  color: var(--color-ink-ghost);
+}
+/* New desktop, full width in thumb reach under the list */
+[data-iii-ui="computer"] .cp-ui-rail-foot {
+  flex-shrink: 0;
+  padding: 12px 16px 20px;
+}
+[data-iii-ui="computer"] .cp-ui-rail-new {
+  width: 100%;
+  min-height: var(--spacing-control-touch);
 }
 
 /* rail loading: shared Skeleton bars in row shape */
@@ -466,6 +501,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+[data-iii-ui="computer"] .cp-ui-doc-stop {
+  flex-shrink: 0;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-doc-head {
+  padding: 4px 8px 4px 4px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-doc-stop {
+  min-height: var(--spacing-control-touch);
+}
 
 /* the viewport pane — the live surface fills it, letterboxed */
 [data-iii-ui="computer"] .cp-ui-stage-body {
@@ -477,6 +521,14 @@
 }
 [data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-stage-body {
   padding: 8px;
+}
+/* the viewport's frame: the surface plus the reconnecting notice over it */
+[data-iii-ui="computer"] .cp-ui-vp-frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
 }
 [data-iii-ui="computer"] .cp-ui-vp {
   position: relative;
@@ -509,6 +561,50 @@
   object-fit: contain;
   user-select: none;
   -webkit-user-drag: none;
+  /* a pinch zooms from the image's corner (lib/zoom) */
+  transform-origin: 0 0;
+}
+/* the connection is down: the picture may be old and input waits. Touches
+   pass through to the surface, where a pinch still zooms and the rest is
+   dropped. */
+[data-iii-ui="computer"] .cp-ui-vp-paused {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--color-panel) 62%, transparent);
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 320px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  color: var(--color-ink);
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-card > svg {
+  flex-shrink: 0;
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-title {
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-detail {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-ink-faint);
 }
 /* the field a soft keyboard types into: there, focusable, never seen */
 [data-iii-ui="computer"] .cp-ui-vp-typing {
@@ -559,8 +655,15 @@
 [data-iii-ui="computer"] .cp-ui-hint-mouse {
   display: none;
 }
-[data-iii-ui="computer"] .cp-ui-keyboard {
+[data-iii-ui="computer"] .cp-ui-keyboard,
+[data-iii-ui="computer"] .cp-ui-zoom {
   flex: none;
+}
+/* zoom level + the way back to fit, at the bar's height */
+[data-iii-ui="computer"] .cp-ui-zoom {
+  height: 28px;
+  padding: 0 10px;
+  font-variant-numeric: tabular-nums;
 }
 @media (hover: hover) and (pointer: fine) {
   [data-iii-ui="computer"] .cp-ui-hint-mouse {

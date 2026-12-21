@@ -730,6 +730,7 @@ async fn generate_step(
         // The Claude Code account, resolved once and frozen on the turn
         // (chat-projects D139): its first step is where every way a turn
         // starts (a send, a reseed, an observer's notification, `harness::retry`) meets.
+        let given = crate::accounts_facade::conversations::giving(&deps.iii);
         let mut resolution =
             Box::pin(crate::accounts::resolve_turn(deps, &session, &mut record)).await?;
         if matches!(
@@ -738,7 +739,7 @@ async fn generate_step(
         ) {
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
         }
-        if let Some(gone) = crate::accounts::leave_removed(&deps.iii, &mut record, &resolution) {
+        if let Some(gone) = crate::accounts::leave_removed(&given, &mut record, &resolution) {
             resolution = gone;
         }
         if let crate::accounts::TurnResolution::Unavailable(detail) = &resolution

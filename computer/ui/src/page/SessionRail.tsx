@@ -3,8 +3,11 @@
  * worker lists them (oldest first, by start time). Each row carries what
  * decides which desktop you are looking at — where it runs, the guest OS, the
  * coordinate space, and whether the live view is streaming — plus its stop
- * control. Selection follows the redesign's nav-row pattern: wash + accent
- * bar + stronger id, never color alone.
+ * control beside a pointer. On a phone the row is one tall target that opens
+ * the desktop, and Stop lives in the desktop's own header: a stop button
+ * beside each row is a slip away from the thumb that meant to open it.
+ * Selection follows the redesign's nav-row pattern: wash + accent bar +
+ * stronger id, never color alone.
  */
 
 import {
@@ -14,6 +17,7 @@ import {
   Skeleton,
   StatusDot,
 } from '@iii-dev/console-ui'
+import { ChevronRight } from '@iii-workers/icons'
 import type { KeyboardEvent } from 'react'
 import type { ComputerSessionInfo } from '../lib/computer'
 import { describeEndpoint, formatAge } from '../lib/format'
@@ -24,7 +28,8 @@ interface SessionRailProps {
   loading: boolean
   busyId: string | null
   onSelect: (sessionId: string) => void
-  onStop: (sessionId: string) => void
+  /** Without it (a phone), rows open the desktop and carry no Stop. */
+  onStop?: (session: ComputerSessionInfo) => void
   /** Open the launcher from the empty list (narrow, where the stage is hidden). */
   onNew?: () => void
 }
@@ -109,15 +114,23 @@ export function SessionRail({
                   {session.screen.height} · {formatAge(session.last_used_ms)}
                 </span>
               </button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="cp-ui-rail-stop"
-                disabled={busyId === session.session_id}
-                onClick={() => onStop(session.session_id)}
-              >
-                Stop
-              </Button>
+              {onStop ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="cp-ui-rail-stop"
+                  disabled={busyId === session.session_id}
+                  onClick={() => onStop(session)}
+                >
+                  Stop
+                </Button>
+              ) : (
+                <ChevronRight
+                  size={20}
+                  className="cp-ui-rail-open"
+                  aria-hidden
+                />
+              )}
             </div>
           </li>
         )

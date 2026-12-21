@@ -25,16 +25,19 @@ use crate::cli::js::{self, clip};
 
 struct Model {
     id: &'static str,
-    alias: &'static str,
+    /// The name `claude --model` resolves to this model, on the newest of each family.
+    alias: Option<&'static str>,
     display_name: &'static str,
 }
 
 #[rustfmt::skip]
-const MODELS: [Model; 4] = [
-    Model { id: "claude-opus-5-5", alias: "opus", display_name: "Opus 5.5" },
-    Model { id: "claude-sonnet-5-5", alias: "sonnet", display_name: "Sonnet 5.5" },
-    Model { id: "claude-haiku-5-5", alias: "haiku", display_name: "Haiku 5.5" },
-    Model { id: "claude-fable-5-2", alias: "fable", display_name: "Fable 5.2" },
+const MODELS: [Model; 6] = [
+    Model { id: "claude-opus-5-6", alias: Some("opus"), display_name: "Opus 5.6" },
+    Model { id: "claude-sonnet-5-6", alias: Some("sonnet"), display_name: "Sonnet 5.6" },
+    Model { id: "claude-haiku-5-5", alias: Some("haiku"), display_name: "Haiku 5.5" },
+    Model { id: "claude-fable-5-2", alias: Some("fable"), display_name: "Fable 5.2" },
+    Model { id: "claude-opus-5-5", alias: None, display_name: "Opus 5.5" },
+    Model { id: "claude-sonnet-5-5", alias: None, display_name: "Sonnet 5.5" },
 ];
 
 /// The efforts `claude --effort` takes that the Chat's thinking levels can name (`max` has no level).
@@ -54,14 +57,16 @@ fn settings(config_dir: &Path) -> Value {
 static BRACKET_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"\[{}*\]$", js::DOT)).unwrap());
 
-/// A model id for a name from Claude Code's settings or a send (`opus`, `opus[1m]`, `claude-opus-5-5`).
+/// A model id for a name from Claude Code's settings or a send (`opus`, `opus[1m]`, `claude-opus-5-6`).
 pub fn model_id(name: &str) -> Option<String> {
     let bare = BRACKET_SUFFIX.replace(name, "");
     let bare = js::trim(&bare);
     if bare.is_empty() {
         return None;
     }
-    let known = MODELS.iter().find(|m| m.id == bare || m.alias == bare);
+    let known = MODELS
+        .iter()
+        .find(|m| m.id == bare || m.alias == Some(bare));
     Some(known.map_or(bare, |m| m.id).to_string())
 }
 
@@ -134,7 +139,7 @@ fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
 /// the model's `modelSettings` entry (`"auto"` there is the model's window,
 /// whatever the top level says), else the top-level `autoCompactWindow`,
 /// else the model's window; never more than the model's window. Haiku 5.5,
-/// Sonnet 5.5, Opus 5.5 and Fable 5.2 all have a 1M window, which `"auto"`
+/// Sonnet 5.5 and 5.6, Opus 5.5 and 5.6 and Fable 5.2 all have a 1M window, which `"auto"`
 /// picks too.
 fn window_in(settings: &Value, id: &str) -> u64 {
     let var = settings
@@ -878,8 +883,10 @@ mod tests {
     #[test]
     fn model_names_and_efforts() {
         for (name, expected) in [
-            ("opus", Some("claude-opus-5-5")),
-            ("opus[1m]", Some("claude-opus-5-5")),
+            ("opus", Some("claude-opus-5-6")),
+            ("opus[1m]", Some("claude-opus-5-6")),
+            ("sonnet", Some("claude-sonnet-5-6")),
+            ("claude-opus-5-5", Some("claude-opus-5-5")),
             (" claude-sonnet-5-5 ", Some("claude-sonnet-5-5")),
             ("haiku [1m]", Some("claude-haiku-5-5")),
             ("fable", Some("claude-fable-5-2")),
@@ -1079,13 +1086,13 @@ mod tests {
         let dir = TempDir::new("models");
         write(
             &dir.0.join("settings.json"),
-            r#"{"model":"sonnet[1m]","modelSettings":{"claude-sonnet-5-5":{"effortLevel":"high","autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0}}}"#,
+            r#"{"model":"sonnet[1m]","modelSettings":{"claude-sonnet-5-6":{"effortLevel":"high","autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0}}}"#,
         );
         let list = model_list(&dir.0);
         let provider = &list["providers"][0];
         assert_eq!(provider["id"], "claude-code");
         assert_eq!(provider["display_name"], "Claude Code");
-        assert_eq!(provider["default_model"], "claude-sonnet-5-5");
+        assert_eq!(provider["default_model"], "claude-sonnet-5-6");
         assert_eq!(provider["default_thinking_level"], "high");
         assert!(provider["icon_svg"].as_str().unwrap().contains("<svg"));
         let models = list["models"].as_array().unwrap();
@@ -1093,17 +1100,19 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "claude-opus-5-5",
-                "claude-sonnet-5-5",
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
                 "claude-haiku-5-5",
-                "claude-fable-5-2"
+                "claude-fable-5-2",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5"
             ]
         );
         assert!(models.iter().all(|m| m["provider"] == "claude-code"));
         assert_eq!(
             models[1],
             json!({
-                "id": "claude-sonnet-5-5", "provider": "claude-code", "display_name": "Sonnet 5.5",
+                "id": "claude-sonnet-5-6", "provider": "claude-code", "display_name": "Sonnet 5.6",
                 "context_window": 400000, "supports_thinking": true, "supports_thinking_off": false,
                 "reasoning_efforts": [{ "effort": "low" }, { "effort": "medium" }, { "effort": "high" }, { "effort": "xhigh" }],
                 "supports_vision": true,
@@ -1113,7 +1122,7 @@ mod tests {
         assert_eq!(models[2]["context_window"], 1000000);
         assert_eq!(models[3]["context_window"], 1000000);
         let defaults = model_list(&dir.0.join("missing"));
-        assert_eq!(defaults["providers"][0]["default_model"], "claude-opus-5-5");
+        assert_eq!(defaults["providers"][0]["default_model"], "claude-opus-5-6");
         assert!(
             defaults["providers"][0]
                 .get("default_thinking_level")

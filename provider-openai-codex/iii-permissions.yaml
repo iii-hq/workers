@@ -11,6 +11,9 @@ rules:
   - '!provider::openai-codex::count_tokens'
   # Returns a live access token; only judge-openai may call it.
   - '!provider::openai-codex::auth::token'
+  # The Codex accounts of this computer: people reach them through
+  # harness::accounts::*, whose owner this worker is.
+  - '!provider::openai-codex::accounts::*'
   # provider::openai-codex::image::generate and image::read are deliberately
   # NOT listed: images have no router front door, the calls bypass no
   # accounting, and agents need them directly (generate saves to

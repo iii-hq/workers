@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Opus 5.6 and Sonnet 5.6 in the Claude Code harness's model picker.** The
+  `opus` and `sonnet` aliases name them, as in Claude Code 2.1.354, and
+  Opus 5.6 is the default when the settings name no model. Opus 5.5 and
+  Sonnet 5.5 stay in the list.
+
 - **`provider::claude-code::auth::status`** says who the Claude Code sign-in
   belongs to: `{signed_in, email?, organization?, plan?}`, read from the
   `oauthAccount` block in Claude Code's own config

@@ -1,13 +1,21 @@
+import type { Host } from '@iii-dev/console-ui'
+import { RefreshCw } from '@iii-workers/icons'
 import {
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
+  useState,
 } from 'react'
 import { TYPING_SENTINEL, typedEdits } from '../lib/softKeyboard'
-import { createTouchRecognizer, type TouchGesture } from '../lib/touchGestures'
-import type { LiveFrame } from './useLiveFrames'
+import {
+  createTouchRecognizer,
+  type Point,
+  type TouchGesture,
+} from '../lib/touchGestures'
+import { clampView, FIT, type ZoomView, zoomView } from '../lib/zoom'
+import { useLiveFrames } from './useLiveFrames'
 
 /**
  * The desktop viewport: the latest screencast frame scaled to fit the pane
@@ -21,7 +29,12 @@ import type { LiveFrame } from './useLiveFrames'
  * Touch and pen go through the touch recognizer instead (tap, hold, drag, two
  * fingers to scroll; see lib/touchGestures), and a phone types through a
  * hidden text field the status bar's keyboard button focuses, since a soft
- * keyboard only opens for a text field.
+ * keyboard only opens for a text field. A pinch zooms the picture, not the
+ * desktop (lib/zoom): input maps through the zoomed image all the same.
+ *
+ * The viewport follows its session's frames itself (useLiveFrames), so a
+ * new frame repaints this component and nothing around it. While the page's
+ * connection is down it says so over the picture and sends nothing.
  */
 
 const SCROLL_FLUSH_MS = 150
@@ -83,15 +96,23 @@ const KEYBOARD_GONE_PX = 40
 export interface ViewportHandle {
   /** Opens the soft keyboard, or closes it when it is open. */
   toggleKeyboard(): void
+  /** Zooms the picture back out to fit the pane. */
+  fitZoom(): void
 }
 
 interface ViewportProps {
-  frame: LiveFrame | null
-  loading: boolean
-  error: string | null
+  host: Host
+  /** The desktop shown; its screencast runs while the viewport is mounted. */
+  sessionId: string
   /** Input forwarding is off until a session is selected and interactive. */
   interactive: boolean
-  onClickAt: (x: number, y: number, button: 'left' | 'right') => void
+  /** `repeat`: a quick second tap on the first one's spot (a double tap). */
+  onClickAt: (
+    x: number,
+    y: number,
+    button: 'left' | 'right',
+    repeat?: boolean,
+  ) => void
   onDoubleClickAt: (x: number, y: number) => void
   onScrollAt: (x: number, y: number, notches: number) => void
   onDrag: (from: { x: number; y: number }, to: { x: number; y: number }) => void
@@ -99,16 +120,17 @@ interface ViewportProps {
   onPressKeys: (keys: string[]) => void
   /** The soft keyboard opened or closed (the hidden field took or lost focus). */
   onKeyboardChange?: (open: boolean) => void
+  /** The picture's zoom, to one decimal (1 = fit). */
+  onZoomChange?: (scale: number) => void
 }
 
 export const Viewport = forwardRef(ViewportSurface)
 
 function ViewportSurface(
   {
-    frame,
-    loading,
-    error,
-    interactive,
+    host,
+    sessionId,
+    interactive: interactiveProp,
     onClickAt,
     onDoubleClickAt,
     onScrollAt,
@@ -116,9 +138,18 @@ function ViewportSurface(
     onTextInput,
     onPressKeys,
     onKeyboardChange,
+    onZoomChange,
   }: ViewportProps,
   ref: React.ForwardedRef<ViewportHandle>,
 ) {
+  const { frame, loading, error, connected } = useLiveFrames(
+    host,
+    sessionId,
+    true,
+  )
+  // Nothing goes out while the connection is down: an act sent then would
+  // land on a desktop that has moved on since the picture shown.
+  const interactive = interactiveProp && connected
   const surfaceRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const typingRef = useRef<HTMLTextAreaElement>(null)
@@ -135,9 +166,9 @@ function ViewportSurface(
   onScrollAtRef.current = onScrollAt
   const onDragRef = useRef(onDrag)
   onDragRef.current = onDrag
-  // The touch recognizer lives across renders; it reads the newest callbacks.
-  const actionsRef = useRef({ onClickAt, onDoubleClickAt })
-  actionsRef.current = { onClickAt, onDoubleClickAt }
+  // The touch recognizer lives across renders; it reads the newest callback.
+  const actionsRef = useRef({ onClickAt })
+  actionsRef.current = { onClickAt }
 
   /**
    * Client point → desktop pixel, null outside the rendered image. With
@@ -226,23 +257,92 @@ function ViewportSurface(
     timer: number | undefined
   }>({ notches: 0, pt: null, timer: undefined })
 
+  // The picture's zoom: a CSS transform on the image, so the image's own
+  // bounding rect (what mapToDesktop reads) is the zoomed one.
+  const [zoom, setZoom] = useState<ZoomView>(FIT)
+  /** The surface's inner box and the fitted image in it, unzoomed. */
+  const zoomGeometry = useCallback(() => {
+    const surface = surfaceRef.current
+    const img = imgRef.current
+    if (!surface || !img) return null
+    const rect = surface.getBoundingClientRect()
+    return {
+      origin: {
+        x: rect.left + surface.clientLeft,
+        y: rect.top + surface.clientTop,
+      },
+      size: { width: surface.clientWidth, height: surface.clientHeight },
+      image: {
+        left: img.offsetLeft,
+        top: img.offsetTop,
+        width: img.offsetWidth,
+        height: img.offsetHeight,
+      },
+    }
+  }, [])
+  // Another desktop starts at fit.
+  useEffect(() => setZoom(FIT), [sessionId])
+  // The page shows the level and the way back (in its status bar, off the
+  // picture: a control over the picture would hide the desktop under it).
+  const zoomLevel = Math.round(zoom.scale * 10) / 10
+  const onZoomChangeRef = useRef(onZoomChange)
+  onZoomChangeRef.current = onZoomChange
+  useEffect(() => onZoomChangeRef.current?.(zoomLevel), [zoomLevel])
+  // The pane or the picture changed size (a rotation, a new resolution): the
+  // zoom stays, kept inside the new bounds.
+  const hasFrame = frame !== null
+  useEffect(() => {
+    const surface = surfaceRef.current
+    if (!surface || !hasFrame) return
+    const observer = new ResizeObserver(() => {
+      const geometry = zoomGeometry()
+      if (geometry) {
+        setZoom((view) => clampView(view, geometry.image, geometry.size))
+      }
+    })
+    observer.observe(surface)
+    if (imgRef.current) observer.observe(imgRef.current)
+    return () => observer.disconnect()
+  }, [hasFrame, zoomGeometry])
+
   const recognizerRef = useRef<ReturnType<typeof createTouchRecognizer> | null>(
     null,
   )
   useEffect(() => {
     const scroll = touchScrollRef.current
     const onGesture = (g: TouchGesture) => {
+      // Zooming changes only this page's view: it works while input waits.
+      if (g.kind === 'zoom') {
+        const geometry = zoomGeometry()
+        if (!geometry) return
+        const local = (p: Point) => ({
+          x: p.x - geometry.origin.x,
+          y: p.y - geometry.origin.y,
+        })
+        setZoom((view) =>
+          zoomView(
+            view,
+            g.factor,
+            local(g.from),
+            local(g.to),
+            geometry.image,
+            geometry.size,
+          ),
+        )
+        return
+      }
       if (!interactiveRef.current) return
-      const { onClickAt: click, onDoubleClickAt: doubleClick } =
-        actionsRef.current
       switch (g.kind) {
         case 'click':
-        case 'right_click':
-        case 'double_click': {
+        case 'right_click': {
           const pt = mapToDesktop(g.at.x, g.at.y, true)
           if (!pt) return
-          if (g.kind === 'double_click') doubleClick(pt.x, pt.y)
-          else click(pt.x, pt.y, g.kind === 'click' ? 'left' : 'right')
+          actionsRef.current.onClickAt(
+            pt.x,
+            pt.y,
+            g.kind === 'click' ? 'left' : 'right',
+            g.kind === 'click' && g.repeat === true,
+          )
           return
         }
         case 'drag': {
@@ -280,7 +380,7 @@ function ViewportSurface(
       scroll.notches = 0
       scroll.pt = null
     }
-  }, [mapToDesktop])
+  }, [mapToDesktop, zoomGeometry])
 
   /** Touch and pen pointers the recognizer is following. */
   const touchPointersRef = useRef(new Set<number>())
@@ -301,8 +401,9 @@ function ViewportSurface(
       surfaceRef.current?.focus({ preventScroll: true })
     }
     // A gesture starts on the image; a first finger in the letterbox is not
-    // aimed at the desktop. A second finger may land anywhere.
-    if (!interactive) return
+    // aimed at the desktop. A second finger may land anywhere. A paused
+    // connection still takes touches: a pinch zooms; the rest waits.
+    if (!interactiveProp) return
     const point = { x: e.clientX, y: e.clientY }
     const first = !touchPointersRef.current.size
     if (first && !mapToDesktop(point.x, point.y)) return
@@ -544,78 +645,105 @@ function ViewportSurface(
         resetTyping()
         field.focus({ preventScroll: true })
       },
+      fitZoom() {
+        setZoom(FIT)
+      },
     }),
     [resetTyping],
   )
 
+  const zoomed = zoom.scale > 1
   return (
-    <div
-      ref={surfaceRef}
-      role="application"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: a live desktop surface forwarding raw mouse/keyboard input; focus is how typing reaches the desktop
-      tabIndex={0}
-      aria-label="computer viewport: clicks, scrolling, and typing forward to the desktop"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
-      onLostPointerCapture={handlePointerCancel}
-      onClick={handleClick}
-      onDoubleClick={handleDoubleClick}
-      onContextMenu={handleContextMenu}
-      onKeyDown={handleKeyDown}
-      className={`cp-ui-vp${interactive ? ' is-live' : ''}`}
-    >
-      {frame ? (
-        <img
-          ref={imgRef}
-          src={frame.dataUrl}
-          alt="live view of the desktop"
-          draggable={false}
-          className="cp-ui-vp-img"
+    <div className="cp-ui-vp-frame">
+      <div
+        ref={surfaceRef}
+        role="application"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a live desktop surface forwarding raw mouse/keyboard input; focus is how typing reaches the desktop
+        tabIndex={0}
+        aria-label="computer viewport: clicks, scrolling, and typing forward to the desktop"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
+        onClick={handleClick}
+        onDoubleClick={handleDoubleClick}
+        onContextMenu={handleContextMenu}
+        onKeyDown={handleKeyDown}
+        className={`cp-ui-vp${interactive ? ' is-live' : ''}`}
+      >
+        {frame ? (
+          <img
+            ref={imgRef}
+            src={frame.dataUrl}
+            alt="live view of the desktop"
+            draggable={false}
+            className="cp-ui-vp-img"
+            style={
+              zoomed
+                ? {
+                    transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`,
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <p className="cp-ui-vp-empty">
+            {error
+              ? `live view failed: ${error}`
+              : loading
+                ? 'waiting for the first frame...'
+                : 'no frame yet'}
+          </p>
+        )}
+        <textarea
+          ref={typingRef}
+          className="cp-ui-vp-typing"
+          aria-label="type on the desktop"
+          tabIndex={-1}
+          defaultValue={TYPING_SENTINEL}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onInput={(e) => replayTyping(e.currentTarget)}
+          onKeyDown={handleTypingKeyDown}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false
+            replayTyping(e.currentTarget)
+          }}
+          onFocus={() => {
+            keyboardOpenRef.current = true
+            keyboardBaseRef.current = {
+              width: window.visualViewport?.width ?? 0,
+              height: window.visualViewport?.height ?? 0,
+              shown: false,
+            }
+            onKeyboardChange?.(true)
+          }}
+          onBlur={() => {
+            keyboardOpenRef.current = false
+            onKeyboardChange?.(false)
+          }}
         />
-      ) : (
-        <p className="cp-ui-vp-empty">
-          {error
-            ? `live view failed: ${error}`
-            : loading
-              ? 'waiting for the first frame...'
-              : 'no frame yet'}
-        </p>
+      </div>
+      {connected ? null : (
+        <div className="cp-ui-vp-paused">
+          <div className="cp-ui-vp-paused-card" role="status">
+            <RefreshCw size={20} aria-hidden />
+            <span className="cp-ui-vp-paused-text">
+              <span className="cp-ui-vp-paused-title">Reconnecting…</span>
+              <span className="cp-ui-vp-paused-detail">
+                The picture may be old. Taps and keys do nothing until it is
+                live again.
+              </span>
+            </span>
+          </div>
+        </div>
       )}
-      <textarea
-        ref={typingRef}
-        className="cp-ui-vp-typing"
-        aria-label="type on the desktop"
-        tabIndex={-1}
-        defaultValue={TYPING_SENTINEL}
-        autoCapitalize="off"
-        autoComplete="off"
-        autoCorrect="off"
-        spellCheck={false}
-        onInput={(e) => replayTyping(e.currentTarget)}
-        onKeyDown={handleTypingKeyDown}
-        onCompositionStart={() => {
-          composingRef.current = true
-        }}
-        onCompositionEnd={(e) => {
-          composingRef.current = false
-          replayTyping(e.currentTarget)
-        }}
-        onFocus={() => {
-          keyboardOpenRef.current = true
-          keyboardBaseRef.current = {
-            width: window.visualViewport?.width ?? 0,
-            height: window.visualViewport?.height ?? 0,
-            shown: false,
-          }
-          onKeyboardChange?.(true)
-        }}
-        onBlur={() => {
-          keyboardOpenRef.current = false
-          onKeyboardChange?.(false)
-        }}
-      />
     </div>
   )
 }

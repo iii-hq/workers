@@ -1,7 +1,8 @@
 //! An isolated engine process for tests that exercise the real bus.
 
+use std::collections::BTreeSet;
 use std::io::Read as _;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use iii_sdk::runtime::WorkerMetadata;
@@ -146,6 +147,20 @@ pub async fn isolated_engine_028() -> Option<Engine> {
     start(binary, "", true, false).await
 }
 
+/// A free port this test binary gave no other engine. Two tests that start at
+/// once can be told the same one: then the first engine answers for the second
+/// too, until that one's bind fails.
+fn free_port() -> Option<u16> {
+    static GIVEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let port = listener.local_addr().ok()?.port();
+        if GIVEN.lock().unwrap().insert(port) {
+            return Some(port);
+        }
+    }
+}
+
 /// Start `binary` on `III_TEST_ENGINE_PORT`, else a free port. With
 /// `own_home`, `HOME` is the engine's temporary directory, so the `iii ps`
 /// marker it writes under `$HOME/.iii/run` stays out of the user's. An
@@ -177,14 +192,7 @@ async fn start(
             );
             (port, Some(guard))
         }
-        None => (
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .ok()?
-                .local_addr()
-                .ok()?
-                .port(),
-            None,
-        ),
+        None => (free_port()?, None),
     };
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("config.yaml");

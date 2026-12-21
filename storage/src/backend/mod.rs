@@ -316,6 +316,16 @@ pub struct GetResp {
     pub size: u64,
     /// Where `body` starts in the object (0 for a whole read).
     pub offset: u64,
+    /// The object's own headers, when the provider answers them with the
+    /// bytes. `None`: ask for them with [`Backend::head`].
+    pub headers: Option<ObjectHeaders>,
+}
+
+/// What a copy keeps of an object besides its bytes and content type.
+#[derive(Debug, Clone, Default)]
+pub struct ObjectHeaders {
+    pub cache_control: Option<String>,
+    pub metadata: HashMap<String, String>,
 }
 
 /// A copy into this bucket (`Backend::copy_from`). A `None` field keeps the
@@ -500,9 +510,21 @@ pub trait RelayUpload: Send {
     }
     /// Make everything written the object at the key.
     async fn finish(&mut self) -> Result<PutResp, BackendError>;
-    /// Give the upload up and remove what the provider staged for it
-    /// (best effort, never fails).
-    async fn abort(&mut self);
+    /// Give the upload up and remove what the provider staged for it. After
+    /// a failure (or a call dropped before its answer) it can be called
+    /// again; once it is done, it does nothing.
+    async fn abort(&mut self) -> Result<(), BackendError>;
+}
+
+/// Add `bytes` to a relay upload's buffer, which holds at most one `piece`:
+/// allocated once at the size it will reach (`left` bytes of the object are
+/// still to be sent, these included), never grown by doubling.
+fn fill_piece(buffer: &mut Vec<u8>, bytes: &[u8], piece: usize, left: u64) {
+    if buffer.capacity() < buffer.len() + bytes.len() {
+        let whole = left.min(piece as u64) as usize;
+        buffer.reserve_exact(whole.max(buffer.len() + bytes.len()) - buffer.len());
+    }
+    buffer.extend_from_slice(bytes);
 }
 
 #[derive(Debug, Clone, Default)]
@@ -518,6 +540,7 @@ pub struct HeadResp {
     pub checksum_sha256: Option<String>,
     pub checksum_type: Option<String>,
     pub content_type: String,
+    pub cache_control: Option<String>,
     pub etag: String,
     pub last_modified: DateTime<Utc>,
     pub size: u64,
@@ -651,10 +674,114 @@ pub enum BackendError {
     },
 }
 
+/// A provider's HTTP side for tests: records every request and answers what
+/// the test says.
+#[cfg(test)]
+pub mod fake {
+    use axum::http::HeaderMap;
+    use axum::response::Response;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Clone)]
+    pub struct Seen {
+        pub method: String,
+        pub path: String,
+        pub query: HashMap<String, String>,
+        pub headers: HeaderMap,
+        pub body: Vec<u8>,
+    }
+
+    pub struct FakeProvider {
+        pub url: String,
+        seen: Arc<Mutex<Vec<Seen>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl FakeProvider {
+        /// `answer` gets the requests before this one and this one.
+        pub async fn start(
+            answer: impl Fn(&[Seen], &Seen) -> Response + Send + Sync + 'static,
+        ) -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+            let log = seen.clone();
+            let answer = Arc::new(answer);
+            let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+                let (log, answer) = (log.clone(), answer.clone());
+                async move {
+                    let (parts, body) = request.into_parts();
+                    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                    let query = parts.uri.query().unwrap_or("");
+                    let now = Seen {
+                        method: parts.method.to_string(),
+                        path: parts.uri.path().to_string(),
+                        query: url::form_urlencoded::parse(query.as_bytes())
+                            .into_owned()
+                            .collect(),
+                        headers: parts.headers,
+                        body: body.to_vec(),
+                    };
+                    let mut log = log.lock().unwrap();
+                    let response = answer(&log, &now);
+                    log.push(now);
+                    response
+                }
+            });
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self { url, seen, server }
+        }
+
+        pub fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for FakeProvider {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    pub fn reply(status: u16, headers: &[(&str, &str)], body: impl Into<String>) -> Response {
+        let mut response = Response::builder().status(status);
+        for (name, value) in headers {
+            response = response.header(*name, *value);
+        }
+        response.body(body.into().into()).unwrap()
+    }
+}
+
 #[cfg(test)]
 pub mod mock {
     use super::*;
     use std::sync::Mutex;
+
+    /// Where a test stops a call: the call says it got there and waits to be
+    /// released.
+    #[derive(Clone, Default)]
+    pub struct Hold {
+        reached: std::sync::Arc<tokio::sync::Notify>,
+        released: std::sync::Arc<tokio::sync::Notify>,
+    }
+
+    impl Hold {
+        pub async fn reached(&self) {
+            self.reached.notified().await;
+        }
+
+        pub fn release(&self) {
+            self.released.notify_one();
+        }
+
+        async fn pass(hold: Option<Self>) {
+            if let Some(hold) = hold {
+                hold.reached.notify_one();
+                hold.released.notified().await;
+            }
+        }
+    }
 
     /// A `Backend` that records calls and serves canned responses. Use in
     /// handler tests so the handler logic is exercised without any real
@@ -667,6 +794,8 @@ pub mod mock {
         pub relay: std::sync::Arc<Mutex<MockRelay>>,
         /// The `buffer_bytes` relay uploads report.
         pub relay_buffer: std::sync::atomic::AtomicU64,
+        /// Stops `begin_relay_upload` once the upload exists.
+        pub hold_start: Mutex<Option<Hold>>,
     }
 
     #[derive(Default)]
@@ -674,12 +803,14 @@ pub mod mock {
         pub bytes: Vec<u8>,
         pub finished: bool,
         pub aborted: bool,
-        /// When set, `prepare_finish` signals the first and waits for the
-        /// second: a test changes the bucket in between.
-        pub hold_prepare: Option<(
-            std::sync::Arc<tokio::sync::Notify>,
-            std::sync::Arc<tokio::sync::Notify>,
-        )>,
+        /// How many times `prepare_finish` ran.
+        pub prepared: usize,
+        pub hold_write: Option<Hold>,
+        pub hold_prepare: Option<Hold>,
+        pub hold_finish: Option<Hold>,
+        pub hold_abort: Option<Hold>,
+        /// How many aborts the provider refuses first.
+        pub refuse_aborts: usize,
     }
 
     struct MockRelayUpload(std::sync::Arc<Mutex<MockRelay>>, u64);
@@ -691,20 +822,25 @@ pub mod mock {
         }
 
         async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+            let hold = self.0.lock().unwrap().hold_write.clone();
+            Hold::pass(hold).await;
             self.0.lock().unwrap().bytes.extend_from_slice(bytes);
             Ok(())
         }
 
         async fn prepare_finish(&mut self) -> Result<(), BackendError> {
-            let hold = self.0.lock().unwrap().hold_prepare.clone();
-            if let Some((entered, release)) = hold {
-                entered.notify_one();
-                release.notified().await;
-            }
+            let hold = {
+                let mut relay = self.0.lock().unwrap();
+                relay.prepared += 1;
+                relay.hold_prepare.clone()
+            };
+            Hold::pass(hold).await;
             Ok(())
         }
 
         async fn finish(&mut self) -> Result<PutResp, BackendError> {
+            let hold = self.0.lock().unwrap().hold_finish.clone();
+            Hold::pass(hold).await;
             let mut relay = self.0.lock().unwrap();
             relay.finished = true;
             Ok(PutResp {
@@ -714,8 +850,16 @@ pub mod mock {
             })
         }
 
-        async fn abort(&mut self) {
-            self.0.lock().unwrap().aborted = true;
+        async fn abort(&mut self) -> Result<(), BackendError> {
+            let hold = self.0.lock().unwrap().hold_abort.clone();
+            Hold::pass(hold).await;
+            let mut state = self.0.lock().unwrap();
+            if state.refuse_aborts > 0 {
+                state.refuse_aborts -= 1;
+                return Err(BackendError::AuthFailed("no abort for now".into()));
+            }
+            state.aborted = true;
+            Ok(())
         }
     }
 
@@ -890,6 +1034,8 @@ pub mod mock {
         ) -> Result<Box<dyn RelayUpload>, BackendError> {
             self.calls.lock().unwrap().push(MockCall::RelayStart(req));
             *self.relay.lock().unwrap() = MockRelay::default();
+            let hold = self.hold_start.lock().unwrap().clone();
+            Hold::pass(hold).await;
             Ok(Box::new(MockRelayUpload(
                 self.relay.clone(),
                 self.relay_buffer.load(std::sync::atomic::Ordering::SeqCst),
@@ -994,6 +1140,7 @@ mod backend_tests {
             checksum_sha256: None,
             checksum_type: None,
             content_type: "image/png".to_string(),
+            cache_control: None,
             etag: "\"abc123\"".to_string(),
             last_modified: Utc::now(),
             size: 42,

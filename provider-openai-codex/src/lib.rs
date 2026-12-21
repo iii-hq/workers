@@ -1,6 +1,7 @@
 //! provider-openai: OpenAI Chat Completions provider behind llm-router.
 //! Spec: tech-specs/2026-06-agentic/llm-router.md § The provider protocol.
 
+pub mod accounts;
 pub mod auth;
 pub mod config;
 pub mod count_tokens;
