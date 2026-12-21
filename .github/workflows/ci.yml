@@ -115,6 +115,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 12
       matrix:
         worker: ${{ fromJSON(needs.discover.outputs.changed_workers) }}
     steps:
@@ -151,6 +152,11 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # The organization's GitHub plan runs 60 hosted Linux jobs at once, shared by every
+      # repository. A pull request that touches every worker opens ~300 jobs here; without a cap
+      # it takes all 60 and the other repositories' CI waits (5-12 min on 2026-12-18).
+      # pr-checks, rust and interface-smoke together stay under 44.
+      max-parallel: 24
       matrix:
         worker: ${{ fromJSON(needs.discover.outputs.rust) }}
     defaults:
@@ -1560,6 +1566,7 @@ jobs:
         shell: bash
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         worker: ${{ fromJSON(needs.discover.outputs.binary) }}
     # This job restores the `rust` job's target/ (same rust-cache key), which
