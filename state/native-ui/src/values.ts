@@ -69,16 +69,19 @@ interface Known {
   /** The place of the change that left it, when that one was heard. */
   from: number | null
 }
+/** A key is quiet when nothing more is heard of it for this, in ms. */
+const QUIET = 1000
 const NOTHING: Known = { held: { status: 'loading' }, order: -1, from: null }
 
 /**
  * Follows one key: read each time changes begin to be heard, then kept by what
  * is heard. Changes made together are heard in any order, so the last one by
  * its place wins. Without places, a change is shown when it begins where the
- * last one ended, and the store is asked all the same: there may be more to
- * hear, or it came late. A change older by its place that begins where the key is says the
- * places went back (a store's clock, a failover): the store is asked, and
- * places are not believed until it answers. null: follows none.
+ * last one ended, and the store is asked once they stop; else there is more to
+ * hear, or it came late, and the store is asked. A change older by its place
+ * that begins where the key is says the places went back (a store's clock, a
+ * failover): the store is asked, and places are not believed until it answers.
+ * null: follows none.
  */
 export function useKey(channel: Channel, which: () => { scope: string; key: string } | null): KeyValue {
   const at = createMemo(which, null, { equals: (a, b) => a?.scope === b?.scope && a?.key === b?.key })
@@ -112,6 +115,17 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     return late.some((change) => sameHeld(change.before, now) && !sameHeld(change.before, change.after))
   }
 
+  /**
+   * A change taken without its place may have come late, to a value that is
+   * again what it began from. The next change tells, as it goes on from here or
+   * not: only after the last one is there the store to ask.
+   */
+  let check: number | undefined
+  const checkOnceQuiet = () => {
+    clearTimeout(check)
+    check = setTimeout(() => doubt(), QUIET)
+  }
+
   const know = (held: Held, order: number | null, from: number | null) => {
     const now = known()
     const still = sameHeld(held, now.held)
@@ -123,6 +137,8 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     scope: () => at()?.scope ?? '',
     asked() {
       const [heardThen, wroteThen, hearingThen] = [heard, wrote, hearing]
+      // What was heard until now is in the answer.
+      clearTimeout(check)
       return (page, [key]) => {
         if (key === undefined || key !== at()?.key) return
         if (hearing === hearingThen) answered = true
@@ -168,7 +184,10 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
         setKnown(NOTHING)
         setMine(undefined)
       })
-      onCleanup(() => channel.doubts.forget(who))
+      onCleanup(() => {
+        clearTimeout(check)
+        channel.doubts.forget(who)
+      })
     }),
   )
   createEffect(
@@ -198,8 +217,7 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
           know(heldAfter(event.after), event.order, event.order)
           // One taken as late goes on from this one.
           if (wentBack()) return distrust()
-          // Without its place it may have come late, to a value that is again what it began from: the store tells.
-          if (newer === null) return doubt()
+          if (newer === null) return checkOnceQuiet()
         } else if (event.order === null || order === null || !precedes(event.order, order)) return doubt()
         else late = [...late.slice(-7), { heard, before: heldAfter(event.before), after: heldAfter(event.after) }]
         // Newer than what a read said, not only than other changes heard: until a read answers, the store is asked.
