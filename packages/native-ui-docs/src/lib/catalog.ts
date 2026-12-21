@@ -121,6 +121,35 @@ export const SINCE: Readonly<Record<string, number>> = {
   'List.fit': 4,
   'Stat.chart': 4,
   'Chart.curve': 4,
+  Slider: 5,
+  TimePicker: 5,
+  Sentence: 5,
+  DataGrid: 5,
+  Countdown: 5,
+  Timeline: 5,
+  Dial: 5,
+  HeatGrid: 5,
+  ValueView: 5,
+  Diff: 5,
+  Treemap: 5,
+  Flow: 5,
+  'Divider.now': 5,
+  'Divider.zone': 5,
+  'ListRow.time': 5,
+  'ListRow.hue': 5,
+  'ListRow.depth': 5,
+  'ListRow.expandable': 5,
+  'ListRow.expanded': 5,
+  'ListRow.zone': 5,
+  'ListRow.timeTone': 5,
+  'Stat.control': 5,
+  'Stat.footer': 5,
+  'Chart.tones': 5,
+  'Chart.selected': 5,
+  'Chart.stack': 5,
+  'Chart.live': 5,
+  'Meter.selected': 5,
+  'Meter.onSelect': 5,
 }
 
 export function sinceOf(key: string): number {
@@ -153,7 +182,24 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       "Widget and List.fit, with the protocol feature widget.v1: an app declares widgets (defineApp({ widgets })) that the iii app's Home shows in S, M, L and XL cells, each with a parameter form whose parameters can follow another's value (when) and the widget's size (sizes). Stat.chart (backdrop: the series fills the Stat below its text) and Chart.curve (smooth by default, or straight); every area fades from its line down to the plot's bottom. Seven icons for machine metrics: arrow-down-up, ethernet-port, fan, gpu, memory-stick, microchip, thermometer.",
   },
+  {
+    version: 5,
+    title: 'Time and data',
+    added:
+      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws catalogue 4: the pages of catalogue 5's pieces show their source, and the iii app draws them.",
+  },
 ]
+
+/**
+ * The catalogue the web preview draws (@iii-dev/native-ui-web): an example or a piece newer than it has its
+ * source and its reference here, and no live preview.
+ */
+export const WEB_CATALOG = 4
+
+/** Whether the web preview draws this type (a catalogue type's name). */
+export function webDraws(type: string): boolean {
+  return sinceOf(type) <= WEB_CATALOG
+}
 
 /** The docs' groups, in the order the navigation shows them. */
 export const GROUPS: { id: string; title: string; types: string[] }[] = [
@@ -178,10 +224,27 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
   {
     id: 'input',
     title: 'Inputs',
-    types: ['Button', 'IconButton', 'TextField', 'Switch', 'Segmented', 'Chip', 'Checkbox'],
+    types: [
+      'Button',
+      'IconButton',
+      'TextField',
+      'Switch',
+      'Segmented',
+      'Chip',
+      'Checkbox',
+      'Slider',
+      'TimePicker',
+      'Sentence',
+    ],
   },
-  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes'] },
-  { id: 'data', title: 'Data', types: ['Stat', 'Chart', 'Gauge', 'Meter', 'Steps', 'Waveform'] },
+  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes', 'DataGrid'] },
+  {
+    id: 'data',
+    title: 'Data',
+    types: ['Stat', 'Chart', 'Gauge', 'Meter', 'Steps', 'Waveform', 'Treemap', 'Flow'],
+  },
+  { id: 'time', title: 'Time', types: ['Countdown', 'Timeline', 'Dial', 'HeatGrid'] },
+  { id: 'values', title: 'Values', types: ['ValueView', 'Diff'] },
   { id: 'chrome', title: 'Pages and overlays', types: ['Page', 'ListDetail', 'Sheet', 'RemoteScreen'] },
   { id: 'widgets', title: 'Home widgets', types: ['Widget'] },
 ]
@@ -240,6 +303,24 @@ export const SUMMARY: Record<string, string> = {
     "A remote browser's screen streamed from the engine, with taps and keys going back. The web preview draws a placeholder.",
   Widget:
     "A Home widget's root: the frame, the header (icon, title, subtitle, a badge in a tone) and a tap that opens a page; the body fills the cell and never scrolls.",
+  Slider:
+    'A number picked on a track, with steps, marks and a label: change follows the finger, commit comes once when it lets go.',
+  TimePicker:
+    "The platform's own time, date or date-and-time picker, open in the page; the value is a wall-clock string, with no zone.",
+  Sentence: 'A rule or a schedule in words, with gaps to tap: the script opens an editor under the gap.',
+  DataGrid:
+    'A table of many rows from a list on the host: a header that sorts, column summaries that filter, and cards in a compact window.',
+  Countdown:
+    "The time left until a moment, counted by the host's clock: digits, a ring, words or a bar, and one end event at zero.",
+  Timeline:
+    'Lanes of marks over hours or days, past ones solid and coming ones hollow, with a line for now that moves by itself.',
+  Dial: 'A day on a 24-hour face, with marks at their minutes and a hand that turns to pick a time.',
+  HeatGrid: 'Named rows by named columns, a colour per cell (a level, dots of hues, a tone): what starts when.',
+  ValueView:
+    'Any JSON value as a form: objects and lists open in place, scalars edited in their own type, changes against a base marked.',
+  Diff: 'What changed between two JSON values, found by the host: one line per change, or a block of removed and added lines.',
+  Treemap: 'An area split into tiles as large as their share, stronger by heat; a second tap goes inside.',
+  Flow: 'Two or three columns of nodes joined by ribbons as wide as their value: who writes, where, who listens.',
 }
 
 /** The JSX children that become a type's text. */
@@ -276,6 +357,8 @@ export function tsType(p: PropSpec): string {
       return (catalog.enums[p.enum ?? ''] ?? []).map((v) => `'${v}'`).join(' | ')
     case 'json':
       return 'JSON'
+    case 'value':
+      return 'JSON | undefined'
     default:
       return p.type
   }

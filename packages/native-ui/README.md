@@ -382,6 +382,23 @@ Three rules go for all of them:
 - **Ids and indexes come back as they went**, and past a limit
   (`LIMITS.max…`) the host draws the first ones and says how many more.
 
+What else is new on the wire: the events `end` (Countdown), `commit`
+(Slider, Dial), `edit` (ValueView), `sort` and `filter` (DataGrid) and
+`open` (Treemap), each an `on…` prop; the value type `value`, a JSON value
+that travels boxed (`[v]`), so that `undefined` (not set) and `null` (the
+JSON null) stay apart in `ValueView.value`/`base` and `Diff.before`/`after`;
+and in `iii.env`, `timeZone`, `width` and `height` (the box the pages are
+drawn in, in dp, sent again when it changes, for a layout the 720 dp cut
+doesn't settle). In a widget nothing of catalogue 5 scrolls: a Timeline's
+lanes, a DataGrid's rows, a HeatGrid and Flow's narrow form are cut at the
+body's edge.
+
+An iii app of an older catalogue shows "Needs a newer iii app" instead of an
+app that declares 5, so declare it only when a page uses one of these; a
+widget declares its own catalogue, and the app's other widgets keep running.
+The docs site's web preview draws catalogue 4: it shows a catalogue 5
+example's source, and the iii app draws it.
+
 **`Countdown`** counts down to `until`: `digits` (3:12, 1:02:33), `ring`
 (the digits in a ring that empties from `from` to `until`), `text` (in 3
 minutes) or `bar` (only the bar). It stops at zero; `onEnd` comes once for
@@ -559,7 +576,7 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
   rows that fit in the List's box, then one "+N more" line. Outside a
   Widget it is ignored.
 - **`useWidget()`** gives `inst`, `widget` (the id), `size()`, `box()` (the
-  cell, `{ w, h }` in px), `params()` and `max(key)` (a `many`
+  body's box under the header, `{ w, h }` in dp), `params()` and `max(key)` (a `many`
   parameter's limit at the current size; a size it doesn't list takes the
   next smaller one's). A new cell (`surface`) or new parameters (`params`)
   come in place: the signals change, nothing remounts.
@@ -682,7 +699,7 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme`, `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
@@ -771,6 +788,14 @@ for it:
   `Countdown.until`, `Timeline`'s marks) and let the host write it; for a
   day's start or a schedule in words, ask the worker, with
   `iii.env.timeZone`.
+- **A `weight` needs an end.** In a Column inside a vertical `Scroll` (or a
+  Row inside a sideways one) there is no space left to share: a weight
+  there is no weight, and the child keeps its own size. Give the stack a
+  height, or let the child be its own size.
+- **Two texts side by side: weight the one that may give way.** The host
+  has no rule of its own for which text is cut.
+- **Pass `Chart.unit` bare** (`s`, `ms`, `%`): the host puts the space
+  before a unit that starts with a letter (5.86 s) and none before `%`.
 
 ## Build
 
@@ -833,7 +858,8 @@ Options, with their defaults: `bundle` (required), `ns` (`demo`), `appKey`
 the SDK's, 5; a bundle whose `ready` needs more fails to load with
 `VmFailure` kind `catalog`, as the app shows "Needs a newer iii app"),
 `host` and `engine` (what `init` says: `android 0.1.0`,
-`quickjs-emscripten 0.31.0`), `env` (merged over `DEFAULT_ENV`), `calls`,
+`quickjs-emscripten 0.31.0`), `env` (merged over `DEFAULT_ENV`; `width` and
+`height` only when given, else the app reads 0), `calls`,
 `ui` (the dialogs' answers; without one, `actionMenu` −1, `confirm` false,
 `prompt` null, `openUrl` true), `storage`, `now` (the fake clock's start,
 0; given, `Date` in the VM tells the fake clock too, so `Date.now()`, a

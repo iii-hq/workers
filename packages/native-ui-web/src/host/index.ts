@@ -37,6 +37,7 @@ export {
   type Dialog,
   defaultEnv,
   type Env,
+  HOST_CATALOG,
   HOST_VERSION,
   HostError,
   type HostState,
