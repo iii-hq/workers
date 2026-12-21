@@ -13,17 +13,17 @@
     "cases.json": "sha256:e461fe15825fba1e09aa964eab90d3738bd80e55750a76b8d9cc96d3bf421ec4",
     "iii.worker.yaml": "sha256:5483481d11e998791cf46af82c9bc5157b9a9a75aa7ee79a557672e97c18f28f",
     "src/backend/factory.rs": "sha256:8e7c1ee4ebf15140ff777e8493583dc4d0041a3e8d6710fdf8f97272d84ad0bf",
-    "src/backend/gcs.rs": "sha256:b1a8746199c19972cc00943b37a27039699a70c1ac7eaa743cf9b165e7a168e1",
-    "src/backend/local.rs": "sha256:b42dac28c2b8336abf135d31bdd768dea65b1af31ae4da1ca82c4ada62ffc628",
+    "src/backend/gcs.rs": "sha256:d06521af1f19822ad4498cf1c6b57a39ce07c0e2aea7a79d949ac0cba90dc364",
+    "src/backend/local.rs": "sha256:ddb077e15c3c4067d0f7a754764570ace1fd24931d7b1afbeb85cf42aca7655e",
     "src/backend/mod.rs": "sha256:e0b055889fdd165ee48eaa4e9798adbbf9350e2589038e87a5f63c7b5e33f74e",
     "src/backend/r2.rs": "sha256:8194b8a3b7802b52103644bf1cff5e5ea0f904fde0dc0bb2ef4ab793f2d75783",
     "src/backend/s3.rs": "sha256:fba2fa253f2a8a8bbdd216ac62bd30d9a723810752b1ad874a7a43678866ac77",
     "src/backend/worker.rs": "sha256:95ab598a4945950abbe669660b2e0e6660eb2d81dadc218e03bc65e0905278ac",
-    "src/binding.rs": "sha256:daa3806faddcc2ec4a21a0d4bb120beb772af36d6a71e38d32b7359581d687b5",
+    "src/binding.rs": "sha256:ab5780816ce3c4f98b8d3db81b5c0f07ac5df31dff7d4aee55d384f04f8b32dc",
     "src/config.rs": "sha256:e8201f32501b5d360d09d401c50972ea138863bdd4581ebaaa5c95fda942ef17",
     "src/configuration.rs": "sha256:64acd3e9c721884a95b0a9ef5071b558dbf2f9020eeb1dc9046d56e16f280aca",
     "src/error.rs": "sha256:c480f98ef3a193ec5769fe3741245db80da4a3f62fb88b0b96f3548ed3d7c71b",
-    "src/events/dispatcher.rs": "sha256:cd3d52e66b1f3d7794cd44d431a9468f540e55066eb16f5be59c6f8fa9063999",
+    "src/events/dispatcher.rs": "sha256:f22a2cf53ef31fc7c9833989f8278c1201ecb9295d1959dec4b42b93941f1fd1",
     "src/events/mod.rs": "sha256:6472e6485f4b54c3c353df032f27d87cecf28759e3d93bca47d457421f20215b",
     "src/events/normalize.rs": "sha256:16e6149f139b30408dfec4f1973d402719c60b78d6c6cdd27a88f9c52444a630",
     "src/events/object_created.rs": "sha256:c17480af5553902f6fb01784c163c9f23645474fd52a36478afc00bbad3e9ac3",
@@ -33,7 +33,7 @@
     "src/events/pollers/pubsub.rs": "sha256:4d5bd9961b07438dd9b28a8719b1d263641bdb5901aa2b3b8216fe04759c5af4",
     "src/events/pollers/sqs.rs": "sha256:8ed427b2b9c47fb8d02e5f080d060e889ae52436410084345efb899984b16ceb",
     "src/events/source.rs": "sha256:05c088799d3978233752423b6cdaeef5d21fc22aeda8fac87fbbe93c2354eed8",
-    "src/fx.rs": "sha256:18f422e19cdcc04958374837aa8d725b23fa99d39a6f9f07db023ff0882e1c85",
+    "src/fx.rs": "sha256:00d4ee08421d1a8882c2626d6ebb57c341f1bde326f1ca719fe2986f4f6f7c97",
     "src/handlers/bucket_probe.rs": "sha256:d5a85cea66b2e005022d3ba09e7a5d5cedd6e7799d6228e837abe91f384ac3ee",
     "src/handlers/buckets.rs": "sha256:f9da3e820ac37287ebdd9eead40573daae87837784009e2fd8e68712f906ecb6",
     "src/handlers/copy_object.rs": "sha256:777b0f43d47193460e8732c9ed873eba8dce07401ddad33fce041af3072e7e7f",
@@ -98,32 +98,20 @@
         "title": "AbortResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:680: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:679: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
-      "effects": [
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "storage::completeMultipartUpload",
@@ -195,32 +183,20 @@
         "title": "CompleteResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:640: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:639: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
-      "effects": [
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "storage::copyObject",
@@ -281,7 +257,26 @@
         "title": "CopyResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:147: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:147: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:396: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:395: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:419: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:418: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:700: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:699: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:894: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:893: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -337,52 +332,30 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
+          "kind": "post",
+          "name": "storage:GoogleOauth",
           "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
+            "host": "oauth2.googleapis.com",
             "port": 443
           },
           "grade": "in code"
         },
         {
           "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
+          "name": "storage:PubSub",
           "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
+            "host": "pubsub.googleapis.com",
             "port": 443
           },
           "grade": "in code"
         },
         {
           "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
+          "name": "storage:CloudflareApi",
           "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
+            "host": "api.cloudflare.com",
             "port": 443
           },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "storage::on-object-deleted",
           "grade": "in code"
         },
         {
@@ -435,32 +408,20 @@
         "title": "CreateResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:498: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:497: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
-      "effects": [
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "storage::deleteBucket",
@@ -488,7 +449,16 @@
         "title": "DeleteBucketResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -549,24 +519,13 @@
           "grade": "in code"
         },
         {
-          "kind": "post",
-          "name": "storage:buckets.*.notifications.sqs_queue_url",
-          "place": {
-            "config": "buckets.*.notifications.sqs_queue_url",
-            "default": "https://sqs.us-east-1.amazonaws.com",
-            "host": "sqs.us-east-1.amazonaws.com",
-            "port": 443
-          },
+          "kind": "call",
+          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
@@ -625,7 +584,18 @@
         "title": "DeleteResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:749: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:749: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -661,22 +631,27 @@
         },
         {
           "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
+          "name": "storage:GoogleOauth",
           "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
+            "host": "oauth2.googleapis.com",
             "port": 443
           },
           "grade": "in code"
         },
         {
           "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
+          "name": "storage:PubSub",
           "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
+            "host": "pubsub.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:CloudflareApi",
+          "place": {
+            "host": "api.cloudflare.com",
             "port": 443
           },
           "grade": "in code"
@@ -684,11 +659,6 @@
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
@@ -728,7 +698,16 @@
         "title": "GetBucketResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -816,7 +795,22 @@
         "title": "GetResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:147: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:147: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:419: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:418: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:700: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:699: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -839,28 +833,6 @@
             "default": "data/storage"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
         },
         {
           "kind": "unknown",
@@ -932,7 +904,18 @@
         "title": "HeadResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:700: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:699: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -955,28 +938,6 @@
             "default": "data/storage"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
         },
         {
           "kind": "unknown",
@@ -1139,7 +1100,16 @@
         "title": "ListBucketsResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": ["commutative", "idempotent"],
       "effects": []
     },
@@ -1202,32 +1172,20 @@
         "title": "ListResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:574: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:573: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
-      "effects": [
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "storage::listObjects",
@@ -1313,7 +1271,18 @@
         "title": "ListObjectsResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:774: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:773: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -1336,28 +1305,6 @@
             "default": "data/storage"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
         },
         {
           "kind": "unknown",
@@ -1395,32 +1342,20 @@
         "title": "CapabilitiesResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:371: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:370: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
-      "effects": [
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "storage::on-config-change",
@@ -1447,7 +1382,16 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -1508,24 +1452,13 @@
           "grade": "in code"
         },
         {
-          "kind": "post",
-          "name": "storage:buckets.*.notifications.sqs_queue_url",
-          "place": {
-            "config": "buckets.*.notifications.sqs_queue_url",
-            "default": "https://sqs.us-east-1.amazonaws.com",
-            "host": "sqs.us-east-1.amazonaws.com",
-            "port": 443
-          },
+          "kind": "call",
+          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
@@ -1616,7 +1549,16 @@
         "title": "ObjectCreatedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": []
     },
@@ -1666,7 +1608,16 @@
         "title": "ObjectDeletedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": []
     },
@@ -1846,7 +1797,16 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -1907,24 +1867,13 @@
           "grade": "in code"
         },
         {
-          "kind": "post",
-          "name": "storage:buckets.*.notifications.sqs_queue_url",
-          "place": {
-            "config": "buckets.*.notifications.sqs_queue_url",
-            "default": "https://sqs.us-east-1.amazonaws.com",
-            "host": "sqs.us-east-1.amazonaws.com",
-            "port": 443
-          },
+          "kind": "call",
+          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
@@ -2000,7 +1949,16 @@
         "title": "PresignPostResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": []
     },
@@ -2064,7 +2022,16 @@
         "title": "PresignResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": []
     },
@@ -2126,7 +2093,16 @@
         "title": "PresignResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -2198,7 +2174,18 @@
         "title": "PutResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:396: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:395: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -2244,29 +2231,29 @@
         },
         {
           "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
+          "name": "storage:GoogleOauth",
           "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
+            "host": "oauth2.googleapis.com",
             "port": 443
           },
           "grade": "in code"
         },
         {
           "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
+          "name": "storage:PubSub",
           "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
+            "host": "pubsub.googleapis.com",
             "port": 443
           },
           "grade": "in code"
         },
         {
-          "kind": "call",
-          "function": "storage::on-object-deleted",
+          "kind": "post",
+          "name": "storage:CloudflareApi",
+          "place": {
+            "host": "api.cloudflare.com",
+            "port": 443
+          },
           "grade": "in code"
         },
         {
@@ -2383,7 +2370,23 @@
         "title": "SaveBucketResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:371: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:370: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:937: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:936: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:971: Post<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:971: Post<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/binding.rs:102: Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -2426,50 +2429,6 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "post",
           "name": "storage:PubSub",
           "place": {
@@ -2488,24 +2447,13 @@
           "grade": "in code"
         },
         {
-          "kind": "post",
-          "name": "storage:buckets.*.notifications.sqs_queue_url",
-          "place": {
-            "config": "buckets.*.notifications.sqs_queue_url",
-            "default": "https://sqs.us-east-1.amazonaws.com",
-            "host": "sqs.us-east-1.amazonaws.com",
-            "port": 443
-          },
+          "kind": "call",
+          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "storage::on-object-created",
           "grade": "in code"
         },
         {
@@ -2646,7 +2594,21 @@
         "title": "TestBucketResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/s3.rs:774: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:773: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/backend/s3.rs:924: Get<R2>: the test cannot read it: the configuration has no address at `buckets.*.account_id`, in the compose file or in the test",
+        "src/backend/s3.rs:923: Get<S3>: the test cannot read it: the configuration has no address at `buckets.*.endpoint_url`, in the compose file or in the test",
+        "src/binding.rs:102: Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": [
         {
@@ -2686,28 +2648,6 @@
             "folder": "data/storage",
             "config": "providers.local.data_dir",
             "default": "data/storage"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://r2.cloudflarestorage.com",
-            "host": "r2.cloudflarestorage.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "storage:buckets.*.endpoint_url",
-          "place": {
-            "config": "buckets.*.endpoint_url",
-            "default": "https://s3.amazonaws.com",
-            "host": "s3.amazonaws.com",
-            "port": 443
           },
           "grade": "in code"
         },
@@ -2769,7 +2709,16 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "src/backend/gcs.rs:71: Post<GcsJsonToken>: the test cannot read it: the configuration has no address at `buckets.*.credentials_json`, in the compose file or in the test",
+        "src/backend/gcs.rs:98: Post<GoogleAdc>: the test cannot read it: the env GOOGLE_APPLICATION_CREDENTIALS has no address in the compose file or in the test",
+        "src/backend/gcs.rs:474: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:489: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/backend/gcs.rs:497: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
+        "src/events/pollers/sqs.rs:51: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test",
+        "src/events/pollers/sqs.rs:109: Post<Sqs>: the test cannot read it: the configuration has no address at `buckets.*.notifications.sqs_queue_url`, in the compose file or in the test"
+      ],
       "laws": [],
       "effects": []
     }
