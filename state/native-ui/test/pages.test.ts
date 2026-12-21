@@ -112,6 +112,8 @@ describe('the live feed', () => {
   })
 })
 
+const many = (n: number, keys: number) => Array.from({ length: n }, (_, i): [string, number] => [`old-${i}`, keys])
+
 describe('go to any key', () => {
   it('finds scopes and keys by any part of the name', async () => {
     const { host } = await start({ page: 'search' })
@@ -214,6 +216,80 @@ describe('go to any key', () => {
     expect(host.prop('searched', 'text')).toContain('2 scopes not searched')
     // Those are asked for what is typed.
     expect((await names(host, 'fresh')).sort()).toEqual(['new-a/fresh', 'new-b/fresh', 'new-c/fresh'])
+  })
+
+  /** As many scopes as it reads, and the scopes past them. */
+  const crowd = (more: Record<string, number>) => {
+    const fake = new FakeState()
+    for (let i = 0; i < 300; i++) fake.put(`s${i}`, { k: 1 })
+    for (const scope of Object.keys(more))
+      fake.put(scope, Object.fromEntries(Array.from({ length: more[scope] }, (_, i) => [`needle-${10 + i}`, 1])))
+    return fake
+  }
+
+  it('finds the keys of a large scope it left out, however many small ones come after', async () => {
+    const { host, fake } = await start({ fake: crowd({ big: 20 }), page: 'search' })
+    const found = async () => (await names(host, 'needle')).length
+    expect(await found()).toBe(10)
+    const asked = fake.calls('entries').length
+    for (let i = 0; i < 20; i++) {
+      await fake.write(`new-${i}`, 'k', 1)
+      for (let t = 0; t < 1000; t += 100) {
+        await host.tick(100)
+        // Nor do they go for a moment while the new ones are asked.
+        expect(host.items('found')).toHaveLength(10)
+      }
+    }
+    // The large one, and as many of the new ones as fit beside it, once each.
+    expect(fake.calls('entries').slice(asked)).toHaveLength(7)
+    expect(await found()).toBe(10)
+  })
+
+  it('asks a scope it left out that has grown among the largest', async () => {
+    const { host, fake } = await start({ fake: crowd(Object.fromEntries(many(9, 5))), page: 'search' })
+    await fake.write('late', 'mine-0', 1)
+    await host.tick(2000)
+    for (let i = 1; i < 30; i++) await fake.write('late', `mine-${i}`, 1)
+    await host.tick(6000)
+    expect(await names(host, 'mine-')).toHaveLength(10)
+  })
+
+  it('reads a scope that the list it began with did not have', async () => {
+    const fake = acme()
+    // Made a moment before the page opened: what listens did not hear of it.
+    let old = true
+    fake.overrides.scopes = (p) => {
+      const { scopes } = fake.own('scopes', p) as { scopes: Any[] }
+      return { scopes: old ? scopes.filter(({ name }) => name !== 'early') : scopes }
+    }
+    fake.put('early', { 'early-bird': 1 })
+    const { host } = await start({ fake, page: 'search' })
+    expect(await names(host, 'early')).toEqual([])
+    old = false
+    await fake.write('counters', 'another', 1)
+    await host.tick(7000)
+    expect(await names(host, 'early')).toEqual(['early/early-bird'])
+    expect(fake.calls('list_keys').filter((p) => p.scope === 'early')).toHaveLength(1)
+  })
+
+  it('without places, reads the names again once the keys stop coming and going', async () => {
+    const fake = acme()
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'search' })
+    const asked = fake.calls('list_keys').length
+    const churn = async (seconds: number) => {
+      for (let t = 0; t < seconds * 5; t++) {
+        await fake.write('counters', `x${t % 5}`, t % 10 < 5 ? 1 : undefined)
+        await host.tick(200)
+      }
+      return fake.calls('list_keys').length - asked
+    }
+    expect(await churn(20)).toBe(0)
+    await host.tick(10_000)
+    expect(fake.calls('list_keys')).toHaveLength(asked + 1)
+    // One that never stops is read all the same, now and then.
+    expect(await churn(90)).toBeLessThanOrEqual(4)
+    expect(fake.calls('list_keys').length).toBeGreaterThan(asked + 2)
   })
 
   it('leaves out a scope whose keys do not fit anymore', async () => {
