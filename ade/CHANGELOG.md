@@ -75,6 +75,17 @@
   again in a moment.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
+  `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
+  the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
+  without a restart). The engine sockets also admit a browser upgrade only from an `http` page of the ADE on
+  such an address, or from a listed origin. Before, a page that re-pointed its own name at this
+  machine (DNS rebinding) was same-origin with the ADE and could drive the engine through `/probe`
+  and the sockets, and the sockets did not compare the scheme. The dev server's `/ws` proxy now
+  drops the page's `Origin`, as the binary's proxy does. **Upgrade note:** an ADE opened under a
+  host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
+  until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
+  includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
