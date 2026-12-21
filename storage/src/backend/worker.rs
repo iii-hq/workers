@@ -711,6 +711,7 @@ mod tests {
             code: "function_not_found".into(),
             message: "Function drive::storage::getObject not found in namespace default.".into(),
             stacktrace: None,
+            details: None,
         }));
         let err = backend(caller).get(get("k")).await.unwrap_err();
         match err {
@@ -728,6 +729,7 @@ mod tests {
             code: "function_not_found".into(),
             message: "Function secrets::resolve not found in namespace default.".into(),
             stacktrace: None,
+            details: None,
         }));
         let err = backend(caller).get(get("k")).await.unwrap_err();
         match err {

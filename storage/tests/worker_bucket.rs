@@ -46,6 +46,7 @@ impl FunctionCaller for Engine {
             // The engine's own wording (iii 0.27).
             message: format!("Function {function_id} not found in namespace default."),
             stacktrace: None,
+            details: None,
         };
         let Some(operation) = function_id
             .strip_prefix(self.worker)
