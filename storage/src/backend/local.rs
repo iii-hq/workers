@@ -1004,6 +1004,8 @@ impl LocalBackend {
 struct LocalRelayUpload {
     backend: LocalBackend,
     pending: Option<PendingUpload>,
+    /// The staging file of an upload that was given up, until it is removed.
+    given_up: Option<TempFile>,
     key: String,
     content_type: String,
     if_none_match: bool,
@@ -1047,8 +1049,20 @@ impl RelayUpload for LocalRelayUpload {
     }
 
     async fn abort(&mut self) -> Result<(), BackendError> {
-        if let Some(pending) = self.pending.take() {
-            LocalBackend::abort_upload(pending).await;
+        if let Some(PendingUpload { file, temp, .. }) = self.pending.take() {
+            drop(file);
+            self.given_up = Some(temp);
+        }
+        if let Some(temp) = &self.given_up {
+            match tokio::fs::remove_file(temp.path()).await {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(provider_error(format!(
+                        "remove staging file {}: {error}",
+                        temp.path().display()
+                    )));
+                }
+                _ => self.given_up = None,
+            }
         }
         Ok(())
     }
@@ -1487,6 +1501,7 @@ impl Backend for LocalBackend {
         Ok(Box::new(LocalRelayUpload {
             backend: self.handle(),
             pending: Some(pending),
+            given_up: None,
             key: req.key,
             content_type: req.content_type,
             if_none_match: req.if_none_match,
@@ -2913,7 +2928,17 @@ mod tests {
             .await
             .unwrap();
         aborted.write(b"abc").await.unwrap();
-        assert_eq!(files_ending(temp.path(), TMP_SUFFIX).len(), 1);
+        let staged = files_ending(temp.path(), TMP_SUFFIX);
+        assert_eq!(staged.len(), 1);
+        // Something that `remove_file` cannot remove, whoever runs the test.
+        std::fs::remove_file(&staged[0]).unwrap();
+        std::fs::create_dir(&staged[0]).unwrap();
+        for _ in 0..2 {
+            let error = aborted.abort().await.unwrap_err();
+            assert!(error.to_string().contains("staging file"), "{error}");
+        }
+        std::fs::remove_dir(&staged[0]).unwrap();
+        std::fs::write(&staged[0], b"abc").unwrap();
         aborted.abort().await.unwrap();
         assert!(files_ending(temp.path(), TMP_SUFFIX).is_empty());
         assert_eq!(body_of(&backend, "big.bin").await.unwrap(), b"abcdef");

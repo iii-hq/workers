@@ -41,7 +41,9 @@
   unavailable right before the commit keeps the session for a retry; and a worker that stops
   removes what unfinished finishes and starts staged.
 - What a provider refused to remove when a relay session ended stayed there: the worker now asks
-  again for an hour.
+  again for an hour. A staging file a local bucket could not remove counts too.
+- A copy between GCS objects waited forever for a GCS that stopped answering: each call now has
+  two minutes.
 - A move that goes through the worker keeps the source's `Cache-Control`. A copy or move through
   the worker takes the headers from the read that brought the bytes (S3, R2, GCS, local), so an
   overwrite in between cannot mix the two.

@@ -292,11 +292,19 @@ const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANU
     .remove(b'.')
     .remove(b'~');
 
+/// How long GCS has to answer one rewrite call. It answers within about 30
+/// seconds, done or not: a longer copy takes more calls.
+const REWRITE_WITHIN: Duration = Duration::from_secs(120);
+
 impl RewriteClient {
     /// The client's endpoint and credentials.
     fn new(config: &ClientConfig) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(REWRITE_WITHIN)
+                .build()
+                .expect("an HTTP client with these timeouts"),
             endpoint: config.storage_endpoint.trim_end_matches('/').to_string(),
             token: config
                 .token_source_provider
@@ -1309,6 +1317,26 @@ mod tests {
         }
         assert!(!calls[0].query.contains_key("rewriteToken"));
         assert_eq!(calls[1].query["rewriteToken"], "more/please");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rewrite_gcs_never_answers_fails() {
+        // Accepted by the system, never read nor answered.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let backend = GcsBackend::anonymous(&url, "bucket".into());
+        let call = RewriteCall {
+            source_bucket: "bucket",
+            source_object: "a",
+            source_generation: 1,
+            bucket: "bucket",
+            object: "b",
+            if_none_match: true,
+            token: None,
+            metadata: None,
+        };
+        let error = backend.rewrite.send(&call).await.expect_err("no answer");
+        assert_eq!(gcs_status(&error), Some(503), "{error}");
     }
 
     #[tokio::test]

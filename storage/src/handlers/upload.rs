@@ -17,7 +17,7 @@
 //! buffers may hold together.
 
 use super::{AppState, IfNoneMatch, decoded_len, ensure_absent, err_to_str, validate_key};
-use crate::backend::{RELAY_WRITE_MAX, RelayUpload, RelayUploadReq};
+use crate::backend::{BackendError, RELAY_WRITE_MAX, RelayUpload, RelayUploadReq};
 use crate::config::WorkerConfig;
 use crate::error::{StorageError, backend_error_to_storage};
 use crate::uri::object_uri;
@@ -44,8 +44,10 @@ const SWEEP_EVERY: Duration = Duration::from_secs(30);
 /// How long a provider has to remove what an upload staged: one that never
 /// answers must not keep the session's slot, nor hold the sweep up.
 const ABORT_WITHIN: Duration = Duration::from_secs(60);
-/// How long the sweep goes on asking for what a provider did not remove.
+/// How long the worker goes on asking for what a provider did not remove.
 const LEFTOVER_KEPT: Duration = Duration::from_secs(60 * 60);
+/// The most uploads it keeps asking for: past it, the oldest is given up.
+const LEFTOVERS_MAX: usize = 1024;
 
 /// The limits on relay upload sessions (`--relay-max-sessions`,
 /// `--relay-memory-mib`).
@@ -84,15 +86,31 @@ pub struct Sessions {
     /// in the table or its upload is given up: [`Sessions::shutdown`] waits
     /// for them.
     starts: tokio::sync::RwLock<()>,
-    /// Uploads that were given up while their provider refused, or did not
-    /// answer, to remove what they staged.
-    leftovers: Mutex<Vec<Leftover>>,
+    /// The uploads that were given up, from then until their provider
+    /// removed what they staged.
+    leftovers: Mutex<Vec<Arc<Leftover>>>,
 }
 
 struct Leftover {
-    upload: Box<dyn RelayUpload>,
     bucket: String,
     since: Instant,
+    /// Held while the provider is asked.
+    upload: tokio::sync::Mutex<Box<dyn RelayUpload>>,
+}
+
+/// Why what an upload staged is still there.
+enum NotRemoved {
+    Refused(BackendError),
+    NoAnswer,
+}
+
+impl std::fmt::Display for NotRemoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(error) => error.fmt(f),
+            Self::NoAnswer => f.write_str("the provider did not answer"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -114,19 +132,6 @@ impl Table {
     fn forget_settled(&mut self) {
         self.settled
             .retain(|_, (_, at)| at.elapsed() < SETTLED_KEPT);
-    }
-}
-
-impl Leftover {
-    /// Ask the provider to remove it, for at most [`ABORT_WITHIN`]; handed
-    /// back with the reason when it did not.
-    async fn remove(mut self) -> Result<(), (Self, String)> {
-        let why = match tokio::time::timeout(ABORT_WITHIN, self.upload.abort()).await {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => "the provider did not answer".to_string(),
-        };
-        Err((self, why))
     }
 }
 
@@ -431,40 +436,77 @@ impl Sessions {
         }
     }
 
-    /// Have the provider remove what `upload` staged. When it does not, the
-    /// upload is kept for [`Sessions::retry_leftovers`].
-    async fn discard(&self, bucket: &str, upload: Box<dyn RelayUpload>) {
-        let leftover = Leftover {
-            upload,
-            bucket: bucket.to_string(),
-            since: Instant::now(),
-        };
-        if let Err((leftover, why)) = leftover.remove().await {
-            tracing::warn!(bucket, error = %why, "a relay upload's staged bytes were not removed; trying again later");
-            self.leftovers().push(leftover);
-        }
-    }
-
-    fn leftovers(&self) -> MutexGuard<'_, Vec<Leftover>> {
+    fn leftovers(&self) -> MutexGuard<'_, Vec<Arc<Leftover>>> {
         self.leftovers.lock().expect("upload leftovers poisoned")
     }
 
-    /// Ask again for what the providers did not remove, for
-    /// [`LEFTOVER_KEPT`]; returns how many are left.
-    pub async fn retry_leftovers(&self) -> usize {
-        let taken = std::mem::take(&mut *self.leftovers());
-        for (leftover, why) in join_all(taken.into_iter().map(Leftover::remove))
-            .await
-            .into_iter()
-            .filter_map(Result::err)
+    /// Have the provider remove what `upload` staged. Until it did, whether
+    /// it refuses or this call is dropped before the answer, the upload is
+    /// there for [`Sessions::retry_leftovers`].
+    async fn discard(&self, bucket: &str, upload: Box<dyn RelayUpload>) {
+        let leftover = Arc::new(Leftover {
+            bucket: bucket.to_string(),
+            since: Instant::now(),
+            upload: tokio::sync::Mutex::new(upload),
+        });
         {
-            if leftover.since.elapsed() < LEFTOVER_KEPT {
-                self.leftovers().push(leftover);
-            } else {
-                tracing::warn!(bucket = %leftover.bucket, error = %why, "a relay upload's staged bytes stay at the provider, until it expires them");
+            let mut leftovers = self.leftovers();
+            if leftovers.len() >= LEFTOVERS_MAX {
+                given_up(&leftovers.remove(0));
+            }
+            leftovers.push(leftover.clone());
+        }
+        if let Err(why) = self.remove(&leftover).await {
+            tracing::warn!(bucket, error = %why, "a relay upload's staged bytes were not removed; trying again later");
+        }
+    }
+
+    /// Ask the provider, for at most [`ABORT_WITHIN`], to remove what
+    /// `leftover` staged. One that was not removed goes last in line.
+    async fn remove(&self, leftover: &Arc<Leftover>) -> Result<(), NotRemoved> {
+        let removed = {
+            let mut upload = leftover.upload.lock().await;
+            match tokio::time::timeout(ABORT_WITHIN, upload.abort()).await {
+                Ok(answer) => answer.map_err(NotRemoved::Refused),
+                Err(_) => Err(NotRemoved::NoAnswer),
+            }
+        };
+        let mut leftovers = self.leftovers();
+        if let Some(at) = leftovers.iter().position(|one| Arc::ptr_eq(one, leftover)) {
+            let leftover = leftovers.remove(at);
+            if removed.is_err() {
+                leftovers.push(leftover);
             }
         }
-        self.leftovers().len()
+        removed
+    }
+
+    /// Ask again for what the providers did not remove, for
+    /// [`LEFTOVER_KEPT`]; returns how many are left. One at a time for each
+    /// bucket, and no more this time for one whose provider does not answer.
+    pub async fn retry_leftovers(&self) -> usize {
+        let mut buckets: HashMap<String, Vec<Arc<Leftover>>> = HashMap::new();
+        for leftover in self.leftovers().iter() {
+            let bucket = buckets.entry(leftover.bucket.clone()).or_default();
+            bucket.push(leftover.clone());
+        }
+        join_all(buckets.into_values().map(|leftovers| async move {
+            for leftover in leftovers {
+                if let Err(NotRemoved::NoAnswer) = self.remove(&leftover).await {
+                    break;
+                }
+            }
+        }))
+        .await;
+        let mut leftovers = self.leftovers();
+        leftovers.retain(|leftover| {
+            let keep = leftover.since.elapsed() < LEFTOVER_KEPT;
+            if !keep {
+                given_up(leftover);
+            }
+            keep
+        });
+        leftovers.len()
     }
 
     /// Give the upload up, then forget the session: until what it staged is
@@ -571,18 +613,35 @@ impl Sessions {
     }
 
     /// Abort idle sessions, and ask again for what was not removed, every 30
-    /// seconds for the life of the worker.
+    /// seconds for the life of the worker. Neither waits for the other.
     pub fn spawn_sweeper(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
+        let ticks = || {
             let mut tick = tokio::time::interval(SWEEP_EVERY);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                self.abort_idle().await;
-                self.retry_leftovers().await;
-            }
+            tick
+        };
+        tokio::spawn(async move {
+            let idle = async {
+                let mut tick = ticks();
+                loop {
+                    tick.tick().await;
+                    self.abort_idle().await;
+                }
+            };
+            let leftovers = async {
+                let mut tick = ticks();
+                loop {
+                    tick.tick().await;
+                    self.retry_leftovers().await;
+                }
+            };
+            tokio::join!(idle, leftovers);
         })
     }
+}
+
+fn given_up(leftover: &Leftover) {
+    tracing::warn!(bucket = %leftover.bucket, "a relay upload's staged bytes stay at the provider, until it expires them");
 }
 
 fn new_id() -> String {
@@ -1647,6 +1706,11 @@ mod tests {
         age(&state, &id, state.uploads.limits().idle_empty);
         state.uploads.abort_idle().await;
         assert!(state.uploads.is_empty());
+        // What it staged is still asked for.
+        mock.relay.lock().unwrap().hold_abort = None;
+        assert!(!mock.relay.lock().unwrap().aborted);
+        assert_eq!(state.uploads.retry_leftovers().await, 0);
+        assert!(mock.relay.lock().unwrap().aborted);
         // By the next call naming it.
         let id = half_aborted(&state, &mock).await;
         let error = send(&state, &id, 0, b"abc").await.unwrap_err();
@@ -1663,8 +1727,10 @@ mod tests {
         // By the worker stopping.
         configure(&state, LOCAL).await;
         half_aborted(&state, &mock).await;
+        mock.relay.lock().unwrap().hold_abort = None;
         state.uploads.shutdown(SOON).await;
         assert!(state.uploads.is_empty());
+        assert!(state.uploads.leftovers().is_empty());
     }
 
     #[tokio::test]
@@ -1694,8 +1760,54 @@ mod tests {
         abort(&state, AbortReq { upload_id: id }).await.unwrap();
         assert_eq!(state.uploads.retry_leftovers().await, 1);
         let long_ago = Instant::now().checked_sub(LEFTOVER_KEPT).unwrap();
-        state.uploads.leftovers()[0].since = long_ago;
+        Arc::get_mut(&mut state.uploads.leftovers()[0])
+            .unwrap()
+            .since = long_ago;
         assert_eq!(state.uploads.retry_leftovers().await, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_that_does_not_answer_is_asked_once_at_a_time() {
+        let silent = Arc::new(MockBackend::default());
+        let other = Arc::new(MockBackend::default());
+        let state = AppState::new(HashMap::from([
+            ("files".to_string(), silent.clone() as Arc<dyn Backend>),
+            ("other".to_string(), other.clone() as Arc<dyn Backend>),
+        ]));
+        let mut opened = Vec::new();
+        for bucket in ["files", "files", "files", "other", "other"] {
+            let req = json!({ "bucket": bucket, "key": "a", "size": 3 });
+            let started = start(&state, serde_json::from_value(req).unwrap()).await;
+            opened.push(started.unwrap().upload_id);
+        }
+        silent.relay.lock().unwrap().hold_abort = Some(Hold::default());
+        other.relay.lock().unwrap().refuse_aborts = 3;
+        for upload_id in opened {
+            abort(&state, AbortReq { upload_id }).await.unwrap();
+        }
+        // `other` refuses one more time, then removes the next one.
+        let before = tokio::time::Instant::now();
+        assert_eq!(state.uploads.retry_leftovers().await, 4);
+        assert!(
+            before.elapsed() < ABORT_WITHIN * 2,
+            "{:?}",
+            before.elapsed()
+        );
+        assert!(other.relay.lock().unwrap().aborted);
+        // Answering again, everything goes at once.
+        silent.relay.lock().unwrap().hold_abort = None;
+        assert_eq!(state.uploads.retry_leftovers().await, 0);
+    }
+
+    #[tokio::test]
+    async fn the_oldest_leftover_makes_room() {
+        let (state, mock) = state();
+        for _ in 0..LEFTOVERS_MAX + 1 {
+            let upload_id = open(&state, 3).await;
+            mock.relay.lock().unwrap().refuse_aborts = 1;
+            abort(&state, AbortReq { upload_id }).await.unwrap();
+        }
+        assert_eq!(state.uploads.leftovers().len(), LEFTOVERS_MAX);
     }
 
     #[tokio::test]

@@ -1108,10 +1108,11 @@ const { etag, uri } = await iii.call({ function_id: 'storage::uploadFinish', pay
   the worker process, which waits up to 10 seconds for them to be removed
   before it stops. When the provider refuses to remove what a session staged,
   or does not answer, the session is over all the same and the worker asks
-  again every 30 seconds for an hour; past that, or once the worker stops, it
-  stays until the provider expires it (below). A bucket configured as before but unusable for now (a
-  secret that did not resolve: `BUCKET_UNAVAILABLE`) is answered as such and
-  the session stays: retry the chunk or the finish.
+  again every 30 seconds for an hour (for the last 1024 of them); past that,
+  or once the worker stops, it stays until the provider expires it (below).
+- A bucket configured as before but unusable for now (a secret that did not
+  resolve: `BUCKET_UNAVAILABLE`) is answered as such and its sessions stay:
+  retry the chunk or the finish.
 - At most 32 sessions are open at once (`--relay-max-sessions`,
   `STORAGE_RELAY_MAX_SESSIONS`, 1 to 10 000): past it `uploadStart` is `TOO_MANY_UPLOADS`
   with `retry_after_seconds`, when the first idle session can expire. The
