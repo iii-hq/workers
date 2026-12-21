@@ -48,7 +48,7 @@
 //!   `job.group_id`). This store's `Job` carries no group id, so fifo mode
 //!   always processes strictly one job at a time regardless of the
 //!   configured concurrency.
-//! - Retries reuse [`QueueStore::nack`] (which already implements the
+//! - Retries reuse [`QueueStore::nack_job`] (which already implements the
 //!   engine's exponential backoff and DLQ-at-exhaustion) instead of the
 //!   engine's `FifoWorker`, which retries a failed job in-place, blocking
 //!   its single worker slot until it succeeds or is exhausted. Using
@@ -761,7 +761,7 @@ impl QueueAdapter for BuiltinAdapter {
         if delivery.queue_name != queue_name {
             anyhow::bail!("delivery {delivery_id} does not belong to queue '{queue_name}'");
         }
-        let acked = self.store.ack(queue_name, &delivery.job.id).await;
+        let acked = self.store.ack_job(queue_name, &delivery.job.id).await;
         // Done with the delivery even when the store rejected the ACK: see
         // `abandon_failed_settlement`.
         delivery.settled.store(true, Ordering::Release);
@@ -798,7 +798,7 @@ impl QueueAdapter for BuiltinAdapter {
         job.attempts = job.attempts.max(attempt);
         let nacked = self
             .store
-            .nack(
+            .nack_job(
                 queue_name,
                 job,
                 max_retries.saturating_add(1),
@@ -896,7 +896,7 @@ async fn run_function_queue_consumer(
             Ok(envelope) => envelope,
             Err(err) => {
                 tracing::error!(queue = %queue_name, error = %err, "invalid builtin function queue envelope");
-                if let Err(err) = store.nack(&queue_name, job, 1, 0).await {
+                if let Err(err) = store.nack_job(&queue_name, job, 1, 0).await {
                     tracing::error!(queue = %queue_name, error = %err, "failed to dead-letter invalid builtin function queue envelope");
                 }
                 continue;
@@ -985,7 +985,7 @@ async fn requeue_function_deliveries(
     active_deliveries: &Arc<Mutex<HashMap<u64, Arc<FunctionDelivery>>>>,
     mut deliveries: Vec<Arc<FunctionDelivery>>,
 ) -> anyhow::Result<()> {
-    // `QueueStore::requeue` pushes to the front. Requeue newest-first to
+    // `QueueStore::requeue_job` pushes to the front. Requeue newest-first to
     // restore the consumer's original delivery order ahead of waiting jobs.
     deliveries.sort_by_key(|delivery| std::cmp::Reverse(delivery.delivery_id));
     for delivery in deliveries {
@@ -995,7 +995,7 @@ async fn requeue_function_deliveries(
             continue;
         }
         if let Err(err) = store
-            .requeue(&delivery.queue_name, delivery.job.clone())
+            .requeue_job(&delivery.queue_name, delivery.job.clone())
             .await
         {
             tracing::error!(queue = %delivery.queue_name, error = %err, "failed to requeue unacknowledged function queue delivery");
@@ -1176,10 +1176,10 @@ async fn process_job(
         .await;
 
     let settled = match result {
-        Ok(_) => store.ack(&cfg.queue_name, &job.id).await,
+        Ok(_) => store.ack_job(&cfg.queue_name, &job.id).await,
         Err(_err) => {
             store
-                .nack(&cfg.queue_name, job, cfg.max_retries, cfg.backoff_ms)
+                .nack_job(&cfg.queue_name, job, cfg.max_retries, cfg.backoff_ms)
                 .await
         }
     };
@@ -1304,8 +1304,11 @@ mod tests {
     async fn file_backed_function_queue(
         dir: &std::path::Path,
     ) -> (Arc<dyn QueueStore>, BuiltinAdapter) {
-        let store: Arc<dyn QueueStore> =
-            Arc::new(crate::store::FileStore::open(dir, 60_000).await.unwrap());
+        let store: Arc<dyn QueueStore> = Arc::new(
+            crate::store::FileStore::open_dir(dir, 60_000)
+                .await
+                .unwrap(),
+        );
         let adapter = BuiltinAdapter::new(store.clone(), Arc::new(FakeInvoker::default()));
         adapter
             .setup_function_queue("turns", &function_queue_config())
@@ -1861,26 +1864,28 @@ mod tests {
             self.inner.dequeue(topic).await
         }
 
-        async fn ack(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
-            self.inner.ack(topic, job_id).await
+        async fn ack_job(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
+            self.inner.ack_job(topic, job_id).await
         }
 
-        async fn nack(
+        async fn nack_job(
             &self,
             topic: &str,
             job: Job,
             max_retries: u32,
             backoff_ms: u64,
         ) -> anyhow::Result<()> {
-            self.inner.nack(topic, job, max_retries, backoff_ms).await
+            self.inner
+                .nack_job(topic, job, max_retries, backoff_ms)
+                .await
         }
 
-        async fn requeue(&self, topic: &str, job: Job) -> anyhow::Result<()> {
+        async fn requeue_job(&self, topic: &str, job: Job) -> anyhow::Result<()> {
             let call = self.requeue_calls.fetch_add(1, Ordering::Relaxed) + 1;
             if call == self.reject_requeue_call {
                 anyhow::bail!("injected single requeue failure at call {call}");
             }
-            self.inner.requeue(topic, job).await
+            self.inner.requeue_job(topic, job).await
         }
 
         fn ready_signal(&self, topic: &str) -> Arc<Notify> {
@@ -3070,7 +3075,7 @@ mod tests {
 
         store.enqueue("demo", json!("job")).await.unwrap();
         let job = store.dequeue("demo").await.unwrap().unwrap();
-        store.nack("demo", job, 1, 1).await.unwrap();
+        store.nack_job("demo", job, 1, 1).await.unwrap();
 
         let peeked = adapter.dlq_peek("demo", 0, 10).await.unwrap();
         assert_eq!(peeked.len(), 1);
@@ -3108,7 +3113,7 @@ mod tests {
             .unwrap();
         let job = store.dequeue("q").await.unwrap().unwrap();
         let job_id = job.id.clone();
-        store.nack("q", job, 1, 1).await.unwrap();
+        store.nack_job("q", job, 1, 1).await.unwrap();
         job_id
     }
 
