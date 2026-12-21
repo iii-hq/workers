@@ -54,6 +54,7 @@ import {
   flagsOf,
   heavyPanel,
   isFiltered,
+  countsAsRunning,
   isScheduled,
   isWorker,
   KIND_FILTER,
@@ -441,8 +442,9 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
     projectName,
   }
 
-  const running = active.filter((a) => a.observed_state === 'running' && !isWorker(a) && !isScheduled(a)).length
-  const projectCount = new Set(active.filter((a) => a.observed_state === 'running' && a.project_id).map((a) => a.project_id)).size
+  const runningRows = active.filter(countsAsRunning)
+  const running = runningRows.length
+  const projectCount = new Set(runningRows.filter((a) => a.project_id).map((a) => a.project_id)).size
   const parts = countSentence({
     needYou: needTotal,
     running,
@@ -486,7 +488,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
         New work
       </Button>
       {bulk.background > 0 && (
-        <Button size="lg" variant="secondary" onClick={background}>
+        <Button className="cp-wk-bulk-main" size="lg" variant="secondary" onClick={background}>
           Pause background work ({bulk.background})
         </Button>
       )}

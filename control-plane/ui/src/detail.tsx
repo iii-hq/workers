@@ -46,6 +46,7 @@ import {
 import {
   detailMood,
   finishedHeadline,
+  messageBoxCopy,
   hasChat,
   lensOf,
   lensSentence,
@@ -247,7 +248,8 @@ function DetailBody({
   const chip = originChip(activity.started_from)
   const impact = impactCounts(explain)
   const sentence = lensSentence(activity, lens, parent, port)
-  const agoFinished = activity.finished_at != null ? formatRelative(activity.finished_at) : ''
+  const agoFinished = formatRelative(activity.finished_at ?? activity.last_seen_at ?? Number.NaN)
+  const messageCopy = messageBoxCopy(activity)
   return (
     <div className="cp-ui-dt-body">
       <div className="cp-ui-hrow cp-ui-mast">
@@ -312,7 +314,22 @@ function DetailBody({
       </section>
 
       {takesMessages(activity) && (
-        <MessageBox host={host} activityId={activity.id} name={activity.label} onOpenChat={handlers.onOpenChat ? () => handlers.onOpenChat?.(activity) : undefined} />
+        <MessageBox
+          host={host}
+          activityId={activity.id}
+          name={activity.label}
+          openLabel={messageCopy.openLabel}
+          note={messageCopy.note}
+          onOpen={
+            messageCopy.open === 'pane'
+              ? link && handlers.onOpenLink
+                ? () => handlers.onOpenLink?.(link.link)
+                : undefined
+              : handlers.onOpenChat
+                ? () => handlers.onOpenChat?.(activity)
+                : undefined
+          }
+        />
       )}
 
       {managed && mood === 'live' && explain.stop_impact.length > 0 && (
