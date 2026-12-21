@@ -42,8 +42,8 @@ export const DEFAULT_ENV = Object.freeze({
   locale: 'en-US',
   online: true,
   timeZone: 'UTC',
-  width: 360,
-  height: 780,
+  // width and height (catalogue 5) only when a test gives them: an app reads 0 by default, as before a host has
+  // measured its pages, and the recorded flows stay as they were.
 })
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
