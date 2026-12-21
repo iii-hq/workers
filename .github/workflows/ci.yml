@@ -1147,7 +1147,9 @@ jobs:
         run: pnpm --filter '@iii-workers/*-native-ui' typecheck
 
       - name: Native apps tests
-        run: pnpm --filter '@iii-workers/*-native-ui' test
+        # One app at a time: each runs its files side by side already, and five at once
+        # on 4 cores took a script past even the scaled deadline.
+        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' test
 
   # ──────────────────────────────────────────────────────────────
   # The traces page package (packages/traces-ui, @iii-dev/traces-ui). The rust
