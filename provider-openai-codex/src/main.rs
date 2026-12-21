@@ -42,7 +42,8 @@ fn has_config_keys(contents: &str) -> bool {
 }
 
 /// How long the worker has to stop: a CLI that signs somebody in gets a moment
-/// to go, and one that renews a sign-in 18 s to finish (`accounts::LAST_ON_STOP`).
+/// to go, and one that renews a sign-in 18 s (`accounts::LAST_ON_STOP`), after
+/// which it is left to finish.
 const STOP_WITHIN: Duration = Duration::from_secs(30);
 
 /// Ctrl-C, or SIGTERM: how a worker is stopped by whoever runs it.

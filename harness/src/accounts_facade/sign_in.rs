@@ -166,6 +166,17 @@ fn at_ms(change: &Value) -> u64 {
     change["at_ms"].as_u64().unwrap_or_default()
 }
 
+/// Whether two of tmux's `last_switch` are the same switch: tmux changes one
+/// after the fact (a choice of the same account clears its `back_at_ms`, a
+/// late listing sets `sessions_error`).
+fn same_switch(one: Option<&Value>, other: Option<&Value>) -> bool {
+    match (one, other) {
+        (None, None) => true,
+        (Some(one), Some(other)) => one["at_ms"] == other["at_ms"] && one["to"] == other["to"],
+        _ => false,
+    }
+}
+
 impl Before {
     fn of(snapshot: &Snapshot, account: &str) -> Self {
         Self {
@@ -216,19 +227,27 @@ impl Before {
     /// The account a finished sign-in of `account` is in; `None` when
     /// nothing tells, as after another change of the default account.
     fn holder(&self, account: &str, now: Option<&Snapshot>) -> Option<String> {
-        if !self.default.is_empty() && self.default != account {
-            return Some(account.to_string());
-        }
         let now = now?;
-        self.became_default(account, now).or_else(|| {
-            let last = now.last_switch.as_ref();
-            let since = now.global_history.iter();
-            let since = since.filter(|change| at_ms(change) > self.changed_at_ms);
-            // The default one still, or until somebody chose another.
-            let stayed = last == self.last_switch.as_ref()
-                || (last.is_some_and(|last| last["from"] == account) && since.count() < 2);
-            stayed.then(|| account.to_string())
-        })
+        if let Some(landed) = self.became_default(account, now) {
+            return Some(landed);
+        }
+        let since = now.global_history.iter();
+        let since: Vec<&Value> = since
+            .filter(|change| at_ms(change) > self.changed_at_ms)
+            .collect();
+        if !self.default.is_empty() && self.default != account {
+            // In its own folder, unless it was made the default before tmux
+            // placed the sign-in, which tmux does under its own gate: then
+            // it was on ~/.claude, and whoever signed in there has it.
+            let made_default =
+                now.global == account || since.iter().any(|change| change["account"] == account);
+            return (!made_default).then(|| account.to_string());
+        }
+        let last = now.last_switch.as_ref();
+        // The default one still, or until somebody chose another.
+        let stayed = same_switch(last, self.last_switch.as_ref())
+            || (last.is_some_and(|last| last["from"] == account) && since.len() < 2);
+        stayed.then(|| account.to_string())
     }
 
     /// The account that a sign-in on ~/.claude as another one made the
@@ -236,7 +255,8 @@ impl Before {
     fn became_default(&self, account: &str, now: &Snapshot) -> Option<String> {
         let last = now.last_switch.as_ref()?;
         let by_sign_in = matches!(last["reason"].as_str(), Some("login" | "login_new"));
-        (by_sign_in && last["from"] == account && self.last_switch.as_ref() != Some(last))
+        let new = !same_switch(self.last_switch.as_ref(), Some(last));
+        (by_sign_in && last["from"] == account && new)
             .then(|| last["to"].as_str().map(str::to_string))?
     }
 }
@@ -1085,8 +1105,8 @@ fn signed_in_somewhere(deps: &Deps, login_id: &str) {
         let Some(tracked) = book.sign_ins.get_mut(login_id) else {
             return;
         };
-        let message = "Signed in, but the default account changed meanwhile: look in the list \
-                       for the account that has it.";
+        let message = "Signed in, but the default account changed meanwhile, and which account \
+                       has the sign-in can't be told: look for it in the list.";
         let why = Problem {
             retry: RetryHint::None,
             ..problem("unreadable", message)
@@ -1659,6 +1679,86 @@ mod tests {
         assert!(hub.book().marked(mark()));
         drop(two);
         assert!(hub.book().marks.is_empty());
+    }
+
+    // Prevents: a sign-in told as its account's own when that account was
+    // made the default before tmux placed it, and it landed on another one;
+    // or a sign-in of the default account told as nobody's because tmux
+    // touched up the switch it knew of.
+    #[test]
+    fn a_sign_in_is_where_tmux_placed_it() {
+        let switch = |from: &str, to: &str, reason: &str, at_ms: u64| json!({ "from": from, "to": to, "reason": reason, "at_ms": at_ms });
+        let at = |global: &str, history: &[(&str, u64)], last: Value| -> Snapshot {
+            let history: Vec<Value> = history
+                .iter()
+                .map(|(account, at_ms)| json!({ "account": account, "at_ms": at_ms }))
+                .collect();
+            serde_json::from_value(
+                json!({ "accounts": [{ "id": "a" }, { "id": "b" }, { "id": "c" }],
+                "global": global, "global_history": history, "last_switch": last }),
+            )
+            .unwrap()
+        };
+        // `b` is the default when `a`'s sign-in starts.
+        let before = Before::of(&at("b", &[("a", 0), ("b", 1)], Value::Null), "a");
+        let holder = |now: &Snapshot| before.holder("a", Some(now));
+        let to_a = [("a", 0), ("b", 1), ("a", 2)];
+        for (now, holder_is) in [
+            // In its own folder.
+            (at("b", &[("a", 0), ("b", 1)], Value::Null), Some("a")),
+            (
+                at(
+                    "c",
+                    &[("a", 0), ("b", 1), ("c", 3)],
+                    switch("b", "c", "manual", 3),
+                ),
+                Some("a"),
+            ),
+            // Made the default meanwhile, then signed in as `c` on ~/.claude.
+            (
+                at(
+                    "c",
+                    &[("a", 0), ("b", 1), ("a", 2), ("c", 3)],
+                    switch("a", "c", "login", 3),
+                ),
+                Some("c"),
+            ),
+            // The same, and then somebody chose `b`: nothing tells.
+            (
+                at(
+                    "b",
+                    &[("a", 0), ("b", 1), ("a", 2), ("c", 3), ("b", 4)],
+                    switch("c", "b", "manual", 4),
+                ),
+                None,
+            ),
+            // Made the default, and still the default: it may be on either.
+            (at("a", &to_a, switch("b", "a", "manual", 2)), None),
+        ] {
+            assert_eq!(
+                holder(&now).as_deref(),
+                holder_is,
+                "{:?}",
+                now.global_history
+            );
+        }
+        assert_eq!(before.holder("a", None), None);
+
+        // The default account's own, with the switch tmux knew of touched up
+        // since: choosing that account again clears `back_at_ms`.
+        let mut earlier = switch("a", "b", "login", 1);
+        earlier["back_at_ms"] = json!(9);
+        let before = Before::of(&at("b", &[("a", 0), ("b", 1)], earlier.clone()), "b");
+        let mut touched = earlier.clone();
+        touched["back_at_ms"] = Value::Null;
+        touched["sessions_error"] = json!("listing failed");
+        let now = at("b", &[("a", 0), ("b", 1)], touched.clone());
+        assert_eq!(before.holder("b", Some(&now)).as_deref(), Some("b"));
+        // A sign-in of `a` that tmux's old switch from `a` doesn't place.
+        let before = Before::of(&at("b", &[("a", 0), ("b", 1)], earlier), "a");
+        assert_eq!(before.became_default("a", &now), None);
+        assert!(same_switch(None, None));
+        assert!(!same_switch(Some(&touched), None));
     }
 
     fn snapshot(accounts: Value, last_switch: Value) -> Snapshot {

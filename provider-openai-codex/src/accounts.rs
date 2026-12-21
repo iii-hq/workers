@@ -57,8 +57,9 @@ pub struct Codex {
     rollouts: Arc<Mutex<HashMap<String, Rollouts>>>,
     /// When a turn last tried to have an account's sign-in renewed behind it.
     tried: Mutex<HashMap<String, Instant>>,
-    /// How long its CLI has to renew a sign-in.
+    /// How long its CLI has to renew a sign-in, and to go once the worker stops.
     renew_within: Duration,
+    on_stop: Duration,
     /// What a process of the CLI is called, at least at its beginning.
     named: &'static str,
 }
@@ -115,6 +116,7 @@ impl Codex {
             rollouts: Arc::default(),
             tried: Mutex::default(),
             renew_within: renew::WITHIN,
+            on_stop: renew::LAST_ON_STOP,
             named: "codex",
         }
     }
