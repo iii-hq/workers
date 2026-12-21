@@ -92,11 +92,17 @@ export function managedByIii(activity: Pick<ActivitySummary, 'management'> & { k
 }
 
 /** The capabilities a row offers as buttons, in the order the page shows them. */
-export const ROW_ACTIONS = ['pause', 'resume', 'stop', 'close', 'restart'] as const
+export const ROW_ACTIONS = ['run', 'pause', 'resume', 'stop', 'close', 'restart'] as const
 
 export function rowActions(activity: Pick<ActivitySummary, 'capabilities' | 'management'>): string[] {
   if (!managedByIii(activity)) return []
   return ROW_ACTIONS.filter((a) => activity.capabilities.includes(a))
+}
+
+/** The button of an action in the detail's footer: "Run now", "Stop…", "Pause". */
+export function actionButton(action: string): string {
+  if (action === 'run') return 'Run now'
+  return action === 'stop' || action === 'restart' ? `${actionWord(action)}…` : actionWord(action)
 }
 
 export function actionWord(action: string): string {

@@ -127,17 +127,17 @@ describe('a saved schedule of the cron (A20)', () => {
   const row = { noAgent: false, orphan: false }
   const menu = { orphan: false, fromCloud: false, noAgent: false }
 
-  it('offers Run now and Pause while it waits, and Pause and Stop in its menu and its detail', () => {
+  it('offers Run now in the row, in its menu and in its detail, beside Pause and Stop (D-36)', () => {
     expect(rowKindOf(waits, null)).toBe('schedule')
     expect(quickActions(waits, 'schedule', row).map((q) => q.id)).toEqual(['run_now', 'pause'])
-    expect(menuItems(waits, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'pause', 'stop', 'edit_schedule', 'ask'])
-    expect(rowActions(waits)).toEqual(['pause', 'stop'])
+    expect(menuItems(waits, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'run_now', 'pause', 'stop', 'edit_schedule', 'ask'])
+    expect(rowActions(waits)).toEqual(['run', 'pause', 'stop'])
   })
 
   it('offers Resume and Stop once paused, and nothing once it ended', () => {
     expect(quickActions(paused, 'schedule', row).map((q) => q.id)).toEqual(['resume', 'stop'])
-    expect(menuItems(paused, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'resume', 'stop', 'edit_schedule', 'ask'])
-    expect(rowActions(paused)).toEqual(['resume', 'stop'])
+    expect(menuItems(paused, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'run_now', 'resume', 'stop', 'edit_schedule', 'ask'])
+    expect(rowActions(paused)).toEqual(['run', 'resume', 'stop'])
     expect(quickActions(ended, 'schedule', row)).toEqual([])
     expect(rowActions(ended)).toEqual([])
   })

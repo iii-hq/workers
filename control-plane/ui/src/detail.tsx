@@ -33,13 +33,13 @@ import { Lens } from './lens'
 import { useDetail, useRelations } from './live'
 import { MessageBox } from './messagebox'
 import {
-  actionWord,
   fromCloud,
   glyphOf,
   impactCounts,
   managedByIii,
   pathOf,
   rowActions,
+  actionButton,
   toneOf,
 } from './model'
 import {
@@ -386,7 +386,7 @@ function DetailFooter({
     <footer className={`cp-ui-dt-foot ${narrow ? 'is-bar' : ''}`}>
       {actions.map((action) => (
         <Button key={action} size={size} variant="secondary" onClick={() => onPreview({ action, target: { activity_id: activity.id }, title: activity.name })}>
-          {action === 'stop' || action === 'restart' ? `${actionWord(action)}…` : actionWord(action)}
+          {actionButton(action)}
         </Button>
       ))}
       {orphan && (

@@ -291,7 +291,8 @@ export interface PreviewItem {
   name: string
   label?: string
   used_by?: string[]
-  effect?: string
+  /** What the action does to it beyond the verb: `deleted` on the Stop of a saved schedule. */
+  effect?: string | null
   why?: string
 }
 

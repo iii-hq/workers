@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { actionButton } from './model'
 import {
   blastLens,
   blastTag,
   blastTiles,
+  willWord,
+  deletesItem,
+  DELETES_SCHEDULE,
   bulkNote,
   confirmLabel,
   detailMood,
@@ -137,6 +141,27 @@ describe('the blast', () => {
     expect(isDestructive('pause')).toBe(false)
   })
 
+  it('says the verb of the action in the list, the tile and the row tag, not always stop (D-37)', () => {
+    expect(blastTiles(preview, 'run', null)[0]).toMatchObject({ word: 'Will run', hint: 'Starts a run now' })
+    expect(blastTiles(preview, 'pause', null)[0]).toMatchObject({ word: 'Will pause', hint: 'Nothing running' })
+    expect(blastTiles(preview, 'resume', null)[0].word).toBe('Will resume')
+    expect(blastTiles(preview, 'stop', null)[0].word).toBe('Will stop')
+    expect(willWord('restart')).toBe('Will restart')
+    expect(blastTag('stop', null, 'run').text).toBe('Will run')
+  })
+
+  it('says a saved schedule is deleted by Stop, from the machine or by the kind (D-37)', () => {
+    expect(deletesItem({ effect: 'deleted' }, 'stop', 'schedule')).toBe(true)
+    expect(deletesItem({ effect: null }, 'stop', 'schedule')).toBe(true)
+    expect(deletesItem({}, 'stop', 'schedule')).toBe(true)
+    expect(deletesItem({}, 'stop', 'shell.job')).toBe(false)
+    expect(deletesItem({}, 'pause', 'schedule')).toBe(false)
+    expect(deletesItem({ effect: 'other' }, 'stop', 'schedule')).toBe(false)
+    expect(DELETES_SCHEDULE).toBe('Deletes the saved schedule: it will not run again.')
+    expect(actionButton('run')).toBe('Run now')
+    expect(actionButton('stop')).toBe('Stop…')
+  })
+
   it('titles single and bulk previews', () => {
     expect(previewHeadline('stop', {}, 'Agent session')).toBe('Stop Agent session?')
     expect(previewHeadline('pause', { selector: 'background' }, 'x')).toBe('Pause background work?')
@@ -215,6 +240,12 @@ describe('a saved schedule in the detail (D-31, D-32, D-33)', () => {
     expect(mastNextRun(sched(), 0)).toBe('next run in 5 min')
     expect(mastNextRun(sched({ observed_state: 'paused' }), 0)).toBeNull()
     expect(mastNextRun(detail(), 0)).toBeNull()
+  })
+
+  it('reads "Scheduled · next run in" from the next_run_at that activities::get carries (D-32)', () => {
+    const got = sched({ created_at: -7 * 60000, next_run_at: 20 * 3600000 } as Partial<ActivityDetail>)
+    expect(mastWord(got)).toBe('Scheduled')
+    expect(mastNextRun(got, 0)).toBe('next run in 20 h')
   })
 
   it('opens the schedule an agent came from in this Console (D-33)', () => {
