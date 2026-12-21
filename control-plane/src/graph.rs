@@ -114,7 +114,12 @@ pub fn implied_relations(
 }
 
 /// Infrastructure kinds, which agents may always read (§5.2, D35).
-pub const INFRASTRUCTURE_KINDS: [&str; 2] = ["worker.instance", "process.listener"];
+pub const INFRASTRUCTURE_KINDS: [&str; 4] = [
+    "worker.instance",
+    "process.listener",
+    "process.outside",
+    "container",
+];
 
 #[cfg(test)]
 mod tests {

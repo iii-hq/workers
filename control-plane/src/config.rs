@@ -373,6 +373,43 @@ pub struct ResourceSettings {
     /// Where the day of the cost budgets starts, in minutes east of UTC.
     #[serde(default)]
     pub day_offset_minutes: i32,
+    /// When a process outside iii is shown as heavy (display only: nothing
+    /// acts on it).
+    #[serde(default)]
+    pub outside: OutsideSettings,
+}
+
+/// What makes a process outside iii "heavy", over the average of its last two
+/// samples. The control plane never acts on these numbers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideSettings {
+    /// Percent of one core.
+    #[serde(default = "outside_cpu")]
+    pub cpu_percent: f64,
+    /// Percent of the machine's memory.
+    #[serde(default = "outside_memory")]
+    pub memory_percent: f64,
+    /// At most this many rows, the heaviest first.
+    #[serde(default = "outside_rows")]
+    pub max_rows: u32,
+}
+fn outside_cpu() -> f64 {
+    50.0
+}
+fn outside_memory() -> f64 {
+    10.0
+}
+fn outside_rows() -> u32 {
+    10
+}
+impl Default for OutsideSettings {
+    fn default() -> Self {
+        Self {
+            cpu_percent: 50.0,
+            memory_percent: 10.0,
+            max_rows: 10,
+        }
+    }
 }
 fn listeners_shown() -> bool {
     true
@@ -390,6 +427,7 @@ impl Default for ResourceSettings {
             sample_interval_s: 30,
             sample_interval_observed_s: 5,
             day_offset_minutes: 0,
+            outside: OutsideSettings::default(),
         }
     }
 }
@@ -629,6 +667,20 @@ mod tests {
         )
         .unwrap();
         assert!(!off.resources.show_unmanaged_listeners);
+    }
+
+    /// A configuration stored before the heavy-process keys existed gets
+    /// their defaults.
+    #[test]
+    fn heavy_process_keys_default_when_missing() {
+        let old = PolicyConfig::from_json(
+            &json!({ "contract": 1, "resources": { "outside": { "max_rows": 3 } } }),
+        )
+        .unwrap();
+        assert_eq!(old.resources.outside.max_rows, 3);
+        assert_eq!(old.resources.outside.cpu_percent, 50.0);
+        assert_eq!(old.resources.outside.memory_percent, 10.0);
+        assert_eq!(PolicyConfig::default().resources.outside.max_rows, 10);
     }
 
     #[test]

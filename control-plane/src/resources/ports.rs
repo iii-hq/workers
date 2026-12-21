@@ -6,23 +6,22 @@
 //! provider `ports` shows the listeners nobody owns as observed activities
 //! they can adopt.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use iii_activity::{
-    ActivityRecord, EventOp, Health, KindManifest, Management, ObservedState, ProcessIdentity,
-    ProviderEvent, ProviderManifest, now_ms,
+    ActivityRecord, Health, KindManifest, Management, ObservedState, ProcessIdentity,
+    ProviderManifest, now_ms,
 };
 use rusqlite::{Connection, params};
-use serde_json::Value;
 
 use super::Listener;
+use super::feed::{self, Feed};
 use crate::ctx::Ctx;
-use crate::ingest;
-use crate::store::rows;
 
 pub const PROVIDER: &str = "ports";
 pub const KIND: &str = "process.listener";
+const CAPABILITIES: [&str; 2] = ["stop", "adopt"];
 
 /// The activity that owns `pid`: among those whose processes include it, the
 /// one with the fewest (the most specific: a job inside a session's tree
@@ -101,76 +100,56 @@ pub fn derive_relations(
 /// The internal provider of the listeners no activity owns. It feeds
 /// [`ingest::apply_event`] like the provider of a worker would.
 pub struct PortsProvider {
-    instance_id: String,
-    started_at: i64,
-    inner: Mutex<Inner>,
-}
-
-#[derive(Default)]
-struct Inner {
-    seq: u64,
-    registered: bool,
-    /// External ids written as running.
-    live: HashSet<String>,
+    feed: Feed,
+    /// External id to what was written as running.
+    live: Mutex<HashMap<String, Listener>>,
 }
 
 impl Default for PortsProvider {
     fn default() -> Self {
         Self {
-            instance_id: uuid::Uuid::new_v4().to_string(),
-            started_at: now_ms(),
-            inner: Mutex::new(Inner::default()),
+            feed: Feed::new(PROVIDER, Self::manifest()),
+            live: Mutex::new(HashMap::new()),
         }
     }
 }
 
 impl PortsProvider {
     pub fn manifest() -> ProviderManifest {
-        ProviderManifest::new(PROVIDER, env!("CARGO_PKG_VERSION"))
-            .kind(KindManifest::new(KIND, "Listening port").with_process())
+        ProviderManifest::new(PROVIDER, env!("CARGO_PKG_VERSION")).kind(
+            KindManifest::new(KIND, "Listening port")
+                .with_process()
+                .capabilities(CAPABILITIES)
+                .attributes(["port", "name", "cwd"]),
+        )
     }
 
-    fn register(&self, ctx: &Ctx) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.registered {
-            return;
-        }
-        let manifest = serde_json::to_value(Self::manifest()).unwrap_or(Value::Null);
-        let _ = ctx.store.with_tx(|conn| {
-            let mut rec = rows::provider_get(conn, "default", PROVIDER)?.unwrap_or_else(|| {
-                ingest::provider_rec("default", PROVIDER, None, manifest.clone())
-            });
-            rec.manifest = Some(manifest.clone());
-            rec.status = "connected".into();
-            rec.instance_id = self.instance_id.clone();
-            rec.instance_started_at = self.started_at;
-            rec.last_seq = 0;
-            rec.error = None;
-            rows::provider_put(conn, &rec)
-        });
-        inner.registered = true;
-    }
-
-    fn record(listener: &Listener, running: bool) -> ActivityRecord {
+    fn record(listener: &Listener, running: bool, project: Option<String>) -> ActivityRecord {
         let external_id = external_id(listener);
-        let mut record = ActivityRecord::new(
-            "default",
-            PROVIDER,
-            KIND,
-            &external_id,
-            format!("Port {}", listener.port),
-        );
+        let name = match &listener.name {
+            Some(name) => format!("{name} \u{b7} :{}", listener.port),
+            None => format!("Port {}", listener.port),
+        };
+        let mut record = ActivityRecord::new("default", PROVIDER, KIND, &external_id, name);
         record.label = "Listening port".into();
         record.management = Management::Observed;
-        record.capabilities = vec!["adopt".into()];
+        // Stopping a program does not need adopting it first.
+        record.capabilities = CAPABILITIES.map(str::to_owned).to_vec();
         record.process = Some(ProcessIdentity {
             pid: listener.pid,
             start_time: listener.start_time,
             pgid: None,
         });
+        record.context.project_id = project;
         record
             .attributes
             .insert("port".into(), listener.port.into());
+        if let Some(name) = &listener.name {
+            record.attributes.insert("name".into(), name.clone().into());
+        }
+        if let Some(cwd) = &listener.cwd {
+            record.attributes.insert("cwd".into(), cwd.clone().into());
+        }
         if running {
             record.observed_state = ObservedState::Running;
             record.health = Health::Healthy;
@@ -186,98 +165,33 @@ impl PortsProvider {
     /// Shows `unowned` as activities and ends the ones that closed. Returns
     /// how many records were written.
     pub async fn refresh(&self, ctx: &Ctx, unowned: &[Listener]) -> usize {
-        if unowned.is_empty() && !self.has_live() {
+        let before = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if unowned.is_empty() && before.is_empty() {
             return 0;
         }
-        self.register(ctx);
         let mut records = Vec::new();
-        let mut now_live = HashSet::new();
+        let mut now_live = HashMap::new();
         for listener in unowned {
             let id = external_id(listener);
-            if now_live.insert(id.clone()) && !self.is_live(&id) {
-                records.push(Self::record(listener, true));
-            }
-        }
-        let gone: Vec<String> = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .live
-            .iter()
-            .filter(|id| !now_live.contains(*id))
-            .cloned()
-            .collect();
-        for id in &gone {
-            if let Some(listener) = parse_external_id(id) {
-                records.push(Self::record(&listener, false));
-            }
-        }
-        {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.live = now_live;
-        }
-        let mut written = 0;
-        for mut record in records {
-            let seq = {
-                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                inner.seq += 1;
-                inner.seq
-            };
-            record.revision = seq;
-            record.instance_id = self.instance_id.clone();
-            let event = ProviderEvent {
-                instance_id: self.instance_id.clone(),
-                instance_started_at: self.started_at,
-                seq,
-                at: now_ms(),
-                op: EventOp::Upsert,
-                activity: Some(record),
-                attention: None,
-                attention_id: None,
-            };
-            if let Ok(applied) =
-                ingest::apply_event(&ctx.store, "default", PROVIDER, &event, now_ms())
+            if now_live.insert(id.clone(), listener.clone()).is_none() && !before.contains_key(&id)
             {
-                written += applied.changed;
-                ctx.send(applied.emits).await;
+                let project = feed::project_of(ctx, listener.cwd.as_deref()).await;
+                records.push(Self::record(listener, true, project));
             }
         }
-        written
-    }
-
-    fn has_live(&self) -> bool {
-        !self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .live
-            .is_empty()
-    }
-
-    fn is_live(&self, id: &str) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .live
-            .contains(id)
+        for (id, listener) in &before {
+            if !now_live.contains_key(id) {
+                records.push(Self::record(listener, false, None));
+            }
+        }
+        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = now_live;
+        self.feed.publish(ctx, records).await
     }
 }
 
 /// `port:pid:start_time`: the same listener, the same id.
 fn external_id(listener: &Listener) -> String {
     format!("{}:{}:{}", listener.port, listener.pid, listener.start_time)
-}
-
-fn parse_external_id(id: &str) -> Option<Listener> {
-    let mut parts = id.split(':');
-    Some(Listener {
-        protocol: "tcp".into(),
-        address: String::new(),
-        port: parts.next()?.parse().ok()?,
-        pid: parts.next()?.parse().ok()?,
-        start_time: parts.next()?.parse().ok()?,
-        activity_id: None,
-    })
 }
 
 #[cfg(test)]
@@ -292,6 +206,8 @@ mod tests {
             port,
             pid,
             start_time: 1,
+            name: Some("node".into()),
+            cwd: None,
             activity_id: owner.map(str::to_owned),
         }
     }
@@ -350,12 +266,21 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_is_named_by_port_pid_and_start() {
-        let found = parse_external_id(&external_id(&listener(3000, 7, None))).unwrap();
-        assert_eq!((found.port, found.pid, found.start_time), (3000, 7, 1));
-        let record = PortsProvider::record(&found, true);
+    fn a_port_is_named_by_its_program_and_can_be_stopped_without_adopting() {
+        let mut found = listener(3000, 7, None);
+        found.cwd = Some("/work/app".into());
+        let record = PortsProvider::record(&found, true, Some("p".into()));
+        assert_eq!(record.name, "node \u{b7} :3000");
+        assert_eq!(record.external_id, "3000:7:1");
         assert_eq!(record.management, Management::Observed);
-        assert_eq!(record.capabilities, vec!["adopt"]);
+        assert_eq!(record.capabilities, vec!["stop", "adopt"]);
         assert_eq!(record.process.unwrap().pid, 7);
+        assert_eq!(record.context.project_id.as_deref(), Some("p"));
+        assert_eq!(record.attributes["port"], 3000);
+        assert_eq!(record.attributes["name"], "node");
+        assert_eq!(record.attributes["cwd"], "/work/app");
+        // The system could not read the name: the port alone says what it is.
+        found.name = None;
+        assert_eq!(PortsProvider::record(&found, true, None).name, "Port 3000");
     }
 }

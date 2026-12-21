@@ -12,6 +12,7 @@ use iii_sdk::CallRequest;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+use super::outside::{self, TopProc};
 use super::{Listener, Machine, SystemWorker, metrics, ports};
 use crate::config::{self, ResourceSettings};
 use crate::ctx::Ctx;
@@ -36,6 +37,9 @@ pub struct Need {
     pub memory_budget: bool,
     /// The person asked to list the listeners nobody owns.
     pub listeners: bool,
+    /// The heavy processes and the containers outside iii, which are always
+    /// shown: there is no switch for them.
+    pub outside: bool,
 }
 
 /// Seconds between ticks, or `None` for no sampling at all (nothing runs and
@@ -43,7 +47,7 @@ pub struct Need {
 pub fn interval(need: &Need, settings: &ResourceSettings) -> Option<u32> {
     if need.observed {
         Some(settings.sample_interval_observed_s.max(1))
-    } else if need.process_activity || need.memory_budget || need.listeners {
+    } else if need.process_activity || need.memory_budget || need.listeners || need.outside {
         Some(settings.sample_interval_s.max(1))
     } else {
         None
@@ -72,6 +76,7 @@ fn need(ctx: &Ctx, observed: bool, settings: &ResourceSettings) -> Need {
                 .values()
                 .any(|p| p.max_memory_bytes.is_some()),
         listeners: settings.show_unmanaged_listeners,
+        outside: true,
     }
 }
 
@@ -228,6 +233,9 @@ pub struct Parsed {
     pub samples: Vec<ProcSample>,
     /// `None` where the machine cannot list them (or they were not asked).
     pub listeners: Option<Vec<Listener>>,
+    /// The heaviest processes outside the activities' trees; empty when the
+    /// system did not answer `top`.
+    pub top: Vec<TopProc>,
 }
 
 /// Reads an answer of `system::processes::usage`, tolerating fields it does
@@ -270,11 +278,35 @@ pub fn parse(answer: &Value, now: i64) -> Parsed {
                     port: u16::try_from(l["port"].as_u64()?).ok()?,
                     pid: u32::try_from(l["pid"].as_u64()?).ok()?,
                     start_time: l["start_time"].as_u64().unwrap_or(0),
+                    name: l["name"].as_str().map(str::to_owned),
+                    cwd: l["cwd"].as_str().map(str::to_owned),
                     activity_id: None,
                 })
             })
             .collect()
     });
+    let top = answer["top"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|p| {
+                    Some(TopProc {
+                        pid: u32::try_from(p["pid"].as_u64()?).ok()?,
+                        start_time: p["start_time"].as_u64().unwrap_or(0),
+                        ppid: p["ppid"]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .unwrap_or(0),
+                        name: p["name"].as_str()?.to_owned(),
+                        cpu_percent: p["cpu_percent"].as_f64().unwrap_or(0.0),
+                        rss_bytes: p["rss_bytes"].as_u64().unwrap_or(0),
+                        cwd: p["cwd"].as_str().map(str::to_owned),
+                        in_container: p["container"].is_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Parsed {
         machine: Machine {
             cpu_percent: machine["cpu_percent"].as_f64(),
@@ -289,6 +321,7 @@ pub fn parse(answer: &Value, now: i64) -> Parsed {
         },
         samples,
         listeners,
+        top,
     }
 }
 
@@ -432,6 +465,8 @@ pub async fn tick(ctx: &Arc<Ctx>, observed: bool) {
             "key": t.key, "pid": t.process.pid, "start_time": t.process.start_time,
         })).collect::<Vec<_>>(),
         "ports": want_ports,
+        // The heavy processes come in the same call.
+        "top": outside::ASKED,
     });
     let answer = match call(ctx, USAGE_FN, payload).await {
         Ok(answer) => answer,
@@ -481,6 +516,16 @@ pub async fn tick(ctx: &Arc<Ctx>, observed: bool) {
     } else {
         ctx.resources.ports.refresh(ctx, &[]).await;
     }
+    ctx.resources
+        .processes
+        .refresh(
+            ctx,
+            &parsed.top,
+            parsed.machine.memory_total,
+            &settings.outside,
+        )
+        .await;
+    ctx.resources.containers.refresh(ctx).await;
     ctx.send(vec![Emit {
         function: SAMPLED,
         payload: json!(SampledEvent { at: now }),
@@ -577,6 +622,38 @@ mod tests {
             ..none
         };
         assert_eq!(interval(&by_default, &s), Some(30));
+        // The heavy processes and the containers have no switch: they alone
+        // keep the idle pace.
+        let outside = Need {
+            outside: true,
+            ..none
+        };
+        assert_eq!(interval(&outside, &s), Some(30));
+    }
+
+    #[test]
+    fn the_listener_names_and_the_heaviest_processes_are_read() {
+        let answer = json!({
+            "machine": {}, "samples": [],
+            "listeners": [{ "protocol": "tcp", "address": "127.0.0.1", "port": 3000, "pid": 7,
+                            "start_time": 9, "name": "node", "cwd": "/work/app" }],
+            "top": [
+                { "pid": 8, "start_time": 10, "ppid": 1, "name": "ffmpeg", "cpu_percent": 120.5,
+                  "rss_bytes": 4096, "cwd": "/work/video" },
+                { "pid": 9, "start_time": 11, "ppid": 8, "name": "postgres", "cpu_percent": 1.0,
+                  "rss_bytes": 1, "container": "6829e3056f35" },
+            ],
+        });
+        let parsed = parse(&answer, 1);
+        let listener = &parsed.listeners.unwrap()[0];
+        assert_eq!(listener.name.as_deref(), Some("node"));
+        assert_eq!(listener.cwd.as_deref(), Some("/work/app"));
+        assert_eq!(parsed.top.len(), 2);
+        assert_eq!(parsed.top[0].name, "ffmpeg");
+        assert_eq!(parsed.top[0].cwd.as_deref(), Some("/work/video"));
+        assert!(!parsed.top[0].in_container);
+        assert!(parsed.top[1].in_container);
+        assert!(parse(&json!({}), 1).top.is_empty());
     }
 
     #[test]
