@@ -2663,13 +2663,17 @@ impl Sessions {
         let cfg = self.config.load_full();
         // The setting, or the mode the provider answered for, may have changed
         // while it was asked: this launch is then the browser's own Chromium.
-        let provided = provided.filter(|prepared| {
-            cfg.engine == BrowserEngine::Chromium
+        let provided = provided.and_then(|prepared| {
+            let still = cfg.engine == BrowserEngine::Chromium
                 && cfg
                     .chromium_provider
                     .as_ref()
                     .is_some_and(|provider| provider.worker == prepared.launch.worker)
-                && headful.map(|headful| !headful).unwrap_or(cfg.headless) == asked_headless
+                && headful.map(|headful| !headful).unwrap_or(cfg.headless) == asked_headless;
+            if !still {
+                crate::chromium::provider::note_not_used(&prepared);
+            }
+            still.then_some(prepared)
         });
         let frame_density = match cfg.engine {
             BrowserEngine::Chromium => cfg.frame_density(),

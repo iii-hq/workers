@@ -29,7 +29,8 @@ pub use reply::{
     parse_reply,
 };
 pub use status::{
-    Prepared, ProviderState, ProviderStatus, latest, note_launch_failed, note_launched, prepare,
+    Prepared, ProviderState, ProviderStatus, latest, note_launch_failed, note_launched,
+    note_not_used, prepare,
 };
 
 use std::future::Future;

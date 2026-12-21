@@ -203,6 +203,28 @@ pub fn note_launched(prepared: &Prepared) {
     });
 }
 
+/// `prepared` was not used: the browser's settings (the provider, or the
+/// mode it was asked for) changed while it was asked, so this launch is the
+/// browser's own Chromium.
+pub fn note_not_used(prepared: &Prepared) {
+    tracing::info!(
+        worker = %prepared.launch.worker,
+        build = %prepared.launch.build.id,
+        code = "settings_changed",
+        "the browser's settings changed while the provider was asked; launching the browser's own Chromium"
+    );
+    record(&prepared.launch.worker, ProviderState::Failed, |s| {
+        s.build = Some(prepared.launch.build.id.clone());
+        s.path = Some(prepared.executable.display().to_string());
+        s.code = Some("settings_changed".to_string());
+        s.detail = Some(
+            "the browser's settings changed while the provider was asked; this launch is the \
+             browser's own Chromium"
+                .to_string(),
+        );
+    });
+}
+
 /// `prepared`'s build did not start; the browser's own Chromium is tried.
 /// Its stderr is not repeated: it may echo what the provider passed it.
 pub fn note_launch_failed(prepared: &Prepared, exit_code: Option<i32>) {

@@ -603,7 +603,8 @@ pub fn extract_zip(
     }
     // Each link again from where it really is, now that every entry is out:
     // an earlier link can move a later one's folder, and a chain of links can
-    // climb out though each looks inside from its archive path.
+    // climb out though each looks inside from its archive path. Followed to
+    // its end, it must lead to something inside.
     for (out, rel) in links {
         let target = std::fs::read_link(&out)
             .map_err(|e| format!("cannot read link {}: {e}", out.display()))?;
@@ -611,12 +612,10 @@ pub fn extract_zip(
             .parent()
             .and_then(|folder| folder.canonicalize().ok())
             .is_some_and(|folder| resolves_inside(&folder, &target, &root));
-        let leads_out = out
-            .canonicalize()
-            .is_ok_and(|real| !real.starts_with(&root));
-        if !from_real || leads_out {
+        let leads_inside = out.canonicalize().is_ok_and(|real| real.starts_with(&root));
+        if !from_real || !leads_inside {
             return Err(format!(
-                "refusing a link that leaves the archive: {} -> {}",
+                "refusing a link that leaves the archive or leads nowhere: {} -> {}",
                 rel.display(),
                 target.display()
             ));
@@ -1127,13 +1126,17 @@ mod tests {
         });
         let err = extract_zip(&moved, &dir.join("out-moved"), |_, _| {}).unwrap_err();
         assert!(err.contains("leaves the archive"), "{err}");
-        // `d/x` is the root, so `x/..` from `d` is the root's parent.
-        let chain = zip_of("chain.zip", &|w| {
-            w.add_symlink("d/x", "..", opts).unwrap();
-            w.add_symlink("d/l", "x/../q", opts).unwrap();
-        });
-        let err = extract_zip(&chain, &dir.join("out-chain"), |_, _| {}).unwrap_err();
-        assert!(err.contains("leaves the archive"), "{err}");
+        // `d/x` is the root, so `x/..` from `d` is the root's parent: out,
+        // whether or not anything is there.
+        for (name, target) in [("chain.zip", "x/../q"), ("nowhere.zip", "x/../missing")] {
+            let chain = zip_of(name, &|w| {
+                w.add_symlink("d/x", "..", opts).unwrap();
+                w.add_symlink("d/l", target, opts).unwrap();
+            });
+            let out = dir.join(format!("out-{name}"));
+            let err = extract_zip(&chain, &out, |_, _| {}).unwrap_err();
+            assert!(err.contains("leaves the archive"), "{err}");
+        }
         // A link to a sibling, before or after its target, stays.
         let fine = zip_of("fine.zip", &|w| {
             w.add_symlink("v/current", "1", opts).unwrap();

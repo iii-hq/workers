@@ -246,7 +246,7 @@ worker answers:
   or `zip`; one top-level folder is taken as its root) is unpacked into
   `<cache root>/provided/<worker>/<id>/` by one rename, every link in it
   must lead inside it (followed through other links), and it is reused while `.provided.json` there names
-  the same hash. `current` and `previous` name the last two builds
+  the same hash and executable. `current` and `previous` name the last two builds
   installed or reused; on Linux, older builds are removed unless a process
   still runs them. A launch waits up to two minutes for a download (so the
   first tab after a new build can take that long on top of `timeout_ms`);
@@ -267,7 +267,8 @@ worker answers:
   `--profile-directory`, `--password-store`, `--use-mock-keychain`,
   `--no-sandbox` and the other sandbox switches, `--proxy-server`,
   `--load-extension`, `--headless`, ...), and those the browser sets itself
-  (`--window-size`, `--force-device-scale-factor`, ...), are refused: a
+  (`--window-size`, `--force-device-scale-factor`, ...), are refused, as is
+  `NetworkServiceSandbox` in `--disable-features`: a
   guard against a provider unsettling what the browser owns, not a sandbox
   for the build, which is code the provider chose.
 - **`args.drop`** names switches chromiumoxide adds by default
@@ -293,13 +294,15 @@ rules above, a download that does not match or is still running, or a build
 that does not start), the browser launches its own Chromium exactly as
 without the setting, and a provided build that aborts for want of a sandbox
 does not turn the sandbox off for the browser's own Chromium. The profile is
-shared, though: a provided build newer than the browser's own Chromium may
-upgrade it in a way the older one cannot read back (Chromium's usual
-profile-downgrade limit).
+shared, though: a provided build on another Chromium version than the
+browser's own means every switch between the two opens a profile the other
+version last wrote, and the newer one may upgrade it in a way the older one
+cannot read back (Chromium's usual profile-downgrade limit).
 `browser::chromium::status` reports the provider's part in the latest
 launch as `provider`: `state` (`unasked`, `asking`, `installing`, `ready`,
 `launched` or `failed`), `build`, `path`, and for a failure a fixed `code`
-with the browser's own `detail` (and `exit_code` for `launch_failed`).
+with the browser's own `detail` (and `exit_code` for `launch_failed`;
+`settings_changed` when the settings changed while the provider was asked).
 Scrapling's browser tiers never ask the provider.
 
 ### Engines

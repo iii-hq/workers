@@ -93,6 +93,10 @@ const LIST_SWITCHES: &[&str] = &[
     "enable-features",
 ];
 
+/// Features a provider may not name in a list switch (`switch`, `feature`):
+/// they take apart a sandbox the browser relies on.
+const RESERVED_FEATURES: &[(&str, &str)] = &[("disable-features", "NetworkServiceSandbox")];
+
 /// Environment variables a provider may not set: the dynamic loader's and
 /// C library's, and those that move traffic or log TLS keys. Compared
 /// without regard to case.
@@ -443,6 +447,22 @@ fn check_switch(arg: &str) -> Result<Switch, Refusal> {
             format!("args.add may not set --{name}, which the browser owns"),
         ));
     }
+    // A feature is the part of an item before its trial (`<`) or its
+    // parameters (`:`).
+    let reserved = value.as_deref().and_then(|value| {
+        value
+            .split(',')
+            .map(|item| item.split(['<', ':']).next().unwrap_or_default().trim())
+            .find(|feature| RESERVED_FEATURES.contains(&(name, *feature)))
+    });
+    if let Some(feature) = reserved {
+        return Err(invalid(
+            "args",
+            format!(
+                "args.add may not name {feature} in --{name}, which the browser keeps as it is"
+            ),
+        ));
+    }
     Ok(Switch {
         name: name.to_string(),
         value,
@@ -684,6 +704,9 @@ pub(super) mod tests {
             "--allowlisted-extension-id=abc",
             "--force-fieldtrials=Trial/Group",
             "--x\n--no-sandbox",
+            "--disable-features=NetworkServiceSandbox",
+            "--disable-features=A, NetworkServiceSandbox<Trial",
+            "--disable-features=B,NetworkServiceSandbox:p/v",
         ] {
             let mut reply = good_reply();
             reply["args"]["add"] = json!([bad]);
