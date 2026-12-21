@@ -516,6 +516,8 @@ pub struct RawPane {
     pub dead: bool,
     /// `@iii_claude_account`: `global` or an account id (agent-accounts D4).
     pub claude_mark: String,
+    /// `@iii_account_from`: `window` or `project:<id>`.
+    pub from_mark: String,
     /// `@iii_skip_permissions` is `1`.
     pub skip_mark: bool,
     /// `@iii_claude_pending`: the account the pane moves to after its turn.
@@ -600,6 +602,7 @@ pub fn list_all_args() -> Vec<String> {
             // User options read through the pane: its own from tmux 3.0, its
             // window's before (agent-accounts D4).
             "#{@iii_claude_account}",
+            "#{@iii_account_from}",
             "#{@iii_skip_permissions}",
             "#{@iii_claude_pending}",
             "#{pane_title}",
@@ -675,8 +678,8 @@ pub fn parse_list_all(output: &str) -> RawSnapshot {
                 }
             }
             Some('P') => {
-                let f: Vec<&str> = rest.splitn(15, SEP).collect();
-                if f.len() == 15 {
+                let f: Vec<&str> = rest.splitn(16, SEP).collect();
+                if f.len() == 16 {
                     snapshot.panes.push(RawPane {
                         session_id: f[0].to_string(),
                         window_id: f[1].to_string(),
@@ -690,9 +693,10 @@ pub fn parse_list_all(output: &str) -> RawSnapshot {
                         command: f[9].to_string(),
                         cwd: f[10].to_string(),
                         claude_mark: f[11].trim().to_string(),
-                        skip_mark: flag(f[12]),
-                        pending_mark: f[13].trim().to_string(),
-                        title: f[14].to_string(),
+                        from_mark: f[12].trim().to_string(),
+                        skip_mark: flag(f[13]),
+                        pending_mark: f[14].trim().to_string(),
+                        title: f[15].to_string(),
                     });
                 }
             }
@@ -826,6 +830,15 @@ pub fn format_literal(text: &str) -> String {
     text.replace('#', "##")
 }
 
+/// `text` as one argument of a command: tmux takes a `;` at the end of an
+/// argument for the end of the command, and `\\;` there for the text `;`.
+pub fn arg_literal(text: &str) -> String {
+    match text.strip_suffix(';') {
+        Some(text) => format!("{text}\\;"),
+        None => text.to_string(),
+    }
+}
+
 /// Expand `~/`, require an absolute existing directory.
 pub fn resolve_cwd(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
@@ -925,6 +938,7 @@ mod tests {
                     "claude",
                     "/home/u/ação",
                     "personal",
+                    "project:acme-api",
                     "1",
                     "",
                     "✳ Tarefa: a\u{1f}b",
@@ -948,10 +962,11 @@ mod tests {
         assert_eq!(
             (
                 pane.claude_mark.as_str(),
+                pane.from_mark.as_str(),
                 pane.skip_mark,
                 pane.pending_mark.as_str()
             ),
-            ("personal", true, "")
+            ("personal", "project:acme-api", true, "")
         );
         assert_eq!(
             pane.title, "✳ Tarefa: a\u{1f}b",
@@ -984,6 +999,7 @@ mod tests {
                     "",
                     "",
                     "",
+                    "",
                     "a\\b",
                 ],
             ),
@@ -1001,6 +1017,13 @@ mod tests {
         let raw = format!("$1{SEP}a\\037b");
         assert_eq!(unescape_separators(&raw), raw, "a raw separator wins");
         assert_eq!(unescape_separators("plain"), "plain");
+    }
+
+    #[test]
+    fn a_semicolon_at_the_end_is_text() {
+        assert_eq!(arg_literal("/w/a;b"), "/w/a;b");
+        assert_eq!(arg_literal("/w/a;"), "/w/a\\;");
+        assert_eq!(arg_literal("/w/a\\;"), "/w/a\\\\;");
     }
 
     #[test]

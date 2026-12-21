@@ -743,6 +743,7 @@ pub async fn after_login(
             tmux,
             &pane.pane_id,
             super::GLOBAL,
+            None,
             pane.info.skip_permissions,
             None,
         )
@@ -1181,7 +1182,16 @@ pub async fn switch_locked(
     let mut waiting = Vec::new();
     for pane in after_turn {
         let id = pane.pane_id.clone();
-        match moves::set_marks(tmux, &id, &from, pane.info.skip_permissions, Some(&from)).await {
+        match moves::set_marks(
+            tmux,
+            &id,
+            &from,
+            None,
+            pane.info.skip_permissions,
+            Some(&from),
+        )
+        .await
+        {
             Ok(()) => {
                 accounts.note_waiting(&id, pane.claude_pid);
                 waiting.push(id);
@@ -1195,7 +1205,16 @@ pub async fn switch_locked(
         let note = format!(
             "{from_name} is no longer global and this Claude Code could not be moved to its folder ({why}); it follows the global account ({to_name}) now."
         );
-        match moves::set_marks(tmux, &id, super::GLOBAL, pane.info.skip_permissions, None).await {
+        match moves::set_marks(
+            tmux,
+            &id,
+            super::GLOBAL,
+            None,
+            pane.info.skip_permissions,
+            None,
+        )
+        .await
+        {
             Ok(()) => {
                 accounts.forget_waiting(&id);
                 accounts.note_move_error(&id, &note);
@@ -1254,7 +1273,7 @@ async fn restart(
             return false;
         }
     };
-    match stopped.start(tmux, &command, Some(account)).await {
+    match stopped.start(tmux, &command, Some(account), None).await {
         Ok(()) => {
             match shared {
                 Ok(_) => accounts.clear_move_error(&id),
@@ -1549,7 +1568,16 @@ pub async fn migrate_tmux(tmux: &Tmux, accounts: &Accounts, panes: &HashMap<Stri
         if pane.marks_shared {
             continue;
         }
-        match moves::set_marks(tmux, &pane.pane_id, id, pane.info.skip_permissions, None).await {
+        match moves::set_marks(
+            tmux,
+            &pane.pane_id,
+            id,
+            None,
+            pane.info.skip_permissions,
+            None,
+        )
+        .await
+        {
             Ok(()) => {
                 tracing::info!(pane = %pane.pane_id, account = %id, "pinned where 0.3.0 left it")
             }
@@ -2048,6 +2076,8 @@ mod tests {
                 account: Some("personal".into()),
                 config_dir: None,
                 follow: Follow::Manual,
+                pinned_by: None,
+                project_id: None,
                 pending: None,
                 skip_permissions: false,
                 session_id: Some("s1".into()),

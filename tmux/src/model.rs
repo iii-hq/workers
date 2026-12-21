@@ -370,6 +370,17 @@ pub enum Follow {
     Manual,
 }
 
+/// Who pinned a pane to its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PinnedBy {
+    /// Someone chose the account for this window.
+    Window,
+    /// The project its folder is in was pinned to the account when the
+    /// window was opened.
+    Project,
+}
+
 /// The Claude Code account of one pane (agent-accounts D4, D5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneClaude {
@@ -385,6 +396,12 @@ pub struct PaneClaude {
     pub config_dir: Option<String>,
     /// `global`, `pinned` or `manual`.
     pub follow: Follow,
+    /// With `follow: pinned`: who pinned it, `window` (someone chose the account for this window) or `project` (the project its folder is in was pinned to the account when the window was opened). Changing the project's pin later doesn't move the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<PinnedBy>,
+    /// With `pinned_by: project`: the project's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// The account the pane moves to when its turn ends (`global`: the slot).
     #[serde(default)]
     pub pending: Option<String>,

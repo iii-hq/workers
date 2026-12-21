@@ -27,6 +27,7 @@ pub mod oauth;
 pub mod outside;
 pub mod panes;
 pub mod paths;
+pub mod project;
 pub mod registry;
 pub mod renew;
 pub mod rules;

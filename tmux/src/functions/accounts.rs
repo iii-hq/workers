@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Ctx, EmptyInput, EmptyOutput, FunctionSpec, register_fn, spec};
 use crate::accounts::launch::Launch;
+use crate::accounts::panes::PinnedFrom;
+use crate::accounts::project::{self, ProjectPin};
 use crate::accounts::{GLOBAL, tmux_env};
 use crate::model::{
     ClaudeAccount, ClaudeSnapshot, LoginBrowser, RulesMode, SwitchRules, Threshold,
@@ -143,9 +145,12 @@ pub struct RemoveAccountInput {
 /// `claude` on tmux::windows::create and tmux::sessions::create.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ClaudeLaunchInput {
-    /// `global` (the default: it runs on the global account and moves when that changes) or an account id (pinned to it).
+    /// `global` (the default) or an account id (pinned to it). With `global`, in the folder of a project pinned to an account, the pane is pinned to that account; anywhere else it runs on the global account and moves when that changes.
     #[serde(default = "global_account")]
     pub account: String,
+    /// With `account: global`: the global account even in the folder of a project pinned to another one (default false).
+    #[serde(default)]
+    pub over_project: bool,
     /// Start it with --dangerously-skip-permissions (default false). Refused when the host runs as root.
     #[serde(default)]
     pub skip_permissions: bool,
@@ -155,14 +160,73 @@ fn global_account() -> String {
     GLOBAL.to_string()
 }
 
-/// The launch `claude` asks for; never together with `command`. It comes
-/// with the swap gate, held until Claude Code has started
-/// ([`create_with_claude`]): a switch would move the sign-in out of the
-/// folder it starts on.
+/// The account a call asks for a pane.
+pub(super) enum Chosen {
+    /// This one, for this window.
+    Account(String),
+    Global,
+    /// The one the folder's project pins: nobody chose.
+    Project(ProjectPin),
+}
+
+impl Chosen {
+    /// For `account` (`global` or an id) as the call gave it and the pane's
+    /// `folder`. The harness is asked before the swap gate is taken: it may
+    /// read tmux's accounts to answer, and no switch has to wait for it.
+    /// `kept` says what does not happen without its answer.
+    pub(super) async fn of(
+        ctx: &Ctx,
+        account: &str,
+        over_project: bool,
+        folder: &str,
+        kept: &str,
+    ) -> Result<Self, String> {
+        let account = account.trim();
+        if account != GLOBAL {
+            return Ok(Self::Account(account.to_string()));
+        }
+        if over_project {
+            return Ok(Self::Global);
+        }
+        match ctx.projects.pin_of(folder).await {
+            Ok(Some(pin)) => Ok(Self::Project(pin)),
+            Ok(None) => Ok(Self::Global),
+            Err(error) => {
+                tracing::warn!(%error, "{} did not say which account a folder uses", project::RESOLVE);
+                Err(project::unavailable(kept))
+            }
+        }
+    }
+
+    /// The account, `global` or an id, and who pins it. A project's account
+    /// that is gone from `registry` is the global one.
+    pub(super) fn settle(
+        self,
+        registry: &crate::accounts::registry::Registry,
+    ) -> (String, Option<PinnedFrom>) {
+        match self {
+            Self::Account(id) => (id, Some(PinnedFrom::Window)),
+            Self::Project(pin) if registry.has(&pin.account) => {
+                (pin.account, Some(PinnedFrom::Project(pin.project_id)))
+            }
+            Self::Project(pin) => {
+                tracing::warn!(account = %pin.account, project = %pin.project_id, "a project's account is gone; its window uses the global one");
+                (GLOBAL.to_string(), None)
+            }
+            Self::Global => (GLOBAL.to_string(), None),
+        }
+    }
+}
+
+/// The launch `claude` asks for in `folder` (absolute, as it was asked for);
+/// never together with `command`. It comes with the swap gate, held until
+/// Claude Code has started ([`create_with_claude`]): a switch would move the
+/// sign-in out of the folder it starts on.
 pub(super) async fn plan(
     ctx: &Ctx,
     claude: Option<&ClaudeLaunchInput>,
     command: Option<&str>,
+    folder: Option<String>,
 ) -> Result<Option<(Launch, crate::accounts::Gate)>, String> {
     let Some(claude) = claude else {
         return Ok(None);
@@ -174,9 +238,22 @@ pub(super) async fn plan(
     if accounts.logins.claude().is_none() {
         return Err(crate::binary::CLAUDE_MISSING.to_string());
     }
+    let chosen = Chosen::of(
+        ctx,
+        &claude.account,
+        claude.over_project,
+        folder.as_deref().unwrap_or_default(),
+        "nothing was opened",
+    )
+    .await?;
     let gate = accounts.gate().await;
     let unsettled = accounts.unsettled_swap().await;
-    let launch = accounts.plan_launch(&claude.account, claude.skip_permissions, None)?;
+    let (account, from) = chosen.settle(&accounts.registry());
+    let launch = Launch {
+        from,
+        folder,
+        ..accounts.plan_launch(&account, claude.skip_permissions, None)?
+    };
     if unsettled.is_some_and(|journal| {
         launch.on_slot || journal.from == launch.account || journal.to == launch.account
     }) {
@@ -234,7 +311,11 @@ pub(super) async fn start_claude(
             }
         }
     }
-    let mut options = launch.marks();
+    let marks = launch.marks();
+    let mut options: Vec<(&str, &str)> = marks
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
     // Off unless asked for, whatever tmux's own default says.
     options.push(("remain-on-exit", if remain_on_exit { "on" } else { "off" }));
     tmux.start_with_options(pane, &options, Some(&command))

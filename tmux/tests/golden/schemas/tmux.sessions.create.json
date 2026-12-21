@@ -1,5 +1,5 @@
 {
-  "description": "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it.",
+  "description": "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it on the account tmux::windows::create would choose, with the same error when the harness does not say which.",
   "function_id": "tmux::sessions::create",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -9,8 +9,13 @@
         "properties": {
           "account": {
             "default": "global",
-            "description": "`global` (the default: it runs on the global account and moves when that changes) or an account id (pinned to it).",
+            "description": "`global` (the default) or an account id (pinned to it). With `global`, in the folder of a project pinned to an account, the pane is pinned to that account; anywhere else it runs on the global account and moves when that changes.",
             "type": "string"
+          },
+          "over_project": {
+            "default": false,
+            "description": "With `account: global`: the global account even in the folder of a project pinned to another one (default false).",
+            "type": "boolean"
           },
           "skip_permissions": {
             "default": false,

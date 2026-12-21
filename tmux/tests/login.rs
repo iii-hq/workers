@@ -143,6 +143,7 @@ async fn world(name: &str, others: &[&str]) -> World {
             collector,
             monitor,
             transcripts: Default::default(),
+            projects: Default::default(),
         },
         paths,
         env: sandbox_env.clone(),

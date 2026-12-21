@@ -17,7 +17,7 @@ pub const RENAME: &str = "tmux::windows::rename";
 pub const KILL: &str = "tmux::windows::kill";
 pub const MOVE: &str = "tmux::windows::move";
 
-const CREATE_DESC: &str = "Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it.";
+const CREATE_DESC: &str = "Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it: on the account asked for, else on the one the project of its folder is pinned to (as the harness says when the window opens; a pin changed later moves no window), else on the global one. When the harness does not say, no window is made and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`.";
 const SELECT_DESC: &str = "Make a window the current window of its session. Like tmux itself, every client attached to that session (your terminal included) switches to it.";
 const RENAME_DESC: &str = "Rename a tmux window.";
 const KILL_DESC: &str = "Kill a tmux window and every program running in its panes.";
@@ -231,6 +231,21 @@ async fn locate(
     Ok((tmux, session_id, window_id))
 }
 
+/// The folder a window opened in `session_id` without one of its own starts
+/// in: the session's, as it was given. The home folder on tmux older than
+/// 3.2, which can't tell.
+async fn session_folder(tmux: &crate::tmux_cli::Tmux, session_id: &str) -> Result<String, String> {
+    let target = format!("{session_id}:");
+    let output = tmux
+        .run(["display-message", "-p", "-t", &target, "#{session_path}"])
+        .await
+        .map_err(|error| error.sentence())?;
+    match output.strip_suffix('\n').unwrap_or(&output) {
+        "" => resolve_cwd("~"),
+        folder => Ok(folder.to_string()),
+    }
+}
+
 pub async fn create(ctx: &Ctx, input: CreateWindowInput) -> Result<CreatedWindow, String> {
     let tmux = ctx.tmux().await?;
     let session_id = tmux.resolve_session(&input.session).await?;
@@ -253,13 +268,18 @@ pub async fn create(ctx: &Ctx, input: CreateWindowInput) -> Result<CreatedWindow
     }
     // Without -c, tmux would use the cwd of the process asking (this
     // worker's); the session's own directory is what a caller expects.
-    let cwd = match input.cwd.as_deref() {
-        Some(cwd) => format_literal(&resolve_cwd(cwd)?),
-        None => "#{session_path}".to_string(),
+    let cwd = input.cwd.as_deref().map(resolve_cwd).transpose()?;
+    args.extend([
+        "-c".into(),
+        cwd.as_deref()
+            .map_or_else(|| "#{session_path}".to_string(), format_literal),
+    ]);
+    let folder = match cwd {
+        None if input.claude.is_some() => Some(session_folder(&tmux, &session_id).await?),
+        cwd => cwd,
     };
-    args.extend(["-c".into(), cwd]);
     let launch =
-        super::accounts::plan(ctx, input.claude.as_ref(), input.command.as_deref()).await?;
+        super::accounts::plan(ctx, input.claude.as_ref(), input.command.as_deref(), folder).await?;
     if launch.is_some() {
         args.extend(["--".into(), HOLD.to_string()]);
     } else if let Some(command) = input.command.as_deref() {

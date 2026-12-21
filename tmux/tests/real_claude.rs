@@ -369,6 +369,7 @@ async fn an_idle_session_uses_the_new_account_after_a_swap() {
         collector: collector.clone(),
         monitor,
         transcripts: Default::default(),
+        projects: Default::default(),
     };
 
     // A second account, Personal, signed in on its folder.
@@ -409,6 +410,7 @@ async fn an_idle_session_uses_the_new_account_after_a_swap() {
             claude: Some(ClaudeLaunchInput {
                 account: "global".into(),
                 skip_permissions: false,
+                over_project: false,
             }),
         },
     )

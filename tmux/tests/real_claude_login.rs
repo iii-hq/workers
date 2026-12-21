@@ -123,6 +123,7 @@ async fn the_real_claude_code_signs_in_through_the_worker_s_pty() {
         ),
         collector,
         transcripts: Default::default(),
+        projects: Default::default(),
     };
     let id = account_fns::add(
         &ctx,

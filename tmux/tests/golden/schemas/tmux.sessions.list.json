@@ -409,6 +409,24 @@
               "null"
             ]
           },
+          "pinned_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/PinnedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `follow: pinned`: who pinned it, `window` (someone chose the account for this window) or `project` (the project its folder is in was pinned to the account when the window was opened). Changing the project's pin later doesn't move the window."
+          },
+          "project_id": {
+            "description": "With `pinned_by: project`: the project's id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session_id": {
             "default": null,
             "description": "Claude Code's session id, which a move resumes.",
@@ -463,6 +481,25 @@
           "window_index"
         ],
         "type": "object"
+      },
+      "PinnedBy": {
+        "description": "Who pinned a pane to its account.",
+        "oneOf": [
+          {
+            "description": "Someone chose the account for this window.",
+            "enum": [
+              "window"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The project its folder is in was pinned to the account when the window was opened.",
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Session": {
         "properties": {
