@@ -921,7 +921,8 @@ async fn by_command(
             ready = async { probe.as_mut().expect("checked").await }, if probe.is_some() => {
                 probe = None;
                 if ready.unwrap_or(false) {
-                    break None;
+                    // It may have ended since `wait` last looked.
+                    break terminal.reap();
                 }
                 // A tick that came due while the probe ran would start the next one at once.
                 checks.reset();
