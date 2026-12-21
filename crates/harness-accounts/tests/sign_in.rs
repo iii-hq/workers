@@ -1672,6 +1672,43 @@ async fn nothing_else_touches_an_account_meanwhile() {
 }
 
 #[tokio::test]
+async fn what_was_done_to_an_account_is_no_reason_to_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let clocks = Clocks {
+        answer: Duration::from_secs(600),
+        alone: Duration::from_millis(500),
+        ..clocks()
+    };
+    let odd = Odd {
+        hangs: Some("client"),
+        ..Odd::from(acme_in(root.path()))
+    };
+    let accounts = Accounts::with_clocks(odd, clocks);
+    // Nobody is asked who a new one is.
+    let other = accounts_in(root.path(), self::clocks());
+    other.add(named("Client")).await.unwrap();
+    let nothing = async { Ok(()) };
+    let done = accounts.with_account("client", "thinking", SOON, nothing);
+    assert!(done.await.is_ok());
+    // Something else has it now: a sign-in that asks who it is.
+    let start = {
+        let accounts = accounts.clone();
+        tokio::spawn(async move { accounts.start(on("client", Shape::DeviceCode)).await })
+    };
+    let until = Instant::now() + SOON;
+    while Arc::strong_count(&accounts.harness().asking) == 1 {
+        assert!(Instant::now() < until, "it never asked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let refusal = accounts.set_default(to_default("client")).await;
+    let refusal = refusal.unwrap_err();
+    assert_eq!(refusal.code, "busy");
+    let why = "Something else";
+    assert!(refusal.message.contains(why), "{}", refusal.message);
+    start.abort();
+}
+
+#[tokio::test]
 async fn what_is_done_to_an_account_has_a_limit_of_its_own() {
     let clocks = Clocks {
         give_up: Duration::from_millis(100),
