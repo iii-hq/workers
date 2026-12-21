@@ -160,6 +160,7 @@ ALPHA = {
         "queue/Cargo.toml",
         "session-manager/Cargo.toml",
         "state/Cargo.toml",
+        "web/Cargo.toml",
     },
 }
 
