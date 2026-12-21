@@ -288,6 +288,14 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
                     assert "iii/v0.27.0" in engines, (
                         path.name, job_name, step.get("name"), engines
                     )
+                elif "'harness'" in str(tag):
+                    # The harness's tests need an iii 0.28 engine
+                    # (isolated_engine_028); iii-cloud keeps the release.
+                    assert tag == (
+                        "${{ matrix.worker == 'harness' && 'iii/v0.28.0'"
+                        " || env.III_RELEASE_TAG }}"
+                    ), (path.name, job_name, step.get("name"), tag)
+                    assert doc["env"]["III_RELEASE_TAG"] == "iii/v0.27.0"
                 else:
                     assert tag == "iii/v0.27.0", (
                         path.name, job_name, step.get("name"), tag

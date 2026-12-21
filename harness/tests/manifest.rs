@@ -68,7 +68,6 @@ fn worker_manifest_uses_latest_runtime_dependencies() {
         "provider-anthropic",
         "provider-openai",
         "ide",
-        "ade",
         "fp",
         "document",
     ] {
@@ -79,7 +78,7 @@ fn worker_manifest_uses_latest_runtime_dependencies() {
         );
     }
 
-    for retired in ["iii-state", "iii-queue", "iii-cron", "iii-stream"] {
-        assert!(!dependencies.contains_key(serde_yaml_ng::Value::String(retired.into())));
+    for excluded in ["ade", "iii-state", "iii-queue", "iii-cron", "iii-stream"] {
+        assert!(!dependencies.contains_key(serde_yaml_ng::Value::String(excluded.into())));
     }
 }

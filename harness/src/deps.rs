@@ -76,6 +76,9 @@ pub struct Deps {
     pub needs_you: crate::needs_you::NeedsYou,
     /// The activity provider of the local control plane; see [`crate::activity`].
     pub activity: crate::activity::Hub,
+    /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
+    /// the accounts made for them, and the event's coalescing.
+    pub accounts_facade: crate::accounts_facade::Hub,
 }
 
 impl Deps {
@@ -118,6 +121,7 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             activity: crate::activity::Hub::default(),
+            accounts_facade: crate::accounts_facade::Hub::default(),
         }
     }
 

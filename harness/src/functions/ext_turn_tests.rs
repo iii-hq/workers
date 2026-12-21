@@ -148,6 +148,12 @@ impl Data {
                     .map(|(_, v)| v)
                     .collect::<Vec<_>>()
             )),
+            "state::list_keys" => Ok(json!({ "keys": self
+                .state
+                .keys()
+                .filter(|(s, _)| s == scope)
+                .map(|(_, key)| key)
+                .collect::<Vec<_>>() })),
             "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
                 Err("state unavailable".into())
             }
@@ -3182,6 +3188,61 @@ async fn a_retry_hands_over_the_message_a_refused_turn_never_delivered() {
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["retry"], true);
     assert!(turns[1].get("message").is_none());
+}
+
+// Prevents: an account's folder deleted under a turn of the Claude Code
+// harness, which has no record among iii's own turns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_turn_keeps_its_account_s_folder() {
+    use crate::accounts_facade::conversations::{Taken, reserve};
+    let stack = claude_harness(json!({"claude_account":"work"}), tmux_accounts()).await;
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+
+    let taken = reserve(&stack.deps, "work").await.unwrap_err();
+    assert!(matches!(taken, Taken::Running(1)), "{taken:?}");
+    drop(reserve(&stack.deps, "main").await.unwrap());
+    let turn_id = stack.record("s1").await.turn_id;
+    fail_by_usage_limit(&stack, &turn_id).await;
+    drop(reserve(&stack.deps, "work").await.unwrap());
+}
+
+// Prevents: a turn that starts Claude Code in a folder that is going.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_on_an_account_being_removed_is_refused_as_retryable() {
+    let stack = claude_harness(json!({"claude_account":"work"}), tmux_accounts()).await;
+    let removing = crate::accounts_facade::conversations::reserve(&stack.deps, "work")
+        .await
+        .unwrap();
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    let failure = record.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+    assert!(failure.retryable);
+
+    drop(removing);
+    crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
 }
 
 // Prevents: a queued message lost when the conversation's metadata cannot be
