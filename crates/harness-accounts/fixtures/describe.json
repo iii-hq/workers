@@ -1,0 +1,32 @@
+{
+  "contract": 1,
+  "families": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "multi": true,
+      "sign_in": [
+        "device_code"
+      ],
+      "can": {
+        "add": true,
+        "set_default": true,
+        "update": true,
+        "remove": true,
+        "sign_out": false,
+        "rules": false,
+        "usage": true,
+        "pin": [
+          "conversation",
+          "project"
+        ]
+      },
+      "runs": [
+        "openai-codex",
+        "acp-codex"
+      ]
+    }
+  ],
+  "owner": true,
+  "can_own": true
+}
