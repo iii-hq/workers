@@ -4,7 +4,7 @@
 //!
 //! It answers `used_by.conversations`, and keeps an account's folder from
 //! being deleted under a turn: [`reserve`] and the turns that start see each
-//! other, whichever comes first ([`Given::was_removed`]).
+//! other, whichever comes first ([`Given::removal`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
@@ -128,8 +128,11 @@ struct Book {
     /// same, since that moment: as known before until the stored record is
     /// read ([`settle`]).
     doubted: BTreeMap<Key, u64>,
-    /// The accounts whose folder is being deleted.
+    /// The accounts whose folder is being deleted, by how many calls.
     removing: BTreeMap<String, u32>,
+    /// The ones among them whose deletion got no answer: they stay held until
+    /// one comes ([`Reserved::until`]).
+    unanswered: BTreeMap<String, u32>,
     /// When each account's last removal was over, whatever came of it.
     removed: BTreeMap<String, u64>,
     /// The moments of the two above: they only grow.
@@ -294,17 +297,23 @@ pub(crate) enum Taken {
 }
 
 /// An account held for the deletion of its folder, until this is dropped:
-/// a turn given it before that, or meanwhile, sees it
-/// ([`Given::was_removed`]).
+/// a turn given it before that, or meanwhile, sees it ([`Given::removal`]).
 #[derive(Debug)]
 pub(crate) struct Reserved {
     engine: String,
     account: String,
+    unanswered: bool,
 }
 
 impl Reserved {
-    /// Hold it until whoever deletes the folder is `through`.
-    pub fn until(self, through: impl Future<Output = ()> + Send + 'static) {
+    /// Its deletion got no answer: hold it until whoever deletes the folder is
+    /// `through`.
+    pub fn until(mut self, through: impl Future<Output = ()> + Send + 'static) {
+        if !std::mem::replace(&mut self.unanswered, true) {
+            with(&self.engine, |book| {
+                *book.unanswered.entry(self.account.clone()).or_insert(0) += 1;
+            });
+        }
         tokio::spawn(async move {
             through.await;
             drop(self);
@@ -315,15 +324,22 @@ impl Reserved {
 impl Drop for Reserved {
     fn drop(&mut self) {
         with(&self.engine, |book| {
-            if let Some(count) = book.removing.get_mut(&self.account) {
-                *count -= 1;
-                if *count == 0 {
-                    book.removing.remove(&self.account);
-                }
+            one_less(&mut book.removing, &self.account);
+            if self.unanswered {
+                one_less(&mut book.unanswered, &self.account);
             }
             book.moment += 1;
             book.removed.insert(self.account.clone(), book.moment);
         });
+    }
+}
+
+fn one_less(counts: &mut BTreeMap<String, u32>, account: &str) {
+    if let Some(count) = counts.get_mut(account) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(account);
+        }
     }
 }
 
@@ -346,6 +362,7 @@ pub(crate) async fn reserve(deps: &Deps, account: &str) -> Result<Reserved, Take
                 Ok(Reserved {
                     engine: engine.to_string(),
                     account: account.to_string(),
+                    unanswered: false,
                 })
             }
             n => Err(Taken::Running(n)),
@@ -397,14 +414,30 @@ pub fn giving(iii: &IIIClient) -> Given {
     Given { engine, at }
 }
 
+/// The removal of an account's folder, as a turn that got it sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// Under way, or over since.
+    Seen,
+    /// tmux was asked for it and hasn't answered: the account is held until
+    /// it does.
+    Unanswered,
+}
+
 impl Given {
     /// Whether `account`'s folder is being deleted, or was since then. Asked
     /// once the turn that would run there is written, however long that took:
     /// the removal then saw the turn, or the turn sees the removal.
-    pub fn was_removed(&self, account: &str) -> bool {
+    pub fn removal(&self, account: &str) -> Option<Removal> {
         with(&self.engine, |book| {
             let over = book.removed.get(account);
-            book.removing.contains_key(account) || over.is_some_and(|over| *over > self.at)
+            if book.unanswered.contains_key(account) {
+                Some(Removal::Unanswered)
+            } else if book.removing.contains_key(account) || over.is_some_and(|o| *o > self.at) {
+                Some(Removal::Seen)
+            } else {
+                None
+            }
         })
     }
 }

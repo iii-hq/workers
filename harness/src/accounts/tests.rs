@@ -895,7 +895,7 @@ async fn a_turn_runs_on_the_global_account_and_overwrites_an_inherited_one() {
 // folder that goes under a turn that just started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_and_the_removal_of_its_account_see_each_other() {
-    use crate::accounts_facade::conversations::{Given, Taken, giving, reserve};
+    use crate::accounts_facade::conversations::{Taken, giving, reserve};
     let fake = Fake::with_accounts(json!({ "claude_account": "personal" })).await;
     let given = async |record: &mut TurnRecord| {
         let given = giving(&fake.deps.iii);
@@ -908,7 +908,9 @@ async fn a_turn_and_the_removal_of_its_account_see_each_other() {
             .unwrap();
         leave_removed(given, record, &TurnResolution::Changed)
     };
-    let being_removed = Some(TurnResolution::Unavailable(BEING_REMOVED.into()));
+    let being_removed = Some(TurnResolution::Unavailable(
+        "the account is being removed".into(),
+    ));
 
     // Given it before the removal and written long after it was over, as when
     // the state worker hangs.
@@ -923,9 +925,17 @@ async fn a_turn_and_the_removal_of_its_account_see_each_other() {
     let still = given(&mut late).await;
     let (through, answered) = tokio::sync::oneshot::channel::<()>();
     removing.until(async move { drop(answered.await) });
+    // Held with nobody to say when that ends: the person is told whom it
+    // waits for.
+    let mut unanswered = claude_turn();
+    let given_late = given(&mut unanswered).await;
+    let Some(TurnResolution::Unavailable(why)) = written(&given_late, &mut unanswered).await else {
+        panic!("on an account that is going");
+    };
+    assert!(why.contains("tmux isn't answering"), "{why}");
     through.send(()).unwrap();
     let over = async {
-        while !before.was_removed("personal") || giving(&fake.deps.iii).was_removed("personal") {
+        while giving(&fake.deps.iii).removal("personal").is_some() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -934,7 +944,7 @@ async fn a_turn_and_the_removal_of_its_account_see_each_other() {
     for (given, record) in [(before, &mut slow), (still, &mut late)] {
         assert_eq!(written(&given, record).await, being_removed);
     }
-    assert!(!giving(&fake.deps.iii).was_removed("work"));
+    assert_eq!(giving(&fake.deps.iii).removal("work"), None);
 
     // An account with that id again, or the same one, kept.
     let mut record = claude_turn();

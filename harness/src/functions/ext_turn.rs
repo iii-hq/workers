@@ -1063,9 +1063,10 @@ async fn launch(
     }
     if refused.is_none()
         && let Some(account) = &account
-        && given.was_removed(&account.id)
+        && let Some(removal) = given.removal(&account.id)
     {
-        refused = Some(accounts_unavailable(crate::accounts::BEING_REMOVED.into()));
+        let why = crate::accounts::being_removed(removal);
+        refused = Some(accounts_unavailable(why.into()));
     }
     let waiting = format!("waiting for {}", target.name);
     if let Err(error) = deps

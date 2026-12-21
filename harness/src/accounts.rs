@@ -28,6 +28,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::accounts_facade::conversations::{Given, Removal};
 use crate::clients::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -591,22 +592,31 @@ pub async fn resolve_turn(
 
 /// Why a turn has to ask for its account again: the one it got is going,
 /// with its folder.
-pub(crate) const BEING_REMOVED: &str = "the account is being removed";
+pub(crate) fn being_removed(removal: Removal) -> &'static str {
+    match removal {
+        Removal::Seen => "the account is being removed",
+        Removal::Unanswered => {
+            "the account is being removed, and tmux isn't answering: it is kept from use until \
+             tmux says that it is through"
+        }
+    }
+}
 
 /// Take the turn, already written with the account it was `given`, off one
 /// whose folder is being deleted, or was since: it is resolved again once the
 /// account is gone, or back. `None` when it stays.
 pub(crate) fn leave_removed(
-    given: &crate::accounts_facade::conversations::Given,
+    given: &Given,
     record: &mut TurnRecord,
     resolution: &TurnResolution,
 ) -> Option<TurnResolution> {
     let account = record.account.as_ref()?;
-    if *resolution == TurnResolution::Unknown || !given.was_removed(&account.id) {
+    if *resolution == TurnResolution::Unknown {
         return None;
     }
+    let removal = given.removal(&account.id)?;
     record.account = None;
-    Some(TurnResolution::Unavailable(BEING_REMOVED.into()))
+    Some(TurnResolution::Unavailable(being_removed(removal).into()))
 }
 
 // ── foreign harnesses (chat-harnesses H22) ──

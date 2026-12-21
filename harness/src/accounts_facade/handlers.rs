@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use iii_sdk::IIIClient;
+use iii_sdk::runtime::IIIConnectionState;
 use serde_json::{Map, Value, json};
 
 use super::calls::{self, CallError};
@@ -155,7 +156,7 @@ fn counted(deps: &Deps, mut family: Family) -> Family {
 }
 
 /// An error's code and words, for a family's `error`.
-fn told(error: &HarnessError) -> (String, String) {
+pub(super) fn told(error: &HarnessError) -> (String, String) {
     let text = error.to_string();
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     let field = |field: &str| body[field].as_str().map(str::to_string);
@@ -514,15 +515,31 @@ pub(super) async fn remove_with_files(
 
 /// Wait until tmux is through with the removals it had got by now, however
 /// long that takes. Its list doesn't tell: an account stays there while its
-/// folder goes, and for good when tmux refused. But it removes one account
-/// after another, in the order it was asked, so its answer about one more
-/// comes after theirs; that one is of no account, which it always refuses.
+/// folder goes, and for good when tmux refused. Its answer about one more
+/// removal does, of no account, which it always refuses.
 ///
-/// With no tmux to answer, the account stays held until there is one or this
-/// harness restarts: no turn is given a tmux account meanwhile either.
+/// Why that one comes last: the first thing tmux's `accounts::remove` does is
+/// to wait for its accounts' gate, which it holds to the end of its work, also
+/// once its caller is gone (`gated` in tmux's `functions/accounts.rs`). The
+/// gate is a tokio mutex, passed on in the order it was asked for, and this is
+/// asked a [`watch_poll`](super::Timings) or more after the removal was given
+/// up here: that one had the gate, stood in line for it, or never got there.
+/// Another tmux process has another gate, but the removal went with the old
+/// one.
+///
+/// With no tmux to answer, the account stays held until there is one, and a
+/// turn on it is told so ([`conversations::Removal::Unanswered`]). It ends with
+/// the connection to the engine: nobody is given an account here after that.
 async fn through(deps: Deps) {
     loop {
         tokio::time::sleep(deps.accounts_facade.timings().watch_poll).await;
+        // While the client tries to connect again it is `Reconnecting`.
+        if matches!(
+            deps.iii.get_connection_state(),
+            IIIConnectionState::Disconnected | IIIConnectionState::Failed
+        ) {
+            return;
+        }
         let payload = json!({ "account": "", "delete_files": false });
         match calls::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await {
             Ok(_) | Err(CallError::Refused(_) | CallError::Sentence(_)) => return,

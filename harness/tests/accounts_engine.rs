@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use harness::accounts_facade::conversations::Removal;
 use harness::accounts_facade::{self as facade, Hub, Timings};
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
@@ -117,6 +118,8 @@ struct World {
     /// They answer one, and nothing is done.
     state_refuses: bool,
     link_ms: u64,
+    /// The time of the last overview.
+    told_ms: u64,
     /// When each sign-in was first seen over: tmux forgets it in a while.
     ended: BTreeMap<String, Instant>,
     broken: Vec<String>,
@@ -160,6 +163,7 @@ impl Tmux {
             state_fails: false,
             state_refuses: false,
             link_ms: 600_000,
+            told_ms: 0,
             ended: BTreeMap::new(),
             broken: Vec::new(),
         };
@@ -341,8 +345,13 @@ impl Tmux {
 
     /// The live feed, as tmux sends it: when observed, after a change.
     async fn tell(&self) {
-        let overview = self.overview(now_ms());
-        self.deliver(overview).await;
+        let at_ms = {
+            let mut world = self.world();
+            // Two of one moment have no order, and iii may change it.
+            world.told_ms = now_ms().max(world.told_ms + 1);
+            world.told_ms
+        };
+        self.deliver(self.overview(at_ms)).await;
     }
 
     fn overview(&self, at_ms: u64) -> Value {
@@ -405,6 +414,24 @@ impl Tmux {
         self.world().index(account).is_some()
     }
 
+    /// How often `account` was asked to be removed.
+    fn removals_of(&self, account: &str) -> usize {
+        let removals = self.calls("tmux::accounts::remove");
+        let of = removals.iter().filter(|call| call["account"] == account);
+        of.count()
+    }
+
+    fn looks(&self) -> usize {
+        self.calls("tmux::accounts::list").len()
+    }
+
+    /// Wait until its accounts are listed `more` times from now on.
+    async fn looked_at(&self, more: usize) {
+        let before = self.looks();
+        self.wait("looked at", |tmux| tmux.looks() >= before + more)
+            .await;
+    }
+
     async fn wait(&self, what: &str, holds: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !holds(self) {
@@ -414,10 +441,33 @@ impl Tmux {
     }
 }
 
+/// `family`'s account `id`, as `list` or `usage::read` shows it.
+fn row<'a>(family: &'a Value, id: &str) -> &'a Value {
+    let mut accounts = family["accounts"].as_array().unwrap().iter();
+    let found = accounts.find(|account| account["id"] == id);
+    found.unwrap_or_else(|| panic!("no account {id} in {family}"))
+}
+
+/// Told after `other`.
+fn newer(event: &Value, other: &Value) -> bool {
+    event["revision"].as_u64() > other["revision"].as_u64()
+}
+
 impl World {
     fn index(&self, account: &str) -> Option<usize> {
         let accounts = self.claude["accounts"].as_array().unwrap();
         accounts.iter().position(|found| found["id"] == account)
+    }
+
+    fn account(&mut self, id: &str) -> &mut Value {
+        let index = self.index(id).unwrap();
+        &mut self.claude["accounts"][index]
+    }
+
+    /// A change of its own, that no test makes otherwise ([`is_use`]).
+    fn use_some(&mut self) {
+        let used = &mut self.account("default")["usage"]["five_hour"]["used_percent"];
+        *used = json!(used.as_f64().unwrap() + 0.5);
     }
 
     fn login(&mut self, login_id: &str) -> Option<&mut Value> {
@@ -429,8 +479,7 @@ impl World {
 
     /// `account` signed in: its folder holds Claude Code's new sign-in.
     fn signs_in(&mut self, account: &str) {
-        let index = self.index(account).unwrap();
-        let found = &mut self.claude["accounts"][index];
+        let found = self.account(account);
         found["signed_in"] = json!(true);
         found["email"] = json!("ana@team.example");
         found["plan"] = json!("team");
@@ -623,6 +672,11 @@ fn tmux_info() -> Value {
     json!({ "available": true, "server_running": true, "version": "3.4" })
 }
 
+/// Whether `event` tells [`World::use_some`], and nothing else.
+fn is_use(event: &Value) -> bool {
+    event["change"] == "usage" && event["account"] == "default"
+}
+
 /// The harness, a client of it, and tmux on one engine.
 struct Stack {
     tmux: Tmux,
@@ -803,15 +857,28 @@ impl Stack {
                     tmux.calls("tmux::accounts::login_code").len() > before
                 })
                 .await;
-            // Listed as being checked.
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            self.tmux
+                .wait("the code checked", |tmux| {
+                    let mut world = tmux.world();
+                    let login = world.login(login["login_id"].as_str().unwrap());
+                    login.is_none_or(|login| login["state"] != "waiting_code")
+                })
+                .await;
             then.await
         });
         self.tmux.release("tmux::accounts::login_code");
         both
     }
 
+    /// Observe the facade's event; what happens from here on is told.
     async fn observe(&self) -> iii_sdk::ObserverHandle {
+        let handle = self.follow().await;
+        self.events.lock().unwrap().clear();
+        handle
+    }
+
+    /// [`observe`](Self::observe), and whatever was told on the way.
+    async fn follow(&self) -> iii_sdk::ObserverHandle {
         let handle = self.client.observe(
             Source::function(facade::ON_CHANGED_ID).capture([Capture::Output]),
             "client::on-accounts",
@@ -819,11 +886,45 @@ impl Stack {
         self.tmux
             .wait("tmux's feed observed", |tmux| tmux.observed())
             .await;
-        // The first overview is what the next one is compared with.
+        // The first overview is what the next one is compared with. It was
+        // taken in once a change after it is told; iii may deliver that one
+        // first.
         self.tmux.tell().await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        self.events.lock().unwrap().clear();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let of_tmux = |event: &Value| event["harness"] == "claude-code";
+        while !self.events().iter().any(of_tmux) {
+            assert!(Instant::now() < deadline, "tmux's feed isn't followed");
+            self.tmux.world().use_some();
+            self.tmux.tell().await;
+            let soon = Instant::now() + Duration::from_millis(500);
+            while !self.events().iter().any(of_tmux) && Instant::now() < soon {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        self.events.lock().unwrap().retain(|event| !is_use(event));
         handle
+    }
+
+    /// As long as the account of a sign-in that fails now takes to go: every
+    /// removal that was to come before this has come by then.
+    async fn outlast_a_removal(&self) {
+        let control = format!("control-{}", self.tmux.world().calls.len());
+        let login = self.start(&control).await;
+        self.input(&login, "bad#x").await.unwrap_err();
+        let account = login["account"].as_str().unwrap();
+        self.tmux
+            .wait("the control's account removed", |tmux| !tmux.has(account))
+            .await;
+    }
+
+    /// Wait until the sign-in is told no more.
+    async fn forgotten(&self, login: &Value) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Ok(told) = self.status(login).await {
+            assert!(Instant::now() < deadline, "still told: {told}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(self.status(login).await.unwrap_err()["code"], "gone");
     }
 
     fn events(&self) -> Vec<Value> {
@@ -870,7 +971,7 @@ async fn a_client_reads_the_families_and_their_usage() {
     // Nothing changed: the same revision. Something did, unobserved: another.
     let first = stack.family().await["revision"].clone();
     assert_eq!(first, claude["revision"]);
-    stack.tmux.world().claude["accounts"][1]["name"] = json!("Home");
+    stack.tmux.world().account("personal")["name"] = json!("Home");
     assert_ne!(stack.family().await["revision"], first);
 
     let usage = stack
@@ -896,6 +997,17 @@ async fn a_client_reads_the_families_and_their_usage() {
             facade::USAGE_READ_ID,
             json!({ "account": "nope" }),
             "unknown_account",
+        ),
+        // Codex is listed for its usage: nobody here keeps accounts of it.
+        (
+            facade::SET_DEFAULT_ID,
+            json!({ "harness": "codex", "account": "default" }),
+            "not_supported",
+        ),
+        (
+            facade::SET_DEFAULT_ID,
+            json!({ "harness": "nope", "account": "default" }),
+            "unknown_harness",
         ),
     ] {
         assert_eq!(stack.err(function_id, payload).await["code"], code);
@@ -956,7 +1068,7 @@ async fn a_new_account_signs_in_with_its_code() {
     assert_eq!(login["url"], LINK);
     assert_eq!(login.get("browser_url"), None);
     let family = stack.family().await;
-    assert_eq!(family["accounts"][3]["state"], "signed_out");
+    assert_eq!(row(&family, "account-4")["state"], "signed_out");
     assert_eq!(family["sign_ins"][0]["login_id"], login["login_id"]);
     assert!(!family.to_string().contains("secret-link"));
 
@@ -994,10 +1106,6 @@ async fn a_new_account_signs_in_with_its_code() {
             "email": "ana@team.example", "plan": "team" })
     );
     assert_eq!(stack.family().await["default"], "account-4");
-    // Signed in: it stays when the sign-in is forgotten.
-    tokio::time::sleep(Duration::from_millis(1_800)).await;
-    assert!(stack.tmux.has("account-4"));
-    assert_eq!(stack.status(&login).await.unwrap_err()["code"], "gone");
 
     // The account signed in, the default changed and the sign-in ended: one
     // event, about the account.
@@ -1008,6 +1116,10 @@ async fn a_new_account_signs_in_with_its_code() {
     for secret in ["secret-link", "url", "demo-ok", "code\":"] {
         assert!(!told.contains(secret), "{secret} in {told}");
     }
+    // Signed in: it stays when the sign-in is forgotten.
+    stack.outlast_a_removal().await;
+    stack.forgotten(&login).await;
+    assert!(stack.tmux.has("account-4"));
     stack.finish();
 }
 
@@ -1032,7 +1144,7 @@ async fn a_refused_code_ends_the_sign_in_and_the_account_made_for_it() {
     let retry = json!({ "harness": "claude-code", "account": "account-4" });
     let second = stack.ok(facade::SIGN_IN_START_ID, retry).await;
     assert_eq!(second["new"], true);
-    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    stack.outlast_a_removal().await;
     assert!(
         stack.tmux.has("account-4"),
         "removed while its second sign-in runs"
@@ -1044,13 +1156,10 @@ async fn a_refused_code_ends_the_sign_in_and_the_account_made_for_it() {
         .tmux
         .wait("the account removed", |tmux| !tmux.has("account-4"))
         .await;
-    let removals = stack.tmux.calls("tmux::accounts::remove");
-    assert_eq!(removals.len(), 2);
-    assert!(
-        removals
-            .iter()
-            .all(|payload| *payload == json!({ "account": "account-4", "delete_files": true }))
-    );
+    let mut removals = stack.tmux.calls("tmux::accounts::remove");
+    removals.retain(|payload| payload["account"] == "account-4");
+    let removal = json!({ "account": "account-4", "delete_files": true });
+    assert_eq!(removals, [removal.clone(), removal]);
     stack.finish();
 }
 
@@ -1093,7 +1202,14 @@ async fn a_cancelled_sign_in_takes_its_account_with_it() {
     assert_eq!(status.get("browser_url"), None, "only start's answer");
     let payload = json!({ "harness": "claude-code", "login_id": login["login_id"] });
     stack.ok(facade::SIGN_IN_CANCEL_ID, payload).await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // One that goes, cancelled after it.
+    let other = stack.start("phone-9").await;
+    stack.cancel(&other).await;
+    let account = other["account"].as_str().unwrap();
+    stack
+        .tmux
+        .wait("the other account removed", |tmux| !tmux.has(account))
+        .await;
     assert!(stack.tmux.has("client"));
 
     for (function_id, payload, code) in [
@@ -1146,7 +1262,7 @@ async fn a_client_ref_answers_its_sign_in_for_as_long_as_it_is_told() {
     assert_eq!(stack.tmux.calls("tmux::accounts::add").len(), 1);
     assert_eq!(stack.tmux.calls("tmux::accounts::login_start").len(), 1);
     // Told no more: the ref is free.
-    tokio::time::sleep(LINGER * 2).await;
+    stack.forgotten(&login).await;
     assert_eq!(stack.start("phone-1").await["state"], "waiting");
     assert_eq!(stack.tmux.calls("tmux::accounts::add").len(), 2);
     stack.finish();
@@ -1187,27 +1303,27 @@ async fn a_sign_in_started_before_is_taken_up_from_tmux() {
 
     let login = start("host").await;
     stack.family().await;
-    // Seen, then followed with nobody asking.
-    let asked = |stack: &Stack| stack.tmux.calls("tmux::accounts::list").len();
-    let before = asked(&stack);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let looks = asked(&stack) - before;
-    assert!((2..=6).contains(&looks), "{looks} looks");
+    // Seen, then followed with nobody asking, and not without a pause.
+    let started = Instant::now();
+    stack.tmux.looked_at(4).await;
+    assert!(started.elapsed() >= quick().watch_poll * 3);
     let login_id = login["login_id"].as_str().unwrap();
     stack.tmux.world().end(login_id, "done", Value::Null);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Seen to be over, and its account read, still with nobody asking.
+    stack.tmux.looked_at(2).await;
+    assert_eq!(stack.ended(&login).await["state"], "done");
     // As the facade completed it: tmux is not asked.
-    let before = asked(&stack);
+    let before = stack.tmux.looks();
     assert_eq!(stack.status(&login).await.unwrap()["state"], "done");
-    assert_eq!(asked(&stack), before);
+    assert_eq!(stack.tmux.looks(), before);
 
     // First seen when it is over, on another account than the one it began on.
     let payload = json!({ "account": "default", "browser": "host" });
     let login = stack.ok("tmux::accounts::login_start", payload).await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
     {
         let mut world = stack.tmux.world();
-        let at_ms = now_ms();
+        // Right after it began.
+        let at_ms = login["expires_at_ms"].as_u64().unwrap() - world.link_ms + 1;
         world.claude["global"] = json!("personal");
         world.claude["last_switch"] = json!({ "from": "default", "to": "personal",
             "reason": "login", "auto": false, "following": 0, "restarted": [],
@@ -1238,11 +1354,9 @@ async fn a_sign_in_the_feed_shows_first_is_still_the_one_started() {
     let login = stack.ok(facade::SIGN_IN_START_ID, payload.clone()).await;
     let again = stack.ok(facade::SIGN_IN_START_ID, payload).await;
     assert_eq!(again["login_id"], login["login_id"]);
-    let asked = || stack.tmux.calls("tmux::accounts::list").len();
-    let before = asked();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let looks = asked() - before;
-    assert!(looks <= 6, "{looks} looks in half a second");
+    let started = Instant::now();
+    stack.tmux.looked_at(4).await;
+    assert!(started.elapsed() >= quick().watch_poll * 3);
     let done = stack.input(&login, "demo-ok#x").await.unwrap();
     assert_eq!(done["result"]["default"], true);
     stack.finish();
@@ -1297,7 +1411,12 @@ async fn a_sign_in_asked_about_while_it_starts_is_still_the_one_started() {
             .tmux
             .wait("listed", |tmux| listed(tmux).is_some())
             .await;
-        stack.cancel(&listed(&stack.tmux).unwrap()).await
+        let before = stack.tmux.looks();
+        let cancelled = stack.cancel(&listed(&stack.tmux).unwrap()).await;
+        // For its start's answer, not by asking tmux over and over.
+        let looks = stack.tmux.looks() - before;
+        assert!(looks < 8, "{looks} looks");
+        cancelled
     });
     assert_eq!(cancelled, "cancelled");
     assert_eq!(stack.status(&login).await.unwrap()["state"], "cancelled");
@@ -1313,8 +1432,7 @@ async fn a_sign_in_that_lands_on_another_account_says_which() {
         "make_default": true });
     let becomes_default = |from: &str, to: &str| {
         let mut world = stack.tmux.world();
-        let index = world.index(from).unwrap();
-        world.claude["accounts"][index]["signed_in"] = json!(false);
+        world.account(from)["signed_in"] = json!(false);
         world.claude["global"] = json!(to);
         world.claude["last_switch"] = json!({ "from": from, "to": to, "reason": "login",
             "auto": false, "following": 0, "restarted": [], "after_turn": [],
@@ -1342,7 +1460,7 @@ async fn a_sign_in_that_lands_on_another_account_says_which() {
                 world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
                 world.lands_on = Some("client");
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            stack.tmux.looked_at(3).await;
             let meanwhile = stack.status(&login).await.unwrap()["state"].clone();
             becomes_default("personal", "client");
             stack.tmux.release("tmux::accounts::login_code");
@@ -1427,13 +1545,11 @@ async fn the_default_account_switches_waits_and_tells() {
     assert_eq!(waiting["waiting_for"], json!(["%7"]));
     let family = stack.family().await;
     assert_eq!(family["switch"]["pending"]["account"], "personal");
-    stack
+    let waits = stack
         .event("for the switch that waits", |event| {
             event["change"] == "default"
         })
         .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    stack.events.lock().unwrap().clear();
     // tmux finishes it once the window is idle.
     {
         let mut world = stack.tmux.world();
@@ -1444,7 +1560,7 @@ async fn the_default_account_switches_waits_and_tells() {
     stack.tmux.tell().await;
     let told = stack
         .event("for the switch that ended", |event| {
-            event["change"] == "default"
+            event["change"] == "default" && newer(event, &waits)
         })
         .await;
     assert_eq!(told["account"], "personal");
@@ -1485,15 +1601,23 @@ async fn tmux_is_followed_only_while_the_event_is() {
     assert!(!stack.tmux.observed());
     let observing = stack.observe().await;
     let accounts = stack.tmux.world().claude["accounts"].clone();
-    for (index, name) in ["One", "Two", "Three"].into_iter().enumerate() {
-        stack.tmux.world().claude["accounts"][index]["name"] = json!(name);
+    for (account, name) in [("default", "One"), ("personal", "Two"), ("client", "Three")] {
+        stack.tmux.world().account(account)["name"] = json!(name);
         stack.tmux.tell().await;
     }
-    stack
+    let names = stack
         .event("for the names", |event| event["change"] == "accounts")
         .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let events = stack.events();
+    // What changes next is told next: no other event was on its way.
+    stack.tmux.world().use_some();
+    stack.tmux.tell().await;
+    stack
+        .event("for the usage", |event| {
+            is_use(event) && newer(event, &names)
+        })
+        .await;
+    let mut events = stack.events();
+    assert!(is_use(&events.pop().unwrap()), "{events:?}");
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["harness"], "claude-code");
     assert_eq!(events[0].get("account"), None, "three accounts changed");
@@ -1505,8 +1629,8 @@ async fn tmux_is_followed_only_while_the_event_is() {
         .await;
     // What changed meanwhile is no news to the next observer.
     stack.tmux.world().claude["accounts"] = accounts;
-    let _observing = stack.observe().await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    stack.events.lock().unwrap().clear();
+    let _observing = stack.follow().await;
     assert!(stack.events().is_empty(), "{:?}", stack.events());
     stack.finish();
 }
@@ -1542,12 +1666,12 @@ async fn conversations_projects_and_windows_are_pinned_where_they_keep_it() {
         .await;
     assert_eq!(told["account"], "personal");
     // `pins` shows its name as well.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    stack.events.lock().unwrap().clear();
     let renamed = json!({ "id": project, "name": "Acme API" });
     stack.ok("harness::projects::update", renamed).await;
     stack
-        .event("for the project's name", |event| event["change"] == "pins")
+        .event("for the project's name", |event| {
+            event["change"] == "pins" && newer(event, &told)
+        })
         .await;
     let session = json!({ "conversation": "s_1" });
     for (account, stored, effective, source) in [
@@ -1774,7 +1898,7 @@ async fn only_tmuxs_own_answer_ends_a_sign_in_it_no_longer_lists() {
         let list = stack.family();
         async move { list.await["sign_ins"][0]["state"].clone() }
     };
-    stack.event("for the start", |_| true).await;
+    let started = stack.event("for the start", |_| true).await;
     // Late, then not late but written just before tmux listed it.
     stack.tmux.deliver(before.clone()).await;
     let mut newest = before;
@@ -1782,7 +1906,14 @@ async fn only_tmuxs_own_answer_ends_a_sign_in_it_no_longer_lists() {
         newest[part]["generated_at_ms"] = json!(now_ms() + 1);
     }
     stack.tmux.deliver(newest).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // It was taken in, without the account too, and tmux asked what became of
+    // the sign-in.
+    stack
+        .event("for the account", |event| {
+            event["change"] == "accounts" && newer(event, &started)
+        })
+        .await;
+    stack.tmux.looked_at(1).await;
     assert_eq!(state().await, "waiting");
 
     // Cancelled by someone who calls tmux itself.
@@ -1851,9 +1982,8 @@ async fn a_cancel_says_how_the_sign_in_really_ended() {
     assert_eq!(stack.cancel(&login).await, "done");
     assert_eq!(stack.ended(&login).await["result"]["default"], false);
     assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
-    tokio::time::sleep(LINGER + Duration::from_millis(500)).await;
+    stack.outlast_a_removal().await;
     assert!(stack.tmux.has("account-4") && stack.tmux.has("account-5"));
-
     stack.finish();
 }
 
@@ -1862,7 +1992,6 @@ async fn a_cancel_says_how_the_sign_in_really_ended() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
     let Some(stack) = stack().await else { return };
-    let removals = || stack.tmux.calls("tmux::accounts::remove");
 
     // Cancelled during a check: nothing goes while Claude Code may save it.
     for (client_ref, account, saved) in [
@@ -1892,14 +2021,14 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
             assert!(asked.elapsed() >= CHECKED, "removed during the check");
         }
     }
-    assert_eq!(removals().len(), 1);
+    assert_eq!(stack.tmux.removals_of("account-4"), 0);
+    assert_eq!(stack.tmux.removals_of("account-5"), 1);
 
     // Finished in the browser as it was cancelled: saved while Claude Code
     // is being stopped.
     let login = stack.start("phone-3").await;
     let account = login["account"].as_str().unwrap().to_string();
     assert_eq!(stack.cancel(&login).await, "cancelled");
-    tokio::time::sleep(Duration::from_millis(200)).await;
     stack.tmux.world().signs_in(&account);
 
     // Replaced during its check, and saved after the next one's cancel.
@@ -1914,7 +2043,18 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
         )
         .await;
     assert_eq!(stack.cancel(&next).await, "cancelled");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // An account with no check under way goes first, once its Claude Code had
+    // the time to stop.
+    let plain = stack.start("phone-10").await;
+    let cancelled = Instant::now();
+    assert_eq!(stack.cancel(&plain).await, "cancelled");
+    let account_of = |login: &Value| login["account"].as_str().unwrap().to_string();
+    let gone = account_of(&plain);
+    stack
+        .tmux
+        .wait("the plain one removed", |tmux| !tmux.has(&gone))
+        .await;
+    assert!(cancelled.elapsed() >= quick().stop_grace);
     stack.tmux.world().signs_in(&replaced);
 
     // Saved by a sign-in that failed for tmux.
@@ -1922,34 +2062,44 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
     assert!(stack.input(&failed, "nope#x").await.is_err());
     let other = failed["account"].as_str().unwrap().to_string();
     stack.tmux.world().signs_in(&other);
-    tokio::time::sleep(LINGER + Duration::from_millis(700)).await;
-    for kept in [&account, &replaced, &other] {
+    // Others had their names before.
+    let kept = [account, replaced, other];
+    let removals = || kept.each_ref().map(|kept| stack.tmux.removals_of(kept));
+    let before = removals();
+    stack.outlast_a_removal().await;
+    for kept in &kept {
         assert!(stack.tmux.has(kept), "{kept} was removed");
     }
-    assert_eq!(removals().len(), 1);
+    assert_eq!(removals(), before);
 
     // tmux doesn't answer, or can't read a sign-in: one may be there.
     for unread in ["phone-5", "phone-6"] {
         let login = stack.start(unread).await;
-        let account = login["account"].as_str().unwrap().to_string();
+        let account = account_of(&login);
+        // Another one had its name before.
+        let removals = stack.tmux.removals_of(&account);
         assert_eq!(stack.cancel(&login).await, "cancelled");
         {
             let mut world = stack.tmux.world();
             if unread == "phone-5" {
                 world.failing.insert("tmux::accounts::list", u32::MAX);
             } else {
-                let index = world.index("personal").unwrap();
-                world.claude["accounts"][index]["usage"]["error"] = json!("unreadable");
+                world.account("personal")["usage"]["error"] = json!("unreadable");
             }
         }
-        tokio::time::sleep(Duration::from_millis(1_400)).await;
-        assert!(stack.tmux.has(&account));
+        // Each try looks first; after the last one it stays.
+        stack
+            .tmux
+            .looked_at(1 + quick().removal_retries.len())
+            .await;
         let mut world = stack.tmux.world();
         world.failing.clear();
-        let index = world.index("personal").unwrap();
-        world.claude["accounts"][index]["usage"]["error"] = Value::Null;
+        world.account("personal")["usage"]["error"] = Value::Null;
+        drop(world);
+        stack.outlast_a_removal().await;
+        assert!(stack.tmux.has(&account));
+        assert_eq!(stack.tmux.removals_of(&account), removals);
     }
-    assert_eq!(removals().len(), 1);
 
     // Removed by hand or elsewhere, and added again before its minute is
     // over: that one is somebody else's.
@@ -1975,7 +2125,7 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
                 json!({ "name": name, "color": "blue" }),
             )
             .await;
-        tokio::time::sleep(LINGER + Duration::from_millis(700)).await;
+        stack.outlast_a_removal().await;
         assert!(stack.tmux.has(&account), "removed again, by hand {by_hand}");
         let payload = json!({ "account": account, "delete_files": true });
         stack.ok("tmux::accounts::remove", payload).await;
@@ -2025,8 +2175,7 @@ async fn a_cancel_during_a_check_claims_nothing_it_cannot_know() {
         );
         if landed {
             let mut world = stack.tmux.world();
-            let index = world.index("personal").unwrap();
-            world.claude["accounts"][index]["email"] = json!("ana@other.example");
+            world.account("personal")["email"] = json!("ana@other.example");
         }
         let ended = stack.ended(&login).await;
         if landed {
@@ -2084,9 +2233,10 @@ async fn an_account_made_without_a_readable_answer_stays() {
     assert!(message.contains("may be in the list"), "{message}");
     assert_eq!(stack.tmux.calls("tmux::accounts::add").len(), 1);
     assert!(stack.tmux.calls("tmux::accounts::login_start").is_empty());
-    tokio::time::sleep(LINGER).await;
+    stack.tmux.world().garbled.clear();
+    stack.outlast_a_removal().await;
     assert!(stack.tmux.has("team"));
-    assert!(stack.tmux.calls("tmux::accounts::remove").is_empty());
+    assert_eq!(stack.tmux.removals_of("team"), 0);
     stack.finish();
 }
 
@@ -2122,7 +2272,78 @@ async fn a_finished_sign_in_is_read_again_until_tmux_answers() {
     let done = stack.input(&login, "demo-ok#x").await.unwrap();
     assert_eq!(done["result"]["name"], "Account 5");
     assert_eq!(done["result"]["email"], "ana@team.example");
+    assert_eq!(done["result"]["default"], false);
+    // Nor whether it is the default: as tmux said last.
     failing(0);
+    let again = json!({ "harness": "claude-code", "account": "default" });
+    let login = stack.ok(facade::SIGN_IN_START_ID, again).await;
+    failing(1_000);
+    let done = stack.input(&login, "demo-ok#x").await.unwrap();
+    assert_eq!(done["result"]["account"], "default");
+    assert_eq!(done["result"]["default"], true);
+    failing(0);
+    stack.finish();
+}
+
+// Prevents: a person who asked for the new account to be the default one
+// taking it for that, when it isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_did_not_become_the_default_says_so() {
+    let Some(stack) = stack().await else { return };
+    let global = "tmux::accounts::global";
+    let start = async |client_ref: &str| {
+        let payload = json!({ "harness": "claude-code", "client_ref": client_ref,
+            "make_default": true });
+        stack.ok(facade::SIGN_IN_START_ID, payload).await
+    };
+    let done = async |login: &Value| {
+        let done = stack.input(login, "demo-ok#x").await.unwrap();
+        assert_eq!(done["state"], "done");
+        assert_eq!(done["result"]["default"], false);
+        // `status` tells the same.
+        assert_eq!(
+            stack.status(login).await.unwrap()["problem"],
+            done["problem"]
+        );
+        done["problem"].clone()
+    };
+    // tmux refuses, in its words, or does nothing.
+    stack.tmux.world().failing.insert(global, 1);
+    let problem = done(&start("phone-1").await).await;
+    assert_eq!(
+        problem,
+        json!({ "code": "default_unchanged", "retry": "none",
+            "message": "Signed in, but it isn't the default account: tmux is busy." })
+    );
+    stack.tmux.world().deaf = true;
+    let problem = done(&start("phone-2").await).await;
+    assert_eq!(problem["code"], "default_unchanged");
+    stack.tmux.world().deaf = false;
+    // One that waits isn't over: `switch` shows it, and the event its end.
+    stack.tmux.world().busy = true;
+    let login = start("phone-3").await;
+    assert_eq!(done(&login).await, Value::Null);
+    let family = stack.family().await;
+    assert_eq!(family["switch"]["pending"]["account"], login["account"]);
+    // Not asked for, or no more: nothing is said of it.
+    stack.tmux.world().busy = false;
+    let login = stack.start("phone-4").await;
+    assert_eq!(done(&login).await, Value::Null);
+
+    // Somebody chose another one while the default account signed in again.
+    let again = json!({ "harness": "claude-code", "account": "default", "make_default": true });
+    let login = stack.ok(facade::SIGN_IN_START_ID, again).await;
+    {
+        let mut world = stack.tmux.world();
+        world.claude["global"] = json!("personal");
+        world.claude["pending_global"] = Value::Null;
+        world.claude["last_switch"] = json!({ "from": "default", "to": "personal",
+            "reason": "manual", "auto": false, "following": 0, "restarted": [],
+            "after_turn": [], "at_ms": now_ms() });
+    }
+    let asked = stack.tmux.calls(global).len();
+    assert_eq!(done(&login).await["code"], "default_unchanged");
+    assert_eq!(stack.tmux.calls(global).len(), asked, "a newer choice");
     stack.finish();
 }
 
@@ -2170,16 +2391,19 @@ async fn a_second_sign_in_of_an_account_replaces_the_first() {
     let Some(stack) = stack().await else { return };
     let payload = json!({ "harness": "claude-code", "account": "client" });
     let first = stack.ok(facade::SIGN_IN_START_ID, payload.clone()).await;
-    let slow = Duration::from_millis(400);
-    stack
-        .tmux
-        .world()
-        .slow
-        .insert("tmux::accounts::login_start", slow);
+    let login_start = "tmux::accounts::login_start";
+    stack.tmux.hold(login_start);
     // Somebody follows the first one while tmux starts the second.
     let (second, meanwhile) = tokio::join!(stack.ok(facade::SIGN_IN_START_ID, payload), async {
-        tokio::time::sleep(slow / 2).await;
-        stack.status(&first).await.unwrap()["state"].clone()
+        stack
+            .tmux
+            .wait("the second one asked for", |tmux| {
+                tmux.calls(login_start).len() == 2
+            })
+            .await;
+        let state = stack.status(&first).await.unwrap()["state"].clone();
+        stack.tmux.release(login_start);
+        state
     });
     assert_eq!(meanwhile, "waiting");
     let replaced = stack.status(&first).await.unwrap();
@@ -2248,10 +2472,8 @@ async fn an_account_a_turn_runs_on_keeps_its_folder() {
         "account": { "id": "client", "source": "session" } });
     store("harness_ext_turn", "s_2", foreign);
     assert!(refused().await.starts_with("2 conversations"));
-    assert_eq!(
-        stack.family().await["accounts"][2]["used_by"]["conversations"],
-        1
-    );
+    let family = stack.family().await;
+    assert_eq!(row(&family, "client")["used_by"]["conversations"], 1);
     write("completed").await.unwrap();
     assert!(refused().await.starts_with("A conversation"));
 
@@ -2289,7 +2511,8 @@ async fn a_deletion_that_failed_counts_as_what_is_stored() {
     let turn = serde_json::from_value(turn).unwrap();
     harness::state::put_turn(iii, &turn, 2_000).await.unwrap();
     let counted = async || {
-        stack.family().await["accounts"][2]["used_by"]["conversations"]
+        let family = stack.family().await;
+        row(&family, "client")["used_by"]["conversations"]
             .as_u64()
             .unwrap()
     };
@@ -2324,10 +2547,10 @@ async fn an_account_is_held_until_tmux_is_through_with_its_folder() {
             }),
         );
     };
-    let asked = |stack: &Stack| stack.tmux.calls(remove).len();
+    let asked = || stack.tmux.calls(remove).len();
     let held = || {
         let now = facade::conversations::giving(&stack.harness.iii);
-        now.was_removed("client")
+        now.removal("client")
     };
     let before = facade::conversations::giving(&stack.harness.iii);
     let leaving = register_worker(&stack.engine.url, worker_options("tmux-leaving"));
@@ -2343,30 +2566,70 @@ async fn an_account_is_held_until_tmux_is_through_with_its_folder() {
             .tmux
             .wait("asked", |tmux| !tmux.calls(remove).is_empty())
             .await;
-        assert!(held());
+        assert_eq!(held(), Some(Removal::Seen));
         leaving.shutdown();
     });
     assert_eq!(error["code"], "owner_unavailable", "{error}");
-    // No tmux to say it is over; then one that is still at it.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(held());
-    register(&stack.tmux.iii);
+    assert_eq!(held(), Some(Removal::Unanswered));
+    // No tmux to say it is over: asked a second time, it wasn't let go at the
+    // first.
+    let nobody = Arc::new(Mutex::new(0));
+    let away = register_worker(&stack.engine.url, worker_options("tmux-away"));
+    let count = nobody.clone();
+    away.register_function(
+        remove,
+        RegisterFunction::new(move |_: Value| {
+            *count.lock().unwrap() += 1;
+            Err::<Value, Error>(Error::Remote {
+                code: "function_not_found".into(),
+                message: "Function not found".into(),
+                stacktrace: None,
+            })
+        }),
+    );
     stack
         .tmux
-        .wait("asked again", |tmux| tmux.calls(remove).len() > 1)
+        .wait("asked twice", |_| *nobody.lock().unwrap() > 1)
         .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(held());
+    assert_eq!(held(), Some(Removal::Unanswered));
+    away.shutdown_async().await;
+    // Then one that is still at it: asked, it hasn't answered, and nothing
+    // else lets the account go.
+    register(&stack.tmux.iii);
+    stack.tmux.wait("asked again", |_| asked() > 1).await;
+    tokio::time::sleep(quick().watch_poll * 5).await;
+    assert_eq!((held(), asked()), (Some(Removal::Unanswered), 2));
     stack.tmux.release(remove);
-    stack.tmux.wait("let go", |_| !held()).await;
-    assert!(before.was_removed("client"), "given it before that");
+    stack.tmux.wait("let go", |_| held().is_none()).await;
+    let given = before.removal("client");
+    assert_eq!(given, Some(Removal::Seen), "given it before that");
     // Of no account: nothing else was asked to go.
     let nothing = json!({ "account": "", "delete_files": false });
-    assert_eq!(
-        stack.tmux.calls(remove)[1..],
-        vec![nothing; asked(&stack) - 1]
-    );
+    assert_eq!(stack.tmux.calls(remove)[1..], [nothing]);
     stack.finish();
+}
+
+// Prevents: a harness that left its engine asking for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_that_leaves_asks_tmux_no_more() {
+    let Some(stack) = stack().await else { return };
+    let remove = "tmux::accounts::remove";
+    let held = || facade::conversations::giving(&stack.harness.iii).removal("client");
+    stack.tmux.hold(remove);
+    let payload = json!({ "harness": "claude-code", "account": "client", "delete_files": true });
+    let asked = async {
+        let asked = |tmux: &Tmux| !tmux.calls(remove).is_empty();
+        stack.tmux.wait("asked", asked).await;
+        assert!(held().is_some());
+        stack.harness.iii.shutdown_async().await;
+        stack.tmux.wait("let go", |_| held().is_none()).await;
+    };
+    // Whatever its caller gets: the harness is gone.
+    tokio::select! {
+        _ = async { stack.call(facade::REMOVE_ID, payload).await.ok(); std::future::pending::<()>().await } => {}
+        () = asked => {}
+    }
+    stack.tmux.release(remove);
 }
 
 // Prevents: a folder deleted under a turn whose record this harness can't
@@ -2410,7 +2673,14 @@ async fn an_account_no_turn_runs_on_goes_with_its_folder() {
 // describe it did not answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_harness_that_missed_its_describe_is_asked_again() {
-    let Some(stack) = stack().await else { return };
+    // Asked again at once: only that everybody answered keeps it from that.
+    let at_once = Timings {
+        describe_again: Duration::ZERO,
+        ..quick()
+    };
+    let Some(stack) = stack_with("", at_once).await else {
+        return;
+    };
     let calls = Arc::new(Mutex::new(0));
     let counted = calls.clone();
     stack.tmux.iii.register_function(
@@ -2442,8 +2712,9 @@ async fn a_harness_that_missed_its_describe_is_asked_again() {
     }
     // Whole now: kept.
     let described = *calls.lock().unwrap();
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    stack.family().await;
+    for _ in 0..3 {
+        stack.family().await;
+    }
     assert_eq!(*calls.lock().unwrap(), described);
     stack.finish();
 }

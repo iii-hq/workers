@@ -241,7 +241,7 @@ async fn a_worker_that_describes_a_family_serves_it() {
     assert_eq!(acme["state"], "sign_in");
     // Each family has a `default` of its own.
     for family in [&families[0], acme] {
-        assert_eq!(family["accounts"][0]["id"], "default", "{family}");
+        assert_eq!(row(family, "default")["builtin"], true);
     }
     let revision = acme["revision"].clone();
     assert_eq!(stack.one("acme").await["revision"], revision);
@@ -310,7 +310,7 @@ async fn a_worker_that_describes_a_family_serves_it() {
     assert_eq!(updated["name"], "Studio");
     let read = json!({ "harness": "acme", "account": account, "refresh": true });
     let usage = stack.ok(facade::USAGE_READ_ID, read).await;
-    let windows = &usage["harnesses"][0]["accounts"][0]["usage"]["windows"];
+    let windows = &row(&usage["harnesses"][0], &account)["usage"]["windows"];
     assert_eq!(windows[0]["used_percent"], 42.0);
     let usage = stack.ok(facade::USAGE_READ_ID, json!({})).await;
     assert_eq!(usage["harnesses"].as_array().unwrap().len(), 3);
@@ -417,7 +417,7 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
     let pins = json!(["conversation", "project"]);
     let info = info("codex", "Codex", true, pins);
     let accounts = json!([account("default", "Codex"), account("studio", "Studio")]);
-    let owner = Owner::join(&stack, "provider::openai-codex", info, accounts).await;
+    let owner = Owner::join(&stack, "provider::openai-codex", info, accounts.clone()).await;
     let codex = || async { stack.once_listed(&["claude-code", "codex"]).await[1].clone() };
     let deadline = Instant::now() + Duration::from_secs(10);
     while codex().await["owner"] != "provider-openai-codex" {
@@ -444,10 +444,22 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
     assert_eq!(family["error"], busy);
     assert_eq!(family["name"], "Codex");
     assert_eq!(stack.family().await["state"], "ready");
+    // It lists them in a later version of the contract.
+    owner.lists(accounts.clone(), json!([]));
+    if let Some(Ok(list)) = owner.says.lock().unwrap().get_mut("list") {
+        list["contract"] = json!(2);
+    }
+    let family = codex().await;
+    assert_eq!(family["state"], "unavailable");
+    assert_eq!(family["error"]["code"], "not_supported");
+    let message = family["error"]["message"].as_str().unwrap();
+    assert!(message.contains("another version"), "{message}");
+    owner.say("list", Err(busy.clone()));
     // It says no more what it holds: what it said last stands.
     owner.hang("describe");
     let _observing = stack.observe().await;
-    let event = json!({ "family": "codex", "change": "usage" });
+    // Of a later version, with a field that nobody here knows.
+    let event = json!({ "family": "codex", "change": "usage", "because": { "of": 1 } });
     owner.tell(event.clone()).await;
     let started = Instant::now();
     stack
@@ -459,16 +471,24 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
     assert!(started.elapsed() < Duration::from_secs(8));
     // Nor how they stand: the others wait 10 s for it, and no longer.
     owner.hang("list");
+    owner.hang("usage::read");
     stack.events.lock().unwrap().clear();
     owner.tell(event).await;
     stack
         .event("for its usage", |event| event["harness"] == "codex")
         .await;
     let started = Instant::now();
-    let family = codex().await;
+    let usage = async {
+        let usage = stack.err(facade::USAGE_READ_ID, json!({ "harness": "codex" }));
+        (usage.await, started.elapsed())
+    };
+    let listed = async { (codex().await, started.elapsed()) };
+    let ((family, listed), (usage, read)) = tokio::join!(listed, usage);
     assert_eq!(family["error"]["code"], "owner_unavailable");
-    let waited = started.elapsed();
-    assert!(waited < Duration::from_secs(11), "waited {waited:?}");
+    assert_eq!(usage["code"], "owner_unavailable");
+    for waited in [listed, read] {
+        assert!(waited < Duration::from_secs(11), "waited {waited:?}");
+    }
 
     // What tmux reads of Codex is no news of the worker's accounts.
     stack.tmux.tell().await;
@@ -478,7 +498,7 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
     {
         let mut world = stack.tmux.world();
         world.codex = read;
-        world.claude["accounts"][0]["name"] = json!("Office");
+        world.account("default")["name"] = json!("Office");
     }
     stack.tmux.tell().await;
     let told = stack.event("for the name", |event| event["change"] == "accounts");
@@ -508,7 +528,7 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
     stack
         .event("for the accounts", |event| event["harness"] == "codex")
         .await;
-    assert_eq!(codex().await["accounts"][0]["id"], "studio");
+    assert_eq!(row(&codex().await, "studio")["name"], "Studio");
     // One that loses them as it is asked.
     owner.owns(false);
     let error = stack.err(facade::SET_DEFAULT_ID, studio).await;
@@ -647,7 +667,7 @@ async fn each_family_has_its_own_pins() {
     let all = json!(["conversation", "project"]);
     let two = json!([account("default", "Codex"), account("studio", "Studio")]);
     let codex = info("codex", "Codex", true, all);
-    let codex = Owner::join(&stack, "provider::openai-codex", codex, two).await;
+    let codex = Owner::join(&stack, "provider::openai-codex", codex, two.clone()).await;
     let team = info("team", "Team", false, json!(["conversation"]));
     let _team = Owner::join(&stack, "team", team, json!([account("default", "Team")])).await;
     stack.once_listed(&["claude-code", "codex", "team"]).await;
@@ -702,13 +722,35 @@ async fn each_family_has_its_own_pins() {
     // What a folder's window takes, in each.
     let resolve = |harness: &str| {
         let payload = json!({ "harness": harness, "folder": "/srv/acme/web" });
-        async { stack.ok(facade::RESOLVE_ID, payload).await["account"].clone() }
+        async { stack.ok(facade::RESOLVE_ID, payload).await }
     };
-    let asked = codex.calls("list").len();
-    assert_eq!(resolve("codex").await, "studio");
-    assert_eq!(codex.calls("list").len(), asked);
-    assert_eq!(resolve("claude-code").await, "personal");
-    assert_eq!(resolve("team").await, "global");
+    let pinned =
+        |account: &str| json!({ "account": account, "source": "project", "project_id": project });
+    let default = json!({ "account": "global", "source": "default", "project_id": project });
+    assert_eq!(resolve("codex").await, pinned("studio"));
+    assert_eq!(resolve("claude-code").await, pinned("personal"));
+    assert_eq!(resolve("team").await, default);
+    // The account is gone: the default one. With nobody to say so, the pin,
+    // before tmux stops waiting for it.
+    let gone = json!([account("default", "Codex")]);
+    codex.lists(gone, json!([]));
+    assert_eq!(resolve("codex").await, default);
+    codex.hang("list");
+    let started = Instant::now();
+    assert_eq!(resolve("codex").await, pinned("studio"));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    codex.lists(two.clone(), json!([]));
+    let accounts = stack.tmux.world().claude["accounts"].clone();
+    let index = stack.tmux.world().index("personal").unwrap();
+    stack.tmux.world().claude["accounts"]
+        .as_array_mut()
+        .unwrap()
+        .remove(index);
+    assert_eq!(resolve("claude-code").await, default);
+    let of_tmux = "tmux::accounts::list";
+    stack.tmux.world().failing.insert(of_tmux, 1);
+    assert_eq!(resolve("claude-code").await, pinned("personal"));
+    stack.tmux.world().claude["accounts"] = accounts;
 
     // Two at once, in one conversation: each keeps its own.
     stack.tmux.world().metadata.insert(
@@ -763,5 +805,55 @@ async fn each_family_has_its_own_pins() {
     ] {
         assert_eq!(stack.err(facade::PIN_ID, payload).await["code"], code);
     }
+    stack.finish();
+}
+
+// Prevents: a worker that says something every moment piling up looks at a
+// worker that doesn't answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn however_much_an_owner_says_it_is_looked_at_once_at_a_time() {
+    let Some(stack) = registry_stack().await else {
+        return;
+    };
+    let team = info("team", "Team", false, json!([]));
+    let team = Owner::join(&stack, "team", team, json!([account("default", "Team")])).await;
+    stack.once_listed(&["claude-code", "codex", "team"]).await;
+    let _observing = stack.observe().await;
+    stack
+        .tmux
+        .wait("the worker observed", |_| team.observed())
+        .await;
+    team.hang("describe");
+    let asked = team.calls("describe").len();
+    let tasks = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = tasks();
+    const EVENTS: usize = 200;
+    for _ in 0..EVENTS {
+        // As the engine delivers it, and answered: it was heard.
+        let event = json!({ "observer_id": "o", "activation_id": "a", "invocation_id": "i",
+            "function_id": "team::accounts::on-changed", "status": "success",
+            "started_at_ms": 1, "duration_ms": 0.5,
+            "output": { "family": "team", "change": "usage" } });
+        stack.ok(facade::ON_OWNER_CHANGED_ID, event).await;
+    }
+    let more = tasks().saturating_sub(before);
+    assert!(more < EVENTS / 4, "{more} more tasks");
+    stack
+        .tmux
+        .wait("the worker asked", |_| team.calls("describe").len() > asked)
+        .await;
+    // All of them heard, it answers: one more look, and it is known again.
+    team.owns(true);
+    stack
+        .tmux
+        .wait("the worker asked again", |_| {
+            team.calls("describe").len() > asked + 1
+        })
+        .await;
+    assert!(team.calls("describe").len() <= asked + 3);
     stack.finish();
 }
