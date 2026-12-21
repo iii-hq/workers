@@ -742,3 +742,64 @@ async fn a_conversation_says_its_scope_and_work_says_where_it_came_from() {
         "{stranger}"
     );
 }
+
+/// The person controls a saved schedule from the Work list and its detail
+/// (they ask the gateway as the person), and from the machine's chat (its
+/// agent acts as the person): pause, resume, run and stop, none waiting on an
+/// approval (ARCHITECTURE-empresa A20).
+#[tokio::test]
+async fn the_work_and_the_machines_chat_pause_resume_run_and_stop_a_saved_schedule() {
+    use common::schedules::*;
+    let Some(w) = world().await else { return };
+    let cron = Schedules::start(&w._engine.url).await;
+    cron.put(schedule("from-work", Some("p1"), ObservedState::Waiting))
+        .await;
+    // One made outside any project: the machine's chat reaches it too.
+    cron.put(schedule("from-chat", None, ObservedState::Waiting))
+        .await;
+    w.wait_for(&schedule_id("from-work")).await;
+    w.wait_for(&schedule_id("from-chat")).await;
+    let shown = shown(&w.person, &schedule_id("from-work")).await.unwrap();
+    assert_eq!(
+        shown["activity"]["capabilities"],
+        json!(["pause", "run", "stop"])
+    );
+
+    let person = ExecutionContext::default();
+    for action in ACTIONS {
+        act(&w.person, &person, action, &schedule_id("from-work")).await;
+    }
+    let asked = cron.asked_of("from-work");
+    assert_eq!(actions(&asked), ACTIONS);
+    assert!(asked.iter().all(|c| c.authority.origin == Origin::Local));
+
+    let opened = call(
+        &w.person,
+        "control-plane::chat::open",
+        json!({ "scope": { "type": "company" }, "message": "Pause the backup" }),
+    )
+    .await
+    .unwrap();
+    let session = opened["session_id"].as_str().unwrap().to_owned();
+    w.put(record("agent.session", &session, None)).await;
+    w.wait_for(opened["activity_id"].as_str().unwrap()).await;
+    for action in ACTIONS {
+        act(
+            &w.person,
+            &agent(&session),
+            action,
+            &schedule_id("from-chat"),
+        )
+        .await;
+    }
+    let asked = cron.asked_of("from-chat");
+    assert_eq!(actions(&asked), ACTIONS);
+    for request in &asked {
+        assert_eq!(request.authority.origin, Origin::Local, "the person's chat");
+        assert_eq!(
+            request.authority.actor.session_id.as_deref(),
+            Some(session.as_str()),
+            "the record names the conversation"
+        );
+    }
+}
