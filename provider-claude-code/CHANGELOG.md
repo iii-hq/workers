@@ -40,7 +40,8 @@
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as
   long as they ran. The worker reads the status the session's process
-  records (`sessions/<pid>.json`, `shell`); a turn, a sub-agent, a permission
+  records (`sessions/<pid>.json`, `shell`); a turn, a sub-agent (also one
+  beside a background command: the job lists a `local_agent`), a permission
   or a dialog still hold it, and so does a record it cannot read.
 
 - **A move's words say where it is** (D391): "Still on Work: it moves to

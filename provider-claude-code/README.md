@@ -466,7 +466,8 @@ restarts Claude Code once, at an idle moment.
   An interactive `claude` open in the same folder (listed with no `id`)
   changes nothing.
   Its background shells and monitors may run for ever, so they do not hold
-  it, nor the restart that drops removed permission rules: they end with the
+  it (a sub-agent that runs beside them does: the job's
+  `jobs/<id>/state.json` lists a `local_agent`), nor the restart that drops removed permission rules: they end with the
   restart (the worker logs it). A stop that fails leaves the session as it
   is too: no copy starts beside a session that may still run, the message
   goes to it, and a later idle turn restarts it.

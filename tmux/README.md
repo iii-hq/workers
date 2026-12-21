@@ -576,9 +576,10 @@ snapshot). Pinned panes:
   name, its program, the script an interpreter runs or the native
   install's executable), or one that started more than 5 seconds after the
   row's `startedAt`. One that is working (a status other than `idle`: a
-  turn, its sub-agents included; or idle while its job reads `working` and
-  `jobs/<id>/state.json` lists a running sub-agent, `local_agent`, in
-  `inFlight`) or waiting on the person for a permission or a dialog
+  turn, its sub-agents included; or idle, or with only commands and
+  monitors left (`shell`), while `jobs/<id>/state.json` lists a running
+  sub-agent, `local_agent`, in `inFlight`; idle needs its job to read
+  `working` too) or waiting on the person for a permission or a dialog
   (`waitingFor`) makes the switch wait
   as a pane in a turn does: the answer and `pending_global` name each one
   in `waiting_for_sessions` (`id`, `pid-<pid>` for a terminal session;

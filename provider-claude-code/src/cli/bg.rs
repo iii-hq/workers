@@ -25,9 +25,11 @@
 //!   own record, `<folder>/sessions/<pid>.json`, tells them apart: its
 //!   `status` is `busy` for a turn, a sub-agent or a foreground command,
 //!   `waiting` for a permission or a dialog, `idle`, and [`SHELL`] for the
-//!   second one (harness-hub D397). The job's `state.json` is not asked: a
-//!   model sums the job up there after each turn (`tempo`, `state`), so its
-//!   words follow the reply's text, not what runs.
+//!   second one (harness-hub D397). The job's `state.json` is not asked for
+//!   that: a model sums the job up there after each turn (`tempo`, `state`),
+//!   so its words follow the reply's text, not what runs. Only its
+//!   `inFlight.kinds` is read, for a sub-agent: a session that says
+//!   [`SHELL`] while its job lists a `local_agent` is busy, as tmux reads it.
 
 use std::path::Path;
 use std::time::Duration;
@@ -201,8 +203,31 @@ async fn agent_rows(config: &Config, all: bool, limit: Duration) -> Result<Vec<s
         .context("claude agents --json did not answer a JSON array")?;
     for row in &mut rows {
         unflatten(&config.config_dir, row);
+        // A sub-agent holds it whatever Claude Code calls the rest.
+        if row["status"] == SHELL
+            && row["kind"] != "interactive"
+            && sub_agent_runs(&config.config_dir, row["id"].as_str().unwrap_or_default())
+        {
+            row["status"] = "busy".into();
+        }
     }
     Ok(rows)
+}
+
+/// Whether the job `id` in `folder` has a sub-agent running: its
+/// `jobs/<id>/state.json` lists a `local_agent` among `inFlight.kinds`
+/// (tmux reads it the same way). A file that cannot be read says no: the
+/// worker follows its own sub-agents too (`running_subagents`).
+fn sub_agent_runs(folder: &Path, id: &str) -> bool {
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        return false;
+    }
+    let file = folder.join("jobs").join(id).join("state.json");
+    std::fs::read(&file)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|job| job["inFlight"]["kinds"].as_array().cloned())
+        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
 }
 
 /// Gives a `busy` row of `claude agents` the status its process recorded in
@@ -1104,6 +1129,9 @@ mod tests {
                     std::fs::write(&record, value.to_string()).unwrap();
                 }
             }
+            let job = config.config_dir.join("jobs/5f0c2d1e/state.json");
+            std::fs::create_dir_all(job.parent().unwrap()).unwrap();
+            std::fs::write(&job, case["job"].to_string()).unwrap();
             let row = find_strict(&config, "5f0c2d1e").await.unwrap().unwrap();
             let expected = !case["at_work"].is_null();
             assert_eq!(row.busy(), expected, "{name}");
@@ -1119,11 +1147,17 @@ mod tests {
     // rule.
     #[test]
     fn the_table_is_tmuxs_too() {
-        let other =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmux/tests/fixtures/at-work.json");
-        // Only this crate checked out: nothing to compare with.
-        if let Ok(other) = std::fs::read_to_string(other) {
-            assert!(other == AT_WORK, "tests/fixtures/at-work.json differs");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let other = root.join("tmux/tests/fixtures/at-work.json");
+        match std::fs::read_to_string(&other) {
+            Ok(other) => assert!(other == AT_WORK, "tests/fixtures/at-work.json differs"),
+            // Only outside the repository (this crate alone, as published)
+            // is there nothing to compare with.
+            Err(error) => assert!(
+                !root.join(".git").exists(),
+                "{} is not in the repository checkout: {error}",
+                other.display()
+            ),
         }
     }
 

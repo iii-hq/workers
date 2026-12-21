@@ -34,7 +34,9 @@
 //!   command, `waiting` for a permission or a dialog, else `idle`). Claude
 //!   Code in a terminal records the same. The job's `state.json` is not asked
 //!   for that: a model sums the job up there after each turn (`tempo`,
-//!   `state`), so its words follow the reply's text, not what runs. A job reads `blocked` with an `idle` status and no `waitingFor`
+//!   `state`), so its words follow the reply's text, not what runs. Only its
+//!   `inFlight.kinds` is read, for a sub-agent: a background session that
+//!   says [`SHELL`] while its job lists a `local_agent` is at work. A job reads `blocked` with an `idle` status and no `waitingFor`
 //!   also when the model ended its reply with a question: the person's turn,
 //!   nothing at work.
 //! - A job reads `working` with an `idle` status also when nothing runs: a
@@ -153,17 +155,26 @@ impl Row {
         if waiting {
             return Some(WaitingSessionState::Waiting);
         }
-        let idle = matches!(self.status.as_deref(), Some("idle" | SHELL))
-            && !(self.state.as_deref() == Some("working") && self.sub_agent);
+        // A sub-agent holds it whatever Claude Code calls the rest: its
+        // job's file says one runs.
+        let idle = match self.status.as_deref() {
+            Some("idle") => !(self.state.as_deref() == Some("working") && self.sub_agent),
+            Some(SHELL) => !self.sub_agent,
+            _ => false,
+        };
         (!idle).then_some(WaitingSessionState::Working)
     }
 
-    /// An idle background session whose job reads `working`: whether a
-    /// sub-agent of its runs is told by its job's file.
+    /// An idle background session whose job reads `working`, or one with
+    /// only commands or monitors left ([`SHELL`]): whether a sub-agent of
+    /// its runs is told by its job's file.
     fn job_to_read(&self) -> bool {
         !self.interactive()
-            && self.status.as_deref() == Some("idle")
-            && self.state.as_deref() == Some("working")
+            && match self.status.as_deref() {
+                Some("idle") => self.state.as_deref() == Some("working"),
+                Some(SHELL) => true,
+                _ => false,
+            }
     }
 
     /// The session as the person reads it while a switch waits for it.
@@ -558,11 +569,17 @@ pub(crate) mod tests {
     /// by one rule.
     #[test]
     fn the_table_is_provider_claude_codes_too() {
-        let other = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../provider-claude-code/tests/fixtures/at-work.json");
-        // Only this crate checked out: nothing to compare with.
-        if let Ok(other) = std::fs::read_to_string(other) {
-            assert!(other == AT_WORK, "tests/fixtures/at-work.json differs");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let other = root.join("provider-claude-code/tests/fixtures/at-work.json");
+        match std::fs::read_to_string(&other) {
+            Ok(other) => assert!(other == AT_WORK, "tests/fixtures/at-work.json differs"),
+            // Only outside the repository (this crate alone, as published)
+            // is there nothing to compare with.
+            Err(error) => assert!(
+                !root.join(".git").exists(),
+                "{} is not in the repository checkout: {error}",
+                other.display()
+            ),
         }
     }
 
