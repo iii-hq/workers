@@ -1164,6 +1164,24 @@ async fn a_sign_in_started_before_is_taken_up_from_tmux() {
     let before = asked(&stack);
     assert_eq!(stack.status(&login).await.unwrap()["state"], "done");
     assert_eq!(asked(&stack), before);
+
+    // First seen when it is over, on another account than the one it began on.
+    let payload = json!({ "account": "default", "browser": "host" });
+    let login = stack.ok("tmux::accounts::login_start", payload).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    {
+        let mut world = stack.tmux.world();
+        let at_ms = now_ms();
+        world.claude["global"] = json!("personal");
+        world.claude["last_switch"] = json!({ "from": "default", "to": "personal",
+            "reason": "login", "auto": false, "following": 0, "restarted": [],
+            "after_turn": [], "at_ms": at_ms });
+        let history = world.claude["global_history"].as_array_mut().unwrap();
+        history.push(json!({ "account": "personal", "at_ms": at_ms }));
+        world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+    }
+    let done = stack.ended(&login).await;
+    assert_eq!(done["result"]["account"], "personal");
     stack.finish();
 }
 
@@ -1299,6 +1317,59 @@ async fn a_sign_in_that_lands_on_another_account_says_which() {
     let done = typed.unwrap();
     assert_eq!(done["result"]["account"], "client");
     assert_eq!(done["result"]["default"], true);
+    assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
+    stack.finish();
+}
+
+// Prevents: the default account's sign-in told as its own, and that account
+// made the default again, once another change hid where it landed; or a
+// newer choice of the default account undone by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_nobody_can_place_changes_no_default() {
+    let switch = |from: &str, to: &str, reason: &str, at_ms: u64| {
+        json!({ "from": from, "to": to, "reason": reason, "auto": false, "following": 0,
+            "restarted": [], "after_turn": [], "at_ms": at_ms })
+    };
+    let signed_in = async |stack: &Stack, switches: &[(&str, &str, &str)]| {
+        let payload = json!({ "harness": "claude-code", "account": "default",
+            "browser": "host", "make_default": true });
+        let login = stack.ok(facade::SIGN_IN_START_ID, payload).await;
+        let mut world = stack.tmux.world();
+        for (nth, (from, to, reason)) in switches.iter().enumerate() {
+            let at_ms = now_ms() + nth as u64;
+            world.claude["global"] = json!(to);
+            world.claude["last_switch"] = switch(from, to, reason, at_ms);
+            let history = world.claude["global_history"].as_array_mut().unwrap();
+            history.push(json!({ "account": to, "at_ms": at_ms }));
+        }
+        world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+        drop(world);
+        stack.ended(&login).await
+    };
+    let by_login = ("default", "personal", "login");
+    let unknown = [
+        vec![by_login, ("personal", "client", "manual")],
+        // Back, and away again: the last one is not from the sign-in's.
+        vec![
+            by_login,
+            ("personal", "default", "manual"),
+            ("default", "client", "manual"),
+        ],
+    ];
+    for switches in unknown {
+        let Some(stack) = stack().await else { return };
+        let done = signed_in(&stack, &switches).await;
+        assert_eq!(done["state"], "done");
+        assert_eq!(done["result"], Value::Null);
+        assert_eq!(done["problem"]["code"], "unreadable");
+        assert_eq!(done["problem"]["retry"], "none");
+        assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
+        stack.finish();
+    }
+    let Some(stack) = stack().await else { return };
+    let done = signed_in(&stack, &[("default", "client", "manual")]).await;
+    assert_eq!(done["result"]["account"], "default");
+    assert_eq!(done["result"]["default"], false);
     assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
     stack.finish();
 }

@@ -45,6 +45,9 @@ const LOST_AFTER: usize = 20;
 const SWITCH_IN_SIGN_IN: Duration = Duration::from_secs(60);
 /// How many times tmux is asked for the account a sign-in landed on.
 const READ_TRIES: usize = 3;
+/// How long a sign-in's link works (tmux's `LINK_TTL_MS`).
+const LINK_MS: u64 = 600_000;
+
 /// One sign-in the facade follows.
 struct Tracked {
     /// What `status` answers. No `browser_url`: only `start` gives it.
@@ -145,14 +148,43 @@ impl Tracked {
 struct Before {
     /// `None` for an account made for it.
     account: Option<TmuxAccount>,
+    /// The default account, whose sign-in runs on ~/.claude: it lands on
+    /// whoever signs in there. Any other account's runs in its own folder.
+    default: String,
     last_switch: Option<Value>,
+    /// When the default account had last changed (tmux's `global_history`).
+    changed_at_ms: u64,
+}
+
+fn at_ms(change: &Value) -> u64 {
+    change["at_ms"].as_u64().unwrap_or_default()
 }
 
 impl Before {
     fn of(snapshot: &Snapshot, account: &str) -> Self {
         Self {
             account: snapshot.account(account).cloned(),
+            default: snapshot.global.clone(),
             last_switch: snapshot.last_switch.clone(),
+            changed_at_ms: snapshot.global_history.last().map_or(0, at_ms),
+        }
+    }
+
+    /// The same for a sign-in only seen now, which began a while ago: what
+    /// tmux changed since is no part of it.
+    fn of_earlier(snapshot: &Snapshot, login: &TmuxLogin) -> Self {
+        let began = login.expires_at_ms.saturating_sub(LINK_MS);
+        let earlier = |change: &&Value| at_ms(change) <= began;
+        let last_switch = snapshot.last_switch.as_ref().filter(earlier).cloned();
+        let default = snapshot.global_history.iter().rfind(earlier);
+        let of_now = Self::of(snapshot, &login.account);
+        Self {
+            default: default
+                .and_then(|change| change["account"].as_str())
+                .map_or(of_now.default, str::to_string),
+            changed_at_ms: default.map_or(0, at_ms),
+            last_switch,
+            account: of_now.account,
         }
     }
 
@@ -172,6 +204,24 @@ impl Before {
                     || other(&before.organization, &after.organization)
             });
             gained.then(|| account.to_string())
+        })
+    }
+
+    /// The account a finished sign-in of `account` is in; `None` when
+    /// nothing tells, as after another change of the default account.
+    fn holder(&self, account: &str, now: Option<&Snapshot>) -> Option<String> {
+        if !self.default.is_empty() && self.default != account {
+            return Some(account.to_string());
+        }
+        let now = now?;
+        self.became_default(account, now).or_else(|| {
+            let last = now.last_switch.as_ref();
+            let since = now.global_history.iter();
+            let since = since.filter(|change| at_ms(change) > self.changed_at_ms);
+            // The default one still, or until somebody chose another.
+            let stayed = last == self.last_switch.as_ref()
+                || (last.is_some_and(|last| last["from"] == account) && since.count() < 2);
+            stayed.then(|| account.to_string())
         })
     }
 
@@ -809,7 +859,12 @@ fn adopted(snapshot: &Snapshot, login: &TmuxLogin, new: bool) -> Tracked {
         problem: why,
         result: None,
     };
-    let mut tracked = Tracked::new(shown, Before::of(snapshot, &login.account));
+    let before = if over {
+        Before::of_earlier(snapshot, login)
+    } else {
+        Before::of(snapshot, &login.account)
+    };
+    let mut tracked = Tracked::new(shown, before);
     tracked.ended = state.ended().then(Instant::now);
     tracked
 }
@@ -900,14 +955,17 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
     };
     let snapshot = read_landed(deps, deadline).await;
     // A sign-in on ~/.claude to another account lands on that one (G6).
-    let id = landed.as_ref().map(|landed| landed.id.clone());
-    let id = id
-        .or_else(|| {
-            let book = deps.accounts_facade.book();
-            let before = &book.sign_ins.get(login_id)?.before;
-            before.became_default(&account, snapshot.as_ref()?)
-        })
-        .unwrap_or_else(|| account.clone());
+    let (was_default, holder) = {
+        let book = deps.accounts_facade.book();
+        let Some(tracked) = book.sign_ins.get(login_id) else {
+            return;
+        };
+        let holder = tracked.before.holder(&account, snapshot.as_ref());
+        (tracked.before.default == account, holder)
+    };
+    let Some(id) = landed.as_ref().map(|landed| landed.id.clone()).or(holder) else {
+        return signed_in_somewhere(deps, login_id);
+    };
     let created = {
         let mut book = deps.accounts_facade.book();
         book.provisional.remove(&id).is_some()
@@ -918,7 +976,10 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
     let mut default = snapshot
         .as_ref()
         .is_some_and(|snapshot| snapshot.global == id);
-    if make_default && !default {
+    // The default account's sign-in leaves it, or the one it landed on, the
+    // default: another one now is a newer choice.
+    let chosen_since = was_default && snapshot.is_some();
+    if make_default && !default && !chosen_since {
         default = switch_by(deps, &id, deadline).await;
     }
     let read = snapshot
@@ -942,6 +1003,26 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
             plan: read.plan,
         });
         tracked.set(SignInState::Done, None);
+        tracked.subject()
+    };
+    changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
+}
+
+/// A sign-in on ~/.claude is done, and nothing tells any more which account
+/// has it: `done` with no `result`, and no account made the default.
+fn signed_in_somewhere(deps: &Deps, login_id: &str) {
+    let subject = {
+        let mut book = deps.accounts_facade.book();
+        let Some(tracked) = book.sign_ins.get_mut(login_id) else {
+            return;
+        };
+        let message = "Signed in, but the default account changed meanwhile: look in the list \
+                       for the account that has it.";
+        let why = Problem {
+            retry: RetryHint::None,
+            ..problem("unreadable", message)
+        };
+        tracked.set(SignInState::Done, Some(why));
         tracked.subject()
     };
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
