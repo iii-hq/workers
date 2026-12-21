@@ -162,11 +162,3 @@ impl Function for OnObjectCreated {
 impl Function for OnObjectDeleted {
     const ID: &'static str = "storage::on-object-deleted";
 }
-
-/// The function of the `secrets` worker that resolves a `secret://` or
-/// `env://` reference. The cache calls it through a closure.
-pub struct SecretsResolve;
-
-impl Function for SecretsResolve {
-    const ID: &'static str = "secrets::resolve";
-}
