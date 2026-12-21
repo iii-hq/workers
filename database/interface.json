@@ -936,14 +936,19 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::get",
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::get",
-            "grade": "unknown"
+            "grade": "declared"
           }
         },
         {
@@ -952,11 +957,37 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "state::set",
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::set",
-            "grade": "unknown"
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
           }
         }
       ]
@@ -2223,14 +2254,19 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::get",
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::get",
-            "grade": "unknown"
+            "grade": "declared"
           }
         }
       ]
@@ -2724,14 +2760,19 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::get",
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::get",
-            "grade": "unknown"
+            "grade": "declared"
           }
         }
       ]
@@ -3190,14 +3231,19 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::get",
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::get",
-            "grade": "unknown"
+            "grade": "declared"
           }
         }
       ]
@@ -4348,27 +4394,58 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::get",
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::get",
-            "grade": "unknown"
+            "grade": "declared"
           }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::set",
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::set",
-            "grade": "unknown"
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
           }
         },
         {
@@ -4767,27 +4844,58 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::get",
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::get",
-            "grade": "unknown"
+            "grade": "declared"
           }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::set",
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::set",
-            "grade": "unknown"
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
           }
         }
       ]
@@ -4852,14 +4960,40 @@
         {
           "kind": "call",
           "function": "state::set",
-          "grade": "in code"
+          "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "state::set",
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
           "from": {
             "function": "state::set",
-            "grade": "unknown"
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "declared"
           }
         }
       ]
