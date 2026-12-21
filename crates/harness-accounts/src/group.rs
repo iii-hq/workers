@@ -1,14 +1,15 @@
 //! A CLI's process group as it is written down beside its account
-//! (`<id>.signing-in`). A worker that is killed can't end its CLI: whoever
+//! (`<id>.running`). A worker that is killed can't end its CLI: whoever
 //! holds the account next does, before anything else happens to the folder.
 
 use serde::{Deserialize, Serialize};
 
 /// The group a sign-in's CLI leads, told from a later one with its number by
-/// when the leader started.
+/// when the computer and the leader started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Group {
     pid: i32,
+    boot: String,
     started: String,
 }
 
@@ -17,14 +18,21 @@ impl Group {
     /// `None` when this computer doesn't tell when a process started: then
     /// nothing is written down, and nothing is ended later.
     pub fn of(pid: i32) -> Option<Self> {
-        let started = started(pid)?;
-        Some(Self { pid, started })
+        Some(Self {
+            pid,
+            boot: boot()?,
+            started: started(pid)?,
+        })
     }
 
     /// End it if it still runs, and say whether nothing of it is left for
     /// sure. Blocking, at most [`GONE`]. Only a group whose leader is proven
     /// ours gets a signal: its number may be another group's by now.
     pub fn end(&self) -> bool {
+        // Nothing outlives the computer's restart.
+        if boot().is_some_and(|boot| boot != self.boot) {
+            return true;
+        }
         if self.pid <= 1 {
             return false;
         }
@@ -131,6 +139,13 @@ fn has_one_alive(_: libc::pid_t) -> Option<bool> {
     None
 }
 
+/// What tells this start of the computer from every other.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn boot() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_string())
+}
+
 /// When `pid` started, in this boot.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn started(pid: i32) -> Option<String> {
@@ -138,8 +153,28 @@ fn started(pid: i32) -> Option<String> {
     // The name, in parentheses, may hold anything; then the fields from the
     // third on, of which the start is the 22nd.
     let ticks = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    Some(format!("{}:{ticks}", boot.trim()))
+    Some(ticks.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn boot() -> Option<String> {
+    // Not `kern.boottime`, which moves when the clock is set.
+    let mut id = [0u8; 64];
+    let mut size = id.len();
+    // SAFETY: the name ends in a zero, the buffer is `size` long, and both
+    // outlive the call.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            id.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let id = std::ffi::CStr::from_bytes_until_nul(&id).ok()?;
+    let id = id.to_str().ok().filter(|id| read == 0 && !id.is_empty())?;
+    Some(id.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -177,6 +212,14 @@ fn info(pid: i32) -> std::io::Result<libc::proc_bsdinfo> {
     unix,
     not(any(target_os = "linux", target_os = "android", target_os = "macos"))
 ))]
+fn boot() -> Option<String> {
+    None
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
 fn started(_: i32) -> Option<String> {
     None
 }
@@ -203,6 +246,12 @@ mod tests {
             ..group.clone()
         };
         assert!(earlier.end());
+        // Or had it before the computer started again.
+        let before = Group {
+            boot: "before".into(),
+            ..group.clone()
+        };
+        assert!(before.end());
         assert!(child.try_wait().unwrap().is_none());
         assert!(runs(pid));
         assert!(group.end(), "a dead one nobody reaped is gone");

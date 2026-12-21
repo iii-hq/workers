@@ -60,6 +60,9 @@ pub struct Clocks {
     /// How long a caller waits for the adapter to sign one out or to fetch its
     /// token, which goes on after that.
     pub act: Duration,
+    /// How long that may go on at all: then it is dropped where it is, and
+    /// the account let go.
+    pub give_up: Duration,
 }
 
 impl Default for Clocks {
@@ -71,6 +74,7 @@ impl Default for Clocks {
             stop: Duration::from_secs(3),
             answer: Duration::from_secs(5),
             act: Duration::from_secs(20),
+            give_up: Duration::from_secs(2 * 60),
         }
     }
 }
@@ -250,17 +254,22 @@ impl<H: Harness> Accounts<H> {
         let place = inner.place(Some(&request.account)).await?;
         let _one = inner.alone(&place.account).await?;
         // Its sign-in may still end without one, and take the account away.
-        let _hold = match inner.live_on(&place.account) {
+        let hold = match inner.live_on(&place.account) {
             Some(_) => return Err(signing_in()),
             None => inner.hold(&place.account).await.map_err(held_elsewhere)?,
         };
         // The built-in one always can: it is how things were with no accounts,
         // and the way to remove the only other one.
-        if !place.builtin && inner.identity(&place).await.held == Held::Nothing {
-            return Err(Refusal::new(
-                "not_signed_in",
-                "This account isn't signed in: sign it in first.",
-            ));
+        if !place.builtin {
+            if hold.may_run() {
+                return Err(still_running());
+            }
+            if inner.identity(&place).await.held == Held::Nothing {
+                return Err(Refusal::new(
+                    "not_signed_in",
+                    "This account isn't signed in: sign it in first.",
+                ));
+            }
         }
         let state = if inner.make_default(&place.account).await? {
             SwitchState::Switched
@@ -317,9 +326,10 @@ impl<H: Harness> Accounts<H> {
         Ok(inner.account(entry.clone()).await)
     }
 
-    /// Refused while it is signing in, and with `delete_files` while
-    /// something runs on its folder. Where there is only one account it is
-    /// signed out.
+    /// Refused while it is signing in, and with `delete_files` while the
+    /// adapter says that something runs on its folder. What an earlier sign-in
+    /// left running, which nobody here can end, holds back the folder alone.
+    /// Where there is only one account it is signed out.
     pub async fn remove(&self, request: RemoveRequest) -> Result<RemoveResponse, Refusal> {
         let inner = &self.0;
         inner.check(Some(&request.harness))?;
@@ -354,24 +364,12 @@ impl<H: Harness> Accounts<H> {
         let default = inner.read_book().await?.default() == id;
         let delete = request.delete_files.unwrap_or(false);
         if delete && !place.builtin && !default {
-            let why = match hold.may_run() {
-                true => Some(
-                    "Something of an earlier sign-in may still run on this account: end it, or \
-                     remove the account without its files."
-                        .into(),
-                ),
-                false => inner
-                    .ask(inner.clocks.answer, |inner| async move {
-                        inner.harness.in_use(&place).await
-                    })
-                    .await
-                    .unwrap_or_else(|| {
-                        Some(
-                            "Nobody could tell whether something runs on this account: try again."
-                                .into(),
-                        )
-                    }),
-            };
+            let in_use = inner.ask(inner.clocks.answer, |inner| async move {
+                inner.harness.in_use(&place).await
+            });
+            let why = in_use.await.unwrap_or_else(|| {
+                Some("Nobody could tell whether something runs on this account: try again.".into())
+            });
             if let Some(why) = why {
                 return Err(Refusal {
                     code: "in_use".into(),
@@ -383,7 +381,7 @@ impl<H: Harness> Accounts<H> {
             let id = id.clone();
             inner
                 .registry(move |registry| {
-                    let went = registry.remove(&id, delete);
+                    let went = registry.remove(&id, delete, &hold);
                     drop(hold);
                     went
                 })
@@ -399,8 +397,8 @@ impl<H: Harness> Accounts<H> {
             Went::FolderStays(why) => Err(Refusal::new(
                 "failed",
                 format!(
-                    "The account is off the list, but its folder could not be deleted ({why}): \
-                     iii will try again."
+                    "The account is off the list, but its folder could not be deleted yet \
+                     ({why}): iii will try again."
                 ),
             )),
         }
@@ -522,6 +520,14 @@ pub(crate) fn given(field: &Option<String>) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
+/// Another CLI in the folder would write over what that one still may.
+pub(crate) fn still_running() -> Refusal {
+    Refusal::busy(
+        "Something of an earlier sign-in may still run on this account: try again in a moment. If \
+         it stays so, restart this computer.",
+    )
+}
+
 fn signing_in() -> Refusal {
     Refusal::new(
         "signing_in",
@@ -580,9 +586,10 @@ impl<H: Harness> Inner<H> {
         None
     }
 
-    /// What the adapter does to an account, `alone` with it to its very end:
-    /// half a sign-out, or a token renewed and lost, is worse than a late
-    /// one. Whoever asked is told `busy` meanwhile.
+    /// What the adapter does to an account, `alone` with it to its end: half a
+    /// sign-out, or a token renewed and lost, is worse than a late one.
+    /// Whoever asked is told `busy` meanwhile. One that hangs is dropped in
+    /// the end ([`Clocks::give_up`]), or the account would never be let go.
     pub async fn act<T: Send + 'static>(
         &self,
         alone: OwnedMutexGuard<()>,
@@ -590,18 +597,22 @@ impl<H: Harness> Inner<H> {
         act: impl Future<Output = Result<T, Refusal>> + Send + 'static,
     ) -> Result<T, Refusal> {
         let (done, answer) = oneshot::channel();
+        let name = self.spec.name;
         {
             let _start = self.starts.read().await;
             self.going()?;
+            let (give_up, what) = (self.clocks.give_up, what.to_string());
             let task = tokio::spawn(async move {
                 let _alone = alone;
-                let _ = done.send(act.await);
+                match timeout(give_up, act).await {
+                    Ok(acted) => drop(done.send(acted)),
+                    Err(_) => tracing::warn!(harness = name, "gave up {what}: it hangs"),
+                }
             });
             let mut acts = locked(&self.acts);
             acts.retain(|act| !act.is_finished());
             acts.push(task);
         }
-        let name = self.spec.name;
         match timeout(self.clocks.act, answer).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err(Refusal::new("failed", format!("{name} failed {what}."))),
@@ -838,6 +849,14 @@ impl<H: Harness> Inner<H> {
         if !left.iter().any(|(left, made)| left == id && made == token) {
             return;
         }
+        let Ok(book) = self.read_book().await else {
+            return;
+        };
+        if book.get(id).is_none() {
+            // It was to go already, or was never added: kept now, its folder
+            // would be nobody's.
+            return self.discard(&hold, id, token, Delete::Everything).await;
+        }
         match self.identity(&self.place_of(id)).await.held {
             Held::Nothing => self.discard(&hold, id, token, Delete::Everything).await,
             Held::SignIn | Held::Refused => {
@@ -904,12 +923,12 @@ impl<H: Harness> Inner<H> {
         let Ok(_one) = self.alone(id).await else {
             return;
         };
-        let Ok(_hold) = self.hold(id).await else {
+        let Ok(hold) = self.hold(id).await else {
             return;
         };
         let account = id.to_string();
         let finished = self
-            .registry(move |registry| registry.finish(&account))
+            .registry(move |registry| registry.finish(&account, &hold))
             .await;
         if let Ok(Went::FolderStays(error)) = finished {
             tracing::warn!(
