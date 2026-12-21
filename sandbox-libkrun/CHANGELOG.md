@@ -317,6 +317,13 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Fixed
 
+- **A sandbox shows its whole RAM.** A `vm` sandbox got the worker VM's
+  memory cap: `/proc/meminfo` showed `MemTotal` as 3/4 of `memory_mb` (768
+  MiB for 1024), but `sandbox::exec` commands run outside the worker cgroup,
+  so that cap held nothing. The sandbox's `__vm-boot` now gets
+  `--no-worker-mem-cap`: the guest keeps the kernel's `/proc/meminfo`
+  (`memory_mb` less the kernel's own use). Worker VMs keep the cap, and a
+  worker or sandbox env can no longer set `III_WORKER_MEM_BYTES`.
 - **Sealed starts through Compose.** The engine adds `_caller_worker_id` to
   the input of every call a worker makes, and the strict sealed requests
   refused it, so every `worker::start-sealed` and `worker::seal-events` call
