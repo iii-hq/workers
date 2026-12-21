@@ -8,6 +8,8 @@
 //! * [`metrics`]: raw, minute and hour series.
 //! * [`ports`]: which activity owns a listening port, and the internal
 //!   provider of the listeners nobody owns.
+//! * [`outside`]: the heavy processes outside iii; [`containers`]: the
+//!   containers outside iii. Both are internal providers too.
 //! * [`usage`]: the tokens and cost agents spent, per day and project.
 //! * [`summary`]: `resources::summary` and `resources::usage`.
 
@@ -17,7 +19,10 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+pub mod containers;
+pub mod feed;
 pub mod metrics;
+pub mod outside;
 pub mod ports;
 pub mod sample;
 pub mod summary;
@@ -97,6 +102,10 @@ pub struct Listener {
     pub port: u16,
     pub pid: u32,
     pub start_time: u64,
+    /// What the kernel calls the process, when the system could read it.
+    pub name: Option<String>,
+    /// Where the process works.
+    pub cwd: Option<String>,
     pub activity_id: Option<String>,
 }
 
@@ -129,6 +138,10 @@ pub struct Resources {
     state: Mutex<State>,
     /// The internal provider of the listeners nobody owns.
     pub ports: ports::PortsProvider,
+    /// The internal provider of the heavy processes outside iii.
+    pub processes: outside::ProcessesProvider,
+    /// The internal provider of the containers outside iii.
+    pub containers: containers::ContainersProvider,
     /// Wakes the sampler (a setting changed).
     pub kick: Notify,
 }

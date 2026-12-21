@@ -155,17 +155,40 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 | Situation | Tick |
 | --- | --- |
 | something observes `control-plane::on-resources-sampled` (the Console is open) | `resources.sample_interval_observed_s` (5) |
-| nobody observes, and an active activity has a process, a memory budget is set, or `show_unmanaged_listeners` is on (the default) | `resources.sample_interval_s` (30) |
-| none of those (`show_unmanaged_listeners` off) | no sampling at all |
+| nobody observes | `resources.sample_interval_s` (30): the heavy processes and the containers outside iii are always shown, so the tick always runs |
 
 * **Series**: `raw` (30 min), `minute` (24 h), `hour` (7 d) per activity and `_machine`, averaged as
   samples arrive; `resources::usage {activity_id | project_id, window}` reads them.
 * **Ports**: a listening port belongs to the activity whose process tree holds the listener's pid (the
   smallest tree wins). An activity that targets a local port *uses* the one that listens on it, which
   *serves* it. The listeners nobody owns (the ports programs outside iii open) appear as observed
-  `process.listener` activities (provider `ports`) that a person can adopt and stop;
+  `process.listener` activities (provider `ports`), named "<program> · :<port>", in the project whose
+  folder holds the program's working directory (exactly one project, as the tmux worker decides), with
+  the capabilities `stop` and `adopt` (stopping does not need adopting);
   `resources.show_unmanaged_listeners: false` hides them. A configuration stored before this default
-  keeps the value it was stored with.
+  keeps the value it was stored with. Attributes: `port`, `name?`, `cwd?`.
+* **Outside iii** (one source in the Console; every row is `observed`):
+  * **Heavy processes**: kind `process.outside`, provider `processes`, label "Process", capability
+    `stop`. The same `usage` call of the tick asks the system for its heaviest processes (`top`), which
+    leaves out the trees of the activities (so iii's workers and agents never show). Processes in a
+    container are left out too (their weight is the container's). The unit is the app: the top process of
+    a name sums the processes of the same name below it. An app is heavy when the average of its last two
+    samples is at least `resources.outside.cpu_percent` (50, of one core) or `resources.outside.memory_percent`
+    (10, of the machine's memory); at most `resources.outside.max_rows` (10) rows, the heaviest first. A row
+    appears after two samples above and goes after three below. This is for showing only: nothing acts on it.
+    Attributes: `name`, `cwd?`, `cpu_percent`, `rss_bytes`, `process_count`.
+  * **Containers**: kind `container`, provider `containers`, label "Container", read with
+    `system::containers::list`. A container with the label `dev.iii.worker` is iii's and is not listed.
+    Capabilities `stop` and `restart` while it runs, `restart` alone once stopped; a stopped container
+    stays listed 24 h (or until Docker no longer has it) and `restart` starts it. A container removed from
+    Docker ends with the reason `removed`. `stop` and `restart` call `system::containers::stop` and
+    `restart` with the container's id. Attributes: `container_id`, `image`, `state` (Docker's),
+    `compose_project?`, `ports?` ("8080→80"); the project comes from the compose working directory.
+  * **One stop rule**: an `observed` activity with the capability `stop` and a `process {pid, start_time}`
+    (a port, a heavy process, an agent the tmux worker finds outside tmux) is stopped through
+    `system::processes::stop`, which refuses a process whose start time is not the recorded one
+    (`identity_changed`). `activities::explain` (`safe_to_stop`) follows the same rule.
+  * None of these kinds counts as work.
 * **Pressure**: the level is the system's. macOS reports `normal|warning|critical`; Linux reports
   `unknown` (plus `machine.memory_stall_percent`) and this worker never invents a threshold. A change of
   level emits `on-resource-pressure` and, for `warning`/`critical`, opens a `resource_warning` item with

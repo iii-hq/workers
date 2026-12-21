@@ -589,8 +589,15 @@ pub fn explain(store: &Store, id: &str, scope: Option<&Scope>, now: i64) -> Resu
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
         let management = text("management").unwrap_or_default();
-        let can_stop = capabilities.iter().any(|c| c == "stop" || c == "close")
-            && matches!(management.as_str(), "managed" | "adopted");
+        // The plan's own rule decides what is outside iii (D75).
+        let can_stop = (capabilities.iter().any(|c| c == "stop" || c == "close")
+            && matches!(management.as_str(), "managed" | "adopted"))
+            || crate::commands::stops_outside(
+                &management,
+                &text("provider").unwrap_or_default(),
+                &capabilities,
+                row["process"].is_object(),
+            );
         let safe_to_stop = can_stop && outside.is_empty();
         let mut stop_impact = Vec::new();
         for child in tree.iter().filter(|c| c.as_str() != id) {
@@ -827,6 +834,44 @@ mod tests {
         assert_eq!(out["safe_to_stop"], true);
         let alone = explain(&store, "other", None, 1).unwrap().unwrap();
         assert_eq!(alone["safe_to_stop"], false, "no stop capability");
+    }
+
+    /// D75: what is outside iii is stopped by one rule, and `explain` says
+    /// the same as the plan.
+    #[test]
+    fn an_observed_activity_with_stop_and_a_process_can_be_stopped() {
+        let store = Store::open_in_memory().unwrap();
+        for (id, management, caps, process) in [
+            (
+                "port",
+                "observed",
+                r#"["stop","adopt"]"#,
+                r#"{"pid":7,"start_time":1}"#,
+            ),
+            (
+                "no-stop",
+                "observed",
+                r#"["adopt"]"#,
+                r#"{"pid":8,"start_time":1}"#,
+            ),
+            ("no-process", "observed", r#"["stop"]"#, "null"),
+        ] {
+            put(&store, id, id, None, "running", caps, "{}");
+            store
+                .with_conn(|c| {
+                    c.execute(
+                        "UPDATE activities SET management = ?2, process = ?3 WHERE id = ?1",
+                        params![id, management, process],
+                    )
+                    .map(|_| ())
+                })
+                .unwrap();
+        }
+        let safe =
+            |id: &str| explain(&store, id, None, 1).unwrap().unwrap()["safe_to_stop"].clone();
+        assert_eq!(safe("port"), true);
+        assert_eq!(safe("no-stop"), false);
+        assert_eq!(safe("no-process"), false);
     }
 
     #[test]
