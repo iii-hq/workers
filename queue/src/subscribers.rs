@@ -1124,7 +1124,10 @@ mod tests {
 
         let new_mock = Arc::new(MockAdapter::default());
         let new_adapter: Arc<dyn QueueAdapter> = new_mock.clone();
-        subscribers.adapter.replace(new_adapter, "new-mock").await;
+        subscribers
+            .adapter
+            .replace_adapter(new_adapter, "new-mock")
+            .await;
         subscribers.resubscribe_all().await;
 
         assert_eq!(
@@ -1247,7 +1250,10 @@ mod tests {
         // `SwappableAdapter` is replaced with a fresh mock.
         let new_mock = Arc::new(MockAdapter::default());
         let new_adapter: Arc<dyn QueueAdapter> = new_mock.clone();
-        subscribers.adapter.replace(new_adapter, "new-mock").await;
+        subscribers
+            .adapter
+            .replace_adapter(new_adapter, "new-mock")
+            .await;
 
         subscribers.resubscribe_all().await;
 

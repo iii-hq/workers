@@ -8,7 +8,6 @@
 
 use std::sync::Arc;
 
-use iii_config_client as config_client;
 use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{IIIClient, Source};
 use serde_json::{Value, json};
@@ -50,7 +49,7 @@ pub const PRE_GENERATE_HOOK_FN: &str = "harness::hook::on-pre-generate";
 /// The live pre-generate guidance observer, if any. Shared with the
 /// configuration change handler so a config flip can observe/dispose at
 /// runtime.
-pub type GuidanceState = config_client::ObserverSlot;
+pub type GuidanceState = iii_config_client::ObserverSlot;
 
 /// The args of the guidance observer. `on_error: fail_open` is MANDATORY:
 /// pre-generate defaults fail-CLOSED, which would abort generation if this
@@ -85,8 +84,8 @@ pub fn apply_guidance(iii: &IIIClient, state: &GuidanceState, enabled: bool) {
     );
 }
 
-fn spec() -> config_client::EntrySpec {
-    config_client::EntrySpec {
+fn spec() -> iii_config_client::EntrySpec {
+    iii_config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "web",
@@ -97,11 +96,11 @@ fn spec() -> config_client::EntrySpec {
 }
 
 /// Register the schema and seed the built-in default (or a `--config` seed)
-/// atomically via `config_client::ensure`: the candidate is installed ONLY
+/// atomically via `iii_config_client::ensure`: the candidate is installed ONLY
 /// when nothing is stored yet, so an operator's console edit is preserved on
 /// every boot instead of being clobbered by an unconditional re-seed.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WebConfig>) -> Result<(), String> {
-    config_client::ensure(iii, &spec(), seed.map(WebConfig::to_json))
+    iii_config_client::ensure(iii, &spec(), seed.map(WebConfig::to_json))
         .fx::<Call<ConfigurationEnsure>>()
         .fx::<Call<ConfigurationGet>>()
         .fx::<Call<ConfigurationRegister>>()
@@ -109,7 +108,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WebConfig>) -> Resul
 }
 
 pub async fn fetch_config(iii: &IIIClient) -> Result<WebConfig, String> {
-    match config_client::fetch(iii, config_id())
+    match iii_config_client::fetch(iii, config_id())
         .fx::<Call<ConfigurationGet>>()
         .await?
     {
@@ -129,11 +128,14 @@ pub async fn apply_config(state: &SharedState, cfg: WebConfig) {
 /// with it for the `web` entry. Every delivery does ONE re-fetch under the
 /// shared reload lock and applies it to both the config snapshot and the
 /// guidance observer (so the two can never settle from different fetches);
-/// the returned [`config_client::Reload`] lets boot run one extra pass to
+/// the returned [`iii_config_client::Reload`] lets boot run one extra pass to
 /// close the fetch→observe gap.
-pub fn register_config_observer(iii: &Arc<IIIClient>, state: SharedState) -> config_client::Reload {
+pub fn register_config_observer(
+    iii: &Arc<IIIClient>,
+    state: SharedState,
+) -> iii_config_client::Reload {
     let engine = iii.clone();
-    config_client::on_change(
+    iii_config_client::on_change(
         iii,
         config_id(),
         CONFIG_FN_ID,

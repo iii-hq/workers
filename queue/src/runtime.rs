@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Fx, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +16,7 @@ use tracing::Instrument;
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, SwappableAdapter};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
+use crate::fx::Jobs;
 use crate::subscribers::{Invoker, Subscribers};
 
 const MAX_RESTART_REDELIVERIES: u32 = 3;
@@ -86,7 +88,7 @@ impl ConsumerHandle {
         self.task.is_finished()
     }
 
-    async fn abort(self) {
+    async fn abort_task(self) {
         self.task.abort();
         let _ = self.task.await;
     }
@@ -372,6 +374,7 @@ impl FunctionQueueRuntime {
                 priority,
             )
             .await
+            .fx::<Write<Jobs>>()
             .map_err(|err| Error::Handler(format!("enqueue to '{queue}' failed: {err}")))?;
 
         Ok(EnqueueOutput {
@@ -475,7 +478,9 @@ impl FunctionQueueRuntime {
                     "cannot stop previous queue consumers before adapter replacement: {error}; consumer restart: {restart_summary}"
                 );
             }
-            self.adapter.replace(new_adapter.clone(), name).await;
+            self.adapter
+                .replace_adapter(new_adapter.clone(), name)
+                .await;
 
             match self
                 .start_consumers(new_adapter.clone(), &next.queue_configs)
@@ -490,7 +495,7 @@ impl FunctionQueueRuntime {
                 }
                 Err(error) => {
                     self.adapter
-                        .replace(
+                        .replace_adapter(
                             old_adapter.clone(),
                             crate::boot::adapter_identity_name(&old),
                         )
@@ -751,7 +756,7 @@ impl FunctionQueueRuntime {
         name: &str,
         handle: ConsumerHandle,
     ) -> anyhow::Result<()> {
-        handle.abort().await;
+        handle.abort_task().await;
         adapter.stop_function_queue_consumer(name).await
     }
 
