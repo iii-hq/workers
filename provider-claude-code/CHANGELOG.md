@@ -11,7 +11,8 @@
   from before this field when Claude Code is seen running. A failed write
   (an older session-manager) is tried again, later and later, across
   restarts. The Chat's header can name the account Claude Code really runs
-  on, not the one chosen for it while the move waits.
+  on, not the one chosen for it while the move waits. tmux that cannot name
+  a folder's account keeps the last value.
 
 - **"Switch now"** (harness-hub D393, D394): `claude-code::accounts::switch-now
   {session_id, account?}` and `claude-code::accounts::stop-holders {account}`,
@@ -19,8 +20,12 @@
   harness's account menu and `set_default {now}`. Switch-now checks the target
   first (`unknown_target`, `not_signed_in`, `busy`), then stops the answer as
   the Stop does, the sub-agents with Claude Code's own stop of background
-  agents, and Claude Code, and starts it on the account, idle. Errors are one
-  JSON object `{code, message, retry?}`.
+  agents, and Claude Code, and starts it on the account, idle. It answers
+  `moved` only when Claude Code runs on the account then (`busy`, retry,
+  while it is still at work where it was), and checks the account again
+  after an earlier switch of the same conversation. While it runs, what the
+  stop causes opens no Chat turn; any other wake opens once it is done.
+  Errors are one JSON object `{code, message, retry?}`.
 
 - **Opus 5.6 and Sonnet 5.6 in the Claude Code harness's model picker.** The
   `opus` and `sonnet` aliases name them, as in Claude Code 2.1.354, and
@@ -52,8 +57,12 @@
 - **A wake after the account became the global one goes on in `~/.claude`**
   (D396): Claude Code's "Not logged in" in a turn it started by itself ends
   that turn at once (it writes no end of its own) and runs it again where the
-  sign-in is, instead of after 30 seconds. The notes Claude Code writes as it
-  resumes ("… before the previous session ended") open no turn.
+  sign-in is, instead of after 30 seconds, with a notice that Claude Code
+  was asked to continue (the Chat does not show that `continue`). Only the
+  wake's turn takes that error. The notes Claude Code writes as it resumes
+  ("… before the previous session ended") open no turn. A restart for a
+  sign-in names the background commands that ended with it, as one for
+  another setting does.
 
 ### Changed
 

@@ -284,7 +284,9 @@ impl Worker {
             .or(entry["uuid"].as_str())
             .unwrap_or_default()
             .to_string();
-        if self.needs_wake(id) {
+        // During a "Switch now", Claude Code's own output is what the stop
+        // caused (the answer it ended, the sub-agents it told of): no turn.
+        if self.needs_wake(id) && !self.switching(id) {
             self.wake(id, "Claude Code went on by itself in the terminal.")
                 .await;
         }
@@ -451,6 +453,13 @@ impl Worker {
             // resumes: no turn of its own (D402).
             if crate::cli::background::left_by_a_restart(&text) {
                 tracing::info!(session = %id, "Claude Code says what its last process left unfinished; no turn starts for it");
+                return;
+            }
+            // The end of what a stop for a switch stopped: no turn either.
+            // Any other task's end during the switch wakes the conversation
+            // once the switch ends (`wake`).
+            if self.stop_caused(id, &text) {
+                tracing::info!(session = %id, "Claude Code says a task the switch stopped ended; no turn starts for it");
                 return;
             }
             let summary = self

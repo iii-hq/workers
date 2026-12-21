@@ -134,16 +134,10 @@ impl Worker {
         // 1. The target first: nothing stops for an account it could not
         // run on.
         let place = self.switch_target(&target).await?;
-        let wanted = crate::cli::folder::sign_in_folder(&place.home);
-        let to = self
-            .in_use_at(
-                wanted.as_deref(),
-                wanted.as_ref().map(|_| place.account.as_str()),
-            )
-            .await;
         let Some((lock, _)) = known else {
             // This worker never ran it: nothing runs, nothing to move. Its
             // first message starts it on its account.
+            let (_, to) = self.target_place(&place).await;
             return Ok(answer("unchanged", to, Stopped::default()));
         };
         let key = target_key(&target);
@@ -162,6 +156,10 @@ impl Worker {
         {
             return Ok(done);
         }
+        // Checked again under the lock: the account may have changed while
+        // this one waited (signed out, a sign-in under way, another place).
+        let place = self.switch_target(&target).await?;
+        let (wanted, to) = self.target_place(&place).await;
         let result = self
             .switch_locked(&id, &target, wanted.as_deref(), to, &place.label)
             .await;
@@ -170,6 +168,22 @@ impl Worker {
             self.with(&id, |s| s.last_switch = Some((key, n, answer.clone())));
         }
         result
+    }
+
+    /// The folder Claude Code runs in on `place` (`None`: the slot) and the
+    /// account in use it names there.
+    async fn target_place(
+        &self,
+        place: &crate::accounts::SignInPlace,
+    ) -> (Option<std::path::PathBuf>, Option<String>) {
+        let wanted = crate::cli::folder::sign_in_folder(&place.home);
+        let to = self
+            .in_use_at(
+                wanted.as_deref(),
+                wanted.as_ref().map(|_| place.account.as_str()),
+            )
+            .await;
+        (wanted, to)
     }
 
     /// How many "Switch now" of the conversation `id` ended with an answer.
@@ -285,10 +299,13 @@ impl Worker {
             },
             None => false,
         };
+        let Some(launching) = self.with(id, |s| s.launching.clone()) else {
+            return Ok(answer("unchanged", to, Stopped::default()));
+        };
         let before = self.with(id, |s| s.account.clone()).flatten();
         self.with(id, |s| {
             s.account = Some(target.clone());
-            s.switching = true;
+            s.switching += 1;
             s.switch_to = Some(target.clone());
         });
         self.save_state();
@@ -298,9 +315,6 @@ impl Worker {
             // 2. What holds the move, then Claude Code, under the launch
             // lock: no turn types into it meanwhile (one that comes waits,
             // then starts it on the target).
-            let Some(launching) = self.with(id, |s| s.launching.clone()) else {
-                return Ok(answer("unchanged", to, stopped));
-            };
             let _launching = launching.lock().await;
             let held = self.stop_holding(id, bg).await;
             stopped.answer = held.answer;
@@ -353,8 +367,25 @@ impl Worker {
         self.save_state();
         self.end_switching_soon(id);
         match started {
+            // Moved only when Claude Code runs where the account is now:
+            // the start keeps a Claude Code that is still at work where it
+            // was (its stop did not take), and the move waits for it.
             Ok(()) => {
-                let account = self.with(id, |s| s.in_use.account.clone()).flatten().or(to);
+                let (now_in, in_use) = self
+                    .with(id, |s| (s.config_dir.clone(), s.in_use.account.clone()))
+                    .unwrap_or_default();
+                if now_in.as_deref() != wanted {
+                    let from = match &in_use {
+                        Some(from) => self.account_label(from).await,
+                        None => None,
+                    };
+                    tracing::warn!(session = %id, "Switch now: Claude Code still runs where it was, at work; the move waits for it");
+                    return Err(SwitchError::Busy(format!(
+                        "Claude Code is still at work{}, so the conversation moves to {label} when it is done. Try again in a moment.",
+                        from.map(|from| format!(" on {from}")).unwrap_or_default()
+                    )));
+                }
+                let account = in_use.or(to);
                 tracing::info!(session = %id, account = account.as_deref().unwrap_or("-"), "Switch now: Claude Code runs on the account");
                 Ok(answer("moved", account, stopped))
             }
@@ -411,6 +442,28 @@ impl Worker {
         // Counted before the answer stops: one it ran in the foreground
         // ends with it.
         let agents = self.running_subagents(id);
+        // What Claude Code says of these as they stop (their end, their
+        // kill) is the stop's own: no wake (`wake`).
+        let ids: Vec<String> = {
+            let w = self.world();
+            match w.sessions.get(id) {
+                Some(s) => s
+                    .children
+                    .iter()
+                    .filter(|(_, cid)| w.sessions.get(cid).is_some_and(|c| !c.done))
+                    .map(|(agent, _)| agent.clone())
+                    .chain(
+                        s.background
+                            .items
+                            .iter()
+                            .filter(|i| i.state.is_live())
+                            .map(|i| i.id.clone()),
+                    )
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        self.with(id, |s| s.stop_tasks.extend(ids));
         // The answer under way (a permission prompt or a dialog with it), as
         // the person's Stop ends it: Escape in its terminal.
         if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
@@ -468,11 +521,26 @@ impl Worker {
     /// What Claude Code writes of a stop a moment after it (the end of its
     /// sub-agents, a resume's notes) opens no Chat turn either: `switching`
     /// ends a little later.
+    /// A wake that came meanwhile (not one the stop caused) opens its turn
+    /// then.
     fn end_switching_soon(self: &Arc<Self>, id: &str) {
         let (me, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
             sleep_ms(SWITCHING_TAIL_MS).await;
-            me.with(&id, |s| s.switching = false);
+            let kept = me
+                .with(&id, |s| {
+                    s.switching = s.switching.saturating_sub(1);
+                    if s.switching > 0 {
+                        return None;
+                    }
+                    s.stop_tasks.clear();
+                    s.wake_after_switch.take()
+                })
+                .flatten();
+            if let Some(reason) = kept {
+                tracing::info!(session = %id, %reason, "a wake that came during a Switch now opens its turn now");
+                me.wake(&id, &reason).await;
+            }
         });
     }
 
@@ -520,7 +588,25 @@ impl Worker {
                 .collect()
         };
         let mut conversations = Vec::new();
-        for (id, bg) in on_it {
+        for (id, _) in on_it {
+            // A "Switch now" of the conversation first: one at a time, and
+            // it may move the conversation elsewhere meanwhile.
+            let Some(lock) = self.with(&id, |s| s.switch.clone()) else {
+                continue;
+            };
+            let _one = lock.lock().await;
+            let Some(bg) = self
+                .with(&id, |s| {
+                    s.config_dir
+                        .as_deref()
+                        .is_some_and(|d| crate::accounts::same_folder(d, &dir))
+                        .then(|| s.bg.clone())
+                        .flatten()
+                })
+                .flatten()
+            else {
+                continue;
+            };
             let config = self.claude_config(&id);
             if !matches!(crate::cli::bg::find(&config, &bg).await, Ok(Some(_))) {
                 continue;
@@ -529,7 +615,7 @@ impl Worker {
                 continue;
             };
             let _launching = launching.lock().await;
-            self.with(&id, |s| s.switching = true);
+            self.with(&id, |s| s.switching += 1);
             let held = self.stop_holding(&id, &bg).await;
             self.end_switching_soon(&id);
             if held.answer || held.sub_agents > 0 {
@@ -652,7 +738,7 @@ mod tests {
             assert_eq!(error.code(), "busy", "{error:?}");
             assert!(error.into_error().to_string().contains("\"retry\":true"));
             assert!(
-                w.with("c1", |s| s.switch_to.is_none() && !s.switching)
+                w.with("c1", |s| s.switch_to.is_none() && s.switching == 0)
                     .unwrap()
             );
             assert_eq!(

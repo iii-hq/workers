@@ -404,9 +404,16 @@ pub struct Sess {
     /// The account Claude Code runs on, and whether the conversation's
     /// metadata says so yet (D390, `in_use.rs`).
     pub in_use: crate::cli::in_use::InUse,
-    /// "Switch now" stops what holds a move (`switch.rs`): what Claude Code
-    /// does meanwhile opens no Chat turn.
-    pub switching: bool,
+    /// "Switch now" stops what holds a move (`switch.rs`), as many as run:
+    /// what the stop causes opens no Chat turn meanwhile, and any other
+    /// wake waits in [`Self::wake_after_switch`].
+    pub switching: u32,
+    /// The tasks a stop for a switch ends (sub-agents' ids, background
+    /// commands'): what Claude Code says of them then opens no turn.
+    pub stop_tasks: std::collections::HashSet<String>,
+    /// A wake that came during a switch: its turn opens once the switch
+    /// ends.
+    pub wake_after_switch: Option<String>,
     /// One "Switch now" at a time; a second one waits for the first.
     pub switch: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// The account a "Switch now" stopped Claude Code for and has not
@@ -487,7 +494,9 @@ impl Sess {
             restart_held_told: false,
             move_held_told: None,
             in_use: Default::default(),
-            switching: false,
+            switching: 0,
+            stop_tasks: Default::default(),
+            wake_after_switch: None,
             switch: Default::default(),
             switch_to: None,
             last_switch: None,

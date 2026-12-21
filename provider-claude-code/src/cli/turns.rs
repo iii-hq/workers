@@ -1126,11 +1126,24 @@ impl Worker {
             )
         };
         // A restart for a sign-in says so in words of its own, naming the
-        // account it restarted on.
+        // account it restarted on, what ended with it, and, for a turn
+        // Claude Code started by itself, that it was asked to go on (D396).
         match &sign_in_label {
             Some(label) => {
-                self.notice(id, &crate::cli::accounts::running_again(label, moving))
-                    .await
+                let wake = restart.is_some_and(|r| {
+                    self.with(id, |s| {
+                        s.turn.as_ref().is_some_and(|t| t.id == r.turn_id && t.wake)
+                    }) == Some(true)
+                });
+                let ended = crate::cli::in_use::ended_words(&ended)
+                    .map(|what| format!(" Ended with the restart: {what}."))
+                    .unwrap_or_default();
+                let words = if wake {
+                    crate::cli::accounts::going_on_again(label, moving)
+                } else {
+                    crate::cli::accounts::running_again(label, moving)
+                };
+                self.notice(id, &format!("{words}{ended}")).await
             }
             None => self.notice(id, &line).await,
         }
@@ -1283,9 +1296,6 @@ impl Worker {
             // the harness: it is reported, and the new one goes on.
             let recovering = s.turn.take().filter(|t| t.recovering);
             let mut turn = Turn::new(&turn_id, now_ms());
-            // Claude Code's sign-in error that came before a wake's turn:
-            // only that turn fails on it.
-            let early = s.early_failure.take();
             // Only the turn the harness started for a marker's own send
             // follows it: a Chat message it recorded before that send is
             // typed as usual, even when it reaches this worker after it.
@@ -1302,8 +1312,10 @@ impl Worker {
                     s.waking = false;
                 }
                 let ended = std::mem::take(&mut s.ended_without_turn);
-                if turn.wake && early.is_some() {
-                    s.failure = early;
+                // Claude Code's sign-in error that came before a wake's
+                // turn: only that turn takes it, and fails on it.
+                if turn.wake && let Some(early) = s.early_failure.take() {
+                    s.failure = Some(early);
                 }
                 Plan::Follow {
                     wake: turn.wake,
@@ -2523,9 +2535,12 @@ impl Worker {
     /// Ends the wake `turn_id` that met Claude Code's sign-in error, a
     /// moment later (D396): Claude Code writes no end of its own for it.
     /// Its end runs it again where the account's sign-in lives now
-    /// (`run_again_after_sign_in`): the notification that woke it is in the
-    /// transcript, and Claude Code answers it there. A turn that ended or
-    /// ran again meanwhile is left as it is.
+    /// (`run_again_after_sign_in`): Claude Code there is typed
+    /// [`RETRY_PROMPT`], as any turn that failed on its sign-in, since the
+    /// notification that woke it alone does not start it again. The Chat
+    /// does not show that message, so a notice says Claude Code was asked
+    /// to go on (`ensure_claude_for`). A turn that ended or ran again
+    /// meanwhile is left as it is.
     pub(crate) fn end_failed_wake_soon(self: &Arc<Self>, id: &str, turn_id: &str) {
         let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
@@ -2550,15 +2565,28 @@ impl Worker {
     pub fn needs_wake(&self, id: &str) -> bool {
         self.with(id, |s| {
             // A card waiting for its answer: Claude Code is still in the turn that asked.
-            // A "Switch now" stops what Claude Code does: nothing it starts
-            // meanwhile is a turn of the Chat's.
             s.parent.is_none()
-                && !s.switching
                 && s.turn.is_none()
                 && !s.waking
                 && s.external.is_empty()
                 && s.asks.is_empty()
         }) == Some(true)
+    }
+
+    /// A "Switch now" (or the stop half of `set_default { now }`) runs for
+    /// `id`.
+    pub fn switching(&self, id: &str) -> bool {
+        self.with(id, |s| s.switching > 0) == Some(true)
+    }
+
+    /// Whether `text`'s task notifications are all of tasks a stop for a
+    /// switch ends, while it runs: the stop's own notes.
+    pub fn stop_caused(&self, id: &str, text: &str) -> bool {
+        let found = crate::cli::background::notifications(text);
+        !found.is_empty()
+            && self.with(id, |s| {
+                s.switching > 0 && found.iter().all(|n| s.stop_tasks.contains(&n.task_id))
+            }) == Some(true)
     }
 
     /// Opens a Chat turn for output Claude Code started by itself: a notice
@@ -2568,6 +2596,20 @@ impl Worker {
     /// turn_duration, as any other.
     pub async fn wake(self: &Arc<Self>, id: &str, reason: &str) {
         if !self.needs_wake(id) {
+            return;
+        }
+        // During a "Switch now" (`switch.rs`): kept, and opened once it ends
+        // (what the stop itself causes never gets here).
+        let kept = self.with(id, |s| {
+            if s.switching == 0 {
+                return false;
+            }
+            s.wake_after_switch
+                .get_or_insert_with(|| reason.to_string());
+            true
+        });
+        if kept == Some(true) {
+            tracing::info!(session = %id, %reason, "Claude Code woke during a Switch now: its turn opens once the switch ends");
             return;
         }
         // What woke it may quote Claude Code's sign-in words (a background

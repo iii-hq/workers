@@ -32,7 +32,9 @@
 //! - **A `harness.config_dir` of its own** (P150): its conversations run
 //!   in a folder that may hold any sign-in. What is written is the account
 //!   tmux says owns that folder, else nothing (the key is removed when an
-//!   earlier value is there): never a guess.
+//!   earlier value is there): never a guess. tmux that cannot say keeps the
+//!   last value, and is asked again a few times while Claude Code stays in
+//!   that folder.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -56,6 +58,11 @@ pub const RETRY_MAX_MS: u64 = if cfg!(test) { 400 } else { 10 * 60 * 1000 };
 
 /// The first pause after a failed write; each next one is twice as long.
 const RETRY_FIRST_MS: u64 = if cfg!(test) { 50 } else { 2_000 };
+
+/// tmux that could not name a folder's account is asked again this often,
+/// this many times, while Claude Code stays in the folder.
+const NAME_AGAIN_MS: u64 = if cfg!(test) { 50 } else { 5_000 };
+const NAME_TRIES: u32 = 5;
 
 /// The account a conversation's Claude Code runs on, and whether its Chat
 /// session says so yet.
@@ -303,12 +310,21 @@ impl Worker {
         dir: Option<&Path>,
         account: Option<&str>,
     ) -> Option<String> {
+        self.in_use_known(dir, account).await.ok().flatten()
+    }
+
+    /// [`Self::in_use_at`], `Err` when tmux could not say.
+    async fn in_use_known(
+        &self,
+        dir: Option<&Path>,
+        account: Option<&str>,
+    ) -> Result<Option<String>, String> {
         match (dir, account) {
-            (Some(_), Some(account)) => Some(account.to_string()),
-            (None, _) if self.own_folder_is_slot() => Some(GLOBAL.to_string()),
-            (None, _) => self.folder_account(&self.config.config_dir).await,
-            (Some(dir), None) if crate::cli::folder::is_slot(dir) => Some(GLOBAL.to_string()),
-            (Some(dir), None) => self.folder_account(dir).await,
+            (Some(_), Some(account)) => Ok(Some(account.to_string())),
+            (None, _) if self.own_folder_is_slot() => Ok(Some(GLOBAL.to_string())),
+            (None, _) => self.folder_account_known(&self.config.config_dir).await,
+            (Some(dir), None) if crate::cli::folder::is_slot(dir) => Ok(Some(GLOBAL.to_string())),
+            (Some(dir), None) => self.folder_account_known(dir).await,
         }
     }
 
@@ -322,8 +338,35 @@ impl Worker {
         dir: Option<&Path>,
         account: Option<&str>,
     ) {
-        let in_use = self.in_use_at(dir, account).await;
-        self.runs_on(id, in_use, true);
+        match self.in_use_known(dir, account).await {
+            Ok(in_use) => self.runs_on(id, in_use, true),
+            // tmux that cannot say never unsets what was known: the last
+            // value stays, and tmux is asked again while Claude Code stays
+            // there.
+            Err(error) => {
+                tracing::info!(session = %id, %error, "tmux could not name the account of the folder Claude Code runs in: the account in use stays as it was, and is asked again");
+                self.name_again(id, dir.map(Path::to_path_buf));
+            }
+        }
+    }
+
+    /// Asks tmux again for the account of `dir`, where Claude Code runs for
+    /// the conversation `id`, a few times; stops once Claude Code is
+    /// elsewhere.
+    fn name_again(self: &Arc<Self>, id: &str, dir: Option<std::path::PathBuf>) {
+        let (me, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            for _ in 0..NAME_TRIES {
+                tokio::time::sleep(std::time::Duration::from_millis(NAME_AGAIN_MS)).await;
+                if me.with(&id, |s| s.config_dir == dir) != Some(true) {
+                    return;
+                }
+                if let Ok(in_use) = me.in_use_known(dir.as_deref(), None).await {
+                    me.runs_on(&id, in_use, true);
+                    return;
+                }
+            }
+        });
     }
 
     /// Records `account` as the account in use of the conversation `id`
@@ -645,6 +688,57 @@ mod tests {
             patch("s1", None),
             json!({ "session_id": "s1", "unset": [KEY], "touch": false })
         );
+    }
+
+    // Prevents: tmux that does not answer once (busy, restarting) taking the
+    // account off a conversation's header although Claude Code still runs
+    // on it: the last value stays, and tmux is asked again while Claude
+    // Code stays in that folder.
+    #[tokio::test]
+    async fn tmux_that_cannot_name_a_folders_account_keeps_the_last_one() {
+        use crate::accounts::TmuxAccounts;
+        use crate::accounts::testing::{FakeEngine, tmux_error};
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join("accounts");
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let answers = up.clone();
+        let listed = accounts.clone();
+        let engine = FakeEngine::new(move |_, _| {
+            if !answers.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(tmux_error("failed"));
+            }
+            Ok(json!({ "global": "acme", "accounts": [
+                { "id": "studio", "name": "Studio", "dir": listed.join("studio"), "signed_in": true },
+                { "id": "personal", "name": "Personal", "dir": listed.join("personal"), "signed_in": true },
+            ] }))
+        });
+        let config = crate::cli::worker::tests_support::worker(root.path())
+            .config
+            .clone();
+        let w = Worker::with_accounts(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            config,
+            Arc::new(TmuxAccounts::new(engine)),
+        );
+        let (studio, personal) = (accounts.join("studio"), accounts.join("personal"));
+        let mut s = crate::cli::sess::Sess::new("c1", "/w");
+        s.config_dir = Some(studio.clone());
+        w.world().sessions.insert("c1".into(), s);
+        let in_use = |w: &Worker| w.with("c1", |s| s.in_use.account.clone()).flatten();
+        w.now_runs_on("c1", Some(&studio), None).await;
+        assert_eq!(in_use(&w).as_deref(), Some("studio"));
+        // tmux away as Claude Code starts in Personal's folder: kept.
+        up.store(false, std::sync::atomic::Ordering::SeqCst);
+        w.with("c1", |s| s.config_dir = Some(personal.clone()));
+        w.now_runs_on("c1", Some(&personal), None).await;
+        assert_eq!(in_use(&w).as_deref(), Some("studio"), "never unset");
+        // tmux back: asked again, it names Personal.
+        up.store(true, std::sync::atomic::Ordering::SeqCst);
+        let until = now_ms() + 2_000;
+        while in_use(&w).as_deref() != Some("personal") && now_ms() < until {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(in_use(&w).as_deref(), Some("personal"));
     }
 
     // Prevents: an older session-manager (no `session::patch-meta`) or one
