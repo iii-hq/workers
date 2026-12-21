@@ -491,7 +491,8 @@ impl Manager {
         };
         let Some(stored) = stored else { return };
         match serde_json::from_value::<AgentCache>(stored) {
-            Ok(cache) if cache.fingerprint == entry.fingerprint() => {
+            Ok(mut cache) if cache.fingerprint == entry.fingerprint() => {
+                cache.drop_thinking_level_modes();
                 // The runtime may have filled it meanwhile, and that is newer.
                 self.lock().caches.entry(entry.key.clone()).or_insert(cache);
             }

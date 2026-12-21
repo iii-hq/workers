@@ -6,10 +6,12 @@
 //! hash keys, same atomic Lua scripts).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use crate::structs::StateValue;
+use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
+use crate::order::Ordered;
+use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use async_trait::async_trait;
 use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
 use redis::{AsyncCommands, Client, RedisError, RedisResult, aio::ConnectionManager};
@@ -34,24 +36,38 @@ pub(crate) fn cas_matches(expected: Option<&Value>, current: Option<&Value>) -> 
 
 #[derive(Debug, PartialEq)]
 pub enum CompareAndSetOutcome {
-    Swapped { old_value: Option<Value> },
-    NotSwapped { current: Value },
+    Swapped {
+        old_value: Option<Value>,
+        order: Option<u64>,
+    },
+    NotSwapped {
+        current: Value,
+    },
 }
 
+/// Every write gives its change a place among the store's (see
+/// [`crate::order`]), taken where the change is made.
 #[async_trait]
 pub trait StateAdapter: Send + Sync + 'static {
-    async fn set(&self, scope: &str, key: &str, value: Value) -> anyhow::Result<StreamSetResult>;
+    async fn set(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<Ordered<StreamSetResult>>;
     async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>>;
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<()>;
+    /// Remove a key; what it held when it went, `None` when it was not there.
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>>;
     async fn update(
         &self,
         scope: &str,
         key: &str,
         ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<StreamUpdateResult>;
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>>;
     /// Swap `scope/key` from `expected` to `value` atomically. `expected:
-    /// None` means "expect absent". Returns the observed old value when the
-    /// swap happened, or the current value when it did not.
+    /// None` means "expect absent", and `value: None` removes the key. Returns
+    /// the observed old value when the swap happened, or the current value when
+    /// it did not.
     ///
     /// `get` then `set` from outside cannot express this: two callers reading
     /// the same value both believe they hold it, and both write.
@@ -60,8 +76,18 @@ pub trait StateAdapter: Send + Sync + 'static {
         scope: &str,
         key: &str,
         expected: Option<&Value>,
+        value: Option<Value>,
+    ) -> anyhow::Result<CompareAndSetOutcome>;
+    /// Write `scope/key` atomically, only when the scope has no such key. One
+    /// that holds `null` is there, which `compare_and_set` takes for absent.
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
         value: Value,
     ) -> anyhow::Result<CompareAndSetOutcome>;
+    /// Remove the keys of `scope` that hold `null`, and say how many they were.
+    async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize>;
 
     /// Apply one barrier arrival atomically to `scope/key`.
     ///
@@ -79,14 +105,27 @@ pub trait StateAdapter: Send + Sync + 'static {
     async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>>;
     async fn list_keys(&self, scope: &str) -> anyhow::Result<Vec<String>>;
     async fn list_groups(&self) -> anyhow::Result<Vec<String>>;
+    /// One page of `scope`, in byte order of the keys (see [`crate::entries`]).
+    async fn entries(&self, scope: &str, page: &EntriesPage) -> anyhow::Result<StateEntriesResult>;
+    /// Every scope that holds a key and how many it holds, in any order.
+    async fn scopes(&self) -> anyhow::Result<Vec<StateScope>>;
     /// Only `save_interval_ms` is hot-tunable (kv file_based); default no-op.
     async fn reconfigure(&self, _config: &Value) -> anyhow::Result<()> {
         Ok(())
     }
-    /// Persist pending writes now (shutdown path). Default no-op — correct
-    /// for write-through adapters (redis); kv file_based overrides it.
+    /// Persist pending writes now: the worker is stopping, so it waits for a
+    /// slow disk only so long. Default no-op — correct for write-through
+    /// adapters (redis); kv file_based overrides it.
     async fn flush(&self) -> anyhow::Result<()> {
         Ok(())
+    }
+    /// Whether what the adapter holds dies with this process, flushed or not.
+    fn is_volatile(&self) -> bool;
+    /// [`StateAdapter::flush`], and what `scope` holds survives a power loss
+    /// when it returns (the `durable: true` path). Default: the plain flush,
+    /// correct where the adapter has nothing on this machine's disk.
+    async fn flush_durable(&self, _scope: &str) -> anyhow::Result<()> {
+        self.flush().await
     }
     async fn destroy(&self) -> anyhow::Result<()>;
 }
@@ -105,7 +144,12 @@ impl KvStoreAdapter {
 
 #[async_trait]
 impl StateAdapter for KvStoreAdapter {
-    async fn set(&self, scope: &str, key: &str, value: Value) -> anyhow::Result<StreamSetResult> {
+    async fn set(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<Ordered<StreamSetResult>> {
         Ok(self
             .storage
             .set(scope.to_string(), key.to_string(), value)
@@ -114,18 +158,22 @@ impl StateAdapter for KvStoreAdapter {
     async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>> {
         Ok(self.storage.get(scope.to_string(), key.to_string()).await)
     }
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<()> {
-        self.storage
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>> {
+        let removed = self
+            .storage
             .remove_shared(scope.to_string(), key.to_string())
             .await;
-        Ok(())
+        Ok(Ordered {
+            result: removed.result.map(StateValue),
+            order: removed.order,
+        })
     }
     async fn update(
         &self,
         scope: &str,
         key: &str,
         ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<StreamUpdateResult> {
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
         Ok(self
             .storage
             .update(scope.to_string(), key.to_string(), ops)
@@ -136,12 +184,26 @@ impl StateAdapter for KvStoreAdapter {
         scope: &str,
         key: &str,
         expected: Option<&Value>,
-        value: Value,
+        value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome> {
         Ok(self
             .storage
             .compare_and_set(scope.to_string(), key.to_string(), expected, value)
             .await)
+    }
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome> {
+        Ok(self
+            .storage
+            .create(scope.to_string(), key.to_string(), value)
+            .await)
+    }
+    async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
+        Ok(self.storage.remove_nulls(scope).await)
     }
 
     async fn barrier_arrive(
@@ -165,12 +227,24 @@ impl StateAdapter for KvStoreAdapter {
     async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
         Ok(self.storage.list_groups().await)
     }
+    async fn entries(&self, scope: &str, page: &EntriesPage) -> anyhow::Result<StateEntriesResult> {
+        self.storage.entries(scope, page).await
+    }
+    async fn scopes(&self) -> anyhow::Result<Vec<StateScope>> {
+        Ok(self.storage.scopes().await)
+    }
     async fn reconfigure(&self, config: &Value) -> anyhow::Result<()> {
         self.storage.reconfigure(config);
         Ok(())
     }
     async fn flush(&self) -> anyhow::Result<()> {
-        self.storage.flush().await
+        self.storage.flush_to_stop().await
+    }
+    async fn flush_durable(&self, scope: &str) -> anyhow::Result<()> {
+        self.storage.flush_durable(scope).await
+    }
+    fn is_volatile(&self) -> bool {
+        self.storage.is_volatile()
     }
     async fn destroy(&self) -> anyhow::Result<()> {
         Ok(())
@@ -653,16 +727,134 @@ const JSON_UPDATE_SCRIPT: &str = r#"
     redis.call('HSET', key, field, new_value_str)
 
     -- Return tuple shape:
-    --   {'true', old_value_str, new_value_str, errors_json}
-    -- errors_json is omitted (4 elements only when present) when no
-    -- errors occurred, preserving backward compatibility with adapters
-    -- that expect 3 elements.
-    if #errors == 0 then
-        return {'true', old_value_str or '', new_value_str}
-    else
-        return {'true', old_value_str or '', new_value_str, json_encode(errors)}
-    end
+    --   {'true', old_value_str, new_value_str, errors_json, clock}
+    -- errors_json is '' when no errors occurred.
+    return {
+        'true',
+        old_value_str or '',
+        new_value_str,
+        #errors > 0 and json_encode(errors) or '',
+        place(),
+    }
 "#;
+
+/// Where the last place given to a change is kept, on the server: the same
+/// for every worker on it, and replicated with the writes.
+pub const ORDER_KEY: &str = "iii-state:order";
+
+/// Goes before every script that writes. `place()` gives the change just
+/// made its place: the server's time in microseconds, or one more than the
+/// last place when that is later, since a clock may go back. Called after the
+/// write: a server older than 5 refuses a write that follows `TIME`. Never a
+/// reason to fail one: `''` when this Redis user may not run `TIME` or touch
+/// [`ORDER_KEY`]. That key is reached by name, not among the script's keys: the
+/// server refuses a whole script one of whose keys a user may not touch, and a
+/// user limited to the scopes' keys would have every write refused.
+static PLACE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"
+    local function place()
+        local now = redis.pcall('TIME')
+        if now.err then return '' end
+        local at = tonumber(now[1]) * 1000000 + tonumber(now[2])
+        local last = redis.pcall('GET', '{ORDER_KEY}')
+        if type(last) == 'table' then return '' end
+        last = last and tonumber(last)
+        if last and last >= at then at = last + 1 end
+        local kept = redis.pcall('SET', '{ORDER_KEY}', string.format('%.0f', at))
+        if kept.err then return '' end
+        return string.format('%.0f', at)
+    end
+"#
+    )
+});
+
+/// A script that writes, with [`PLACE`] before it.
+fn write_script(body: &str) -> redis::Script {
+    redis::Script::new(&format!("{}{body}", *PLACE))
+}
+
+/// The place of a read about to begin: the last one given, as every change up
+/// to it is made already and the next one gets more. `''` when this Redis user
+/// may not run `TIME` (its changes have no place either) or read the key.
+static READ_PLACE: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(&format!(
+        r#"
+        if redis.pcall('TIME').err then return '' end
+        local last = redis.pcall('GET', '{ORDER_KEY}')
+        if type(last) == 'table' then return '' end
+        return last or '0'
+        "#
+    ))
+});
+
+static SET: LazyLock<redis::Script> = LazyLock::new(|| {
+    write_script(
+        r#"
+        local old_value = redis.call('HGET', KEYS[1], ARGV[1])
+        redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+        return {old_value, place()}
+        "#,
+    )
+});
+
+/// The value that is there, or nothing and the place of the new one.
+static CREATE: LazyLock<redis::Script> = LazyLock::new(|| {
+    write_script(
+        r#"
+        if redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2]) == 0 then
+            return {redis.call('HGET', KEYS[1], ARGV[1]), ''}
+        end
+        return {false, place()}
+        "#,
+    )
+});
+
+static DELETE: LazyLock<redis::Script> = LazyLock::new(|| {
+    write_script(
+        r#"
+        local old_value = redis.call('HGET', KEYS[1], ARGV[1])
+        redis.call('HDEL', KEYS[1], ARGV[1])
+        return {old_value, place()}
+        "#,
+    )
+});
+
+static UPDATE: LazyLock<redis::Script> = LazyLock::new(|| write_script(JSON_UPDATE_SCRIPT));
+
+/// The write of a compare-and-set, sent whole inside its `MULTI`.
+static SWAP: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"{}
+        if ARGV[2] then
+            redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+        else
+            redis.call('HDEL', KEYS[1], ARGV[1])
+        end
+        return place()
+        "#,
+        *PLACE
+    )
+});
+
+/// Only a value as long as `null` is read, so a large one costs nothing.
+static REMOVE_NULLS: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        local removed = 0
+        for _, field in ipairs(ARGV) do
+            if redis.call('HSTRLEN', KEYS[1], field) == 4
+                and redis.call('HGET', KEYS[1], field) == 'null' then
+                removed = removed + redis.call('HDEL', KEYS[1], field)
+            end
+        end
+        return removed
+        "#,
+    )
+});
+/// Keys gone over in one run of [`REMOVE_NULLS`]: nothing else runs on the
+/// server meanwhile.
+const REMOVE_NULLS_STEP: usize = 500;
 
 /// Evaluate `$call` (an awaited Redis call), and once more when its error
 /// passes `$retry_on`.
@@ -721,6 +913,31 @@ async fn ready(conn: &mut ConnectionManager) -> anyhow::Result<()> {
     }
 }
 
+/// The name of every `state:<scope>` hash, repeated when `SCAN` repeats it.
+async fn scan_scopes(conn: &mut ConnectionManager) -> RedisResult<Vec<String>> {
+    let mut cursor = 0u64;
+    let mut scopes = Vec::new();
+    loop {
+        let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg("state:*")
+            .arg("COUNT")
+            .arg(100)
+            .query_async(&mut *conn)
+            .await?;
+        scopes.extend(
+            keys.iter()
+                .filter_map(|key| key.strip_prefix("state:"))
+                .map(str::to_owned),
+        );
+        cursor = next;
+        if cursor == 0 {
+            return Ok(scopes);
+        }
+    }
+}
+
 impl RedisAdapter {
     pub async fn new(redis_url: String) -> anyhow::Result<Self> {
         let client = Client::open(redis_url.as_str())?;
@@ -738,6 +955,105 @@ impl RedisAdapter {
         let publisher = Arc::new(Mutex::new(manager));
         Ok(Self { publisher })
     }
+
+    /// The place of a read about to begin (see [`READ_PLACE`]).
+    async fn read_place(&self, conn: &mut ConnectionManager) -> Option<u64> {
+        let told: String = retry_once!(dropped, READ_PLACE.invoke_async(&mut *conn).await).ok()?;
+        place(&told)
+    }
+}
+
+/// The place a script told (see [`PLACE`]): kept on the server, so the places
+/// of every worker on it grow whatever its clock does. A failover to a replica
+/// that missed writes goes back to the last place it has.
+fn place(told: &str) -> Option<u64> {
+    told.parse().ok()
+}
+
+/// What the size of a key's value says of it.
+#[derive(Debug, PartialEq)]
+enum Measured {
+    Fits,
+    /// Too large to send: this many bytes.
+    Omitted(usize),
+    /// Deleted since the keys were read.
+    Gone,
+}
+
+/// The keys of a page as far as their values fit, by the size of each, and
+/// whether one that did not ended it.
+fn measured<'a>(keys: impl Iterator<Item = (&'a str, usize)>) -> (Vec<(&'a str, Measured)>, bool) {
+    let mut budget = PageBudget::default();
+    let mut wanted = Vec::new();
+    for (key, bytes) in keys {
+        // No value is empty text: a key that measures nothing is not there.
+        let value = if bytes == 0 {
+            Measured::Gone
+        } else {
+            match budget.fit(key, bytes) {
+                Fit::Send => Measured::Fits,
+                Fit::Omit => Measured::Omitted(bytes),
+                Fit::Cut => return (wanted, true),
+            }
+        };
+        wanted.push((key, value));
+    }
+    (wanted, false)
+}
+
+/// The entries of a page and its cursor. `values` are those of the keys that
+/// fit, read after they were measured: another worker may have written a larger
+/// one since, so what is sent is measured again. `more`: keys follow these.
+fn page_of(
+    wanted: Vec<(&str, Measured)>,
+    values: Vec<Option<String>>,
+    mut more: bool,
+) -> anyhow::Result<(Vec<StateEntry>, Option<String>)> {
+    let mut budget = PageBudget::default();
+    let mut values = values.into_iter();
+    let mut entries = Vec::with_capacity(wanted.len());
+    // The last key the page got to, also one that is gone: the next page
+    // starts after it, and has the first one that did not fit.
+    let mut last = None;
+    for (key, value) in wanted {
+        let encoded = match value {
+            Measured::Fits => values.next().flatten(),
+            _ => None,
+        };
+        let bytes = match (&encoded, value) {
+            (Some(encoded), _) => encoded.len(),
+            (None, Measured::Omitted(bytes)) => bytes,
+            (None, _) => {
+                last = Some(key);
+                continue;
+            }
+        };
+        let (value, omitted_bytes) = match (budget.fit(key, bytes), encoded) {
+            (Fit::Cut, _) => {
+                more = true;
+                break;
+            }
+            (Fit::Send, Some(encoded)) => {
+                let value = serde_json::from_str(&encoded).map_err(|e| {
+                    anyhow::anyhow!("Failed to deserialize the value of `{key}`: {e}")
+                })?;
+                (value, None)
+            }
+            _ => (Value::Null, Some(bytes as u64)),
+        };
+        entries.push(StateEntry {
+            key: key.to_owned(),
+            value: StateValue::from(value),
+            omitted_bytes,
+        });
+        last = Some(key);
+    }
+    Ok((entries, last.filter(|_| more).map(str::to_owned)))
+}
+
+/// What a script read of a key before it wrote over it.
+fn old_value(encoded: Option<String>) -> Option<Value> {
+    encoded.map(|s| serde_json::from_str(&s).unwrap_or(Value::Null))
 }
 
 #[async_trait]
@@ -750,11 +1066,16 @@ impl StateAdapter for RedisAdapter {
         scope: &str,
         key: &str,
         expected: Option<&Value>,
-        value: Value,
+        value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome> {
         let scope_key = format!("state:{}", scope);
-        let next = serde_json::to_string(&value)
-            .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+        let mut write = redis::cmd("EVAL");
+        write.arg(SWAP.as_str()).arg(1).arg(&scope_key).arg(key);
+        if let Some(value) = &value {
+            let next = serde_json::to_string(value)
+                .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+            write.arg(next);
+        }
 
         // ponytail: WATCH is scope-wide and retries are capped at 8; use
         // per-field version keys if unrelated writes cause contention.
@@ -799,22 +1120,68 @@ impl StateAdapter for RedisAdapter {
 
             // Not retried: a lost EXEC reply may hide our own commit, and the
             // retry would then report our write as someone else's.
-            let committed: Option<(usize,)> = redis::pipe()
+            let committed: Option<(String,)> = redis::pipe()
                 .atomic()
-                .cmd("HSET")
-                .arg(&scope_key)
-                .arg(key)
-                .arg(&next)
+                .add_command(write.clone())
                 .query_async(&mut *conn)
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to compare-and-set value in Redis: {e}"))?;
-            if committed.is_some() {
-                return Ok(CompareAndSetOutcome::Swapped { old_value: current });
+            if let Some((clock,)) = committed {
+                return Ok(CompareAndSetOutcome::Swapped {
+                    old_value: current,
+                    order: place(&clock),
+                });
             }
         }
         anyhow::bail!(
             "Failed to compare-and-set value in Redis after {REDIS_CAS_MAX_ATTEMPTS} attempts"
         )
+    }
+
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome> {
+        let encoded = serde_json::to_string(&value)
+            .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+        let mut conn = self.publisher.lock().await;
+        ready(&mut conn).await?;
+        let (there, clock): (Option<String>, String) = CREATE
+            .key(format!("state:{scope}"))
+            .arg(key)
+            .arg(encoded)
+            .invoke_async(&mut *conn)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to create value in Redis: {}", e))?;
+        Ok(match old_value(there) {
+            Some(current) => CompareAndSetOutcome::NotSwapped { current },
+            None => CompareAndSetOutcome::Swapped {
+                old_value: None,
+                order: place(&clock),
+            },
+        })
+    }
+
+    /// Checked and removed in one script, so a key written in between stays;
+    /// in steps, so that a wide scope does not hold the server.
+    async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
+        let failed = |e| anyhow::anyhow!("Failed to remove the nulls of a scope from Redis: {e}");
+        let scope_key = format!("state:{scope}");
+        let mut removed = 0;
+        for step in self.list_keys(scope).await?.chunks(REMOVE_NULLS_STEP) {
+            let mut conn = self.publisher.lock().await;
+            ready(&mut conn).await?;
+            let gone: usize = REMOVE_NULLS
+                .key(&scope_key)
+                .arg(step)
+                .invoke_async(&mut *conn)
+                .await
+                .map_err(failed)?;
+            removed += gone;
+        }
+        Ok(removed)
     }
 
     /// Redis has the atomicity for this (a Lua script over the hash field),
@@ -837,24 +1204,19 @@ impl StateAdapter for RedisAdapter {
         )
     }
 
-    async fn set(&self, scope: &str, key: &str, value: Value) -> anyhow::Result<StreamSetResult> {
+    async fn set(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<Ordered<StreamSetResult>> {
         let scope_key: String = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
         let serialized = serde_json::to_string(&value)
             .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
 
-        // Use Lua script for atomic get-and-set operation
-        // This script atomically gets the old value and sets the new value
-        let script = redis::Script::new(
-            r#"
-                local old_value = redis.call('HGET', KEYS[1], ARGV[1])
-                redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-                return old_value
-            "#,
-        );
-
         ready(&mut conn).await?;
-        let old_value_str: Option<String> = script
+        let (old, clock): (Option<String>, String) = SET
             .key(&scope_key)
             .arg(key)
             .arg(&serialized)
@@ -862,11 +1224,12 @@ impl StateAdapter for RedisAdapter {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to atomically set value in Redis: {}", e))?;
 
-        let old_value = old_value_str.map(|s| serde_json::from_str(&s).unwrap_or(Value::Null));
-
-        Ok(StreamSetResult {
-            old_value,
-            new_value: value,
+        Ok(Ordered {
+            result: StreamSetResult {
+                old_value: old_value(old),
+                new_value: value,
+            },
+            order: place(&clock),
         })
     }
 
@@ -891,7 +1254,7 @@ impl StateAdapter for RedisAdapter {
         scope: &str,
         key: &str,
         ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<StreamUpdateResult> {
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
         let mut conn = self.publisher.lock().await;
         let scope_key = format!("state:{}", scope);
 
@@ -899,11 +1262,9 @@ impl StateAdapter for RedisAdapter {
         let ops_json = serde_json::to_string(&ops)
             .map_err(|e| anyhow::anyhow!("Failed to serialize update operations: {}", e))?;
 
-        // Use a single Lua script that atomically gets, applies operations, and sets.
-        let script = redis::Script::new(JSON_UPDATE_SCRIPT);
-
+        // A single Lua script atomically gets, applies operations, and sets.
         ready(&mut conn).await?;
-        let result: RedisResult<Vec<String>> = script
+        let result: RedisResult<Vec<String>> = UPDATE
             .key(&scope_key)
             .arg(key)
             .arg(&ops_json)
@@ -920,7 +1281,7 @@ impl StateAdapter for RedisAdapter {
                     ));
                 }
 
-                if values.len() == 3 || values.len() == 4 {
+                if values.len() == 5 {
                     let old_value = if values[1].is_empty() {
                         None
                     } else {
@@ -932,7 +1293,7 @@ impl StateAdapter for RedisAdapter {
                     let new_value = serde_json::from_str(&values[2])
                         .map_err(|e| anyhow::anyhow!("Failed to deserialize new value: {}", e))?;
 
-                    let errors = if values.len() == 4 && !values[3].is_empty() {
+                    let errors = if !values[3].is_empty() {
                         serde_json::from_str(&values[3]).map_err(|e| {
                             anyhow::anyhow!("Failed to deserialize update errors: {}", e)
                         })?
@@ -940,14 +1301,17 @@ impl StateAdapter for RedisAdapter {
                         Vec::new()
                     };
 
-                    Ok(StreamUpdateResult {
-                        old_value,
-                        new_value,
-                        errors,
+                    Ok(Ordered {
+                        result: StreamUpdateResult {
+                            old_value,
+                            new_value,
+                            errors,
+                        },
+                        order: place(&values[4]),
                     })
                 } else {
                     Err(anyhow::anyhow!(
-                        "Unexpected return value from update script: expected 3 or 4 values, got {}",
+                        "Unexpected return value from update script: expected 5 values, got {}",
                         values.len()
                     ))
                 }
@@ -959,15 +1323,21 @@ impl StateAdapter for RedisAdapter {
         }
     }
 
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<()> {
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>> {
         let scope_key = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
 
         ready(&mut conn).await?;
-        conn.hdel::<_, _, ()>(&scope_key, key)
+        let (old, clock): (Option<String>, String) = DELETE
+            .key(&scope_key)
+            .arg(key)
+            .invoke_async(&mut *conn)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to delete value from Redis: {}", e))?;
-        Ok(())
+        Ok(Ordered {
+            result: old_value(old).map(StateValue::from),
+            order: place(&clock),
+        })
     }
 
     async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>> {
@@ -1001,39 +1371,101 @@ impl StateAdapter for RedisAdapter {
     async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
         let mut conn = self.publisher.lock().await;
         // A retry restarts the scan from cursor 0.
-        let groups: RedisResult<Vec<String>> = retry_once!(
-            dropped,
-            async {
-                let mut cursor = 0u64;
-                let mut groups = Vec::new();
+        Ok(retry_once!(dropped, scan_scopes(&mut conn).await)?)
+    }
 
-                loop {
-                    let (new_cursor, keys): (u64, Vec<String>) = redis::cmd("SCAN")
-                        .arg(cursor)
-                        .arg("MATCH")
-                        .arg("state:*")
-                        .arg("COUNT")
-                        .arg(100)
-                        .query_async(&mut *conn)
-                        .await?;
+    /// The keys, then the size of each value on the page, then only the values
+    /// that fit: a page never brings more from Redis than it sends.
+    async fn entries(&self, scope: &str, page: &EntriesPage) -> anyhow::Result<StateEntriesResult> {
+        let scope_key = format!("state:{}", scope);
+        let mut conn = self.publisher.lock().await;
 
-                    for key in keys {
-                        if let Some(scope) = key.strip_prefix("state:") {
-                            groups.push(scope.to_string());
-                        }
-                    }
+        // Before anything is read: a change made after this may not be here.
+        let order = self.read_place(&mut conn).await;
+        let keys = match &page.keys {
+            Some(named) => named.iter().cloned().collect::<Vec<_>>(),
+            None => retry_once!(dropped, conn.hkeys(&scope_key).await)
+                .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))?,
+        };
+        let Selection {
+            picked,
+            more,
+            mut total,
+        } = page.select(keys.iter().map(|key| (key.as_str(), ())));
+        if page.keys.is_some() {
+            total = retry_once!(dropped, conn.hlen(&scope_key).await)
+                .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
+        }
+        if picked.is_empty() {
+            return Ok(StateEntriesResult {
+                entries: Vec::new(),
+                next_cursor: None,
+                total: total as u64,
+                order,
+            });
+        }
 
-                    cursor = new_cursor;
-                    if cursor == 0 {
-                        break;
-                    }
-                }
-                Ok(groups)
-            }
-            .await
-        );
+        let mut lengths = redis::pipe();
+        for (key, ()) in &picked {
+            lengths.cmd("HSTRLEN").arg(&scope_key).arg(key);
+        }
+        let lengths: Vec<usize> = retry_once!(dropped, lengths.query_async(&mut *conn).await)
+            .map_err(|e| anyhow::anyhow!("Failed to measure values in Redis: {}", e))?;
 
-        Ok(groups?)
+        let (wanted, cut) = measured(picked.into_iter().map(|(key, ())| key).zip(lengths));
+        let mut values = redis::pipe();
+        for (key, _) in wanted.iter().filter(|(_, value)| *value == Measured::Fits) {
+            values.cmd("HGET").arg(&scope_key).arg(key);
+        }
+        let values: Vec<Option<String>> = if values.is_empty() {
+            Vec::new()
+        } else {
+            retry_once!(dropped, values.query_async(&mut *conn).await)
+                .map_err(|e| anyhow::anyhow!("Failed to get values from Redis: {}", e))?
+        };
+
+        let (entries, next_cursor) = page_of(wanted, values, more || cut)?;
+        Ok(StateEntriesResult {
+            entries,
+            next_cursor,
+            total: total as u64,
+            order,
+        })
+    }
+
+    async fn scopes(&self) -> anyhow::Result<Vec<StateScope>> {
+        let mut conn = self.publisher.lock().await;
+        let mut names = retry_once!(dropped, scan_scopes(&mut conn).await)?;
+        // SCAN may return a key more than once.
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut lengths = redis::pipe();
+        for name in &names {
+            lengths.cmd("HLEN").arg(format!("state:{name}"));
+        }
+        // A `state:` key that is no hash is not a scope of this worker, and
+        // must not fail the others.
+        lengths.ignore_errors();
+        let lengths: Vec<RedisResult<u64>> =
+            retry_once!(dropped, lengths.query_async(&mut *conn).await)
+                .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
+        Ok(names
+            .into_iter()
+            .zip(lengths)
+            .filter_map(|(name, keys)| {
+                // 0: its last key went after the scan.
+                let keys = keys.ok().filter(|keys| *keys > 0)?;
+                Some(StateScope { name, keys })
+            })
+            .collect())
+    }
+
+    /// The data is the server's, and outlives this process.
+    fn is_volatile(&self) -> bool {
+        false
     }
 
     async fn destroy(&self) -> anyhow::Result<()> {
@@ -1080,12 +1512,78 @@ mod tests {
         ));
     }
 
+    /// A page as another worker may change it between its steps.
+    fn page(
+        keys: &[(&str, usize)],
+        values: &[Option<&str>],
+        more: bool,
+    ) -> (Vec<(String, Option<u64>)>, Option<String>) {
+        let (wanted, cut) = measured(keys.iter().copied());
+        let values = values.iter().map(|value| value.map(str::to_owned));
+        let (entries, next) = page_of(wanted, values.collect(), more || cut).unwrap();
+        let entries = entries.into_iter().map(|one| (one.key, one.omitted_bytes));
+        (entries.collect(), next)
+    }
+
+    #[test]
+    fn a_redis_page_goes_on_past_the_keys_deleted_while_it_was_read() {
+        // Before their size was read, and before their value was.
+        for (bytes, values) in [(0, vec![]), (1, vec![None])] {
+            assert_eq!(
+                page(&[("a", bytes)], &values, true),
+                (vec![], Some("a".into()))
+            );
+            assert_eq!(page(&[("a", bytes)], &values, false), (vec![], None));
+        }
+        assert_eq!(
+            page(&[("a", 1), ("b", 0)], &[Some("1")], true),
+            (vec![("a".into(), None)], Some("b".into()))
+        );
+        // Not past one that did not fit: it is the next page's first.
+        let large = crate::entries::MAX_PAGE_BYTES;
+        assert_eq!(
+            page(&[("a", 1), ("b", 0), ("c", large)], &[Some("1")], false),
+            (vec![("a".into(), None)], Some("b".into()))
+        );
+    }
+
+    #[test]
+    fn a_redis_page_measures_the_values_it_sends() {
+        let text = |bytes: usize| format!("\"{}\"", "x".repeat(bytes - 2));
+        let (huge, large) = (crate::entries::MAX_VALUE_BYTES + 1, 600_000);
+        // Each was small when it was measured.
+        assert_eq!(
+            page(
+                &[("a", 1), ("b", 1), ("c", 1)],
+                &[Some("1"), Some(&text(huge)), Some("1")],
+                false
+            ),
+            (
+                vec![
+                    ("a".into(), None),
+                    ("b".into(), Some(huge as u64)),
+                    ("c".into(), None)
+                ],
+                None
+            )
+        );
+        assert_eq!(
+            page(
+                &[("a", 1), ("b", 1), ("c", 1)],
+                &[Some(&text(large)), Some(&text(large)), Some("1")],
+                false
+            ),
+            (vec![("a".into(), None)], Some("a".into()))
+        );
+    }
+
     #[test]
     fn redis_exec_result_distinguishes_watch_abort() {
-        let committed: Option<(usize,)> =
-            redis::from_redis_value(redis::Value::Array(vec![redis::Value::Int(1)])).unwrap();
-        let aborted: Option<(usize,)> = redis::from_redis_value(redis::Value::Nil).unwrap();
-        assert_eq!(committed, Some((1,)));
+        let clock = redis::Value::BulkString(b"1".to_vec());
+        let committed: Option<(String,)> =
+            redis::from_redis_value(redis::Value::Array(vec![clock])).unwrap();
+        let aborted: Option<(String,)> = redis::from_redis_value(redis::Value::Nil).unwrap();
+        assert_eq!(committed, Some(("1".to_owned(),)));
         assert_eq!(aborted, None);
     }
 
@@ -1131,7 +1629,7 @@ mod tests {
                 "claims".into(),
                 "slot".into(),
                 None,
-                serde_json::json!({"owner": "a"}),
+                Some(serde_json::json!({"owner": "a"})),
             )
             .await;
         assert!(matches!(outcome, CompareAndSetOutcome::Swapped { .. }));
@@ -1151,17 +1649,10 @@ mod tests {
             .await
             .unwrap();
 
-        // Both writes mark their scope dirty; the 100ms save loop flushes
-        // them to disk as one file per scope.
-        for _ in 0..50 {
-            if std::fs::read_dir(&dir)
-                .map(|d| d.count() >= 2)
-                .unwrap_or(false)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        // Both writes mark their scope dirty. Counting files would not tell
+        // when both are on disk: the folder also keeps the last place and the
+        // temporary files of a save in flight.
+        store.flush().await.unwrap();
 
         let reloaded = KvStore::new(Some(config));
         assert_eq!(

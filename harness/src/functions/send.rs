@@ -2026,7 +2026,10 @@ pub(crate) fn normalize_message(input: MessageInput) -> Result<AgentMessage, Har
             timestamp: AgentMessage::now_ms(),
         })),
         MessageInput::Message(m) => match *m {
-            m @ (AgentMessage::User(_) | AgentMessage::Custom(_)) => Ok(m),
+            mut m @ (AgentMessage::User(_) | AgentMessage::Custom(_)) => {
+                crate::types::content::ContentBlock::drop_blank_text(m.content_mut());
+                Ok(m)
+            }
             other => Err(HarnessError::InvalidMessageRole(format!(
                 "message role must be `user` or `custom`, got `{}`",
                 other.role_str()
@@ -3813,6 +3816,33 @@ mod tests {
             normalize_message(structured).unwrap(),
             AgentMessage::User(_)
         ));
+    }
+
+    #[test]
+    fn a_picture_with_no_words_is_stored_without_a_blank_text_block() {
+        let message = |content: serde_json::Value| {
+            let input = serde_json::from_value(serde_json::json!({
+                "role": "user", "content": content, "timestamp": 1
+            }));
+            let stored = normalize_message(input.unwrap()).unwrap();
+            serde_json::to_value(stored).unwrap()["content"].clone()
+        };
+        let blank = serde_json::json!({"type": "text", "text": ""});
+        let words = serde_json::json!({"type": "text", "text": "what is this?"});
+        let image = serde_json::json!({"type": "image", "mime": "image/png", "data": "QUJD"});
+        assert_eq!(
+            message(serde_json::json!([blank, image])),
+            serde_json::json!([image])
+        );
+        assert_eq!(
+            message(serde_json::json!([words, image])),
+            serde_json::json!([words, image])
+        );
+        // Never left with no content.
+        assert_eq!(
+            message(serde_json::json!([blank])),
+            serde_json::json!([blank])
+        );
     }
 
     #[test]

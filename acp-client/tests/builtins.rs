@@ -28,6 +28,7 @@ const TABLE: &[Builtin] = &[Builtin {
     fallback: None,
     iii_cli_env: &[],
     protocol: 1,
+    moves_sessions: false,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
