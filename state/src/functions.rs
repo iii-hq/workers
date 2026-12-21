@@ -309,6 +309,7 @@ async fn private_compare_and_set(
         .await
         .fx::<Read<Entry>>()
         .fx::<Write<Entry>>()
+        .fx::<Delete<Entry>>() // a swap to `null` removes the key
         .map_err(|_| Error::Handler("CAS_ERROR: private state update failed".into()))?;
     if input.durable {
         // A previous attempt may have cleared memory but failed to persist it.
@@ -1185,7 +1186,13 @@ async fn claim_and_persist(
 /// boot.
 async fn remove_stored_nulls(ctx: &Arc<StateCtx>, scopes: &[String]) {
     for scope in scopes {
-        match ctx.adapter.remove_nulls(scope).await {
+        let removed = ctx
+            .adapter
+            .remove_nulls(scope)
+            .await
+            .fx::<Delete<Entry>>()
+            .fx::<Write<Entry>>(); // `kv` writes the scope again, without the keys
+        match removed {
             Ok(0) => {}
             Ok(removed) => tracing::info!(%scope, removed, "removed the deleted keys of a scope"),
             Err(error) => {
