@@ -54,12 +54,12 @@ enum Command {
 }
 
 /// The harness's configuration from `config.yaml` (nothing at the path is
-/// the defaults), or `None` when its block turns it off. A file that cannot
+/// the defaults) and the engine's `url`, or `None` when its block turns it off. A file that cannot
 /// be read or parsed turns it off too, never back to the defaults: those
 /// would start a harness its block turned off, or run Claude Code from
 /// another folder (another login) than the one it names.
 #[cfg(unix)]
-fn harness_config(path: &str) -> Option<cli::config::Config> {
+fn harness_config(path: &str, url: &str) -> Option<cli::config::Config> {
     let parsed = match std::fs::read_to_string(path) {
         Ok(contents) => cli::config::FileConfig::parse(&contents),
         // A symlink whose target is gone reads as not found too, but it
@@ -94,8 +94,20 @@ fn harness_config(path: &str) -> Option<cli::config::Config> {
              provider via the engine's `llm-router` configuration entry — ignoring these keys"
         );
     }
-    match cli::config::Config::from_file(&file.harness.unwrap_or_default()) {
-        Ok(Some(config)) => Some(config),
+    let harness = file.harness.unwrap_or_default();
+    match cli::config::Config::from_file(&harness) {
+        Ok(Some(mut config)) => {
+            if harness.iii_cli != Some(false) {
+                config.engine_url = agent_engine_url(url);
+                if config.engine_url.is_none() {
+                    // This warning does not print the URL: it may hold a credential.
+                    tracing::warn!(
+                        "the engine URL has a user name, a password or a query string, or is not a URL; Claude Code sessions get no III_URL and no note on calling iii functions"
+                    );
+                }
+            }
+            Some(config)
+        }
         Ok(None) => {
             tracing::info!("the Claude Code harness is off (harness.enabled: false)");
             None
@@ -108,6 +120,20 @@ fn harness_config(path: &str) -> Option<cli::config::Config> {
             None
         }
     }
+}
+
+/// The engine URL sessions get as `III_URL`. `None` for a URL with userinfo
+/// or a query, which may hold the worker's credential, and for one with no
+/// `scheme://host`: then sessions get no `III_URL` and no note.
+#[cfg(unix)]
+fn agent_engine_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    let plain = !scheme.is_empty()
+        && !authority.is_empty()
+        && !authority.contains('@')
+        && !rest.contains('?');
+    plain.then(|| url.to_string())
 }
 
 #[tokio::main]
@@ -139,7 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(unix)]
-    let harness = harness_config(&cli.config);
+    let harness = harness_config(&cli.config, &cli.url);
     #[cfg(not(unix))]
     if std::fs::read_to_string(&cli.config).is_ok_and(|c| {
         c.lines()
@@ -205,7 +231,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::harness_config;
+    use super::{agent_engine_url, harness_config};
+
+    const URL: &str = "ws://127.0.0.1:49134";
 
     #[test]
     fn a_config_that_cannot_be_read_turns_the_harness_off() {
@@ -214,23 +242,66 @@ mod tests {
         let path_str = path.to_str().unwrap();
         // An unknown key next to `enabled: false` does not bring the defaults back.
         std::fs::write(&path, "harness:\n  enabled: false\n  colour: blue\n").unwrap();
-        assert!(harness_config(path_str).is_none());
+        assert!(harness_config(path_str, URL).is_none());
         // Neither does a key that names another folder, when the file is not YAML.
         std::fs::write(
             &path,
             "harness:\n  config_dir: ~/.claude-work\n  stream: [\n",
         )
         .unwrap();
-        assert!(harness_config(path_str).is_none());
+        assert!(harness_config(path_str, URL).is_none());
         // A folder where the file should be cannot be read either.
-        assert!(harness_config(dir.path().to_str().unwrap()).is_none());
+        assert!(harness_config(dir.path().to_str().unwrap(), URL).is_none());
         // Nor can a symlink whose target is gone.
         let dangling = dir.path().join("dangling.yaml");
         std::os::unix::fs::symlink(dir.path().join("gone.yaml"), &dangling).unwrap();
-        assert!(harness_config(dangling.to_str().unwrap()).is_none());
+        assert!(harness_config(dangling.to_str().unwrap(), URL).is_none());
         // No file at all is the defaults; `enabled: false` alone stays off.
-        assert!(harness_config(dir.path().join("missing.yaml").to_str().unwrap()).is_some());
+        assert!(harness_config(dir.path().join("missing.yaml").to_str().unwrap(), URL).is_some());
         std::fs::write(&path, "harness:\n  enabled: false\n").unwrap();
-        assert!(harness_config(path_str).is_none());
+        assert!(harness_config(path_str, URL).is_none());
+    }
+
+    #[test]
+    fn sessions_get_the_engine_url_unless_iii_cli_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let engine_url = |contents: &str, url: &str| {
+            std::fs::write(&path, contents).unwrap();
+            harness_config(path.to_str().unwrap(), url)
+                .unwrap()
+                .engine_url
+        };
+        assert_eq!(engine_url("", URL).as_deref(), Some(URL));
+        assert_eq!(
+            engine_url("harness:\n  iii_cli: true\n", URL).as_deref(),
+            Some(URL)
+        );
+        assert_eq!(engine_url("harness:\n  iii_cli: false\n", URL), None);
+        // The harness still runs, without the address.
+        assert_eq!(engine_url("", "ws://user:secret@host:49134"), None);
+    }
+
+    #[test]
+    fn a_plain_engine_url_is_given_to_sessions() {
+        for url in ["ws://127.0.0.1:49134", "wss://engine.example/path"] {
+            assert_eq!(agent_engine_url(url).as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn an_engine_url_with_a_credential_or_no_host_is_not() {
+        for url in [
+            "ws://user:secret@host:49134",
+            "ws://token@host:49134/",
+            "ws://host:49134?token=secret",
+            "ws://host:49134/path?token=secret",
+            "",
+            "host:49134",
+            "ws://",
+            "://host",
+        ] {
+            assert_eq!(agent_engine_url(url), None, "{url}");
+        }
     }
 }

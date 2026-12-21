@@ -46,6 +46,9 @@ pub struct HarnessFile {
     pub compact: Option<bool>,
     /// Logs every API request the proxy sees (no header, body or token).
     pub debug: Option<bool>,
+    /// Whether sessions get the engine's address (`III_URL`) and a note on
+    /// calling iii functions with `iii call` (on unless `false`).
+    pub iii_cli: Option<bool>,
     /// How permission cards read requests.
     pub permissions: Option<PermissionsFile>,
 }
@@ -107,6 +110,9 @@ pub struct Config {
     pub debug: bool,
     /// MCP tool name parts that read what other people wrote.
     pub others_content: Vec<String>,
+    /// The engine address sessions get as `III_URL`, with the note on
+    /// calling iii functions; none, neither (`harness_config` in `main.rs`).
+    pub engine_url: Option<String>,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -151,6 +157,7 @@ impl Config {
                 .as_ref()
                 .and_then(|p| p.others_content_patterns.clone())
                 .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
+            engine_url: None,
         }))
     }
 
