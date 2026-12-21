@@ -131,7 +131,7 @@ fn status_credential_hints_follow_the_docs_an_api_key_needs_model_provider_gemin
             json!({ "modelProvider": "gemini" }).to_string(),
         )
         .unwrap();
-        std::fs::write(data.join("antigravity-oauth-token"), "x").unwrap();
+        std::fs::write(data.join("antigravity-oauth-token-unified"), "x").unwrap();
         set("AGY_ADC_AUTH", Some("true"));
         let result = status().await;
         assert_eq!(

@@ -23,7 +23,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
 
 use crate::antigravity::{
-    QuotaGroup, SIGN_IN_ENV, agy_output, agy_version, setup_error, shell_word,
+    QuotaGroup, SIGN_IN_ENV, agy_output, agy_version, setup_error, shell_word, too_old,
 };
 use crate::provider::{Provider, QuotaReading};
 use crate::{PROVIDER_ID, WORKER_ID, host, lock, now_ms};
@@ -31,8 +31,6 @@ use crate::{PROVIDER_ID, WORKER_ID, host, lock, now_ms};
 /// `provider::antigravity::accounts::*` and `on-changed`.
 pub const ACCOUNTS_PREFIX: &str = "provider::antigravity";
 
-/// `agy login`, `agy logout` and `agy login --status` came with 1.5.28.
-const SIGNS_IN_SINCE: [u64; 3] = [1, 5, 28];
 /// How long a look is believed: only a new one sees a sign-in or a sign-out
 /// made at a terminal, and it is cheap.
 const LOOKED_FOR: Duration = Duration::from_secs(5);
@@ -365,16 +363,6 @@ async fn version_of(state: &Mutex<State>, bin: &str) -> Option<String> {
     version
 }
 
-/// Whether this agy has no `agy login`; one whose version isn't three numbers
-/// is asked.
-fn too_old(version: &str) -> bool {
-    let numbers: Vec<u64> = version
-        .split(['.', '-', ' '])
-        .map_while(|part| part.parse().ok())
-        .collect();
-    numbers.len() >= 3 && numbers[..3] < SIGNS_IN_SINCE[..]
-}
-
 fn update_first(version: &str, bin: &str, host: &str) -> String {
     format!(
         "The Antigravity CLI on {host} ({version}) can't be signed in from here: run `{} update` in a terminal there, then try again.",
@@ -638,9 +626,9 @@ impl Harness for AgyAccount {
         Some(usage)
     }
 
-    /// The documented command, which prints the page wherever it runs (D250).
-    /// `agy acp --login`, which people run in a terminal, opens a browser on
-    /// this computer when it can and refuses while a sign-in is active.
+    /// The documented command, which prints the page wherever it runs (D250):
+    /// without `--no-browser` it opens one on this computer when it can, and
+    /// `agy acp --login` also refuses while a sign-in is active.
     fn command(
         &self,
         _place: &Place,
@@ -949,16 +937,6 @@ mod tests {
         // Within an hour of a keyring that hung, agy says nothing of it.
         assert_eq!(signed_in_as(false, "", none, true).held, Held::Unknown);
         assert_eq!(held("panic: something else\n"), Held::Unknown);
-    }
-
-    #[test]
-    fn an_agy_without_login_is_known_by_its_version() {
-        assert!(too_old("1.5.27"));
-        assert!(too_old("1.4.99"));
-        assert!(!too_old("1.5.28"));
-        assert!(!too_old("1.6.1"));
-        assert!(!too_old("2.0.0-rc.1"));
-        assert!(!too_old("dev"));
     }
 
     fn reading(groups: Vec<QuotaGroup>, error: Option<(&str, ErrorKind)>) -> QuotaReading {

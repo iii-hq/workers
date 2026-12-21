@@ -29,14 +29,14 @@ open the ADE from).
    `harness::accounts::*` (see [Account](#account)):
 
    ```sh
-   agy acp --login
+   agy login
    ```
 
    Over SSH (no browser on that machine), it prints a URL: open it in your own
    browser, sign in, and paste the code it gives you back into the terminal.
-   The credentials go to the OS keyring, or to a file where there is none. If
-   `agy acp --login` says that a unified Google session is active, sign in with
-   `agy login`. To sign out, run `agy logout`.
+   The credentials go to the OS keyring, or to a file where there is none. To
+   sign out, run `agy logout`. Both need agy 1.5.28 or later: run `agy update`
+   first on an older one.
    [Sign-in docs](https://antigravity.google/docs/install?tab=cli).
 
    Instead of an account:
@@ -117,7 +117,8 @@ again** button.
   The text is written for the chat user. A missing agy says the Antigravity CLI
   is not installed on `<host>`, with the install command and the agy path
   setting. An auth failure says it is not signed in on `<host>`, with
-  `<agy path> acp --login`. agy's own message follows as the detail.
+  `<agy path> login` (`<agy path> update && <agy path> login` for an agy older
+  than 1.5.28). agy's own message follows as the detail.
 
   agy's quota texts ("Individual quota reached", "You have exhausted your
   quota on this model.", "Usage limit reached", "Quota exhausted"), and a
@@ -289,8 +290,9 @@ two forms, both led by the same setup checklist for the worker's host:
 1. **Install the Antigravity CLI**: done when agy runs (path, where it came
    from, version). Otherwise the install command, with a Copy button.
 2. **Sign in**: done when agy has proved it is signed in. Otherwise
-   `<agy path> acp --login`, the SSH flow, and the API key and ADC
-   alternatives. Waits for step 1.
+   `<agy path> login` (after `<agy path> update` when agy is older than
+   1.5.28), the SSH flow, and the API key and ADC alternatives. Waits for
+   step 1.
 3. **Models available**: done when the models are listed and registered with
    llm-router. Otherwise the listing error or the last turn error.
 
@@ -328,7 +330,7 @@ describe how agy may be signed in; `signed_in` is the truth.
 
 | Hint | True when |
 |---|---|
-| `token_file` | `~/.gemini/antigravity-cli/antigravity-oauth-token` exists (never read) |
+| `token_file` | `antigravity-oauth-token` or `antigravity-oauth-token-unified` exists in `~/.gemini/antigravity-cli` (never read) |
 | `api_key` | `settings.json` there has `"modelProvider": "gemini"` (only that key is read) and `GEMINI_API_KEY` is set for the worker |
 | `adc` | `AGY_ADC_AUTH=true` for the worker |
 

@@ -660,10 +660,7 @@ async fn a_signed_out_quota_read_is_an_error_on_the_reading_and_status_still_ans
         "{error}"
     );
     assert!(
-        error.contains(&format!(
-            "not signed in on {}. Run `{bin} acp --login`",
-            host()
-        )),
+        error.contains(&format!("not signed in on {}. Run `{bin} login`", host())),
         "{error}"
     );
     assert_eq!(status["host"], host());
@@ -1004,7 +1001,7 @@ async fn a_signed_out_agy_fails_a_turn_as_auth_expired_with_the_sign_in_command_
     assert_eq!(error["error_kind"], "auth_expired");
     let message = error["error_message"].as_str().unwrap();
     let expected = format!(
-        "The Antigravity CLI is not signed in on {}. Run `{bin} acp --login`",
+        "The Antigravity CLI is not signed in on {}. Run `{bin} login`",
         host()
     );
     assert!(message.starts_with(&expected), "{message}");
@@ -1012,6 +1009,24 @@ async fn a_signed_out_agy_fails_a_turn_as_auth_expired_with_the_sign_in_command_
         message.contains("Please sign in"),
         "agy's own text stays as the detail"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_signed_out_agy_is_to_be_updated_first() {
+    let bin = script(&format!(
+        "[ \"$1\" = --version ] && echo 1.5.22 && exit\nexec node '{}' \"$@\"",
+        fake_agy_signed_out()
+    ));
+    let sink = Recorder::new();
+    let provider = offline_provider(&bin);
+    provider
+        .stream_to(input(json!({ "messages": user_turn("x") })), sink.clone())
+        .await;
+    let command = format!("{bin} update && {bin} login");
+    let message = sink.last()["error"]["error_message"].to_string();
+    assert!(message.contains(&format!("Run `{command}`")), "{message}");
+    let status = serde_json::to_value(provider.status().await).unwrap();
+    assert_eq!(status["login"]["command"], command);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1030,7 +1045,7 @@ async fn status_reports_the_host_binary_sign_in_models_and_registration() {
     assert_eq!(status["models"]["error"], Value::Null);
     assert_eq!(status["registered"], true);
     assert_eq!(status["last_turn_error"], Value::Null);
-    assert_eq!(status["login"]["command"], format!("{bin} acp --login"));
+    assert_eq!(status["login"]["command"], format!("{bin} login"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1047,10 +1062,7 @@ async fn a_signed_out_agy_still_registers_the_default_model_and_reads_as_signed_
     let error = status["models"]["error"].as_str().unwrap();
     assert!(error.contains("Please sign in"), "{error}");
     assert!(
-        error.contains(&format!(
-            "not signed in on {}. Run `{bin} acp --login`",
-            host()
-        )),
+        error.contains(&format!("not signed in on {}. Run `{bin} login`", host())),
         "{error}"
     );
     assert_eq!(status["models"]["count"], 1);

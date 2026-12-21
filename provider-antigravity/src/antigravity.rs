@@ -103,6 +103,10 @@ pub const NETWORK_ENV: [&str; 13] = [
     "REQUESTS_CA_BUNDLE",
 ];
 
+/// Where agy keeps its sign-in without a keyring: `agy acp --login`'s and
+/// `agy login`'s.
+const TOKEN_FILES: [&str; 2] = ["antigravity-oauth-token", "antigravity-oauth-token-unified"];
+
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 static EFFORT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.+)-(low|medium|high|xhigh)$").expect("valid regex"));
@@ -288,17 +292,37 @@ pub fn setup_error(error: &io::Error, bin: &str, host: &str) -> String {
 }
 
 /// What a chat user reads when agy is signed out: the command that fixes it, on which machine.
-pub fn signed_out_error(bin: &str, detail: &str, host: &str) -> String {
+async fn signed_out_error(bin: &str, detail: &str) -> String {
+    let (version, _) = agy_version(bin).await;
     format!(
-        "The Antigravity CLI is not signed in on {host}. Run `{}` in a terminal there, then try again. (agy: {})",
-        login_command(bin),
+        "The Antigravity CLI is not signed in on {}. Run `{}` in a terminal there, then try again. (agy: {})",
+        host(),
+        login_command(bin, version.as_deref()),
         detail.trim()
     )
 }
 
-/// The sign-in command as the user pastes it into a shell.
-pub fn login_command(bin: &str) -> String {
-    format!("{} acp --login", shell_word(bin))
+/// The sign-in command as the user pastes it into a shell (P92): it works over
+/// a sign-in that is there, where `agy acp --login` refuses.
+pub fn login_command(bin: &str, version: Option<&str>) -> String {
+    let agy = shell_word(bin);
+    match version.is_some_and(too_old) {
+        true => format!("{agy} update && {agy} login"),
+        false => format!("{agy} login"),
+    }
+}
+
+/// `agy login`, `agy logout` and `agy login --status` came with 1.5.28.
+const SIGNS_IN_SINCE: [u64; 3] = [1, 5, 28];
+
+/// Whether this agy has no `agy login`; one whose version isn't three numbers
+/// is asked.
+pub(crate) fn too_old(version: &str) -> bool {
+    let numbers: Vec<u64> = version
+        .split(['.', '-', ' '])
+        .map_while(|part| part.parse().ok())
+        .collect();
+    numbers.len() >= 3 && numbers[..3] < SIGNS_IN_SINCE[..]
 }
 
 pub(crate) fn shell_word(word: &str) -> String {
@@ -500,11 +524,6 @@ pub fn agy_turn_result(result: AcpTurnResult, bin: &str, host: &str) -> TurnResu
                 return TurnResult::UsageLimit { message };
             }
             let kind = classify_agy_error(&text, !rpc_error);
-            let message = if kind == ErrorKind::AuthExpired {
-                signed_out_error(bin, &message, host)
-            } else {
-                message
-            };
             return TurnResult::Failed { message, kind };
         }
         AcpTurnResult::Done {
@@ -821,16 +840,17 @@ impl Antigravity {
     /// The account's quota per model group: `agy usage --json` at `bin` (read-only, needs the network).
     pub async fn usage(&self, bin: &str) -> Result<Vec<QuotaGroup>, AgyError> {
         let stdout = run_agy(bin, &["usage", "--json"], USAGE_TIMEOUT).await?;
-        parse_usage(&stdout).ok_or_else(|| {
-            // agy's JSON answer says why in `response`.
-            let mut said = serde_json::from_str::<Value>(stdout.trim())
-                .ok()
-                .and_then(|answer| answer["response"].as_str().map(String::from))
-                .unwrap_or(stdout);
-            keep_tail(&mut said, STDERR_TAIL_BYTES);
-            let detail = format!("agy usage --json gave no quota: {}", said.trim());
-            agy_failure(bin, detail, &said)
-        })
+        if let Some(groups) = parse_usage(&stdout) {
+            return Ok(groups);
+        }
+        // agy's JSON answer says why in `response`.
+        let mut said = serde_json::from_str::<Value>(stdout.trim())
+            .ok()
+            .and_then(|answer| answer["response"].as_str().map(String::from))
+            .unwrap_or(stdout);
+        keep_tail(&mut said, STDERR_TAIL_BYTES);
+        let detail = format!("agy usage --json gave no quota: {}", said.trim());
+        Err(agy_failure(bin, detail, &said).await)
     }
 
     /// Cheap setup check: no model listing, no prompt.
@@ -842,7 +862,7 @@ impl Antigravity {
             && model_provider(&self.data_dir).await == Some(json!("gemini"));
         AgentProbe {
             login: Login {
-                command: login_command(&path),
+                command: login_command(&path, version.as_deref()),
                 cwd: self.home.to_string_lossy().into_owned(),
             },
             binary: BinaryProbe {
@@ -853,7 +873,9 @@ impl Antigravity {
             },
             // Presence only: the token file is never read and the key's value never leaves the worker.
             credentials: Credentials {
-                token_file: self.data_dir.join("antigravity-oauth-token").exists(),
+                token_file: TOKEN_FILES
+                    .iter()
+                    .any(|file| self.data_dir.join(file).exists()),
                 api_key,
                 adc: std::env::var("AGY_ADC_AUTH").as_deref() == Ok("true"),
             },
@@ -913,7 +935,16 @@ impl Antigravity {
             forget_session(&self.data_dir, session_id).await;
         }
         let acp = acp.map_err(|error| error.to_string())?;
-        Ok(agy_turn_result(acp.result, bin, &host()))
+        Ok(match agy_turn_result(acp.result, bin, &host()) {
+            TurnResult::Failed {
+                message,
+                kind: kind @ ErrorKind::AuthExpired,
+            } => TurnResult::Failed {
+                message: signed_out_error(bin, &message).await,
+                kind,
+            },
+            result => result,
+        })
     }
 }
 
@@ -1083,14 +1114,14 @@ async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, 
         .code()
         .map_or_else(|| "null".into(), |code| code.to_string());
     let detail = format!("agy {} exited with {code}: {}", args.join(" "), said.trim());
-    Err(agy_failure(bin, detail, &said))
+    Err(agy_failure(bin, detail, &said).await)
 }
 
 /// A failure agy explained in `said`: classified, and a signed-out one says how to sign in.
-fn agy_failure(bin: &str, detail: String, said: &str) -> AgyError {
+async fn agy_failure(bin: &str, detail: String, said: &str) -> AgyError {
     let kind = classify_agy_error(said, false);
     let message = if kind == ErrorKind::AuthExpired {
-        signed_out_error(bin, &detail, &host())
+        signed_out_error(bin, &detail).await
     } else {
         detail
     };
@@ -1622,6 +1653,20 @@ mod tests {
         assert_eq!(hook["matcher"], "*");
         let command = hook["hooks"][0]["command"].as_str().unwrap();
         assert!(command.contains(r#""decision":"deny""#), "{command}");
+    }
+
+    #[test]
+    fn an_agy_without_login_is_known_by_its_version() {
+        assert!(too_old("1.5.27"));
+        assert!(too_old("1.4.99"));
+        assert!(!too_old("1.5.28"));
+        assert!(!too_old("1.6.1"));
+        assert!(!too_old("2.0.0-rc.1"));
+        assert!(!too_old("dev"));
+        let command = |version| login_command("/opt/agy", version);
+        assert_eq!(command(Some("1.6.1")), "/opt/agy login");
+        assert_eq!(command(None), "/opt/agy login");
+        assert_eq!(command(Some("1.5.27")), "/opt/agy update && /opt/agy login");
     }
 
     #[test]
