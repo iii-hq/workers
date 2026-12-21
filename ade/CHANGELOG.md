@@ -48,6 +48,14 @@
 
 ### Fixed
 
+- A message with only a picture or a file is sent without an empty text block, which made
+  Anthropic refuse every later turn of the conversation.
+- The context pane names a sub-agent once when its title is its display name.
+- In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
+  while its result is not fetched yet. It showed the function id and the raw arguments until it was
+  opened. A row whose arguments are not fetched either still shows the function id.
+- A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
+  above the composer, on its card and on its task. They kept the name it was spawned with.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"

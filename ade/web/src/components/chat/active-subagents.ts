@@ -230,17 +230,30 @@ export function deriveSubagentVisualStatus(
   return conversation.messages.length === 0 ? 'queued' : 'waiting'
 }
 
+/**
+ * A sub-agent's name: the title it was given since it started, by itself or
+ * by a person, else the name it was spawned with, else its title.
+ */
+export function subagentName(conversation: Conversation): string | null {
+  const title =
+    conversation.title !== conversation.id
+      ? normalizedName(conversation.title)
+      : null
+  const renamed = conversation.titleManual || conversation.titleBy === 'agent'
+  return (
+    (renamed ? title : null) ??
+    normalizedName(conversation.subagentAppearance?.name) ??
+    title
+  )
+}
+
 export function resolveSubagentAppearance(
   conversation: Conversation,
 ): ResolvedSubagentAppearance {
   const appearance = conversation.subagentAppearance as
     | SubagentAppearance
     | undefined
-  const fallbackName =
-    conversation.title && conversation.title !== conversation.id
-      ? conversation.title
-      : 'Sub-agent'
-  const name = normalizedName(appearance?.name) ?? normalizedName(fallbackName)
+  const name = subagentName(conversation)
 
   return {
     name: name ?? 'Sub-agent',
