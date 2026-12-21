@@ -10,10 +10,10 @@
     "Cargo.lock": "sha256:a84b8db582b92a08a77e481a11176099c2e20b490ead7728575b17a3b7349945",
     "Cargo.toml": "sha256:0e3d5c30c787990813efba3a4c0019589d3ed7a8b9dfe9d75261d0a16078b7c2",
     "build.rs": "sha256:a4bc142de494e37dddb422636b27b0f9fee004e69c874fb3cf34d727ccae1a6c",
-    "cases.json": "sha256:1429c0c39439c4ee9938902c302749f7d0d866577351de08a8ed2688d877a322",
+    "cases.json": "sha256:16fc5fb1c8f1bec802105c2d45632c3326bcc81574ea72c0cc4d67fa1ed8604f",
     "iii.worker.yaml": "sha256:ffe6d24ef40b7847c0da2b0c99edb785e0fca2437234f8556f216cfd9d5127fb",
     "src/config.rs": "sha256:2e2be87df5e569576dae31f7d331b700761012065e269f8fc7389b68218e4797",
-    "src/configuration.rs": "sha256:4788f8dd592d3e3a8dc2b6dc725e48499c90fbf51591dbaab1302bf560b731bc",
+    "src/configuration.rs": "sha256:8eb3c9b8c4df050f34ff115412e2ffa188ba017a0b54de3cd960505d9ea7683b",
     "src/content/filter.rs": "sha256:fc8837beaaaf17bedd1aa33d53fd79e9dc7cb448ab11053f72aa66ceea5df0a6",
     "src/content/links.rs": "sha256:f9dc353232df16d269abfce97328ddf75f7e29686099a0b33baf6136ad2b55f9",
     "src/content/meta.rs": "sha256:925f8d56d47d17ac5a6e7294e20ab025a06ab2f173b03911f40eb52b233ad473",
@@ -24,7 +24,8 @@
     "src/functions/fetch.rs": "sha256:6863bcbd6a54fa4dbaf832805ec0d9fb65bf34746dc4027a967d3d684449c49d",
     "src/functions/inject_guidance.rs": "sha256:cae2cd32a936281802cee164385493c840188e3c35d0d36f8aa786416e86c2f0",
     "src/functions/mod.rs": "sha256:19500b15c594c7570a69f77b00b08cfe469cff88800788ec193c08371de63e5f",
-    "src/lib.rs": "sha256:7a16048013e6a00c524defaaecd2a83a578bb447fa906a3dd362da72a954ec83",
+    "src/fx.rs": "sha256:bc5ce4ba7f9ca3a46bb6170f884f7011d531c92250f5e5ad8937c0e34f4932a8",
+    "src/lib.rs": "sha256:c352c591d96da0a7a5fb59e4e3c72458ce8ec065c2104aab8b90d0e83013761b",
     "src/main.rs": "sha256:c5366832cda53dc3aec2ceba5ae6e609e822bb6c28aeec1bf4df4e7ca0c1f0fb",
     "src/manifest.rs": "sha256:5a923d050e829fd0d132ce1d60da6ac3db19c10b359d6d92144542f14e9ef016",
     "src/schemas.rs": "sha256:481ca8a3677a5fcd39c818788cce4690a0b4335f8de7fe78387cd3b7dc1fbd2e",
@@ -359,7 +360,13 @@
       },
       "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "grade": "seen"
+        }
+      ]
     },
     {
       "id": "web::ui-content",
