@@ -370,8 +370,8 @@ impl Backend for S3Backend {
             .fx::<Get<S3>>()
             .fx::<Get<R2>>()
             .await
-            .map(|_| ())
-            .map_err(map_s3_error)
+            .map_err(map_s3_error)?;
+        Ok(())
     }
 
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
@@ -923,8 +923,8 @@ impl Backend for S3Backend {
             .fx::<Get<S3>>()
             .fx::<Get<R2>>()
             .await
-            .map(|_| ())
-            .map_err(probe_failure)
+            .map_err(probe_failure)?;
+        Ok(())
     }
 
     async fn ensure_bucket(&self) -> Result<bool, BackendError> {

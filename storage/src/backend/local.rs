@@ -869,6 +869,15 @@ impl LocalStore {
     }
 }
 
+/// Removes one file of an object. Outside the `#[async_trait]` impl: the
+/// coverage of the check counts no line of a method body there.
+async fn remove_stored_file(path: &Path) -> std::io::Result<()> {
+    tokio::fs::remove_file(path)
+        .fx::<Delete<LocalObjects>>()
+        .await?;
+    Ok(())
+}
+
 #[async_trait]
 impl Backend for LocalBackend {
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
@@ -974,18 +983,14 @@ impl Backend for LocalBackend {
         }
         let metadata = self.read_metadata(&req.key).await?;
         let data_path = self.store.data_path(&metadata.data_file);
-        tokio::fs::remove_file(&data_path)
-            .fx::<Delete<LocalObjects>>()
-            .await
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    BackendError::NotFound
-                } else {
-                    provider_error(format!("delete object {}: {error}", data_path.display()))
-                }
-            })?;
-        tokio::fs::remove_file(&metadata_path)
-            .fx::<Delete<LocalObjects>>()
+        remove_stored_file(&data_path).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                BackendError::NotFound
+            } else {
+                provider_error(format!("delete object {}: {error}", data_path.display()))
+            }
+        })?;
+        remove_stored_file(&metadata_path)
             .await
             .map_err(|error| provider_error(format!("delete object metadata: {error}")))?;
         drop(_guard);
