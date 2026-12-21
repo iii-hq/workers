@@ -1077,6 +1077,40 @@ capture of only the panes that have an agent. Claude Code's session file is read
 with the screen, as for the page, and an agent that asks for you in either shows
 as waiting. The page's own one-second loop runs only while the page is open.
 
+### Agents outside tmux
+
+Claude Code and Codex running in another terminal application, or in the
+background, are `terminal.agent` activities too. The slow loop walks the user's
+processes with the same matchers as the panes and publishes each top-level
+`claude` or `codex` process (what runs under it is not a row). Left out:
+descendants of a pane (those are the pane's), and anything iii started, that is
+a process with an ancestor carrying `III_WORKER_NAME` or titled `iii:c:`, so the
+agents the harness and the `claude-code` and `codex` workers launch do not show.
+A process of another user is left out (Linux).
+
+| Field | Value |
+|---|---|
+| `external_id` | `outside-<pid>-<start time>` |
+| `management` | `observed`: no `message`, no keys, no Approve or Deny item |
+| `capabilities` | `inspect`, `stop`; also `open` for a Claude Code background session |
+| attributes | `where: "outside"`, `agent` (`claude` or `codex`), `cwd` when known |
+| state | Claude Code: its own `sessions/<pid>.json` (`busy` is working, `waiting` is waiting, `idle` is idle), as for panes. Codex, or a Claude Code without a session file: `running` |
+| `context.project_id` | by folder, exactly one project, else none. Claude Code: the `cwd` of its session file; Codex: the process's folder |
+
+`stop` is not done by this worker: the control plane stops an observed record
+that has a process and `stop` through `system::processes::stop`. A process that
+ends is `stopped`, as for a pane.
+
+`open` exists only for a Claude Code background session: the worker asks
+`claude::agents::list` (when the `claude-code` worker is installed) which
+sessions are `background` and alive, matched by Claude Code session id. The
+`open` command answers `completed` with `message` holding, as JSON, what
+`claude::terminal::describe` returned for that session (`program`, `args`
+`["attach", <id>]`, `cwd`, `env`); the Console passes it to `shell::pty::open`.
+An interactive Claude Code or a Codex in another terminal cannot be attached:
+its `inspect` detail says "Running in another terminal" and only `stop` is
+offered.
+
 ## Observable functions
 
 | Function | Args | Delivery | Event |

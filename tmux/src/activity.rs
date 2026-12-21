@@ -614,13 +614,29 @@ fn lstart_second(text: &str) -> Option<u64> {
 /// nothing it can't match). Blocking.
 pub fn claude_record_now(pid: u32, exact: bool) -> Option<ClaudeRecord> {
     let dir = claude_config_dir(pid)?;
-    let session = read_claude_session(&dir, pid, procs::proc_start(pid), exact)?;
-    Some(ClaudeRecord {
-        config_dir: dir,
-        session_id: Some(session.session_id).filter(|id| !id.is_empty()),
-        status: session.status,
-        cwd: session.cwd,
-    })
+    claude_record_in(&dir, pid, procs::proc_start(pid), exact).map(|(record, _)| record)
+}
+
+/// [`claude_record_now`] for a config folder already known, with the state
+/// the session's own status says (`None` when it says nothing usable). `start`
+/// is the process's start time, when known.
+pub fn claude_record_in(
+    dir: &Path,
+    pid: u32,
+    start: Option<procs::ProcStart>,
+    exact: bool,
+) -> Option<(ClaudeRecord, Option<AgentState>)> {
+    let session = read_claude_session(dir, pid, start, exact)?;
+    let state = claude_state(session.status.as_deref(), session.waiting_for.as_deref());
+    Some((
+        ClaudeRecord {
+            config_dir: dir.to_path_buf(),
+            session_id: Some(session.session_id).filter(|id| !id.is_empty()),
+            status: session.status,
+            cwd: session.cwd,
+        },
+        state,
+    ))
 }
 
 /// `CLAUDE_CONFIG_DIR` of the process, else `~/.claude` of its home.

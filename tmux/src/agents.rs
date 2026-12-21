@@ -141,6 +141,14 @@ impl AgentSet {
         self.agents.get(index)
     }
 
+    /// The matcher a process answers to, by index.
+    pub fn matcher_of(&self, proc: &crate::procs::ProcInfo) -> Option<usize> {
+        self.agents.iter().position(|agent| {
+            proc.names()
+                .any(|name| agent.process.iter().any(|wanted| wanted == name))
+        })
+    }
+
     /// The shallowest process under `pane_pid` that an agent matcher claims:
     /// `(matcher index, pid)`.
     pub fn find(&self, table: &ProcTable, pane_pid: u32) -> Option<(usize, u32)> {
@@ -148,13 +156,8 @@ impl AgentSet {
             let Some(proc) = table.get(pid) else {
                 continue;
             };
-            for (index, agent) in self.agents.iter().enumerate() {
-                if proc
-                    .names()
-                    .any(|name| agent.process.iter().any(|wanted| wanted == name))
-                {
-                    return Some((index, pid));
-                }
+            if let Some(index) = self.matcher_of(proc) {
+                return Some((index, pid));
             }
         }
         None
