@@ -59,7 +59,7 @@ export const TYPE_HERE = 'Paste or type here…'
 export const SEND = 'Send'
 export const NOT_NOW = 'Not now'
 export function finishInCommand(name: string): string {
-  return `Finish the sign-in in ${name}'s own command below.`
+  return `Finish the sign-in in ${name}'s own command below. It can close by itself once ${name} is signed in. If it stays open after that, quit the command.`
 }
 export const TERMINAL_NOT_LOADED =
   'The terminal could not be loaded. Reload the page.'

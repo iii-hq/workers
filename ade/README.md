@@ -326,6 +326,7 @@ data_dir: data/ade    # ephemeral per-instance state: the workspace layout (defa
 | `http_port` | `3113` | Initial TCP port seed for `/`, `/assets/*`, and `/ws`; the stored `console.http_port` wins thereafter |
 | `injectable_ui` | `true` | When `false`, skips the `ade::ui::asset` and `ade::ui::on-assets-changed` functions, the `/ui` + `/vendor` routes, and the SPA loader (`ade::ui-manifest` answers `disabled: true`) |
 | `data_dir` | `data/ade` | Initial seed for the directory holding ephemeral per-instance state — the workspace tabs/panes layout (`workspace.json`). Relative paths resolve against `III_COMPOSE_DIR` (or the process directory outside Compose); absolute and `~/` paths keep their meaning. The stored `console.data_dir` wins thereafter |
+| `allowed_origins` | `[]` | Origins (`https://console.example`) the ADE answers under when it is served under a host name, for example behind a TLS proxy. A page opened by IP address or `localhost` needs no entry. The stored `console.allowed_origins` wins over the seed and applies without a restart |
 
 The configuration entry also stores UI preferences and
 `injectableUi.disabledWorkers`. Port, `data_dir` and per-worker UI changes apply
@@ -342,6 +343,16 @@ network client that can reach the listener. The browser `Origin` check does
 not authenticate clients, and clients without an `Origin` header are accepted.
 For remote access, use a reverse proxy that enforces authentication and TLS,
 and restrict direct access to the ADE listener to that proxy.
+
+The ADE answers only requests whose `Host` is an IP address, `localhost`, a
+name under `localhost`, or the host of an origin listed in `allowed_origins`;
+anything else gets `403`. A browser upgrade to `/ws` (or a stream socket) is
+further admitted only from a page of the ADE itself (an `http` origin on such
+an address whose host and port match the request) or from a listed origin. A
+host name has to be listed because a page on any domain can re-point its own
+name at this machine (DNS rebinding) and is then same-origin with the ADE.
+Behind a proxy that serves the ADE as `https://console.example`, list that
+origin.
 
 When ADE, or an `iii compose` stack containing it, runs inside a container
 with its own network namespace, `127.0.0.1` is local to that container. A
