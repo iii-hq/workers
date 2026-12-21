@@ -17,7 +17,7 @@ pub const SUPPORTED: bool = cfg!(unix);
 /// stays out: `III_*`, other CLIs' settings and keys, tmux, the display.
 /// What a CLI needs beyond this goes in [`Command::env`].
 #[cfg(unix)]
-const INHERITED: [&str; 27] = [
+const INHERITED: [&str; 25] = [
     "HOME",
     "LOGNAME",
     "SHELL",
@@ -30,8 +30,6 @@ const INHERITED: [&str; 27] = [
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -47,16 +45,25 @@ const INHERITED: [&str; 27] = [
     "REQUESTS_CA_BUNDLE",
 ];
 
+/// How a CLI reaches the session's bus, where the keyring lives, and also
+/// what opens a browser: only for a CLI that needs it ([`Command::keyring`]).
+#[cfg(unix)]
+const SESSION_BUS: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
+
 /// The command that signs an account in. It runs in the home folder, with
-/// `PATH`, the locale, the home and XDG folders, the keyring's address and
-/// the proxy settings of the worker, and nothing else but `env`. Whatever it
-/// opens in a browser on this computer opens nothing.
+/// `PATH`, the locale, the home and XDG folders and the proxy settings of the
+/// worker, and nothing else but what is set here. `open`, `xdg-open` and
+/// `$BROWSER` are stand-ins that open nothing on this computer.
 #[derive(Clone, Default)]
 pub struct Command {
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// Set over what it inherits: the account's folder (`CODEX_HOME`).
-    pub env: Vec<(String, OsString)>,
+    /// Set over what it inherits, `None` for not at all: the account's
+    /// folder (`CODEX_HOME`). `BROWSER` is never the adapter's, and a `PATH`
+    /// comes after the stand-ins.
+    pub env: Vec<(String, Option<OsString>)>,
+    /// Whether it may reach this session's keyring.
+    pub keyring: bool,
 }
 
 impl Command {
@@ -73,7 +80,20 @@ impl Command {
     }
 
     pub fn env(mut self, name: impl Into<String>, value: impl Into<OsString>) -> Self {
-        self.env.push((name.into(), value.into()));
+        self.env.push((name.into(), Some(value.into())));
+        self
+    }
+
+    /// Leave out a variable it would inherit.
+    pub fn unset(mut self, name: impl Into<String>) -> Self {
+        self.env.push((name.into(), None));
+        self
+    }
+
+    /// Let it reach the keyring of this user's session (Linux; macOS needs
+    /// nothing). Through the same bus it could have a browser opened.
+    pub fn keyring(mut self) -> Self {
+        self.keyring = true;
         self
     }
 }
@@ -89,6 +109,7 @@ pub(crate) struct DidNotStart;
 
 #[cfg(unix)]
 mod pty {
+    use std::ffi::{OsStr, OsString};
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::{AsRawFd, BorrowedFd};
     use std::os::unix::fs::PermissionsExt;
@@ -101,7 +122,8 @@ mod pty {
     use tempfile::TempDir;
     use tokio::sync::mpsc;
 
-    use super::{Command, DidNotStart, INHERITED};
+    use super::{Command, DidNotStart, INHERITED, SESSION_BUS};
+    use crate::group::{GONE, Group, runs, signal};
     use crate::printed::Exit;
 
     /// Wide enough for any link on one line, so nothing is wrapped for us.
@@ -152,13 +174,12 @@ mod pty {
         Ok(folder)
     }
 
-    /// The stand-ins first, then the worker's PATH, then the program's own
-    /// folder: a script installed by npm finds its `node` beside it.
-    fn path(first: &Path, program: &Path) -> Option<std::ffi::OsString> {
-        let worker = std::env::var_os("PATH").unwrap_or_default();
+    /// The stand-ins first, then `path`, then the program's own folder: a
+    /// script installed by npm finds its `node` beside it.
+    fn path(first: &Path, path: &OsStr, program: &Path) -> Option<OsString> {
         let beside = program.parent().filter(|_| program.is_absolute());
         let folders = std::iter::once(first.to_path_buf())
-            .chain(std::env::split_paths(&worker))
+            .chain(std::env::split_paths(path))
             .chain(beside.map(Path::to_path_buf));
         std::env::join_paths(folders).ok()
     }
@@ -168,17 +189,23 @@ mod pty {
         built.args(&command.args);
         // `new` copies the worker's whole environment.
         built.env_clear();
-        for name in INHERITED {
+        let bus = SESSION_BUS.iter().filter(|_| command.keyring);
+        for name in INHERITED.iter().chain(bus) {
             if let Some(value) = std::env::var_os(name) {
                 built.env(name, value);
             }
         }
         built.env("TERM", "xterm-256color");
-        built.env("PATH", path(openers, &command.program)?);
-        built.env("BROWSER", openers.join(OPENERS[0]));
+        built.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         for (name, value) in command.env {
-            built.env(name, value);
+            match value {
+                Some(value) => built.env(name, value),
+                None => built.env_remove(name),
+            }
         }
+        let theirs = built.get_env("PATH").unwrap_or_default().to_os_string();
+        built.env("PATH", path(openers, &theirs, &command.program)?);
+        built.env("BROWSER", openers.join(OPENERS[0]));
         built.cwd(std::env::var_os("HOME").unwrap_or_else(|| "/".into()));
         Some(built)
     }
@@ -256,10 +283,15 @@ mod pty {
                     }
                 })
                 .map_err(|_| DidNotStart)?;
-            let child = pair.slave.spawn_command(command).map_err(|_| DidNotStart)?;
+            let mut child = pair.slave.spawn_command(command).map_err(|_| DidNotStart)?;
             // Else the output would not end with the CLI's last process.
             drop(pair.slave);
-            let pid = child.process_id().ok_or(DidNotStart)? as libc::pid_t;
+            let Some(pid) = child.process_id() else {
+                // Nothing to end it by later.
+                let _ = child.kill();
+                return Err(DidNotStart);
+            };
+            let pid = pid as libc::pid_t;
             let terminal = Terminal {
                 child,
                 input,
@@ -271,18 +303,31 @@ mod pty {
             Ok((terminal, output))
         }
 
+        /// The CLI's group, to write down.
+        pub fn group(&self) -> Option<Group> {
+            Group::of(self.pid)
+        }
+
         /// Type `keys` as they are.
         pub fn press(&self, keys: &str) {
             let _ = self.input.send(keys.as_bytes().to_vec());
         }
 
-        /// How it ended; ends what is left of its group too.
+        /// How it ended; ends what is left of its group too. It takes as long
+        /// as the CLI does.
         pub async fn wait(&mut self) -> Exit {
             loop {
                 if let Some(exit) = self.ended() {
                     return exit;
                 }
                 tokio::time::sleep(REAP_EVERY).await;
+            }
+        }
+
+        /// After [`Self::ended`]: until no process of the group is left.
+        async fn gone(&self) {
+            while runs(self.pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
 
@@ -293,32 +338,45 @@ mod pty {
                     Ok(Some(status)) => status.signal().is_none().then(|| status.exit_code()),
                     Err(_) => None,
                 };
-                // SAFETY: the leader is reaped, but the number stays the
-                // group's while the group has a member.
-                unsafe { libc::kill(-self.pid, libc::SIGKILL) };
+                // The leader is reaped, but the number stays the group's while
+                // the group has a member.
+                signal(self.pid, libc::SIGKILL);
                 self.exit = Some(Exit { code });
             }
             self.exit
         }
 
-        /// SIGTERM to the group, `grace` to go, then SIGKILL to the group.
-        /// One that is gone already only says how.
+        /// SIGTERM to the group, `grace` to go, then SIGKILL to the group;
+        /// answers once the whole group is gone. One that is gone already
+        /// only says how. A killed process the system can't let go of yet is
+        /// not waited for without end: it runs no more of its own code.
         pub async fn stop(mut self, grace: Duration) -> Exit {
             self.signal(libc::SIGTERM);
-            if let Ok(exit) = tokio::time::timeout(grace, self.wait()).await {
-                return exit;
+            if tokio::time::timeout(grace, self.wait()).await.is_err() {
+                self.signal(libc::SIGKILL);
             }
-            self.signal(libc::SIGKILL);
-            self.wait().await
+            let left = async {
+                let exit = self.wait().await;
+                self.gone().await;
+                exit
+            };
+            let gone = tokio::time::timeout(GONE, left).await;
+            gone.unwrap_or_else(|_| {
+                tracing::warn!(
+                    pid = self.pid,
+                    "a sign-in's CLI was killed and is still there"
+                );
+                self.exit.unwrap_or(Exit { code: None })
+            })
         }
 
         /// To the whole group: the crate's `kill` is one SIGHUP to one
         /// process.
-        fn signal(&self, signal: libc::c_int) {
+        fn signal(&self, what: libc::c_int) {
+            // Its leader is not reaped, so the number is not another
+            // process's.
             if self.exit.is_none() {
-                // SAFETY: the group the CLI leads; its leader is not reaped,
-                // so the number is not another process's.
-                unsafe { libc::kill(-self.pid, signal) };
+                signal(self.pid, what);
             }
         }
     }
@@ -345,6 +403,7 @@ mod unsupported {
     use tokio::sync::mpsc;
 
     use super::{Command, DidNotStart};
+    use crate::group::Group;
     use crate::printed::Exit;
 
     /// Never opened.
@@ -353,6 +412,10 @@ mod unsupported {
     impl Terminal {
         pub fn open(_: Command) -> Result<(Terminal, mpsc::Receiver<Vec<u8>>), DidNotStart> {
             Err(DidNotStart)
+        }
+
+        pub fn group(&self) -> Option<Group> {
+            match *self {}
         }
 
         pub fn press(&self, _: &str) {

@@ -325,6 +325,8 @@ pub enum RetryHint {
     None,
 }
 
+/// `unreadable` comes with a sign-in that is `done`: the CLI says so, and
+/// this computer can't tell who it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Problem {
     pub code: String,
@@ -414,10 +416,9 @@ pub struct SignIn {
 // ── requests and answers ──
 
 /// `{ harness? }`: one family, or all of them.
-// An owner's own parameter is called `family` (contract §2.8).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListRequest {
-    #[serde(default, alias = "family", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 }
 
@@ -476,10 +477,11 @@ pub struct SignInStartRequest {
     /// Make the account the default once signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub make_default: Option<bool>,
-    /// Required for a new account: a start with the `client_ref` of a live
-    /// sign-in answers that sign-in. Once that one is over it starts another
-    /// (and, with no `account`, makes another account): to try again on the
-    /// same account, name it.
+    /// Required for a new account, and new for each sign-in a person asks
+    /// for: a start with the `client_ref` of a sign-in still told (under way,
+    /// or ended a moment ago) answers that one, so a call sent twice makes one
+    /// account. With another account or shape it is refused. To try again on
+    /// the same account, name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_ref: Option<String>,
 }
@@ -507,17 +509,14 @@ pub enum InputAs {
     Terminal,
 }
 
-// iii records every call's payload in its traces and masks it by field name:
-// `value` is not one of the masked names, `secret_value` is. Both are read,
-// and `secret_value` is what this type writes, so the facade's call to an
-// owner is masked (P80).
+// `secret_value`, not `value`: iii records every call's payload in its traces
+// and masks it by field name (P80).
 /// Carries a code or a key: no `Debug`, never logged or kept.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SignInInputRequest {
     pub harness: String,
     pub login_id: String,
-    #[serde(rename(serialize = "secret_value"), alias = "secret_value")]
-    pub value: String,
+    pub secret_value: String,
     /// Defaults from the sign-in's shape.
     #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
     pub input_as: Option<InputAs>,

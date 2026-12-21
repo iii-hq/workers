@@ -25,6 +25,10 @@ pub struct Spec {
     pub shapes: &'static [Shape],
     /// What can be pinned to an account of this family.
     pub pin: &'static [PinKind],
+    /// The CLI keeps one sign-in for the whole computer, whatever folder it
+    /// is pointed at (one entry in the keyring): a second account would
+    /// overwrite the first one's, so there is only the built-in one.
+    pub one_store: bool,
     /// How old a usage reading may be before `list` reads it again; `None`
     /// when the harness tells no usage.
     pub usage_every: Option<Duration>,
@@ -52,14 +56,19 @@ pub struct Place {
 /// Whether an account holds a sign-in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Held {
+    /// It couldn't be told: a file that can't be read or is half written, a
+    /// locked keyring. An account is never deleted on this.
     #[default]
+    Unknown,
+    /// None, for sure: every place the CLI may keep one was looked at. The
+    /// account made for a sign-in that failed is deleted on this.
     Nothing,
     SignIn,
     /// One the provider refused to renew: only signing in again helps.
     Refused,
 }
 
-/// Who an account is signed in as.
+/// Who an account is signed in as. The default one is [`Held::Unknown`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Identity {
     pub held: Held,
@@ -71,11 +80,22 @@ pub struct Identity {
     pub token_expired: bool,
 }
 
+impl Identity {
+    /// No sign-in, for sure ([`Held::Nothing`]).
+    pub fn signed_out() -> Self {
+        Self {
+            held: Held::Nothing,
+            ..Self::default()
+        }
+    }
+}
+
 /// What a sign-in waits on. No `Debug`: it is the link and the code.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Page {
     /// The page to open; `None` for `api_key`, where the CLI just waits for
-    /// the key.
+    /// the key. Checking that it is the provider's is the adapter's: only
+    /// `https` (`http` for this computer) is ever given to a person.
     pub url: Option<String>,
     /// `device_code`: what the person types on it.
     pub user_code: Option<String>,
@@ -118,6 +138,8 @@ pub enum Said {
 
 /// One harness's accounts, as [`Accounts`](crate::Accounts) drives them.
 /// The functions that read an account are asked often and from several tasks.
+/// None is waited for without end ([`Clocks`](crate::Clocks)): an identity
+/// that takes too long is unknown.
 pub trait Harness: Send + Sync + 'static {
     fn spec(&self) -> Spec;
 
@@ -126,7 +148,8 @@ pub trait Harness: Send + Sync + 'static {
     /// built-in account.
     fn root(&self) -> Option<PathBuf>;
 
-    /// The CLI's own folder, which the built-in account keeps.
+    /// The CLI's own folder, which the built-in account keeps. Never inside
+    /// [`Harness::root`]: then every function is refused.
     fn builtin_folder(&self) -> Option<PathBuf> {
         None
     }
@@ -136,6 +159,7 @@ pub trait Harness: Send + Sync + 'static {
     fn installed(&self) -> Result<(), String>;
 
     /// Who `place` is signed in as, from what the CLI keeps. Read-only.
+    /// What can't be read is [`Held::Unknown`], never [`Held::Nothing`].
     fn identity(&self, place: &Place) -> impl Future<Output = Identity> + Send;
 
     /// How much of its usage is used, read now; `None` when nothing tells.
@@ -143,23 +167,28 @@ pub trait Harness: Send + Sync + 'static {
         async { None }
     }
 
-    /// The command that signs `place` in with `shape`.
-    fn command(&self, place: &Place, shape: Shape) -> Result<Command, Refusal>;
+    /// The command that signs `place` in with `shape`. `email`: who it was
+    /// signed in as, for a CLI that fills its page with it.
+    fn command(&self, place: &Place, shape: Shape, email: Option<&str>)
+    -> Result<Command, Refusal>;
 
     /// What the CLI said. Asked whenever it printed more, and once after it
     /// ended ([`Printed::exit`]). Look for how it ended before the page, which
     /// stays in the text. After its end `Nothing` means what the exit status
     /// means: `0` is `Done`, else it failed with its last line. `Done` is
-    /// checked against [`Harness::identity`].
+    /// checked against [`Harness::identity`]. Under endless output it is
+    /// asked a few times a second.
     fn read(&self, shape: Shape, printed: &Printed) -> Said;
 
     /// What the person sent, as the CLI takes it; `Err` when it can't be the
-    /// code or the key, which then never reaches the CLI.
+    /// code or the key, which then never reaches the CLI. Told to the person
+    /// without the value.
     fn input(&self, _shape: Shape, value: &str) -> Result<String, String> {
         Ok(value.to_string())
     }
 
-    /// Why the account's folder can't be deleted now: what runs on it.
+    /// Why the account's folder can't be deleted now: what runs on it. When
+    /// this takes too long it isn't deleted either.
     fn in_use(&self, _place: &Place) -> impl Future<Output = Option<String>> + Send {
         async { None }
     }

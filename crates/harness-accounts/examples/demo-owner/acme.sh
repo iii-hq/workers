@@ -38,6 +38,22 @@ stubborn)
 opens)
     # What it opens here opens nothing.
     xdg-open "$page" && open "$page" && "$BROWSER" "$page" && printf 'Opened the browser\n'
+    printf '%s\n' "$(command -v xdg-open)" "$(command -v open)" "$BROWSER" >"$ACME_HOME/openers"
+    ;;
+env)
+    env >"$ACME_HOME/env"
+    ;;
+unreadable)
+    # It signs in, and this version of the owner can't read what it wrote.
+    signed_in() {
+        printf 'acme2:' >"$ACME_HOME/auth.json"
+        printf 'Successfully logged in\n'
+        exit 0
+    }
+    ;;
+half)
+    # Not told yet, and its file is there already.
+    printf '{"email":' >"$ACME_HOME/auth.json"
     ;;
 esac
 
@@ -50,6 +66,7 @@ if [ "$2" = --device ]; then
     printf '1. Open this link and sign in\n   \033[94mhttps://acme.example/device\033[0m\n\n'
     printf '2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   \033[94mWXYZ-1234\033[0m\n'
     [ "$ACME_PLAY" = quick ] && sleep 3 && signed_in
+    [ "$ACME_PLAY" = chatty ] && while :; do printf 'Waiting for you...\r'; done
     while [ ! -e "$ACME_HOME/approved" ]; do sleep 0.1; done
     signed_in
 fi

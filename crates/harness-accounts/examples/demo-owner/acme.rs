@@ -1,5 +1,6 @@
 //! The adapter of the Acme CLI (`acme.sh`): everything an owner writes.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -28,6 +29,7 @@ impl Harness for Acme {
             runs: &["acme"],
             shapes: &[Shape::DeviceCode, Shape::PasteCode],
             pin: &[PinKind::Conversation],
+            one_store: false,
             usage_every: Some(Duration::from_secs(60)),
             expires: Duration::from_secs(15 * 60),
             sign_out: self.accounts.is_none(),
@@ -51,12 +53,17 @@ impl Harness for Acme {
     }
 
     async fn identity(&self, place: &Place) -> Identity {
-        let file = place.folder.as_ref().map(|folder| folder.join("auth.json"));
-        let text = file.and_then(|file| std::fs::read_to_string(file).ok());
-        let Some(auth) = text.and_then(|text| serde_json::from_str(&text).ok()) else {
-            return Identity::default();
+        let folder = place.folder.clone().unwrap_or_default();
+        let auth: serde_json::Value = match std::fs::read_to_string(folder.join("auth.json")) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(auth) => auth,
+                // Half written, or another version's.
+                Err(_) => return Identity::default(),
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => return Identity::signed_out(),
+            // There may be one that can't be read.
+            Err(_) => return Identity::default(),
         };
-        let auth: serde_json::Value = auth;
         let field = |name: &str| auth[name].as_str().map(str::to_string);
         Identity {
             held: match auth["refused"].as_bool() {
@@ -88,12 +95,18 @@ impl Harness for Acme {
         })
     }
 
-    fn command(&self, place: &Place, shape: Shape) -> Result<Command, Refusal> {
+    fn command(
+        &self,
+        place: &Place,
+        shape: Shape,
+        email: Option<&str>,
+    ) -> Result<Command, Refusal> {
         let folder = place.folder.clone().unwrap_or_default();
         let command = Command::new(&self.cli)
             .args(["login"])
             .env("ACME_HOME", folder)
-            .env("ACME_PLAY", self.play.lock().unwrap().clone());
+            .env("ACME_PLAY", self.play.lock().unwrap().clone())
+            .env("ACME_EMAIL", email.unwrap_or_default());
         Ok(match shape {
             Shape::DeviceCode => command.args(["--device"]),
             _ => command,
@@ -136,7 +149,9 @@ impl Harness for Acme {
     fn input(&self, _shape: Shape, value: &str) -> Result<String, String> {
         match value.contains("code") {
             true => Ok(value.into()),
-            false => Err("That isn't the code the page shows: copy it again.".into()),
+            false => Err(format!(
+                "{value} isn't the code the page shows: copy it again."
+            )),
         }
     }
 

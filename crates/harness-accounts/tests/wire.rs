@@ -5,9 +5,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use iii_harness_accounts::wire::{
-    AccountState, DescribeResponse, ListRequest, ListResponse, OwnerEvent, Refusal, Retry,
-    RetryHint, SignIn, SignInInputRequest, SignInStartRequest, SignInState, SignInStatusRequest,
-    UsageReadResponse,
+    AccountState, DescribeResponse, ListResponse, OwnerEvent, Refusal, Retry, RetryHint, SignIn,
+    SignInInputRequest, SignInStartRequest, SignInState, SignInStatusRequest, UsageReadResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -71,7 +70,7 @@ fn every_message_is_read_and_written_as_it_is() {
         same::<SignInStartRequest>,
     );
     check(&["request_status"], same::<SignInStatusRequest>);
-    checked.insert("request_input.json".into());
+    check(&["request_input"], same::<SignInInputRequest>);
     let there: BTreeSet<String> = std::fs::read_dir(folder())
         .unwrap()
         .map(|file| file.unwrap().file_name().into_string().unwrap())
@@ -80,21 +79,12 @@ fn every_message_is_read_and_written_as_it_is() {
 }
 
 #[test]
-fn a_value_is_written_under_a_name_the_traces_mask() {
+fn a_value_has_a_name_the_traces_mask() {
     let request: SignInInputRequest = read("request_input");
-    assert_eq!(request.value, "demo-code");
-    let written = serde_json::to_value(&request).unwrap();
-    assert_eq!(written["secret_value"], "demo-code");
-    assert!(written.get("value").is_none());
-    let again: SignInInputRequest = serde_json::from_value(written).unwrap();
-    assert_eq!(again.value, "demo-code");
-    // What clients are told is still the contract's name.
-    let schema = serde_json::to_value(schemars::schema_for!(SignInInputRequest)).unwrap();
-    assert!(schema["properties"].get("value").is_some(), "{schema}");
-    assert!(
-        schema["properties"].get("secret_value").is_none(),
-        "{schema}"
-    );
+    assert_eq!(request.secret_value, "demo-code");
+    let mut unmasked = fixture("request_input");
+    unmasked["value"] = unmasked["secret_value"].take();
+    assert!(serde_json::from_value::<SignInInputRequest>(unmasked).is_err());
 }
 
 #[test]
@@ -119,6 +109,4 @@ fn what_people_read_from() {
     let family = read::<ListResponse>("list_codex").harnesses.remove(0);
     assert_eq!(family.accounts[1].state, AccountState::AtLimit);
     assert_eq!(family.sign_ins[0].state, SignInState::Waiting);
-    let of_family: ListRequest = serde_json::from_value(json!({ "family": "codex" })).unwrap();
-    assert_eq!(of_family.harness.as_deref(), Some("codex"));
 }
