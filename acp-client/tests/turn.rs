@@ -682,7 +682,7 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
         "iii call compose::operation operation_id=<id>",
         "iii observe <function::id> --once --timeout-ms <ms>",
         "If your `iii` has no `observe` command, poll with a pause instead.",
-        "call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`",
+        "call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{\"name\": \"<two or three words>\"}`",
         "`function_id` `session::on-status-changed` and `filters` `{\"input.session_id\": {\"$eq\": \"<that session>\"}, \"input.previous_status\": {\"$eq\": \"working\"}, \"input.status\": {\"$in\": [\"done\", \"error\"]}}`",
         "when its `report` is `all`",
         "arm the observe below now",

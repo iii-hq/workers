@@ -2,7 +2,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use acp_client::agent_path::PathSources;
-use acp_client::host::EngineHost;
+use acp_client::host::{EngineHost, claim_private_scope};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::{configuration, functions};
 use clap::Parser;
@@ -68,9 +68,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         builtins: acp_client::builtin::BUILTINS,
         ..ManagerOptions::default()
     };
-    let manager = Manager::new(EngineHost::new(iii.clone()), options);
+    let host = EngineHost::new(iii.clone());
+    let manager = Manager::new(host.clone(), options);
     let booted = tokio::select! {
-        () = boot(&iii, &manager) => true,
+        () = boot(&iii, &host, &manager) => true,
         () = &mut shutdown => false,
     };
     if booted {
@@ -95,7 +96,10 @@ fn agent_engine_url(url: &str) -> Option<String> {
     plain.then(|| url.to_string())
 }
 
-async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
+async fn boot(iii: &Arc<IIIClient>, host: &Arc<EngineHost>, manager: &Arc<Manager>) {
+    if let Err(error) = claim_private_scope(host.as_ref()).await {
+        tracing::warn!(%error, "could not claim the chats' options yet; their first use claims them");
+    }
     // Interface capture boots with no configuration worker: go on with no agents.
     if let Err(error) = configuration::register_config(iii).await {
         tracing::warn!(%error, "could not register the configuration entry");

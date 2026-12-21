@@ -168,7 +168,7 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 - **Sizes.** S is one cell (1 × 1), M two side by side (2 × 1), L a square of four (2 × 2), XL four columns by two, only where Home has four columns or more (elsewhere the host draws it as L). \`size\` is the one it is added at (default M, or its first size).
 - **The host draws the frame.** The header is the declaration's icon, then \`title\` (default: the declaration's), \`subtitle\` and \`badge\`. \`tone\` colours the badge, and the frame too when it is attention or danger. A tap opens \`open\` (default \`root\`) with \`openParams\`, on the worker's app.
 - **Nothing scrolls.** The body fills the rest of the cell and is cut at its edge: a Scroll there is a plain column. Use a [List](/list) with \`fit\` for rows: the host draws the ones that fit, then "+N more".
-- **\`useWidget()\`** gives \`size()\`, \`box()\` (the cell in px), \`params()\` (filled in from the declaration's defaults) and \`max(key)\`, a many parameter's limit at the current size. A new size or new parameters come in place, without a remount.
+- **\`useWidget()\`** gives \`size()\`, \`box()\` (the body's box under the header, in dp), \`params()\` (filled in from the declaration's defaults) and \`max(key)\`, a many parameter's limit at the current size. A new size or new parameters come in place, without a remount.
 - **Parameters** are the widget's form on Home: \`param.one\`, \`param.many\` (ordered, with \`min\` and a \`max\` per size), \`param.toggle\`, \`param.text\`, \`param.number\` and \`param.from(fn)\`, whose options come from a function of the worker's own namespace answering \`{ options: [{ value, label, detail? }] }\`, called when the form opens. \`when: { key: value }\` shows a parameter only while another is shown and has that value (or, a many, contains it); \`sizes: ['L', 'XL']\` shows it only at those of the widget's sizes, the one it is at or the one the form is setting. A parameter the form hides keeps its value, and the view still gets it, so the view decides what a value means at a size:
 
 \`\`\`tsx
@@ -184,5 +184,68 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   RemoteScreen: `
 - Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
+`,
+  Slider: `
+- \`onChange\` follows the finger (a slow script gets the latest value, not a backlog) and \`onCommit\` comes once, when it lets go: show in the first, save in the second. While the finger holds it, the host ignores \`value\`.
+- With neither handler it takes no touch: a level to read. Arrow keys and a screen reader step by \`step\`, each a change and a commit.
+`,
+  TimePicker: `
+- The value is a wall-clock string with no zone: \`HH:mm\`, \`YYYY-MM-DD\` or \`YYYY-MM-DDTHH:mm\`, and \`onChange\` gives the same. The worker turns it into an instant, in the zone of the schedule or \`iii.env.timeZone\`.
+- The platform's own picker, open in the page (not a button that opens one); a desktop host types the parts and shows a month for a date.
+`,
+  Sentence: `
+- A gap is \`{ id, text, label? }\`; a tap on it is \`onSelect(id)\`. Open your editor under the Sentence (chips, a TimePicker) and set \`active\` to the gap being edited.
+- Without \`onSelect\` it is text to read, with the gaps underlined.
+`,
+  DataGrid: `
+- Its rows come as a List's do: a \`createList\` as \`source\`, so only what changed travels. A column's \`value(row)\` reads its cell (default: the field \`id\`); a list is drawn as how many items it has, an object as its keys.
+- The script sorts (\`onSort(column)\`, then the \`sort\` prop) and filters (\`onFilter(column, value)\`, then the summary's \`selected\`), on the worker when it holds more rows than the app.
+- **A compact window has no header**: each row is a card with the first three columns. Put the sort and the filters above the grid (a Meter, a menu) when \`iii.env.windowClass\` is \`compact\`.
+- Not for a List template.
+`,
+  Countdown: `
+- **Send the moment, not the text.** \`until\` is epoch ms; the host counts down on its own clock, only while the node is on screen and the app in front, and works it out again when the app comes back.
+- \`onEnd\` comes once per \`until\`, when it reaches zero; not for an \`until\` that had already passed (a script that reloads on end would loop).
+`,
+  Timeline: `
+- Marks are \`{ id?, at, for?, state? }\`: solid once past, hollow before, turning by themselves; \`state\` says \`failed\`, \`running\` or \`missed\`. Colour is never the only sign.
+- A schedule too frequent to draw takes \`band: { every }\`, with only its failures as marks.
+- Times of day and days are the \`zone\`'s (an IANA name; none = the device's). **Don't work out a day's start in the script**: the VM has no time zones, so ask the worker, with \`iii.env.timeZone\`.
+- \`labelWidth\` lines the lanes up with a Chart under them.
+`,
+  Dial: `
+- \`value\` is minutes from midnight (0 to 1439). Without it and with \`now\`, the hand is the clock's.
+- With \`onChange\` or \`onCommit\` the person turns the hand, in steps of 5 minutes; arrow keys and a screen reader move it by 15.
+- Marks at the same minute stack inwards, on up to four rings.
+`,
+  HeatGrid: `
+- A cell is \`{ r, c, level?, dots?, tone?, label?, dim? }\`; one not named is empty. \`label\` is what a screen reader and the readout say: write it, as a cell's colour says nothing to them.
+- \`onSelect(row, column)\` comes for any cell, an empty one too.
+`,
+  ValueView: `
+- **\`undefined\` is not set, \`null\` is JSON's null**: the value travels in a box of one (the \`value\` type), so the host tells them apart.
+- \`onEdit(path, value)\` gives a path as an array of keys and indexes (a key may hold a dot); \`withValueAt(value, path, next)\` applies it and \`valueAt(value, path)\` reads a place. The value keeps the JSON type it had.
+- The host never guesses a date or a choice: say so with \`hints\` (\`kind: 'time'\`, \`options\`, \`decimals\`, \`note\`); \`null\` in a hint's path is every item of a list.
+- No keys or items are added or removed here: give the person a button for that.
+`,
+  Diff: `
+- The host finds the changes: send both values whole. Not set on one side is a key created or deleted; \`null\` is a value.
+- \`max\` lines, then how many more; \`path\` compares only what is under it.
+`,
+  Treemap: `
+- The layout is squarified, the same on every host. An item of value 0 has no tile but stays in what a screen reader reads.
+- A tap selects (\`onSelect\`); a tap on the selected tile, or a double tap, is \`onOpen\`: show what is inside.
+- \`heat\` (0 to 1) is how strong the hue is, never the only sign of anything: say it in \`detail\` too.
+`,
+  Flow: `
+- Two or three columns of nodes, and links from a node to one of the next column; a ribbon is as wide as its \`value\`.
+- A \`selected\` node lights its own links and the nodes at their other ends: what a third node did with it is not known.
+- Narrower than 560 dp it shows one node at a time, with what comes in and what goes out.
+`,
+  Divider: `
+- \`now\` (catalogue 5) is the line of the present between the rows of a schedule, with the current time in a chip, kept current by the host.
+`,
+  Meter: `
+- With \`onSelect\` (catalogue 5) a tap on a segment, or on its legend entry, sends its index, also for the one already selected: the script decides whether that takes the filter off. \`selected\` keeps its colour and dims the others.
 `,
 }
