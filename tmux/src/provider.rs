@@ -15,11 +15,18 @@
 //! the text and presses Enter, `command stop` sends the agent's interrupt and,
 //! if the agent keeps running, closes the pane.
 //!
+//! Claude Code and Codex running outside tmux ([`crate::outside`]) are
+//! `terminal.agent` activities too, with `where: "outside"`, `observed` and
+//! only `inspect` and `stop`: nothing is typed into them, and the control
+//! plane stops them by their process. A Claude Code background session also
+//! has `open`: its command answers with the argv of
+//! `claude::terminal::describe`, which the Console hands to `shell::pty::open`.
+//!
 //! The records hold only safe parts: the agent's label, the tmux position
 //! (`session:window.pane`), the agent's id and the pane id. Never the screen,
 //! the title of the pane or the command line.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -41,6 +48,7 @@ use crate::agents::{AgentSet, classify};
 use crate::collector::Collector;
 use crate::keys::{self, Press};
 use crate::model::{AgentState, Overview};
+use crate::outside::OutsideAgent;
 use crate::tmux_cli::Tmux;
 
 pub const PROVIDER_ID: &str = "tmux";
@@ -54,6 +62,17 @@ pub const ACTION_DENY: &str = "deny";
 pub const ACTION_ANSWER: &str = "answer";
 /// What a terminal agent can do for the person.
 pub const CAPABILITIES: [&str; 4] = ["inspect", "open", "message", "stop"];
+/// What an agent outside tmux can do: be looked at and be stopped.
+pub const OUTSIDE_CAPABILITIES: [&str; 2] = ["inspect", "stop"];
+/// Where Claude Code lists its sessions and describes how to open one.
+const AGENTS_LIST_FN: &str = "claude::agents::list";
+const DESCRIBE_FN: &str = "claude::terminal::describe";
+const AGENTS_LIST_TIMEOUT_MS: u64 = 2_000;
+/// `describe` may install the plugin in the folder first.
+const DESCRIBE_TIMEOUT_MS: u64 = 15_000;
+pub const ACTION_OPEN: &str = "open";
+/// What the detail of a row says when nothing can open it.
+pub const ANOTHER_TERMINAL: &str = "Running in another terminal";
 /// How long `stop` waits for the agent to settle after the interrupt.
 const STOP_WAIT: Duration = Duration::from_millis(3_000);
 const STOP_POLL: Duration = Duration::from_millis(300);
@@ -90,13 +109,98 @@ pub struct Seen {
     pub start_time: u64,
     pub state: AgentState,
     pub since_ms: u64,
+    /// Set for an agent running outside tmux, which has no pane.
+    pub outside: Option<OutsideSeen>,
+}
+
+/// What is known of an agent outside tmux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideSeen {
+    pub cwd: Option<String>,
+    /// Claude Code's session id.
+    pub session_id: Option<String>,
+    /// A Claude Code background session, which can be opened.
+    pub background: bool,
 }
 
 impl Seen {
     /// `<pane_id>-<pid>-<start_time>`: tmux reuses a pane id, so the agent's
-    /// process is part of the identity.
+    /// process is part of the identity. Outside tmux: `outside-<pid>-<start_time>`.
     pub fn external_id(&self) -> String {
+        if self.outside.is_some() {
+            return format!("outside-{}-{}", self.pid, self.start_time);
+        }
         format!("{}-{}-{}", self.pane_id, self.pid, self.start_time)
+    }
+}
+
+/// The agents outside tmux, with their process identity; one whose process
+/// cannot be read is left out, as in [`seen_in`]. `background` holds the
+/// Claude Code session ids that run in the background.
+pub fn seen_outside(
+    found: &[OutsideAgent],
+    background: &HashSet<String>,
+    start_time_of: impl Fn(u32) -> Option<u64>,
+) -> Vec<Seen> {
+    found
+        .iter()
+        .filter_map(|agent| {
+            let start_time = start_time_of(agent.pid)?;
+            Some(Seen {
+                pane_id: String::new(),
+                position: String::new(),
+                cwd: agent.cwd.clone().unwrap_or_default(),
+                agent_id: agent.agent_id.clone(),
+                label: agent.label.clone(),
+                title: None,
+                pid: agent.pid,
+                start_time,
+                state: agent.state,
+                since_ms: 0,
+                outside: Some(OutsideSeen {
+                    cwd: agent.cwd.clone(),
+                    background: agent
+                        .session_id
+                        .as_ref()
+                        .is_some_and(|id| agent.agent_id == "claude" && background.contains(id)),
+                    session_id: agent.session_id.clone(),
+                }),
+            })
+        })
+        .collect()
+}
+
+/// The Claude Code session ids `claude::agents::list` says run in the
+/// background: a live row of kind `background`, by its id and its Claude
+/// Code session id (the rows carry no pid).
+pub fn background_sessions(list: &Value) -> HashSet<String> {
+    let rows = list.get("agents").and_then(Value::as_array);
+    rows.into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("kind").and_then(Value::as_str) == Some("background")
+                && row.get("alive").and_then(Value::as_bool) == Some(true)
+        })
+        .flat_map(|row| {
+            ["id", "claude_session_id"]
+                .into_iter()
+                .filter_map(|key| row.get(key).and_then(Value::as_str))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The answer of `open`: what `claude::terminal::describe` said (program,
+/// args, cwd, env), as the text of `message`, for the Console to pass to
+/// `shell::pty::open`.
+pub fn open_answer(described: Result<Value, String>) -> CommandResponse {
+    match described {
+        Ok(argv) => CommandResponse {
+            status: CommandStatus::Completed,
+            reason: None,
+            message: Some(argv.to_string()),
+        },
+        Err(error) => CommandResponse::failed("describe_failed", &error),
     }
 }
 
@@ -125,6 +229,7 @@ pub fn seen_in(overview: &Overview, start_time_of: impl Fn(u32) -> Option<u64>) 
                     start_time,
                     state: agent.state,
                     since_ms: agent.since_ms,
+                    outside: None,
                 });
             }
         }
@@ -174,6 +279,14 @@ pub fn state_of(state: AgentState) -> (ObservedState, Option<&'static str>) {
 
 /// `<label> · <pane title>`, else `<label> · <session:window.pane>`. Local only.
 fn name_of(seen: &Seen) -> String {
+    if let Some(outside) = &seen.outside {
+        let folder = outside
+            .cwd
+            .as_deref()
+            .and_then(|cwd| cwd.trim_end_matches('/').rsplit('/').next())
+            .filter(|name| !name.is_empty());
+        return format!("{} · {}", seen.label, folder.unwrap_or("another terminal"));
+    }
     let what = seen.title.as_deref().unwrap_or(&seen.position);
     format!("{} · {}", seen.label, what)
 }
@@ -194,11 +307,24 @@ pub fn record_of(
         name_of(seen),
     );
     record.label = "Terminal agent".into();
-    record.management = Management::Managed;
+    record.management = if seen.outside.is_some() {
+        Management::Observed
+    } else {
+        Management::Managed
+    };
     let (state, reason) = state_of(seen.state);
     record.observed_state = state;
     record.reason = reason.map(str::to_owned);
-    record.capabilities = CAPABILITIES.map(str::to_owned).to_vec();
+    record.capabilities = match &seen.outside {
+        None => CAPABILITIES.map(str::to_owned).to_vec(),
+        Some(outside) => {
+            let mut capabilities = OUTSIDE_CAPABILITIES.map(str::to_owned).to_vec();
+            if outside.background {
+                capabilities.insert(1, "open".to_owned());
+            }
+            capabilities
+        }
+    };
     record.process = Some(ProcessIdentity {
         pid: seen.pid,
         start_time: seen.start_time,
@@ -206,10 +332,22 @@ pub fn record_of(
     });
     record.context.project_id = project_id.map(str::to_owned);
     record.context.started_from = Some("terminal".into());
-    record.attributes = BTreeMap::from([
-        ("agent".to_owned(), Value::String(seen.agent_id.clone())),
-        ("pane".to_owned(), Value::String(seen.pane_id.clone())),
-    ]);
+    record.attributes = match &seen.outside {
+        None => BTreeMap::from([
+            ("agent".to_owned(), Value::String(seen.agent_id.clone())),
+            ("pane".to_owned(), Value::String(seen.pane_id.clone())),
+        ]),
+        Some(outside) => {
+            let mut attributes = BTreeMap::from([
+                ("where".to_owned(), Value::String("outside".into())),
+                ("agent".to_owned(), Value::String(seen.agent_id.clone())),
+            ]);
+            if let Some(cwd) = &outside.cwd {
+                attributes.insert("cwd".to_owned(), Value::String(cwd.clone()));
+            }
+            attributes
+        }
+    };
     record.created_at = now;
     record.started_at = Some(now);
     record.last_seen_at = now;
@@ -277,6 +415,8 @@ fn same_content(a: &ActivityRecord, b: &ActivityRecord) -> bool {
     a.name == b.name
         && a.observed_state == b.observed_state
         && a.reason == b.reason
+        && a.capabilities == b.capabilities
+        && a.attributes == b.attributes
         && a.process == b.process
         && a.context == b.context
 }
@@ -336,9 +476,15 @@ impl Provider {
     /// apply what they saw out of order.
     async fn look_with(&self, tracked: &mut BTreeMap<String, Tracked>) {
         let overview = self.collector.overview().await;
-        let seen = tokio::task::spawn_blocking(move || seen_in(&overview, start_time_of))
-            .await
-            .unwrap_or_default();
+        let outside = self.collector.outside();
+        let background = self.background(&outside).await;
+        let seen = tokio::task::spawn_blocking(move || {
+            let mut seen = seen_in(&overview, start_time_of);
+            seen.extend(seen_outside(&outside, &background, start_time_of));
+            seen
+        })
+        .await
+        .unwrap_or_default();
         let projects = if seen.is_empty() {
             Vec::new()
         } else {
@@ -370,7 +516,8 @@ impl Provider {
                 project_of(projects, &agent.cwd),
                 now,
             );
-            let waiting = agent.state == AgentState::Waiting;
+            // Nobody answers an agent outside tmux from here: no item.
+            let waiting = agent.state == AgentState::Waiting && agent.outside.is_none();
             match tracked.get_mut(&id) {
                 Some(known) => {
                     record.created_at = known.record.created_at;
@@ -447,6 +594,28 @@ impl Provider {
         }
     }
 
+    /// The Claude Code session ids running in the background, asked of the
+    /// `claude-code` worker when it is installed and some Claude Code runs
+    /// outside tmux; none otherwise.
+    async fn background(&self, outside: &[OutsideAgent]) -> HashSet<String> {
+        if !outside
+            .iter()
+            .any(|agent| agent.agent_id == "claude" && agent.session_id.is_some())
+        {
+            return HashSet::new();
+        }
+        let request = CallRequest {
+            function_id: AGENTS_LIST_FN.to_owned(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(AGENTS_LIST_TIMEOUT_MS),
+        };
+        match self.iii.call(request).await {
+            Ok(list) => background_sessions(&list),
+            Err(_) => HashSet::new(),
+        }
+    }
+
     /// Looks at the panes, then answers like `tmux::activities::snapshot`.
     pub async fn snapshot(&self, req: SnapshotRequest) -> SnapshotPage {
         let mut tracked = self.tracked.lock().await;
@@ -474,6 +643,20 @@ impl Provider {
         let details = tracked
             .get(&req.external_id)
             .map(|known| {
+                if let Some(outside) = &known.seen.outside {
+                    let mut details = json!({
+                        "where": "outside",
+                        "agent": known.seen.agent_id,
+                        "since_ms": known.seen.since_ms,
+                    });
+                    if let Some(cwd) = &outside.cwd {
+                        details["cwd"] = json!(cwd);
+                    }
+                    if !outside.background {
+                        details["detail"] = json!(ANOTHER_TERMINAL);
+                    }
+                    return details;
+                }
                 json!({
                     "agent": known.seen.agent_id,
                     "pane": known.seen.pane_id,
@@ -499,6 +682,10 @@ type Refusal = (&'static str, &'static str);
 
 const NOT_KNOWN: Refusal = ("unknown_activity", "This terminal agent is not known here.");
 const NOT_RUNNING: Refusal = ("not_running", "The agent is not running any more.");
+const OUTSIDE: Refusal = (
+    "not_supported",
+    "This agent runs outside tmux: it can be stopped, nothing more.",
+);
 const NO_TMUX: Refusal = ("tmux_unavailable", "tmux can't be reached.");
 
 impl Provider {
@@ -513,6 +700,9 @@ impl Provider {
             }
             known.seen.clone()
         };
+        if seen.outside.is_some() {
+            return Err(OUTSIDE);
+        }
         let (pid, start_time) = (seen.pid, seen.start_time);
         let same = tokio::task::spawn_blocking(move || start_time_of(pid) == Some(start_time))
             .await
@@ -597,6 +787,16 @@ impl Provider {
     /// [`STOP_WAIT`] (or was idle, with nothing to interrupt), its pane is
     /// closed. The answer says which one happened.
     pub async fn command(&self, req: CommandRequest) -> CommandResponse {
+        let outside = self
+            .tracked
+            .lock()
+            .await
+            .get(&req.external_id)
+            .filter(|known| known.record.observed_state != ObservedState::Stopped)
+            .and_then(|known| known.seen.outside.clone().map(|o| (known.seen.clone(), o)));
+        if let Some((seen, outside)) = outside {
+            return self.command_outside(&req.action, &seen, &outside).await;
+        }
         if req.action != "stop" {
             return CommandResponse::refused(
                 "unsupported_action",
@@ -661,6 +861,55 @@ impl Provider {
         };
         self.look().await;
         answer
+    }
+
+    /// The commands of an agent outside tmux: `open` for a Claude Code
+    /// background session, which answers with the argv to attach it. `stop`
+    /// is not done here: the control plane stops an observed record that has
+    /// a process and `stop`, by that process.
+    async fn command_outside(
+        &self,
+        action: &str,
+        seen: &Seen,
+        outside: &OutsideSeen,
+    ) -> CommandResponse {
+        match action {
+            ACTION_OPEN => {}
+            "stop" => {
+                return CommandResponse::refused(
+                    "stopped_by_the_control_plane",
+                    "An agent outside tmux is stopped through its process, not through this worker.",
+                );
+            }
+            _ => {
+                return CommandResponse::refused(
+                    "unsupported_action",
+                    "An agent outside tmux can be stopped, and a background session opened.",
+                );
+            }
+        }
+        let Some(session) = outside.session_id.as_ref().filter(|_| outside.background) else {
+            return CommandResponse::refused("not_openable", ANOTHER_TERMINAL);
+        };
+        let (pid, start_time) = (seen.pid, seen.start_time);
+        let same = tokio::task::spawn_blocking(move || start_time_of(pid) == Some(start_time))
+            .await
+            .unwrap_or(false);
+        if !same {
+            return CommandResponse::refused(NOT_RUNNING.0, NOT_RUNNING.1);
+        }
+        let request = CallRequest {
+            function_id: DESCRIBE_FN.to_owned(),
+            payload: json!({ "session": session }),
+            action: None,
+            timeout_ms: Some(DESCRIBE_TIMEOUT_MS),
+        };
+        open_answer(
+            self.iii
+                .call(request)
+                .await
+                .map_err(|error| error.to_string()),
+        )
     }
 
     /// `respond`: approve, deny or answer the prompt the agent waits at.
@@ -826,7 +1075,7 @@ pub fn build(
         KindManifest::new(KIND, "Terminal agent")
             .with_process()
             .capabilities(CAPABILITIES)
-            .attributes(["agent", "pane"]),
+            .attributes(["agent", "pane", "where", "cwd"]),
     );
     // The handlers need the provider, which needs the runtime they are
     // registered with: they reach it through the cell.
@@ -1090,7 +1339,7 @@ mod tests {
                 KindManifest::new(KIND, "Terminal agent")
                     .with_process()
                     .capabilities(CAPABILITIES)
-                    .attributes(["agent", "pane"]),
+                    .attributes(["agent", "pane", "where", "cwd"]),
             )
             .to_metadata();
         let kind = &manifest["iii.activity_provider"]["kinds"][0];
@@ -1102,7 +1351,7 @@ mod tests {
             kind["capabilities"],
             json!(["inspect", "open", "message", "stop"])
         );
-        assert_eq!(kind["attributes"], json!(["agent", "pane"]));
+        assert_eq!(kind["attributes"], json!(["agent", "pane", "where", "cwd"]));
     }
 
     #[test]
@@ -1177,5 +1426,123 @@ mod tests {
         assert!(!same_content(&working, &waiting));
         let moved = record_of("ns", &one(AgentState::Working), Some("p"), 99);
         assert!(!same_content(&working, &moved));
+    }
+
+    fn outside_agent(agent_id: &str, session: Option<&str>) -> OutsideAgent {
+        OutsideAgent {
+            pid: 77,
+            agent_id: agent_id.into(),
+            label: if agent_id == "claude" {
+                "Claude Code".into()
+            } else {
+                "Codex".into()
+            },
+            state: AgentState::Working,
+            cwd: Some("/work/app/".into()),
+            session_id: session.map(str::to_owned),
+        }
+    }
+
+    fn outside_seen(agent: &OutsideAgent, background: &[&str]) -> Seen {
+        let background = background.iter().map(|id| id.to_string()).collect();
+        seen_outside(std::slice::from_ref(agent), &background, |pid| {
+            Some(u64::from(pid) * 10)
+        })
+        .remove(0)
+    }
+
+    #[test]
+    fn an_agent_outside_tmux_is_observed_with_inspect_and_stop_only() {
+        let seen = outside_seen(&outside_agent("codex", None), &[]);
+        let record = record_of("ns", &seen, Some("proj"), 9);
+        assert_eq!(record.id, "ns:tmux:terminal.agent:outside-77-770");
+        assert_eq!(record.management, Management::Observed);
+        assert_eq!(record.capabilities, ["inspect", "stop"].map(str::to_owned));
+        assert_eq!(record.observed_state, ObservedState::Running);
+        assert_eq!(record.name, "Codex · app");
+        assert_eq!(record.context.project_id.as_deref(), Some("proj"));
+        assert_eq!(
+            record.process,
+            Some(ProcessIdentity {
+                pid: 77,
+                start_time: 770,
+                pgid: None
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&record.attributes).unwrap(),
+            json!({ "where": "outside", "agent": "codex", "cwd": "/work/app/" })
+        );
+    }
+
+    #[test]
+    fn open_exists_only_for_a_claude_background_session() {
+        let claude = outside_agent("claude", Some("s-1"));
+        let background = outside_seen(&claude, &["s-1"]);
+        assert_eq!(
+            record_of("ns", &background, None, 1).capabilities,
+            ["inspect", "open", "stop"].map(str::to_owned)
+        );
+        // An interactive session of the same agent, or one not listed.
+        let interactive = outside_seen(&claude, &["s-2"]);
+        assert_eq!(
+            record_of("ns", &interactive, None, 1).capabilities,
+            ["inspect", "stop"].map(str::to_owned)
+        );
+        // Codex is never opened, whatever the list holds.
+        let codex = outside_seen(&outside_agent("codex", Some("s-1")), &["s-1"]);
+        assert_eq!(
+            record_of("ns", &codex, None, 1).capabilities,
+            ["inspect", "stop"].map(str::to_owned)
+        );
+        // Learning that it is a background session is a change worth an event.
+        assert!(!same_content(
+            &record_of("ns", &background, None, 1),
+            &record_of("ns", &interactive, None, 1)
+        ));
+    }
+
+    #[test]
+    fn background_sessions_are_the_live_background_rows() {
+        let list = json!({ "agents": [
+            { "id": "a", "kind": "background", "alive": true, "claude_session_id": "ca" },
+            { "id": "b", "kind": "background", "alive": false },
+            { "id": "c", "kind": "interactive", "alive": true },
+            { "id": "d", "kind": "headless", "alive": true }
+        ]});
+        assert_eq!(
+            background_sessions(&list),
+            HashSet::from(["a".to_owned(), "ca".to_owned()])
+        );
+        assert!(background_sessions(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn open_answers_with_the_describe_argv_or_why_not() {
+        let described = json!({
+            "program": "/bin/claude", "args": ["attach", "ab12cd34"], "cwd": "/work", "env": {}
+        });
+        let answer = open_answer(Ok(described.clone()));
+        assert_eq!(answer.status, CommandStatus::Completed);
+        let argv: Value = serde_json::from_str(answer.message.as_deref().unwrap()).unwrap();
+        assert_eq!(argv, described);
+        let failed = open_answer(Err("external_sessions is off".into()));
+        assert_eq!(failed.status, CommandStatus::Failed);
+        assert_eq!(failed.reason.as_deref(), Some("describe_failed"));
+    }
+
+    #[test]
+    fn an_agent_outside_tmux_whose_process_cannot_be_read_is_left_out() {
+        let found = [outside_agent("claude", None)];
+        assert!(seen_outside(&found, &HashSet::new(), |_| None).is_empty());
+    }
+
+    #[test]
+    fn outside_the_project_is_the_folder_with_exactly_one_match() {
+        let seen = outside_seen(&outside_agent("claude", None), &[]);
+        let one = [project("a", &["/work"])];
+        assert_eq!(project_of(&one, &seen.cwd), Some("a"));
+        let two = [project("a", &["/work"]), project("b", &["/work/app"])];
+        assert_eq!(project_of(&two, &seen.cwd), None);
     }
 }

@@ -239,7 +239,12 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
     })
     .await;
 
-    for record in &page.activities {
+    // Agents of other work on this machine show too, outside tmux.
+    for record in page
+        .activities
+        .iter()
+        .filter(|record| record.attributes.contains_key("pane"))
+    {
         assert_eq!(record.kind, "terminal.agent");
         assert_eq!(record.provider, "tmux");
         assert_eq!(record.management, iii_activity::Management::Managed);
@@ -772,6 +777,7 @@ fn waiting_item_for(record: &ActivityRecord) -> AttentionRecord {
             start_time: 0,
             state: tmux::model::AgentState::Waiting,
             since_ms: 0,
+            outside: None,
         },
         0,
     );
@@ -938,4 +944,84 @@ async fn stop_closes_the_pane_when_the_agent_keeps_running_or_is_idle() {
         let again = w.provider.command(stop_request(record, "stop")).await;
         assert_eq!(again.status, CommandStatus::Refused);
     }
+}
+
+#[tokio::test]
+async fn an_agent_outside_tmux_is_observed_with_its_folder_and_ends_with_its_process() {
+    if !installed("tmux", "-V")
+        || !installed("bash", "--version")
+        || !installed("sleep", "--version")
+    {
+        eprintln!("tmux, bash or sleep missing; skipping");
+        return;
+    }
+    let scratch = Scratch::new();
+    let work = scratch.0.join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    let work = work.canonicalize().unwrap();
+    let w = world(vec![ProjectFolders {
+        id: "project-1".into(),
+        folders: vec![work.to_string_lossy().into_owned()],
+    }]);
+    let config = scratch.0.join("claude-config");
+    std::fs::create_dir_all(config.join("sessions")).unwrap();
+    // A process named `claude` that no pane holds, with the session file
+    // Claude Code writes for itself.
+    let mut child = std::process::Command::new("bash")
+        .args(["-c", "exec -a claude sleep 120"])
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .current_dir("/")
+        .spawn()
+        .unwrap();
+    let session = format!(
+        r#"{{"pid":{pid},"sessionId":"s-live","cwd":"{cwd}","status":"waiting","waitingFor":"permission prompt"}}"#,
+        pid = child.id(),
+        cwd = work.join("src").display(),
+    );
+    std::fs::write(
+        config.join("sessions").join(format!("{}.json", child.id())),
+        session,
+    )
+    .unwrap();
+
+    let record = eventually("the agent outside tmux", &w, |page| {
+        page.activities
+            .iter()
+            .find(|a| a.process.as_ref().is_some_and(|p| p.pid == child.id()))
+            .cloned()
+    })
+    .await;
+    assert_eq!(record.kind, "terminal.agent");
+    assert_eq!(record.management, iii_activity::Management::Observed);
+    assert_eq!(record.capabilities, ["inspect", "stop"].map(str::to_owned));
+    assert_eq!(record.observed_state, ObservedState::Waiting);
+    assert_eq!(record.name, "Claude Code · src");
+    assert_eq!(record.attributes["where"], "outside");
+    assert_eq!(record.attributes["agent"], "claude");
+    assert_eq!(record.context.project_id.as_deref(), Some("project-1"));
+    // Nobody answers it from here: no "needs you" item.
+    let page = w.provider.snapshot(SnapshotRequest::default()).await;
+    assert!(
+        page.attention
+            .iter()
+            .all(|item| { item.activity_id.as_deref() != Some(record.id.as_str()) })
+    );
+    // It is not a pane: no typing, and stopping goes through its process.
+    let answer = w.provider.command(stop_request(&record, "stop")).await;
+    assert_eq!(answer.status, CommandStatus::Refused);
+    let answer = w.provider.command(stop_request(&record, "open")).await;
+    assert_eq!(answer.status, CommandStatus::Refused);
+    assert_eq!(answer.reason.as_deref(), Some("not_openable"));
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let stopped = eventually("the agent outside tmux to end", &w, |page| {
+        page.activities
+            .iter()
+            .find(|a| a.external_id == record.external_id)
+            .filter(|a| a.observed_state == ObservedState::Stopped)
+            .cloned()
+    })
+    .await;
+    assert!(stopped.finished_at.is_some());
 }
