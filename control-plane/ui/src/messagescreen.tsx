@@ -48,6 +48,7 @@ import {
   isMessageChannel,
   lineText,
   isAnswered,
+  isRefusal,
   placeholder,
   refusalCode,
   refusalWords,
@@ -644,6 +645,14 @@ export function MessageScreen(props: MessageScreenProps) {
     }
   }, [agent, t, onChanged])
 
+  // The agent could not write its answer: nothing was sent, and the box is the person's again.
+  useEffect(() => {
+    if (agent === 'answering' && t?.draft_state === 'failed') {
+      setAgent('idle')
+      setRefusal({ code: null, text: "The agent couldn't answer. Nothing was sent." })
+    }
+  }, [agent, t?.draft_state])
+
   const askDraft = useCallback(async () => {
     if (!itemId) return
     setRefusal(null)
@@ -652,7 +661,7 @@ export function MessageScreen(props: MessageScreenProps) {
     setAsked({ baseline: t?.draft ?? null, saw: false })
     try {
       const answer = await respond(host.iii, itemId, 'draft')
-      if (answer.status != null && answer.status !== 'completed') {
+      if (isRefusal(answer)) {
         setAsked(null)
         setRefusal({ code: refusalCode(answer), text: answer.message || "The agent didn't take it. Nothing was sent." })
       }
@@ -677,7 +686,7 @@ export function MessageScreen(props: MessageScreenProps) {
     setAgent('answering')
     try {
       const answer = await respond(host.iii, itemId, 'agent_reply')
-      if (answer.status != null && answer.status !== 'completed') {
+      if (isRefusal(answer)) {
         setAgent('idle')
         setRefusal({ code: refusalCode(answer), text: answer.message || "The agent couldn't answer. Nothing was sent." })
       } else live.refresh()
@@ -694,8 +703,7 @@ export function MessageScreen(props: MessageScreenProps) {
     try {
       const answer = itemId ? await respond(host.iii, itemId, 'reply', { text: text.trim() }) : await sendToThread(host.iii, threadId, text.trim())
       const code = refusalCode(answer)
-      const status = (answer as { status?: string }).status
-      if (code || (status != null && status !== 'completed' && status !== 'sent')) {
+      if (code || isRefusal(answer)) {
         setRefusal({ code, text: (answer as { message?: string }).message || "It didn't go out. Your text is kept." })
       } else {
         setText('')

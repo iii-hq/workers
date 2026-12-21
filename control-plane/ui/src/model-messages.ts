@@ -473,3 +473,17 @@ export function settleUnlinked<T extends { active: ActivitySummary[]; attention:
     openAttention: snap.openAttention ? Math.max(0, snap.openAttention - dropped.length) : 0,
   }
 }
+
+/**
+ * What `attention::respond` and `messages::send` answered for a message (A26): `completed` when it was done,
+ * `accepted` when the agent took a draft or an answer and works on it (the thread says when it lands), and
+ * `refused` with a `reason` code when the channel said no. Anything else is a refusal too.
+ */
+export function isRefusal(answer: unknown): boolean {
+  const status = (answer as { status?: string } | null)?.status
+  return status != null && !['completed', 'accepted', 'sent'].includes(status)
+}
+
+export function isAccepted(answer: unknown): boolean {
+  return (answer as { status?: string } | null)?.status === 'accepted'
+}
