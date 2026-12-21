@@ -105,7 +105,12 @@ async fn tcp_proxy_task(
         (TcpTarget::Legacy(None), None) => resolve_host_dst(dst, gateway_ipv4),
         _ => return Err(io::ErrorKind::PermissionDenied.into()),
     };
-    let stream = TcpStream::connect(host_dst).await?;
+    // A guest connection removed during the dial (reset, then retired or
+    // reaped) stops it: the dial must not outlive its slot.
+    let stream = tokio::select! {
+        stream = TcpStream::connect(host_dst) => stream?,
+        () = to_smoltcp.closed() => return Err(io::ErrorKind::ConnectionAborted.into()),
+    };
     // The other half of the Nagle fix in `conn::create_tcp_socket`. This relay
     // has TWO delegate sockets — the smoltcp one facing the guest and this
     // kernel one facing the destination — and leaving Nagle on either
@@ -192,6 +197,53 @@ mod tests {
         let (tx, _) = mpsc::channel(1);
         let result = tcp_proxy_task(dst, TcpTarget::Pinned(peer), rx, tx, shared, gateway).await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    /// The dial waits on SYN retries: the listener's accept queue is full.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pending_dial_stops_when_the_guest_connection_is_removed() {
+        let listener = tokio::net::TcpSocket::new_v4().unwrap();
+        listener.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let listener = listener.listen(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut queued = Vec::new();
+        let mut probe_waited = false;
+        for _ in 0..4 {
+            let dial = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+            match tokio::time::timeout(Duration::from_millis(200), dial).await {
+                Ok(Ok(stream)) => queued.push(stream),
+                Ok(Err(e)) => panic!("probe dial failed: {e}"),
+                Err(_) => probe_waited = true,
+            }
+        }
+        // Else the proxy's dial would connect and the test would check the relay.
+        assert!(
+            probe_waited,
+            "no probe dial waited: the accept queue is not full"
+        );
+        let shared = Arc::new(SharedState::new(4));
+        let (_upload, from_smoltcp) = mpsc::channel(1);
+        let (to_smoltcp, guest) = mpsc::channel(1);
+        let dst = (Ipv4Addr::new(100, 96, 0, 1), port).into();
+        let task = tokio::spawn(tcp_proxy_task(
+            dst,
+            TcpTarget::Legacy(Some(port)),
+            from_smoltcp,
+            to_smoltcp,
+            shared,
+            Ipv4Addr::new(100, 96, 0, 1),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!task.is_finished(), "the dial did not wait: no full queue");
+
+        drop(guest);
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the dial outlived its guest connection")
+            .unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        drop((listener, queued));
     }
 
     fn aged_beacon(name: &str) -> (std::path::PathBuf, SystemTime) {
