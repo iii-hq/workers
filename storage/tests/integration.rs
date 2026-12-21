@@ -651,6 +651,7 @@ async fn multipart_controls_contract() {
             key: key.clone(),
             upload_id: id.clone(),
             parts: wrong,
+            if_none_match: None,
         },
     )
     .await
@@ -666,6 +667,7 @@ async fn multipart_controls_contract() {
             key: key.clone(),
             upload_id: id.clone(),
             parts: manifest,
+            if_none_match: None,
         },
     )
     .await;
@@ -742,6 +744,7 @@ async fn multipart_controls_contract() {
                 etag: "\"opaque\"".into(),
                 checksum_sha256: checksum.clone(),
             }],
+            if_none_match: None,
         },
     )
     .await
