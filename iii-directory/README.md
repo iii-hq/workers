@@ -791,7 +791,9 @@ its badge counts plans waiting for review plus available updates.
   replace / keep and a split diff for each, the permissions the kit asks for
   (workers and binaries it adds or moves, functions its profiles preload), the
   contents in three columns with a preview that shows frontmatter as fields
-  and the prompt as markdown, and a button that says what will happen
+  and the prompt as markdown (a Claude Code skill's native copy is listed
+  apart, under the folder it is copied to, `~/.claude/skills/`), and a button
+  that says what will happen
   ("Install and replace 2 profiles"). A blocked plan shows the block instead.
   While it runs, the three steps (workers → files → kits.lock) report live; a
   failure offers "Try again".

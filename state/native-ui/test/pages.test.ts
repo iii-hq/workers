@@ -1,0 +1,210 @@
+/** The live feed, the search and a new key. */
+import { describe, expect, it } from 'vitest'
+import { acme, FakeState, type Json, start } from './fake'
+
+type Any = Record<string, any>
+
+describe('the live feed', () => {
+  it('shows each change as it happens, with what changed and who wrote it', async () => {
+    const { host, fake } = await start({ page: 'live' })
+    expect(host.prop('live-rate', 'text')).toBe('Waiting for the first write')
+    expect(host.findAll('live-empty')).toHaveLength(1)
+    const before = fake.get('orders', '4801') as Any
+    await fake.write('orders', '4801', { ...before, status: 'shipped' }, 'warehouse::ship')
+    await fake.write('sessions', 'u_19be', undefined, 'auth::logout')
+    await fake.write('sessions', 'fresh', null, null)
+    await host.tick(500)
+    const rows = host.items('changes') as Any[]
+    expect(rows.map((r) => [r.title, r.writer])).toEqual([
+      ['sessions / fresh, created', ''],
+      ['sessions / u_19be, deleted', 'auth::logout'],
+      ['orders / 4801, updated', 'warehouse::ship'],
+    ])
+    // Only the field that changed travels, and "nothing there" is not a null.
+    expect([rows[2].before, rows[2].after]).toEqual([[{ status: before.status }], [{ status: 'shipped' }]])
+    expect([rows[0].before ?? null, rows[0].after]).toEqual([null, [null]])
+    expect(rows[1].after ?? null).toBeNull()
+    expect(host.prop('live-rate', 'text')).toBe('3')
+    const chart = host.prop('live-chart', 'series') as number[][]
+    expect(chart.map((s) => s.at(-1))).toEqual([1, 1, 1])
+  })
+
+  it('a pause holds the list and counts, by scope', async () => {
+    const { host, fake } = await start({ page: 'live' })
+    await fake.write('counters', 'signups-today', 1)
+    await fake.write('sessions', 'n', 1)
+    await host.tick(500)
+    await host.press('pause')
+    await host.tick(500)
+    await fake.write('sessions', 'n', 2)
+    await fake.write('counters', 'signups-today', 2)
+    await fake.write('counters', 'signups-today', 3)
+    await host.tick(500)
+    expect(host.items('changes')).toHaveLength(2)
+    expect(host.prop('pause', 'text')).toBe('Resume, 3 new')
+    const chip = host.findAll('scope-chip').find((c) => c.props?.text === 'counters')
+    await host.press(chip?.id as number)
+    expect(host.prop('pause', 'text')).toBe('Resume, 2 new')
+    expect(host.items('changes')).toHaveLength(1)
+    await host.press('pause')
+    await host.tick(500)
+    expect(host.items('changes')).toHaveLength(3)
+    await host.press('scope-all')
+    expect(host.items('changes')).toHaveLength(5)
+  })
+
+  it('says when nobody was watching', async () => {
+    const { host, fake } = await start({ page: 'live' })
+    await fake.write('counters', 'signups-today', 1)
+    await host.tick(500)
+    await host.env({ visible: false })
+    await host.tick(240_000)
+    await host.env({ visible: true })
+    await fake.write('counters', 'signups-today', 2)
+    await host.tick(500)
+    expect((host.items('changes') as Any[]).map((r) => r.title)).toEqual([
+      'counters / signups-today, updated',
+      'Nobody was watching for 4 min',
+      'counters / signups-today, updated',
+    ])
+  })
+
+  it('after a time unwatched, its chips are the scopes listed and it no longer waits', async () => {
+    const { host, fake } = await start({ page: 'live' })
+    await fake.write('orders', '4801', 1)
+    await fake.write('payments', 'cursor', 'evt_9KBX')
+    await host.tick(500)
+    await host.env({ visible: false })
+    await host.tick(60_000)
+    await host.env({ visible: true })
+    await host.tick(500)
+    // Counts start over, the rows stay: the page says nothing of a rate, and waits for nothing.
+    expect(host.items('changes')).toHaveLength(2)
+    expect(host.findAll('live-rate').map((n) => n.props?.text)).not.toContain('Waiting for the first write')
+    await fake.write('sessions', 'u_77c1', undefined, 'auth::logout')
+    await host.tick(500)
+    expect(host.findAll('scope-chip').map((n) => n.props?.text)).toEqual(['sessions', 'payments', 'orders'])
+  })
+
+  it('opens the key of a change', async () => {
+    const { host, fake } = await start({ page: 'live', params: { scope: 'orders' } })
+    await fake.write('orders', '4802', 5)
+    await host.tick(500)
+    await host.itemPress('changes', host.keys('changes')[0], { type: 'ListRow' })
+    expect(host.deck.at(-1)).toMatchObject({ name: 'key', params: { scope: 'orders', key: '4802' } })
+  })
+
+  it('skips an event out of shape', async () => {
+    const { host, fake } = await start({ page: 'live' })
+    for (const bad of [null, 5, {}, { event_type: 'state:updated', scope: 1 }]) await fake.tell(bad as Any)
+    await host.tick(500)
+    expect(host.items('changes')).toHaveLength(0)
+  })
+
+  it('a burst of writes with large values fits the VM and its time', async () => {
+    const { host, fake } = await start({ page: 'live' })
+    const large = (n: number): Json => ({ n, blob: 'x'.repeat(50_000), list: Array.from({ length: 500 }, (_, i) => i) })
+    for (let i = 0; i < 700; i++) await fake.write('blobs', `k${i % 20}`, large(i))
+    await host.tick(1000)
+    expect(host.items('changes')).toHaveLength(500)
+    expect(host.prop('live-dropped', 'text')).toBe('It keeps the last 500. 200 older changes are no longer here.')
+    expect(host.failed).toBeNull()
+  })
+})
+
+describe('go to any key', () => {
+  it('finds scopes and keys by any part of the name', async () => {
+    const { host } = await start({ page: 'search' })
+    expect(host.prop('searched', 'text')).toBe('Searched 41 keys in 8 scopes.')
+    await host.type('search-text', 'CHECK')
+    expect((host.items('found') as Any[]).map((r) => [r.title, r.subtitle])).toEqual([['checkout-v2', 'feature-flags']])
+    await host.type('search-text', 'session')
+    expect((host.items('found') as Any[])[0]).toMatchObject({ title: 'sessions', key: null })
+    await host.type('search-text', 'zzz(')
+    expect(host.prop('found-none', 'text')).toBe('No scope or key has that in its name')
+  })
+
+  it('opens the key in its place', async () => {
+    const { host } = await start({ page: 'search' })
+    await host.type('search-text', 'maintenance')
+    await host.itemPress('found', host.keys('found')[0])
+    expect(host.deck.at(-1)).toMatchObject({ name: 'key', params: { scope: 'feature-flags', key: 'maintenance' } })
+  })
+
+  it('says which scopes it left out', async () => {
+    const fake = acme()
+    fake.overrides.list_keys = (p) => {
+      if (p.scope === 'orders') throw new Error('io')
+      return { keys: ['a', 7, null] }
+    }
+    const { host } = await start({ page: 'search', fake })
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 7 keys in 7 scopes. 1 scope not searched: open one to search it.',
+    )
+  })
+})
+
+describe('a new key', () => {
+  it('is written only when there is none by that name', async () => {
+    const { host, fake } = await start({ page: 'new', params: { scope: 'counters' } })
+    expect(host.prop('create', 'enabled')).toBe(false)
+    // The width of the form, as the board has it (Android B6).
+    expect(host.prop('create', 'width')).toBe(-1)
+    await host.type('new-key', 'signups-today')
+    await host.select('new-kind', 1)
+    await host.type('new-value', '12.5')
+    await host.press('create')
+    expect(host.prop('problem', 'detail')).toBe('counters already has a key signups-today.')
+    expect(fake.get('counters', 'signups-today')).toBe(128)
+    await host.type('new-key', 'logins')
+    await host.press('create')
+    expect(fake.get('counters', 'logins')).toBe(12.5)
+    expect(host.deck.at(-1)).toMatchObject({ name: 'key', params: { scope: 'counters', key: 'logins' } })
+  })
+
+  it('takes a text, a yes or no, and JSON, each as what it is', async () => {
+    const fake = new FakeState().put('s', { x: 1 })
+    const create = async (key: string, kind: number, value: string | number) => {
+      const { host } = await start({ page: 'new', params: { scope: 's' }, fake })
+      await host.type('new-key', key)
+      await host.select('new-kind', kind)
+      if (kind === 2) await host.select('new-yes', value as number)
+      else await host.type('new-value', value as string)
+      await host.press('create')
+    }
+    await create('text', 0, 'true')
+    await create('toggle', 2, 1)
+    await create('json', 3, '{"a":[1]}')
+    expect([fake.get('s', 'text'), fake.get('s', 'toggle'), fake.get('s', 'json')]).toEqual(['true', true, { a: [1] }])
+  })
+
+  it('does not take what it could not write as typed', async () => {
+    const { host } = await start({ page: 'new', params: { scope: 's' } })
+    await host.type('new-key', 'k ')
+    expect(host.prop('new-key', 'error')).toBe('It begins or ends with a space')
+    await host.type('new-key', 'k')
+    await host.select('new-kind', 1)
+    await host.type('new-value', '9007199254740993')
+    expect(host.prop('new-value', 'error')).toBe('Too large to hold exactly')
+    expect(host.prop('create', 'enabled')).toBe(false)
+  })
+
+  it("offers the person's scopes, not the machine's, and says why one is refused", async () => {
+    const fake = acme()
+    fake.overrides['compare-and-set'] = () => {
+      throw new Error('RESERVED_SCOPE: scope "harness" is private')
+    }
+    const { host } = await start({ page: 'new', fake })
+    expect(host.findAll('new-suggested').map((c) => c.props?.text)).toEqual([
+      'counters',
+      'feature-flags',
+      'orders',
+      'sessions',
+    ])
+    await host.press(host.findAll('new-suggested')[0].id)
+    expect(host.prop('new-scope', 'value')).toBe('counters')
+    await host.type('new-key', 'k')
+    await host.press('create')
+    expect(host.prop('problem', 'detail')).toBe('scope "harness" is private')
+  })
+})
