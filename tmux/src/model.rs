@@ -521,6 +521,11 @@ pub struct ClaudeAccount {
     /// Its access token expired. Claude Code renews it when it runs there,
     /// and so does the worker when `tmux::accounts::credential` asks for it.
     pub token_expired: bool,
+    /// Anthropic refused to renew its sign-in: it works until its token
+    /// expires, then someone has to sign in again. False again with the new
+    /// sign-in, and until the refusal is met again after the worker starts.
+    #[serde(default)]
+    pub sign_in_refused: bool,
     /// The groups its folder shares with `~/.claude`: `settings`,
     /// `extensions`, `plugins`, `conversations`.
     pub shared: Vec<String>,

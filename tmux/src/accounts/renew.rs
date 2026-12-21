@@ -243,7 +243,7 @@ impl Renewals {
         self.asked.load(Ordering::Relaxed)
     }
 
-    fn is_dead(&self, refresh: &Secret) -> bool {
+    pub(super) fn is_dead(&self, refresh: &Secret) -> bool {
         self.state().dead.contains(refresh)
     }
 
@@ -1633,9 +1633,24 @@ mod tests {
             sign_in("work", true, now + HOUR),
             sign_in("personal", true, now - 1_000),
         );
+        let refused = |accounts: &Accounts| {
+            accounts.load_blocking();
+            let snapshot = accounts
+                .snapshot(&super::super::PaneCounts::default())
+                .claude;
+            let says: Vec<_> = snapshot
+                .accounts
+                .into_iter()
+                .filter(|account| account.sign_in_refused)
+                .map(|account| account.id)
+                .collect();
+            says
+        };
+        assert!(refused(&accounts).is_empty());
         let error = accounts.credential("personal").await.unwrap_err();
         assert_eq!(error.code, "token_expired");
         assert_eq!(server.asked().len(), 1);
+        assert_eq!(refused(&accounts), ["personal"]);
         assert_eq!(
             read(&folder_file(&home, "personal"))["claudeAiOauth"]["refreshToken"],
             "rt-personal",
@@ -1661,6 +1676,8 @@ mod tests {
         let mut again = sign_in("personal", true, now_ms() + 60_000);
         again["claudeAiOauth"]["refreshToken"] = json!("rt-personal-new");
         write(&folder_file(&home, "personal"), &again);
+        accounts.reread_credentials("personal");
+        assert!(refused(&accounts).is_empty(), "a new sign-in");
         let kept = accounts.credential("personal").await.unwrap();
         assert_eq!(kept.access_token.expose(), "at-personal");
         assert_eq!(server.asked().len(), 2);
