@@ -15,12 +15,14 @@ import {
   Spinner,
   Text,
   TextField,
+  untrack,
   usePage,
 } from '@iii-dev/native-ui'
 import { state } from '../api'
 import type { Scope } from '../families'
+import type { StateEvent } from '../feed'
 import { clip, count, listed, plural } from '../format'
-import { loadScopes, scopes, scopesError, useLive } from '../live'
+import { loadScopes, pages, scopes, scopesError, useLive } from '../live'
 import { Failed } from '../ui'
 
 /** Keys read at most: the names of a larger store do not fit a phone's memory. */
@@ -32,6 +34,8 @@ const MAX_ASKED = 8
 const ASKED_KEYS = 10
 /** Typing goes on: not a call for each letter. */
 const WAIT = 300
+/** Keys that came and went are put in the names together. */
+const GATHER = 1000
 
 interface Names {
   scope: string
@@ -106,32 +110,97 @@ export function SearchPage() {
   /** Of those, the keys that begin with the text, once asked. */
   const [further, setFurther] = createSignal<{ names: readonly Names[]; all: boolean } | null>(null)
   const rows = createList<Hit>({ key: 'id' })
-  let gone = false
+
+  /** The scopes whose names are on their way. */
+  let coming = new Set<string>()
+  /** Keys heard coming or going, by scope, the last change of each: names on their way may be from before them. */
+  const moved = new Map<string, Map<string, StateEvent>>()
+  let gather: number | undefined
+  const patchSoon = () => {
+    gather ??= setTimeout(patch, GATHER)
+  }
+  let run = 0
+  /** Reads the names of a scope; whether they came. */
+  const readNames = async (scope: string): Promise<boolean> => {
+    const mine = run
+    coming.add(scope)
+    try {
+      const keys = await state.keys(scope)
+      if (mine === run) setNames((all) => [...all.filter((one) => one.scope !== scope), { scope, keys }])
+      return true
+    } catch {
+      return false
+    } finally {
+      if (mine === run) {
+        coming.delete(scope)
+        if (moved.has(scope)) patchSoon()
+      }
+    }
+  }
+  /** Puts what was heard in the names; a scope that is new since they were read is read. */
+  const patch = () => {
+    gather = undefined
+    const had = new Set(names().map(({ scope }) => scope))
+    const left = new Set(skipped().map(({ name }) => name))
+    const heard = new Map([...moved].filter(([scope]) => !coming.has(scope)))
+    for (const scope of heard.keys()) moved.delete(scope)
+    if ([...heard.keys()].some((scope) => had.has(scope))) {
+      setNames((all) =>
+        all.map((one) => {
+          const changes = heard.get(one.scope)
+          if (!changes) return one
+          const keys = new Set(one.keys)
+          for (const [key, { type }] of changes) type === 'deleted' ? keys.delete(key) : keys.add(key)
+          return { scope: one.scope, keys: [...keys] }
+        }),
+      )
+    }
+    const fresh = [...heard.keys()].filter((scope) => !had.has(scope) && !left.has(scope))
+    const mine = run
+    void inTurns(fresh.slice(0, Math.max(0, MAX_SCOPES - had.size)), async (scope) => {
+      if (!(await readNames(scope)) && mine === run) setSkipped((all) => [{ name: scope, keys: 0 }, ...all])
+    })
+  }
+  onCleanup(
+    pages.listen((event) => {
+      if (event.type === 'updated') return
+      const keys = moved.get(event.scope) ?? new Map<string, StateEvent>()
+      moved.set(event.scope, keys)
+      const last = keys.get(event.key)
+      if (last && last.order !== null && event.order !== null && event.order < last.order) return
+      keys.set(event.key, event)
+      patchSoon()
+    }),
+  )
   onCleanup(() => {
-    gone = true
+    run++
+    clearTimeout(gather)
   })
 
   const read = async (list: readonly Scope[]) => {
+    const mine = ++run
     const { read, left } = chosen(list)
-    await inTurns(read, async (scope) => {
-      if (gone) return
-      try {
-        const keys = await state.keys(scope.name)
-        if (!gone) setNames((all) => [...all, { scope: scope.name, keys }])
-      } catch {
-        left.push(scope)
-      }
-    })
-    if (gone) return
+    const there = new Set(list.map(({ name }) => name))
+    coming = new Set(read.map(({ name }) => name))
+    // Read again, the names from before stay until the new ones come, but for the scopes that are gone.
+    setNames((all) => all.filter(({ scope }) => there.has(scope)))
     setSkipped(left)
+    setReading(true)
+    await inTurns(read, async (scope) => {
+      if (mine === run && !(await readNames(scope.name))) left.push(scope)
+    })
+    if (mine !== run) return
+    setSkipped([...left])
     setReading(false)
   }
-  let began = false
+  // Once each time changes begin to be heard: what comes after is heard.
+  let began = -1
   createEffect(() => {
     const list = scopes()
-    if (!list || began) return
-    began = true
-    void read(list)
+    const now = untrack(pages.epoch)
+    if (!list || began === now) return
+    began = now
+    void untrack(() => read(list))
   })
 
   const largest = createMemo(() => [...skipped()].slice(-MAX_ASKED))

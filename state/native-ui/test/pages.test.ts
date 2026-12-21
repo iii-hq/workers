@@ -124,6 +124,54 @@ describe('go to any key', () => {
     expect(host.prop('found-none', 'text')).toBe('No scope or key has that in its name')
   })
 
+  it('follows the keys that come and go, and reads them again after a time unheard', async () => {
+    const { host, fake } = await start({ page: 'search' })
+    const found = async (text: string) => {
+      await host.type('search-text', text)
+      return (host.items('found') as Any[]).filter((r) => r.key !== null).map((r) => `${r.scope}/${r.key}`)
+    }
+    await fake.write('counters', 'fresh-count', 1)
+    await fake.write('feature-flags', 'maintenance', undefined)
+    await fake.write('brand-new', 'fresh-first', 1)
+    await host.tick(2000)
+    expect(await found('fresh')).toEqual(expect.arrayContaining(['counters/fresh-count', 'brand-new/fresh-first']))
+    expect(await found('maintenance')).toEqual([])
+    // A write of a key that was there reads nothing.
+    const asked = fake.calls('list_keys').length
+    await fake.write('counters', 'signups-today', 129)
+    await host.tick(2000)
+    expect(fake.calls('list_keys')).toHaveLength(asked)
+    await host.env({ online: false })
+    fake.change('counters', 'fresh-count', undefined, null)
+    fake.change('counters', 'unheard', 1, null)
+    await host.env({ online: true })
+    await host.tick(2000)
+    expect([await found('fresh-count'), await found('unheard')]).toEqual([[], ['counters/unheard']])
+    expect(host.prop('searched', 'text')).toMatch(/^Searched \d+ keys in 9 scopes\.$/)
+  })
+
+  it('a key heard going while the names are on their way is not in them', async () => {
+    const { host, fake } = await start({ page: null })
+    const was = { keys: ['old-one', 'signups-today'] }
+    let answer = () => {}
+    fake.overrides.list_keys = (p) =>
+      p.scope === 'counters'
+        ? new Promise((resolve) => {
+            answer = () => resolve(was)
+          })
+        : fake.own('list_keys', p)
+    fake.put('counters', { 'old-one': 1 })
+    await host.mount('search')
+    await host.tick(1000)
+    await fake.write('counters', 'old-one', undefined)
+    await host.tick(2000)
+    answer()
+    await host.settle()
+    await host.tick(2000)
+    await host.type('search-text', 'old-one')
+    expect(host.items('found')).toHaveLength(0)
+  })
+
   it('opens the key in its place', async () => {
     const { host } = await start({ page: 'search' })
     await host.type('search-text', 'maintenance')

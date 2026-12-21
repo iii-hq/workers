@@ -18,7 +18,7 @@ import { readable } from '../api'
 import { setView, viewOf } from '../device'
 import { exportRows } from '../export'
 import { plural } from '../format'
-import { KeysList } from '../keys'
+import { KeysList, useKeys } from '../keys'
 import { stale, useLive } from '../live'
 import { go } from '../nav'
 import { KeyPanel } from '../panel'
@@ -33,6 +33,7 @@ export function ScopePage() {
   const scope = String(page.params.scope ?? '')
   const data = useScope(scope)
   const table = useTable(data)
+  const keys = useKeys(data)
   const [picked, setPicked] = createSignal<string | null>(null)
   const [columns, setColumns] = createSignal(false)
   const wide = () => iii.env.windowClass === 'wide'
@@ -85,11 +86,11 @@ export function ScopePage() {
   }
   /** The rows on screen as one JSON file, and what it lacks in words. */
   const save = async () => {
+    // More keys may come while the file is made: it has these.
+    const rows = asTable() ? table.rows() : keys.search.found()
+    const complete = data.complete()
     try {
-      const file = await exportRows(
-        asTable() ? table.rows() : data.entries(),
-        () => new Promise((go) => setTimeout(go)),
-      )
+      const file = await exportRows(rows, () => new Promise((go) => setTimeout(go)))
       if (!file) return iii.ui.toast('It is too large to export from here', 'error')
       const { path } = await iii.saveFile({
         data: file.data,
@@ -97,7 +98,7 @@ export function ScopePage() {
         filename: `${scope.replace(/[^\w.-]+/g, '-') || 'scope'}.json`,
       })
       const lacks = [
-        data.complete() ? '' : 'only the keys read so far',
+        complete ? '' : 'only the keys read so far',
         file.left ? `without ${plural(file.left, 'value')} too large` : '',
         file.rounded ? 'with some numbers rounded' : '',
       ].filter(Boolean)
@@ -155,7 +156,7 @@ export function ScopePage() {
           fallback={
             <Row weight={1}>
               <Column weight={1}>
-                <KeysList data={data} picked={wide() ? picked() : null} open={pick} />
+                <KeysList state={keys} picked={wide() ? picked() : null} open={pick} />
               </Column>
               <Named name={wide() ? picked() : null}>
                 {(name) => (

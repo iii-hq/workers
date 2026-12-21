@@ -4,7 +4,7 @@
  * can tell; and what was not looked at is always said.
  */
 
-import { createEffect, createMemo, createSignal, onCleanup } from '@iii-dev/native-ui'
+import { createEffect, createMemo, createSignal, on, onCleanup } from '@iii-dev/native-ui'
 import { state } from './api'
 import { clip, count, plural } from './format'
 import { pages } from './live'
@@ -51,10 +51,14 @@ export function useSearch(data: ScopeData, text: () => string): Search {
       }
     }
     let timer: number | undefined = setTimeout(ask, WAIT)
-    // Asked again, at most twice a second: one of them changed, came or went.
+    // Asked again, at most twice a second: one of them changed, came or went, or may have while nothing was heard.
+    const again = () => {
+      timer ??= setTimeout(ask, 500)
+    }
     const off = pages.listen(({ scope, key }) => {
-      if (scope === data.scope && key.startsWith(prefix)) timer ??= setTimeout(ask, 500)
+      if (scope === data.scope && key.startsWith(prefix)) again()
     })
+    createEffect(on(pages.epoch, again, { defer: true }))
     onCleanup(() => {
       run++
       clearTimeout(timer)
