@@ -3258,3 +3258,45 @@ async fn who_pinned_a_window_stays_with_it() {
         Some(PinnedBy::Window)
     );
 }
+
+#[tokio::test]
+async fn a_pinned_window_whose_claude_ended_names_its_account() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("ended");
+    w.with_accounts(&["Client"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let acme = w.folder("acme");
+    harness.pin(&acme, "client", "acme");
+    let pane = windows::create(
+        &w.ctx,
+        windows::CreateWindowInput {
+            remain_on_exit: true,
+            ..window_in("ended", &acme)
+        },
+    )
+    .await
+    .unwrap()
+    .pane_id;
+    let pid = w.claude_pid(&pane).await;
+    // SAFETY: the fake Claude Code this test started.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    let ended = eventually("Claude Code ended", || async {
+        let pane = w.pane(&pane).await?;
+        pane.claude.filter(|claude| claude.session_id.is_none())
+    })
+    .await;
+    assert_eq!(
+        pin_of(&ended),
+        (
+            Some("client"),
+            Follow::Pinned,
+            Some(PinnedBy::Project),
+            Some("acme")
+        )
+    );
+    assert!(!ended.movable);
+}

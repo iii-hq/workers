@@ -279,7 +279,11 @@ pub fn pane_claude(
             return None;
         }
         let info = PaneClaude {
-            account: None,
+            // Pinned, it still says to which account.
+            account: marks
+                .pinned()
+                .filter(|id| registry.has(id))
+                .map(str::to_string),
             config_dir: None,
             follow: marks.follow(None),
             pinned_by,
@@ -601,5 +605,20 @@ mod tests {
             .unwrap()
             .0;
         assert!(!dead.movable);
+        assert_eq!(dead.account, None, "it follows: no account of its own");
+        // Pinned, it still names its account and who pinned it.
+        let ended = |account: &str| {
+            let marks = Marks::from_raw(account, "project:acme-api", true, "");
+            pane_claude(&accounts, &registry, &table, 99, &marks, None)
+                .unwrap()
+                .0
+        };
+        let pinned = ended("default");
+        assert_eq!(pinned.account.as_deref(), Some("default"));
+        assert_eq!(pinned.follow, Follow::Pinned);
+        assert_eq!(pinned.pinned_by, Some(PinnedBy::Project));
+        assert_eq!(pinned.project_id.as_deref(), Some("acme-api"));
+        assert_eq!(pinned.not_movable_reason.as_deref(), Some(NOT_RUNNING));
+        assert_eq!(ended("removed").account, None, "no account here any more");
     }
 }

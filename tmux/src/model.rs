@@ -387,7 +387,8 @@ pub struct PaneClaude {
     /// Id of the account the running Claude Code uses: the global account
     /// on the slot (`~/.claude`), else the account whose folder its
     /// `CLAUDE_CONFIG_DIR` names. Null when that folder is no registered
-    /// account (see `config_dir`) or Claude Code is not running.
+    /// account (see `config_dir`). While Claude Code is not running: the
+    /// account the pane is pinned to, null when it isn't.
     #[serde(default)]
     pub account: Option<String>,
     /// The config folder the running Claude Code uses, `~` for the home
