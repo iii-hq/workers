@@ -260,6 +260,8 @@ struct Entry {
     turn: tokio::sync::Mutex<()>,
     /// Scheduled times on their way to be claimed: not missed yet.
     due: Mutex<BTreeSet<i64>>,
+    /// The one of them that has its turn.
+    claiming: Mutex<Option<i64>>,
     /// Up to when a run that waits for its turn makes up for what passed. One
     /// such run at a time: what passes meanwhile is made up for by it too.
     late: Mutex<Option<DateTime<Utc>>>,
@@ -289,6 +291,7 @@ impl Entry {
             alive: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             due: Mutex::default(),
+            claiming: Mutex::default(),
             late: Mutex::default(),
             handed: Mutex::default(),
             deleting: AtomicBool::new(false),
@@ -365,9 +368,21 @@ impl Entry {
     /// last one that passed and nobody dealt with since.
     fn late_due(self: &Arc<Self>) -> Option<Due> {
         let mut late = lock(&self.late);
-        let until = late.take()?;
-        let passed = self.passed(&self.definition(), &self.log(), until)?;
-        Some(Due::new(self, passed.last))
+        // Not one to come: the clock may have been put back since.
+        let until = late.take()?.min(Utc::now());
+        let (definition, log) = (self.definition(), self.log());
+        let passed = match definition.overlap {
+            Overlap::Queue => self.passed(&definition, &log, until),
+            // The ones that waited for their turn before go with the others.
+            Overlap::Skip => gap(&definition, &log, until),
+        };
+        Some(Due::new(self, passed?.last).with_its_turn())
+    }
+
+    /// Whether a fire before `at` has its turn, and is about to be claimed.
+    fn claims_before(&self, definition: &Definition, log: &Log, at: i64) -> bool {
+        let claiming = *lock(&self.claiming);
+        claiming.is_some_and(|it| since(definition, log) < it && it < at)
     }
 
     /// Leaves a fire that finds a run in progress to the late run that waits
@@ -375,9 +390,11 @@ impl Entry {
     /// before it. Hands it back when none waits, or has anything to make up.
     fn left_to_late(&self, due: Due) -> Option<Due> {
         let mut late = lock(&self.late);
-        let alone = lock(&self.due).first() == Some(&due.at);
-        let before = instant(due.at - 1);
-        if late.is_none() || !alone || gap(&self.definition(), &self.log(), before).is_none() {
+        let (definition, log) = (self.definition(), self.log());
+        if late.is_none()
+            || self.claims_before(&definition, &log, due.at)
+            || gap(&definition, &log, instant(due.at - 1)).is_none()
+        {
             return Some(due);
         }
         *late = Some(instant(due.at));
@@ -482,11 +499,17 @@ impl Due {
             at,
         }
     }
+
+    fn with_its_turn(self) -> Self {
+        *lock(&self.entry.claiming) = Some(self.at);
+        self
+    }
 }
 
 impl Drop for Due {
     fn drop(&mut self) {
         lock(&self.entry.due).remove(&self.at);
+        lock(&self.entry.claiming).take_if(|at| *at == self.at);
     }
 }
 
@@ -1029,6 +1052,7 @@ impl Keeper {
                 (turn, give_up.max(Utc::now() + self.patience.grace))
             }
         };
+        let due = due.with_its_turn();
         self.run(&entry, Cause::OnTime(at), give_up, due).await;
     }
 
@@ -1037,10 +1061,9 @@ impl Keeper {
         let (id, gap_id) = (new_id(), new_id());
         let written = self
             .write_log(entry, claims_on_disk, |definition, log| {
-                // One before it is about to be claimed, and is not missed. This
-                // one is found missing when the next is claimed.
-                let from = since(definition, log).saturating_add(1);
-                if from < at && lock(&entry.due).range(from..at).next().is_some() {
+                // That one is not missed. This one is found missing when the
+                // next is claimed.
+                if entry.claims_before(definition, log, at) {
                     return None;
                 }
                 entry.expects(definition, log, at).then(|| {
@@ -1506,7 +1529,7 @@ impl Keeper {
         let _one_at_a_time = entry.editing.lock().await;
         // No run is claimed from here until State has the change: one that was
         // before it is of whoever had the schedule, one after it is not.
-        let _no_claim = entry.logging.lock().await;
+        let no_claim = entry.logging.lock().await;
         // State has another store, which never had it.
         let mut lost = false;
         for _ in 0..SWAPS {
@@ -1550,7 +1573,11 @@ impl Keeper {
                 }
                 continue;
             }
+            let from_now = !next.enabled || next.armed_at != before.armed_at;
             Entry::write(&entry.definition, next, value);
+            if before.enabled && from_now {
+                self.write_off_late(&no_claim, &entry, &before).await;
+            }
             self.keep_time(&entry);
             for grant in [before.authority.as_ref(), sent].into_iter().flatten() {
                 self.release(grant);
@@ -1562,6 +1589,25 @@ impl Keeper {
             });
         }
         Err(self.unavailable())
+    }
+
+    /// Writes off what a late run waits to make up for, which nothing does
+    /// after a change of what the schedule was `before`. The change is made
+    /// whether or not this is written.
+    async fn write_off_late(&self, no_claim: &NoChange<'_>, entry: &Entry, before: &Definition) {
+        let Some(until) = *lock(&entry.late) else {
+            return;
+        };
+        let until = until.min(Utc::now());
+        let id = new_id();
+        let _ = self
+            .write_log_under(no_claim, entry, on_disk, |_, _| {
+                // With the skip that was asked for of the times it had.
+                let log = entry.log();
+                let log = log.missed(gap(before, &log, until)?, &id)?;
+                Some(past_skip(before, &log, until).unwrap_or(log))
+            })
+            .await;
     }
 
     /// Takes what State has for the schedule, in place of what this process
@@ -1972,13 +2018,12 @@ fn asked(
         );
     }
     if let Some(skip) = log.skip.as_ref().filter(|skip| skip.at != ask.at) {
-        return refuse(
-            codes::INVALID_SKIP,
-            format!(
-                "one time is skipped at a time, and it is {}",
-                on_its_clock(skip.at)
-            ),
-        );
+        let skipped = on_its_clock(skip.at);
+        let mut why = format!("one time is skipped at a time, and it is {skipped}");
+        if skip.at <= now.timestamp_millis() {
+            why += ", which waits for a late run to start: ask again after that";
+        }
+        return refuse(codes::INVALID_SKIP, why);
     }
     if log.skips(ask.at) != ask.undo {
         return Ok(None);
