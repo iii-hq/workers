@@ -901,13 +901,17 @@ function SubscriptionRow({
             ) : null}
             <CommandLine command={provider.signIn} note={provider.signInNote} />
           </Terminal>
-          <span className="flex min-h-7 flex-wrap items-center justify-between gap-x-3 gap-y-1 pl-1">
-            <span className="font-sans text-body text-muted-foreground">
+          {/* The hint takes the width and wraps; Scan again stays at the
+              trailing edge instead of dropping under it on the left. */}
+          <span className="flex min-h-7 items-center gap-3 pl-1">
+            <span className="min-w-0 flex-1 text-pretty font-sans text-body text-muted-foreground">
               {deviceLogin
                 ? 'Or run this in a terminal, then scan again.'
                 : `Run ${tool?.installed ? 'this' : 'these'} in a terminal, then scan again. ${choice.title} connects once it is signed in.`}
             </span>
-            <ScanButton scanning={scanning} onScan={onScan} />
+            <span className="shrink-0">
+              <ScanButton scanning={scanning} onScan={onScan} />
+            </span>
           </span>
         </div>
       ) : null}
