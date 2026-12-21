@@ -3,15 +3,15 @@
 //! family's are its entry in the `accounts` of both. Those are the harness's
 //! own, whoever holds the family; a window's is tmux's mark on the pane.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use super::feed::{Subject, changed};
 use super::wire::{
-    ChangeKind, Effective, EffectiveSource, Family, Pin, PinKind, PinRequest, PinResponse,
-    PinState, PinTarget, PinnedKind, PinnedTarget, PinsRequest, PinsResponse, ResolveRequest,
-    ResolveResponse, ResolveSource,
+    ChangeKind, Effective, EffectiveSource, Family, FamilyState, Pin, PinKind, PinRequest,
+    PinResponse, PinState, PinTarget, PinnedKind, PinnedTarget, PinsRequest, PinsResponse,
+    ResolveRequest, ResolveResponse, ResolveSource,
 };
 use super::{
     OWNER_MS, SWITCH_MS, Served, ask, invalid_input, not_supported, owners, refused, served, tmux,
@@ -24,6 +24,10 @@ use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::projects::{self, Project};
+
+/// How long `resolve` waits for the owner of a pinned account: tmux waits 2 s
+/// for its answer, with a window opening.
+const RESOLVE_WAIT: Duration = Duration::from_millis(1_500);
 
 /// The projects, as a facade error when they can't be read.
 async fn read_projects(deps: &Deps) -> Result<Vec<Project>, HarnessError> {
@@ -385,8 +389,8 @@ pub(super) async fn pins(deps: &Deps, request: PinsRequest) -> Result<PinsRespon
 }
 
 /// The account a window opened in `folder` takes: its project's pin, else
-/// the default account. `"global"` rather than the default's id: tmux asks,
-/// and tmux knows it.
+/// the default account, also when the pinned one was removed. `"global"`
+/// rather than the default's id: tmux asks, and tmux knows it.
 pub(super) async fn resolve(
     deps: &Deps,
     request: ResolveRequest,
@@ -400,20 +404,37 @@ pub(super) async fn resolve(
         .map_err(|_| invalid_input("`folder` is an absolute folder on the engine's computer."))?;
     let projects = read_projects(deps).await?;
     let project = project_of(&folder, &projects);
-    Ok(
-        match project.map(|project| (project, pinned_in(project, family))) {
-            Some((project, Some(account))) => ResolveResponse {
-                account: account.to_string(),
-                source: ResolveSource::Project,
-                project_id: Some(project.id.clone()),
-            },
-            found => ResolveResponse {
-                account: tmux::GLOBAL.into(),
-                source: ResolveSource::Default,
-                project_id: found.map(|(project, _)| project.id.clone()),
-            },
-        },
-    )
+    let pinned = project.and_then(|project| pinned_in(project, family));
+    let pinned = match pinned {
+        Some(account) if !is_gone(deps, family, account).await => Some(account),
+        _ => None,
+    };
+    let (account, source) = match pinned {
+        Some(account) => (account, ResolveSource::Project),
+        None => (tmux::GLOBAL, ResolveSource::Default),
+    };
+    Ok(ResolveResponse {
+        account: account.to_string(),
+        source,
+        project_id: project.map(|project| project.id.clone()),
+    })
+}
+
+/// Whether the family's owner says that it has no `account`. One that doesn't
+/// answer in time, or lists no account at all, says nothing: the pin stands,
+/// as the default account may be somebody else's.
+async fn is_gone(deps: &Deps, family: &str, account: &str) -> bool {
+    let accounts = async {
+        if family == tmux::CLAUDE_CODE {
+            return Some(tmux_accounts(deps).await.ok()?.0);
+        }
+        let owned = owners::find(deps, family).await?;
+        let family = owners::read(deps, &owned, Instant::now()).await.ok()?;
+        (family.state != FamilyState::Unavailable).then(|| known(family).0)
+    };
+    let accounts = tokio::time::timeout(RESOLVE_WAIT, accounts).await;
+    let accounts = accounts.ok().flatten().unwrap_or_default();
+    !accounts.is_empty() && !accounts.iter().any(|id| id == account)
 }
 
 /// The project whose folder holds `folder`: the deepest one; of two that
