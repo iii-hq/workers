@@ -15,8 +15,10 @@
 //! every turn awaiting one that has not moved for [`ORPHAN_REDRIVE_AFTER_MS`] and
 //! is not executing here. Re-enqueueing is safe because steps are
 //! at-least-once: the queue is FIFO per `session_id` and `generate_step` acks
-//! any delivery whose `(turn_id, step)` is no longer current, so a duplicate
-//! of a step that was only delayed is dropped.
+//! any delivery of another turn or of an older step, so a duplicate of a step
+//! that was only delayed is dropped. A delivery ahead of the record (the state
+//! worker lost the write that advanced to it) runs the record's step, which
+//! replays its stored reply when that reply's calls already ran.
 //!
 //! What runs a pass — never a clock ([`run`]):
 //!
