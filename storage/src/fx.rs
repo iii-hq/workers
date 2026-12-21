@@ -3,18 +3,23 @@
 //! A function names these types on the line of each operation, as
 //! `.fx::<Write<LocalObjects>>()`. A host or a file of a cloud bucket comes
 //! from the entry of that bucket; the key says it as `buckets.*.<field>`, `*`
-//! for the name of the bucket. The check cannot read a key with `*`, so such
-//! a type needs a default, and a default is only the place that the code uses
-//! without the value: the fixed host of the provider. A host that is a whole
-//! value of an entry (a custom `endpoint_url`) has no default of its own.
+//! for the name of the bucket. The check cannot read a key with `*` and no
+//! default. A default is only the place that the code uses without the value:
+//! the fixed host of the provider. A value that is the whole place (a custom
+//! `endpoint_url`, the path of a `credentials_file`) has no default of its own.
 //!
 //! The HTTP methods: `Get` for GET and HEAD, `Post` for each request that
 //! changes the provider (PUT, POST, DELETE).
 //!
-//! Not typed: the reads of the libraries' own credential sources (the AWS
-//! credential chain, the file of Google's application default credentials),
-//! and the endpoints that the libraries take from their own env or profile
-//! (`AWS_ENDPOINT_URL*`, `GCE_METADATA_HOST`).
+//! Not typed (known gaps):
+//! - the AWS credential chain, and the endpoints that the AWS libraries take
+//!   from their own env or profile (`AWS_ENDPOINT_URL*`);
+//! - the regions of the other AWS partitions (`amazonaws.com.cn`, ...);
+//! - a token endpoint taken from a credentials JSON (the `token_uri` of a
+//!   `credentials_json` or of an ADC file); the types have Google's;
+//! - `GCE_METADATA_HOST`, which replaces the metadata server, and
+//!   `PUBSUB_EMULATOR_HOST`, which replaces the Pub/Sub host.
+//!
 //! A bucket served by another worker calls `<worker>::storage::<op>`: the
 //! worker is a value of the bucket entry, so the call has no type.
 
@@ -70,19 +75,21 @@ impl Host for Gcs {
     };
 }
 
-/// The JSON key file of a `gcs` bucket (`buckets.*.credentials_file`): any
-/// path of the engine host, with no default. A key with `*` and no default
-/// is not readable, so the place is the whole file system.
+/// The JSON key file of a `gcs` bucket (`credentials_file`), on the engine
+/// host. No default.
 pub struct GcsKeyFile;
 
 impl Resource for GcsKeyFile {
-    const PLACE: Place = Place::Folder {
-        path: Location::Fixed { path: "/" },
+    const PLACE: Place = Place::File {
+        path: Location::Config {
+            key: "buckets.*.credentials_file",
+            default: None,
+        },
     };
 }
 
 /// Google's token endpoint: of a `credentials_file` key (the code accepts
-/// only Google's), and of a user's ADC file (no `token_uri` in it).
+/// only Google's), and of an ADC file.
 pub struct GoogleOauth;
 
 impl Host for GoogleOauth {
@@ -93,8 +100,8 @@ impl Host for GoogleOauth {
 }
 
 /// The token endpoint of a `credentials_json` key: the `token_uri` in that
-/// JSON, else Google's (the default of the auth library). The code does not
-/// check this `token_uri`.
+/// JSON (not checked by the code; not typed), else Google's, the default of
+/// the auth library.
 pub struct GcsJsonToken;
 
 impl Host for GcsJsonToken {
@@ -104,15 +111,39 @@ impl Host for GcsJsonToken {
     };
 }
 
-/// The token endpoint of Google's application default credentials: the
-/// `token_uri` of the file this env names, else the metadata server of the
-/// machine. A user's ADC file with no env goes to [`GoogleOauth`].
-pub struct GoogleAdc;
+/// The file of Google's application default credentials (ADC): the path in
+/// this env, else the well-known file in the home folder. Its token goes to
+/// [`GoogleOauth`]. With no file, the token comes from the metadata server.
+pub struct AdcFile;
 
-impl Host for GoogleAdc {
-    const ADDRESS: Address = Address::Env {
-        key: "GOOGLE_APPLICATION_CREDENTIALS",
-        default: Some("http://metadata.google.internal"),
+impl Resource for AdcFile {
+    const PLACE: Place = Place::File {
+        path: Location::Env {
+            key: "GOOGLE_APPLICATION_CREDENTIALS",
+            default: Some("~/.config/gcloud/application_default_credentials.json"),
+        },
+    };
+}
+
+/// The metadata server of Google Cloud, by its address: the GET that tells
+/// whether the machine is on Google Cloud, and the GET of the ADC token.
+pub struct GceMetadata;
+
+impl Host for GceMetadata {
+    const ADDRESS: Address = Address::Fixed {
+        host: "169.254.169.254",
+        port: 80,
+    };
+}
+
+/// The metadata server of Google Cloud, by its name: the GETs of the project
+/// id and of the email of the default service account.
+pub struct GceMetadataName;
+
+impl Host for GceMetadataName {
+    const ADDRESS: Address = Address::Fixed {
+        host: "metadata.google.internal",
+        port: 80,
     };
 }
 

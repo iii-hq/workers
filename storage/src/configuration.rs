@@ -18,13 +18,13 @@ use crate::config::{BucketConfig, WorkerConfig};
 use crate::events::dispatcher::EngineDispatcher;
 use crate::events::pollers::{cf_queue, pubsub, sqs};
 use crate::events::source::{self, WiredBuckets};
-use crate::fx::{GoogleAdc, GoogleOauth, PubSub};
+use crate::fx::{AdcFile, GceMetadata, GceMetadataName, GoogleOauth, PubSub};
 use crate::handlers::{AppState, Catalog};
 use crate::material::{self, BucketError, Material, Stage};
 use crate::secrets::Refetch;
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
-use iii_sdk::fx::{Fx, Post};
+use iii_sdk::fx::{Fx, Get, Post, Read};
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -612,8 +612,10 @@ impl PollerSource {
             } => {
                 let client_config = gcloud_pubsub::client::ClientConfig::default()
                     .with_auth()
-                    .fx::<Post<GoogleAdc>>()
+                    .fx::<Read<AdcFile>>()
                     .fx::<Post<GoogleOauth>>()
+                    .fx::<Get<GceMetadata>>()
+                    .fx::<Get<GceMetadataName>>()
                     .await
                     .map_err(|error| format!("Pub/Sub auth for `{subscription}`: {error}"))?;
                 let client = gcloud_pubsub::client::Client::new(client_config)

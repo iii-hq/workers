@@ -8,7 +8,9 @@
 //! (no process-wide env mutation — see review CRITICAL #1).
 
 use super::*;
-use crate::fx::{Gcs, GcsJsonToken, GcsKeyFile, GoogleAdc, GoogleIam, GoogleOauth};
+use crate::fx::{
+    AdcFile, GceMetadata, GceMetadataName, Gcs, GcsJsonToken, GcsKeyFile, GoogleIam, GoogleOauth,
+};
 use chrono::TimeZone;
 use gcloud_storage::client::{Client, ClientConfig};
 use gcloud_storage::http::Error as GcsHttpError;
@@ -20,7 +22,7 @@ use gcloud_storage::http::objects::get::GetObjectRequest;
 use gcloud_storage::http::objects::list::ListObjectsRequest;
 use gcloud_storage::http::objects::upload::{Media, UploadObjectRequest, UploadType};
 use gcloud_storage::sign::{SignedURLMethod, SignedURLOptions};
-use iii_sdk::fx::{Fx, Get, Post};
+use iii_sdk::fx::{Fx, Get, Post, Read};
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -95,8 +97,10 @@ impl GcsBackend {
         } else {
             ClientConfig::default()
                 .with_auth()
-                .fx::<Post<GoogleAdc>>()
+                .fx::<Read<AdcFile>>()
                 .fx::<Post<GoogleOauth>>()
+                .fx::<Get<GceMetadata>>()
+                .fx::<Get<GceMetadataName>>()
                 .await
                 .map_err(|e| BackendError::AuthFailed(format!("gcs auth (ADC): {e}")))?
         };
