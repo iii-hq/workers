@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::allow;
+use crate::allow::{self, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
@@ -540,6 +540,7 @@ impl Turn {
                     iii_note,
                     subagents,
                     between,
+                    named: Named::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -1598,7 +1599,10 @@ impl Turn {
             Inbound::Request { id, method, params } => {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
-                    false => self.permission(&live.process.rpc, id, params).await,
+                    false => {
+                        let (rpc, cwd) = (&live.process.rpc, &live.cwd);
+                        self.permission(rpc, cwd, &mut live.named, id, params).await
+                    }
                 }
                 return None;
             }
@@ -1616,6 +1620,7 @@ impl Turn {
             | Inbound::State { .. }
             | Inbound::ReplayComplete { .. } => return None,
         };
+        live.named.note(session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
@@ -1721,7 +1726,14 @@ impl Turn {
     /// folder) is answered with its allow option at once, with no card.
     /// Otherwise the person answers on a card; a request that cannot be one, or that comes
     /// while a card is open, is declined, never allowed on the person's behalf.
-    async fn permission(&mut self, rpc: &RpcClient, mut id: Value, mut params: Value) {
+    async fn permission(
+        &mut self,
+        rpc: &RpcClient,
+        cwd: &str,
+        named: &mut Named,
+        mut id: Value,
+        mut params: Value,
+    ) {
         // On v1 the keys the v2 normalizer sets are the agent's own: they never count.
         if rpc.wire() != Wire::V2
             && let Some(map) = params.as_object_mut()
@@ -1738,8 +1750,10 @@ impl Turn {
             return;
         }
         let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
-        let folder = (!self.row.cwd.is_empty()).then(|| Path::new(&self.row.cwd));
-        if let Some(allow) = allow::answer(level, &params, folder) {
+        // The folder the agent runs in: the stored row's can be an older one.
+        let allow = allow::answer(level, &params, Some(Path::new(cwd)), named);
+        named.note(params["sessionId"].as_str(), &params["toolCall"]);
+        if let Some(allow) = allow {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }

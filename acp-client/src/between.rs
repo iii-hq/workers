@@ -359,6 +359,7 @@ pub(crate) async fn handle(
         | Inbound::State { .. }
         | Inbound::ReplayComplete { .. } => return,
     };
+    live.named.note(session.as_deref(), &update);
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)
@@ -413,11 +414,17 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
     let level = manager.allows_alone(&live.session_id, &live.key);
-    if permission && let Some(allow) = allow::answer(level, params, Some(Path::new(&live.cwd))) {
+    let folder = Some(Path::new(&live.cwd));
+    let allow = match permission {
+        true => allow::answer(level, params, folder, &live.named),
+        false => None,
+    };
+    let session = params.get("sessionId").and_then(Value::as_str);
+    live.named.note(session, &params["toolCall"]);
+    if let Some(allow) = allow {
         let _ = rpc.respond(id, Ok(permission::selected(&allow)));
         return;
     }
-    let session = params.get("sessionId").and_then(Value::as_str);
     tracing::debug!(%method, ?session, "a request came while no turn runs, so nobody can answer it; it is answered as unseen");
     let _ = rpc.respond(id, Ok(elicitation::unshown(method)));
     if !permission || live.between.declined == MAX_DECLINED_NOTICES {

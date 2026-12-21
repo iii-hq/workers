@@ -1,11 +1,13 @@
 //! What a permission level allows with no card, read from the agent's
-//! `session/request_permission` alone: the tool call's kind and the paths it
-//! declares, the same a card would show. This is no sandbox: the agent's own
-//! rules stay the boundary, and this only decides whether a person is asked.
+//! `session/request_permission`: the tool call's kind and the paths it
+//! declares, the same a card would show, with the paths the agent named for
+//! that call before. This is no sandbox: the agent's own rules stay the
+//! boundary, and this only decides whether a person is asked.
 
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::config::AutoAllow;
 use crate::permission;
@@ -13,8 +15,13 @@ use crate::permission;
 /// The option to answer with when `level` allows the request, else `None`:
 /// at `All` the first `allow_once`, else the first `allow_always`; at
 /// `Edits` only an `allow_once`.
-pub(crate) fn answer(level: AutoAllow, params: &Value, folder: Option<&Path>) -> Option<String> {
-    if !allows(level, params, folder) {
+pub(crate) fn answer(
+    level: AutoAllow,
+    params: &Value,
+    folder: Option<&Path>,
+    named: &Named,
+) -> Option<String> {
+    if !allows(level, params, folder, named) {
         return None;
     }
     match level {
@@ -26,41 +33,106 @@ pub(crate) fn answer(level: AutoAllow, params: &Value, folder: Option<&Path>) ->
     }
 }
 
+/// The paths the running tool calls of an agent process named so far, by
+/// session and call; `None` for a call that named one that cannot be read.
+/// A request is an update of its call: what the call named before stands,
+/// though the request may leave it out.
+#[derive(Default)]
+pub(crate) struct Named(HashMap<(String, String), Option<HashSet<String>>>);
+
+impl Named {
+    /// Notes the paths of a `tool_call`, a `tool_call_update` or a request's
+    /// `toolCall` in `session`. A call that ended asks no more: it is
+    /// forgotten.
+    pub(crate) fn note(&mut self, session: Option<&str>, call: &Value) {
+        let Some(key) = key(session, call) else {
+            return;
+        };
+        if matches!(
+            call["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        ) {
+            self.0.remove(&key);
+            return;
+        }
+        // An ACP v2 content chunk carries one item, not a list.
+        let chunk = call["sessionUpdate"] == "tool_call_content_chunk";
+        let chunk = chunk.then(|| json!({"content": [call["content"]]}));
+        // shortcut: an ACP v2 update comes here in its v1 form, with the new path of each change
+        // only; note the frame as the agent sent it if an agent leaves a move's old path out of
+        // its request.
+        match declared(chunk.as_ref().unwrap_or(call)) {
+            Some(paths) if paths.is_empty() => {}
+            Some(paths) => {
+                let named = self.0.entry(key).or_insert_with(|| Some(HashSet::new()));
+                if let Some(named) = named {
+                    named.extend(paths.into_iter().map(str::to_string));
+                }
+            }
+            None => drop(self.0.insert(key, None)),
+        }
+    }
+
+    /// Each path the call of this request named before is in `folder`,
+    /// itself resolved.
+    fn stay_in(&self, params: &Value, folder: &Path) -> bool {
+        let session = params["sessionId"].as_str();
+        match key(session, &params["toolCall"]).and_then(|key| self.0.get(&key)) {
+            Some(Some(named)) => named.iter().all(|path| inside(folder, Path::new(path))),
+            Some(None) => false,
+            None => true,
+        }
+    }
+}
+
+/// A tool call's key in `Named`: an id is unique in its session only.
+fn key(session: Option<&str>, call: &Value) -> Option<(String, String)> {
+    let id = call["toolCallId"].as_str()?;
+    Some((session.unwrap_or_default().to_string(), id.to_string()))
+}
+
 /// Whether `level` allows this `session/request_permission` with no card.
 /// `folder`: where the chat's agent session runs.
-pub(crate) fn allows(level: AutoAllow, params: &Value, folder: Option<&Path>) -> bool {
+pub(crate) fn allows(
+    level: AutoAllow,
+    params: &Value,
+    folder: Option<&Path>,
+    named: &Named,
+) -> bool {
     match level {
         AutoAllow::All => true,
         AutoAllow::Off => false,
         AutoAllow::Edits => match params.pointer("/toolCall/kind").and_then(Value::as_str) {
             Some("read" | "search") => true,
-            Some("edit" | "delete" | "move") => {
-                folder.is_some_and(|folder| changes_stay_in(&params["toolCall"], folder))
-            }
+            Some("edit" | "delete" | "move") => folder
+                .and_then(|folder| std::fs::canonicalize(folder).ok())
+                .is_some_and(|folder| {
+                    changes_stay_in(&params["toolCall"], &folder) && named.stay_in(params, &folder)
+                }),
             _ => false,
         },
     }
 }
 
-/// The tool call declares a path, and each one it declares is in `folder`:
-/// its `locations`, and the files of its diffs.
+/// The tool call declares a path, and each one it declares is in `folder`,
+/// itself resolved.
 fn changes_stay_in(call: &Value, folder: &Path) -> bool {
-    let Ok(folder) = std::fs::canonicalize(folder) else {
-        return false;
-    };
-    let (Some(locations), Some(content)) = (list(call, "locations"), list(call, "content")) else {
-        return false;
-    };
+    declared(call).is_some_and(|paths| {
+        !paths.is_empty() && paths.iter().all(|path| inside(folder, Path::new(path)))
+    })
+}
+
+/// Each path the tool call declares: its `locations`, and the files of its
+/// diffs. `None` when one of its lists cannot be read.
+fn declared(call: &Value) -> Option<Vec<&str>> {
+    let (locations, content) = (list(call, "locations")?, list(call, "content")?);
     let locations = locations.iter().map(|location| location["path"].as_str());
     let diffs = content
         .iter()
         .filter(|content| content["type"] == "diff")
         .flat_map(diff_paths);
     // `None` when one of them has no path: not all its files can be read.
-    let paths: Option<Vec<&str>> = locations.chain(diffs).collect();
-    paths.is_some_and(|paths| {
-        !paths.is_empty() && paths.iter().all(|path| inside(&folder, Path::new(path)))
-    })
+    locations.chain(diffs).collect()
 }
 
 /// The list at `key`, empty when the key is absent or null. `None` when it
@@ -98,18 +170,52 @@ fn diff_paths(diff: &Value) -> Vec<Option<&str>> {
 }
 
 /// `path` is below `folder`, itself resolved, once its links and `..` are
-/// followed, and in no `.git`.
+/// followed, in no `.git` and in no repository's own folder, and no file
+/// with a second name.
 fn inside(folder: &Path, path: &Path) -> bool {
+    // In `.git`, a hook written there would run later, with nobody asked. By
+    // the name asked for too: a `.git` can be a link to another name.
+    let git = |name: Component| name.as_os_str().eq_ignore_ascii_case(".git");
+    if path.components().any(git) {
+        return false;
+    }
     let Some(real) = resolved(path) else {
         return false;
     };
     let Ok(below) = real.strip_prefix(folder) else {
         return false;
     };
-    let mut names = below.components().peekable();
     // The folder itself is not in it: deleting or moving it takes everything.
-    // In `.git`, a hook written there would run later, with nobody asked.
-    names.peek().is_some() && !names.any(|name| name.as_os_str().eq_ignore_ascii_case(".git"))
+    below.components().next().is_some()
+        && !real.components().any(git)
+        && !in_repository(folder, &real)
+        && !shared(&real)
+}
+
+/// True when `real`, or a folder above it up to `folder`, is a repository's
+/// own folder under any name: one a `.git` links to, a bare one, one that
+/// `git init --separate-git-dir` made. Told as Git tells it: a `HEAD` file
+/// beside `objects` and `refs`.
+fn in_repository(folder: &Path, real: &Path) -> bool {
+    let mut above = real.ancestors().take_while(|at| at.starts_with(folder));
+    above.any(|at| {
+        at.join("HEAD").is_file() && at.join("objects").is_dir() && at.join("refs").is_dir()
+    })
+}
+
+/// True when `real` is a file with a second name (a hard link): a write to
+/// it changes that one too, which can be outside the folder.
+#[cfg(unix)]
+fn shared(real: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    real.metadata()
+        .is_ok_and(|file| file.is_file() && file.nlink() > 1)
+}
+
+// shortcut: std has no link count off Unix, so a hard link passes there; read it once std has one.
+#[cfg(not(unix))]
+fn shared(_: &Path) -> bool {
+    false
 }
 
 /// The real path of an absolute `path` that may not exist yet: its nearest
@@ -145,6 +251,11 @@ mod tests {
     use std::fs;
 
     const E: AutoAllow = AutoAllow::Edits;
+
+    /// As `super::allows`, for a call the agent gave no list for before.
+    fn allows(level: AutoAllow, params: &Value, folder: Option<&Path>) -> bool {
+        super::allows(level, params, folder, &Named::default())
+    }
 
     /// The chat's folder `proj`, with `a.txt` and `sub`, and `proj-other` beside it.
     struct Disk {
@@ -380,6 +491,137 @@ mod tests {
         }
     }
 
+    /// A repository's own folder at `at`: its `HEAD`, `objects` and `refs`.
+    fn git_dir(at: &Path) {
+        for name in ["objects", "refs", "hooks"] {
+            fs::create_dir_all(at.join(name)).unwrap();
+        }
+        fs::write(at.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_folder_that_is_a_link_gets_a_card_under_both_names() {
+        use std::os::unix::fs::symlink;
+        let d = disk();
+        git_dir(&d.proj.join("meta"));
+        symlink("meta", d.proj.join(".git")).unwrap();
+        // Kept beside the tree it belongs to, not above it.
+        git_dir(&d.proj.join("gitdirs/app"));
+        fs::create_dir(d.proj.join("app")).unwrap();
+        symlink("../gitdirs/app", d.proj.join("app/.git")).unwrap();
+        // A link to a folder that is no repository yet: its `.git` name still asks.
+        fs::create_dir_all(d.proj.join("plain")).unwrap();
+        fs::create_dir(d.proj.join("new")).unwrap();
+        symlink("../plain", d.proj.join("new/.git")).unwrap();
+        for path in [
+            "proj/.git/hooks/pre-commit",
+            "proj/.git/config",
+            "proj/meta/hooks/pre-commit",
+            "proj/meta",
+            "proj/app/.git/hooks/pre-commit",
+            "proj/gitdirs/app/hooks/pre-commit",
+            "proj/gitdirs/app/config",
+            "proj/new/.git/hooks/pre-commit",
+        ] {
+            assert!(!d.edits(path), "{path}");
+        }
+        for path in [
+            "proj/sub/meta/hooks/pre-commit",
+            "proj/app/main.rs",
+            "proj/gitdirs/notes.txt",
+            "proj/plain/hooks/pre-commit",
+        ] {
+            assert!(d.edits(path), "{path}");
+        }
+        // The chat's folder is itself in a `.git`, under a link's name.
+        fs::create_dir_all(d.proj.join("sub/.git/hooks")).unwrap();
+        let hooks = d.root.path().join("hooks");
+        symlink(d.proj.join("sub/.git/hooks"), &hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        assert!(!allows(E, &ask("edit", &[&hook]), Some(&hooks)));
+    }
+
+    #[test]
+    fn a_repositorys_folder_gets_a_card_whatever_its_name() {
+        let d = disk();
+        // `git init --separate-git-dir`, and a bare repository.
+        for name in ["store", "mirror.git"] {
+            git_dir(&d.proj.join(name));
+            for path in ["/hooks/pre-commit", "/config", "/objects/pack/x", ""] {
+                assert!(!d.edits(&format!("proj/{name}{path}")), "{name}{path}");
+            }
+        }
+        // A folder with only some of its marks is not one.
+        fs::create_dir_all(d.proj.join("docs/refs")).unwrap();
+        fs::write(d.proj.join("docs/HEAD"), "").unwrap();
+        assert!(d.edits("proj/docs/HEAD"));
+        assert!(d.edits("proj/docs/refs/a.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_another_name_gets_a_card() {
+        let d = disk();
+        fs::write(d.other.join("shared.js"), "").unwrap();
+        fs::hard_link(d.other.join("shared.js"), d.proj.join("shared.js")).unwrap();
+        assert!(!d.edits("proj/shared.js"));
+        assert!(d.edits("proj/a.txt"));
+        assert!(d.edits("proj/sub"), "a folder has several links by itself");
+    }
+
+    #[test]
+    fn a_path_the_call_named_before_counts() {
+        let d = disk();
+        let (file, out) = (d.proj.join("a.txt"), d.other.join("b.txt"));
+        // A request of the call `t` with its places alone, in `session`.
+        let allows = |session: &str, named: &Named| {
+            let mut asks = edit_of(json!({"locations": [{"path": file}]}));
+            asks["sessionId"] = json!(session);
+            super::allows(E, &asks, Some(&d.proj), named)
+        };
+        let diff =
+            |path: &Path| json!({"toolCallId": "t", "content": [{"type": "diff", "path": path}]});
+
+        let mut named = Named::default();
+        named.note(Some("s"), &diff(&file));
+        assert!(allows("s", &named));
+        named.note(Some("s"), &diff(&out));
+        assert!(!allows("s", &named));
+        // The call `t` of another session is another call, and its end too.
+        assert!(allows("other", &named));
+        named.note(
+            Some("other"),
+            &json!({"toolCallId": "t", "status": "completed"}),
+        );
+        assert!(!allows("s", &named));
+        // Empty lists take nothing back; the call's end forgets it.
+        named.note(
+            Some("s"),
+            &json!({"toolCallId": "t", "locations": [], "content": []}),
+        );
+        assert!(!allows("s", &named));
+        named.note(Some("s"), &json!({"toolCallId": "t", "status": "failed"}));
+        assert!(allows("s", &named));
+        // A content chunk carries one item, not a list: text names nothing, a diff its file.
+        let chunk = |content: Value| json!({"sessionUpdate": "tool_call_content_chunk", "toolCallId": "t", "content": content});
+        named.note(
+            Some("s"),
+            &chunk(json!({"type": "content", "content": {"type": "text", "text": "x"}})),
+        );
+        assert!(allows("s", &named));
+        named.note(Some("s"), &chunk(json!({"type": "diff", "path": out})));
+        assert!(!allows("s", &named));
+        named.note(
+            Some("s"),
+            &json!({"toolCallId": "t", "status": "cancelled"}),
+        );
+        assert!(allows("s", &named));
+        // A path it named cannot be read: a card.
+        named.note(Some("s"), &json!({"toolCallId": "t", "locations": [{}]}));
+        assert!(!allows("s", &named));
+    }
+
     #[test]
     fn no_folder_gets_a_card() {
         let d = disk();
@@ -405,27 +647,22 @@ mod tests {
         let d = disk();
         let file = d.proj.join("a.txt");
         let folder = Some(d.proj.as_path());
+        let answer = |level, asks: &Value| answer(level, asks, folder, &Named::default());
         let mut edit = ask("edit", &[&file]);
         edit["options"] = json!([
             {"optionId": "always", "kind": "allow_always"},
             {"optionId": "no", "kind": "reject_once"},
         ]);
-        assert_eq!(
-            answer(AutoAllow::All, &edit, folder).as_deref(),
-            Some("always")
-        );
-        assert_eq!(answer(E, &edit, folder), None);
+        assert_eq!(answer(AutoAllow::All, &edit).as_deref(), Some("always"));
+        assert_eq!(answer(E, &edit), None);
 
         let once = json!({"optionId": "once", "kind": "allow_once"});
         edit["options"].as_array_mut().unwrap().push(once);
-        assert_eq!(
-            answer(AutoAllow::All, &edit, folder).as_deref(),
-            Some("once")
-        );
-        assert_eq!(answer(E, &edit, folder).as_deref(), Some("once"));
-        assert_eq!(answer(AutoAllow::Off, &edit, folder), None);
+        assert_eq!(answer(AutoAllow::All, &edit).as_deref(), Some("once"));
+        assert_eq!(answer(E, &edit).as_deref(), Some("once"));
+        assert_eq!(answer(AutoAllow::Off, &edit), None);
 
         edit["toolCall"]["kind"] = json!("execute");
-        assert_eq!(answer(E, &edit, folder), None);
+        assert_eq!(answer(E, &edit), None);
     }
 }

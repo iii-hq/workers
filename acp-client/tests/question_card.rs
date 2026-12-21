@@ -1108,6 +1108,119 @@ async fn at_edits_a_change_outside_the_chats_folder_gets_the_card() {
     gets_the_card(&s).await;
 }
 
+/// The stored row can name another folder than the one the agent runs in,
+/// after a write that failed: the one it runs in decides.
+#[tokio::test]
+async fn at_edits_the_folder_the_agent_runs_in_decides() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let elsewhere = s.uploads.path().join("a.txt");
+    let asks = change("edit", &[&elsewhere], allow_reject());
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": []}, {"permission": asks}]}));
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    // The end of the turn writes the row once more: after that write.
+    eventually("the turn left the row", || async {
+        s.host.state_value(SESSION_SCOPE, "s1").unwrap()["turn_id"].is_null()
+    })
+    .await;
+    let mut row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    row["cwd"] = json!(s.uploads.path());
+    s.host.set_state_value(SESSION_SCOPE, "s1", row);
+
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    eventually("the card is written", || async {
+        entry(&s, "e_t2_q_t2_1").is_some()
+    })
+    .await;
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    // The same process and session served both turns: nothing set the row's folder again.
+    let opened =
+        |m: &&String| ["session/new", "session/load", "session/resume"].contains(&m.as_str());
+    assert_eq!(
+        s.methods().iter().filter(opened).count(),
+        1,
+        "{:?}",
+        s.methods()
+    );
+}
+
+/// An edit tool call named `c1`, with `lists` as its `locations` and `content`.
+fn edit_call(lists: Value) -> Value {
+    let mut call = json!({"toolCallId": "c1", "kind": "edit", "title": "Edit a.txt"});
+    let lists = lists.as_object().unwrap().clone();
+    call.as_object_mut().unwrap().extend(lists);
+    call
+}
+
+fn diff_of(path: &Path) -> Value {
+    json!([{"type": "diff", "path": path, "oldText": "", "newText": "x"}])
+}
+
+/// The way Codex's adapter asks: the diff with the tool call, then a request
+/// with the places alone.
+#[tokio::test]
+async fn at_edits_a_request_with_the_places_of_a_diff_sent_before_is_allowed() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let mut named = edit_call(json!({"content": diff_of(&inside(&s))}));
+    named["sessionUpdate"] = json!("tool_call");
+    named["status"] = json!("in_progress");
+    let places = edit_call(json!({"locations": [{"path": inside(&s)}]}));
+    let asks = json!({"toolCall": places, "options": allow_reject()});
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": [named], "permission": asks}]}));
+    ask_open_echo(&s.host);
+    allowed(&s, "allow").await;
+}
+
+/// A path an earlier request named for the same call counts for a later one.
+#[tokio::test]
+async fn at_edits_a_path_an_earlier_request_named_counts() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let outside = s.uploads.path().join("a.txt");
+    // A read passes anywhere, and names the path.
+    let mut first = edit_call(json!({"locations": [{"path": outside}]}));
+    first["kind"] = json!("read");
+    let first = json!({"toolCall": first, "options": allow_reject()});
+    let second = edit_call(json!({"content": diff_of(&inside(&s))}));
+    let second = json!({"toolCall": second, "options": allow_reject()});
+    s.agent
+        .rewrite(json!({"prompts": [{"permission": [first, second]}]}));
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t1_q_t1_2").is_some()
+    })
+    .await;
+    assert!(entry(&s, "e_t1_q_t1_1").is_none());
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+/// A request is an update of its tool call: a path the call named before,
+/// in a list the request leaves out, counts too.
+#[tokio::test]
+async fn at_edits_a_path_the_tool_call_named_before_counts() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let outside = s.uploads.path().join("a.txt");
+    let named = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "edit",
+        "title": "Edit two files", "status": "pending",
+        "locations": [{"path": inside(&s)}, {"path": outside}]});
+    let asks = json!({
+        "toolCall": {"toolCallId": "c1", "kind": "edit", "title": "Edit two files",
+            "content": [{"type": "diff", "path": inside(&s), "oldText": "", "newText": "x"}]},
+        "options": allow_reject(),
+    });
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": [named], "permission": asks}]}));
+    ask_open_echo(&s.host);
+    gets_the_card(&s).await;
+}
+
 #[tokio::test]
 async fn only_true_answers_with_allow_always() {
     let always = || {

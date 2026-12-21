@@ -162,7 +162,10 @@ fn view(
         "options": options,
         "chosen": !record.values.is_empty() || !record.picks.is_empty(),
         "asks": !record.picks.is_empty(),
-        "auto_allow": auto_allow.to_json(),
+        // A boolean, which an older ADE reads: true for a level that allows
+        // any request alone, so it never shows that level as asking for each.
+        "auto_allow": auto_allow != AutoAllow::Off,
+        "auto_allow_level": auto_allow.to_json(),
     })
 }
 

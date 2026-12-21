@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use crate::allow::Named;
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
@@ -393,6 +394,9 @@ pub(crate) struct Live {
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.
     pub(crate) between: Between,
+    /// What its running tool calls named, which a permission request may
+    /// leave out.
+    pub(crate) named: Named,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
