@@ -391,6 +391,10 @@ fn resolved_line(req: &WithdrawRequest) -> String {
     if here && matches!(req.outcome.as_str(), "approved" | "denied") {
         return format!("{outcome} by you");
     }
+    // The control plane sends no place when nobody answered (the item closed on its own).
+    if req.resolved_in.trim().is_empty() {
+        return outcome.to_string();
+    }
     format!("{outcome} on {}", place_text(&req.resolved_in))
 }
 
@@ -448,23 +452,41 @@ async fn say(deps: &Deps, chat_id: i64, text: &str) {
 
 /// Calls `channels::reply`. `None` when the control plane applied the answer,
 /// else what to tell the person: it never names the item.
-async fn refusal(deps: &Deps, reply: &ChannelReply) -> Option<String> {
+async fn refusal(deps: &Deps, reply: &ChannelReply) -> Answered {
     match channel::reply(&deps.iii, reply).await {
-        Ok(answer) if answer.result == "applied" => None,
-        Ok(answer) => Some(
-            match answer.reason.as_deref() {
-                Some("unknown_item" | "item_closed") => "That one is already closed.",
-                Some("invalid_input") => "That option does not exist.",
-                Some("action_not_allowed") => "That answer is not available for this item.",
-                _ => "That did not go through. Try again.",
-            }
-            .to_string(),
-        ),
+        Ok(answer) if answer.result == "applied" => Answered::Applied,
+        Ok(answer) => refusal_of(answer.reason.as_deref()),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            Some("That did not go through. Try again.".to_string())
+            Answered::Say("That did not go through. Try again.".to_string())
         }
     }
+}
+
+/// What the person is told about an answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Answered {
+    Applied,
+    /// The item belongs to another machine (the same app serves several):
+    /// nobody here answers it.
+    Silent,
+    Say(String),
+}
+
+/// What a refusal's reason becomes. An `unknown_item` is another machine's
+/// item: no word, only a debug line.
+fn refusal_of(reason: Option<&str>) -> Answered {
+    let text = match reason {
+        Some("unknown_item") => {
+            tracing::debug!("channels::reply: the item is another machine's; staying silent");
+            return Answered::Silent;
+        }
+        Some("item_closed") => "That one is already closed.",
+        Some("invalid_input") => "That option does not exist.",
+        Some("action_not_allowed") => "That answer is not available for this item.",
+        _ => "That did not go through. Try again.",
+    };
+    Answered::Say(text.to_string())
 }
 
 /// How the chat shows to the person: the title of a group, else `@name`.
@@ -527,8 +549,8 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
             label: Some(label_of(from)),
         },
     };
-    if let Some(refusal) = refusal(deps, &reply).await {
-        say(deps, chat_id, &refusal).await;
+    if let Answered::Say(text) = refusal(deps, &reply).await {
+        say(deps, chat_id, &text).await;
     }
     true
 }
@@ -618,8 +640,12 @@ pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
         },
     };
     match refusal(deps, &reply).await {
-        None => answer("Sent".to_string()).await,
-        Some(text) => answer(text).await,
+        Answered::Applied => answer("Sent".to_string()).await,
+        Answered::Say(text) => answer(text).await,
+        // Another machine's item: the spinner stops, with no word.
+        Answered::Silent => {
+            let _ = telegram::answer_callback_query(deps, &cb.id, None).await;
+        }
     }
 }
 
@@ -728,6 +754,29 @@ mod tests {
         assert!(!identity_proven(&cfg));
         cfg.updates = webhook(Some("s"));
         assert!(identity_proven(&cfg));
+    }
+
+    #[test]
+    fn another_machines_item_is_met_with_silence_and_a_closed_one_is_said() {
+        assert_eq!(refusal_of(Some("unknown_item")), Answered::Silent);
+        assert_eq!(
+            refusal_of(Some("item_closed")),
+            Answered::Say("That one is already closed.".into())
+        );
+    }
+
+    #[test]
+    fn an_item_that_closed_on_its_own_says_only_closed() {
+        let line = |outcome: &str, place: &str| {
+            resolved_line(&WithdrawRequest {
+                item_ref: "r_1".into(),
+                outcome: outcome.into(),
+                resolved_in: place.into(),
+                answer: None,
+            })
+        };
+        assert_eq!(line("resolved", ""), "Closed");
+        assert_eq!(line("dismissed", ""), "Dismissed");
     }
 
     #[test]

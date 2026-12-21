@@ -382,6 +382,10 @@ fn resolved_line(req: &WithdrawRequest) -> String {
     if here && matches!(req.outcome.as_str(), "approved" | "denied") {
         return format!("{outcome} by you");
     }
+    // The control plane sends no place when nobody answered (the item closed on its own).
+    if req.resolved_in.trim().is_empty() {
+        return outcome.to_string();
+    }
     format!("{outcome} on {}", place_text(&req.resolved_in))
 }
 
@@ -674,31 +678,49 @@ pub async fn on_thread_reply(
             label: Some(label_of(deps, user).await),
         },
     };
-    if let Some(refusal) = refusal(deps, &reply).await {
-        say(deps, channel, Some(thread), &refusal).await;
+    if let Answered::Say(text) = refusal(deps, &reply).await {
+        say(deps, channel, Some(thread), &text).await;
     }
     true
 }
 
 /// Calls `channels::reply`. `None` when the control plane applied the answer,
 /// else what to tell the person: it never names the item.
-async fn refusal(deps: &Deps, reply: &ChannelReply) -> Option<String> {
+async fn refusal(deps: &Deps, reply: &ChannelReply) -> Answered {
     match channel::reply(&deps.iii, reply).await {
-        Ok(answer) if answer.result == "applied" => None,
-        Ok(answer) => Some(
-            match answer.reason.as_deref() {
-                Some("unknown_item" | "item_closed") => "That one is already closed.",
-                Some("invalid_input") => "That option does not exist.",
-                Some("action_not_allowed") => "That answer is not available for this item.",
-                _ => "That did not go through. Try again.",
-            }
-            .to_string(),
-        ),
+        Ok(answer) if answer.result == "applied" => Answered::Applied,
+        Ok(answer) => refusal_of(answer.reason.as_deref()),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            Some("That did not go through. Try again.".to_string())
+            Answered::Say("That did not go through. Try again.".to_string())
         }
     }
+}
+
+/// What the person is told about an answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Answered {
+    Applied,
+    /// The item belongs to another machine (the same app serves several):
+    /// nobody here answers it.
+    Silent,
+    Say(String),
+}
+
+/// What a refusal's reason becomes. An `unknown_item` is another machine's
+/// item: no word, only a debug line.
+fn refusal_of(reason: Option<&str>) -> Answered {
+    let text = match reason {
+        Some("unknown_item") => {
+            tracing::debug!("channels::reply: the item is another machine's; staying silent");
+            return Answered::Silent;
+        }
+        Some("item_closed") => "That one is already closed.",
+        Some("invalid_input") => "That option does not exist.",
+        Some("action_not_allowed") => "That answer is not available for this item.",
+        _ => "That did not go through. Try again.",
+    };
+    Answered::Say(text.to_string())
 }
 
 /// Whether a block action belongs to this channel's buttons.
@@ -709,17 +731,36 @@ pub fn is_channel_action(action_id: &str) -> bool {
 /// A click on an item's button. The identity is the payload's own user and team,
 /// which Slack signed (HMAC) or sent over Socket Mode.
 pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str, item_ref: &str) {
+    let label = match payload.user.as_ref() {
+        Some(user) => Some(label_of(deps, &user.id).await),
+        None => None,
+    };
+    let Some(reply) = click_reply(payload, action_id, item_ref, label) else {
+        return;
+    };
+    if let Answered::Say(text) = refusal(deps, &reply).await {
+        ephemeral(deps, payload, &text).await;
+    }
+}
+
+/// What a click says to the control plane, `None` for a button this channel
+/// did not make.
+fn click_reply(
+    payload: &InteractionPayload,
+    action_id: &str,
+    item_ref: &str,
+    label: Option<String>,
+) -> Option<ChannelReply> {
     let (action, option_index) = match action_id {
         "iii_approve" => ("approve", None),
         "iii_deny" => ("deny", None),
         "iii_dismiss" => ("dismiss", None),
-        other => match other
-            .strip_prefix("iii_option_")
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            Some(index) => ("answer", Some(index)),
-            None => return,
-        },
+        other => {
+            let index = other
+                .strip_prefix("iii_option_")
+                .and_then(|n| n.parse::<usize>().ok())?;
+            ("answer", Some(index))
+        }
     };
     let input = option_index.map(|index| ReplyInput {
         option: None,
@@ -727,11 +768,7 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
         text: None,
     });
     let sender = click_sender(payload);
-    let label = match payload.user.as_ref() {
-        Some(user) => Some(label_of(deps, &user.id).await),
-        None => None,
-    };
-    let reply = ChannelReply {
+    Some(ChannelReply {
         channel: CHANNEL.to_string(),
         item_ref: item_ref.to_string(),
         action_id: action.to_string(),
@@ -741,10 +778,7 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
             id: sender.unwrap_or_default(),
             label,
         },
-    };
-    if let Some(refusal) = refusal(deps, &reply).await {
-        ephemeral(deps, payload, &refusal).await;
-    }
+    })
 }
 
 #[cfg(test)]
@@ -873,6 +907,65 @@ mod tests {
         assert_eq!(line("answered", "console", None), "Answered on the Console");
         assert_eq!(line("approved", "iii_cloud", None), "Approved on iii cloud");
         assert_eq!(line("answered", "whatsapp", None), "Answered on Whatsapp");
+    }
+
+    #[test]
+    fn an_option_button_the_worker_made_comes_back_as_an_answer_by_its_place() {
+        let mut asked = item("question");
+        asked.question = Some(ChannelQuestion {
+            text: "Which environment?".into(),
+            options: vec!["Staging".into(), "Production".into()],
+            multiple: false,
+        });
+        asked.actions = vec![action("answer", "Answer"), action("dismiss", "Dismiss")];
+        let (_, _, blocks) = compose(&asked);
+        let buttons = blocks.iter().find(|b| b["type"] == "actions").unwrap()["elements"].clone();
+        let production = &buttons[1];
+        assert_eq!(production["action_id"], "iii_option_1");
+        let payload: InteractionPayload = serde_json::from_value(json!({
+            "type": "block_actions",
+            "team": { "id": "T1", "domain": "demo" },
+            "user": { "id": "U1", "team_id": "T1", "username": "ada" },
+            "channel": { "id": "C1", "name": "avisos" },
+            "message": { "ts": "1.2" },
+            "actions": [{ "type": "button", "action_id": production["action_id"],
+                          "block_id": "b", "value": production["value"] }],
+        }))
+        .unwrap();
+        let clicked = &payload.actions[0];
+        assert!(is_channel_action(&clicked.action_id));
+        let reply = click_reply(
+            &payload,
+            &clicked.action_id,
+            clicked.value.as_deref().unwrap(),
+            Some("@ada".into()),
+        )
+        .unwrap();
+        assert_eq!(reply.action_id, "answer");
+        assert_eq!(reply.item_ref, "r_1");
+        assert_eq!(reply.input.unwrap().option_index, Some(1));
+        assert_eq!(reply.sender.id, "T1:U1");
+    }
+
+    #[test]
+    fn another_machines_item_is_met_with_silence_and_a_closed_one_is_said() {
+        assert_eq!(refusal_of(Some("unknown_item")), Answered::Silent);
+        assert_eq!(
+            refusal_of(Some("item_closed")),
+            Answered::Say("That one is already closed.".into())
+        );
+        assert_eq!(
+            refusal_of(Some("invalid_input")),
+            Answered::Say("That option does not exist.".into())
+        );
+    }
+
+    #[test]
+    fn an_item_that_closed_on_its_own_says_only_closed() {
+        let line = |o, p, a| resolved_line(&withdraw_of(o, p, a));
+        assert_eq!(line("dismissed", "", None), "Dismissed");
+        assert_eq!(line("resolved", "", None), "Closed");
+        assert_eq!(line("closed", "  ", None), "Closed");
     }
 
     #[test]
