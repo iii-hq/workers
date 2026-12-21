@@ -786,13 +786,13 @@ pub struct ClaudeLogin {
     /// The account signing in.
     pub account: String,
     pub state: LoginState,
-    /// With `done`: the account the sign-in landed on, `account` or, on
+    /// With `done`: the account that has the sign-in, `account` or, on
     /// `~/.claude`, another one the person signed in to (it is the global
     /// one now). A switch made since doesn't change it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_on: Option<String>,
-    /// With `failed`: someone did sign in, on `~/.claude`, and nothing
-    /// tells yet as which account (see `error`).
+    /// With `failed`: someone did sign in, and nothing tells yet as which
+    /// account (see `error`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
     /// The sign-in page to open on any device: it shows the code to paste.

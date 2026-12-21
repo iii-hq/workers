@@ -667,6 +667,43 @@ async fn an_entry_names_the_account_it_landed_on() {
     std::fs::remove_file(&journal).unwrap();
 }
 
+/// A sign-in in an account's own folder is that account's only while it is
+/// where the account signs in: another worker may have changed the list.
+#[tokio::test]
+async fn a_folder_that_is_no_longer_its_accounts_tells_nothing() {
+    let w = world("moved", &["personal", "side-project"]).await;
+    let list = w.paths.root.join("accounts.json");
+    let before = std::fs::read_to_string(&list).unwrap();
+    for change in ["gone", "default"] {
+        let started = w.start("personal", None).await;
+        let mut accounts: serde_json::Value = serde_json::from_str(&before).unwrap();
+        match change {
+            "gone" => accounts["accounts"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|account| account["id"] != "personal"),
+            _ => accounts["global"] = "personal".into(),
+        }
+        std::fs::write(&list, accounts.to_string()).unwrap();
+        let error = w
+            .code(&started.login_id, "demo-ok#demo-state")
+            .await
+            .unwrap_err();
+        assert_eq!(error["code"], "failed", "{change}: {error}");
+        let entry = w.login(&started.login_id).await.unwrap();
+        assert_eq!(entry.state, LoginState::Failed);
+        assert_eq!((entry.landed_on, entry.unreadable), (None, true));
+        std::fs::write(&list, &before).unwrap();
+    }
+    // Whoever signed in, the account has it.
+    let started = w.start("personal", None).await;
+    w.code(&started.login_id, "demo-ok:side-project#demo-state")
+        .await
+        .unwrap();
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!(entry.landed_on.as_deref(), Some("personal"));
+}
+
 /// The link works for its time only; then Claude Code is stopped.
 #[tokio::test]
 async fn a_link_expires() {

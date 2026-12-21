@@ -394,7 +394,8 @@ enum Landed {
     /// With `done`, on this account (on the slot, the global account once a
     /// sign-in to another one was taken in, G6).
     On(String),
-    /// With `failed`, on the slot, which the worker can't take in yet.
+    /// With `failed`, on the slot, which the worker can't take in yet, or
+    /// in a folder no longer its account's.
     Untold,
 }
 
@@ -1639,7 +1640,9 @@ async fn settle(login: &Login, accounts: &Arc<Accounts>, status: Option<i32>) {
 /// The account a sign-in Claude Code reported landed on, once it is where
 /// it should be: a sign-in other than the one there before the login
 /// ([`Plan::before`]: one Claude Code said it saved and didn't is no
-/// proof), on the account's folder, or on the slot taken in by the worker
+/// proof), on the account's folder (the account's, whoever it was that
+/// signed in, while the folder is where it signs in), or on the slot taken
+/// in by the worker
 /// (a sign-in to another account makes that one global, G6: here rather
 /// than at the next tick). Looked for a few times, a second apart: a store
 /// (the Keychain) may show a sign-in a moment late. Whoever signed in
@@ -1665,6 +1668,20 @@ async fn signed_in_as(
         };
         landed = mark.is_some() && mark != login.before;
         if landed && !login.on_slot {
+            // Another worker, or someone, may have changed the accounts.
+            let still_its = {
+                let _gate = accounts.gate().await;
+                let registry = accounts.registry();
+                registry.has(&login.account)
+                    && Accounts::place_of(&registry, &login.account) == place
+            };
+            if !still_its {
+                let error = login_error(
+                    "failed",
+                    "Signed in, but the account was taken off the list or became the default one meanwhile; look at the accounts again.",
+                );
+                return Err((error, Landed::Untold));
+            }
             accounts.reread_credentials(&login.account);
             accounts
                 .load_accounts_now(vec![login.account.clone()])
