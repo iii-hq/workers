@@ -411,6 +411,12 @@ pub async fn maintenance(ctx: &Arc<Ctx>, hourly: bool) {
     crate::attention::expire_approvals(ctx).await;
     scan_orphans(ctx).await;
     let now = now_ms();
+    // What ended activities still ask: nobody can answer it any more (D-23).
+    let closed = ctx
+        .store
+        .with_tx(|c| ingest::close_asks_of_ended(c, now))
+        .unwrap_or_default();
+    ctx.send(closed).await;
     let grace = i64::from(
         crate::config::current(&ctx.policy)
             .leases

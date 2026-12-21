@@ -185,6 +185,55 @@ async fn a_provider_that_comes_back_as_a_new_instance_replaces_what_it_had() {
     );
 }
 
+/// D-23: a wait left open by an activity that had already ended (from before
+/// an end closed what it asked) closes when the control plane comes back,
+/// while a live activity's wait stays.
+#[tokio::test]
+async fn a_restart_closes_what_an_activity_that_already_ended_still_asks() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "fake-worker").await;
+    let fake = FakeProvider::start(&client, "fake", 2);
+    let data = tempfile::tempdir().unwrap();
+    let mut plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let ids = fake.external_ids();
+    fake.finish(&ids[0]).await;
+    until(10, || async {
+        let all = list(&caller, "fake", "all").await;
+        all.iter()
+            .any(|r| {
+                r["id"] == id_of("fake", &ids[0]).as_str() && r["observed_state"] == "completed"
+            })
+            .then_some(())
+    })
+    .await
+    .expect("the first one ended");
+    let left = wait_of(&id_of("fake", &ids[0]));
+    let live = wait_of(&id_of("fake", &ids[1]));
+    fake.runtime().emit_attention_set(left.clone()).await;
+    fake.runtime().emit_attention_set(live.clone()).await;
+    until(10, || async {
+        (item_state(&caller, &left.id).await == "open"
+            && item_state(&caller, &live.id).await == "open")
+            .then_some(())
+    })
+    .await
+    .expect("both waits are in Needs you");
+
+    plane.kill();
+    plane.restart();
+    wait_ready(&caller).await;
+    until(10, || async {
+        (item_state(&caller, &left.id).await == "resolved").then_some(())
+    })
+    .await
+    .expect("nobody can answer an activity that ended: its wait closed");
+    assert_eq!(item_state(&caller, &live.id).await, "open");
+}
+
 /// Overhead targets (§9.3): idle CPU < 1 %, RSS < 100 MB with 100 activities,
 /// list p95 < 100 ms, event to get p95 < 500 ms, recovery of 1000 < 5 s.
 /// Slow to run; `cargo test --test recovery -- --ignored --nocapture`.

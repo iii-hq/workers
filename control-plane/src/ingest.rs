@@ -496,6 +496,36 @@ pub fn close_asks_of(
     Ok(emits)
 }
 
+/// How old an ask must be before the sweep closes it for an activity that is
+/// not known: its activity may still be on its way (A21 a).
+pub const ASK_SWEEP_GRACE_MS: i64 = 60_000;
+
+/// Closes what activities that ended, or that are gone, still ask: the sweep
+/// behind [`close_asks_of`], which only runs when an activity ends. An ask that
+/// was open when its activity ended before that rule, or whose activity no
+/// longer exists, stayed open forever, and its provider refused every answer
+/// (D-23, A21 a).
+pub fn close_asks_of_ended(
+    conn: &Connection,
+    now: i64,
+) -> std::result::Result<Vec<Emit>, rusqlite::Error> {
+    let mut statement = conn.prepare(
+        "SELECT DISTINCT t.activity_id FROM attention t LEFT JOIN activities a ON a.id = t.activity_id
+         WHERE t.state = 'open' AND t.source != 'control-plane' AND t.activity_id IS NOT NULL
+           AND t.kind IN ('approval', 'question', 'action_required')
+           AND (a.observed_state IN ('stopped','completed','failed')
+                OR (a.id IS NULL AND t.created_at < ?1))",
+    )?;
+    let ended: Vec<String> = statement
+        .query_map([now - ASK_SWEEP_GRACE_MS], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut emits = Vec::new();
+    for activity_id in ended {
+        emits.extend(close_asks_of(conn, &activity_id, now)?);
+    }
+    Ok(emits)
+}
+
 /// Closes the open attention items of `source` that a complete snapshot did
 /// not list (a clear the control plane never got). Items written after the
 /// snapshot began (`cp_rev` above `started_rev`) are newer than it and stay.
@@ -822,6 +852,116 @@ mod tests {
                     .unwrap_or_default())
             })
             .unwrap()
+    }
+
+    fn ask(id: &str, activity_id: &str, created_at: i64) -> AttentionRecord {
+        AttentionRecord {
+            id: id.into(),
+            activity_id: Some(activity_id.into()),
+            project_id: None,
+            source: "shell".into(),
+            kind: "question".into(),
+            severity: iii_activity::AttentionSeverity::Warning,
+            title: "Which one?".into(),
+            description: String::new(),
+            subject: None,
+            actions: vec![],
+            state: iii_activity::AttentionState::Open,
+            created_at,
+            resolved_at: None,
+            resolved_by: None,
+        }
+    }
+
+    fn asked(instance: &str, seq: u64, item: AttentionRecord) -> ProviderEvent {
+        ProviderEvent {
+            instance_id: instance.into(),
+            instance_started_at: 10,
+            seq,
+            at: 0,
+            op: EventOp::AttentionSet,
+            activity: None,
+            attention: Some(item),
+            attention_id: None,
+        }
+    }
+
+    fn item_state(store: &Store, id: &str) -> (String, Option<String>) {
+        store
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT state, resolved_by FROM attention WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap()
+    }
+
+    /// D-23: asks that stayed open after their activity ended (it ended before
+    /// the end closed them) or went away close in the sweep; a live activity's
+    /// and a new one's whose activity may still come stay.
+    #[test]
+    fn the_sweep_closes_what_ended_or_gone_activities_still_ask() {
+        let store = store_with_provider();
+        let mut ended = job("ended");
+        apply_event(
+            &store,
+            "default",
+            "shell",
+            &event("i1", 10, 1, ended.clone()),
+            1,
+        )
+        .unwrap();
+        ended.observed_state = ObservedState::Completed;
+        apply_event(
+            &store,
+            "default",
+            "shell",
+            &event("i1", 10, 2, ended.clone()),
+            2,
+        )
+        .unwrap();
+        apply_event(
+            &store,
+            "default",
+            "shell",
+            &event("i1", 10, 3, job("alive")),
+            3,
+        )
+        .unwrap();
+        let asks = [
+            ask("q-ended", &ended.id, 1_000),
+            ask("q-alive", &job("alive").id, 1_000),
+            ask("q-gone", &job("gone").id, 1_000),
+            ask("q-soon", &job("soon").id, 100_000),
+        ];
+        for (seq, item) in (4..).zip(asks) {
+            apply_event(&store, "default", "shell", &asked("i1", seq, item), 4).unwrap();
+        }
+        assert_eq!(
+            item_state(&store, "q-ended").0,
+            "open",
+            "it came after the end"
+        );
+
+        let now = 120_000;
+        let closed = store.with_tx(|c| close_asks_of_ended(c, now)).unwrap();
+        assert_eq!(closed.len(), 2);
+        for id in ["q-ended", "q-gone"] {
+            let (state, by) = item_state(&store, id);
+            assert_eq!(state, "resolved", "{id}");
+            let by: Value = serde_json::from_str(&by.unwrap()).unwrap();
+            assert_eq!(by, json!({ "type": "system", "reason": "activity_ended" }));
+        }
+        assert_eq!(item_state(&store, "q-alive").0, "open");
+        assert_eq!(
+            item_state(&store, "q-soon").0,
+            "open",
+            "its activity may still come"
+        );
+        let again = store.with_tx(|c| close_asks_of_ended(c, now)).unwrap();
+        assert!(again.is_empty());
     }
 
     #[test]
