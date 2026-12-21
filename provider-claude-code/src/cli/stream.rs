@@ -152,7 +152,7 @@ impl Worker {
         let model = model
             .and_then(crate::cli::catalog::model_id)
             .or(launch_model)
-            .unwrap_or_else(|| "claude-opus-5-5".into());
+            .unwrap_or_else(|| "claude-opus-5-6".into());
         let size = crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
         self.call_void(
             "harness::turn::report",
