@@ -196,6 +196,15 @@ impl CreateRequest {
 }
 
 impl UpdateRequest {
+    /// Whether what the schedule calls after it has an authority of its own,
+    /// or the one it had.
+    fn answers(&self) -> bool {
+        match &self.authority {
+            None => self.target.is_none(),
+            Some(sent) => sent.is_some(),
+        }
+    }
+
     /// The change it asks the keeper for.
     pub fn wanted(self, session: Option<String>) -> Wanted {
         Wanted {
@@ -491,15 +500,30 @@ fn checked_agent(metadata: Option<&Value>) -> Result<Option<String>, Error> {
     if session.is_null() {
         return Ok(None);
     }
-    if stamp(CHECKED_STAMP) != &Value::Bool(true) {
-        return Err(refused(
-            definition::codes::HARNESS_OUTDATED,
-            "the harness worker on this engine does not check what an agent's schedules call, so \
-             an agent cannot make, change or run one: update the harness worker. Nothing was \
-             changed",
-        ));
+    match session.as_str() {
+        Some(session) if stamp(CHECKED_STAMP) == &Value::Bool(true) => {
+            Ok(Some(session.to_string()))
+        }
+        _ => Err(unchecked()),
     }
-    Ok(session.as_str().map(str::to_string))
+}
+
+fn unchecked() -> Error {
+    refused(
+        definition::codes::HARNESS_OUTDATED,
+        "the harness worker on this engine does not check what an agent's schedules call, so \
+         an agent cannot make, change or run one: update the harness worker. Nothing was \
+         changed",
+    )
+}
+
+/// A call of an agent's that chooses what runs says what it runs under
+/// (`answers`): the harness writes that on each one it checks.
+fn refuse_unanswered(agent: Option<&str>, answers: bool) -> Result<(), Error> {
+    match agent {
+        Some(_) if !answers => Err(unchecked()),
+        _ => Ok(()),
+    }
 }
 
 fn calling_agent() -> Result<Option<String>, Error> {
@@ -565,6 +589,7 @@ impl Manager {
 
     async fn create(&self, request: CreateRequest) -> Result<ScheduleResponse, Error> {
         let session = calling_agent()?;
+        refuse_unanswered(session.as_deref(), request.authority.is_some())?;
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let id = request.id.clone();
@@ -575,6 +600,7 @@ impl Manager {
 
     async fn update(&self, request: UpdateRequest) -> Result<ScheduleResponse, Error> {
         let session = calling_agent()?;
+        refuse_unanswered(session.as_deref(), request.answers())?;
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let (id, revision) = (request.id.clone(), request.revision);
@@ -727,7 +753,8 @@ pub fn register(
             }
         ),
         serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: RunRequest| {
-            calling_agent()?;
+            let agent = calling_agent()?;
+            refuse_unanswered(agent.as_deref(), request.authority.is_some())?;
             refuse_unknown(&request.unknown)?;
             let started = manager
                 .keeper
@@ -807,6 +834,32 @@ mod tests {
             assert!(refused.contains("update the harness worker"), "{refused}");
         }
         assert!(of(json!({ "__harness_session": "s-1" })).is_err());
+        let nameless = json!({ "__harness_session": 1, "__harness_schedule_checked": true });
+        assert!(of(nameless).is_err());
+    }
+
+    #[test]
+    fn an_agents_choice_of_what_runs_carries_its_authority() {
+        let update = |more: Value| {
+            let mut request = json!({ "id": "s1" });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<UpdateRequest>(request)
+                .unwrap()
+                .answers()
+        };
+        let target = json!({ "function_id": "acme::sync" });
+        let grant = json!({ "via": "harness", "grant": "g" });
+        assert!(update(json!({ "name": "Sync" })));
+        assert!(update(json!({ "target": target, "authority": grant })));
+        assert!(!update(json!({ "target": target })));
+        assert!(!update(json!({ "target": target, "authority": null })));
+        assert!(!update(json!({ "authority": null })));
+        assert!(refuse_unanswered(Some("s-1"), true).is_ok());
+        assert!(refuse_unanswered(Some("s-1"), false).is_err());
+        assert!(refuse_unanswered(None, false).is_ok(), "a person's");
     }
 
     #[test]

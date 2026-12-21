@@ -197,7 +197,7 @@ iii call cron::schedules::create --json '{
 | `INVALID_SCHEDULE` | Another field is missing, unknown, of the wrong type, too large (64 KB in all) or out of range, or the request is not an object. The message says which. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
 | `BROKEN_SCHEDULE` | What State has for it is not a schedule this worker can run. `get` and `list` say why, and it can only be deleted. |
-| `HARNESS_OUTDATED` | An agent's `create`, `update`, `resume` or `run` came from a harness that does not check schedules. Nothing was changed. |
+| `HARNESS_OUTDATED` | An agent's `create`, `update`, `resume` or `run` came from a harness that does not check schedules, or without the `authority` it needs. Nothing was changed. |
 | `INVALID_CRON_EXPRESSION`, `INVALID_TIMEZONE` | As for `preview`; `viewer_timezone` too. |
 
 Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is checked whole before anything is written, and once it is written the answer is the schedule, or `OUTCOME_UNKNOWN`.
@@ -307,8 +307,10 @@ a schedule without an authority can start an agent.
 The harness marks the calls it makes for an agent with `__harness_session` in
 their metadata, and the ones it checked with `__harness_schedule_checked: true`
 too. For a call with the first, `create`, `update`, `resume` and `run` need the
-second, or answer `HARNESS_OUTDATED` and change nothing. An app, the CLI or
-another worker calls without either.
+second, or answer `HARNESS_OUTDATED` and change nothing. So do a `create`, an
+`update` with a `target` and a `run` that carry no `authority`, and an `update`
+that drops one: what an agent chooses to run answers to a grant. An app, the CLI
+or another worker calls without either mark.
 
 **What an agent reads.** With `__harness_session`, every answer about a schedule
 whose `owner.session_id` is not that chat has `redacted: true` and only these

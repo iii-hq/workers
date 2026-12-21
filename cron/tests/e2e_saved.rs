@@ -974,14 +974,27 @@ async fn an_agents_change_needs_the_harnesss_check() {
         let refused = call_stamped(&harness, &function_id, payload, stamps).await;
         refused_with(refused, "HARNESS_OUTDATED");
     }
+    // Checked, but with nothing that its runs would answer to.
+    let checked = json!({ "__harness_session": "s-1", "__harness_schedule_checked": true });
+    let other = json!({ "function_id": SYNC, "input": { "full": false } });
+    let unanswered = [
+        ("create", schedule("0 0 9 * * *")),
+        ("update", json!({ "id": theirs, "target": other })),
+        ("update", json!({ "id": theirs, "authority": null })),
+        ("run", by_id.clone()),
+    ];
+    for (what, payload) in unanswered {
+        let function_id = format!("cron::schedules::{what}");
+        let refused = call_stamped(&harness, &function_id, payload, checked.clone()).await;
+        refused_with(refused, "HARNESS_OUTDATED");
+    }
     let after = call(&harness, "cron::schedules::list", json!({}))
         .await
         .expect("list");
     assert_eq!(before["schedules"], after["schedules"]);
     assert_eq!(count(&calls), 0);
 
-    // Checked, they are made; whose it is comes from the stamp.
-    let checked = json!({ "__harness_session": "s-1", "__harness_schedule_checked": true });
+    // With it they are made; whose it is comes from the stamp.
     for (what, mut payload) in asked {
         if what != "resume" {
             payload["authority"] =
@@ -1041,7 +1054,10 @@ async fn an_agent_reads_of_others_when_and_how_it_went_only() {
         ("schedules::skip", json!({ "id": id, "scheduled_at": next })),
         ("schedules::pause", json!({ "id": id })),
         ("schedules::resume", json!({ "id": id })),
-        ("schedules::run", json!({ "id": id })),
+        (
+            "schedules::run",
+            json!({ "id": id, "authority": { "via": "harness", "grant": "g-run" } }),
+        ),
     ];
     for (what, payload) in asked {
         let function_id = format!("cron::{what}");
