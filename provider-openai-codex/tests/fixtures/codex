@@ -1,0 +1,70 @@
+#!/bin/sh
+# A stand-in for the Codex CLI: `codex login --device-auth` with the words of
+# Codex 0.159.0. Nothing here reaches OpenAI.
+#
+# It signs in once $CODEX_HOME/approved is there, and writes it as auth.json.
+# `codex app-server` renews with $CODEX_HOME/renewed. The file `play` beside it
+# is how it behaves; `calls` says how it was run, `renewals` how often it was
+# asked to renew. While it `hangs` it renews nothing; `late` it does so that
+# many seconds after its input ended.
+
+here=$(dirname "$0")
+home=${CODEX_HOME:-$HOME/.codex}
+printf '%s\n' "$home" "$@" >"$here/calls"
+play=$(cat "$here/play" 2>/dev/null)
+
+if [ "$1" = app-server ]; then
+    while read -r line; do
+        case "$line" in
+        *'"method":"initialize"'*) printf '{"id":1,"result":{}}\n' ;;
+        *'"method":"account/read","params":{"refreshToken":true}'*)
+            printf x >>"$here/renewals"
+            case "$play" in hangs | late*) continue ;; esac
+            [ -e "$home/renewed" ] && mv "$home/renewed" "$home/auth.json"
+            printf '{"method":"account/updated","params":{}}\n{"id":2,"result":{"account":null}}\n'
+            ;;
+        esac
+    done
+    case "$play" in
+    late*) sleep "${play#late}" && mv "$home/renewed" "$home/auth.json" ;;
+    esac
+    exit 0
+fi
+
+if [ "$play" = old ]; then
+    printf "error: unexpected argument '--device-auth' found\n\nUsage: codex login [OPTIONS]\n\nFor more information, try '--help'.\n" >&2
+    exit 2
+fi
+
+printf '\n\nWelcome to Codex [v\033[90m0.159.0\033[0m]\n\n\033[90mOpenAI'"'"'s command-line coding agent\033[0m\n\n'
+case "$play" in
+off)
+    printf 'Error logging in with device code: device code login is not enabled for this Codex server. Use the browser login or verify the server URL.\n' >&2
+    exit 1
+    ;;
+odd)
+    printf 'Error logging in with device code: the workspace is on hold, see https://example.test/hold?ticket=T-123\n' >&2
+    exit 1
+    ;;
+offline)
+    printf 'Error logging in with device code: error sending request for url (https://auth.openai.com/api/accounts/deviceauth/usercode)\n' >&2
+    exit 1
+    ;;
+esac
+printf '\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n\n\n'
+printf '1. Open this link in your browser and sign in to your account\n\n   \033[94mhttps://auth.openai.com/codex/device\033[0m\n\n\n\n'
+printf '2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n\n   \033[94mWXYZ-12345\033[0m\n\n\n\n'
+printf '\033[90mContinue only if you started this login in Codex. If a website or another person gave you this code, cancel.\033[0m\n\n\n\n'
+if [ "$play" = refused ]; then
+    printf 'Error logging in with device code: device auth failed with status 403 Forbidden\n' >&2
+    exit 1
+fi
+# Nobody waits for longer than a minute.
+left=600
+while [ ! -e "$home/approved" ]; do
+    [ "$left" -gt 0 ] || exit 1
+    left=$((left - 1))
+    sleep 0.1
+done
+mv "$home/approved" "$home/auth.json"
+printf 'Successfully logged in\n' >&2

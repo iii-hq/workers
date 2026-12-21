@@ -1102,6 +1102,21 @@ fn kill(pid: i32) {
 }
 
 #[tokio::test]
+async fn what_a_cli_leaves_when_it_is_done_goes_too() {
+    let demo = demo_with(clocks(), "stubborn");
+    let sign_in = demo.start(request(Shape::DeviceCode)).await;
+    let left = pids(&demo.folder(&sign_in.account)).await;
+    demo.approve(&sign_in.account);
+    assert_eq!(demo.ended(&sign_in).await.state, SignInState::Done);
+    all_gone(&left).await;
+    // Nothing keeps the account busy.
+    demo.accounts
+        .remove(removal(&sign_in.account))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_cli_that_outlives_its_worker_is_ended_first() {
     let root = tempfile::tempdir().unwrap();
     let running = killed_worker(root.path()).await.concat();
@@ -1540,7 +1555,7 @@ async fn what_the_adapter_does_is_never_cut_short() {
 }
 
 #[tokio::test]
-async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
+async fn the_adapter_hears_only_of_a_sign_in_that_is_done() {
     let root = tempfile::tempdir().unwrap();
     let odd = Odd {
         notes: true,
@@ -1549,7 +1564,7 @@ async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
     let accounts = Accounts::with_clocks(odd, clocks());
     let noted = || std::fs::read_to_string(root.path().join("own/noted")).unwrap_or_default();
     std::fs::create_dir(root.path().join("own")).unwrap();
-    // It has nobody until the adapter writes down that somebody signed in.
+    // It runs as nobody until the adapter writes down that somebody signed in.
     let status = |sign_in: &SignIn| {
         accounts.status(SignInStatusRequest {
             harness: "acme".into(),
@@ -1562,6 +1577,13 @@ async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
     let input = accounts.input(value(&sign_in, "used-code")).await;
     assert_eq!(refused(input).code, "rejected");
     assert_eq!(noted(), "", "one that failed is none");
+    // Nor is one of which only the CLI says that it is done.
+    let sign_in = ok(accounts.start(on(DEFAULT, Shape::PasteCode)).await);
+    let input = accounts.input(value(&sign_in, "demo-code"));
+    accounts.harness().loses.store(true, Ordering::SeqCst);
+    assert_eq!(refused(input.await).code, "failed");
+    assert_eq!(noted(), "");
+    accounts.harness().loses.store(false, Ordering::SeqCst);
     let sign_in = ok(accounts.start(on(DEFAULT, Shape::DeviceCode)).await);
     std::fs::write(root.path().join("own/approved"), "").unwrap();
     let done = ok(status(&sign_in).await);
@@ -1583,7 +1605,11 @@ async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
 
 #[tokio::test]
 async fn nothing_else_touches_an_account_meanwhile() {
-    let demo = demo();
+    let clocks = Clocks {
+        alone: Duration::from_millis(500),
+        ..clocks()
+    };
+    let demo = demo_with(clocks, "");
     demo.accounts.add(named("Client")).await.unwrap();
     let (began, goes_on) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let act = {
@@ -1596,16 +1622,30 @@ async fn nothing_else_touches_an_account_meanwhile() {
     };
     let acting = {
         let accounts = demo.accounts.clone();
-        tokio::spawn(async move { accounts.with_account("client", "thinking", act).await })
+        let act = async move { accounts.with_account("client", "thinking", SOON, act).await };
+        tokio::spawn(act)
     };
     let soon = tokio::time::timeout(SOON, began.notified()).await;
     assert!(soon.is_ok(), "it never began");
-    // Another engine's sign-in and removal are turned away, this one's wait.
-    let other = accounts_in(demo.root.path(), clocks());
-    let refusal = refused(other.start(on("client", Shape::DeviceCode)).await);
-    assert_eq!(refusal.code, "busy");
-    let refusal = other.remove(removal("client")).await.unwrap_err();
-    assert_eq!(refusal.code, "signing_in");
+    // Another engine's sign-in and removal are turned away, this one's wait
+    // for a while; all are told why.
+    let other = accounts_in(demo.root.path(), self::clocks());
+    for (accounts, why) in [
+        (&other, "Another iii"),
+        (&demo.accounts, "Acme is still thinking"),
+    ] {
+        let start = accounts.start(on("client", Shape::DeviceCode));
+        let (start, remove, default) = tokio::join!(
+            start,
+            accounts.remove(removal("client")),
+            accounts.set_default(to_default("client")),
+        );
+        let (remove, default) = (remove.unwrap_err(), default.unwrap_err());
+        for refusal in [refused(start), remove, default] {
+            assert_eq!(refusal.code, "busy");
+            assert!(refusal.message.contains(why), "{}", refusal.message);
+        }
+    }
     let start = {
         let accounts = demo.accounts.clone();
         tokio::spawn(async move { accounts.start(on("client", Shape::DeviceCode)).await })
@@ -1619,16 +1659,95 @@ async fn nothing_else_touches_an_account_meanwhile() {
     let nothing = || async { Ok(()) };
     let refusal = demo
         .accounts
-        .with_account("client", "thinking", nothing())
+        .with_account("client", "thinking", SOON, nothing())
         .await;
     assert_eq!(refusal.unwrap_err().code, "signing_in");
     demo.cancel(&sign_in).await;
     demo.accounts.remove(removal("client")).await.unwrap();
     let refusal = demo
         .accounts
-        .with_account("client", "thinking", nothing())
+        .with_account("client", "thinking", SOON, nothing())
         .await;
     assert_eq!(refusal.unwrap_err().code, "unknown_account");
+}
+
+#[tokio::test]
+async fn what_was_done_to_an_account_is_no_reason_to_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let clocks = Clocks {
+        answer: Duration::from_secs(600),
+        alone: Duration::from_millis(500),
+        ..clocks()
+    };
+    let odd = Odd {
+        hangs: Some("client"),
+        ..Odd::from(acme_in(root.path()))
+    };
+    let accounts = Accounts::with_clocks(odd, clocks);
+    // Nobody is asked who a new one is.
+    let other = accounts_in(root.path(), self::clocks());
+    other.add(named("Client")).await.unwrap();
+    let nothing = async { Ok(()) };
+    let done = accounts.with_account("client", "thinking", SOON, nothing);
+    assert!(done.await.is_ok());
+    // Something else has it now: a sign-in that asks who it is.
+    let start = {
+        let accounts = accounts.clone();
+        tokio::spawn(async move { accounts.start(on("client", Shape::DeviceCode)).await })
+    };
+    let until = Instant::now() + SOON;
+    while Arc::strong_count(&accounts.harness().asking) == 1 {
+        assert!(Instant::now() < until, "it never asked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let refusal = accounts.set_default(to_default("client")).await;
+    let refusal = refusal.unwrap_err();
+    assert_eq!(refusal.code, "busy");
+    let why = "Something else";
+    assert!(refusal.message.contains(why), "{}", refusal.message);
+    start.abort();
+}
+
+#[tokio::test]
+async fn what_is_done_to_an_account_has_a_limit_of_its_own() {
+    let clocks = Clocks {
+        give_up: Duration::from_millis(100),
+        ..clocks()
+    };
+    let accounts = demo_with(clocks, "").accounts;
+    let with = |limit, act| accounts.with_account(DEFAULT, "thinking", limit, act);
+    let takes = |time| async move {
+        tokio::time::sleep(time).await;
+        Ok(())
+    };
+    // Longer than the owner's own acts may.
+    let act = takes(Duration::from_millis(500));
+    assert!(with(SOON, act).await.is_ok());
+    let act = takes(SOON * 2);
+    let refusal = with(Duration::from_millis(100), act).await.unwrap_err();
+    assert_eq!(refusal.code, "failed");
+    // It hears when the worker stops, which waits for it.
+    let (began, ended) = (Arc::new(Notify::new()), Arc::new(AtomicBool::new(false)));
+    let act = {
+        let (accounts, began, ended) = (accounts.clone(), began.clone(), ended.clone());
+        async move {
+            began.notify_one();
+            accounts.closed().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            ended.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    };
+    let acting = tokio::spawn({
+        let accounts = accounts.clone();
+        async move { accounts.with_account(DEFAULT, "thinking", SOON, act).await }
+    });
+    let soon = tokio::time::timeout(SOON, began.notified()).await;
+    assert!(soon.is_ok(), "it never began");
+    assert!(!ended.load(Ordering::SeqCst));
+    accounts.shutdown().await;
+    assert!(ended.load(Ordering::SeqCst));
+    assert!(acting.await.unwrap().is_ok());
 }
 
 /// A shell's script as a CLI with no terminal.
@@ -1644,11 +1763,13 @@ async fn a_cli_without_a_terminal_is_spoken_to_in_lines() {
          cat >/dev/null; echo bye",
     );
     let mut cli = command.env("GREETS", "ana").pipe().unwrap();
-    assert!(cli.say("hello").await);
-    assert_eq!(cli.hear().await.as_deref(), Some("hello ana"));
+    let two = cli.say("hello\nhello").await.unwrap_err();
+    assert_eq!(two.code, "failed");
+    cli.say("hello").await.unwrap();
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("hello ana"));
     // As a sign-in's: what opens a page opens none, and the worker's own
     // environment stays here.
-    let browser = cli.hear().await.unwrap();
+    let browser = cli.hear().await.unwrap().unwrap();
     assert!(browser.ends_with("/open "), "{browser}");
     // It goes once its input ends.
     let began = Instant::now();
@@ -1662,7 +1783,7 @@ async fn a_cli_without_a_terminal_goes_with_its_whole_group() {
     let stubborn = || {
         let mut cli = script("trap '' TERM HUP INT; sleep 600 & echo $$ $!; wait; wait").pipe();
         async move {
-            let pids = cli.as_mut().unwrap().hear().await.unwrap();
+            let pids = cli.as_mut().unwrap().hear().await.unwrap().unwrap();
             let pids: Vec<i32> = pids.split(' ').map(|pid| pid.parse().unwrap()).collect();
             assert!(pids.iter().all(|pid| alive(*pid)));
             (cli.unwrap(), pids)
@@ -1674,6 +1795,59 @@ async fn a_cli_without_a_terminal_goes_with_its_whole_group() {
     let (cli, pids) = stubborn().await;
     drop(cli);
     all_gone(&pids).await;
+    // Its leader goes as it should, and leaves a helper.
+    let leaves = "sleep 600 >/dev/null & echo $!; read -r line";
+    let mut cli = script(leaves).pipe().unwrap();
+    let helper = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    cli.stop(SOON).await;
+    all_gone(&[helper]).await;
+}
+
+#[tokio::test]
+async fn a_line_without_an_end_ends_who_says_it() {
+    let long = |bytes: usize| format!("head -c {bytes} /dev/zero | tr '\\0' x");
+    // What a CLI may well say comes whole, and its last line needs no end.
+    let ends = script(&format!(
+        "{}; printf '\\r\\n\\n'; printf bye",
+        long(1_000_000)
+    ));
+    let mut cli = ends.pipe().unwrap();
+    assert_eq!(cli.hear().await.unwrap().unwrap().len(), 1_000_000);
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some(""));
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("bye"));
+    assert_eq!(cli.hear().await.unwrap(), None);
+    assert_eq!(cli.say("more").await.unwrap_err().code, "failed");
+
+    let endless = format!(
+        "trap '' PIPE; echo $$; {}; echo; exec sleep 600",
+        long(5_000_000)
+    );
+    let endless = script(&endless);
+    let mut cli = endless.pipe().unwrap();
+    let pid = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    assert_eq!(cli.hear().await.unwrap_err().code, "failed");
+    assert_eq!(cli.hear().await.unwrap(), None);
+    all_gone(&[pid]).await;
+}
+
+#[tokio::test]
+async fn who_takes_no_line_is_not_waited_for_without_end() {
+    let mut cli = script("echo $$; exec sleep 600").pipe().unwrap();
+    let pid = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    // More than a pipe holds.
+    let refusal = cli.say(&"x".repeat(1_000_000)).await.unwrap_err();
+    assert_eq!(refusal.code, "failed");
+    assert!(began.elapsed() < SOON);
+    tokio::time::resume();
+    all_gone(&[pid]).await;
+    // One that closed its input got none of it, and may have more to say.
+    let closes = "exec <&-; echo closed; sleep 1; echo more; exec sleep 600";
+    let mut cli = script(closes).pipe().unwrap();
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("closed"));
+    assert_eq!(cli.say("hello").await.unwrap_err().code, "failed");
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("more"));
 }
 
 #[tokio::test]
@@ -1702,6 +1876,13 @@ async fn a_folder_that_could_not_be_deleted_is_tried_again() {
     let namesake = demo.accounts.add(named("Client")).await.unwrap();
     assert_eq!(namesake.id, "client-2");
     mode(0o700).unwrap();
+    // Nor is it deleted under a CLI somebody started in it since.
+    let busy = demo.folder("client").join("busy");
+    std::fs::write(&busy, "").unwrap();
+    let looks = accounts_in(demo.root.path(), clocks());
+    assert_eq!(ids(&looks).await, [DEFAULT, "client-2"]);
+    assert!(kept.join("file").exists());
+    std::fs::remove_file(&busy).unwrap();
     let until = Instant::now() + SOON;
     let after = accounts_in(demo.root.path(), clocks());
     while demo.folder("client").exists() {
@@ -1845,7 +2026,7 @@ async fn what_waited_for_an_account_is_not_done_to_another_with_its_id() {
             tokio::join!(
                 accounts.credential(token()),
                 accounts.set_default(to_default("client")),
-                accounts.with_account("client", "thinking", async { Ok(()) }),
+                accounts.with_account("client", "thinking", SOON, async { Ok(()) }),
                 accounts.start(on("client", Shape::DeviceCode)),
                 accounts.remove(removal("client")),
             )
@@ -1887,7 +2068,8 @@ async fn another_process_signing_in_is_left_alone() {
         account: sign_in.account.clone(),
         delete_files: Some(true),
     };
-    assert_eq!(other.remove(remove).await.unwrap_err().code, "signing_in");
+    // It may be anything there: nothing here can be cancelled.
+    assert_eq!(other.remove(remove).await.unwrap_err().code, "busy");
     demo.approve(&sign_in.account);
     assert_eq!(demo.ended(&sign_in).await.state, SignInState::Done);
 }
@@ -2048,9 +2230,9 @@ async fn usages_are_read_a_few_at_once_and_not_waited_for_without_end() {
         let auth = r#"{"email":"ana@studio.example"}"#;
         std::fs::write(folder.join("auth.json"), auth).unwrap();
     }
-    let read = || async {
+    let read = async |refresh| {
         let request = UsageReadRequest {
-            refresh: Some(true),
+            refresh: Some(refresh),
             ..UsageReadRequest::default()
         };
         let read = accounts.usage_read(request).await.unwrap();
@@ -2065,15 +2247,201 @@ async fn usages_are_read_a_few_at_once_and_not_waited_for_without_end() {
     let every: Vec<_> = std::iter::once(None)
         .chain((0..6).map(|n| Some(f64::from(n))))
         .collect();
-    assert_eq!(read().await, every);
+    assert_eq!(read(true).await, every);
     // Now none of them answers: the one before is told, in the time of one.
+    // One that nobody waits for any more is still read, and keeps its turn.
     let stuck = &accounts.harness().stuck;
     stuck.store(true, Ordering::SeqCst);
     accounts.harness().asked.store(0, Ordering::SeqCst);
     let began = Instant::now();
-    assert_eq!(read().await, every);
+    assert_eq!(read(false).await, every);
     assert!(began.elapsed() < SOON);
     assert_eq!(accounts.harness().asked.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_question_nobody_waits_for_is_not_asked_on() {
+    let root = tempfile::tempdir().unwrap();
+    let odd = Odd {
+        hangs: Some(DEFAULT),
+        ..Odd::from(acme_in(root.path()))
+    };
+    let asking = Arc::downgrade(&odd.asking);
+    let clocks = Clocks {
+        // The list is read in it too, also on a busy computer.
+        act: Duration::from_secs(3),
+        // Longer than this test.
+        answer: Duration::from_secs(600),
+        ..clocks()
+    };
+    let accounts = Accounts::with_clocks(odd, clocks);
+    let read = accounts.usage_read(UsageReadRequest::default());
+    let read = tokio::time::timeout(SOON, read).await.expect("no end");
+    assert!(read.unwrap().harnesses[0].accounts[0].usage.is_none());
+    let until = Instant::now() + SOON;
+    while asking.strong_count() > 1 {
+        assert!(Instant::now() < until, "it is still asked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_start_that_failed_late_takes_no_sign_in_away() {
+    let signed_in = r#"{"email":"ana@studio.example"}"#;
+    // Nobody can tell whose the second one is.
+    for early in [Some(signed_in), Some("{"), None] {
+        let root = tempfile::tempdir().unwrap();
+        let odd = Odd {
+            early,
+            ..Odd::from(acme_in(root.path()))
+        };
+        let accounts = Accounts::with_clocks(odd, clocks());
+        // What its CLI runs as can't be written down.
+        let folder = root.path().join("accounts");
+        std::fs::create_dir_all(folder.join("studio.running.part")).unwrap();
+        let start = SignInStartRequest {
+            name: Some("Studio".into()),
+            ..request(Shape::DeviceCode)
+        };
+        assert_eq!(refused(accounts.start(start).await).code, "failed");
+        // Also once somebody looks at the accounts.
+        for _ in 0..2 {
+            let auth = std::fs::read_to_string(folder.join("studio/auth.json")).ok();
+            assert_eq!(auth.as_deref(), early);
+            assert_eq!(folder.join("studio").exists(), early.is_some(), "{early:?}");
+            let stays = if early.is_some() {
+                &[DEFAULT, "studio"][..]
+            } else {
+                &[DEFAULT]
+            };
+            assert_eq!(ids(&accounts).await, stays);
+        }
+        // Kept for good, it is no sign-in's any more.
+        let made = std::fs::read_to_string(folder.join("provisional.json")).unwrap();
+        assert_eq!(made.contains("studio"), early == Some("{"), "{made}");
+    }
+}
+
+/// Whoever runs on the default account runs on nobody else's instead.
+#[tokio::test]
+async fn while_the_list_cannot_be_read_nobody_guesses_the_default() {
+    let demo = demo();
+    let list = demo.root.path().join("accounts/accounts.json");
+    let place = |accounts: &Accounts<Acme>, account: Option<&'static str>| {
+        let accounts = accounts.clone();
+        async move { accounts.place(account).await.map(|place| place.account) }
+    };
+    // There is none: nobody but the built-in one.
+    assert_eq!(place(&demo.accounts, None).await.unwrap(), DEFAULT);
+    demo.accounts.add(named("Client")).await.unwrap();
+    demo.sign_in_on_disk("client");
+    demo.accounts
+        .set_default(to_default("client"))
+        .await
+        .unwrap();
+    let text = std::fs::read(&list).unwrap();
+    std::fs::write(&list, "{ half").unwrap();
+    // As this process knows it last.
+    assert_eq!(place(&demo.accounts, None).await.unwrap(), "client");
+    assert_eq!(
+        place(&demo.accounts, Some(" global ")).await.unwrap(),
+        "client"
+    );
+    // One that just started knows nothing, and the built-in one may be
+    // somebody else. By its name it is itself.
+    let after = accounts_in(demo.root.path(), clocks());
+    assert_eq!(place(&after, None).await.unwrap_err().code, "failed");
+    assert_eq!(place(&after, Some(DEFAULT)).await.unwrap(), DEFAULT);
+    assert!(place(&after, Some("client")).await.is_err());
+    std::fs::write(&list, &text).unwrap();
+    assert_eq!(place(&after, None).await.unwrap(), "client");
+    // It said that it is the built-in one.
+    after.set_default(to_default(DEFAULT)).await.unwrap();
+    std::fs::write(&list, "{ half").unwrap();
+    assert_eq!(place(&after, None).await.unwrap(), DEFAULT);
+    // The CLI's own folder leads among the accounts': there can be no other
+    // one, whatever the list says.
+    std::os::unix::fs::symlink(demo.folder("client"), demo.root.path().join("own")).unwrap();
+    let apart = accounts_in(demo.root.path(), clocks());
+    assert!(ids(&apart).await.is_empty());
+    assert_eq!(place(&apart, None).await.unwrap(), DEFAULT);
+}
+
+/// What touches the disk is done one after the other, in the order it was asked
+/// for: once [`done`] is, so is all that was asked before.
+fn in_order(test: impl Future<Output = ()>) {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().max_blocking_threads(1).build();
+    runtime.unwrap().block_on(test);
+}
+
+async fn done() {
+    tokio::task::spawn_blocking(|| ()).await.unwrap();
+}
+
+/// One step of it, up to what it waits for: nothing it asks of the disk is done
+/// before the step is.
+async fn step<T>(future: &mut (impl Future<Output = T> + Unpin)) {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || wait.recv());
+    tokio::select! {
+        biased;
+        _ = future => panic!("it is through"),
+        () = std::future::ready(()) => {}
+    }
+    drop(go);
+}
+
+/// Nor on whoever was the default one before.
+#[test]
+fn what_was_read_before_another_was_made_the_default_is_forgotten() {
+    in_order(async {
+        let demo = demo();
+        demo.accounts.add(named("Client")).await.unwrap();
+        demo.sign_in_on_disk("client");
+        let mut before = Box::pin(demo.accounts.place(None));
+        // It reads the list, and says what is in it only later.
+        step(&mut before).await;
+        let default = demo.accounts.set_default(to_default("client"));
+        default.await.unwrap();
+        assert_eq!(before.await.unwrap().account, DEFAULT);
+        std::fs::write(demo.root.path().join("accounts/accounts.json"), "{ half").unwrap();
+        let place = demo.accounts.place(None).await.unwrap();
+        assert_eq!(place.account, "client");
+    });
+}
+
+#[test]
+fn of_two_defaults_at_once_the_one_in_the_list_is_known() {
+    in_order(async {
+        let demo = demo();
+        for (name, id) in [("Client", "client"), ("Team", "team")] {
+            demo.accounts.add(named(name)).await.unwrap();
+            demo.sign_in_on_disk(id);
+        }
+        let list = demo.root.path().join("accounts/accounts.json");
+        let in_the_list = || {
+            let list = std::fs::read_to_string(&list).unwrap();
+            let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+            list["default"].as_str().unwrap_or_default().to_string()
+        };
+        let mut client = Box::pin(demo.accounts.set_default(to_default("client")));
+        while in_the_list() != "client" {
+            step(&mut client).await;
+            done().await;
+        }
+        // The list has it, and nobody was told yet when the other one comes.
+        let mut team = Box::pin(demo.accounts.set_default(to_default("team")));
+        let early = tokio::time::timeout(Duration::from_millis(500), &mut team).await;
+        client.await.unwrap();
+        if early.is_err() {
+            team.await.unwrap();
+        }
+        assert_eq!(in_the_list(), "team");
+        std::fs::write(&list, "{ half").unwrap();
+        let place = demo.accounts.place(None).await.unwrap();
+        assert_eq!(place.account, "team");
+    });
 }
 
 #[tokio::test]
@@ -2125,7 +2493,17 @@ async fn the_usage_goes_with_the_person() {
     used("5");
     signs_in(r#"{"email":"ana@studio.example"}"#);
     let ana = Some("ana@studio.example".to_string());
-    assert_eq!(shown().await, (ana, AccountState::Ok, 5.0));
+    assert_eq!(shown().await, (ana.clone(), AccountState::Ok, 5.0));
+    // Her other workspace has a plan and a limit of its own, and nobody is
+    // told its id.
+    used("40");
+    signs_in(r#"{"email":"ana@studio.example","workspace":"ws-2"}"#);
+    assert_eq!(shown().await, (ana.clone(), AccountState::Ok, 40.0));
+    let list = demo.accounts.list(ListRequest::default()).await.unwrap();
+    assert!(!serde_json::to_string(&list).unwrap().contains("ws-2"));
+    used("5");
+    signs_in(r#"{"email":"ana@studio.example","refused":true}"#);
+    assert_eq!(shown().await, (ana, AccountState::NeedsSignIn, 5.0));
     // A sign-in that is refused now is still the same person's.
     used("70");
     signs_in(r#"{"refused":true}"#);
@@ -2260,6 +2638,12 @@ struct Odd {
     read: AtomicUsize,
     /// It writes down each sign-in it hears of, and knows nobody without.
     notes: bool,
+    /// Its CLI keeps no sign-in, whatever it says.
+    loses: AtomicBool,
+    /// What its CLI left in `auth.json` before anything else went wrong.
+    early: Option<&'static str>,
+    /// One more for each question that hangs.
+    asking: Arc<()>,
     /// Its first command says that it is asked for, then waits to go on.
     held_up: Mutex<Option<HeldUp>>,
     usage_every: Option<Duration>,
@@ -2287,6 +2671,9 @@ impl From<Acme> for Odd {
             page: None,
             read: AtomicUsize::new(0),
             notes: false,
+            loses: AtomicBool::new(false),
+            early: None,
+            asking: Arc::default(),
             held_up: Mutex::default(),
             usage_every: None,
             stuck: AtomicBool::new(false),
@@ -2298,6 +2685,7 @@ impl From<Acme> for Odd {
 impl Odd {
     async fn answer(&self, place: &Place) {
         if self.hangs == Some(place.account.as_str()) {
+            let _asking = self.asking.clone();
             std::future::pending::<()>().await;
         }
     }
@@ -2348,6 +2736,16 @@ impl Harness for Odd {
         self.acme.identity(&place).await
     }
 
+    async fn cli_identity(&self, place: &Place) -> Identity {
+        if self.loses.load(Ordering::SeqCst) {
+            return Identity::signed_out();
+        }
+        if self.notes {
+            return self.acme.identity(place).await;
+        }
+        self.identity(place).await
+    }
+
     async fn usage(&self, place: &Place) -> Option<AccountUsage> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         if self.stuck.load(Ordering::SeqCst) {
@@ -2365,6 +2763,9 @@ impl Harness for Odd {
         if let Some((began, waits)) = self.held_up.lock().unwrap().take() {
             began.send(()).unwrap();
             waits.recv().unwrap();
+        }
+        if let (Some(auth), Some(folder)) = (self.early, &place.folder) {
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
         }
         let mut command = self.acme.command(place, shape, email)?;
         command.keyring = self.keyring;

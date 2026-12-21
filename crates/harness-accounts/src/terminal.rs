@@ -124,7 +124,7 @@ pub(crate) mod pty {
     use tokio::sync::mpsc;
 
     use super::{Command, DidNotStart, INHERITED, SESSION_BUS};
-    use crate::group::{GONE, Group, runs, signal};
+    use crate::group::{GONE, Group, ended, runs, signal};
     use crate::printed::Exit;
 
     /// Wide enough for any link on one line, so nothing is wrapped for us.
@@ -134,7 +134,7 @@ pub(crate) mod pty {
         pixel_width: 0,
         pixel_height: 0,
     };
-    const REAP_EVERY: Duration = Duration::from_millis(50);
+    pub const REAP_EVERY: Duration = Duration::from_millis(50);
     /// What CLIs open a page with, on Linux and macOS.
     const OPENERS: [&str; 4] = ["open", "xdg-open", "sensible-browser", "x-www-browser"];
 
@@ -348,14 +348,14 @@ pub(crate) mod pty {
 
         fn ended(&mut self) -> Option<Exit> {
             if self.exit.is_none() {
+                if !ended(self.pid) {
+                    return None;
+                }
                 let code = match self.child.try_wait() {
                     Ok(None) => return None,
                     Ok(Some(status)) => status.signal().is_none().then(|| status.exit_code()),
                     Err(_) => None,
                 };
-                // The leader is reaped, but the number stays the group's while
-                // the group has a member.
-                signal(self.pid, libc::SIGKILL);
                 self.exit = Some(Exit { code });
             }
             self.exit
