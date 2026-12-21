@@ -44,7 +44,10 @@ pub struct AppendResponse {
 /// log next to the caller's timeout instead of only on the caller.
 const SLOW_APPEND: Duration = Duration::from_secs(1);
 
-pub async fn handle(deps: &Deps, req: AppendRequest) -> Result<AppendResponse, SessionError> {
+pub async fn handle_append(
+    deps: &Deps,
+    req: AppendRequest,
+) -> Result<AppendResponse, SessionError> {
     let session_id = req.session_id.clone();
     let started = Instant::now();
     // Timed before `?`: a store that took seconds to fail is the same

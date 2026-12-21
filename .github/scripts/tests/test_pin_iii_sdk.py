@@ -155,7 +155,7 @@ def test_lock_readers(tmp_path: Path) -> None:
 # `state` moves back to the release pin.
 ALPHA = {
     "0.28.0-alpha.1": {"state/Cargo.toml"},
-    "0.28.0-alpha.2": {"kanban/Cargo.toml"},
+    "0.28.0-alpha.2": {"kanban/Cargo.toml", "session-manager/Cargo.toml"},
 }
 
 
