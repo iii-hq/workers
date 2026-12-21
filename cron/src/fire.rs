@@ -196,10 +196,12 @@ impl Firing<'_> {
         let Some(session_id) = chat_of(self.definition) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
+        // Without an `idempotency_key`: the harness takes a send with one for a
+        // person's own message, which answers what the chat is asking. A run
+        // is sent once.
         let mut request = json!({
             "session_id": session_id,
             "message": agent.prompt,
-            "idempotency_key": self.run_id,
         });
         if let Some(model) = &agent.model {
             request["model"] = json!(model);
@@ -477,7 +479,6 @@ mod tests {
             json!({
                 "session_id": "cron-s1",
                 "message": "Look at the failed runs",
-                "idempotency_key": "r1",
                 "model": "acme/small",
                 "session": {
                     "title": "Morning check",
@@ -504,6 +505,8 @@ mod tests {
         assert_eq!(sent["session_id"], "chat-7");
         assert_eq!(sent["options"], json!({ "require_existing_session": true }));
         assert!(sent.get("session").is_none());
+        // Nobody's answer to a question open in that chat.
+        assert!(sent.get("idempotency_key").is_none());
     }
 
     #[tokio::test(start_paused = true)]
