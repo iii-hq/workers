@@ -154,8 +154,8 @@ pub(crate) async fn copy_through_worker(
         })
         .await
         .map_err(reading)?;
-    let metadata = match &copy.metadata {
-        Some(metadata) => metadata.clone(),
+    let (metadata, cache_control) = match &copy.metadata {
+        Some(metadata) => (metadata.clone(), copy.cache_control.clone()),
         None => {
             let head = source
                 .head(HeadReq {
@@ -169,7 +169,14 @@ pub(crate) async fn copy_through_worker(
             if head.etag != read.etag {
                 return Err(reading(crate::backend::source_changed()));
             }
-            head.metadata.unwrap_or_default()
+            // As the providers' own copies: all the source's headers when
+            // the request overrides none, else only what it names.
+            let cache_control = if copy.keeps_headers() {
+                head.cache_control
+            } else {
+                copy.cache_control.clone()
+            };
+            (head.metadata.unwrap_or_default(), cache_control)
         }
     };
     let written = target
@@ -177,7 +184,7 @@ pub(crate) async fn copy_through_worker(
             key: copy.key.clone(),
             body: read.body,
             content_type: copy.content_type.clone().unwrap_or(read.content_type),
-            cache_control: copy.cache_control.clone(),
+            cache_control,
             metadata,
             if_none_match: copy.if_none_match,
         })
@@ -217,6 +224,7 @@ mod tests {
             checksum_sha256: None,
             checksum_type: None,
             content_type: "application/gzip".into(),
+            cache_control: None,
             etag: "\"src\"".into(),
             last_modified: Utc::now(),
             size: 5,

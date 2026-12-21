@@ -36,9 +36,9 @@ struct Cli {
     )]
     relay_max_sessions: u64,
     /// The most memory, in MiB, the relay upload sessions' buffers may hold
-    /// together (S3/R2 parts, GCS chunks; local uploads hold none). At least
-    /// 80, so one S3/R2 session with the largest part (64 MiB plus a chunk)
-    /// fits.
+    /// together (S3/R2 parts, GCS pieces, and for every session the chunk
+    /// being decoded). At least 80, so one S3/R2 session with the largest
+    /// part (64 MiB) fits.
     #[arg(
         long,
         env = "STORAGE_RELAY_MEMORY_MIB",
@@ -47,6 +47,10 @@ struct Cli {
     )]
     relay_memory_mib: u64,
 }
+
+/// How long the worker, once told to stop, waits for the relay uploads to be
+/// aborted at their providers.
+const RELAY_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -445,7 +449,7 @@ async fn main() -> Result<()> {
             })
             .request_format(schema_of::<move_object::MoveReq>())
             .description(
-                "Rename an object inside one bucket (`source_key` → `key`). The provider moves it itself (local and GCS at any size, S3 and R2 up to 5 GiB): a copy pinned to the source's version, then the source removed while it is still that version. `if_none_match: \"*\"` refuses a taken `key` with OBJECT_EXISTS.",
+                "Rename an object inside one bucket (`source_key` → `key`). The provider moves it itself, at any size (local, GCS, S3, R2; a worker bucket copies through the worker, up to 10 MiB): a copy pinned to the source as it was read, then the source removed if it is still that object. `source_check` says how that was checked: `conditional` (by the delete itself) or `head` (right before it); a source replaced meanwhile stays, with `source_deleted: false` and `source_error`. `if_none_match: \"*\"` refuses a taken `key` with OBJECT_EXISTS.",
             ),
         );
     }
@@ -462,7 +466,7 @@ async fn main() -> Result<()> {
             })
             .request_format(schema_of::<delete_objects::DeleteObjectsReq>())
             .description(
-                "Delete up to 1,000 keys of one bucket in one call. Answers `deleted` (keys now absent) and `errors` (per key: key, code, message).",
+                "Delete up to 1,000 different keys of one bucket in one call. Answers `deleted` (keys now absent) and `errors` (per key: key, code, message).",
             ),
         );
     }
@@ -545,7 +549,7 @@ async fn main() -> Result<()> {
     );
     wait_for_shutdown_signal().await?;
     tracing::info!("storage shutting down");
-    state.uploads.abort_all().await;
+    state.uploads.shutdown(RELAY_SHUTDOWN).await;
     runtime.shutdown().await;
     iii.shutdown_async().await;
     Ok(())

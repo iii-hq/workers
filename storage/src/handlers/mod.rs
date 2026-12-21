@@ -128,6 +128,35 @@ impl AppState {
     /// configured.
     pub async fn backend(&self, bucket: &str) -> Result<Arc<dyn Backend>, StorageError> {
         let _gate = self.reconfigure_gate.read().await;
+        self.backend_gated(bucket).await
+    }
+
+    /// The live backend of `bucket` for a write: as [`AppState::backend`],
+    /// and `BUCKET_READ_ONLY` when the bucket is configured `read_only`.
+    /// Both are read from one configuration; read-only is answered first, so
+    /// a read-only bucket says so even while it is unavailable.
+    pub async fn writable(&self, bucket: &str) -> Result<Arc<dyn Backend>, StorageError> {
+        let _gate = self.reconfigure_gate.read().await;
+        self.writable_gated(bucket).await
+    }
+
+    /// As [`AppState::writable`], with a watch on the configuration the
+    /// backend was read from: the next one published that removes the
+    /// bucket, changes it or makes it read-only marks the watch.
+    pub async fn writable_watched(
+        &self,
+        bucket: &str,
+    ) -> Result<(Arc<dyn Backend>, Arc<upload::Watch>), StorageError> {
+        let _gate = self.reconfigure_gate.read().await;
+        let backend = self.writable_gated(bucket).await?;
+        let watch = self
+            .uploads
+            .watch(bucket, &self.catalog.read().await.config);
+        Ok((backend, watch))
+    }
+
+    /// The caller holds the gate.
+    async fn backend_gated(&self, bucket: &str) -> Result<Arc<dyn Backend>, StorageError> {
         if let Some(backend) = self.backends.read().await.get(bucket) {
             return Ok(backend.clone());
         }
@@ -143,46 +172,22 @@ impl AppState {
         }
     }
 
-    /// The live backend of `bucket` for a write: as [`AppState::backend`],
-    /// and `BUCKET_READ_ONLY` when the bucket is configured `read_only`.
-    pub async fn writable(&self, bucket: &str) -> Result<Arc<dyn Backend>, StorageError> {
-        let backend = self.backend(bucket).await?;
-        if self.read_only(bucket).await {
-            return Err(StorageError::BucketReadOnly {
-                bucket: bucket.to_string(),
-            });
-        }
-        Ok(backend)
-    }
-
-    /// Whether `bucket` is configured `read_only`.
-    pub async fn read_only(&self, bucket: &str) -> bool {
-        let _gate = self.reconfigure_gate.read().await;
-        self.catalog
+    /// The caller holds the gate.
+    async fn writable_gated(&self, bucket: &str) -> Result<Arc<dyn Backend>, StorageError> {
+        let read_only = self
+            .catalog
             .read()
             .await
             .config
             .buckets
             .get(bucket)
-            .is_some_and(|config| config.read_only())
-    }
-
-    /// A fingerprint of `bucket`'s configuration (and, for a local bucket,
-    /// of the local provider's): it changes when the bucket is reconfigured.
-    /// `None` when the bucket is not configured.
-    pub async fn bucket_generation(&self, bucket: &str) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
-        let _gate = self.reconfigure_gate.read().await;
-        let catalog = self.catalog.read().await;
-        let config = catalog.config.buckets.get(bucket)?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        serde_json::to_string(config).ok()?.hash(&mut hasher);
-        if let crate::config::BucketConfig::Local(_) = config {
-            serde_json::to_string(&catalog.config.providers.local)
-                .ok()?
-                .hash(&mut hasher);
+            .is_some_and(|config| config.read_only());
+        if read_only {
+            return Err(StorageError::BucketReadOnly {
+                bucket: bucket.to_string(),
+            });
         }
-        Some(hasher.finish())
+        self.backend_gated(bucket).await
     }
 
     pub async fn catalog_snapshot(&self) -> Catalog {

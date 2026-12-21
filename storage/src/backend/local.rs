@@ -58,8 +58,17 @@ struct RootState {
 }
 
 impl RootState {
+    /// Read under the commit lock before anything is committed.
     fn read_only(&self) -> bool {
         self.read_only.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Set under the commit lock: a commit is over before the flag is set,
+    /// or refused by it.
+    async fn set_read_only(&self, read_only: bool) {
+        let _guard = self.commit_lock.lock().await;
+        self.read_only
+            .store(read_only, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -70,6 +79,24 @@ type Roots = Arc<std::sync::Mutex<HashMap<PathBuf, Arc<RootState>>>>;
 #[derive(Clone)]
 pub struct LocalBackendCtx {
     service: Arc<LocalService>,
+}
+
+impl LocalBackendCtx {
+    /// Put the read-only flags of the buckets built with this context (see
+    /// [`build_bucket`]) into force. Every name and generation on their
+    /// directories follows them.
+    pub async fn publish_read_only(&self) {
+        let staged = std::mem::take(
+            &mut *self
+                .service
+                .staged_read_only
+                .lock()
+                .expect("local read-only flags poisoned"),
+        );
+        for (root, read_only) in staged {
+            root.set_read_only(read_only).await;
+        }
+    }
 }
 
 pub struct PreparedLocalService {
@@ -242,6 +269,7 @@ impl LocalRuntime {
             public_url,
             signing_secret: self.signing_secret,
             stores: StdRwLock::new(HashMap::new()),
+            staged_read_only: std::sync::Mutex::default(),
             roots: self.roots.clone(),
             dispatcher: self.dispatcher.clone(),
         });
@@ -261,6 +289,9 @@ impl LocalRuntime {
     /// reconfiguration write gate while also swapping RPC backends, so neither
     /// signed HTTP requests nor RPC calls can observe a half-applied config.
     pub async fn commit(&self, mut prepared: PreparedLocalUpdate) {
+        if let Some(context) = prepared.context() {
+            context.publish_read_only().await;
+        }
         *self.active.write().await = prepared.service.take();
 
         let mut current = self.http.lock().await;
@@ -353,6 +384,7 @@ pub async fn prepare(
         public_url,
         signing_secret,
         stores: StdRwLock::new(HashMap::new()),
+        staged_read_only: std::sync::Mutex::default(),
         roots: Roots::default(),
         dispatcher,
     });
@@ -454,10 +486,12 @@ pub fn build(
     build_bucket(ctx, worker_bucket, underlying_bucket, Some(false))
 }
 
-/// As [`build`], setting whether the bucket's directory is read-only
-/// (`None` leaves it as it is): the local listener and every commit refuse
-/// writes to a read-only directory, whichever bucket name or signed URL
-/// they came through.
+/// As [`build`], saying whether the bucket's directory is read-only (`None`
+/// leaves it as it is). The flag comes into force when the configuration it
+/// belongs to is published ([`LocalBackendCtx::publish_read_only`]), not
+/// before: from then on the local listener and every commit refuse writes to
+/// a read-only directory, whichever bucket name or signed URL they came
+/// through.
 pub fn build_bucket(
     ctx: &LocalBackendCtx,
     worker_bucket: String,
@@ -473,6 +507,8 @@ pub struct LocalService {
     public_url: Option<String>,
     signing_secret: [u8; 32],
     stores: StdRwLock<HashMap<String, Arc<LocalBackend>>>,
+    /// The read-only flags this generation brings, until it is published.
+    staged_read_only: std::sync::Mutex<Vec<(Arc<RootState>, bool)>>,
     roots: Roots,
     dispatcher: Arc<dyn EventDispatcher>,
 }
@@ -497,13 +533,7 @@ impl LocalService {
                     existing.store.underlying_bucket
                 )));
             }
-            if let Some(read_only) = read_only {
-                existing
-                    .store
-                    .root
-                    .read_only
-                    .store(read_only, std::sync::atomic::Ordering::SeqCst);
-            }
+            self.stage_read_only(&existing.store.root, read_only);
             return Ok(existing);
         }
         let bucket_root = self.root.join("buckets").join(&underlying_bucket);
@@ -522,10 +552,7 @@ impl LocalService {
             .entry(canonical)
             .or_default()
             .clone();
-        if let Some(read_only) = read_only {
-            root.read_only
-                .store(read_only, std::sync::atomic::Ordering::SeqCst);
-        }
+        self.stage_read_only(&root, read_only);
         let backend = Arc::new(LocalBackend {
             service: self.clone(),
             store: Arc::new(LocalStore {
@@ -540,6 +567,15 @@ impl LocalService {
             .expect("local store registry poisoned")
             .insert(worker_bucket, backend.clone());
         Ok(backend)
+    }
+
+    fn stage_read_only(&self, root: &Arc<RootState>, read_only: Option<bool>) {
+        if let Some(read_only) = read_only {
+            self.staged_read_only
+                .lock()
+                .expect("local read-only flags poisoned")
+                .push((root.clone(), read_only));
+        }
     }
 
     fn resolve_backend(&self, worker_bucket: &str) -> Option<Arc<LocalBackend>> {
@@ -1124,6 +1160,7 @@ impl Backend for LocalBackend {
             checksum_sha256: None,
             checksum_type: None,
             content_type: metadata.content_type,
+            cache_control: metadata.cache_control,
             etag: metadata.etag,
             last_modified: metadata.last_modified,
             size: metadata.size,
@@ -3058,6 +3095,7 @@ mod tests {
             Some(true),
         )
         .unwrap();
+        prepared.context.publish_read_only().await;
         let sent = reqwest::Client::new()
             .put(&signed.url)
             .header("Content-Type", "text/plain")
@@ -3098,6 +3136,7 @@ mod tests {
             Some(true),
         )
         .unwrap();
+        prepared.context.publish_read_only().await;
         assert!(matches!(upload.finish().await, Err(BackendError::ReadOnly)));
         upload.abort().await;
         assert!(files_ending(_temp.path(), TMP_SUFFIX).is_empty());
@@ -3123,6 +3162,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_read_only_flag_waits_for_its_configuration_to_be_published() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = LocalProviderConfig {
+            data_dir: temp.path().to_string_lossy().into_owned(),
+            http: Some(LocalHttpConfig {
+                bind_address: "127.0.0.1:0".into(),
+                public_url: None,
+            }),
+        };
+        let runtime = LocalRuntime::new(Arc::new(RecordingDispatcher::default()), Arc::default());
+        let generation = |read_only: bool| {
+            let (runtime, config) = (&runtime, &config);
+            async move {
+                let prepared = runtime.prepare_update(Some(config), true).await.unwrap();
+                let backend = build_bucket(
+                    prepared.context().unwrap(),
+                    "scratch".into(),
+                    "scratch".into(),
+                    Some(read_only),
+                )
+                .unwrap();
+                (prepared, backend)
+            }
+        };
+        let (first, live) = generation(false).await;
+        runtime.commit(first).await;
+        // Prepared and given up: the live configuration still takes writes.
+        let (rejected, _) = generation(true).await;
+        drop(rejected);
+        live.put(put_req("a", b"x", false)).await.unwrap();
+        // Prepared, then published: no write after that, through either.
+        let (second, replacement) = generation(true).await;
+        live.put(put_req("b", b"x", false)).await.unwrap();
+        runtime.commit(second).await;
+        for backend in [&live, &replacement] {
+            let refused = backend.put(put_req("c", b"x", false)).await;
+            assert!(matches!(refused, Err(BackendError::ReadOnly)));
+        }
+        // And writable again only once that is published too.
+        let (third, _) = generation(false).await;
+        assert!(replacement.put(put_req("c", b"x", false)).await.is_err());
+        runtime.commit(third).await;
+        replacement.put(put_req("c", b"x", false)).await.unwrap();
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn a_probe_never_changes_a_directory_s_read_only_flag() {
         let (_temp, backend, prepared) = backend(false).await;
         build_bucket(
@@ -3132,6 +3218,7 @@ mod tests {
             Some(true),
         )
         .unwrap();
+        prepared.context.publish_read_only().await;
         build_bucket(&prepared.context, "probe".into(), "scratch".into(), None).unwrap();
         assert!(matches!(
             backend.put(put_req("x", b"x", false)).await,

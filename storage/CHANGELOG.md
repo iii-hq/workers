@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Relay sessions end when the configuration that removes, changes or makes read-only their
+  bucket is published, not at their next call: what they staged is removed at once, their slot
+  is given back, and putting the old configuration back does not revive them. For 10 minutes
+  every call naming one is told why (`UPLOAD_ABORTED`, `BUCKET_READ_ONLY`), not only the first.
+- Relay sessions reserve what their backend buffers and the one chunk they decode at a time. S3,
+  R2 and GCS sessions buffer one part, no longer a part and a chunk: over one part they
+  reserve as much as before; local sessions now reserve up to 8 MiB.
+- `deleteObjects` counts a repeated key once against its limit of 1,000.
+- A worker bucket's provider may answer `cache_control` in `headObject`; copies and moves
+  through the worker then keep it.
+
+### Fixed
+
+- R2 refused to complete relay uploads whose chunks were not the part size: every part but the
+  last now has the same size.
+- A GCS relay upload whose session kept only part of a piece went on as if it held it all, and
+  failed later: the rest is sent again from where GCS stopped.
+- A create-only copy or move between GCS locations or storage classes failed when it took more
+  than one call; it is now one `objects.rewrite` with both conditions on every call. A refused
+  one is told apart (`OBJECT_EXISTS` or `SOURCE_CHANGED`) by the source's generation, not by a
+  later look at the destination.
+- `read_only` on a local bucket took effect while its configuration was still being prepared,
+  even if it was then rejected; it now does when the configuration is published.
+- A write read a bucket's backend and its `read_only` flag at two moments, so a configuration
+  published in between could be missed. A read-only bucket now answers `BUCKET_READ_ONLY` even
+  while it is unavailable.
+- A move on a versioned S3 bucket could remove a source overwritten with the same bytes: the
+  version id is compared too.
+- One timeout or `503` during the S3 delete probe made moves check with a HEAD until the worker
+  restarted: the probe now runs again after 10 minutes. It also leaves no delete marker behind on
+  a bucket whose versioning is suspended.
+- Relay sessions: a call past `expires_at` is refused before the sweep comes by, and the sweep
+  leaves a session whose chunk is being written; a repeated chunk answers the deadline it did
+  not move; a finish sent again waits for the first one and checks its `sha256`; a bucket
+  unavailable right before the commit keeps the session for a retry; and a worker that stops
+  removes what unfinished finishes and starts staged.
+- A move that goes through the worker keeps the source's `Cache-Control`.
+
 ## 0.3.0
 
 ### Added

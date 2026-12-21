@@ -445,7 +445,7 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
 |---|---|---|
 | `<worker>::storage::putObject` | `{ bucket, key, body_base64, content_type, cache_control?, metadata }` | `{ etag, size, version_id? }` |
 | `<worker>::storage::getObject` | `{ bucket, key, version_id?, offset?, length?, max_bytes }` | `{ body_base64, content_type, etag, last_modified, size, offset? }` |
-| `<worker>::storage::headObject` | `{ bucket, key, version_id? }` | `{ content_type, etag, last_modified, size, metadata? }` |
+| `<worker>::storage::headObject` | `{ bucket, key, version_id? }` | `{ content_type, etag, last_modified, size, metadata?, cache_control? }` |
 | `<worker>::storage::deleteObject` | `{ bucket, key, version_id? }` | `{ deleted }` |
 | `<worker>::storage::listObjects` | `{ bucket, prefix, delimiter?, cursor?, limit }` | `{ objects: [{ key, etag, size, last_modified, content_type? }], common_prefixes, next_cursor? }` |
 | `<worker>::storage::copyObject` (optional) | `{ bucket, key, source_bucket, source_key, content_type?, cache_control?, metadata? }` | `{ etag, size, version_id? }` |
@@ -464,6 +464,9 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
 - `etag` names one version of the object: `getObject` and `headObject` answer
   the same one until the object is written again. A copy or move through
   `storage` whose two reads disagree writes nothing (`SOURCE_CHANGED`).
+- `cache_control` in `headObject`'s reply is what `putObject` was given: a
+  move, or a copy that sets no header, writes it to the new object. Without
+  it the new object has none.
 - `putObject` replaces the object. `content_type` is always set. The reply's
   `size` is the length of the body written; any other size is `INVALID_REPLY`.
 - `getObject` without `offset` and `length` returns the whole object; with
@@ -856,7 +859,7 @@ for one key cannot both succeed:
 |---|---|---|---|---|
 | `local` | checked under the directory's commit lock | same | the signed URL carries the condition; a taken key answers `412` | unsupported |
 | `s3`, `r2` | `If-None-Match: *` | a server-side multipart copy (`UploadPartCopy`) completed with `If-None-Match: *` | a signed `If-None-Match: *` header; the provider answers `412` | `If-None-Match: *` |
-| `gcs` | `ifGenerationMatch=0` | `ifGenerationMatch=0` on the copy | a signed `x-goog-if-generation-match: 0` header; the provider answers `412` | unsupported |
+| `gcs` | `ifGenerationMatch=0` | `ifGenerationMatch=0` on every call of the copy | a signed `x-goog-if-generation-match: 0` header; the provider answers `412` | unsupported |
 | `worker` | refused (`PROVIDER_ERROR`, `inner_code: IF_NONE_MATCH_UNSUPPORTED`; `uploadStart` is unsupported) | refused the same way | unsupported | unsupported |
 
 `copyObject`, `moveObject` and `uploadStart` also look the key up first, so a
@@ -918,12 +921,13 @@ ends), `createMultipartUpload`, `presignUploadPart` and
 `completeMultipartUpload`. Reads, signed `GET`s and copies out of the bucket
 work.
 
-`uploadFinish` checks the flag once more after sending everything but the
-request that commits, so only that request can race the flag: on S3 and R2
-`CompleteMultipartUpload` (or the single `PutObject` of a body under one
-part), on GCS the last piece (under 256 KiB, or the single upload of a body
-under one piece). A local bucket checks it under the commit lock, with no
-window. The same holds for a `completeMultipartUpload` already sent when
+The flag comes into force when the configuration that sets it is published,
+for every bucket at once. `uploadFinish` checks it once more after sending
+everything but the request that commits, so only that request can race the
+flag: on S3 and R2 `CompleteMultipartUpload` (or the single `PutObject` of a
+body under one part), on GCS the last piece (at most 256 KiB, or the single
+upload of a body of up to one piece). A local bucket checks it under the
+commit lock, with no window. The same holds for a `completeMultipartUpload` already sent when
 the flag is set.
 
 URLs signed before the flag was set:
@@ -974,7 +978,10 @@ alone):
 
 - `conditional`: by the delete itself, atomically. `local` (under the commit
   lock), `gcs` (`ifGenerationMatch` of the copied generation) and S3/R2
-  stores that honour `If-Match` on `DeleteObject` (AWS S3).
+  stores that honour `If-Match` on `DeleteObject` (AWS S3). There the
+  condition is the ETag, which an overwrite with the same bytes keeps: on a
+  versioned bucket the version id is compared as well, by a HEAD right before
+  the delete.
 - `head`: the source's ETag is read right before an unconditional delete; a
   source replaced in between (a window of one round trip) is deleted. S3/R2
   stores that ignore `If-Match` on `DeleteObject` (MinIO). On a versioned
@@ -988,8 +995,8 @@ with a wrong `If-Match`, expects `412`, and removes the probe. On a
 versioned bucket it removes the probe's version and delete marker by id;
 credentials without `s3:DeleteObjectVersion` leave one probe version (and
 marker) behind each time. When the probe cannot be written (read-only
-credentials), moves use `head` and the probe is tried again after 10
-minutes. Deletes never fall back to an unconditional delete without saying
+credentials) or its delete gets no clear answer (a timeout, a `503`), moves
+use `head` and the probe is tried again after 10 minutes. Deletes never fall back to an unconditional delete without saying
 so.
 
 Keys under `.iii-storage/` are the worker's own: every call naming one is
@@ -1003,8 +1010,13 @@ Per backend:
 - `s3`, `r2`: the copy pinned to the source's ETag (`CopyObject` with
   `x-amz-copy-source-if-match`, or a multipart copy whose parts carry it),
   then the delete above. Any size.
-- `gcs`: a server-side copy pinned to the source's generation, then a delete
-  with `ifGenerationMatch` of that generation, at any size.
+- `gcs`: a server-side copy (`objects.rewrite`, as many calls as it needs)
+  while the source's live generation is the one read, then a delete with
+  `ifGenerationMatch` of that generation, at any size.
+
+An empty object is copied to S3 and R2 with `if_none_match` as it was when its
+metadata was read: a source replaced after that is not `SOURCE_CHANGED`, and a
+move leaves it in place.
 
 `server_side: false` means the bytes went through the worker (a backend
 without its own move, up to 64 MiB, or 10 MiB in a worker bucket, like
@@ -1028,7 +1040,8 @@ between; the source's removal is then `head`. A missing source is
 }
 ```
 
-Up to 1000 keys (more is `CONFIG_ERROR`); a key given twice is deleted once.
+Up to 1000 different keys (more is `CONFIG_ERROR`); a key given twice is
+deleted once.
 `deleted` lists keys in request order, missing ones included (deleting
 nothing is not an error, as with `deleteObject`). Each failed key is in
 `errors` with the code a `deleteObject` of it would have answered. The call
@@ -1078,15 +1091,22 @@ const { etag, uri } = await iii.call({ function_id: 'storage::uploadFinish', pay
   whole body's SHA-256) is checked before anything is committed:
   `CHECKSUM_MISMATCH` with `expected` and `actual` ends the session. A finish
   with fewer bytes than `size` is `UPLOAD_INCOMPLETE` and keeps the session.
-  A finish sent again gets the same answer for 10 minutes.
+  A finish sent again gets the same answer for 10 minutes, and waits for it
+  while the first one runs; with another `sha256` than the committed bytes'
+  it is `CHECKSUM_MISMATCH` (the object stays).
 - `uploadAbort` answers `aborted: false` when there was no such session.
-  Any other call naming a session that is gone is `UPLOAD_NOT_FOUND`.
+  Any other call naming a session that is gone is `UPLOAD_NOT_FOUND`, or, for
+  10 minutes, why the worker ended it (below).
 - A session ends, and what it staged is removed, when no byte arrived for
   5 minutes before its first byte or for an hour after it (`expires_at`;
-  empty or refused chunks do not move it), when its bucket is removed or
-  reconfigured (`UPLOAD_ABORTED` with `reason`) or made read-only
-  (`BUCKET_READ_ONLY`), and when the worker stops. Sessions live in the
-  worker process. A bucket configured as before but unusable for now (a
+  empty, repeated or refused chunks do not move it, and a call past it is
+  `UPLOAD_NOT_FOUND`), when its bucket is removed or reconfigured
+  (`UPLOAD_ABORTED` with `reason`) or made read-only (`BUCKET_READ_ONLY`),
+  and when the worker stops (`UPLOAD_ABORTED`; `uploadStart` is then
+  `BUCKET_UNAVAILABLE`). A configuration ends its sessions as it is
+  published: putting the old one back does not revive them. Sessions live in
+  the worker process, which waits up to 10 seconds for them to be removed
+  before it stops. A bucket configured as before but unusable for now (a
   secret that did not resolve: `BUCKET_UNAVAILABLE`) is answered as such and
   the session stays: retry the chunk or the finish.
 - At most 32 sessions are open at once (`--relay-max-sessions`,
@@ -1094,26 +1114,29 @@ const { etag, uri } = await iii.call({ function_id: 'storage::uploadFinish', pay
   with `retry_after_seconds`, when the first idle session can expire. The
   sessions' buffers share 512 MiB (`--relay-memory-mib`,
   `STORAGE_RELAY_MEMORY_MIB`, at least 80 so one S3/R2 session with the
-  largest part fits; the worker does not start otherwise): each reserves what its backend buffers at once
-  (below), and a start past the budget is `UPLOAD_BUSY` with
+  largest part fits; the worker does not start otherwise): each reserves what
+  its backend buffers at once (below) and the 8 MiB of the one chunk it
+  decodes at a time, and a start past the budget is `UPLOAD_BUSY` with
   `budget_bytes`, `needed_bytes` and `retry_after_seconds`.
 
 Per backend:
 
-- `local`: a staging file in the store (nothing buffered in memory), moved
+- `local`: a staging file in the store (nothing buffered but the chunk), moved
   into place at the finish under the commit lock. A staging file is locked
   while its upload has it open; files left by a stopped worker are removed
   when the store opens again, after two hours, unless another process still
   holds them.
 - `s3`, `r2`: a multipart upload with 8 MiB parts, larger when the size needs
   more than 10 000, up to 64 MiB: a relay upload is at most 10 000 × 64 MiB
-  (625 GiB; larger is `OBJECT_TOO_LARGE` at the start). It buffers one part
-  and one chunk. The upload is created with the first full part; a body
-  under one part is one `PutObject` at the finish. An abort sends
+  (625 GiB; larger is `OBJECT_TOO_LARGE` at the start). It buffers one part,
+  and every part but the last has the same size, as R2 requires. The upload
+  is created with the first full part; a body under one part is one
+  `PutObject` at the finish. An abort sends
   `AbortMultipartUpload`; uploads left by a stopped worker need the bucket's
   incomplete-multipart lifecycle rule.
-- `gcs`: a resumable upload session, sent in 8 MiB pieces (one piece and one
-  chunk buffered); a body under one piece is one upload at the finish. An
+- `gcs`: a resumable upload session, sent in 8 MiB pieces (one buffered, and
+  up to 256 KiB more at the finish); what GCS says it did not keep of a piece
+  is sent again. A body of up to one piece is one upload at the finish. An
   abort cancels the session.
 
 ### Guarantees by provider
@@ -1124,7 +1147,7 @@ fake-gcs-server) and as the providers document it (AWS S3, R2, GCS):
 | Guarantee | `local` | AWS S3 | R2 | GCS | MinIO | fake-gcs-server |
 |---|---|---|---|---|---|---|
 | Create-only `putObject`, `uploadFinish`, signed `PUT` | atomic | atomic | atomic | atomic | atomic | `putObject` atomic; relay finish: the start-time lookup only (resumable uploads ignore the condition); no signed `PUT` behind an `endpoint_url` |
-| Create-only `copyObject`, `moveObject` | atomic | atomic (completion) | atomic where R2 honours `If-None-Match` on completion | atomic | atomic (completion), e2e races six writers | the lookup only (`copyTo` ignores the condition) |
+| Create-only `copyObject`, `moveObject` | atomic | atomic (completion) | atomic where R2 honours `If-None-Match` on completion | atomic | atomic (completion), e2e races six writers | the lookup only (`rewriteTo` ignores the condition) |
 | Move's source removal | `conditional` | `conditional` (documented; the probe checks) | `conditional` or `head`, as the probe finds | `conditional` | `head` | answers `conditional`, but the emulator ignores `ifGenerationMatch` on delete |
 | A copy through the worker writes nothing when the source changed between its reads | yes | yes | yes | yes | yes | yes |
 | `read_only` against URLs signed before it | refused | valid until expiry | valid until expiry | valid until expiry | valid until expiry | valid until expiry |
@@ -1138,7 +1161,7 @@ fake-gcs-server) and as the providers document it (AWS S3, R2, GCS):
 | `UPLOAD_NOT_FOUND` | `upload_id` | The relay session never existed, ended, failed or expired. |
 | `UPLOAD_OFFSET_MISMATCH` | `upload_id`, `offset`, `received` | A chunk that does not start at `received` (and is not the last chunk again). |
 | `UPLOAD_INCOMPLETE` | `upload_id`, `received`, `size` | A finish before `size` bytes arrived. |
-| `UPLOAD_ABORTED` | `upload_id`, `reason` | The session's bucket was removed or reconfigured. |
+| `UPLOAD_ABORTED` | `upload_id`, `reason` | The session's bucket was removed or reconfigured, or the worker is stopping. |
 | `CHECKSUM_MISMATCH` | `upload_id`, `expected`, `actual` | The body's SHA-256 is not the one stated. |
 | `SOURCE_CHANGED` | `bucket`, `key` (the source) | A `copyObject` or `moveObject` source was replaced while it was being copied: nothing was written; retry. In a move's `source_error`, the source was replaced after the copy and was left in place. |
 | `TOO_MANY_UPLOADS` | `limit`, `retry_after_seconds` | The worker's relay sessions are all open. |

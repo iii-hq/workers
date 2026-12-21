@@ -16,7 +16,7 @@ pub const MAX_KEYS: usize = 1000;
 #[serde(deny_unknown_fields)]
 pub struct DeleteObjectsReq {
     pub bucket: String,
-    /// At most 1,000 keys; a repeated key counts once.
+    /// At most 1,000 different keys; a repeated key counts once.
     pub keys: Vec<String>,
 }
 
@@ -39,22 +39,22 @@ pub struct DeleteObjectsError {
 }
 
 pub async fn handle(state: &AppState, req: DeleteObjectsReq) -> Result<DeleteObjectsResp, String> {
-    if req.keys.len() > MAX_KEYS {
-        return Err(err_to_str(StorageError::ConfigError {
-            message: format!(
-                "invalid request: `keys`: at most {MAX_KEYS} keys per call, got {}",
-                req.keys.len()
-            ),
-        }));
-    }
-    let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
-    // Each key once, in request order.
+    // Each key once, in request order: the limit is on keys to delete.
     let mut seen = HashSet::new();
     let order: Vec<String> = req
         .keys
         .into_iter()
         .filter(|key| seen.insert(key.clone()))
         .collect();
+    if order.len() > MAX_KEYS {
+        return Err(err_to_str(StorageError::ConfigError {
+            message: format!(
+                "invalid request: `keys`: at most {MAX_KEYS} different keys per call, got {}",
+                order.len()
+            ),
+        }));
+    }
+    let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
     let mut results: HashMap<String, Result<(), StorageError>> = HashMap::new();
     let mut valid = Vec::new();
     for key in &order {
@@ -199,6 +199,12 @@ mod tests {
             "{error}"
         );
         assert!(mock.calls.lock().unwrap().is_empty());
+        // Keys given twice count once.
+        let keys: Vec<String> = (0..2000).map(|i| format!("k{}", i % 1000)).collect();
+        let resp = handle(&state, req(json!({"bucket": "files", "keys": keys})))
+            .await
+            .unwrap();
+        assert_eq!(resp.deleted.len(), 1000);
         let empty = handle(&state, req(json!({"bucket": "files", "keys": []})))
             .await
             .unwrap();
