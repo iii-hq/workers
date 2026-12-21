@@ -63,6 +63,9 @@ const BEFORE_ENTER: Duration = Duration::from_millis(120);
 /// Message ids remembered, so a repeat types nothing new.
 const MESSAGE_IDS_KEPT: usize = 512;
 pub const REASON_WAITING: &str = "waiting_in_terminal";
+/// An agent at its prompt between two turns: its process lives, it takes the
+/// next message, and nobody has to answer anything.
+pub const REASON_IDLE: &str = "idle";
 const PROJECTS_LIST_FN: &str = "harness::projects::list";
 const PROJECTS_TIMEOUT_MS: u64 = 1_000;
 /// A stopped agent stays in the snapshot this long, so a control plane that
@@ -159,12 +162,13 @@ pub fn project_of<'a>(projects: &'a [ProjectFolders], cwd: &str) -> Option<&'a s
     matching.next().is_none().then_some(first.id.as_str())
 }
 
-/// The observed state and reason of an agent's state.
+/// The observed state and reason of an agent's state. An idle agent still
+/// runs: it ends (`stopped`) only when its pane or process does.
 pub fn state_of(state: AgentState) -> (ObservedState, Option<&'static str>) {
     match state {
         AgentState::Working => (ObservedState::Running, None),
         AgentState::Waiting => (ObservedState::Waiting, Some(REASON_WAITING)),
-        AgentState::Idle => (ObservedState::Completed, None),
+        AgentState::Idle => (ObservedState::Running, Some(REASON_IDLE)),
     }
 }
 
@@ -212,14 +216,21 @@ pub fn record_of(
     record
 }
 
-/// The id of the attention item of an agent.
-pub fn attention_id(external_id: &str) -> String {
-    format!("tmux:waiting:{external_id}")
+/// The id of the attention item of one wait of an agent: each wait has its
+/// own, since the control plane never reopens an item that closed.
+pub fn attention_id(external_id: &str, opened: i64) -> String {
+    format!("tmux:waiting:{external_id}:{opened}")
 }
 
-/// "Needs you": the agent waits in its pane. The title carries the agent's
-/// label and the tmux position only, never what the screen says.
-pub fn attention_of(record: &ActivityRecord, seen: &Seen, now: i64) -> AttentionRecord {
+/// The agent an attention id names (`tmux:waiting:<external id>[:<opened>]`).
+pub fn agent_of(attention_id: &str) -> Option<&str> {
+    let rest = attention_id.strip_prefix("tmux:waiting:")?;
+    Some(rest.rsplit_once(':').map_or(rest, |(agent, _)| agent))
+}
+
+/// "Needs you": the agent waits in its pane since `opened`. The title carries
+/// the agent's label and the tmux position only, never what the screen says.
+pub fn attention_of(record: &ActivityRecord, seen: &Seen, opened: i64) -> AttentionRecord {
     let mut approve = AttentionAction::new(ACTION_APPROVE, "Approve");
     approve.style = Some("primary".into());
     let mut deny = AttentionAction::new(ACTION_DENY, "Deny");
@@ -236,7 +247,7 @@ pub fn attention_of(record: &ActivityRecord, seen: &Seen, now: i64) -> Attention
         context: json!({ "pane": seen.pane_id }),
     });
     AttentionRecord {
-        id: attention_id(&seen.external_id()),
+        id: attention_id(&seen.external_id(), opened),
         activity_id: Some(record.id.clone()),
         project_id: record.context.project_id.clone(),
         source: PROVIDER_ID.into(),
@@ -247,7 +258,7 @@ pub fn attention_of(record: &ActivityRecord, seen: &Seen, now: i64) -> Attention
         subject: None,
         actions: vec![approve, deny, answer, open],
         state: AttentionState::Open,
-        created_at: now,
+        created_at: opened,
         resolved_at: None,
         resolved_by: None,
     }
@@ -379,9 +390,9 @@ impl Provider {
                             // The project or the position changed: refresh the item.
                             sets.push(attention_of(&record, agent, opened));
                         }
-                        (false, Some(_)) => {
+                        (false, Some(opened)) => {
                             known.attention = None;
-                            clears.push(attention_id(&id));
+                            clears.push(attention_id(&id, opened));
                         }
                         _ => {}
                     }
@@ -413,8 +424,8 @@ impl Provider {
             known.record.finished_at = Some(now);
             known.record.last_seen_at = now;
             upserts.push(known.record.clone());
-            if known.attention.take().is_some() {
-                clears.push(attention_id(id));
+            if let Some(opened) = known.attention.take() {
+                clears.push(attention_id(id, opened));
             }
         }
         tracked.retain(|_, known| {
@@ -661,11 +672,11 @@ impl Provider {
                 "Open pane is handled by the Console, not here.",
             ));
         }
-        let Some(external_id) = req.external_id.clone().or_else(|| {
-            req.attention_id
-                .strip_prefix("tmux:waiting:")
-                .map(str::to_owned)
-        }) else {
+        let Some(external_id) = req
+            .external_id
+            .clone()
+            .or_else(|| agent_of(&req.attention_id).map(str::to_owned))
+        else {
             return refuse(NOT_KNOWN);
         };
         let live = match self.live(&external_id).await {
@@ -1014,15 +1025,18 @@ mod tests {
     }
 
     #[test]
-    fn the_three_states_map_to_running_waiting_and_completed() {
+    fn the_three_states_map_to_running_waiting_and_running_idle() {
         let working = record_of("ns", &one(AgentState::Working), None, 1);
         assert_eq!(working.observed_state, ObservedState::Running);
         assert_eq!(working.reason, None);
         let waiting = record_of("ns", &one(AgentState::Waiting), None, 1);
         assert_eq!(waiting.observed_state, ObservedState::Waiting);
         assert_eq!(waiting.reason.as_deref(), Some("waiting_in_terminal"));
+        // Idle at its prompt is not the end: it takes the next message.
         let idle = record_of("ns", &one(AgentState::Idle), None, 1);
-        assert_eq!(idle.observed_state, ObservedState::Completed);
+        assert_eq!(idle.observed_state, ObservedState::Running);
+        assert_eq!(idle.reason.as_deref(), Some("idle"));
+        assert!(!idle.observed_state.is_terminal());
     }
 
     #[test]
@@ -1092,6 +1106,15 @@ mod tests {
     }
 
     #[test]
+    fn each_wait_has_its_own_item_and_names_its_agent() {
+        assert_ne!(attention_id("%5-42-420", 3), attention_id("%5-42-420", 9));
+        assert_eq!(agent_of("tmux:waiting:%5-42-420:9"), Some("%5-42-420"));
+        // An item of an older worker, before each wait had its own id.
+        assert_eq!(agent_of("tmux:waiting:%5-42-420"), Some("%5-42-420"));
+        assert_eq!(agent_of("harness:ask:x"), None);
+    }
+
+    #[test]
     fn the_project_is_the_only_one_whose_folder_holds_the_pane() {
         let projects = [
             project("a", &["/work/app"]),
@@ -1116,7 +1139,8 @@ mod tests {
         let seen = one(AgentState::Waiting);
         let record = record_of("ns", &seen, Some("proj"), 3);
         let item = attention_of(&record, &seen, 3);
-        assert_eq!(item.id, "tmux:waiting:%5-42-420");
+        assert_eq!(item.id, "tmux:waiting:%5-42-420:3");
+        assert_eq!(item.created_at, 3);
         assert_eq!(item.source, "tmux");
         assert_eq!(item.kind, "action_required");
         assert_eq!(item.severity, AttentionSeverity::Warning);

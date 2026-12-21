@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.1
+
+### Fixed
+
+- **An idle terminal agent is still running.** At its prompt between two turns
+  it is `running` with reason `idle`, not `completed`: it stays in the
+  control plane's tree and takes the next message (a message to it was dropped
+  as sent to finished work).
+- **Each wait is its own "needs you" item.** Its id is
+  `tmux:waiting:<agent>:<opened>`; a Claude Code that asks for permission again
+  after idling opens a new item (the control plane never reopens one that
+  closed). `respond` still reads the old `tmux:waiting:<agent>` ids.
+
 ## 0.6.0
 
 ### Added

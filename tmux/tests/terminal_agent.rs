@@ -226,10 +226,10 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
         let states: Vec<(&str, ObservedState)> = [
             ("Claude Code · cw:", ObservedState::Running),
             ("Claude Code · cp:", ObservedState::Waiting),
-            ("Claude Code · ci:", ObservedState::Completed),
+            ("Claude Code · ci:", ObservedState::Running),
             ("Codex · xw:", ObservedState::Running),
             ("Codex · xp:", ObservedState::Waiting),
-            ("Codex · xi:", ObservedState::Completed),
+            ("Codex · xi:", ObservedState::Running),
         ]
         .into();
         states
@@ -272,6 +272,13 @@ async fn agents_in_panes_are_activities_in_their_three_states() {
             .project_id,
         None
     );
+
+    // An idle agent still runs, at its prompt: it is not finished.
+    for name in ["Claude Code · ci:", "Codex · xi:"] {
+        let record = named(&page, name).unwrap();
+        assert_eq!(record.reason.as_deref(), Some("idle"), "{name}");
+        assert_eq!(record.finished_at, None, "{name}");
+    }
 
     // Only the agents that wait have an item, and it opens their pane.
     assert_eq!(page.attention.len(), 2);
@@ -331,7 +338,9 @@ async fn the_session_file_of_claude_code_wins_over_a_quiet_screen() {
 
     let idle = eventually("the idle agent", &w, |page| {
         named(page, "Claude Code · quiet:")
-            .filter(|a| a.observed_state == ObservedState::Completed)
+            .filter(|a| {
+                a.observed_state == ObservedState::Running && a.reason.as_deref() == Some("idle")
+            })
             .cloned()
     })
     .await;
@@ -366,8 +375,10 @@ async fn the_session_file_of_claude_code_wins_over_a_quiet_screen() {
     .unwrap();
     eventually("the item to close", &w, |page| {
         let record = named(page, "Claude Code · quiet:")?;
-        (record.observed_state == ObservedState::Completed && page.attention.is_empty())
-            .then_some(())
+        (record.observed_state == ObservedState::Running
+            && record.reason.as_deref() == Some("idle")
+            && page.attention.is_empty())
+        .then_some(())
     })
     .await;
 }
@@ -571,6 +582,59 @@ async fn approve_and_deny_type_the_keys_the_prompt_expects() {
         .await;
     assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
     assert_eq!(read_out(&no_out, "deny").await, b"\x1b");
+}
+
+/// An agent that waits, goes idle at its prompt, then waits again (a Claude
+/// Code that asks for a second permission) opens a second item, under its own
+/// id: the control plane never reopens an item that closed.
+#[tokio::test]
+async fn an_agent_that_waits_again_after_idling_opens_a_new_item() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let w = world(Vec::new());
+    let out = scratch.0.join("again");
+    let script = format!(
+        r#"read -rsn1 k; printf %s "$k" > $OUT; clear; cat {idle}; read -rsn1 k; clear; cat "$SCREEN"; sleep 120"#,
+        idle = fixture("claude-idle.txt").display(),
+    );
+    let (record, first) = waiting_agent(&w, "again", &out, &script).await;
+    let answer = w
+        .provider
+        .respond(respond_request(&first, &record, "approve", None))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
+    eventually("the agent idle at its prompt, with no item", &w, |page| {
+        let now = named(page, "Claude Code · again:")?;
+        (now.observed_state == ObservedState::Running
+            && now.reason.as_deref() == Some("idle")
+            && item_of(page, now).is_none())
+        .then_some(())
+    })
+    .await;
+    // A message (any key) makes it ask again.
+    let typed = w
+        .provider
+        .message(MessageRequest {
+            external_id: record.external_id.clone(),
+            message_id: "m-again".into(),
+            text: "go".into(),
+            by: Authority::local_user(),
+        })
+        .await;
+    assert_eq!(typed.status, CommandStatus::Completed, "{typed:?}");
+    let second = eventually("a new item for the second wait", &w, |page| {
+        let now = named(page, "Claude Code · again:")?;
+        item_of(page, now).cloned()
+    })
+    .await;
+    assert_ne!(second.id, first.id, "each wait is its own item");
+    assert!(second.created_at > first.created_at);
+    assert_eq!(
+        provider::agent_of(&second.id),
+        Some(record.external_id.as_str())
+    );
 }
 
 #[tokio::test]
@@ -848,7 +912,9 @@ async fn stop_closes_the_pane_when_the_agent_keeps_running_or_is_idle() {
     .await;
     let quiet = eventually("the idle agent", &w, |page| {
         named(page, "Claude Code · quiet:")
-            .filter(|a| a.observed_state == ObservedState::Completed)
+            .filter(|a| {
+                a.observed_state == ObservedState::Running && a.reason.as_deref() == Some("idle")
+            })
             .cloned()
     })
     .await;
