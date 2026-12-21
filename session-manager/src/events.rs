@@ -435,9 +435,8 @@ pub trait EventDeliverer: Send + Sync {
     /// Whether anything observes `function_id`. The emitter builds and
     /// sends no payload for an unobserved function.
     fn is_observed(&self, function_id: &str) -> bool;
-    /// Call `function_id` with `payload`. Not named `call`: the fx scan joins
-    /// functions by name, and every `call` of a store would reach this one.
-    async fn deliver(&self, function_id: &str, payload: Value);
+    /// Call `function_id` with `payload`.
+    async fn call(&self, function_id: &str, payload: Value);
 }
 
 /// Fire-and-forget calls (`CallAction::Void`) so the mutation that produced
@@ -459,7 +458,7 @@ impl EventDeliverer for IiiDeliverer {
         self.iii.is_observed(function_id)
     }
 
-    async fn deliver(&self, function_id: &str, payload: Value) {
+    async fn call(&self, function_id: &str, payload: Value) {
         // Every session mutation calls an event function, and its observers
         // (the console's live relays among them) run on every one: pure
         // bookkeeping in a trace, so the call rides an `iii.tag.hidden`
@@ -569,7 +568,7 @@ impl Emitter {
         if !self.deliverer.is_observed(function_id) {
             return;
         }
-        self.deliverer.deliver(function_id, ev.payload()).await;
+        self.deliverer.call(function_id, ev.payload()).await;
     }
 
     /// Call the bridge feed with the event's envelope (main mode), when any
@@ -580,7 +579,7 @@ impl Emitter {
         }
         let envelope = serde_json::to_value(EventEnvelope::from_emittable(ev))
             .expect("event envelopes always serialize");
-        self.deliverer.deliver(STORE_ON_EVENTS_FN, envelope).await;
+        self.deliverer.call(STORE_ON_EVENTS_FN, envelope).await;
     }
 }
 
@@ -919,7 +918,7 @@ mod tests {
             self.observed.contains(&function_id)
         }
 
-        async fn deliver(&self, function_id: &str, payload: Value) {
+        async fn call(&self, function_id: &str, payload: Value) {
             self.calls
                 .lock()
                 .unwrap()
