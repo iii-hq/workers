@@ -115,10 +115,9 @@ impl Firing<'_> {
                     self.through_the_harness(bus, target, authority.grant())
                         .await
                 }
-                (Work::Agent { agent }, None) => self.wake(bus, agent).await,
-                (Work::Agent { .. }, Some(_)) => {
-                    Outcome::Blocked("only a person's schedule starts an agent".to_string())
-                }
+                // An agent's schedule starts an agent as a person's does
+                // ("liberar tudo", L20).
+                (Work::Agent { agent }, _) => self.wake(bus, agent).await,
             }
         };
         // The engine answers the connection that asked. When that one is

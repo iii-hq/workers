@@ -20,6 +20,15 @@
 //!
 //! The record is published after the scheduler holds (or has released) the
 //! job, so a snapshot taken right after the event already agrees with it.
+//!
+//! The saved schedules (`cron::schedules::*`, [`crate::keeper`]) are
+//! scheduled tasks too (ARCHITECTURE-empresa A19), of the same kind:
+//! `external_id` is the schedule's id, `name` the name it was given, `target`
+//! the function it calls (`harness::send` when it starts an agent), and each
+//! of its runs is made from a schedule (`started_from = cron`, with this
+//! activity as the reference). They are `waiting`, `paused`, `completed`
+//! (`ended`: no fire to come), `failed` (`cannot_run`) or `stopped`
+//! (`deleted`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,6 +51,105 @@ pub const MIN_INTERVAL_SECS: i64 = 30;
 
 /// Removed schedules kept for snapshots.
 const STOPPED_KEPT: usize = 200;
+
+/// The records of saved schedules are kept under their id with this prefix,
+/// apart from the observers' (whose fires name them by expression).
+const SAVED: &str = "saved:";
+
+/// What a saved schedule is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedIs {
+    Waiting,
+    Paused,
+    /// No fire to come: it ran as many times as it was to, or expired.
+    Ended,
+    /// The keeper cannot run it any more.
+    CannotRun,
+    Deleted,
+}
+
+/// A saved schedule, as the keeper tells of it. `name` and `target` are empty
+/// when the keeper no longer has its definition (deleted, cannot run): the
+/// record keeps the ones it had.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    pub is: SavedIs,
+    /// The next fire that will run, ms since the epoch; `None` when it fires
+    /// more often than every [`MIN_INTERVAL_SECS`].
+    pub next_run_at: Option<i64>,
+}
+
+impl Saved {
+    pub fn gone(id: &str, is: SavedIs) -> Self {
+        Self {
+            id: id.to_string(),
+            name: String::new(),
+            target: String::new(),
+            is,
+            next_run_at: None,
+        }
+    }
+}
+
+/// The record of a saved schedule, `None` for one never seen whose
+/// definition is gone.
+pub fn saved_record(
+    namespace: &str,
+    saved: &Saved,
+    previous: Option<&ActivityRecord>,
+) -> Option<ActivityRecord> {
+    let name = match saved.name.as_str() {
+        "" => previous?.name.clone(),
+        name => name.to_string(),
+    };
+    let target = match saved.target.as_str() {
+        "" => previous.and_then(|p| p.attributes.get("target").cloned()),
+        target => Some(json!(target)),
+    };
+    let mut record = ActivityRecord::new(namespace, PROVIDER, KIND, &saved.id, &name);
+    record.label = LABEL.into();
+    if let Some(target) = target {
+        record.attributes.insert("target".into(), target);
+    }
+    let (state, reason, health) = match saved.is {
+        SavedIs::Waiting => (ObservedState::Waiting, None, Health::Healthy),
+        SavedIs::Paused => (ObservedState::Paused, Some("paused"), Health::Healthy),
+        SavedIs::Ended => (ObservedState::Completed, Some("ended"), Health::Healthy),
+        SavedIs::CannotRun => (ObservedState::Failed, Some("cannot_run"), Health::Unhealthy),
+        SavedIs::Deleted => (ObservedState::Stopped, Some("deleted"), Health::Unknown),
+    };
+    record.observed_state = state;
+    record.reason = reason.map(str::to_string);
+    record.health = health;
+    record.desired_state = match saved.is {
+        SavedIs::Paused => DesiredState::Paused,
+        SavedIs::Deleted => DesiredState::Stopped,
+        _ => DesiredState::Running,
+    };
+    if let (SavedIs::Waiting, Some(next)) = (saved.is, saved.next_run_at) {
+        record.attributes.insert("next_run_at".into(), json!(next));
+    }
+    if let Some(previous) = previous {
+        record.created_at = previous.created_at;
+        record.started_at = previous.started_at;
+    }
+    if state.is_terminal() {
+        record.finished_at = previous
+            .filter(|p| p.observed_state == state)
+            .and_then(|p| p.finished_at)
+            .or_else(|| Some(now_ms()));
+    }
+    Some(record)
+}
+
+/// Whether two records of a saved schedule say the same thing.
+fn same_saved(a: &ActivityRecord, b: &ActivityRecord) -> bool {
+    (&a.name, a.observed_state, &a.reason, &a.attributes)
+        == (&b.name, b.observed_state, &b.reason, &b.attributes)
+}
 
 pub fn manifest() -> ProviderManifest {
     ProviderManifest::new(PROVIDER, env!("CARGO_PKG_VERSION"))
@@ -133,9 +241,8 @@ impl Provider {
     /// fire is one call for all of them, so it names none.
     pub async fn reference_of(&self, expression: &str) -> Option<String> {
         let records = self.records.lock().await;
-        let mut holding = records
-            .values()
-            .filter(|r| !r.observed_state.is_terminal() && r.name == expression);
+        let mut holding =
+            observers(&records).filter(|r| !r.observed_state.is_terminal() && r.name == expression);
         let only = holding.next()?;
         holding.next().is_none().then(|| only.id.clone())
     }
@@ -144,8 +251,7 @@ impl Provider {
     pub async fn fired(&self, expression: &str, fired: DateTime<Utc>) {
         let next = next_run_at(expression, fired);
         let mut records = self.records.lock().await;
-        let held: Vec<String> = records
-            .values()
+        let held: Vec<String> = observers(&records)
             .filter(|r| !r.observed_state.is_terminal() && r.name == expression)
             .map(|r| r.external_id.clone())
             .collect();
@@ -190,6 +296,99 @@ impl Provider {
         records.insert(observer_id.to_string(), record);
         prune(&mut records);
     }
+}
+
+impl Provider {
+    /// A saved schedule changed: its record says so, once.
+    pub async fn saved(&self, saved: Saved) {
+        let mut records = self.records.lock().await;
+        let key = format!("{SAVED}{}", saved.id);
+        let previous = records.get(&key);
+        let Some(mut record) = saved_record(&self.namespace, &saved, previous) else {
+            return;
+        };
+        if previous.is_some_and(|p| same_saved(p, &record)) {
+            return;
+        }
+        record.revision = self.runtime.emit_upsert(record.clone()).await;
+        record.instance_id = self.runtime.instance_id().to_string();
+        records.insert(key, record);
+        prune(&mut records);
+    }
+
+    /// Every saved schedule there is (State was read): one this provider
+    /// showed that is not among them is gone.
+    pub async fn saved_all(&self, all: Vec<Saved>) {
+        let listed: std::collections::HashSet<String> = all.iter().map(|s| s.id.clone()).collect();
+        for saved in all {
+            self.saved(saved).await;
+        }
+        let gone: Vec<String> = self
+            .records
+            .lock()
+            .await
+            .iter()
+            .filter(|(key, r)| key.starts_with(SAVED) && !r.observed_state.is_terminal())
+            .map(|(_, r)| r.external_id.clone())
+            .filter(|id| !listed.contains(id))
+            .collect();
+        for id in gone {
+            self.saved(Saved::gone(&id, SavedIs::Deleted)).await;
+        }
+    }
+
+    /// The Execution Context a run of the saved schedule `id` is made in:
+    /// what it starts came from that schedule.
+    pub fn context_of(&self, id: &str) -> ExecutionContext {
+        let activity = iii_activity::activity_id(&self.namespace, PROVIDER, KIND, id);
+        fire_context(Some(&activity))
+    }
+
+    /// What the keeper tells, in the order it tells it.
+    pub fn watch(self: &Arc<Self>) -> Arc<dyn crate::keeper::Watch> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Vec<Saved>, bool)>();
+        let provider = self.clone();
+        tokio::spawn(async move {
+            while let Some((schedules, all)) = rx.recv().await {
+                match all {
+                    true => provider.saved_all(schedules).await,
+                    false => {
+                        for saved in schedules {
+                            provider.saved(saved).await;
+                        }
+                    }
+                }
+            }
+        });
+        Arc::new(Watcher {
+            provider: self.clone(),
+            tx,
+        })
+    }
+}
+
+/// The keeper's [`crate::keeper::Watch`]: hands what it tells to one task.
+struct Watcher {
+    provider: Arc<Provider>,
+    tx: tokio::sync::mpsc::UnboundedSender<(Vec<Saved>, bool)>,
+}
+
+impl crate::keeper::Watch for Watcher {
+    fn saw(&self, schedules: Vec<Saved>, all: bool) {
+        let _ = self.tx.send((schedules, all));
+    }
+
+    fn context_of(&self, id: &str) -> ExecutionContext {
+        self.provider.context_of(id)
+    }
+}
+
+/// The records of the observers of `cron::on-tick`.
+fn observers(records: &Records) -> impl Iterator<Item = &ActivityRecord> {
+    records
+        .iter()
+        .filter(|(key, _)| !key.starts_with(SAVED))
+        .map(|(_, r)| r)
 }
 
 /// Forgets the oldest removed schedules beyond [`STOPPED_KEPT`].
@@ -363,6 +562,115 @@ mod tests {
         assert!(record.capabilities.is_empty() && record.process.is_none());
         assert!(record.parent_id.is_none() && record.owner.is_none());
         assert_eq!(record.attributes["target"], "app::nightly");
+    }
+
+    fn nightly(is: SavedIs) -> Saved {
+        Saved {
+            id: "0123456789abcdef0123456789abcdef".into(),
+            name: "Back up Postgres".into(),
+            target: "backup::snapshot".into(),
+            is,
+            next_run_at: Some(1_900_000_000_000),
+        }
+    }
+
+    #[test]
+    fn a_saved_schedule_is_a_scheduled_task_named_as_it_was_saved() {
+        let waiting = saved_record("default", &nightly(SavedIs::Waiting), None).unwrap();
+        assert_eq!(
+            waiting.id,
+            "default:cron:schedule:0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(
+            (waiting.kind.as_str(), waiting.label.as_str()),
+            ("schedule", "Scheduled task")
+        );
+        assert_eq!(waiting.name, "Back up Postgres");
+        assert_eq!(waiting.observed_state, ObservedState::Waiting);
+        assert_eq!(waiting.attributes["target"], "backup::snapshot");
+        assert_eq!(waiting.attributes["next_run_at"], 1_900_000_000_000_i64);
+        for key in waiting.attributes.keys() {
+            assert!(manifest().kinds[0].attributes.contains(key), "{key}");
+        }
+        let paused = saved_record("default", &nightly(SavedIs::Paused), Some(&waiting)).unwrap();
+        assert_eq!(
+            (paused.observed_state, paused.reason.as_deref()),
+            (ObservedState::Paused, Some("paused"))
+        );
+        assert!(!paused.attributes.contains_key("next_run_at"));
+        let ended = saved_record("default", &nightly(SavedIs::Ended), Some(&waiting)).unwrap();
+        assert_eq!(
+            (ended.observed_state, ended.reason.as_deref()),
+            (ObservedState::Completed, Some("ended"))
+        );
+        assert!(ended.finished_at.is_some());
+        // Deleted: the keeper no longer has its name or target, the record keeps them.
+        let id = &nightly(SavedIs::Waiting).id;
+        let deleted = saved_record(
+            "default",
+            &Saved::gone(id, SavedIs::Deleted),
+            Some(&waiting),
+        )
+        .unwrap();
+        assert_eq!(
+            (deleted.observed_state, deleted.reason.as_deref()),
+            (ObservedState::Stopped, Some("deleted"))
+        );
+        assert_eq!(deleted.name, "Back up Postgres");
+        assert_eq!(deleted.attributes["target"], "backup::snapshot");
+        let broken = saved_record(
+            "default",
+            &Saved::gone(id, SavedIs::CannotRun),
+            Some(&waiting),
+        )
+        .unwrap();
+        assert_eq!(broken.observed_state, ObservedState::Failed);
+        // One never seen whose definition is gone has no record.
+        assert!(saved_record("default", &Saved::gone(id, SavedIs::Deleted), None).is_none());
+    }
+
+    #[tokio::test]
+    async fn saved_schedules_are_published_once_per_change_and_kept_apart_from_observers() {
+        let provider = provider();
+        provider.saved(nightly(SavedIs::Waiting)).await;
+        provider.saved(nightly(SavedIs::Waiting)).await;
+        assert_eq!(provider.runtime.seq(), 1, "the same schedule again");
+        // A saved schedule named like an expression is not one of its observers.
+        let mut named = nightly(SavedIs::Waiting);
+        named.id = "fedcba9876543210fedcba9876543210".into();
+        named.name = "0 0 9 * * *".into();
+        provider.saved(named).await;
+        provider.scheduled("o1", "0 0 9 * * *", "app::a").await;
+        assert_eq!(
+            provider.reference_of("0 0 9 * * *").await.as_deref(),
+            Some("default:cron:schedule:o1")
+        );
+        // State was read: the one not among them is gone.
+        let seq = provider.runtime.seq();
+        provider.saved_all(vec![nightly(SavedIs::Paused)]).await;
+        assert_eq!(provider.runtime.seq(), seq + 2, "one paused, one deleted");
+        let records = provider.records.lock().await;
+        assert_eq!(
+            records["saved:fedcba9876543210fedcba9876543210"]
+                .reason
+                .as_deref(),
+            Some("deleted")
+        );
+        assert_eq!(
+            records["saved:0123456789abcdef0123456789abcdef"].observed_state,
+            ObservedState::Paused
+        );
+        assert_eq!(records["o1"].observed_state, ObservedState::Waiting);
+    }
+
+    #[tokio::test]
+    async fn a_saved_schedules_run_says_it_came_from_it() {
+        let context = provider().context_of("0123456789abcdef0123456789abcdef");
+        assert_eq!(context.started_from.as_deref(), Some("cron"));
+        assert_eq!(
+            context.started_from_ref.as_deref(),
+            Some("default:cron:schedule:0123456789abcdef0123456789abcdef")
+        );
     }
 
     #[tokio::test]

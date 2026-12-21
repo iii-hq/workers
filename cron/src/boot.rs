@@ -70,6 +70,8 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let caller = OnTickCaller::new(iii.clone(), activities.clone());
     let scheduler = Arc::new(Scheduler::new(Arc::new(caller)));
     let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
+    // The saved schedules are scheduled tasks too, and their runs say so.
+    keeper.tell_to(activities.watch());
     let changed = keeper.clone();
     let on_tick = on_tick::register(
         &iii,
