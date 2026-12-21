@@ -250,11 +250,22 @@ impl World {
         login_id: &str,
         code: &str,
     ) -> Result<account_fns::LoginCodeOutput, serde_json::Value> {
+        self.code_in(login_id, None, Some(code)).await
+    }
+
+    /// [`World::code`] with the code's two fields as they are.
+    async fn code_in(
+        &self,
+        login_id: &str,
+        secret_code: Option<&str>,
+        code: Option<&str>,
+    ) -> Result<account_fns::LoginCodeOutput, serde_json::Value> {
         account_fns::login_code(
             &self.ctx,
             account_fns::LoginCodeInput {
                 login_id: login_id.into(),
-                code: code.into(),
+                secret_code: secret_code.map(str::to_string),
+                code: code.map(str::to_string),
             },
         )
         .await
@@ -574,6 +585,39 @@ async fn on_the_slot_a_sign_in_to_another_account_makes_it_global() {
         w.token_in(&w.paths.claude_home).as_deref(),
         Some("personal")
     );
+}
+
+/// The code as `secret_code`, which iii masks in its traces, or as `code`:
+/// one of them, else nothing reaches Claude Code and the sign-in waits.
+#[tokio::test]
+async fn a_code_comes_in_one_of_two_fields() {
+    let w = world("secret", &["personal"]).await;
+    let started = w.start("personal", None).await;
+    let id = started.login_id.as_str();
+    let ok = "demo-ok#demo-state";
+    for (secret_code, code) in [(None, None), (Some(ok), Some(ok))] {
+        let error = w.code_in(id, secret_code, code).await.unwrap_err();
+        assert_eq!(error["code"], "invalid_code");
+        assert!(!error["message"].as_str().unwrap().contains("demo-"));
+        assert_eq!(w.login(id).await.unwrap().state, LoginState::WaitingCode);
+    }
+    let done = w.code_in(id, Some(ok), None).await.unwrap();
+    assert_eq!(done.account.id, "personal");
+}
+
+#[test]
+fn a_codes_input_cannot_be_printed() {
+    struct Of<T>(std::marker::PhantomData<T>);
+    trait Else {
+        const DEBUG: bool = false;
+    }
+    impl<T> Else for Of<T> {}
+    #[allow(dead_code)]
+    impl<T: std::fmt::Debug> Of<T> {
+        const DEBUG: bool = true;
+    }
+    const { assert!(Of::<account_fns::LoginCancelInput>::DEBUG) };
+    const { assert!(!Of::<account_fns::LoginCodeInput>::DEBUG) };
 }
 
 /// The link works for its time only; then Claude Code is stopped.
@@ -962,6 +1006,7 @@ async fn removing_an_account_stops_its_sign_in() {
             account_fns::RemoveAccountInput {
                 account: "side-project".into(),
                 delete_files: false,
+                only_if_signed_out: false,
             },
         )
         .await

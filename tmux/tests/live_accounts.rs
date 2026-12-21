@@ -1391,7 +1391,8 @@ async fn a_sign_in_by_hand_on_the_slot_makes_it_global() {
         &w.ctx,
         account_fns::LoginCodeInput {
             login_id: login.login_id,
-            code: "demo-ok#demo-state".into(),
+            secret_code: None,
+            code: Some("demo-ok#demo-state".into()),
         },
     )
     .await
