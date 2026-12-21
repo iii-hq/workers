@@ -115,12 +115,13 @@ describe('prefilled chat draft', () => {
 })
 
 describe('applyCatalogModelFallback', () => {
-  it('preserves activity timestamps when replacing stale model ids', () => {
+  it('preserves activity timestamps when replacing stale draft model ids', () => {
     const fallback = 'provider::current-model'
     const sessions = [
       conversation({
-        id: 'stale-model',
+        id: 'draft-stale-model',
         model: 'provider::removed-model',
+        draft: true,
         updatedAt: 2_000,
       }),
       conversation({
@@ -139,6 +140,25 @@ describe('applyCatalogModelFallback', () => {
 
     expect(next.map((c) => c.model)).toEqual([fallback, fallback])
     expect(next.map((c) => c.updatedAt)).toEqual([2_000, 3_000])
+  })
+
+  it('keeps a sent chat on its model while its provider is missing from the catalog', () => {
+    // The Codex provider restarts mid-turn: its models leave the catalog for
+    // a moment. The chat must not move to Anthropic for its next turn.
+    const codex = 'openai-codex::codex/gpt-6.3-astra'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [conversation({ id: 'sent', model: codex, draft: false })]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([anthropic]),
+      anthropic,
+      null,
+      anthropic,
+    )
+
+    expect(next).toBe(sessions)
+    expect(next[0].model).toBe(codex)
   })
 
   it('moves an untouched draft off the interim catalog pick once the provider default is known', () => {
@@ -243,8 +263,8 @@ describe('applyCatalogModelFallback', () => {
         fallback,
       ),
     ).toBe(foreign)
-    // An iii chat still moves off a model the catalogue lost.
-    const iii = [conversation({ id: 'iii', harness: 'iii' })]
+    // An iii draft still moves off a model the catalogue lost.
+    const iii = [conversation({ id: 'iii', harness: 'iii', draft: true })]
     expect(
       applyCatalogModelFallback(iii, new Set([fallback]), fallback)[0].model,
     ).toBe(fallback)

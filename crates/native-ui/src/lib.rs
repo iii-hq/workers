@@ -368,14 +368,17 @@ struct Served {
 impl Served {
     async fn content_for(&self, path: &str) -> Result<NativeUiContent, Error> {
         if path != self.path {
-            return Err(Error::Remote {
-                code: UNKNOWN_ASSET.to_string(),
-                message: format!(
+            // `Error::Remote` with this code and no stacktrace. Built through
+            // `ObserveRejection` so it compiles on iii-sdk 0.27 and on the
+            // 0.28 alpha of `state` on `feat/effects`, whose `Remote` has one
+            // more field (`details`).
+            return Err(Error::from(iii_sdk::ObserveRejection::new(
+                UNKNOWN_ASSET,
+                format!(
                     "'{path}' is not this worker's native ui bundle (expected '{}')",
                     self.path
                 ),
-                stacktrace: None,
-            });
+            )));
         }
         let state = self.state.read().await;
         Ok(NativeUiContent {

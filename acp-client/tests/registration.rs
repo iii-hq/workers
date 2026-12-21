@@ -23,6 +23,10 @@ const CANCEL: &str = "acp-fake::harness::cancel";
 const COMMANDS: &str = "acp-fake::harness::commands";
 const DESCRIBE: &str = "acp-fake::harness::describe";
 const MODELS: &str = "acp-fake::harness::models";
+const OPTIONS_GET: &str = "acp-fake::harness::options::get";
+const OPTIONS_ON_CHANGED: &str = "acp-fake::harness::options::on-changed";
+const OPTIONS_RESET: &str = "acp-fake::harness::options::reset";
+const OPTIONS_SET: &str = "acp-fake::harness::options::set";
 const RELEASE: &str = "acp-fake::harness::release";
 const SESSIONS: &str = "acp-fake::harness::sessions";
 const TURN: &str = "acp-fake::harness::turn";
@@ -105,11 +109,36 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
     assert_eq!(
         host.registered_ids(),
         [
-            ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, SESSIONS, TURN, TASK
+            ADOPT,
+            ANSWER,
+            CANCEL,
+            COMMANDS,
+            DESCRIBE,
+            MODELS,
+            OPTIONS_GET,
+            OPTIONS_ON_CHANGED,
+            OPTIONS_RESET,
+            OPTIONS_SET,
+            RELEASE,
+            SESSIONS,
+            TURN,
+            TASK
         ]
     );
     for id in [
-        ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, SESSIONS, TURN,
+        ADOPT,
+        ANSWER,
+        CANCEL,
+        COMMANDS,
+        DESCRIBE,
+        MODELS,
+        OPTIONS_GET,
+        OPTIONS_ON_CHANGED,
+        OPTIONS_RESET,
+        OPTIONS_SET,
+        RELEASE,
+        SESSIONS,
+        TURN,
     ] {
         let def = host.def(id).unwrap();
         assert_eq!(def.metadata, json!({"internal": true}), "{id}");
@@ -119,6 +148,8 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
             .get("cwd")
             .is_some()
     );
+    let changed = host.def(OPTIONS_ON_CHANGED).unwrap().request_format;
+    assert_eq!(changed["required"], json!(["session_id"]));
     let description = host.def(DESCRIBE).unwrap().description;
     assert_eq!(description, "The ACP agent Fake as a Chat harness.");
     // Agents list and call `task`: it is not internal.
@@ -152,7 +183,20 @@ async fn an_invalid_entry_is_skipped_and_listed_as_an_issue() {
     assert_eq!(
         host.registered_ids(),
         [
-            ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, SESSIONS, TURN, TASK
+            ADOPT,
+            ANSWER,
+            CANCEL,
+            COMMANDS,
+            DESCRIBE,
+            MODELS,
+            OPTIONS_GET,
+            OPTIONS_ON_CHANGED,
+            OPTIONS_RESET,
+            OPTIONS_SET,
+            RELEASE,
+            SESSIONS,
+            TURN,
+            TASK
         ]
     );
     let list = manager.list().await;
@@ -171,7 +215,7 @@ async fn a_changed_entry_unregisters_before_it_registers() {
     apply(&manager, json!({"fake": renamed})).await;
     // Only the describe, turn and task definitions name the agent.
     assert_eq!(
-        host.ops()[10..],
+        host.ops()[14..],
         [
             RegOp::Unregister(DESCRIBE.into()),
             RegOp::Register(DESCRIBE.into()),
@@ -202,6 +246,10 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
         RegOp::Unregister(COMMANDS.into()),
         RegOp::Unregister(DESCRIBE.into()),
         RegOp::Unregister(MODELS.into()),
+        RegOp::Unregister(OPTIONS_GET.into()),
+        RegOp::Unregister(OPTIONS_ON_CHANGED.into()),
+        RegOp::Unregister(OPTIONS_RESET.into()),
+        RegOp::Unregister(OPTIONS_SET.into()),
         RegOp::Unregister(RELEASE.into()),
         RegOp::Unregister(SESSIONS.into()),
         RegOp::Unregister(TURN.into()),
@@ -212,7 +260,20 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
     assert_eq!(
         host.registered_ids(),
         [
-            ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, SESSIONS, TURN, TASK
+            ADOPT,
+            ANSWER,
+            CANCEL,
+            COMMANDS,
+            DESCRIBE,
+            MODELS,
+            OPTIONS_GET,
+            OPTIONS_ON_CHANGED,
+            OPTIONS_RESET,
+            OPTIONS_SET,
+            RELEASE,
+            SESSIONS,
+            TURN,
+            TASK
         ]
     );
     apply(&manager, json!({})).await;
