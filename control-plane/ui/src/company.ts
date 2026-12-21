@@ -5,6 +5,7 @@
  * Every field the control plane may not send yet is read as absent.
  */
 
+import { isOutside } from './model-outside'
 import type {
   ActivitySummary,
   AttentionItem,
@@ -29,6 +30,7 @@ export type OriginKey =
   | 'schedule'
   | 'cloud'
   | 'terminal'
+  | 'outside'
 
 /** The guide's channel for each `started_from` value (G1.1). */
 const ORIGIN_OF: Record<string, OriginKey> = {
@@ -42,6 +44,7 @@ const ORIGIN_OF: Record<string, OriginKey> = {
   cron: 'schedule',
   cloud: 'cloud',
   terminal: 'terminal',
+  outside: 'outside',
 }
 
 export const ORIGIN_WORD: Record<OriginKey, string> = {
@@ -55,12 +58,13 @@ export const ORIGIN_WORD: Record<OriginKey, string> = {
   schedule: 'Schedule',
   cloud: 'iii cloud',
   terminal: 'Terminal',
+  outside: 'Outside iii',
 }
 
 /** The values of the Started by filter, in the order the Select lists them. */
 export const STARTED_BY_FILTER: { value: 'all' | OriginKey; label: string }[] = [
   { value: 'all', label: 'All' },
-  ...(['you', 'chat', 'slack', 'telegram', 'whatsapp', 'email', 'ticket', 'schedule', 'cloud', 'terminal'] as OriginKey[]).map((value) => ({
+  ...(['you', 'chat', 'slack', 'telegram', 'whatsapp', 'email', 'ticket', 'schedule', 'cloud', 'terminal', 'outside'] as OriginKey[]).map((value) => ({
     value,
     label: ORIGIN_WORD[value],
   })),
@@ -131,6 +135,7 @@ export function rootOf(activity: ActivitySummary, byId: ReadonlyMap<string, Acti
 /** The Started by filter looks at the root: "Ticket" means a root of kind ticket, the rest the root's `started_from`. */
 export function matchesStartedBy(activity: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>, filter: 'all' | OriginKey): boolean {
   if (filter === 'all') return true
+  if (filter === 'outside') return isOutside(activity)
   const root = rootOf(activity, byId)
   if (filter === 'ticket') return isTicket(root.kind) || originKey(root.started_from) === 'ticket'
   return originKey(root.started_from) === filter
@@ -385,6 +390,10 @@ export const BRIEFING_SCOPES: { value: BriefingScope; label: string }[] = [
 
 export interface SentenceInput {
   needYou: number
+  /** How many of them are a person who wrote (a message). */
+  people?: number
+  /** Rows that run outside iii. */
+  outside?: number
   running: number
   /** Projects with something running; rows without a project count in `other`. */
   projects: number
@@ -397,16 +406,23 @@ export interface SentenceInput {
 }
 
 export interface SentencePart {
-  id: 'need' | 'running' | 'heavy' | 'quiet' | 'idle' | 'showing' | 'search'
+  id: 'need' | 'running' | 'heavy' | 'quiet' | 'idle' | 'showing' | 'search' | 'outside'
   text: string
   tone?: 'warn' | 'ok'
+}
+
+/** "n need you, n of them a person": a person for one, people for more. Nothing about people when none wait. */
+export function needSentence(needYou: number, people: number): string {
+  const head = `${needYou} ${needYou === 1 ? 'needs' : 'need'} you`
+  if (people <= 0) return head
+  return `${head}, ${people} of them ${people === 1 ? 'a person' : 'people'}`
 }
 
 export function countSentence(i: SentenceInput): SentencePart[] {
   if (i.search) return [{ id: 'search', text: 'Filtered by name' }]
   if (i.kindFilter) return [{ id: 'showing', text: `Showing ${i.kindFilter}${i.filteredProject ? ` in ${i.filteredProject}` : ''}` }]
   const parts: SentencePart[] = []
-  if (i.needYou > 0) parts.push({ id: 'need', text: `${i.needYou} ${i.needYou === 1 ? 'needs' : 'need'} you`, tone: 'warn' })
+  if (i.needYou > 0) parts.push({ id: 'need', text: needSentence(i.needYou, i.people ?? 0), tone: 'warn' })
   else if (i.running > 0) parts.push({ id: 'quiet', text: 'Nothing needs you', tone: 'ok' })
   if (i.running === 0 && i.needYou === 0) return [{ id: 'idle', text: 'Nothing is running', tone: 'ok' }]
   if (i.running > 0) {
@@ -422,6 +438,7 @@ export function countSentence(i: SentenceInput): SentencePart[] {
     parts.push({ id: 'running', text: `${i.running} running ${where}` })
   }
   if (i.heavy > 0) parts.push({ id: 'heavy', text: `${i.heavy} using a lot of CPU` })
+  if ((i.outside ?? 0) > 0) parts.push({ id: 'outside', text: `${i.outside} outside iii` })
   return parts
 }
 

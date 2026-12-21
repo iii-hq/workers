@@ -22,6 +22,7 @@ import type {
   RemoteRequest,
   ResourcesSummary,
   StatusResponse,
+  ThreadAnswer,
   UsagePoint,
 } from './types'
 
@@ -57,7 +58,7 @@ export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<Wo
     iii.call<ListResponse>('control-plane::activities::list', { filter: { state: 'active' }, limit: LIMIT }),
     iii.call<StatusResponse>('control-plane::status', {}),
   ])
-  const [completed, attention, projects] = await Promise.all([
+  const [completed, attention, projects, containers] = await Promise.all([
     iii
       .call<ListResponse>('control-plane::activities::list', {
         filter: { state: 'terminal' },
@@ -72,9 +73,13 @@ export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<Wo
       })
       .catch(() => null),
     iii.call<{ projects: ProjectRow[] }>('control-plane::projects::list', {}).catch(() => null),
+    // A stopped container is kept 24 h with Restart only; the default list hides it, so ask for it by provider.
+    iii.call<ListResponse>('control-plane::activities::list', { filter: { state: 'all', provider: 'containers' }, limit: LIMIT }).catch(() => null),
   ])
+  const seen = new Set(active.activities.map((a) => a.id))
+  const stoppedContainers = (containers?.activities ?? []).filter((a) => !seen.has(a.id))
   return {
-    active: active.activities,
+    active: [...active.activities, ...stoppedContainers],
     // A worker that stopped cleanly is not news; one that failed still is.
     completed: (completed?.activities ?? []).filter((a) => !(a.kind.startsWith('worker.') && a.observed_state !== 'failed')),
     attention: attention?.items ?? [],
@@ -212,4 +217,16 @@ export function connectCloud(iii: ExtensionIii): Promise<CloudConnection> {
 
 export function cloudConnection(iii: ExtensionIii): Promise<CloudConnection> {
   return iii.call<{ connection: CloudConnection }>('iii-cloud::status', {}).then((s) => s.connection)
+}
+
+// --- messages (A24, A26, A30) ------------------------------------------------------
+
+/** The thread of a message: the messages, and what the panel needs to answer it. */
+export function fetchThread(iii: ExtensionIii, threadId: string): Promise<ThreadAnswer> {
+  return iii.call<ThreadAnswer>('control-plane::messages::thread', { thread_id: threadId, limit: 100 })
+}
+
+/** After the item is closed, the box sends through the thread. A refusal comes back in the answer. */
+export function sendToThread(iii: ExtensionIii, threadId: string, text: string): Promise<{ status?: string; refused?: { reason?: string } | null; reason?: string }> {
+  return iii.call('control-plane::messages::send', { thread_id: threadId, text })
 }

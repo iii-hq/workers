@@ -8,6 +8,7 @@ import {
   DropdownMenuTrigger,
   IconButton,
   StatusDot,
+  StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import {
@@ -16,6 +17,10 @@ import {
   Calendar,
   CheckCircle2,
   ChevronDown,
+  CircleDashed,
+  Container,
+  Cpu,
+  Plug,
   ChevronRight,
   Clock,
   Cloud,
@@ -43,6 +48,7 @@ import {
 } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { respond } from './api'
+import { outsideParts, outsideTitle, type OutsideParts, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
 import { isTicket, ticketHasNoAgent, ticketKey, ticketTitle } from './company'
 import {
   cpuShare,
@@ -69,6 +75,7 @@ import {
   startsOpen,
 } from './model-work'
 import { fromCloud } from './model'
+import { isOutside, outsideKind } from './model-outside'
 import type { NeedsHandlers } from './needsyou'
 import type { TreeNode } from './model'
 import type { ActivitySummary, AttentionItem, PreviewRequest } from './types'
@@ -83,6 +90,10 @@ export interface WorkHandlers extends NeedsHandlers {
   onOpen: (activityId: string) => void
   onOpenTicket: (ticket: ActivitySummary) => void
   onOpenPort?: (port: number) => void
+  /** Stop something outside iii: asks once, then stops it. */
+  onStopOutside?: (activity: ActivitySummary) => void
+  /** `open` on an agent outside tmux that can be opened. */
+  onOpenTerminal?: (activity: ActivitySummary) => void
   /** Adopt an observed activity; without it the preview of `adopt` opens. */
   onAdopt?: (activity: ActivitySummary) => void
 }
@@ -120,10 +131,13 @@ const KIND_ICON: Record<RowKind, typeof Bot> = {
   worker: Server,
   ticket: Ticket,
   terminal: Bot,
+  outsideport: Plug,
+  outsideproc: Cpu,
+  container: Container,
   other: Box,
 }
 
-const START_ICON = { you: User, chat: MessageSquare, slack: Hash, telegram: Send, whatsapp: MessageCircle, email: Mail, ticket: Ticket, schedule: Calendar, cloud: Cloud, terminal: Terminal, parent: Bot, seen: Eye, iii: Server } as const
+const START_ICON = { you: User, chat: MessageSquare, slack: Hash, telegram: Send, whatsapp: MessageCircle, email: Mail, ticket: Ticket, schedule: Calendar, cloud: Cloud, terminal: Terminal, parent: Bot, seen: Eye, iii: Server, outside: CircleDashed, docker: Container } as const
 
 const QUICK_ICON: Record<QuickId, typeof Bot> = {
   pause: Pause,
@@ -137,6 +151,7 @@ const QUICK_ICON: Record<QuickId, typeof Bot> = {
   open_ticket: ExternalLink,
   assign: Bot,
   open_worker: Server,
+  open_terminal: SquareTerminal,
 }
 
 /** A 40×4 bar on the active track plus a mono value; warn fill on a heavy row; "—" when unknown. */
@@ -237,7 +252,10 @@ function previewFor(a: ActivitySummary, action: string): PreviewRequest {
 
 function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx) {
   const h = ctx.handlers
+  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a)
   switch (id) {
+    case 'open_terminal':
+      return h.onOpenTerminal?.(a)
     case 'pause':
     case 'resume':
     case 'stop':
@@ -264,7 +282,10 @@ function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx) {
 
 function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx) {
   const h = ctx.handlers
+  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a)
   switch (id) {
+    case 'open_terminal':
+      return h.onOpenTerminal?.(a)
     case 'details':
     case 'uses':
     case 'edit_schedule':
@@ -392,6 +413,16 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
       <span className="cp-ui-mono cp-wk-key">{ticketKey(a)}</span>
       <span className="cp-wk-nm">{ticketTitle(a)}</span>
     </>
+  ) : outsideKind(a) && rk !== 'terminal' ? (
+    (() => {
+      const o = outsideTitle(a)
+      return (
+        <>
+          <span className="cp-wk-nm">{o.title}</span>
+          {o.sub && <span className={`cp-wk-cmd ${o.mono ? 'cp-ui-mono' : ''}`}>{o.sub}</span>}
+        </>
+      )
+    })()
   ) : rk === 'terminal' ? (
     <span className="cp-wk-nm">{a.name}</span>
   ) : (
@@ -779,3 +810,85 @@ export function WorkersPanel({ rows, ctx }: { rows: ActivitySummary[]; ctx: Tree
 }
 
 export type { FlatItem }
+
+/**
+ * Outside iii (design/mensagens.md §5.5): programs on this machine that iii didn't start. A dashed part under the
+ * projects and before Workers: the ports no project holds first, then the folded heavy processes and Docker
+ * containers. Neutral and grey; never an alert. Hidden when there is nothing.
+ */
+export function OutsidePanel({ parts, ctx, problem, dockerDown }: { parts: OutsideParts; ctx: TreeCtx; problem?: 'cant_list' | null; dockerDown?: boolean }) {
+  const [open, setOpen] = useState(true)
+  const [heavyOpen, setHeavyOpen] = useState(false)
+  const [dockerOpen, setDockerOpen] = useState(false)
+  const empty = parts.ports.length + parts.heavy.length + parts.containers.length === 0
+  if (empty && !problem && !dockerDown) return null
+  const total = [parts.cpu != null ? `${Math.round(parts.cpu)}%` : null, parts.rss != null ? formatBytes(parts.rss) : null].filter(Boolean).join(' · ')
+  const heaviest = parts.heavy[0]
+  const containers = parts.containers.flatMap((g) => g.rows)
+  const grouped = parts.containers.some((g) => g.project != null)
+  return (
+    <section className={`cp-wk-panel cp-os-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label={OUTSIDE_WORD} data-cols={ctx.columns}>
+      <div className="cp-wk-ph">
+        <button type="button" className="cp-wk-ph-t" data-row="" data-key="outside" tabIndex={-1} aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          <span className="cp-os-g" aria-hidden="true">
+            <CircleDashed size={16} />
+          </span>
+          <span className="cp-wk-pname">{OUTSIDE_WORD}</span>
+        </button>
+        {!ctx.narrow && <span className="cp-ui-faint cp-wk-sum">{OUTSIDE_SUB}</span>}
+        <span className="cp-ui-sp" />
+        {!ctx.narrow && total && <span className="cp-ui-mono cp-ui-faint cp-wk-tot">{total}</span>}
+      </div>
+      {open && (
+        <div role="grid" aria-label={OUTSIDE_WORD} className="cp-wk-grid is-flat">
+          {problem === 'cant_list' && (
+            <div className="cp-os-note">
+              <StatusPanel variant="warn" headline="iii can't list this machine's processes" detail="So programs it didn't start don't show here. Everything iii started still does." />
+            </div>
+          )}
+          {parts.ports.map((a) => (
+            <WorkRow key={a.id} a={a} parent={null} ctx={ctx} />
+          ))}
+          {parts.heavy.length > 0 && (
+            <>
+              <FoldLine
+                icon={<Cpu size={16} />}
+                label="Heavy processes outside iii"
+                count={parts.heavy.length}
+                summary={heaviest ? `${outsideTitle(heaviest).title}${heaviest.cpu_percent != null ? ` ${Math.round(heaviest.cpu_percent)}% CPU` : ''}${heaviest.rss_bytes != null ? ` · ${formatBytes(heaviest.rss_bytes)}` : ''}` : null}
+                open={heavyOpen}
+                onToggle={() => setHeavyOpen(!heavyOpen)}
+              />
+              {heavyOpen && parts.heavy.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} depth={1} guides={['blank']} last={false} />)}
+            </>
+          )}
+          {(containers.length > 0 || dockerDown) && (
+            <div className={dockerDown ? 'cp-os-down' : undefined}>
+              <FoldLine
+                icon={<Container size={16} />}
+                label="Docker containers"
+                count={containers.length}
+                summary={dockerDown ? "Docker isn't answering, so containers can't be listed" : 'not started by iii compose'}
+                open={dockerOpen && !dockerDown}
+                onToggle={() => !dockerDown && setDockerOpen(!dockerOpen)}
+              />
+              {dockerOpen &&
+                !dockerDown &&
+                parts.containers.map((g) => (
+                  <div key={g.project ?? 'none'}>
+                    {grouped && <p className="cp-os-proj cp-ui-meta">{g.project ?? 'Not from Docker compose'}</p>}
+                    {g.rows.map((a) => (
+                      <WorkRow key={a.id} a={a} parent={null} ctx={ctx} />
+                    ))}
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+export { outsideParts }

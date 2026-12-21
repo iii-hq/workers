@@ -11,7 +11,7 @@
  *            turns the lens into the blast lens
  */
 
-import { Bot, Box, Calendar, Cloud, Eye, Globe, Mail, MessageSquare, Send, ShieldCheck, SquareTerminal, Terminal, Ticket, Workflow, X } from '@iii-workers/icons'
+import { Bot, Box, Calendar, CircleDashed, Cloud, Globe, Mail, MessageSquare, Send, ShieldCheck, SquareTerminal, Terminal, Ticket, Workflow, X } from '@iii-workers/icons'
 import type { LucideIcon } from '@iii-workers/icons'
 import type { OriginKey } from './company'
 import { isTerminalAgent, isTicket } from './company'
@@ -30,7 +30,7 @@ const ORIGIN_ICON: Record<OriginKey | 'outside', LucideIcon> = {
   schedule: Calendar,
   cloud: Cloud,
   terminal: Terminal,
-  outside: Eye,
+  outside: CircleDashed,
 }
 
 function kindIcon(kind: string): LucideIcon {

@@ -29,6 +29,8 @@ import { activityWord, previewOf, type QueueEntry, queueEntries } from './model'
 import { placeClosed } from './model-work'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
+import { type MessageHandlers, MessageRow, MoreMessages, PartLabel } from './messages'
+import { isMessageItem, type MessageRowModel, messagePart } from './model-messages'
 import type { ActivitySummary, AttentionAction, AttentionItem, PreviewRequest } from './types'
 
 /** What the Needs you panel asks of the page, on top of what the Attention cards ask. */
@@ -402,6 +404,7 @@ export function NeedsYouPanel({
   now,
   onOpenAttention,
   dim,
+  messages,
 }: {
   items: AttentionItem[]
   activities: ActivitySummary[]
@@ -411,10 +414,14 @@ export function NeedsYouPanel({
   now: number
   onOpenAttention: () => void
   dim?: boolean
+  /** The messages that wait, the ones Needs you may show (Q13), and what a row asks of the page. */
+  messages?: { rows: MessageRowModel[]; handlers: MessageHandlers; onShowAll: () => void; notice?: React.ReactNode }
 }) {
   const reduced = useReducedMotion()
-  const visible = items.filter((i) => i.kind !== 'resource_warning')
+  const visible = items.filter((i) => i.kind !== 'resource_warning' && !isMessageItem(i))
   const { shown, more } = queueEntries(visible, activities, 3)
+  const part = messages ? messagePart(messages.rows) : null
+  const hasMessages = part != null && part.shown.length > 0
   const [closed, setClosed] = useState<{ item: AttentionItem; resolved: AttentionItem | null; leaving: boolean; at: number }[]>([])
   const seen = useRef<Map<string, { item: AttentionItem; at: number }>>(new Map())
   const timers = useRef<number[]>([])
@@ -441,7 +448,8 @@ export function NeedsYouPanel({
     // The shown list is what changes; `visible` follows it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items])
-  if (shown.length === 0 && closed.length === 0) return null
+  if (shown.length === 0 && closed.length === 0 && !hasMessages) return null
+  const both = hasMessages && (shown.length > 0 || closed.length > 0)
   return (
     <section className={`cp-wk-needs ${dim ? 'is-dim' : ''}`} aria-label="Needs you">
       <div className="cp-wk-needs-h">
@@ -453,6 +461,17 @@ export function NeedsYouPanel({
         </Button>
       </div>
       <div className="cp-wk-needs-b" role="list" aria-label="Needs you, most urgent first">
+        {hasMessages && part && messages && (
+          <>
+            {both && <PartLabel count={messages.rows.length}>Messages</PartLabel>}
+            {messages.notice}
+            {part.shown.map((p) => (
+              <MessageRow key={p.itemId} row={p} handlers={messages.handlers} narrow={narrow} now={now} nameCount />
+            ))}
+            {part.more && <MoreMessages more={part.more} onShowAll={messages.onShowAll} />}
+          </>
+        )}
+        {both && <PartLabel count={shown.length + more}>Agents and runs</PartLabel>}
         {placeClosed(shown, closed).map((e) =>
           e.type === 'open' ? (
             <NeedsYouRow key={e.value.item.id} entry={e.value} handlers={handlers} narrow={narrow} now={now} />

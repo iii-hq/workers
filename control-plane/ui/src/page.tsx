@@ -19,7 +19,7 @@ import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, MessageSquare, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { respond } from './api'
-import { markSeen, fetchOrigin } from './api-company'
+import { fetchChannels, markSeen, fetchOrigin } from './api-company'
 import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityChat } from './askbar'
 import { Briefing } from './briefing'
 import { setChatSession, setSelection } from './chat-context'
@@ -28,7 +28,11 @@ import { ownActivityId } from './model-detail'
 import { contextOf, isTerminalAgent, isTicket, ticketKey } from './company'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { useMarkSeen } from './live-company'
-import { useMachine, useWork } from './live'
+import { useMachine, useRead, useWork } from './live'
+import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
+import { MessageScreen } from './messagescreen'
+import { channelDown, type GroupBy, isMessageItem, splitMessages, threadIdOf } from './model-messages'
+import { openInTerminal, StopOutsideDialog } from './outside'
 import { useIsPhone, useWidth } from './media'
 import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
 import { NewWorkDialog, StartedPanel, type StartedInfo } from './newwork'
@@ -40,7 +44,7 @@ import { MapDrawing } from './ui'
 import { SharingView } from './sharing'
 import type { HistoryFilters } from './board-data'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
-import { NO_FILTERS, type Filters, WorkError, WorkSkeleton, WorkView, type WorkPageHandlers } from './work'
+import { NO_FILTERS, type Filters, type MessagePageHandlers, WorkError, WorkSkeleton, WorkView, type WorkPageHandlers } from './work'
 import { ReviewKeyDialog } from './channels'
 import { ticketTitle } from './company'
 
@@ -77,6 +81,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [newWork, setNewWork] = useState<{ mode: 'new' | 'assign'; ticket: ActivitySummary | null; context?: NewWorkContext } | null>(null)
   const [started, setStarted] = useState<StartedInfo | null>(null)
   const [reviewKey, setReviewKey] = useState<AttentionItem | null>(null)
+  const [message, setMessage] = useState<{ threadId: string; draft: boolean; key: number } | null>(null)
+  const [groupBy, setGroupBy] = useState<GroupBy>('person')
+  const [stopping, setStopping] = useState<ActivitySummary | null>(null)
+  const [outsideNote, setOutsideNote] = useState<{ headline: string; detail: string } | null>(null)
   const segRow = useRef<HTMLDivElement>(null)
   const { ref: paneRef, width } = useWidth()
   // On a phone the tabs scroll: keep the chosen one in sight.
@@ -86,6 +94,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const work = useWork(host)
   const machine = useMachine(host)
   const chat = useActivityChat(host)
+  const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
   const context = pane.panelContext?.context as { view?: unknown; new_work?: NewWorkContext } | undefined
   useEffect(() => {
@@ -223,7 +232,31 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenPane: openPane,
     onReviewKey: setReviewKey,
     viaCloud: () => false,
+    onStopOutside: setStopping,
+    onOpenTerminal: (a) => {
+      setOutsideNote(null)
+      void openInTerminal(host, a).then((r) => {
+        if (r.ok) host.panels?.openScreen?.({ screen: 'ext:claude-code', relativeTo: `ext:${PAGE_ID}` })
+        else setOutsideNote({ headline: r.headline, detail: r.detail })
+      })
+    },
   }
+
+  // Received messages: the row opens the screen; "Open in Slack" follows the thread's origin link.
+  const openChannel = useCallback(
+    (activityId: string | null) => {
+      if (activityId) void fetchOrigin(host.iii, activityId).then((o) => o?.link?.url && window.open(o.link.url, '_blank', 'noopener'))
+    },
+    [host],
+  )
+  const messageHandlers: MessagePageHandlers = {
+    onOpenMessage: (row, how) => {
+      if (row.threadId) setMessage({ threadId: row.threadId, draft: how === 'draft', key: Date.now() })
+    },
+    onOpenChannel: (row) => openChannel(snapshot?.attention.find((i) => i.id === row.itemId)?.activity_id ?? null),
+    channelDown: (channel) => channelDown(channelRows.data, channel),
+  }
+  const messageRows = useMessageRows(host, snapshot?.attention ?? [], active, projectName)
 
   // The commands of the palette.
   useEffect(() => {
@@ -285,11 +318,20 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   let body: React.ReactNode
   if (view !== 'work') {
     if (view === 'attention') {
-      const all = queueEntries(snapshot?.attention ?? [], active, 500).shown
+      const all = queueEntries((snapshot?.attention ?? []).filter((i) => !isMessageItem(i)), active, 500).shown
+      const people = [...splitMessages(messageRows).needs, ...splitMessages(messageRows).other]
+      const mh: MessageHandlers = { ...messageHandlers, host, projects, onChanged: work.refresh }
       const critical = all.filter((e) => e.item.severity === 'critical').length
       body = (
         <div className="cp-ui-col">
-          {all.length === 0 ? (
+          {people.length > 0 && (
+            <div className="cp-ms-attn" role="list" aria-label="Messages">
+              {people.map((r) => (
+                <MessageRow key={r.itemId} row={r} handlers={mh} narrow={narrow || phone} now={snapshot?.at ?? Date.now()} />
+              ))}
+            </div>
+          )}
+          {all.length === 0 && people.length === 0 ? (
             <EmptyState
               icon={Activity}
               title="Nothing needs you."
@@ -347,6 +389,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         onOpenChat={openChatOf}
         onOpenLink={openLink}
         nameOf={nameOf}
+        onStopOutside={setStopping}
+        onOpenTerminal={handlers.onOpenTerminal}
       />
     ) : null
     const preview = (
@@ -364,7 +408,35 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       />
     )
     const panel = request ? preview : detail
-    if (drillOpen) body = panel
+    if (message) {
+      const open = snapshot.attention.find((i) => isMessageItem(i) && threadIdOf(i) === message.threadId)
+      body = (
+        <MessageScreen
+          host={host}
+          key={message.key}
+          threadId={message.threadId}
+          startDraft={message.draft}
+          projects={projects}
+          now={snapshot.at}
+          onBack={() => setMessage(null)}
+          onChanged={work.refresh}
+          onOpenChannel={() => openChannel(open?.activity_id ?? message.threadId)}
+          onShowInWork={(id) => {
+            setMessage(null)
+            setFilters({ ...filters, show: 'all', project: id })
+          }}
+          onOpenHistory={() => {
+            setMessage(null)
+            setView('history')
+          }}
+          onOpenBoard={() => host.panels?.openScreen?.({ screen: 'ext:kanban', relativeTo: `ext:${PAGE_ID}` })}
+          onOpenChannels={() => {
+            setMessage(null)
+            setView('sharing')
+          }}
+        />
+      )
+    } else if (drillOpen) body = panel
     else {
       const list = (
         <WorkView
@@ -378,7 +450,18 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           onOpenAttention={() => setView('attention')}
           columns={sideOpen ? 'detail' : 'full'}
           result={
-            started ? (
+            outsideNote ? (
+              <StatusPanel
+                variant="info"
+                headline={outsideNote.headline}
+                detail={outsideNote.detail}
+                action={
+                  <Button size="sm" variant="ghost" onClick={() => setOutsideNote(null)}>
+                    Close
+                  </Button>
+                }
+              />
+            ) : started ? (
               <StartedPanel
                 info={started}
                 onOpenChat={started.session_id ? () => openConversationOf(host, started.session_id as string) : undefined}
@@ -398,6 +481,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           }
           dim={unresponsive}
           catchingUp={isCatchingUp(load.status)}
+          messageHandlers={messageHandlers}
+          messageRows={messageRows}
+          groupBy={groupBy}
+          onGroupBy={setGroupBy}
         />
       )
       body = sideOpen ? (
@@ -539,6 +626,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         />
       )}
       {!drillIn && newWorkView}
+      {stopping && <StopOutsideDialog host={host} activity={stopping} onClose={() => setStopping(null)} onStopped={work.refresh} />}
       {reviewKey && (
         <ReviewKeyDialog
           fingerprint={reviewKey.description ?? ''}
