@@ -35,14 +35,15 @@
       "login_id": {
         "type": "string"
       },
-      "value": {
+      "secret_value": {
+        "description": "What the sign-in's page showed (a code), or what it takes (a key). Its name has iii's traces mask it.",
         "type": "string"
       }
     },
     "required": [
       "harness",
       "login_id",
-      "value"
+      "secret_value"
     ],
     "title": "SignInInputRequest",
     "type": "object"

@@ -106,13 +106,23 @@ struct State {
     /// The newest overview's time: iii may deliver two of them the other
     /// way round.
     newest_ms: u64,
-    /// Project id to the account it is pinned to.
-    projects: Option<BTreeMap<String, String>>,
+    projects: Option<BTreeMap<String, ProjectPin>>,
+}
+
+/// A project's pin, as `pins` shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct ProjectPin {
+    account: String,
+    name: String,
+    folder: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Feed {
     state: Mutex<State>,
+    /// Held while an overview is taken in: one delivered beside a newer one
+    /// never comes after it.
+    in_order: Mutex<()>,
     tmux: tokio::sync::Mutex<Option<Kept>>,
 }
 
@@ -290,6 +300,8 @@ pub(super) async fn on_tmux_changed(
     let usage = overview
         .usage
         .and_then(|usage| serde_json::from_value::<UsageSnapshot>(usage).ok());
+    let in_order = deps.accounts_facade.feed().in_order.lock();
+    let in_order = in_order.unwrap_or_else(|p| p.into_inner());
     let changes = {
         let mut state = deps.accounts_facade.feed().state();
         // Delivered late: what it shows is over, for the sign-ins as well.
@@ -325,6 +337,7 @@ pub(super) async fn on_tmux_changed(
             }
         });
     }
+    drop(in_order);
     for (family, kind, subject) in changes {
         changed(deps, family, kind, subject);
     }
@@ -430,7 +443,7 @@ fn differing<V: PartialEq>(before: &BTreeMap<String, V>, now: &BTreeMap<String, 
 
 // ── the projects' pins ──
 
-async fn project_pins(deps: &Deps) -> Option<BTreeMap<String, String>> {
+async fn project_pins(deps: &Deps) -> Option<BTreeMap<String, ProjectPin>> {
     let path = deps.cfg().await.projects_file_path.clone();
     let document = deps.projects.list(&path).await.ok()?;
     Some(
@@ -439,7 +452,12 @@ async fn project_pins(deps: &Deps) -> Option<BTreeMap<String, String>> {
             .iter()
             .filter_map(|project| {
                 let account = crate::accounts::pinned_account(&project.account)?;
-                Some((project.id.clone(), account.to_string()))
+                let pin = ProjectPin {
+                    account: account.to_string(),
+                    name: project.name.clone(),
+                    folder: project.folders.first().cloned(),
+                };
+                Some((project.id.clone(), pin))
             })
             .collect(),
     )
@@ -463,12 +481,13 @@ pub async fn projects_changed(deps: &Deps) {
         return;
     };
     for id in differing(&before, &now) {
-        let account = now.get(&id);
+        let pin = now.get(&id);
         changed(
             deps,
             tmux::CLAUDE_CODE,
             ChangeKind::Pins,
-            account.map(Subject::account).unwrap_or_default(),
+            pin.map(|pin| Subject::account(&pin.account))
+                .unwrap_or_default(),
         );
     }
 }

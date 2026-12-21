@@ -22,6 +22,7 @@ use super::harnesses::{CANCEL_SUFFIX, ForeignTarget, III, STEER_SUFFIX, TURN_SUF
 use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
+use crate::accounts_facade::conversations;
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
@@ -283,16 +284,18 @@ async fn turn_account(
                 Some(TurnEnd::refused(message, failure, None)),
             )
         }
-        Resolved::Unavailable(detail) => {
-            let failure = TurnFailure {
-                code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
-                retryable: true,
-                details: None,
-            };
-            let message = crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE.to_string();
-            (None, Some(TurnEnd::refused(message, failure, Some(detail))))
-        }
+        Resolved::Unavailable(detail) => (None, Some(accounts_unavailable(detail))),
     }
+}
+
+fn accounts_unavailable(detail: String) -> TurnEnd {
+    let failure = TurnFailure {
+        code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
+        retryable: true,
+        details: None,
+    };
+    let message = crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE.to_string();
+    TurnEnd::refused(message, failure, Some(detail))
 }
 
 /// Per-process state of foreign turns.
@@ -326,7 +329,10 @@ pub async fn get_record(
 
 pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    crate::state::list_values(&deps.iii, SCOPE, timeout).await
+    let reading = conversations::reading(&deps.iii);
+    let records = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
+    reading.done(conversations::Kind::Foreign, &records);
+    Ok(records)
 }
 
 /// Replace `before` with `after` only if the row still holds `before`
@@ -348,11 +354,20 @@ pub(crate) async fn swap_record(
     let expected = before.map(encode).transpose()?;
     let value = after.map(encode).transpose()?.unwrap_or(Value::Null);
     let timeout = deps.cfg().await.session_timeout_ms;
-    Ok(
-        crate::state::cas_value(&deps.iii, SCOPE, &session_id, expected, value, timeout)
-            .await?
-            .is_none(),
-    )
+    let swapped =
+        crate::state::cas_value(&deps.iii, SCOPE, &session_id, expected, value, timeout).await;
+    match (&swapped, after) {
+        (Ok(None), Some(record)) => conversations::note(&deps.iii, record),
+        (Ok(None), None) => {
+            conversations::forget(&deps.iii, conversations::Kind::Foreign, &session_id);
+        }
+        // Someone else wrote it, and noted that.
+        (Ok(Some(_)), _) => {}
+        (Err(_), _) => {
+            conversations::doubt(&deps.iii, conversations::Kind::Foreign, &session_id);
+        }
+    }
+    Ok(swapped?.is_none())
 }
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
@@ -952,7 +967,7 @@ async fn launch(
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
-    let (account, refused) = turn_account(deps, target, session_id).await;
+    let (account, mut refused) = turn_account(deps, target, session_id).await;
     let previous = get_record(deps, session_id).await?;
     let mut opts = opts;
     // A delegated conversation stays one: a person's send, a notification
@@ -1010,6 +1025,12 @@ async fn launch(
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"
         )));
+    }
+    if refused.is_none()
+        && let Some(account) = &account
+        && conversations::being_removed(&deps.iii, &account.id)
+    {
+        refused = Some(accounts_unavailable(crate::accounts::BEING_REMOVED.into()));
     }
     let waiting = format!("waiting for {}", target.name);
     if let Err(error) = deps

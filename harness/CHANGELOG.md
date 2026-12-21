@@ -10,8 +10,10 @@
   `resolve` (internal), and the private event `harness::accounts::on-changed`. Accounts come by
   family: `claude-code`, still held by the tmux worker, whose `tmux::accounts::*` stay as they
   are, and `codex` (its usage) where tmux reads it. `start` without an account makes one and
-  signs it in; it goes away again when the sign-in ends without `done`. `remove` with
-  `delete_files` is refused (`in_use`) while a Chat turn runs on the account. Errors are one JSON
+  signs it in; it goes away again when the sign-in ends without `done`. `input` takes the code as
+  `secret_value`, which iii's traces mask. `cancel` answers `checking` while Claude Code may still
+  save the sign-in. `remove` with `delete_files` is refused (`in_use`) while a Chat turn runs on the
+  account, and a turn that starts there meanwhile doesn't run on it. Errors are one JSON
   object with a `code`. The event is a hint to read again, carries no link or code, and has the
   harness observe `tmux::on-changed` only while something observes it. A row of
   `harness::harnesses::list` names its family in `account_family`.

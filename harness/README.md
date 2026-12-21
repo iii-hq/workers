@@ -1888,7 +1888,7 @@ listed as a family of one account, for its usage, where tmux reads it.
 | `harness::accounts::pins` | `{ harness? }` | `{ pins: [{ harness, target, account }] }` |
 | `harness::accounts::sign_in::start` | `{ harness, account?, name?, color?, browser?, make_default?, client_ref? }` | a sign-in |
 | `harness::accounts::sign_in::status` | `{ harness, login_id, version?, wait_ms? }` | a sign-in |
-| `harness::accounts::sign_in::input` | `{ harness, login_id, value }` | a sign-in |
+| `harness::accounts::sign_in::input` | `{ harness, login_id, secret_value }` | a sign-in |
 | `harness::accounts::sign_in::cancel` | `{ harness, login_id }` | `{ state }` |
 | `harness::accounts::set_default` | `{ harness, account }` | `{ state, default, following, … }` |
 | `harness::accounts::pin` | `{ harness, target, account }` | `{ target, account, effective, state? }` |
@@ -1915,7 +1915,8 @@ and its reset is ahead) and `ok`; `used_by` counts the top-level
 conversations whose last turn ran on it, and the tmux windows on it now. A
 family that fails answers `state: "unavailable"` and an `error`; the others
 still answer. That is so for Codex too, whether it was asked for by name or
-not: it is left out only where tmux has no reading of it. With no tmux worker
+not: it is left out only where tmux has no reading of it. The reads change no
+account. With no tmux worker
 Claude Code's state is `install`, and `list` of `codex` alone fails with
 `owner_unavailable`. A tmux worker too old to sign in leaves `sign_in` empty
 and `can.add` false.
@@ -1932,37 +1933,62 @@ open `url`, then hand what the page shows to `input`. `status` answers once
 the sign-in's `version` is above the one given, or when `wait_ms` (at most
 25 s) runs out. A refusal is `invalid_code` (`retry: "input"`: it still
 waits) or `rejected` / `expired` (`retry: "new_link"`: start again with the
-same `account`). An ended sign-in is kept a minute, then `gone`.
+same `account`). An ended sign-in is kept a minute, then `gone`. The field is
+`secret_value` because iii's traces keep a call's payload and mask a field by
+its name; the call it makes to tmux (`tmux::accounts::login_code`) is still
+recorded there, as `code`.
 
-A second sign-in of an account ends the first as `cancelled`. `cancel`
-answers how the sign-in ended: `done` when it finished before the cancel
-reached Claude Code. The account is then signed in, and made the default (when
-`start` asked) only if tmux had said `done` before the cancel. A sign-in
-finished in the browser of the engine's computer is completed (`make_default`
-included) within 15 s when no client asks.
+Asking twice is safe: a second sign-in of an account ends the first as
+`cancelled`, `input` while a code is being checked waits for that same check,
+and `cancel` of a sign-in that is over answers how it ended.
+
+`cancel` answers what is known: `cancelled`; `done` when the sign-in finished
+all the same; or `checking`. The last is for an account that was there before
+the sign-in: Claude Code was still checking the code, and may save the sign-in
+after the cancel. `status` and the event then say which it was, `done` (with
+its `result`) or `cancelled`, within about 20 s. One saved for the same person
+as before can't be told from none: it ends `cancelled`, and the account works
+either way. A sign-in given up is never made the default account.
+
+A sign-in on `~/.claude` as another account lands on that account, which
+becomes the default: `result.account` names it. One finished in the browser of
+the engine's computer is completed (`make_default` included) within 15 s when
+no client asks.
 
 An account made for a sign-in goes with it: a cancel removes it at once (even
 when Claude Code still saved the sign-in whose code it was checking), any
 other end without `done` after that minute, unless another sign-in of it
 started. It is removed with its folder only once tmux lets it go (never while
 Claude Code runs there): tried again after 2 s, 15 s and 60 s, then left as a
-signed-out account the person can remove. Which accounts are like that is
-kept in memory: a harness that restarts mid sign-in leaves one behind.
+signed-out account the person can remove. When tmux does not answer the
+request for a new account, or not readably, `start` fails and says that the
+account may be there all the same: nothing is removed, as one with that name
+may be somebody else's.
+
+What a sign-in was started with is kept in memory. A harness that restarts
+takes the sign-ins still under way up from tmux, without their `client_ref`
+and `make_default`, answers `created: false` for an account it made before,
+and leaves that account when its sign-in ends without `done`.
 
 **Removing.** `remove` keeps the account's folder unless `delete_files`. With
-it, it is refused with `in_use` (`retry: true`) while a turn of the Chat, a
-sub-agent's included, runs on the account: Claude Code runs in that folder.
-tmux refuses for its own panes and sign-ins, in plain words (`failed`).
+it, it is refused with `in_use` (`retry: true`) while a turn of the Chat runs
+on the account, a sub-agent's and the Claude Code harness's included: Claude
+Code runs in that folder. A turn that starts there while the folder goes is not
+run on it: one of iii's asks for its account again, another harness's fails
+as `harness.accounts_unavailable`, to be retried. tmux refuses
+for its own panes and sign-ins, in plain words (`failed`). `remove` of an
+account already gone answers `{ removed: false }`.
 
-**The default account.** `set_default` answers `switched`, `unchanged`, or
-`waiting` when the switch waits for the agents on the new account's folder
+**The default account.** `set_default` answers `switched`, `unchanged` (it was
+already the default), or `waiting` when the switch waits for the agents on the new account's folder
 (`switch.pending` in `list` shows it, and the event tells of its end).
 
 **Pins.** `target` is one of `{ conversation }`, `{ project }` and
 `{ window }` (a tmux pane id). `account` is an id, `"global"` (follow the
 default account, even in a pinned project) or `null` (no pin: inherit). A pin
 is written where it is read today: the conversation's
-`metadata.claude_account`, the project's `account`, tmux's pane. A project
+`metadata.claude_account`, the project's `account`, tmux's pane. `pin` and
+`update` with what is already there change nothing. A project
 has no level to inherit from, so `"global"` and `null` are one there and
 answer `null`. `resolve` gives the account of the project whose folder holds
 a folder: the deepest folder, the oldest project on a tie, else `global`.

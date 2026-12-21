@@ -11,9 +11,7 @@ use super::wire::{
     PinnedKind, PinnedTarget, PinsRequest, PinsResponse, ResolveRequest, ResolveResponse,
     ResolveSource,
 };
-use super::{
-    OWNER_MS, SWITCH_MS, ask, driven_family, invalid_input, listed, refused, unknown_account,
-};
+use super::{OWNER_MS, SWITCH_MS, ask, driven_family, invalid_input, refused, unknown_account};
 use crate::accounts::{AccountSource, SESSION_KEY, pinned_account};
 use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
@@ -266,22 +264,20 @@ pub(super) async fn pins(deps: &Deps, request: PinsRequest) -> Result<PinsRespon
             })
         })
         .collect();
-    if listed(&*deps.functions().await, tmux::SESSIONS_LIST_ID) {
-        match read_sessions(deps).await {
-            Ok(sessions) => pins.extend(tmux::window_pins(&sessions).into_iter().map(|pin| Pin {
-                harness: tmux::CLAUDE_CODE.into(),
-                target: PinnedTarget {
-                    kind: PinnedKind::Window,
-                    id: pin.pane,
-                    name: pin.name,
-                    folder: pin.folder,
-                    session: pin.session,
-                },
-                account: pin.account,
-            })),
-            Err(error) => {
-                tracing::debug!(%error, "the pinned windows could not be listed; the projects are");
-            }
+    match read_sessions(deps).await {
+        Ok(sessions) => pins.extend(tmux::window_pins(&sessions).into_iter().map(|pin| Pin {
+            harness: tmux::CLAUDE_CODE.into(),
+            target: PinnedTarget {
+                kind: PinnedKind::Window,
+                id: pin.pane,
+                name: pin.name,
+                folder: pin.folder,
+                session: pin.session,
+            },
+            account: pin.account,
+        })),
+        Err(error) => {
+            tracing::debug!(%error, "the pinned windows could not be listed; the projects are");
         }
     }
     Ok(PinsResponse { pins })

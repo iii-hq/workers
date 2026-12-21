@@ -31,14 +31,16 @@ pub mod wire;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
+use crate::functions::harnesses;
 
 pub use feed::projects_changed;
 
@@ -83,10 +85,13 @@ pub const SIGN_IN_STATUS_DESC: &str = "Internal (the person approves): a sign-in
      version is above the one given or wait_ms (at most 25000) runs out. gone a minute after it \
      ended.";
 pub const SIGN_IN_INPUT_DESC: &str = "Internal (the person approves): give a sign-in what its page \
-     showed (the code) and answer once it is checked. Errors invalid_code (it still waits), \
-     rejected (get a new link), expired, gone. The value is never logged or kept.";
+     showed, the code, as secret_value, and answer once it is checked. Errors invalid_code (it \
+     still waits), rejected (get a new link), expired, gone. The value is never logged or kept, and \
+     iii's traces mask it.";
 pub const SIGN_IN_CANCEL_DESC: &str = "Internal (the person approves): stop a sign-in; answers how \
-     it ended ({ state }): cancelled, or done when it finished first.";
+     it ended ({ state }): cancelled, or done when it finished first. checking: Claude Code was \
+     still checking its code and may save the sign-in all the same; sign_in::status and the event \
+     say, within about 20 seconds, whether it ended done or cancelled.";
 pub const SET_DEFAULT_DESC: &str = "Internal (the person approves): make an account its family's \
      default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, \
      waiting_for, waiting_for_sessions }: waiting means the switch waits for the agents on the new \
@@ -141,6 +146,15 @@ pub struct Timings {
     /// How often tmux is asked about a sign-in under way, whether or not a
     /// client asks: well within the minute it lists one that ended.
     pub watch_poll: Duration,
+    /// How long a cancel waits for the answer to a code being checked: tmux
+    /// answers it with the cancel.
+    pub code_answer: Duration,
+    /// How long after its cancel a sign-in may still be saved: tmux gives a
+    /// check under way 15 s to finish, then a few to stop.
+    pub check_grace: Duration,
+    /// How soon the Chat's harnesses are asked again what they run on when
+    /// one of them did not answer.
+    pub describe_again: Duration,
 }
 
 impl Default for Timings {
@@ -152,6 +166,9 @@ impl Default for Timings {
             removal_retries: [2, 15, 60].map(Duration::from_secs).to_vec(),
             status_poll: Duration::from_secs(2),
             watch_poll: Duration::from_secs(15),
+            code_answer: Duration::from_secs(3),
+            check_grace: Duration::from_secs(20),
+            describe_again: Duration::from_secs(15),
         }
     }
 }
@@ -175,6 +192,8 @@ struct HubInner {
 struct RunsCache {
     from: Weak<FunctionsSnapshot>,
     runs: Vec<(String, String)>,
+    /// Until when, for a pass a harness did not answer.
+    until: Option<Instant>,
 }
 
 impl Hub {
@@ -265,7 +284,7 @@ pub(crate) async fn owner_failed(
     function_id: &str,
     error: tmux::CallError,
 ) -> HarnessError {
-    if error == tmux::CallError::Absent && too_old(&*deps.functions().await, function_id) {
+    if error == tmux::CallError::Absent && Offered::by_tmux(deps).await.lacks(function_id) {
         return refused(
             "not_supported",
             format!("The tmux worker on this engine has no {function_id}: update it."),
@@ -274,14 +293,40 @@ pub(crate) async fn owner_failed(
     owner_error(function_id, error)
 }
 
-/// Whether the registry has a tmux that holds the accounts, but not
-/// `function_id`. A registry without that tmux says nothing: it is read
-/// again a moment after a worker joins.
-fn too_old(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
-    let known = |id: &str| {
-        snapshot.internal_ids.contains(id) || snapshot.functions.iter().any(|f| f.function_id == id)
-    };
-    known(tmux::LIST_ID) && !known(function_id)
+/// The functions of the tmux on this engine; `None` when none that holds
+/// the accounts could be seen.
+struct Offered(Option<BTreeSet<String>>);
+
+impl Offered {
+    /// From the registry as it was last read, and from the engine itself
+    /// when that shows no tmux: the registry is read again a moment after a
+    /// worker joins.
+    async fn by_tmux(deps: &Deps) -> Self {
+        let known = Self::of(&*deps.functions().await);
+        if known.0.is_some() {
+            return known;
+        }
+        let ids = deps.engine().await.internal_function_ids().await;
+        Self(ids.filter(|ids| ids.contains(tmux::LIST_ID)))
+    }
+
+    fn of(snapshot: &FunctionsSnapshot) -> Self {
+        let public = snapshot.functions.iter().map(|f| &f.function_id);
+        let ids: BTreeSet<String> = public
+            .chain(&snapshot.internal_ids)
+            .filter(|id| id.starts_with("tmux::"))
+            .cloned()
+            .collect();
+        Self(ids.contains(tmux::LIST_ID).then_some(ids))
+    }
+
+    /// Whether that tmux is too old for `function_id`. One not seen lacks
+    /// nothing that is known: the call finds out.
+    fn lacks(&self, function_id: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(function_id))
+    }
 }
 
 /// A call to tmux, its failure as the client reads it.
@@ -344,14 +389,9 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether the registry lists `function_id` (internal ones included). An
-/// unseeded snapshot says yes: the call finds out.
-pub(crate) fn listed(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
-    !crate::discovery::known_absent(snapshot, function_id)
-}
-
-/// The Chat harnesses, by the account family they run on (`runs`):
-/// described once per registry snapshot, as `harness::harnesses::list`.
+/// The Chat harnesses that run on an account family (`runs`): described
+/// once per registry snapshot, as `harness::harnesses::list`, and again in a
+/// while when one did not answer.
 pub(crate) async fn runs(deps: &Deps, family: &str) -> Vec<String> {
     let snapshot = deps.functions().await;
     let cached = {
@@ -365,15 +405,17 @@ pub(crate) async fn runs(deps: &Deps, family: &str) -> Vec<String> {
             .from
             .upgrade()
             .is_some_and(|from| Arc::ptr_eq(&from, &snapshot))
+            .then_some(cache.until)
+            .is_some_and(|until| until.is_none_or(|until| Instant::now() < until))
             .then(|| cache.runs.clone())
     };
     let pairs = match cached {
         Some(pairs) => pairs,
         None => {
-            let (snapshot, described) = crate::functions::harnesses::describe_all(deps).await;
+            let (snapshot, described) = harnesses::describe_all(deps).await;
             deps.routes
-                .remember(&snapshot, crate::functions::harnesses::targets(&described));
-            let list = crate::functions::harnesses::catalogue(
+                .remember(&snapshot, harnesses::targets(&described));
+            let list = harnesses::catalogue(
                 described
                     .iter()
                     .map(|(function_id, value)| (function_id.as_str(), value.clone())),
@@ -389,20 +431,19 @@ pub(crate) async fn runs(deps: &Deps, family: &str) -> Vec<String> {
                 .runs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let whole = described.len() == harnesses::describe_functions(&snapshot).len();
             cache.from = Arc::downgrade(&snapshot);
             cache.runs = pairs.clone();
+            cache.until =
+                (!whole).then(|| Instant::now() + deps.accounts_facade.timings().describe_again);
             pairs
         }
     };
-    let mut runs: Vec<String> = pairs
+    pairs
         .into_iter()
         .filter(|(of, _)| of == family)
         .map(|(_, id)| id)
-        .collect();
-    if family == tmux::CLAUDE_CODE && listed(&snapshot, tmux::LIST_ID) {
-        runs.push("tmux".into());
-    }
-    runs
+        .collect()
 }
 
 /// Register the facade: the event with its hooks, then every function.

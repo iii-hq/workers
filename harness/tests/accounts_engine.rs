@@ -9,7 +9,7 @@ mod engine;
 
 use engine::{Engine, isolated_engine_028, worker_options};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -85,14 +85,28 @@ struct World {
     busy: bool,
     /// How long a function takes before it answers.
     slow: BTreeMap<&'static str, Duration>,
+    /// How long after what it did, and the feed's word of it.
+    late: BTreeMap<&'static str, Duration>,
+    /// Functions that answer once they are out of here.
+    holds: BTreeSet<&'static str>,
     /// How many more calls of a function fail.
     failing: BTreeMap<&'static str, u32>,
-    /// `add` answers what no reader understands, having made the account.
-    garbled: bool,
+    /// Functions that do as told and answer what no reader understands.
+    garbled: BTreeSet<&'static str>,
+    /// A switch is refused with an answer that doesn't say so.
+    deaf: bool,
     /// The sign-in cancelled next has just finished: its account has it,
     /// and so will the answer to its code.
     lands_as_cancelled: bool,
     landed: Option<Value>,
+    /// A code being checked is not answered with the cancel.
+    outlives: bool,
+    /// The next code accepted is another account's.
+    lands_on: Option<&'static str>,
+    /// The state worker's store, by scope and key.
+    state: BTreeMap<(String, String), Value>,
+    /// Its writes answer an error, having written.
+    state_fails: bool,
     link_ms: u64,
     /// When each sign-in was first seen over: tmux forgets it in a while.
     ended: BTreeMap<String, Instant>,
@@ -124,10 +138,17 @@ impl Tmux {
             held: 0,
             busy: false,
             slow: BTreeMap::new(),
+            late: BTreeMap::new(),
+            holds: BTreeSet::new(),
             failing: BTreeMap::new(),
-            garbled: false,
+            garbled: BTreeSet::new(),
+            deaf: false,
             lands_as_cancelled: false,
             landed: None,
+            outlives: false,
+            lands_on: None,
+            state: BTreeMap::new(),
+            state_fails: false,
             link_ms: 600_000,
             ended: BTreeMap::new(),
             broken: Vec::new(),
@@ -163,15 +184,17 @@ impl Tmux {
                 }),
             );
         }
-        // The state worker, with nothing stored.
-        for (id, answer) in [
-            ("state::set", json!({})),
-            ("state::get", Value::Null),
-            ("state::list_keys", json!({ "keys": [] })),
+        for id in [
+            "state::set",
+            "state::get",
+            "state::list_keys",
+            "harness::state::get",
+            "harness::state::list",
         ] {
+            let fake = tmux.clone();
             tmux.iii.register_function(
                 id,
-                RegisterFunction::new(move |_: Value| Ok::<Value, Error>(answer.clone())),
+                RegisterFunction::new(move |payload: Value| fake.store(id, &payload)),
             );
         }
         tmux.iii
@@ -203,6 +226,7 @@ impl Tmux {
         if let Some(slow) = slow {
             tokio::time::sleep(slow).await;
         }
+        self.held(id, &payload).await;
         let answer = checked.and_then(|()| {
             let mut world = self.world();
             if let Some(left) = world.failing.get_mut(id).filter(|left| **left > 0) {
@@ -221,10 +245,79 @@ impl Tmux {
             self.world().broken.push(error.clone());
         }
         self.tell().await;
-        if id == "tmux::accounts::add" && self.world().garbled {
+        let (late, garbled) = {
+            let world = self.world();
+            (world.late.get(id).copied(), world.garbled.contains(id))
+        };
+        if let Some(late) = late {
+            tokio::time::sleep(late).await;
+        }
+        if garbled {
             return Ok(json!({ "made": true }));
         }
         answer.map_err(Error::Handler)
+    }
+
+    /// Wait while `id` is held. A code being checked is `checking` in the
+    /// list meanwhile, and its answer comes at once when its sign-in is
+    /// cancelled, as tmux's does.
+    async fn held(&self, id: &str, payload: &Value) {
+        let login_id = payload["login_id"].as_str().unwrap_or_default();
+        let checks = id == "tmux::accounts::login_code";
+        while self.world().holds.contains(id) {
+            if checks {
+                let mut world = self.world();
+                let outlives = world.outlives;
+                match world.login(login_id) {
+                    Some(login) if login["state"] == "waiting_code" => {
+                        login["state"] = json!("checking");
+                    }
+                    Some(_) => {}
+                    None if outlives => {}
+                    None => return,
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn hold(&self, id: &'static str) {
+        self.world().holds.insert(id);
+    }
+
+    fn release(&self, id: &'static str) {
+        self.world().holds.remove(id);
+    }
+
+    /// The state worker.
+    fn store(&self, id: &str, payload: &Value) -> Result<Value, Error> {
+        let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
+        let (scope, key) = (text("scope"), text("key"));
+        let mut world = self.world();
+        let in_scope = world.state.iter().filter(|((of, _), _)| *of == scope);
+        Ok(match id {
+            "state::set" => {
+                let value = payload["value"].clone();
+                world.state.insert((scope, key), value);
+                if world.state_fails {
+                    return Err(Error::Handler("the disk is full".into()));
+                }
+                json!({})
+            }
+            "state::list_keys" => {
+                let keys: Vec<&String> = in_scope.map(|((_, key), _)| key).collect();
+                json!({ "keys": keys })
+            }
+            "harness::state::list" => {
+                let values: Vec<&Value> = in_scope.map(|(_, value)| value).collect();
+                json!(values)
+            }
+            _ => world
+                .state
+                .get(&(scope, key))
+                .cloned()
+                .unwrap_or(Value::Null),
+        })
     }
 
     /// The live feed, as tmux sends it: when observed, after a change.
@@ -417,7 +510,8 @@ impl World {
                     return Err(coded("not_signed_in", "Client is not signed in."));
                 }
                 let waiting = self.busy;
-                if waiting {
+                if self.deaf {
+                } else if waiting {
                     self.claude["pending_global"] = json!({ "account": account, "by": "person",
                         "waiting_for": ["%7"], "waiting_for_sessions": [], "at_ms": now_ms() });
                 } else {
@@ -479,6 +573,7 @@ impl World {
                     return Err(error.to_string());
                 }
                 self.end(&login_id, "done", Value::Null);
+                let account = self.lands_on.take().unwrap_or(&account).to_string();
                 self.signs_in(&account);
                 let index = self.index(&account).unwrap();
                 Ok(json!({ "state": "done", "account": self.claude["accounts"][index] }))
@@ -524,20 +619,24 @@ fn quick() -> Timings {
         removal_retries: vec![Duration::from_millis(200), Duration::from_millis(300)],
         status_poll: Duration::from_millis(100),
         watch_poll: Duration::from_millis(100),
+        code_answer: Duration::from_millis(500),
+        check_grace: Duration::from_millis(1_000),
+        describe_again: Duration::from_millis(300),
     }
 }
 
 async fn stack() -> Option<Stack> {
-    stack_without("").await
+    stack_with("", quick()).await
 }
 
-async fn stack_without(missing: &str) -> Option<Stack> {
+/// On a tmux without the function `missing`, with other clocks.
+async fn stack_with(missing: &str, timings: Timings) -> Option<Stack> {
     let engine = isolated_engine_028().await?;
     let tmux = Tmux::start(&engine, missing).await;
-    Some(with_harness(engine, tmux).await)
+    Some(with_harness(engine, tmux, timings).await)
 }
 
-async fn with_harness(engine: Engine, tmux: Tmux) -> Stack {
+async fn with_harness(engine: Engine, tmux: Tmux, timings: Timings) -> Stack {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
     let iii = Arc::new(register_worker(&engine.url, worker_options("harness")));
@@ -555,7 +654,7 @@ async fn with_harness(engine: Engine, tmux: Tmux) -> Stack {
         TurnEvents::register(&iii),
         harness::hooks::HookRegistry::register(&iii),
     );
-    deps.accounts_facade = Hub::with_timings(quick());
+    deps.accounts_facade = Hub::with_timings(timings);
     let deps = Arc::new(deps);
     harness::functions::register_all(&iii, &deps);
     iii.wait_until_registered(Duration::from_secs(10))
@@ -641,8 +740,53 @@ impl Stack {
 
     async fn input(&self, login: &Value, value: &str) -> Result<Value, Value> {
         let payload = json!({ "harness": "claude-code", "login_id": login["login_id"],
-            "value": value });
+            "secret_value": value });
         self.call(facade::SIGN_IN_INPUT_ID, payload).await
+    }
+
+    async fn cancel(&self, login: &Value) -> Value {
+        let payload = json!({ "harness": "claude-code", "login_id": login["login_id"] });
+        self.ok(facade::SIGN_IN_CANCEL_ID, payload).await["state"].clone()
+    }
+
+    /// A sign-in told as over, and how.
+    async fn ended(&self, login: &Value) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let sign_in = self.status(login).await.unwrap();
+            if !matches!(sign_in["state"].as_str(), Some("waiting" | "checking")) {
+                return sign_in;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "never over: {}",
+                sign_in["state"]
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// `value` typed, and `then` done once tmux checks it.
+    async fn while_checked<T>(
+        &self,
+        login: &Value,
+        value: &str,
+        then: impl Future<Output = T>,
+    ) -> (Result<Value, Value>, T) {
+        let before = self.tmux.calls("tmux::accounts::login_code").len();
+        self.tmux.hold("tmux::accounts::login_code");
+        let both = tokio::join!(self.input(login, value), async {
+            self.tmux
+                .wait("the code passed on", |tmux| {
+                    tmux.calls("tmux::accounts::login_code").len() > before
+                })
+                .await;
+            // Listed as being checked.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            then.await
+        });
+        self.tmux.release("tmux::accounts::login_code");
+        both
     }
 
     async fn observe(&self) -> iii_sdk::ObserverHandle {
@@ -969,12 +1113,16 @@ async fn a_sign_in_nobody_follows_ends_with_its_link() {
     stack.finish();
 }
 
-// Prevents: a restarted harness that no longer knows a sign-in tmux runs.
+// Prevents: a restarted harness that no longer knows a sign-in tmux runs, or
+// never tells the end of one finished in the computer's browser.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_started_before_is_taken_up_from_tmux() {
     let Some(stack) = stack().await else { return };
-    let payload = json!({ "account": "client", "browser": "none" });
-    let login = stack.ok("tmux::accounts::login_start", payload).await;
+    let start = async |browser: &str| {
+        let payload = json!({ "account": "client", "browser": browser });
+        stack.ok("tmux::accounts::login_start", payload).await
+    };
+    let login = start("none").await;
     let status = stack.status(&login).await.unwrap();
     assert_eq!(status["state"], "waiting");
     assert_eq!(status["new"], false);
@@ -983,6 +1131,102 @@ async fn a_sign_in_started_before_is_taken_up_from_tmux() {
     assert_eq!(done["result"]["account"], "client");
     assert_eq!(done["result"]["created"], false);
     assert_eq!(done["result"]["default"], false);
+
+    let login = start("host").await;
+    stack.family().await;
+    // Seen, then followed with nobody asking.
+    let asked = |stack: &Stack| stack.tmux.calls("tmux::accounts::list").len();
+    let before = asked(&stack);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let looks = asked(&stack) - before;
+    assert!((2..=6).contains(&looks), "{looks} looks");
+    let login_id = login["login_id"].as_str().unwrap();
+    stack.tmux.world().end(login_id, "done", Value::Null);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // As the facade completed it: tmux is not asked.
+    let before = asked(&stack);
+    assert_eq!(stack.status(&login).await.unwrap()["state"], "done");
+    assert_eq!(asked(&stack), before);
+    stack.finish();
+}
+
+// Prevents: what a start asked for lost, or tmux asked without a pause,
+// because tmux's feed showed the sign-in before tmux answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_the_feed_shows_first_is_still_the_one_started() {
+    let Some(stack) = stack().await else { return };
+    let _observing = stack.observe().await;
+    let late = Duration::from_millis(400);
+    stack
+        .tmux
+        .world()
+        .late
+        .insert("tmux::accounts::login_start", late);
+    let payload = json!({ "harness": "claude-code", "client_ref": "phone-1",
+        "make_default": true });
+    let login = stack.ok(facade::SIGN_IN_START_ID, payload.clone()).await;
+    let again = stack.ok(facade::SIGN_IN_START_ID, payload).await;
+    assert_eq!(again["login_id"], login["login_id"]);
+    let asked = || stack.tmux.calls("tmux::accounts::list").len();
+    let before = asked();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let looks = asked() - before;
+    assert!(looks <= 6, "{looks} looks in half a second");
+    let done = stack.input(&login, "demo-ok#x").await.unwrap();
+    assert_eq!(done["result"]["default"], true);
+    stack.finish();
+}
+
+// Prevents: a sign-in on ~/.claude as another account told as the first
+// one's, and that one made the default again (G6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_lands_on_another_account_says_which() {
+    let Some(stack) = stack().await else { return };
+    let payload = json!({ "harness": "claude-code", "account": "default", "browser": "host",
+        "make_default": true });
+    let becomes_default = |from: &str, to: &str| {
+        let mut world = stack.tmux.world();
+        let index = world.index(from).unwrap();
+        world.claude["accounts"][index]["signed_in"] = json!(false);
+        world.claude["global"] = json!(to);
+        world.claude["last_switch"] = json!({ "from": from, "to": to, "reason": "login",
+            "auto": false, "following": 0, "restarted": [], "after_turn": [],
+            "at_ms": now_ms() });
+    };
+    // Finished in the browser: tmux's accounts tell.
+    let login = stack.ok(facade::SIGN_IN_START_ID, payload.clone()).await;
+    becomes_default("default", "personal");
+    {
+        let mut world = stack.tmux.world();
+        world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+    }
+    let done = stack.ended(&login).await;
+    assert_eq!(done["result"]["account"], "personal");
+    assert_eq!(done["result"]["default"], true);
+
+    // With a code: its answer tells, however early the list says `done`.
+    let mut payload = payload;
+    payload["account"] = json!("personal");
+    let login = stack.ok(facade::SIGN_IN_START_ID, payload).await;
+    let (typed, meanwhile) = stack
+        .while_checked(&login, "demo-ok#x", async {
+            {
+                let mut world = stack.tmux.world();
+                world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+                world.lands_on = Some("client");
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let meanwhile = stack.status(&login).await.unwrap()["state"].clone();
+            becomes_default("personal", "client");
+            stack.tmux.release("tmux::accounts::login_code");
+            meanwhile
+        })
+        .await;
+    assert_eq!(meanwhile, "checking");
+    let done = typed.unwrap();
+    assert_eq!(done["result"]["account"], "client");
+    assert_eq!(done["result"]["default"], true);
+    assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
     stack.finish();
 }
 
@@ -1033,6 +1277,16 @@ async fn the_default_account_switches_waits_and_tells() {
     let kept = stack.ok(facade::SET_DEFAULT_ID, set("personal")).await;
     assert_eq!(kept["state"], "unchanged");
     assert_eq!(stack.tmux.calls("tmux::accounts::global").len(), 2);
+
+    // An answer that names no default account: tmux is asked what it is.
+    stack.tmux.world().garbled.insert("tmux::accounts::global");
+    let switched = stack.ok(facade::SET_DEFAULT_ID, set("default")).await;
+    assert_eq!(switched["state"], "switched");
+    assert_eq!(switched["default"], "default");
+    stack.tmux.world().deaf = true;
+    let error = stack.err(facade::SET_DEFAULT_ID, set("personal")).await;
+    assert_eq!(error["code"], "failed");
+    stack.tmux.world().garbled.clear();
 
     let error = stack.err(facade::SET_DEFAULT_ID, set("client")).await;
     assert_eq!(error["code"], "not_signed_in");
@@ -1106,6 +1360,14 @@ async fn conversations_projects_and_windows_are_pinned_where_they_keep_it() {
         .event("for the project's pin", |event| event["change"] == "pins")
         .await;
     assert_eq!(told["account"], "personal");
+    // `pins` shows its name as well.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stack.events.lock().unwrap().clear();
+    let renamed = json!({ "id": project, "name": "Acme API" });
+    stack.ok("harness::projects::update", renamed).await;
+    stack
+        .event("for the project's name", |event| event["change"] == "pins")
+        .await;
     let session = json!({ "conversation": "s_1" });
     for (account, stored, effective, source) in [
         (json!("client"), json!("client"), "client", "conversation"),
@@ -1146,7 +1408,7 @@ async fn conversations_projects_and_windows_are_pinned_where_they_keep_it() {
     let pins = stack.ok(facade::PINS_ID, json!({})).await;
     let pins = pins["pins"].as_array().unwrap();
     assert_eq!(pins.len(), 2);
-    assert_eq!(pins[0]["target"]["name"], "Acme");
+    assert_eq!(pins[0]["target"]["name"], "Acme API");
     assert_eq!(
         pins[1],
         json!({ "harness": "claude-code", "account": "client", "target": { "kind": "window",
@@ -1251,11 +1513,11 @@ async fn accounts_are_changed_and_removed_through_tmux() {
 // again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tmux_too_old_to_sign_in_asks_for_an_update() {
-    let Some(stack) = stack_without("tmux::accounts::login_start").await else {
+    let Some(stack) = stack_with("tmux::accounts::login_start", quick()).await else {
         return;
     };
     let deps = &stack.harness;
-    // A registry read before tmux joined proves nothing.
+    // Also while the registry was last read before tmux joined.
     let other = harness::clients::FunctionDescriptor {
         function_id: "state::get".into(),
         namespace: "default".into(),
@@ -1263,12 +1525,20 @@ async fn a_tmux_too_old_to_sign_in_asks_for_an_update() {
         parameters: None,
     };
     harness::discovery::apply(&deps.functions, vec![other]).await;
-    assert_eq!(stack.family().await["can"]["add"], true);
-    harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
-    let family = stack.family().await;
-    assert_eq!(family["state"], "ready");
-    assert_eq!(family["sign_in"], json!([]));
-    assert_eq!(family["can"]["add"], false);
+    for refreshed in [false, true] {
+        if refreshed {
+            harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
+        }
+        let family = stack.family().await;
+        assert_eq!(family["state"], "ready");
+        assert_eq!(family["runs"], json!(["iii", "tmux"]));
+        assert_eq!(family["sign_in"], json!([]));
+        assert_eq!(family["can"]["add"], false);
+        assert_eq!(
+            family["can"]["pin"],
+            json!(["conversation", "project", "window"])
+        );
+    }
     let start = json!({ "harness": "claude-code", "account": "client" });
     let error = stack.err(facade::SIGN_IN_START_ID, start).await;
     assert_eq!(error["code"], "not_supported");
@@ -1371,85 +1641,155 @@ async fn a_sign_in_finished_in_the_browser_is_completed_with_nobody_asking() {
     stack.finish();
 }
 
-// Prevents: "cancelled" said of an account that is signed in, or a cancel
-// told as a failure.
+// Prevents: "cancelled" said of an account that is signed in, a cancel told
+// as a failure, or a sign-in given up made the default account.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_says_how_the_sign_in_really_ended() {
-    let Some(stack) = stack().await else { return };
-    let cancel = |login: &Value| {
-        let payload = json!({ "harness": "claude-code", "login_id": login["login_id"] });
-        stack.ok(facade::SIGN_IN_CANCEL_ID, payload)
+    // Only what is asked here looks at tmux.
+    let slow = Timings {
+        watch_poll: Duration::from_secs(60),
+        ..quick()
     };
-    // It finished as the cancel reached tmux: signed in, and it stays, but
-    // the person who gave it up gets no new default account.
+    let Some(stack) = stack_with("", slow).await else {
+        return;
+    };
+    let new = |client_ref: &str| json!({ "harness": "claude-code", "client_ref": client_ref, "make_default": true });
+    // It finished as the cancel reached tmux, or just before.
     stack.tmux.world().lands_as_cancelled = true;
-    let payload = json!({ "harness": "claude-code", "client_ref": "phone-1",
-        "make_default": true });
-    let login = stack.ok(facade::SIGN_IN_START_ID, payload).await;
-    assert_eq!(cancel(&login).await, json!({ "state": "done" }));
+    let login = stack.ok(facade::SIGN_IN_START_ID, new("phone-1")).await;
+    assert_eq!(stack.cancel(&login).await, "done");
     let done = stack.status(&login).await.unwrap();
     assert_eq!(done["result"]["email"], "ana@team.example");
     assert_eq!(done["result"]["default"], false);
-    assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
-
-    // A code is being checked, on an account signed in before: only the
-    // answer to the code tells the two apart.
-    stack
-        .tmux
-        .world()
-        .slow
-        .insert("tmux::accounts::login_code", Duration::from_millis(500));
-    for (nth, state) in ["cancelled", "done"].into_iter().enumerate() {
-        stack.tmux.world().lands_as_cancelled = state == "done";
-        let payload = json!({ "harness": "claude-code", "account": "personal" });
-        let login = stack.ok(facade::SIGN_IN_START_ID, payload).await;
-        let (typed, cancelled) = tokio::join!(stack.input(&login, "demo-ok#x"), async {
-            stack
-                .tmux
-                .wait("the code passed on", |tmux| {
-                    tmux.calls("tmux::accounts::login_code").len() > nth
-                })
-                .await;
-            cancel(&login).await
-        });
-        match typed {
-            Ok(done) => assert_eq!(done["state"], state),
-            Err(error) => assert_eq!((error["code"].as_str(), state), (Some("gone"), "cancelled")),
-        }
-        assert_eq!(cancelled, json!({ "state": state }));
-        assert_eq!(stack.status(&login).await.unwrap()["state"], state);
+    let login = stack.ok(facade::SIGN_IN_START_ID, new("phone-2")).await;
+    {
+        let mut world = stack.tmux.world();
+        world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+        world.signs_in("account-5");
     }
+    assert_eq!(stack.cancel(&login).await, "done");
+    assert_eq!(stack.ended(&login).await["result"]["default"], false);
+    assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
     tokio::time::sleep(LINGER + Duration::from_millis(500)).await;
-    assert!(stack.tmux.has("account-4") && stack.tmux.has("personal"));
+    assert!(stack.tmux.has("account-4") && stack.tmux.has("account-5"));
 
-    // Claude Code saves the sign-in after all, seconds later: the account
-    // made for it goes as the cancel said.
-    let login = stack.start("phone-2").await;
+    // Claude Code still checks its code, and saves the sign-in after all:
+    // the account made for it goes as the cancel said.
+    let login = stack.start("phone-3").await;
     stack.tmux.world().held = 1;
-    assert_eq!(cancel(&login).await, json!({ "state": "cancelled" }));
-    stack.tmux.world().signs_in("account-5");
+    let (typed, cancelled) = stack
+        .while_checked(&login, "demo-ok#x", stack.cancel(&login))
+        .await;
+    assert_eq!(typed.unwrap_err()["code"], "gone");
+    assert_eq!(cancelled, "cancelled");
+    stack.tmux.world().signs_in("account-6");
     stack
         .tmux
-        .wait("the account removed", |tmux| !tmux.has("account-5"))
+        .wait("the account removed", |tmux| !tmux.has("account-6"))
         .await;
     stack.finish();
 }
 
-// Prevents: an account nobody asked for left behind by an answer lost on
-// its way.
+// Prevents: "cancelled" said of a sign-in Claude Code is still checking, and
+// may save: on an account there before, only time tells.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_account_made_without_a_readable_answer_goes_again() {
+async fn a_cancel_during_a_check_claims_nothing_it_cannot_know() {
     let Some(stack) = stack().await else { return };
-    stack.tmux.world().garbled = true;
-    let payload = json!({ "harness": "claude-code", "client_ref": "phone-1", "name": "Team" });
-    let error = stack.err(facade::SIGN_IN_START_ID, payload.clone()).await;
-    assert_eq!(error["code"], "failed");
-    assert_eq!(stack.tmux.calls("tmux::accounts::add").len(), 1);
-    stack
-        .tmux
-        .wait("the account removed", |tmux| !tmux.has("team"))
+    let again = json!({ "harness": "claude-code", "account": "personal", "make_default": true,
+        "client_ref": "phone-1" });
+    let start = || stack.ok(facade::SIGN_IN_START_ID, again.clone());
+
+    // The code's answer comes with the cancel, and says it all.
+    let login = start().await;
+    let (typed, cancelled) = stack
+        .while_checked(&login, "demo-ok#x", async {
+            stack.tmux.world().lands_as_cancelled = true;
+            stack.cancel(&login).await
+        })
         .await;
+    assert_eq!(typed.unwrap()["state"], "done");
+    assert_eq!(cancelled, "done");
+
+    // tmux answers the code `gone` with the cancel, while Claude Code goes
+    // on: nothing comes of it, or another person is signed in there.
+    for landed in [false, true] {
+        let login = start().await;
+        let (typed, cancelled) = stack
+            .while_checked(&login, "demo-ok#x", stack.cancel(&login))
+            .await;
+        assert_eq!(typed.unwrap_err()["code"], "gone");
+        assert_eq!(cancelled, "checking");
+        // Asked again, or with another code.
+        assert_eq!(stack.cancel(&login).await, "checking");
+        assert_eq!(stack.status(&login).await.unwrap()["state"], "checking");
+        assert_eq!(
+            stack.input(&login, "demo-ok#x").await.unwrap_err()["code"],
+            "gone"
+        );
+        if landed {
+            let mut world = stack.tmux.world();
+            let index = world.index("personal").unwrap();
+            world.claude["accounts"][index]["email"] = json!("ana@other.example");
+        }
+        let ended = stack.ended(&login).await;
+        if landed {
+            assert_eq!(ended["state"], "done");
+            assert_eq!(ended["result"]["email"], "ana@other.example");
+            assert_eq!(ended["result"]["default"], false);
+        } else {
+            assert_eq!(ended["state"], "cancelled");
+        }
+    }
+
+    // The same person again, and tmux takes the code long after the cancel:
+    // its answer tells what the account can't.
+    stack.tmux.world().signs_in("personal");
+    let login = start().await;
+    let (typed, cancelled) = stack
+        .while_checked(&login, "demo-ok#x", async {
+            {
+                let mut world = stack.tmux.world();
+                (world.lands_as_cancelled, world.outlives) = (true, true);
+            }
+            let cancelled = stack.cancel(&login).await;
+            stack.tmux.release("tmux::accounts::login_code");
+            cancelled
+        })
+        .await;
+    assert_eq!(cancelled, "checking");
+    assert_eq!(typed.unwrap()["state"], "done");
+    stack.tmux.world().outlives = false;
+
+    // Given up is over for who starts again.
+    let login = start().await;
+    let (_, cancelled) = stack
+        .while_checked(&login, "demo-ok#x", stack.cancel(&login))
+        .await;
+    assert_eq!(cancelled, "checking");
+    let next = start().await;
+    assert_ne!(next["login_id"], login["login_id"]);
+    assert_eq!(stack.status(&login).await.unwrap()["state"], "cancelled");
+    assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
+    assert!(stack.tmux.has("personal"));
+    stack.finish();
+}
+
+// Prevents: another client's account deleted for having the name a new one
+// was to get, when tmux's answer is lost on its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_made_without_a_readable_answer_stays() {
+    let Some(stack) = stack().await else { return };
+    stack.tmux.world().garbled.insert("tmux::accounts::add");
+    let payload = json!({ "harness": "claude-code", "client_ref": "phone-1", "name": "Team" });
+    let error = stack.err(facade::SIGN_IN_START_ID, payload).await;
+    assert_eq!(error["code"], "failed");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("may be in the list"), "{message}");
+    assert_eq!(stack.tmux.calls("tmux::accounts::add").len(), 1);
     assert!(stack.tmux.calls("tmux::accounts::login_start").is_empty());
+    tokio::time::sleep(LINGER).await;
+    assert!(stack.tmux.has("team"));
+    assert!(stack.tmux.calls("tmux::accounts::remove").is_empty());
     stack.finish();
 }
 
@@ -1582,38 +1922,115 @@ async fn a_family_tmux_fails_to_read_says_so_and_the_others_answer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_a_turn_runs_on_keeps_its_folder() {
     let Some(stack) = stack().await else { return };
-    let turn = |status: &str| {
-        // A sub-agent's: no conversation counts change for the other tests.
-        serde_json::from_value(json!({
-            "turn_id": "t_1", "session_id": "s_sub", "status": status, "step": 0,
+    let iii = |session: &str, status: &str| {
+        json!({ "turn_id": "t_1", "session_id": session, "status": status, "step": 0,
             "turn_count": 0, "depth": 1, "account": { "id": "client", "source": "session" },
-            "options": { "model": "m", "max_turns": 16 }, "created_at": 1, "updated_at": 1,
-        }))
-        .unwrap()
+            "options": { "model": "m", "max_turns": 16 }, "created_at": 1, "updated_at": 1 })
     };
     let write = async |status: &str| {
-        harness::state::put_turn(&stack.harness.iii, &turn(status), 2_000)
-            .await
-            .unwrap();
+        let turn = serde_json::from_value(iii("s_1", status)).unwrap();
+        harness::state::put_turn(&stack.harness.iii, &turn, 2_000).await
     };
-    let payload = |delete_files: bool| {
-        json!({ "harness": "claude-code", "account": "client",
-        "delete_files": delete_files })
+    let store = |scope: &str, session: &str, record: Value| {
+        let key = (scope.to_string(), session.to_string());
+        stack.tmux.world().state.insert(key, record);
     };
-    write("awaiting_functions").await;
-    let error = stack.err(facade::REMOVE_ID, payload(true)).await;
-    assert_eq!(error["code"], "in_use");
-    assert_eq!(error["retry"], true);
-    assert!(stack.tmux.calls("tmux::accounts::remove").is_empty());
-    write("completed").await;
-    let removed = stack.ok(facade::REMOVE_ID, payload(true)).await;
-    assert_eq!(removed["removed"], true);
+    let payload = |delete_files: bool| json!({ "harness": "claude-code", "account": "client", "delete_files": delete_files });
+    let refused = async || {
+        let error = stack.err(facade::REMOVE_ID, payload(true)).await;
+        assert_eq!(error["code"], "in_use");
+        assert_eq!(error["retry"], true);
+        error["message"].as_str().unwrap().to_string()
+    };
+    // From before this harness started: one of iii's, one of the Claude Code
+    // harness's.
+    store("harness_turn", "s_1", iii("s_1", "awaiting_functions"));
+    let foreign = json!({ "session_id": "s_2", "turn_id": "t_1", "harness": "claude-code",
+        "namespace": "claude-code", "name": "Claude Code", "worker": "provider-claude-code",
+        "status": "running", "started_at": 1,
+        "account": { "id": "client", "source": "session" } });
+    store("harness_ext_turn", "s_2", foreign);
+    assert!(refused().await.starts_with("2 conversations"));
+    assert_eq!(
+        stack.family().await["accounts"][2]["used_by"]["conversations"],
+        1
+    );
+    write("completed").await.unwrap();
+    assert!(refused().await.starts_with("A conversation"));
 
-    // Its folder kept, a turn may go on.
-    write("running").await;
-    stack.tmux.world().claude = fixture("tmux.accounts.list.json");
+    // A write that failed, and landed: what is stored counts.
+    stack
+        .tmux
+        .world()
+        .state
+        .remove(&("harness_ext_turn".to_string(), "s_2".to_string()));
+    stack.tmux.world().state_fails = true;
+    write("running").await.unwrap_err();
+    stack.tmux.world().state_fails = false;
+    refused().await;
+    assert!(stack.tmux.calls("tmux::accounts::remove").is_empty());
+
+    // Its folder kept, the turn may go on.
     let removed = stack.ok(facade::REMOVE_ID, payload(false)).await;
     assert_eq!(removed["removed"], true);
-    write("completed").await;
+    assert_eq!(
+        stack.tmux.calls("tmux::accounts::remove"),
+        [json!({ "account": "client", "delete_files": false })]
+    );
+    stack.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_no_turn_runs_on_goes_with_its_folder() {
+    let Some(stack) = stack().await else { return };
+    let payload = json!({ "harness": "claude-code", "account": "client", "delete_files": true });
+    let removed = stack.ok(facade::REMOVE_ID, payload).await;
+    assert_eq!(removed["removed"], true);
+    assert_eq!(
+        stack.tmux.calls("tmux::accounts::remove"),
+        [json!({ "account": "client", "delete_files": true })]
+    );
+    stack.finish();
+}
+
+// Prevents: a harness left out of `runs` until the registry changes, for one
+// describe it did not answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_that_missed_its_describe_is_asked_again() {
+    let Some(stack) = stack().await else { return };
+    let calls = Arc::new(Mutex::new(0));
+    let counted = calls.clone();
+    stack.tmux.iii.register_function(
+        "acme::harness::describe",
+        RegisterFunction::new(move |_: Value| {
+            let mut calls = counted.lock().unwrap();
+            *calls += 1;
+            if *calls == 1 {
+                return Err(Error::Handler("starting".into()));
+            }
+            Ok(json!({ "id": "acme", "name": "Acme", "state": "ready",
+                "capabilities": { "accounts": true } }))
+        }),
+    );
+    let deps = &stack.harness;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while *calls.lock().unwrap() == 0 {
+        assert!(Instant::now() < deadline, "never described");
+        harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
+        stack.family().await;
+    }
+    while stack.family().await["runs"] != json!(["iii", "acme", "tmux"]) {
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            stack.family().await["runs"]
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Whole now: kept.
+    let described = *calls.lock().unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    stack.family().await;
+    assert_eq!(*calls.lock().unwrap(), described);
     stack.finish();
 }

@@ -890,6 +890,35 @@ async fn a_turn_runs_on_the_global_account_and_overwrites_an_inherited_one() {
     assert_eq!(record.account.as_ref().unwrap().id, "work");
 }
 
+// Prevents: a turn that starts Claude Code in a folder that is going, or a
+// folder that goes under a turn that just started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_and_the_removal_of_its_account_see_each_other() {
+    use crate::accounts_facade::conversations::{Taken, reserve};
+    let fake = Fake::with_accounts(json!({ "claude_account": "personal" })).await;
+    let start = async |record: &mut TurnRecord| {
+        let resolution = fake.resolve(record).await;
+        assert_eq!(resolution, TurnResolution::Changed);
+        crate::state::put_turn(&fake.deps.iii, record, TIMEOUT)
+            .await
+            .unwrap();
+        leave_removed(&fake.deps.iii, record, &resolution)
+    };
+    let removing = reserve(&fake.deps, "personal").await.unwrap();
+    let mut record = claude_turn();
+    assert_eq!(
+        start(&mut record).await,
+        Some(TurnResolution::Unavailable(BEING_REMOVED.into()))
+    );
+    assert_eq!(record.account, None, "to be resolved again");
+
+    drop(removing);
+    assert_eq!(start(&mut record).await, None);
+    assert_eq!(record.account.as_ref().unwrap().id, "personal");
+    let taken = reserve(&fake.deps, "personal").await.unwrap_err();
+    assert!(matches!(taken, Taken::Running(1)), "{taken:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pinned_project_and_then_the_session_decide_the_account() {
     let fake = Fake::with_accounts(json!({})).await;
