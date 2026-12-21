@@ -4,11 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 
 use crate::boot::ConfigCell;
 use crate::config::QueueConfig;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use crate::runtime::FunctionQueueRuntime;
 use crate::subscribers::Subscribers;
 #[cfg(test)]
@@ -63,9 +65,14 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&QueueConfig>) -> Res
         .normalized();
     payload["initial_value"] = seed.to_json();
     initialization::ensure_with(payload, |function, payload| {
+        // `ensure`, or `get` then `register` on an engine without it.
         call_configuration_with_retry(iii, function, payload, CONFIG_BUS_TIMEOUT_MS)
+            .fx::<Call<ConfigurationEnsure>>()
+            .fx::<Call<ConfigurationGet>>()
+            .fx::<Call<ConfigurationRegister>>()
     })
-    .await
+    .await?; // a statement: the types above cover only this call
+    Ok(())
 }
 
 pub async fn fetch_config(iii: &IIIClient) -> Result<QueueConfig, String> {
@@ -205,7 +212,7 @@ async fn swap_adapter(
     let new_adapter = boot::build_adapter(next, invoker).await?;
     let old_adapter = adapter.current().await;
     adapter
-        .replace(new_adapter, boot::adapter_identity_name(next))
+        .replace_adapter(new_adapter, boot::adapter_identity_name(next))
         .await;
     old_adapter.shutdown().await;
     subscribers.resubscribe_all().await;

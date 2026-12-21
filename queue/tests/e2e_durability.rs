@@ -461,7 +461,7 @@ async fn file_based_pending_message_survives_subscriber_restart() {
         fires: AtomicUsize::new(0),
     });
 
-    let store = Arc::new(FileStore::open(&dir, 5).await.unwrap());
+    let store = Arc::new(FileStore::open_dir(&dir, 5).await.unwrap());
     let adapter = BuiltinAdapter::new(store, invoker.clone());
     adapter
         .subscribe(
@@ -481,7 +481,7 @@ async fn file_based_pending_message_survives_subscriber_restart() {
     drop(adapter);
 
     invoker.resume.store(true, Ordering::SeqCst);
-    let store = Arc::new(FileStore::open(&dir, 5).await.unwrap());
+    let store = Arc::new(FileStore::open_dir(&dir, 5).await.unwrap());
     let adapter = BuiltinAdapter::new(store, invoker.clone());
     adapter
         .subscribe(

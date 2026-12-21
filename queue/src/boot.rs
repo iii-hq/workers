@@ -232,7 +232,7 @@ pub async fn build_store(config: &QueueConfig) -> anyhow::Result<Arc<dyn QueueSt
         "file_based" => {
             let path = file_store_path(&builtin);
             let save_interval_ms = builtin.save_interval_ms.unwrap_or(5000);
-            let store = FileStore::open(&path, save_interval_ms).await?;
+            let store = FileStore::open_dir(&path, save_interval_ms).await?;
             tracing::info!(store = "file_based", path = %path.display(), "queue store ready");
             Ok(Arc::new(store))
         }

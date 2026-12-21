@@ -3,14 +3,14 @@
   "source": {
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
-    "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
+    "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/native-ui/Cargo.toml": "sha256:9935ec235b4f3dcaa3af2dc8beec84fa3b521288ce5fecb687225aff2cd11e63",
     "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:a62f0170f3814f851a94305e8aa8433cbed875cea614896f332bd2d68a0bdc7d",
-    "Cargo.toml": "sha256:653f21a306286d075dc8b98c793324bcffffba79af4460535873781cd9305ef8",
+    "Cargo.lock": "sha256:0c7b6c24d4b6cc0fa024cf8f428123e0100fd3b9352f1ec0a78178479ccf4c21",
+    "Cargo.toml": "sha256:6dda5aa5b42831738f6bc5c31363dc55985969aaf54b5b6f6c9bedb441356176",
     "build.rs": "sha256:26e51f9a29e35390c355f7c37a1c0051e4cc475e5fe5bf314051ea36ae59afe9",
     "cases.json": "sha256:68b7a2dc0a29b888f7c77d89c10bc0907ceadedae0c1a338e17f2808e327e633",
     "iii.worker.yaml": "sha256:e55d427369b7e5fc711f5d0743b99175dd93f6d911f876f5c0a9657963911a8a",
@@ -744,7 +744,10 @@
         "title": "NativeUiContent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "state::native-ui: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, ../crates/native-ui/src/lib.rs:550, src/functions.rs:1301, src/functions.rs:1330 and 1 more)"
+      ],
       "laws": [],
       "effects": []
     },
@@ -1160,7 +1163,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
