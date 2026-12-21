@@ -4,8 +4,8 @@
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:75e8e4e291178c898a8e85dab1ac92cab08ef132af8e81d76c0a9d6f088105d7",
-    "Cargo.toml": "sha256:6eb4c4d6ccc5d151812410ab2bbddcc222dea9805410c7c3ebda678c874314ea",
+    "Cargo.lock": "sha256:40a0bf3a0c2b9ca31d8ddabf0cb3fb8bd3c01e2159eda426023683e5f9c257bd",
+    "Cargo.toml": "sha256:9423a802cb200789b4ca9bd20e86d413c7167cd01f234ebc410664e752999ca8",
     "cases.json": "sha256:f15aee38cd6c1a4b1c16ee16c2a9d977ca52628cbcce5323e70a3925e09a4939",
     "iii.worker.yaml": "sha256:22037193e1043a8e5b1fe1e1918d64e68b9d9f1ad4e0f321f55010d63caf2b4d",
     "src/adapter.rs": "sha256:92b04bd3d965b0d0ebfb558436123817e741b3de966067446a91af1ecdc09053",
@@ -822,13 +822,13 @@
           "grade": "in code"
         },
         {
-          "kind": "call",
-          "function": "configuration::set",
+          "kind": "unknown",
+          "function": "an id not known",
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "configuration::set",
           "grade": "in code"
         },
         {
@@ -923,13 +923,13 @@
           "grade": "in code"
         },
         {
-          "kind": "call",
-          "function": "configuration::get",
+          "kind": "unknown",
+          "function": "an id not known",
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "configuration::get",
           "grade": "in code"
         },
         {
@@ -993,7 +993,10 @@
         "title": "EngineChangeAck",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "queue::on-engine-change: src/subscribers.rs:167 did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -1013,7 +1016,10 @@
         "title": "QueueMessage",
         "type": ["null", "boolean", "number", "string", "array", "object"]
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "queue::on-message: src/on_message.rs:125 did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     }
