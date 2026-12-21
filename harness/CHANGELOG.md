@@ -95,6 +95,17 @@
 
 ### Fixed
 
+- A whole-stack kill no longer breaks a session for good. The state worker saves the turn
+  record on a timer, so a kill could roll it back a step while the transcript kept the step's
+  reply and the results of its calls. The redelivered step then generated again over that reply
+  and left the results without their call, which the OpenAI Responses backend rejects on every
+  later request. Now a step whose reply already has a logged call result replays that reply and
+  rebuilds the lost call checkpoints from the transcript, without generating or running anything
+  again, at the `max_turns` cap too. A generation whose count the kill lost is counted then, so
+  the cap still holds. A call that may have been running at the kill closes as interrupted. A delivery ahead of
+  the record runs the record's step at once instead of waiting about two minutes for the orphan
+  redrive. A request never carries a function result without an earlier call, so a session
+  already broken this way continues.
 - A message with only a picture or a file no longer breaks the conversation. The clients send
   it with an empty text block, the harness stored that block, and Anthropic refused every
   later turn of the session ("text content blocks must be non-empty"). The harness now drops
