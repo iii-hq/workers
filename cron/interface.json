@@ -2,12 +2,12 @@
   "worker": "cron",
   "source": {
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
-    "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
+    "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/native-ui/Cargo.toml": "sha256:9935ec235b4f3dcaa3af2dc8beec84fa3b521288ce5fecb687225aff2cd11e63",
     "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
-    "Cargo.lock": "sha256:3852209e1042c3d3106db2f8cafdd8e511b9b65b1c921bbe2b002d3bd53a64a5",
-    "Cargo.toml": "sha256:53047ef35cb313410f056fb54dbf0234d88c1bd9b1a0261a0804d2a5334dd6e9",
+    "Cargo.lock": "sha256:351e0cfad002d3350f3c9168424d14c6fbcd89f6573e7783e6b8720e1a5c0045",
+    "Cargo.toml": "sha256:71cc7941c25896d14c889ebb10363911f725f90f1988f637bcc0c7fd3870dc61",
     "build.rs": "sha256:c894144dfb7800d96e1ba9826279319160303e3f36e713a42a48752184a9a769",
     "cases.json": "sha256:04c498ac236635fc181f13d2aa913c7b84bf15124c647837ea69ab24b7573097",
     "iii.worker.yaml": "sha256:5ca3b2f7dcae2e8680f10f3a4b855d426d4db8beeee4e0f3294ed6d0c74469b1",
@@ -101,7 +101,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "cron::native-ui: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:306, ../crates/native-ui/src/lib.rs:550)"
+        "cron::native-ui: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, ../crates/native-ui/src/lib.rs:550)"
       ],
       "laws": [],
       "effects": []
