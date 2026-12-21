@@ -3605,10 +3605,13 @@ fn serve_bytes(body: Vec<u8>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
 /// A provider build: `vendor-1/chrome`, a script that writes its arguments
 /// and whether `VENDOR_KEY` reached it to `record`, then runs `chromium`.
 fn provider_build(chromium: &std::path::Path, record: &std::path::Path) -> Vec<u8> {
+    // Each path in single quotes, any of its own closed and escaped.
+    let quote =
+        |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
     let script = format!(
-        "#!/bin/sh\n{{ printf '%s\\n' \"$@\"; echo \"key:${{VENDOR_KEY:+set}}\"; }} >> '{}'\nexec '{}' \"$@\"\n",
-        record.display(),
-        chromium.display()
+        "#!/bin/sh\n{{ printf '%s\\n' \"$@\"; echo \"key:${{VENDOR_KEY:+set}}\"; }} >> {}\nexec {} \"$@\"\n",
+        quote(record),
+        quote(chromium)
     );
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),

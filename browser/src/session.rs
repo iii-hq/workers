@@ -2654,7 +2654,10 @@ impl Sessions {
                 let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
                 crate::chromium::provider::prepare(&caller, provider, asked_headless).await
             }
-            _ => None,
+            _ => {
+                crate::chromium::provider::clear();
+                None
+            }
         };
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {

@@ -36,6 +36,7 @@ const PASSED_ON: &[&str] = &[
 /// is code the provider chose, trusted as an `executable` the operator names.
 const RESERVED_SWITCHES: &[&str] = &[
     "allow-insecure-localhost",
+    "allow-no-sandbox-job",
     "allow-running-insecure-content",
     "allow-sandbox-debugging",
     "allow-third-party-modules",
@@ -745,6 +746,7 @@ pub(super) mod tests {
             "--in-process-gpu",
             "--allow-sandbox-debugging",
             "--zygote-cmd-prefix=gdb",
+            "--allow-no-sandbox-job",
             "--enable-features=NetworkServiceInProcess2",
             "--enable-features=A,NetworkServiceInProcess2.G",
         ] {

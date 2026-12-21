@@ -81,6 +81,12 @@ pub fn latest() -> Option<ProviderStatus> {
     LATEST.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// Forget the latest provider record: a launch that does not ask a provider
+/// leaves nothing of an earlier one to report.
+pub fn clear() {
+    *LATEST.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 fn record(worker: &str, state: ProviderState, edit: impl FnOnce(&mut ProviderStatus)) {
     let mut status = ProviderStatus::new(worker, state);
     edit(&mut status);
@@ -159,8 +165,8 @@ pub(crate) async fn prepare_with(
     // download.
     let Ok(installed) = tokio::time::timeout(wait, installing).await else {
         let detail = format!(
-            "the build {build} is still downloading after {} s; the browser's own Chromium \
-             was launched meanwhile, and the build is used from the next launch on",
+            "the build {build} is still downloading after {} s; this launch tries the \
+             browser's own Chromium instead, and the build is used from the next launch on",
             wait.as_secs()
         );
         tracing::warn!(worker, build = %build, code = "install_pending", "chromium provider not used yet: {detail}");
