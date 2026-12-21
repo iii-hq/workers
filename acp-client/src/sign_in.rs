@@ -221,6 +221,9 @@ struct Held {
     tmp: Option<TempDir>,
     /// The login may have gone out, or the command run, and its answer is not in.
     unanswered: bool,
+    /// The stop of a command whose agent is ready, which every end waits for.
+    #[cfg(unix)]
+    stopping: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// The sign-ins by id, and how many sign-ins each agent saw end in a probe.
@@ -619,6 +622,10 @@ async fn run(
         terminal.stop(grace).await;
         drain(&mut printer).await;
     }
+    #[cfg(unix)]
+    if let Some(stopping) = held.stopping.take() {
+        let _ = stopping.await;
+    }
     if let Some(agent) = held.agent.take() {
         agent.stop(grace).await;
     }
@@ -897,6 +904,9 @@ async fn by_command(
     let mut probed = 0;
     let exit = loop {
         tokio::select! {
+            // In this order: a command that already ended is not stopped for
+            // its ready agent, so its own exit code still counts.
+            biased;
             code = terminal.wait() => break Some(code),
             _ = checks.tick(), if watched && probe.is_none() => {
                 let end = pty.screen.borrow().end();
@@ -904,10 +914,8 @@ async fn by_command(
                     probed = end;
                     let (manager, key) = (manager.clone(), entry.key.clone());
                     // A task: the terminal goes on taking what is typed.
-                    probe = Some(tokio::spawn(async move {
-                        let row = manager.probe_unasked(&key).await;
-                        row.is_ok_and(|row| row.state == "ready")
-                    }));
+                    let asks = async move { manager.probe_unasked(&key).await };
+                    probe = Some(tokio::spawn(asks));
                 }
             }
             ready = async { probe.as_mut().expect("checked").await }, if probe.is_some() => {
@@ -953,8 +961,15 @@ async fn by_command(
         // so the command gets its grace and all it printed is published.
         to(tx, Phase::Checking, |_| {});
         if let Some((terminal, mut printer)) = held.terminal.take() {
-            terminal.stop(manager.options.probe.stop_grace).await;
-            drain(&mut printer).await;
+            let grace = manager.options.probe.stop_grace;
+            // A task `run` waits for too: an end from outside (a changed
+            // entry, the worker's stop) must not cut the stop short either.
+            let stop = held.stopping.insert(tokio::spawn(async move {
+                terminal.stop(grace).await;
+                drain(&mut printer).await;
+            }));
+            let _ = stop.await;
+            held.stopping = None;
         }
         return Ok(());
     };
