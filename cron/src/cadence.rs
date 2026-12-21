@@ -26,6 +26,8 @@ const SECOND: Duration = Duration::seconds(1);
 /// Past the last match of an expression, a repeated hour can still bring some
 /// of its times back: how far to look for one.
 const REPEAT_HORIZON: Duration = Duration::days(2);
+/// As far as a fire is counted to.
+const FARTHEST: Duration = Duration::days(100 * 366);
 /// Further than this, a fire is reached in one leap.
 const LEAP: Duration = Duration::days(5);
 
@@ -280,6 +282,40 @@ impl Cadence {
             }
         }
         Some(within(last).unwrap_or(last))
+    }
+
+    /// The `nth` fire after `after`, counting from 1, by counting days and not
+    /// fires. `None` when it is a century away.
+    pub fn nth(&self, nth: u64, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let mut from = whole_second(after + Duration::milliseconds(1));
+        let mut left = nth;
+        let mut step = 86_400;
+        // Past longer and longer stretches that hold fewer than are left, and
+        // then into the half of the last one that holds it, down to a second.
+        loop {
+            let held = self.count(from, from + Duration::seconds(step));
+            if held >= left {
+                break;
+            }
+            left -= held;
+            from += Duration::seconds(step);
+            if from - after > FARTHEST {
+                return None;
+            }
+            step *= 2;
+        }
+        while step > 1 {
+            let half = step / 2;
+            let held = self.count(from, from + Duration::seconds(half));
+            if held >= left {
+                step = half;
+            } else {
+                left -= held;
+                from += Duration::seconds(half);
+                step -= half;
+            }
+        }
+        Some(from)
     }
 
     /// How many fires `[from, to)` holds, by counting days and not fires.
@@ -701,6 +737,26 @@ pub(crate) mod tests {
                 cadence.count(from, to),
                 each(&cadence, from, to).len() as u64,
                 "{expression} in {} from {from} to {to}",
+                cadence.timezone()
+            );
+        }
+    }
+
+    #[test]
+    fn the_nth_fire_is_the_one_that_counting_reaches() {
+        let mut numbers = Numbers::new(53);
+        for round in 0..600 {
+            let expression = numbers.expression();
+            let cadence = cadence(&expression, ZONES[round % ZONES.len()]);
+            let after = utc(2026, 10, 24, 0, 0, 0)
+                + Duration::milliseconds(numbers.below(300 * 86_400_000) as i64);
+            let nth = 1 + numbers.below(40);
+            let walked = (0..nth).try_fold(after, |at, _| cadence.next(at));
+            let far = walked.is_none_or(|at| at - after > Duration::days(4000));
+            let counted = cadence.nth(nth, after);
+            assert!(
+                far || counted == walked,
+                "{expression} in {}: {nth} after {after} is {walked:?}, not {counted:?}",
                 cadence.timezone()
             );
         }

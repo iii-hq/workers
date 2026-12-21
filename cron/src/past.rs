@@ -3,7 +3,9 @@
 //! The log has the latest runs one by one. One that fires more often than
 //! once a minute counts them by the hour, and keeps one by one only those that
 //! did not go well: its expression says when the others were, between the
-//! oldest of these and the last time dealt with. Before what is kept nothing
+//! oldest of these and the last time dealt with. An hour in which it passed
+//! over fires, because a run was still going, says how many and not which: up
+//! to its end only the count of each hour is told. Before what is kept nothing
 //! is known, and nothing is told.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -46,10 +48,16 @@ pub fn past(
 
     let mut parts: Vec<(DateTime<Utc>, Fires)> = Vec::new();
     let known_from;
+    let dealt_with = log.last_scheduled_at.and_then(instant).unwrap_or(armed);
+    let end = dealt_with + MOMENT;
     if cadence.per_day() <= MAX_PER_DAY_ONE_BY_ONE {
         known_from = oldest_run;
         // It may have counted by the hour once, with other times.
-        for hour in log.hours.iter().filter_map(|hour| Counted::of(hour, 1)) {
+        for hour in log
+            .hours
+            .iter()
+            .filter_map(|hour| Counted::of(hour, 1, end))
+        {
             ran.retain(|at| !hour.has(*at));
             parts.extend(hour.in_window(from, to));
         }
@@ -59,8 +67,10 @@ pub fn past(
         // From here on every fire without a run of its own went well.
         let exact = oldest_run.map_or(armed, |oldest| oldest.max(armed));
         let exact = known_from.map_or(exact, |known| known.max(exact));
-        let dealt_with = log.last_scheduled_at.and_then(instant).unwrap_or(armed);
-        let window = (from.max(exact), to.min(dealt_with + MOMENT));
+        let passed_over = log.hours.iter().filter(|hour| hour.skipped > 0);
+        let passed_over = passed_over.filter_map(|hour| instant(hour.from)).max();
+        let exact = passed_over.map_or(exact, |hour| exact.max(hour + HOUR));
+        let window = (from.max(exact), to.min(end));
         parts.extend(
             went_by(cadence, log, window, max)
                 .into_iter()
@@ -68,7 +78,7 @@ pub fn past(
         );
         ran.retain(|at| *at < exact);
         for hour in &log.hours {
-            let Some(mut hour) = Counted::of(hour, cadence.per_hour()) else {
+            let Some(mut hour) = Counted::of(hour, cadence.per_hour(), end) else {
                 continue;
             };
             if hour.from + HOUR > exact {
@@ -89,7 +99,7 @@ pub fn past(
 }
 
 /// An hour a dense schedule ran in, and how many times: as if from its start,
-/// one after the other.
+/// one after the other, or all over it when it passed over some.
 struct Counted {
     from: DateTime<Utc>,
     ran: u64,
@@ -97,14 +107,22 @@ struct Counted {
 }
 
 impl Counted {
-    /// `None` when it did not run in it.
-    fn of(hour: &Hour, per_hour: u64) -> Option<Self> {
+    /// `None` when it did not run in it. Nothing ran from `end` on.
+    fn of(hour: &Hour, per_hour: u64, end: DateTime<Utc>) -> Option<Self> {
+        let from = instant(hour.from)?;
         let ran = hour.ok + hour.failed;
-        let apart = i64::try_from(ran.max(per_hour)).ok().filter(|_| ran > 0)?;
+        if ran == 0 {
+            return None;
+        }
+        let (length, times) = if hour.skipped > 0 {
+            ((end - from).clamp(MOMENT, HOUR), ran)
+        } else {
+            (HOUR, ran.max(per_hour))
+        };
         Some(Self {
-            from: instant(hour.from)?,
+            from,
             ran,
-            apart: HOUR / i32::try_from(apart).unwrap_or(i32::MAX),
+            apart: length / i32::try_from(times).unwrap_or(i32::MAX),
         })
     }
 
@@ -114,12 +132,11 @@ impl Counted {
 
     fn in_window(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<(DateTime<Utc>, Fires)> {
         let at = |nth: u64| self.from + self.apart * i32::try_from(nth).unwrap_or(i32::MAX);
-        let mut each = (0..self.ran).map(at).filter(|at| from <= *at && *at < to);
-        let first = each.next()?;
-        let last = each.next_back().unwrap_or(first);
-        let count = ((last - first).num_milliseconds() / self.apart.num_milliseconds().max(1)) + 1;
+        let each = (0..self.ran).map(at).filter(|at| from <= *at && *at < to);
+        let each: Vec<_> = each.collect();
+        let (first, last) = (*each.first()?, *each.last()?);
         let band = Band {
-            count: count.unsigned_abs(),
+            count: each.len() as u64,
             spans: vec![(first, last)],
         };
         Some((first, Fires::Band(band)))

@@ -109,10 +109,8 @@ pub const PER_DAY_TOO_OFTEN_TO_CLASH: u64 = 24;
 /// finding one they accept.
 const FILTER_SCAN: usize = 2000;
 
-/// How far ahead, and in how many of their fires, two schedules are looked at
-/// for one they share.
+/// How far ahead two schedules are looked at for a time they share.
 const CLASH_AHEAD: Duration = Duration::days(400);
-const CLASH_SCAN: usize = 400;
 
 pub mod codes {
     /// The timezone is not an IANA name.
@@ -805,19 +803,33 @@ impl Planned {
         Some(planned)
     }
 
-    /// It ends after `left` more runs.
+    /// It ends after `left` more runs. With filters the last of them is found
+    /// among the next [`FILTER_SCAN`], and is not known further away.
     fn end_after(&mut self, left: u64, now: DateTime<Utc>) {
-        if left > FILTER_SCAN as u64 {
+        let from = self.dealt_with(now);
+        let last = if left == 0 {
+            // None runs any more, however soon the next one would be.
+            self.ends = Some(from);
             return;
-        }
-        let mut last = self.dealt_with(now);
-        for _ in 0..left {
-            let Some(fire) = self.next(last) else {
-                return;
+        } else if self.filter.is_none() {
+            let last = self.cadence.nth(left, from);
+            let skips = |at: DateTime<Utc>| {
+                self.skipped
+                    .is_some_and(|skipped| from < skipped && skipped <= at)
             };
-            last = fire;
+            match last {
+                Some(at) if skips(at) => self.cadence.next(at),
+                last => last,
+            }
+        } else if left <= FILTER_SCAN as u64 {
+            (0..left).try_fold(from, |at, _| self.next(at))
+        } else {
+            None
+        };
+        if let Some(last) = last {
+            let end = last + Duration::seconds(1);
+            self.ends = Some(self.ends.map_or(end, |ends| ends.min(end)));
         }
-        self.ends = Some(last + Duration::seconds(1));
     }
 
     /// Whether `fire` runs: nobody asked to skip it, and the observer's
@@ -877,7 +889,7 @@ impl Planned {
     fn meets(&self, cadence: &Cadence, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let last = now + CLASH_AHEAD;
         let mut mine = self.next_run(now)?;
-        for _ in 0..CLASH_SCAN {
+        while mine <= last {
             // From one of mine to the first of its own that is not before it,
             // and back: what either does in between does not matter.
             let theirs = cadence.next(mine - Duration::seconds(1))?;
@@ -885,12 +897,6 @@ impl Planned {
                 return Some(mine);
             }
             mine = self.next(theirs - Duration::seconds(1))?;
-            if theirs == mine {
-                return Some(mine);
-            }
-            if mine > last {
-                return None;
-            }
         }
         None
     }

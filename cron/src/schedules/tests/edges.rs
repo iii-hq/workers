@@ -281,3 +281,91 @@ fn the_listed_clock_reaches_every_time_listed() {
     let clock = list_at(&[never_ends], Tz::America__New_York, now()).clock;
     assert!(clock.offsets.len() < 500);
 }
+
+/// Whatever is left of its limit, no time past the last of its runs is said.
+#[test]
+fn a_limit_of_fires_cuts_what_is_ahead_however_many_are_left() {
+    let limited = |left: u64, log: Value| {
+        let max = log["fired"].as_u64().unwrap_or(0) + left;
+        of("* * * * * *", json!({ "max_fires": max }), log)
+    };
+    let ahead = |planned: &Planned, hours: i64| {
+        let fires = fires_row(planned, now(), now() + Duration::hours(hours), now(), 200);
+        json!(fires)
+    };
+    let fires = ahead(&limited(5000, json!({ "fired": 7 })), 12);
+    assert_eq!(fires["band"]["count"], 5000);
+    let end = ms(now()) + 5_000_000;
+    assert_eq!(fires["band"]["spans"][0]["to"], end);
+    // One it skips is not one of them.
+    let skip = json!({ "skip": {
+        "at": ms(now()) + 1000, "id": "r9", "times_revision": 3, "by": {},
+    } });
+    let mut skips = skip.clone();
+    skips["fired"] = json!(7);
+    let planned = of(
+        "* * * * * *",
+        json!({ "max_fires": 5007, "times_revision": 3 }),
+        skips,
+    );
+    assert_eq!(ahead(&planned, 12)["band"]["spans"][0]["to"], end + 1000);
+    // With none left there is no next one, not even within a second.
+    let over = limited(0, json!({ "fired": 7 }));
+    let soon = now() + Duration::milliseconds(800);
+    let viewer = Viewer::new(Tz::UTC, soon);
+    let planned = Planned::saved(over.kept.clone().unwrap(), soon).unwrap();
+    assert_eq!(planned.row(&viewer, soon).next_at, None);
+    // Nor past the time it expires at, whichever comes first.
+    let expires = ms(now()) + 60_000;
+    let both = of(
+        "* * * * * *",
+        json!({ "max_fires": 5000, "expires_at": expires }),
+        json!({}),
+    );
+    assert_eq!(ahead(&both, 1)["fires"].as_array().unwrap().len(), 59);
+}
+
+/// Every one of the next 400 days is looked at, and none after them.
+#[test]
+fn a_clash_is_looked_for_in_400_days_and_no_further() {
+    let clash = |expression: &str, other: &str| {
+        let other = observer("other", other, json!({}));
+        let previewed = preview(json!({ "expression": expression }), &[other]).unwrap();
+        previewed.clashes.first().map(|clash| clash.at)
+    };
+    // Every other hour, here and in New York: an hour apart until the clock
+    // there changes, a thousand fires of each from now.
+    let odd = "0 0 1,3,5,7,9,11,13,15,17,19,21,23 * * *";
+    let there = of(odd, json!({ "timezone": "America/New_York" }), json!({}));
+    let request = serde_json::from_value(json!({ "expression": odd })).unwrap();
+    let previewed = Previewed::of(&request, now()).unwrap();
+    let clashes = previewed.against(&[there], None, now()).clashes;
+    assert_eq!(clashes[0].at, ms(utc(2027, 3, 14, 7, 0, 0)));
+    // The first of February of 2028 is more than 400 days away.
+    assert_eq!(
+        clash("0 0 9 1 2 *", "0 0 9 1 * *"),
+        Some(ms(utc(2027, 2, 1, 9, 0, 0)))
+    );
+    assert_eq!(clash("0 0 9 1 2 * 2028", "0 0 9 1 * *"), None);
+}
+
+/// One whose runs take longer than its interval passes over fires: the hours
+/// say how many ran, and nobody knows which.
+#[test]
+fn a_dense_one_that_passes_over_fires_ran_only_as_often_as_it_did() {
+    let just = ms(now()) / 10_000 * 10_000;
+    let this = ms(now()) / HOUR * HOUR;
+    let some = |ago: i64, ran: u64, not: u64| json!({ "from": this - ago * HOUR, "ok": ran, "skipped": not });
+    let hours = [vec![some(0, 54, 107), some(1, 120, 240)], hours(2, 5, 360)].concat();
+    let planned = of(
+        "*/10 * * * * *",
+        json!({ "enabled": false }),
+        json!({ "last_scheduled_at": just, "hours": hours }),
+    );
+    let fires = last_hours(&planned, 4, 48);
+    // The end of the first hour, the two whole ones, and what the last two say.
+    assert_eq!(fires["band"]["count"], 199 + 720 + 120 + 54);
+    // They are of all of their hour, without a silence at its end.
+    let told = spans(&fires);
+    assert!(matches!(told[..], [(239, last)] if last <= 1), "{told:?}");
+}
