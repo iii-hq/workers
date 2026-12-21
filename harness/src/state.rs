@@ -247,6 +247,7 @@ pub async fn put_turn(
     let written =
         set_retrying_timeout(iii, TURN_SCOPE, &record.session_id, value, timeout_ms).await;
     mark_turn_changed(&record.session_id);
+    crate::accounts_facade::conversations::note(record);
     written
 }
 
@@ -629,6 +630,7 @@ pub async fn delete_turn(
 ) -> Result<(), HarnessError> {
     let deleted = state_delete(iii, TURN_SCOPE, session_id, timeout_ms).await;
     mark_turn_changed(session_id);
+    crate::accounts_facade::conversations::forget(session_id);
     deleted
 }
 

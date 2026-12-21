@@ -1,0 +1,361 @@
+//! `harness::accounts::*` (harness-hub W1, contract §2): one place for the
+//! accounts every agent harness runs on, grouped in account families
+//! (D101). The facade holds no accounts: each family has an owner, and in
+//! F2a the `claude-code` family's owner is the tmux worker, read and driven
+//! through its `tmux::accounts::*` with an adapter ([`tmux`]). tmux and its
+//! wire do not change; released clients keep calling it. The decisions
+//! (Dnnn), problems (Pnn) and sections (§) cited in this module are
+//! harness-hub's (iii-hq/app, `projects/harness-hub`).
+//!
+//! - **Reads** (`list`, `usage::read`, `pins`) are agents' (D105): no
+//!   link, code or key ever reaches them.
+//! - **Sign-ins** (`sign_in::*`) run one state machine (§5); a new account
+//!   is made when its sign-in starts and removed when it ends without
+//!   `done` (D108). Which accounts are provisional is kept here, in memory.
+//! - **Writes** (`set_default`, `pin`, `update`, `remove`, `rules`,
+//!   `dismiss`) are the person's: internal, and denied to agents or asked
+//!   of the person (`iii-permissions.yaml`).
+//! - **`resolve`** answers tmux which account a window opened in a folder
+//!   takes (§4.3).
+//! - **`harness::accounts::on-changed`** is a hint to read `list` again,
+//!   coalesced per family; tmux's feed is observed only while it is (P48).
+
+pub mod conversations;
+mod feed;
+mod handlers;
+mod pins;
+mod sign_in;
+pub mod tmux;
+pub mod wire;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::deps::Deps;
+use crate::discovery::FunctionsSnapshot;
+use crate::error::HarnessError;
+
+pub use feed::projects_changed;
+
+pub const LIST_ID: &str = "harness::accounts::list";
+pub const USAGE_READ_ID: &str = "harness::accounts::usage::read";
+pub const PINS_ID: &str = "harness::accounts::pins";
+pub const SIGN_IN_START_ID: &str = "harness::accounts::sign_in::start";
+pub const SIGN_IN_STATUS_ID: &str = "harness::accounts::sign_in::status";
+pub const SIGN_IN_INPUT_ID: &str = "harness::accounts::sign_in::input";
+pub const SIGN_IN_CANCEL_ID: &str = "harness::accounts::sign_in::cancel";
+pub const SET_DEFAULT_ID: &str = "harness::accounts::set_default";
+pub const PIN_ID: &str = "harness::accounts::pin";
+pub const UPDATE_ID: &str = "harness::accounts::update";
+pub const REMOVE_ID: &str = "harness::accounts::remove";
+pub const RULES_ID: &str = "harness::accounts::rules";
+pub const DISMISS_ID: &str = "harness::accounts::dismiss";
+pub const RESOLVE_ID: &str = "harness::accounts::resolve";
+pub const ON_CHANGED_ID: &str = "harness::accounts::on-changed";
+/// The facade's target for tmux's feed: internal, denied to agents.
+pub const ON_TMUX_CHANGED_ID: &str = "harness::accounts::on-tmux-changed";
+
+pub const LIST_DESC: &str = "The accounts the Chat's agent harnesses run on, by account family \
+     (claude-code, codex): { contract: 1, harnesses: [{ id, name, owner, state, runs, multi, \
+     sign_in, can, default, revision, accounts: [{ id, name, color, builtin, email?, plan?, state: \
+     ok | signed_out | needs_sign_in | at_limit, usage, used_by: { conversations, windows } }], \
+     sign_ins, switch?, rules?, suggestion?, error? }] }. Takes { harness? } for one family. \
+     `default` is the default account's id. Never a sign-in link, code or key.";
+pub const USAGE_READ_DESC: &str = "How much of each account's usage windows is used: { harnesses: \
+     [{ id, accounts: [{ id, usage: { as_of_ms, windows: [{ kind: five_hour | week, model?, \
+     used_percent, resets_at_ms }], extra?, credits?, error? } | null }] }] }. Takes { harness?, \
+     account?, refresh? }; refresh reads now, at most once a minute per account.";
+pub const PINS_DESC: &str = "The projects and tmux windows pinned to an account: { pins: [{ \
+     harness, target: { kind: project | window, id, name, folder?, session? }, account }] }. Takes \
+     { harness? }. Pinned conversations are counted in list's used_by, not listed here.";
+pub const SIGN_IN_START_DESC: &str = "Internal (the person's client): start signing an account in \
+     and answer the sign-in with its page's link. { harness, account? } signs that account in \
+     again; without account a new account is made now (name?, color?; client_ref required: a start \
+     with the client_ref of a live sign-in answers that sign-in) and removed if the sign-in ends \
+     without done. browser: host opens the engine computer's browser; make_default makes the \
+     account the default once signed in.";
+pub const SIGN_IN_STATUS_DESC: &str = "Internal (the person's client): a sign-in, as soon as its \
+     version is above the one given or wait_ms (at most 25000) runs out. gone a minute after it \
+     ended.";
+pub const SIGN_IN_INPUT_DESC: &str = "Internal (the person's client): give a sign-in what its page \
+     showed (the code) and answer once it is checked. Errors invalid_code (it still waits), \
+     rejected (get a new link), expired, gone. The value is never logged or kept.";
+pub const SIGN_IN_CANCEL_DESC: &str = "Internal (the person's client): stop a sign-in; answers how \
+     it ended ({ state }).";
+pub const SET_DEFAULT_DESC: &str = "Internal (the person's client): make an account its family's \
+     default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, \
+     waiting_for, waiting_for_sessions }: waiting means the switch waits for the agents on the new \
+     account's folder. Errors not_signed_in, blocked, owner_check_on, signing_in, busy.";
+pub const PIN_DESC: &str = "Internal (the person approves): pin a conversation, a project or a \
+     tmux window to an account. { harness, target: { conversation } | { project } | { window }, \
+     account: id | \"global\" | null }: global follows the default account even in a pinned \
+     project, null removes the pin. Answers the pin and the account the target runs on now.";
+pub const UPDATE_DESC: &str = "Internal (the person approves): rename or recolour an account, or \
+     change what its folder shares. Answers the account.";
+pub const REMOVE_DESC: &str = "Internal (the person approves): remove an account (delete_files \
+     deletes its folder too). Not the built-in account, the default one, or one a switch waits \
+     for. { removed: false } when it was already gone.";
+pub const RULES_DESC: &str = "Internal (the person approves): change the rules for when the \
+     default account runs low (mode, at, five_hour, back_after_reset, order) and answer them.";
+pub const DISMISS_DESC: &str =
+    "Internal (the person approves): \"Not now\" on a suggestion to change the default account.";
+pub const RESOLVE_DESC: &str = "Internal (tmux's): the account a window opened in a folder takes: \
+     { account: id | global, source: project | default, project_id? } from the chat project whose \
+     folder holds it (the deepest; the oldest project on a tie).";
+pub const ON_CHANGED_DESC: &str = "Private event: something in a family's accounts changed. { \
+     revision, harness, change: accounts | default | sign_in | pins | rules | usage, account?, \
+     login_id?, state? }. A hint to read harness::accounts::list again (and ::pins, if shown): \
+     changes within 250 ms go out as one, named by the first of these kinds. Never a link, a \
+     code or a key.";
+pub const ON_TMUX_CHANGED_DESC: &str = "Internal: tmux's feed (tmux::on-changed) while \
+     harness::accounts::on-changed is observed.";
+
+// ── timeouts (contract §1.3: shorter than the clients', D129) ──
+
+pub(crate) const OWNER_MS: u64 = 10_000;
+pub(crate) const REFRESH_MS: u64 = 25_000;
+pub(crate) const START_MS: u64 = 80_000;
+pub(crate) const INPUT_MS: u64 = 70_000;
+pub(crate) const STATUS_WAIT_MAX_MS: u64 = 25_000;
+pub(crate) const SWITCH_MS: u64 = 80_000;
+
+/// The facade's clocks; tests shorten them.
+#[derive(Debug, Clone)]
+pub struct Timings {
+    /// Changes of one family within this go out as one event.
+    pub coalesce: Duration,
+    /// How long an ended sign-in is kept for `status` (tmux keeps its own
+    /// as long, `LINGER_MS`).
+    pub ended_kept: Duration,
+    /// A provisional account's removal: tried when its sign-in ends (after
+    /// `ended_kept` for one that failed or expired, at once for one
+    /// cancelled), then again after each of these (D108).
+    pub removal_retries: Vec<Duration>,
+    /// How often `sign_in::status` asks tmux while it waits.
+    pub status_poll: Duration,
+    /// How often tmux is asked about a sign-in past its link's end.
+    pub ended_poll: Duration,
+}
+
+impl Default for Timings {
+    fn default() -> Self {
+        Self {
+            coalesce: Duration::from_millis(250),
+            ended_kept: Duration::from_secs(60),
+            // A cancelled sign-in's Claude Code is gone in a second or two.
+            removal_retries: [2, 15, 60].map(Duration::from_secs).to_vec(),
+            status_poll: Duration::from_secs(2),
+            ended_poll: Duration::from_secs(15),
+        }
+    }
+}
+
+/// The facade's state: the sign-ins it runs, the provisional accounts, the
+/// event's coalescing and tmux's feed. Cloned into [`Deps`].
+#[derive(Clone, Default)]
+pub struct Hub(Arc<HubInner>);
+
+#[derive(Default)]
+struct HubInner {
+    timings: Timings,
+    sign_ins: Mutex<sign_in::Book>,
+    /// Held while a new account is named and added.
+    adding: tokio::sync::Mutex<()>,
+    feed: feed::Feed,
+    runs: Mutex<RunsCache>,
+}
+
+#[derive(Default)]
+struct RunsCache {
+    from: Weak<FunctionsSnapshot>,
+    runs: Vec<(String, String)>,
+}
+
+impl Hub {
+    pub fn with_timings(timings: Timings) -> Self {
+        Self(Arc::new(HubInner {
+            timings,
+            ..HubInner::default()
+        }))
+    }
+
+    fn timings(&self) -> &Timings {
+        &self.0.timings
+    }
+
+    fn book(&self) -> std::sync::MutexGuard<'_, sign_in::Book> {
+        self.0.sign_ins.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn feed(&self) -> &feed::Feed {
+        &self.0.feed
+    }
+}
+
+// ── errors (contract §1.2) ──
+
+pub(crate) fn refused(code: &str, message: impl Into<String>) -> HarnessError {
+    HarnessError::rejected(code, message, json!({}))
+}
+
+pub(crate) fn invalid_input(message: impl Into<String>) -> HarnessError {
+    refused("invalid_input", message)
+}
+
+pub(crate) fn owner_unavailable(message: impl Into<String>) -> HarnessError {
+    HarnessError::rejected("owner_unavailable", message, json!({ "retry": true }))
+}
+
+pub(crate) fn unknown_harness(harness: &str) -> HarnessError {
+    refused(
+        "unknown_harness",
+        format!("No account family is called {harness:?}: harness::accounts::list names them."),
+    )
+}
+
+pub(crate) fn not_supported(family: &str, what: &str) -> HarnessError {
+    refused(
+        "not_supported",
+        format!("The {family} accounts can't {what}: see the family's `can`."),
+    )
+}
+
+pub(crate) fn unknown_account(account: &str) -> HarnessError {
+    refused(
+        "unknown_account",
+        format!("There is no account {account:?}: it may have been removed."),
+    )
+}
+
+/// A call to the owner that did not answer as the facade needs, as the
+/// client reads it: tmux's own `{code, …}` passes through (P47), a plain
+/// sentence is `failed`, no answer is `owner_unavailable`.
+pub(crate) fn owner_error(function_id: &str, error: tmux::CallError) -> HarnessError {
+    match error {
+        tmux::CallError::Absent => owner_unavailable(
+            "The tmux worker, which holds Claude Code's accounts, is not on this engine.",
+        ),
+        tmux::CallError::Timeout => owner_unavailable(format!(
+            "The tmux worker did not answer {function_id} in time: try again."
+        )),
+        tmux::CallError::Bus(message) => owner_unavailable(format!(
+            "The tmux worker could not be reached ({message}): try again."
+        )),
+        tmux::CallError::Refused(object) => {
+            let mut object = object;
+            if object.get("message").and_then(Value::as_str).is_none() {
+                object["message"] = json!(format!("{function_id} refused."));
+            }
+            HarnessError::Rejected(object.to_string())
+        }
+        tmux::CallError::Sentence(message) => refused("failed", message),
+    }
+}
+
+/// The family a request names, checked: `claude-code` is the only one the
+/// facade drives in F2a; `codex` is listed (its usage) and can do nothing
+/// else yet.
+pub(crate) fn driven_family(harness: &str, what: &str) -> Result<(), HarnessError> {
+    match harness.trim() {
+        tmux::CLAUDE_CODE => Ok(()),
+        tmux::CODEX => Err(not_supported("Codex", what)),
+        "" => Err(invalid_input(
+            "`harness` names the account family, e.g. claude-code.",
+        )),
+        other => Err(unknown_harness(other)),
+    }
+}
+
+/// An owner's answer in the facade's types. An answer of another shape is
+/// the owner's fault, said without the answer: it may carry a link.
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(
+    function_id: &str,
+    value: Value,
+) -> Result<T, HarnessError> {
+    serde_json::from_value(value).map_err(|error| {
+        tracing::warn!(function_id, %error, "an answer the accounts facade cannot read");
+        refused(
+            "failed",
+            format!("The tmux worker answered {function_id} in a shape this harness can't read."),
+        )
+    })
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Whether the registry lists `function_id` (internal ones included). An
+/// unseeded snapshot says yes: the call finds out.
+pub(crate) fn listed(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+    !crate::discovery::known_absent(snapshot, function_id)
+}
+
+/// The Chat harnesses, by the account family they run on (`runs`):
+/// described once per registry snapshot, as `harness::harnesses::list`.
+pub(crate) async fn runs(deps: &Deps, family: &str) -> Vec<String> {
+    let snapshot = deps.functions().await;
+    let cached = {
+        let cache = deps
+            .accounts_facade
+            .0
+            .runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cache
+            .from
+            .upgrade()
+            .is_some_and(|from| Arc::ptr_eq(&from, &snapshot))
+            .then(|| cache.runs.clone())
+    };
+    let pairs = match cached {
+        Some(pairs) => pairs,
+        None => {
+            let (snapshot, described) = crate::functions::harnesses::describe_all(deps).await;
+            deps.routes
+                .remember(&snapshot, crate::functions::harnesses::targets(&described));
+            let list = crate::functions::harnesses::catalogue(
+                described
+                    .iter()
+                    .map(|(function_id, value)| (function_id.as_str(), value.clone())),
+            );
+            let pairs: Vec<(String, String)> = list
+                .harnesses
+                .into_iter()
+                .filter_map(|entry| Some((entry.account_family?, entry.id)))
+                .collect();
+            let mut cache = deps
+                .accounts_facade
+                .0
+                .runs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            cache.from = Arc::downgrade(&snapshot);
+            cache.runs = pairs.clone();
+            pairs
+        }
+    };
+    let mut runs: Vec<String> = pairs
+        .into_iter()
+        .filter(|(of, _)| of == family)
+        .map(|(_, id)| id)
+        .collect();
+    if family == tmux::CLAUDE_CODE && listed(&snapshot, tmux::LIST_ID) {
+        runs.push("tmux".into());
+    }
+    runs
+}
+
+/// Register the facade: the event with its hooks, then every function.
+pub fn register(iii: &Arc<iii_sdk::IIIClient>, deps: &Arc<Deps>) {
+    feed::register(iii, deps);
+    handlers::register(iii, deps);
+}

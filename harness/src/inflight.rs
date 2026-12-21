@@ -137,6 +137,7 @@ pub async fn read_all_turns(deps: &Deps) -> Result<crate::state::TurnListing, Ha
         .iter()
         .map(|r| (r.session_id.clone(), r.awaits_step()))
         .collect();
+    crate::accounts_facade::conversations::fill(&listing.records);
     Ok(listing)
 }
 

@@ -317,9 +317,9 @@ pub enum TurnResolution {
 
 /// The pin a session's metadata and its project make, and the project.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Pin {
-    account: Option<(String, AccountSource)>,
-    project_id: Option<String>,
+pub(crate) struct Pin {
+    pub(crate) account: Option<(String, AccountSource)>,
+    pub(crate) project_id: Option<String>,
 }
 
 fn project_id_of(metadata: &Map<String, Value>) -> Option<&str> {
@@ -350,7 +350,7 @@ fn session_choice(metadata: &Map<String, Value>) -> Option<&str> {
 /// The order of D139: the session's own account, else its project's pin.
 /// `"global"` in the session follows the global even in a pinned project.
 /// The project the tokens count under is the session's `project_id`.
-fn pin_of(metadata: &Map<String, Value>, projects: &[Project]) -> Pin {
+pub(crate) fn pin_of(metadata: &Map<String, Value>, projects: &[Project]) -> Pin {
     let project_id = project_id_of(metadata).map(str::to_string);
     let account = match session_choice(metadata) {
         Some(GLOBAL) => None,
