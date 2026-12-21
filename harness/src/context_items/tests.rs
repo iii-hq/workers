@@ -818,3 +818,52 @@ fn the_inputs_cache_is_bounded() {
     cache.remove("big");
     assert_eq!((cache.map.len(), cache.weight), (0, 0));
 }
+
+/// What an ACP agent's fetch tool leaves: its input or its title names the
+/// page, and its result is only text (acp-client).
+#[test]
+fn pages_an_acp_agent_fetched_are_listed() {
+    let call = |id: &str, title: &str, input: Value| {
+        json!({ "entry_id": format!("a_{id}"), "message": { "role": "assistant", "timestamp": 1,
+            "content": [{ "type": "function_call", "id": id, "function_id": "agent::fetch",
+                          "arguments": { "title": title, "kind": "fetch", "input": input } }] }})
+    };
+    let text = json!([{ "type": "text", "text": "Example Domain" }]);
+    let mut failed = result("r3", "f3", "agent::fetch", text.clone(), Value::Null);
+    failed["message"]["is_error"] = json!(true);
+    let items = [
+        call(
+            "f1",
+            "webfetch",
+            json!({ "url": "https://example.com/docs" }),
+        ),
+        result("r1", "f1", "agent::fetch", text.clone(), Value::Null),
+        call(
+            "f2",
+            "Fetch https://example.com/title",
+            json!({ "prompt": "x" }),
+        ),
+        result("r2", "f2", "agent::fetch", text.clone(), Value::Null),
+        call(
+            "f3",
+            "webfetch",
+            json!({ "url": "https://example.com/gone" }),
+        ),
+        failed,
+        call("f4", "Web search", json!({ "query": "iii" })),
+        result("r4", "f4", "agent::fetch", text, Value::Null),
+    ];
+    let (_, links, _, _, _) = lists(&items, json!({}));
+    let mut seen: Vec<(&str, &str, &str)> = links
+        .iter()
+        .map(|l| (l.url.as_str(), l.source.as_str(), l.entry_id.as_str()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("https://example.com/docs", "fetched", "r1"),
+            ("https://example.com/title", "fetched", "r2"),
+        ]
+    );
+}

@@ -1743,7 +1743,7 @@ export function ChatContextPanel({
                     }
                     label={
                       <>
-                        {item.display ? (
+                        {item.display && item.display !== item.title ? (
                           <span className="mr-1.5 font-mono text-xs text-ink-faint">
                             {item.display}
                           </span>

@@ -48,6 +48,9 @@
 
 ### Fixed
 
+- A message with only a picture or a file is sent without an empty text block, which made
+  Anthropic refuse every later turn of the conversation.
+- The context pane names a sub-agent once when its title is its display name.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted

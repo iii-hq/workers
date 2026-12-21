@@ -127,8 +127,9 @@ pub struct LinkItem {
     /// Mentions in the conversation.
     pub count: u64,
     /// `text` (named in what was said) or `fetched` (a successful
-    /// `web::fetch` of this conversation or one of its subagents; a URL both
-    /// named and fetched is `fetched`). chat-ux W3.4.
+    /// `web::fetch`, or fetch tool of an ACP agent, of this conversation or
+    /// one of its subagents; a URL both named and fetched is `fetched`).
+    /// chat-ux W3.4.
     #[serde(default = "text_source")]
     pub source: String,
     /// The subagent conversation that fetched it, when only a subagent did:
@@ -146,6 +147,8 @@ pub const LINK_TEXT: &str = "text";
 /// [`LinkItem::source`] of a page the agent fetched.
 pub const LINK_FETCHED: &str = "fetched";
 const WEB_FETCH: &str = "web::fetch";
+/// The fetch tool of an ACP agent (acp-client), whose result is only text.
+const AGENT_FETCH: &str = "agent::fetch";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachmentItem {
@@ -346,6 +349,19 @@ fn fetched_page(request_url: &str, markdown: bool, details: &Value) -> Option<Li
     })
 }
 
+/// The page an ACP agent's fetch call names: in its input, else in its title
+/// ("Fetch https://…"). A search, which has the same kind, names none.
+fn agent_fetch_url(arguments: &Value) -> Option<String> {
+    let input = arguments.get("input").and_then(Value::as_object);
+    let url = input.into_iter().flatten().find_map(|(key, value)| {
+        let named = key.eq_ignore_ascii_case("url");
+        value.as_str().filter(|_| named).map(str::to_string)
+    });
+    let title = arguments.get("title").and_then(Value::as_str);
+    url.or_else(|| urls_in(title.unwrap_or_default()).into_iter().next())
+        .filter(|url| host_of(url).is_some())
+}
+
 /// The text of the first ATX heading (`# Title`) of a Markdown body.
 fn first_heading(markdown: &str) -> Option<String> {
     markdown.lines().find_map(|line| {
@@ -384,7 +400,8 @@ struct PendingCall {
     written: Vec<WrittenFile>,
     function: Option<files::FileFunction>,
     touches: Vec<files::Touch>,
-    /// A `web::fetch`: its request URL and whether it asked for Markdown.
+    /// A `web::fetch` or an `agent::fetch`: its request URL and whether it
+    /// asked for Markdown.
     fetch: Option<(String, bool)>,
 }
 
@@ -622,14 +639,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 let touches = function
                     .map(|function| files::arg_touches(function, &payload))
                     .unwrap_or_default();
-                let fetch = (target == WEB_FETCH)
-                    .then(|| payload.get("url").and_then(Value::as_str))
-                    .flatten()
-                    .map(|url| {
+                let fetch = match target.as_str() {
+                    WEB_FETCH => payload.get("url").and_then(Value::as_str).map(|url| {
                         let markdown =
                             payload.get("format").and_then(Value::as_str) == Some("markdown");
                         (url.to_string(), markdown)
-                    });
+                    }),
+                    AGENT_FETCH => agent_fetch_url(&payload).map(|url| (url, false)),
+                    _ => None,
+                };
                 if !written.is_empty() || function.is_some() || fetch.is_some() {
                     pending.insert(
                         id.to_string(),
@@ -678,17 +696,29 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
             {
                 let details = message.get("details").unwrap_or(&Value::Null);
                 out.files = files::touches(function, &call.touches, details, is_error);
+                if call.touches.is_empty()
+                    && function == files::FileFunction::Agent(files::Action::Edited)
+                    && !is_error
+                {
+                    out.files = files::edited_in(&text);
+                }
             }
             if let Some(call) = &call
                 && let Some((url, markdown)) = &call.fetch
                 && !is_error
-                && let Some(page) = fetched_page(
-                    url,
-                    *markdown,
-                    message.get("details").unwrap_or(&Value::Null),
-                )
             {
-                out.links.push(page);
+                out.links.extend(match function_id {
+                    AGENT_FETCH => Some(LinkHit {
+                        url: url.clone(),
+                        title: None,
+                        fetched: true,
+                    }),
+                    _ => fetched_page(
+                        url,
+                        *markdown,
+                        message.get("details").unwrap_or(&Value::Null),
+                    ),
+                });
             }
             if let Some(call) = call
                 && !is_error
