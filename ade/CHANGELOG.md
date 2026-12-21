@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- Opening the console no longer installs `voice` in the background. Click the
+  microphone in the composer to install it and start dictation.
+
 ### Added
 
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
@@ -64,6 +69,8 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- Chat waits for the Harness worker to connect after installation and clears a
+  previous installation error when the worker connects from outside the console.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
