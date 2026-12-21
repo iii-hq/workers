@@ -3358,6 +3358,53 @@ async fn a_window_started_again_elsewhere_goes_by_that_folder() {
     assert_eq!(w.option(&shell, "@iii_folder"), "");
 }
 
+/// "Move the idle ones" is someone's choice of account: a window its
+/// project pinned is the window's own then. One the project pinned
+/// elsewhere stays, and so does its pin.
+#[tokio::test]
+async fn move_idle_makes_a_projects_pin_the_windows_own() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("idle-pin");
+    w.with_accounts(&["Client", "Team", "Side"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    harness.pin(&web, "team", "web");
+    let mut opened = Vec::new();
+    for (name, folder) in [("acme", &acme), ("web", &web)] {
+        let created = windows::create(&w.ctx, window_in(name, folder)).await;
+        opened.push(created.unwrap().pane_id);
+        w.claude(opened.last().unwrap()).await;
+    }
+    let moved = account_fns::move_idle(
+        &w.ctx,
+        account_fns::MoveIdleInput {
+            from: "client".into(),
+            to: "side".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.moved, opened[..1]);
+    assert_eq!(
+        pin_of(&w.settled_on(&opened[0], "side").await),
+        (Some("side"), Follow::Pinned, Some(PinnedBy::Window), None)
+    );
+    assert_eq!(
+        pin_of(&w.claude(&opened[1]).await),
+        (
+            Some("team"),
+            Follow::Pinned,
+            Some(PinnedBy::Project),
+            Some("web")
+        )
+    );
+}
+
 /// A create whose answer the worker can't read leaves no pane that waits
 /// for a Claude Code nobody starts.
 #[tokio::test]
