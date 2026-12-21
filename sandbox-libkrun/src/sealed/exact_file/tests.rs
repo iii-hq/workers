@@ -186,6 +186,100 @@ fn closed(err: io::Error) -> bool {
     )
 }
 
+/// Two read-only and two read-write slots of four files, and a raw peer: it
+/// sends what the client and the guest's kernel never would.
+fn raw_owner() -> io::Result<(Owner, [File; 4], impl FnMut([u64; 6]) -> (u64, u64))> {
+    use GrantMode::{ReadOnly, ReadWrite};
+    let files = std::array::from_fn(|_| {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(b"0123456789", 0).unwrap();
+        file
+    });
+    let slots = files
+        .iter()
+        .zip([ReadOnly, ReadWrite, ReadWrite, ReadOnly])
+        .map(|(f, mode)| Ok((f.try_clone()?, mode)))
+        .collect::<io::Result<_>>()?;
+    let (owner, (mut ctrl, data)) = Owner::new(G, slots)?;
+    ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+    skip_hello(&mut ctrl, &[0, 2, 2, 0])?;
+    let mut seq = 0;
+    let call = move |[op, slot, handle, offset, size, flags]: [u64; 6]| {
+        let _held = &data;
+        seq += 1;
+        request(&mut ctrl, G, [seq, op, slot, handle, offset, size, flags]).unwrap();
+        let (_, got, status, value) = reply(&mut ctrl).unwrap();
+        assert_eq!(got, seq);
+        (status, value)
+    };
+    Ok((owner, files, call))
+}
+
+/// The owner alone decides a truncate (op 6, `offset` is the new size): only
+/// a read-write slot, by its name or by its own handle that may write, up to
+/// the size limit of a write. No other file changes.
+#[test]
+fn the_owner_truncates_only_the_file_of_a_read_write_slot() -> io::Result<()> {
+    let (owner, files, mut call) = raw_owner()?;
+    let mut handle = |slot, access| match call([2, slot, 0, 0, 0, access]) {
+        (0, h) => h,
+        (e, _) => panic!("open {slot} {access}: {e}"),
+    };
+    let read = handle(1, 0);
+    let write = handle(1, 1);
+    let both = handle(1, 2);
+    let other = handle(2, 2);
+    let fixed = handle(0, 0);
+    let max = i64::MAX as u64;
+    for (request, errno) in [
+        ([6, 0, 0, 0, 0, 0], libc::EROFS), // read-only, by name
+        ([6, 0, fixed, 0, 0, 0], libc::EROFS),
+        ([6, 0, both, 0, 0, 0], libc::EROFS),
+        ([6, 1, read, 0, 0, 0], libc::EBADF), // a handle that only reads
+        ([6, 1, other, 0, 0, 0], libc::EBADF), // of another slot
+        ([6, 1, 99, 0, 0, 0], libc::EBADF),
+        ([6, 1, 0, max + 1, 0, 0], libc::EOVERFLOW),
+        ([6, 1, both, u64::MAX, 0, 0], libc::EOVERFLOW),
+        ([6, 1, 0, 0, 1, 0], libc::EINVAL),
+        ([6, 1, 0, 0, 0, 1], libc::EINVAL),
+        ([6, 4, 0, 0, 0, 0], libc::ENOENT), // no such slot
+    ] {
+        assert_eq!(call(request), (errno as u64, 0), "{request:?}");
+    }
+    let contents = || files.each_ref().map(witness);
+    assert_eq!(contents(), [b"0123456789"; 4]);
+    for (handle, size, expected) in [
+        (both, 4, &b"0123"[..]),
+        (write, 6, b"0123\0\0"),
+        (0, 6, b"0123\0\0"),
+        (0, 0, b""),
+        (both, 2, b"\0\0"),
+    ] {
+        assert_eq!(call([6, 1, handle, size, 0, 0]), (0, 0), "{handle} {size}");
+        let kept = &b"0123456789"[..];
+        assert_eq!(contents(), [kept, expected, kept, kept]);
+    }
+    // The host's own limit comes back too, as for a write at that offset.
+    let grown = call([6, 1, 0, max, 0, 0]);
+    let written = files[1].set_len(max).err().map(|e| e.raw_os_error());
+    assert_eq!(grown.0, written.flatten().unwrap_or(0) as u64);
+    owner.revoke()?;
+    owner.drain()
+}
+
+/// A truncate clears the host's set-ID bits, as a write does.
+#[test]
+fn a_truncate_clears_set_id_bits() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (owner, files, mut call) = raw_owner()?;
+    files[1].set_permissions(std::fs::Permissions::from_mode(0o6775))?;
+    assert_eq!(call([6, 1, 0, 0, 0, 0]), (0, 0));
+    let mode = files[1].metadata()?.permissions().mode();
+    assert_eq!(mode & 0o7777, 0o775);
+    owner.revoke()?;
+    owner.drain()
+}
+
 #[test]
 fn stale_generation_cannot_open_a_file() -> io::Result<()> {
     let (owner, (mut ctrl, _data)) =

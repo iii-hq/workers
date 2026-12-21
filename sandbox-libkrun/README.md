@@ -284,8 +284,9 @@ process starts.
   semantics on both boundaries. In the jail, the guest filter answers EPERM
   first to every system call not on its list, among them `fallocate` and
   the vector positional calls (`preadv`, `pwritev`, `preadv2`, `pwritev2`).
-  A read-write file allows positional reads and writes only: no truncate,
-  mode or time change, or shared writable `mmap`. An open with `O_TRUNC`,
+  A read-write file allows positional reads and writes, `truncate` and
+  `ftruncate`: no mode or time change, or shared writable `mmap`. A read-only
+  file refuses each change (EROFS). An open with `O_TRUNC`,
   `O_APPEND`, `O_SYNC`, `O_DSYNC` or `O_DIRECT` is refused; `O_NOFOLLOW` and
   `O_NONBLOCK` have no effect on a regular file and are accepted. The
   `fallocate` system call is refused (EOPNOTSUPP in the VM, EPERM

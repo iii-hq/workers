@@ -101,24 +101,32 @@ impl DynFileSystem for ExportSet {
             entry_timeout: Duration::ZERO,
         })
     }
-    /// No attribute changes: the host file never changes. A read-only slot
-    /// is EROFS first. Rev 3.5e: a mode that grants a set-ID privilege
-    /// (`grants_set_id`) is EPERM, decided here with no owner query; any
-    /// other change is ENOSYS (a write's killpriv SETATTR among them). The
-    /// export answers the same on both boundaries. In the jail, the guest
-    /// filter refuses a set-ID chmod before it. In the VM, the export shows
-    /// uid 0 to worker 65534, so the guest kernel (`default_permissions`)
-    /// refuses every chmod first: there only the unit tests prove this rule.
+    /// The size alone is a truncate, which the owner decides; no other
+    /// attribute changes. A read-only slot is EROFS first. Rev 3.5e: a mode
+    /// that grants a set-ID privilege (`grants_set_id`) is EPERM, decided
+    /// here with no owner query; any other change is ENOSYS (a write's
+    /// killpriv SETATTR among them). The export answers the same on both
+    /// boundaries. In the jail, the guest filter refuses a set-ID chmod
+    /// before it. In the VM, the export shows uid 0 to worker 65534, so the
+    /// guest kernel (`default_permissions`) refuses every chmod first: there
+    /// only the unit tests prove this rule.
     fn setattr(
         &self,
         _: Context,
         ino: u64,
         attr: stat64,
-        _: Option<u64>,
+        handle: Option<u64>,
         valid: SetattrValid,
     ) -> io::Result<(stat64, Duration)> {
         if self.entry(ino).is_some_and(Slot::read_only) {
             return Err(errno(libc::EROFS));
+        }
+        // Linux adds KILL_SUIDGID as on a write; the owner applies the rule.
+        if let Some(slot) = self.entry(ino)
+            && valid - SetattrValid::KILL_SUIDGID == SetattrValid::SIZE
+        {
+            slot.truncate(handle, attr.st_size as u64).map_err(linux)?;
+            return Ok((self.attr(ino)?, Duration::ZERO));
         }
         // `mode_t` is u16 on macOS.
         #[allow(clippy::useless_conversion)]
@@ -353,6 +361,52 @@ mod tests {
                     assert_eq!(meta.permissions().mode() & 0o7777, host);
                     assert_eq!(meta.len(), 4);
                 }
+            }
+        }
+        owner.revoke()?;
+        owner.drain()
+    }
+
+    /// A SETATTR of the size alone is a truncate of a read-write exact file,
+    /// by name or by a handle that may write; the answer has the new size.
+    /// With an owner, a mode or a time in the same request it is ENOSYS.
+    #[test]
+    fn a_setattr_of_the_size_alone_truncates() -> io::Result<()> {
+        let file = tempfile::tempfile()?;
+        file.write_all_at(b"0123456789", 0)?;
+        let g = [9; 32];
+        let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export_set()?;
+        let truncate = |size, handle, valid| {
+            // SAFETY: stat64 is a plain C aggregate.
+            let mut attr: stat64 = unsafe { std::mem::zeroed() };
+            attr.st_size = size;
+            fs.setattr(ctx(), LEAF, attr, handle, valid)
+        };
+        let size = SetattrValid::SIZE;
+        for with in [
+            SetattrValid::MODE,
+            SetattrValid::UID,
+            SetattrValid::GID,
+            SetattrValid::ATIME,
+            SetattrValid::MTIME,
+            SetattrValid::ATIME_NOW,
+            SetattrValid::MTIME_NOW,
+            SetattrValid::CTIME,
+        ] {
+            let got = code(truncate(0, None, size | with));
+            assert_eq!(got, Some(libc::ENOSYS), "{with:?}");
+        }
+        let reader = fs.open(ctx(), LEAF, false, 0)?.0;
+        let writer = fs.open(ctx(), LEAF, false, 2)?.0;
+        assert_eq!(code(truncate(0, reader, size)), Some(libc::EBADF));
+        assert_eq!(code(truncate(-1, None, size)), Some(libc::EOVERFLOW));
+        assert_eq!(file.metadata()?.len(), 10);
+        // Linux adds KILL_SUIDGID for a caller without CAP_FSETID.
+        for (len, handle) in [(3, writer), (7, None), (0, writer)] {
+            for valid in [size, size | SetattrValid::KILL_SUIDGID] {
+                assert_eq!(truncate(len, handle, valid)?.0.st_size, len);
+                assert_eq!(file.metadata()?.len(), len as u64);
             }
         }
         owner.revoke()?;

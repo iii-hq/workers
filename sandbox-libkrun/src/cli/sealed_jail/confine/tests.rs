@@ -863,9 +863,9 @@ fn the_confined_view_serves_exact_files_uncached_and_read_only() {
 
 /// A read-only and a read-write exact file, served by the confined view as
 /// a kernel sees them. The write reaches the owner's held object under the
-/// real filter; the view offers nothing beyond positional reads and writes:
-/// no setattr (truncate, mode, times), no allocation, no append or truncate
-/// open, no cached write. The owner clears the host's set-ID bits.
+/// real filter; the view offers nothing beyond positional reads and writes
+/// and a truncate: no other setattr (mode, times), no allocation, no append
+/// or truncate open, no cached write. The owner clears the host's set-ID bits.
 #[test]
 fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
     use crate::sealed::exact_file::Owner;
@@ -937,7 +937,7 @@ fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
     assert_eq!(read, b"first b-written");
     // No append or truncate open. This INIT offers no ATOMIC_O_TRUNC; a real
     // kernel negotiates it with this server and sends O_TRUNC in OPEN, which
-    // the owner refuses here. Without it, a truncate is a SETATTR (below).
+    // the owner refuses here. `ftruncate` is a SETATTR (below).
     for flags in [O_RDWR | O_APPEND, O_WRONLY | O_APPEND, O_RDWR | O_TRUNC] {
         assert_eq!(
             kernel.call(14, 3, &open(flags)).0,
@@ -945,10 +945,19 @@ fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
             "{flags:#x}"
         );
     }
-    // SETATTR (size, mode or times) and FALLOCATE: not offered.
+    // SETATTR of the size: a truncate of the read-write entry only.
     let mut setattr = vec![0u8; 88];
-    setattr[..4].copy_from_slice(&(1u32 << 3).to_le_bytes()); // FATTR_SIZE
-    assert_eq!(kernel.call(4, 3, &setattr).0, -ENOSYS);
+    setattr[..4].copy_from_slice(&(1u32 << 3 | 1 << 6).to_le_bytes()); // FATTR_SIZE | FATTR_FH
+    setattr[8..16].copy_from_slice(&fh.to_le_bytes());
+    for size in [20u64, 15] {
+        setattr[16..24].copy_from_slice(&size.to_le_bytes());
+        let attr = kernel.ok(4, 3, &setattr);
+        assert_eq!(word(&attr[24..]), size); // attr.size
+        assert_eq!(files[1].metadata().unwrap().len(), size);
+    }
+    setattr[..4].copy_from_slice(&(1u32 << 3).to_le_bytes());
+    assert_eq!(kernel.call(4, 2, &setattr).0, -EROFS);
+    // Mode or times, and FALLOCATE: not offered.
     setattr[..4].copy_from_slice(&1u32.to_le_bytes()); // FATTR_MODE
     assert_eq!(kernel.call(4, 3, &setattr).0, -ENOSYS);
     let fallocate = [
@@ -1072,7 +1081,7 @@ fn the_confined_view_serves_exact_files_on_kernel_mounts() {
 /// A read-only and a read-write exact file on one writable kernel FUSE
 /// mount: the read-only entry is never opened for writing; a held handle
 /// writes the owner's held object; the kernel refuses what the
-/// export does not offer (truncate, mode, times, allocation, shared
+/// export does not offer (mode, times, allocation, shared
 /// writable mapping, append or truncate open), and `fsync` makes nothing
 /// durable. Needs /dev/fuse and fusermount3: run with `--ignored`.
 #[test]
@@ -1176,7 +1185,21 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
         );
     };
     let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
-    refused(held.set_len(0));
+    // A truncate, by handle and by path, changes only the read-write file.
+    held.set_len(20).unwrap();
+    assert_eq!(files[1].metadata().unwrap().len(), 20);
+    let by_path = |path: &std::path::Path, size| {
+        let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a live C string.
+        match unsafe { truncate(path.as_ptr(), size) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    by_path(&path, 15).unwrap();
+    assert_eq!(host().0, "first b-written");
+    refused(by_path(&read_only, 0));
+    assert_eq!(files[0].metadata().unwrap().len(), 7);
     refused(held.set_permissions(std::fs::Permissions::from_mode(0o644)));
     let epoch = [timespec {
         tv_sec: 0,

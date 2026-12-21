@@ -614,6 +614,21 @@ async fn serve(
                 handles.remove(&handle);
                 Ok(0)
             }
+            // Truncate to `offset`, by handle or (0) by name. The size limit
+            // is that of a write.
+            6 if *mode == GrantMode::ReadOnly => Err(ERR(libc::EROFS)),
+            6 if handle != 0 && !matches!(access, Some(1 | 2)) => Err(ERR(libc::EBADF)),
+            6 if (size, flags) != (0, 0) => Err(ERR(libc::EINVAL)),
+            6 if offset > i64::MAX as u64 => Err(ERR(libc::EOVERFLOW)),
+            6 => {
+                let _gate = channels.admission.lock().unwrap_or_else(|p| p.into_inner());
+                if channels.closed.load(Ordering::SeqCst) {
+                    return Err(ERR(libc::ECANCELED));
+                }
+                kill_set_id(file)
+                    .and_then(|()| file.set_len(offset))
+                    .map(|()| 0)
+            }
             1..=5 => Err(ERR(libc::EINVAL)),
             _ => Err(ERR(libc::EOPNOTSUPP)),
         };

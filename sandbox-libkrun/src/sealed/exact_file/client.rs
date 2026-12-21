@@ -372,9 +372,18 @@ impl Slot {
         })?
     }
     pub(crate) fn release(&self, handle: u64) -> io::Result<()> {
-        self.request(5, handle, 0, 0, 0, |_, n| {
-            if n == 0 { Ok(()) } else { Err(invalid()) }
-        })
+        self.request(5, handle, 0, 0, 0, Self::done)
+    }
+    /// Sets the size, by a handle that may write or (`None`) by name. The
+    /// owner decides.
+    pub(crate) fn truncate(&self, handle: Option<u64>, size: u64) -> io::Result<()> {
+        if handle == Some(0) {
+            return Err(errno(libc::EBADF));
+        }
+        self.request(6, handle.unwrap_or(0), size, 0, 0, Self::done)
+    }
+    fn done(_: &mut Wire, value: u64) -> io::Result<()> {
+        if value == 0 { Ok(()) } else { Err(invalid()) }
     }
 }
 
