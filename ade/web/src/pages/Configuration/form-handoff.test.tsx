@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, startTransition } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -142,6 +142,28 @@ describe('configuration form handoff', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(close).not.toHaveBeenCalled()
     expect(container.querySelector('output')?.textContent).toBe('draft')
+  })
+
+  it('guards an edit submitted in a transition before an urgent close', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await act(async () => {
+      startTransition(() => form.onChange('deferred'))
+      handOff()
+    })
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(close).not.toHaveBeenCalled()
+    expect(container.querySelector('output')?.textContent).toBe('deferred')
+  })
+
+  it('waits for a transition that restores the saved value', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    act(() => form.onChange('draft'))
+    await act(async () => {
+      startTransition(() => form.onChange('saved'))
+      handOff()
+    })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
   })
 
   it('does not prompt again when a confirmed same-event close changes the hash', () => {

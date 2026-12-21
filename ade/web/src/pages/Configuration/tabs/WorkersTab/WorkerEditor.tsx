@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { configurationFormFamily } from '@/lib/configuration-family'
 import {
@@ -84,7 +84,16 @@ export function WorkerEditor({
     formOverride,
   )
 
-  const [draft, setDraft] = useState<JsonValue | undefined>(undefined)
+  // A transition can commit after an urgent close request. Give every
+  // draft (including resets) an identity so the close can wait for it.
+  const [committed, setCommitted] = useState<{ value: JsonValue }>()
+  const latestDraft = useRef<typeof committed>(undefined)
+  const setDraft = useCallback((value: JsonValue) => {
+    const next = { value }
+    latestDraft.current = next
+    setCommitted(next)
+  }, [])
+  const draft = committed?.value
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' })
   const [errors, setErrors] = useState<Map<string, string>>(new Map())
 
@@ -95,7 +104,7 @@ export function WorkerEditor({
     if (valueQuery.data === undefined) return
     setDraft(valueQuery.data)
     setStatus((cur) => (cur.kind === 'saving' ? cur : { kind: 'idle' }))
-  }, [valueQuery.data])
+  }, [setDraft, valueQuery.data])
 
   const dirty = useMemo(
     () => isDirty(valueQuery.data ?? null, draft ?? null),
@@ -137,10 +146,10 @@ export function WorkerEditor({
   const [closeRequested, setCloseRequested] = useState(false)
   const queueSettingsClose = useCallback(() => setCloseRequested(true), [])
   useEffect(() => {
-    if (!closeRequested) return
+    if (!closeRequested || committed !== latestDraft.current) return
     setCloseRequested(false)
     requestCloseSettings?.()
-  }, [closeRequested, requestCloseSettings])
+  }, [closeRequested, committed, requestCloseSettings])
 
   useEffect(() => {
     if (draft === undefined) return
@@ -176,14 +185,14 @@ export function WorkerEditor({
     setStatus((cur) =>
       cur.kind === 'error' || cur.kind === 'saved' ? { kind: 'idle' } : cur,
     )
-  }, [])
+  }, [setDraft])
 
   const handleReset = useCallback(() => {
     if (valueQuery.data === undefined) return
     setDraft(valueQuery.data)
     setErrors(new Map())
     setStatus({ kind: 'idle' })
-  }, [valueQuery.data])
+  }, [setDraft, valueQuery.data])
 
   const handleSave = useCallback(() => {
     if (draft === undefined) return

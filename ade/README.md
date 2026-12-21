@@ -468,11 +468,16 @@ Renders are fenced by an ErrorBoundary and scoped under
 loadable assets. The `state` worker's `ui/` directory is the broad delivery
 reference; `cron/ui/` is the observer-activity renderer reference.
 
-In the workspace, a configuration form can call `host.panels.open({ pageId })`
-and then `props.requestCloseSettings?.()` to reveal the pane. The request uses
-the same unsaved changes prompt as the Close button. Cancelling keeps the
-draft in Settings and leaves the pane open behind it. Standalone pages,
-embedded editors and older hosts omit the callback.
+In the workspace, a configuration form can call `props.requestCloseSettings?.()`
+to dismiss Settings with the same unsaved changes prompt as the Close button.
+Cancelling keeps the draft. Standalone pages, embedded editors and older hosts
+omit the callback.
+
+A form can request a pane with `host.panels.open({ pageId })` first. The two
+requests are independent. Closing Settings does not wait for the workspace
+to select the pane, and cancelling the close leaves the pane request intact.
+If the form needs to confirm that the destination is visible, leave Settings
+open for the user to dismiss.
 
 ## Tech stack
 
