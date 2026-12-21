@@ -10,7 +10,10 @@
  */
 
 import { useSyncExternalStore } from 'react'
+import type { Host } from '@iii-dev/console-ui'
 import { type ChatContext, MACHINE_CONTEXT } from './company'
+
+export const PAGE_REF = 'ext:control-plane'
 
 export interface ChatState {
   selection: ChatContext
@@ -97,4 +100,15 @@ export function setChatOpen(open: boolean) {
 export function resetChat() {
   state = INITIAL
   for (const l of listeners) l()
+}
+
+/**
+ * Shows a conversation beside Activity, once. `selectConversation` also asks the console to show
+ * the chat (a panel of its own), so with `openScreen` available it must not run after it: that
+ * opened the conversation twice. The `chat:<id>` screen shows that conversation by itself.
+ */
+export function showBeside(host: Pick<Host, 'panels' | 'chat'>, sessionId: string) {
+  if (host.panels?.openScreen) host.panels.openScreen({ screen: `chat:${sessionId}`, relativeTo: PAGE_REF, reuseBeside: true })
+  else host.chat?.selectConversation?.(sessionId)
+  setChatOpen(true)
 }

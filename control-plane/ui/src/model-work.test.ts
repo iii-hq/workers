@@ -1,7 +1,12 @@
+// @ts-expect-error node types are not part of this UI's tsconfig; vitest runs in node
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { buildTree } from './model'
 import {
   bulkCounts,
+  countsAsRunning,
+  offersAssign,
+  placeClosed,
   cpuShare,
   filterActive,
   flagsOf,
@@ -205,5 +210,72 @@ describe('sort, paths and filters', () => {
     expect(bulkCounts([job], flags, byId)).toEqual({ background: 1, unused: 1 })
     const mine = act({ id: 'g', started_from: 'console' })
     expect(bulkCounts([mine], flags, new Map([[mine.id, mine]])).background).toBe(0)
+  })
+})
+
+describe('one count of running (D-1)', () => {
+  it('counts what control-plane::summary::get counts: not finished, not a node, a worker or a listener', () => {
+    expect(countsAsRunning(act({ observed_state: 'running' }))).toBe(true)
+    for (const observed_state of ['pending', 'starting', 'waiting', 'paused', 'stopping', 'unknown']) expect(countsAsRunning(act({ observed_state }))).toBe(true)
+    for (const observed_state of ['completed', 'stopped', 'failed']) expect(countsAsRunning(act({ observed_state }))).toBe(false)
+    for (const kind of ['workflow.node', 'worker.instance', 'process.listener']) expect(countsAsRunning(act({ kind }))).toBe(false)
+    expect(countsAsRunning(act({ kind: 'schedule.task' }))).toBe(true)
+    expect(countsAsRunning(act({ kind: 'terminal.agent', reason: 'idle' }))).toBe(true)
+  })
+
+  it('gives the project panel the same number', () => {
+    const rows = [
+      act({ id: 'r' }),
+      act({ id: 'q', observed_state: 'pending' }),
+      act({ id: 'w', observed_state: 'waiting' }),
+      act({ id: 's', kind: 'schedule.task' }),
+      act({ id: 'n', kind: 'workflow.node' }),
+    ]
+    const groups = workGroups(rows, [], [], [])
+    expect(groups.projects[0]?.running).toBe(4)
+  })
+})
+
+describe('a finished row never says it lives (D-6)', () => {
+  it('says Finished for a ticket, an observed job and a terminal agent that ended', () => {
+    const ticket = act({ kind: 'ticket', observed_state: 'stopped', reason: null, finished_at: 5 * 60000 })
+    expect(statusOf(ticket, 'ticket', ctx).word).toBe('Finished')
+    expect(statusOf(act({ kind: 'shell.job', management: 'observed', observed_state: 'completed', finished_at: 1 }), 'shell', ctx).word).toBe('Finished')
+    expect(statusOf(act({ kind: 'terminal.agent', observed_state: 'completed', finished_at: 1 }), 'terminal', ctx).word).toBe('Finished')
+    expect(statusOf(act({ kind: 'shell.job', management: 'observed' }), 'shell', ctx).word).toBe('Running')
+  })
+})
+
+describe('a terminal agent row (D-5, D-7)', () => {
+  it('is Idle and quiet at its prompt, and amber when the provider says it waits', () => {
+    const idle = statusOf(act({ kind: 'terminal.agent', reason: 'idle' }), 'terminal', ctx)
+    expect(idle).toMatchObject({ word: 'Idle', dot: 'ghost', pulse: false })
+    const waits = statusOf(act({ kind: 'terminal.agent', observed_state: 'waiting', reason: 'waiting_in_terminal' }), 'terminal', ctx)
+    expect(waits).toMatchObject({ word: 'Waits for you', dot: 'warn', pulse: true })
+  })
+})
+
+describe('a closed row keeps its place (D-4)', () => {
+  it('goes back where it was, not to the end', () => {
+    const shown = ['a', 'c']
+    expect(placeClosed(shown, [{ at: 1, id: 'b' }]).map((e) => (e.type === 'open' ? e.value : e.value.id))).toEqual(['a', 'b', 'c'])
+    expect(placeClosed(shown, [{ at: 0, id: 'x' }, { at: 1, id: 'y' }]).map((e) => (e.type === 'open' ? e.value : e.value.id))).toEqual(['x', 'a', 'y', 'c'])
+    expect(placeClosed(shown, [{ at: 9, id: 'z' }]).map((e) => (e.type === 'open' ? e.value : e.value.id))).toEqual(['a', 'c', 'z'])
+  })
+})
+
+describe('the narrow bulk row (D-3)', () => {
+  it('stretches the Pause button by its class, never the second child', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
+    expect(css).toContain('.cp-wk-bulk.is-narrow > .cp-wk-bulk-main')
+    expect(css).not.toContain('.cp-wk-bulk.is-narrow > :nth-child(2)')
+  })
+})
+
+describe('Assign in the status line (D-9)', () => {
+  it('shows for a ticket with no agent only', () => {
+    expect(offersAssign('ticket', 'No agent yet')).toBe(true)
+    expect(offersAssign('ticket', '3 min ago')).toBe(false)
+    expect(offersAssign('agent', 'No agent yet')).toBe(false)
   })
 })

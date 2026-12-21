@@ -7,7 +7,9 @@ import {
   confirmLabel,
   detailMood,
   doneHeadline,
+  finishedHeadline,
   hasChat,
+  messageBoxCopy,
   isDestructive,
   lensOf,
   lensSentence,
@@ -169,5 +171,19 @@ describe('refusals and progress', () => {
     expect(refusalCopy('not_found', '', 'stop', 'Agent session').detail).toBe('The Agent session ended before you confirmed. Nothing else was stopped.')
     expect(refusalCopy('forbidden', 'No.', 'pause', 'x').next).toBe('policies')
     expect(progressive('stop', 3)).toBe('Stopping 3…')
+  })
+})
+
+describe('terminal agent texts (D-7)', () => {
+  it('says it finished without a dangling "ago"', () => {
+    expect(finishedHeadline('4m')).toBe('It finished 4m ago')
+    expect(finishedHeadline('')).toBe('It finished')
+    expect(finishedHeadline('just now')).toBe('It finished just now')
+  })
+
+  it('points a terminal agent at its pane, not at Chat', () => {
+    expect(messageBoxCopy({ kind: 'terminal.agent' })).toMatchObject({ open: 'pane', openLabel: 'Open pane' })
+    expect(messageBoxCopy({ kind: 'terminal.agent' }).note).not.toContain('Chat')
+    expect(messageBoxCopy({ kind: 'agent.session' })).toMatchObject({ open: 'chat', openLabel: 'Open chat' })
   })
 })

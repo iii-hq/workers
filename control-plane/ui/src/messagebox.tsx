@@ -2,9 +2,9 @@
  * The Message box of an agent's detail (empresa §1.8): eyebrow with "Open chat", a field, a send button,
  * and what happened. Only for agents that take messages (capability `message`, a terminal agent too).
  *
- * `<MessageBox host activityId name onOpenChat />`
+ * `<MessageBox host activityId name openLabel note onOpen />`
  * - `name`: the agent's label, for "Message Agent session…".
- * - `onOpenChat`: opens that agent's own conversation (see `openConversationOf` in askbar.tsx).
+ * - `onOpen`, `openLabel`, `note`: where the conversation is (`messageBoxCopy`): the agent's chat, or a terminal agent's pane.
  * The text goes through the gateway: `commands::preview {action: "message"}` then `commands::execute`.
  */
 
@@ -18,7 +18,7 @@ import type { Host } from '@iii-dev/console-ui'
 
 type Phase = { kind: 'rest' } | { kind: 'sending' } | { kind: 'sent' } | { kind: 'refused'; headline: string; detail: string }
 
-export function MessageBox({ host, activityId, name, onOpenChat }: { host: Host; activityId: string; name: string; onOpenChat?: () => void }) {
+export function MessageBox({ host, activityId, name, openLabel, note, onOpen }: { host: Host; activityId: string; name: string; openLabel: string; note: string; onOpen?: () => void }) {
   const [text, setText] = useState('')
   const [phase, setPhase] = useState<Phase>({ kind: 'rest' })
   const sending = phase.kind === 'sending'
@@ -45,9 +45,9 @@ export function MessageBox({ host, activityId, name, onOpenChat }: { host: Host;
     <section className="cp-co-msg" aria-label="Message">
       <div className="cp-ui-hrow">
         <Eyebrow>Message</Eyebrow>
-        {onOpenChat && (
-          <Button variant="ghost" size="sm" className="cp-ui-sp" onClick={onOpenChat}>
-            Open chat
+        {onOpen && (
+          <Button variant="ghost" size="sm" className="cp-ui-sp" onClick={onOpen}>
+            {openLabel}
           </Button>
         )}
       </div>
@@ -68,7 +68,7 @@ export function MessageBox({ host, activityId, name, onOpenChat }: { host: Host;
           Sent · it reads it at its next step
         </span>
       ) : (
-        <p className="cp-ui-desc">It reads it at its next step. The whole conversation is in Chat.</p>
+        <p className="cp-ui-desc">{note}</p>
       )}
       {phase.kind === 'refused' && (
         <StatusPanel

@@ -55,6 +55,7 @@ import {
   memShare,
   menuItems,
   minutesWord,
+  offersAssign,
   pathText,
   type ProjectGroup,
   quickActions,
@@ -196,18 +197,24 @@ function StatusCell({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: Tree
         <StatusDot tone={status.dot as DotTone} pulse={status.pulse} />
       </span>
       <span className="cp-wk-word">{status.word}</span>
-      {status.detail && (
-        <span className="cp-ui-faint cp-wk-detail">
-          · {status.detail}
-          {rk === 'ticket' && status.detail === 'No agent yet' && (
-            <>
-              {' · '}
-              <button type="button" className="cp-wk-link" onClick={() => ctx.handlers.onAssign(a)}>
-                Assign
-              </button>
-            </>
-          )}
-        </span>
+      <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />
+    </span>
+  )
+}
+
+/** "· detail", and on a ticket with no agent the faint "· Assign" link, in the wide and the narrow row alike. */
+export function StatusDetail({ status, rk, a, onAssign }: { status: { detail: string | null }; rk: RowKind; a: ActivitySummary; onAssign: (ticket: ActivitySummary) => void }) {
+  if (!status.detail) return null
+  return (
+    <span className="cp-ui-faint cp-wk-detail">
+      · {status.detail}
+      {offersAssign(rk, status.detail) && (
+        <>
+          {' · '}
+          <button type="button" className="cp-wk-link" onClick={() => onAssign(a)}>
+            Assign
+          </button>
+        </>
       )}
     </span>
   )
@@ -463,7 +470,7 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
         <div className="cp-wk-l2" role="gridcell">
           <StatusDot tone={status.dot as DotTone} pulse={status.pulse} />
           <span className="cp-wk-word">{status.word}</span>
-          {status.detail && <span className="cp-ui-faint">· {status.detail}</span>}
+          <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />
           {by && <span className={`cp-ui-faint ${by.ended ? 'cp-wk-struck' : ''}`}>· {by.narrow}</span>}
           {(a.ports?.[0] != null || a.uses_ports?.[0] != null) && (
             <span className="cp-ui-faint">

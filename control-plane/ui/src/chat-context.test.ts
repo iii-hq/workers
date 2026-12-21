@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { chooseContext, clearContext, effectiveContext, followSelection, getChatState, pinContext, resetChat, setChatSession, setSelection, subscribeChat, unpinContext } from './chat-context'
+import { chooseContext, clearContext, effectiveContext, followSelection, getChatState, pinContext, resetChat, setChatSession, setSelection, showBeside, subscribeChat, unpinContext } from './chat-context'
 import { MACHINE_CONTEXT } from './company'
 
 const project = { kind: 'project' as const, label: 'Project A', project_id: 'p1' }
@@ -46,5 +46,24 @@ describe('the chat context store', () => {
     off()
     expect(n).toBe(2)
     expect(getChatState().sessionId).toBe('s1')
+  })
+})
+
+describe('showing a conversation beside Activity (D-10)', () => {
+  it('opens one panel: the screen, and no second request through selectConversation', () => {
+    const calls: string[] = []
+    const host = {
+      panels: { openScreen: (r: { screen: string }) => calls.push(`screen ${r.screen}`) },
+      chat: { selectConversation: (id: string) => calls.push(`select ${id}`) },
+    } as unknown as Parameters<typeof showBeside>[0]
+    showBeside(host, 's1')
+    expect(calls).toEqual(['screen chat:s1'])
+    expect(getChatState().open).toBe(true)
+  })
+
+  it('selects the conversation when the console has no screens', () => {
+    const calls: string[] = []
+    showBeside({ chat: { selectConversation: (id: string) => calls.push(id) } } as unknown as Parameters<typeof showBeside>[0], 's2')
+    expect(calls).toEqual(['s2'])
   })
 })

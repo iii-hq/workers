@@ -28,6 +28,9 @@ import {
   startRefusal,
   startedByOf,
   terminalStatus,
+  terminalWaiting,
+  CONTEXT_BODY,
+  questionText,
   ticketChoices,
   ticketColumn,
   ticketsLine,
@@ -188,10 +191,10 @@ describe('the count sentence', () => {
 describe('the chat', () => {
   it('writes ids only into the context block', () => {
     expect(contextBlock(contextOf({}))).toBeNull()
-    expect(contextBlock(contextOf({ project: { id: 'prj_1', name: 'Project A' } }))).toBe('<iii-context scope="project" project="prj_1"/>')
+    expect(contextBlock(contextOf({ project: { id: 'prj_1', name: 'Project A' } }))).toBe(`<iii-context scope="project" project="prj_1">\n${CONTEXT_BODY}\n</iii-context>`)
     const agent = contextOf({ activity: act({ id: 'act_1', project_id: 'prj_1' }) })
     expect(agent.kind).toBe('agent')
-    expect(contextBlock(agent)).toBe('<iii-context scope="activity" project="prj_1" activity="act_1"/>')
+    expect(contextBlock(agent)).toBe(`<iii-context scope="activity" project="prj_1" activity="act_1">\n${CONTEXT_BODY}\n</iii-context>`)
     expect(contextOf({ activity: act({ kind: 'ticket', name: 'KAN-4 · x' }) }).label).toBe('KAN-4')
     expect(contextOf({ activity: act({ kind: 'terminal.agent', name: 'Claude Code · pane' }) }).label).toBe('Claude Code')
   })
@@ -258,5 +261,35 @@ describe('chat keys', () => {
     expect(fingerprintText('0123456789abcdef')).toBe('0123 4567 89ab cdef')
     expect(fingerprintText('0123 4567 89ab cdef')).toBe('0123 4567 89ab cdef')
     expect(fingerprintText(null)).toBe('')
+  })
+})
+
+describe('the context block (D-11)', () => {
+  it('has an opening line, one body line and a closing line, so the console can cut it from the message', () => {
+    const block = contextBlock(contextOf({ project: { id: 'prj_1', name: 'Project A' } })) as string
+    expect(block.split('\n')).toEqual(['<iii-context scope="project" project="prj_1">', CONTEXT_BODY, '</iii-context>'])
+    expect(CONTEXT_BODY).toBe(
+      "This conversation is about the person's work on this machine. Read it with control-plane::summary::get and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how).",
+    )
+    expect(block).not.toContain('/>')
+  })
+})
+
+describe('a terminal agent in words (D-5)', () => {
+  it('reads an idle prompt as Idle, a wait as Waits for you before the item arrives, otherwise Running', () => {
+    expect(terminalStatus({ observed_state: 'running', health: 'ok', reason: 'idle' }, false)).toEqual({ word: 'Idle', detail: 'in a terminal' })
+    expect(terminalStatus({ observed_state: 'running', health: 'ok', reason: null }, false).word).toBe('Running')
+    expect(terminalStatus({ observed_state: 'waiting', health: 'ok', reason: null }, false)).toEqual({ word: 'Waits for you', detail: 'in the terminal' })
+    expect(terminalStatus({ observed_state: 'running', health: 'ok', reason: 'waiting_in_terminal' }, false).word).toBe('Waits for you')
+    expect(terminalWaiting({ observed_state: 'running', reason: 'idle' }, false)).toBe(false)
+    expect(terminalWaiting({ observed_state: 'running', reason: 'idle' }, true)).toBe(true)
+  })
+})
+
+describe('a question in Needs you (D-2)', () => {
+  it('shows the question, and the session title only when there is no text', () => {
+    expect(questionText({ title: 'KAN-5 · Corrigir o frete', description: 'Qual prioridade dar a este ticket?' })).toBe('Qual prioridade dar a este ticket?')
+    expect(questionText({ title: 'KAN-5 · Corrigir o frete', description: '' })).toBe('KAN-5 · Corrigir o frete')
+    expect(questionText({ title: null, description: null })).toBe('A question')
   })
 })

@@ -138,11 +138,22 @@ export function matchesStartedBy(activity: ActivitySummary, byId: ReadonlyMap<st
 
 // --- terminal agents (the tmux provider) -------------------------------------------
 
-/** "Running · in a terminal", "Idle · in a terminal" or "Waits for you · in the terminal". */
-export function terminalStatus(activity: Pick<ActivitySummary, 'observed_state' | 'health'>, waits: boolean): { word: string; detail: string } {
+/**
+ * Does a terminal agent wait for the person in its pane? The attention item says so;
+ * the provider's state says so a moment earlier (`waiting`, or `reason: waiting_in_terminal`).
+ */
+export function terminalWaiting(activity: Pick<ActivitySummary, 'observed_state'> & { reason?: string | null }, itemWaits: boolean): boolean {
+  return itemWaits || activity.observed_state === 'waiting' || activity.reason === 'waiting_in_terminal'
+}
+
+/**
+ * "Running · in a terminal", "Idle · in a terminal" or "Waits for you · in the terminal".
+ * An agent idle at its prompt is `running` with `reason: idle`: its process is alive.
+ */
+export function terminalStatus(activity: Pick<ActivitySummary, 'observed_state' | 'health'> & { reason?: string | null }, waits: boolean): { word: string; detail: string } {
   if (activity.observed_state === 'unknown') return { word: "Can't see it", detail: 'tmux is disconnected' }
-  if (waits) return { word: 'Waits for you', detail: 'in the terminal' }
-  if (activity.observed_state === 'running') return { word: 'Running', detail: 'in a terminal' }
+  if (terminalWaiting(activity, waits)) return { word: 'Waits for you', detail: 'in the terminal' }
+  if (activity.observed_state === 'running' && activity.reason !== 'idle') return { word: 'Running', detail: 'in a terminal' }
   return { word: 'Idle', detail: 'in a terminal' }
 }
 
@@ -431,13 +442,25 @@ export function contextOf(selection: { project?: { id: string; name: string } | 
   return MACHINE_CONTEXT
 }
 
-/** The block the chip writes into a message: ids only, never names. */
+/** What the block says to the agent. The control plane's `context_block` (Rust) writes the same bytes. */
+export const CONTEXT_BODY =
+  "This conversation is about the person's work on this machine. Read it with control-plane::summary::get and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how)."
+
+/**
+ * The block the chip writes into a message: ids only, never names. An opening line, a body line and a
+ * closing line, so the ADE can cut it from the message (`message-blocks.ts`); the message follows a blank line.
+ */
 export function contextBlock(context: ChatContext): string | null {
   if (context.kind === 'machine') return null
   const attrs = [`scope="${context.kind === 'project' ? 'project' : 'activity'}"`]
   if (context.project_id) attrs.push(`project="${context.project_id}"`)
   if (context.activity_id) attrs.push(`activity="${context.activity_id}"`)
-  return `<iii-context ${attrs.join(' ')}/>`
+  return `<iii-context ${attrs.join(' ')}>\n${CONTEXT_BODY}\n</iii-context>`
+}
+
+/** What a question asks: its own text (the item's description), the session title only when there is none. */
+export function questionText(item: Pick<AttentionItem, 'description' | 'title'>): string {
+  return item.description?.trim() || item.title || 'A question'
 }
 
 /** What the ask bar says as its placeholder. */

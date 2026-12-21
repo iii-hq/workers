@@ -625,7 +625,7 @@
 [data-iii-ui='control-plane'] .cp-wk-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border-radius: var(--radius-full); background: var(--color-surface-active); color: var(--color-ink); font-size: 12px; margin-left: 8px; white-space: nowrap; }
 [data-iii-ui='control-plane'] .cp-wk-bulk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 [data-iii-ui='control-plane'] .cp-wk-bulk.is-narrow { flex-wrap: nowrap; }
-[data-iii-ui='control-plane'] .cp-wk-bulk.is-narrow > :nth-child(2) { flex: 1; min-width: 0; }
+[data-iii-ui='control-plane'] .cp-wk-bulk.is-narrow > .cp-wk-bulk-main { flex: 1; min-width: 0; }
 [data-iii-ui='control-plane'] .cp-wk-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 [data-iii-ui='control-plane'] .cp-wk-filters.is-narrow { flex-wrap: wrap; row-gap: 8px; }
 [data-iii-ui='control-plane'] .cp-wk-filters.is-skeleton { opacity: 0.5; }

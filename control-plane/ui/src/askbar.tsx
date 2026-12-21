@@ -38,6 +38,8 @@ import {
   chooseContext,
   clearContext,
   effectiveContext,
+  PAGE_REF,
+  showBeside,
   followSelection,
   getChatState,
   pinContext,
@@ -49,19 +51,13 @@ import {
 import { askPlaceholder, type ChatContext, contextBlock, MACHINE_CONTEXT } from './company'
 import type { ProjectRow } from './types'
 
-export const PAGE_REF = 'ext:control-plane'
+export { PAGE_REF }
 
 // --- the way into the chat -------------------------------------------------------------
 
 /** Whether this console can show a chat beside the page at all. */
 export function chatAvailable(host: Host): boolean {
   return Boolean(host.panels?.openScreen || host.chat?.compose || host.chat?.openConversation)
-}
-
-function showBeside(host: Host, sessionId: string) {
-  host.panels?.openScreen?.({ screen: `chat:${sessionId}`, relativeTo: PAGE_REF, reuseBeside: true })
-  host.chat?.selectConversation?.(sessionId)
-  setChatOpen(true)
 }
 
 /** The agent's own conversation (not a new chat): the detail's "Open chat". */

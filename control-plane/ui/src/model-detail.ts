@@ -209,9 +209,16 @@ export function detailMood(activity: Pick<ActivityDetail, 'kind' | 'management' 
   return 'live'
 }
 
-/** "It finished 4 min ago" needs the age from the caller. */
+/** "It finished 4m ago" needs the age from the caller; without one it just says it finished. */
 export function finishedHeadline(ago: string): string {
-  return `It finished ${ago} ago`
+  return !ago ? 'It finished' : ago === 'just now' ? 'It finished just now' : `It finished ${ago} ago`
+}
+
+/** Where a message to this agent can be followed: its chat, or for a terminal agent its pane. */
+export function messageBoxCopy(activity: Pick<ActivityDetail, 'kind'>): { open: 'chat' | 'pane'; openLabel: string; note: string } {
+  return isTerminalAgent(activity.kind)
+    ? { open: 'pane', openLabel: 'Open pane', note: 'It reads it at its next step. The whole conversation is in its terminal pane.' }
+    : { open: 'chat', openLabel: 'Open chat', note: 'It reads it at its next step. The whole conversation is in Chat.' }
 }
 
 // --- the preview's blast (§7) ------------------------------------------------------------

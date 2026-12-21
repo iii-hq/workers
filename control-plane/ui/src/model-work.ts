@@ -14,12 +14,13 @@ import {
   ORIGIN_WORD,
   rootOf,
   terminalStatus,
+  terminalWaiting,
   ticketColumn,
   ticketHasNoAgent,
   ticketKey,
   ticketTitle,
 } from './company'
-import { buildTree, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
+import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
 import type { ActivitySummary, AttentionItem, ProjectRow } from './types'
 
 // --- what a row is ---------------------------------------------------------------------
@@ -44,6 +45,23 @@ export function isScheduled(a: Pick<ActivitySummary, 'kind' | 'provider'>): bool
 
 export function isWorker(a: Pick<ActivitySummary, 'kind'>): boolean {
   return a.kind.startsWith('worker.')
+}
+
+const NOT_WORK = new Set(['workflow.node', 'worker.instance', 'process.listener'])
+
+/**
+ * The one definition of "running" in the Console: what `control-plane::summary::get`
+ * counts (summary.rs: not finished, and not a workflow node, worker instance or
+ * listener). Queued, waiting and paused work, scheduled tasks and a terminal agent
+ * idle at its prompt all count, as they do in the summary.
+ */
+export function countsAsRunning(a: Pick<ActivitySummary, 'kind' | 'observed_state'>): boolean {
+  return isActive(a) && !NOT_WORK.has(a.kind)
+}
+
+/** A ticket with no agent offers "Assign" in its status line, wide or narrow. */
+export function offersAssign(rk: RowKind, detail: string | null): boolean {
+  return rk === 'ticket' && detail === 'No agent yet'
 }
 
 /** Which row of work-B §5.4 an activity is; `parent` tells a Subagent from an Agent session. */
@@ -132,18 +150,21 @@ export function minutesWord(from: number | null | undefined, now: number): strin
 
 export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext): Status {
   const base = (dot: DotTone, word: string, detail: string | null = null, opts: Partial<Status> = {}): Status => ({ dot, hollow: false, pulse: false, word, detail, ...opts })
-  if (kind === 'terminal') {
+  // A finished row says Finished (or Failed), whatever its kind: the live words below are for what lives.
+  const ended = a.observed_state === 'completed' || a.observed_state === 'stopped' || a.observed_state === 'failed'
+  if (kind === 'terminal' && !ended) {
     const t = terminalStatus(a, ctx.terminalWaits)
     if (a.observed_state === 'unknown') return base('ghost', t.word, t.detail, { hollow: true })
-    return base(ctx.terminalWaits ? 'warn' : 'ghost', t.word, t.detail, { pulse: ctx.terminalWaits })
+    const waits = terminalWaiting(a, ctx.terminalWaits)
+    return base(waits ? 'warn' : 'ghost', t.word, t.detail, { pulse: waits })
   }
-  if (kind === 'ticket') {
+  if (kind === 'ticket' && !ended) {
     const column = ticketColumn(a)
     const dot: DotTone = ctx.noAgent ? 'ink' : column === 'In review' ? 'warn' : a.observed_state === 'pending' ? 'ink' : 'accent'
     return base(dot, column, ctx.noAgent ? 'No agent yet' : null, { hollow: ctx.noAgent || a.observed_state === 'pending' })
   }
-  if (ctx.orphan) return base('ink', 'Orphan', 'session ended')
-  if (a.management === 'observed') return base('ghost', 'Running', 'observed')
+  if (ctx.orphan && !ended) return base('ink', 'Orphan', 'session ended')
+  if (a.management === 'observed' && !ended) return base('ghost', 'Running', 'observed')
   switch (a.observed_state) {
     case 'pending':
       return base('ink', 'Queued', a.queue_position != null ? `waits for a slot · ${a.queue_position}` : 'waits for a slot', { hollow: true })
@@ -397,7 +418,7 @@ function groupOf(id: string, title: string, projectId: string | null, rows: Acti
     scheduled,
     finished: [...finished].sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0)),
     totals: totalsOf(live),
-    running: live.filter((a) => a.observed_state === 'running').length,
+    running: rows.filter(countsAsRunning).length,
     needYou,
   }
 }
@@ -471,7 +492,7 @@ export function groupSiblings(nodes: TreeNode[], parent: ActivitySummary | null,
         label: n.activity.label,
         kind: rowKindOf(n.activity, parent),
         nodes: group,
-        running: group.filter((g) => g.activity.observed_state === 'running').length,
+        running: group.filter((g) => countsAsRunning(g.activity)).length,
         waiting: group.filter((g) => g.activity.observed_state === 'waiting' || g.activity.attention_count > 0).length,
       })
     } else out.push({ type: 'row', node: n })
@@ -690,3 +711,14 @@ export function ticketLabel(a: ActivitySummary): { key: string; title: string } 
 }
 
 export { ticketHasNoAgent }
+
+/**
+ * Rows that closed stay where they were until they leave (design W4): each one
+ * goes back at the position it had in the list before it closed, never at the end.
+ */
+export function placeClosed<S, C extends { at: number }>(shown: readonly S[], closed: readonly C[]): ({ type: 'open'; value: S } | { type: 'closed'; value: C })[] {
+  const out: ({ type: 'open'; value: S } | { type: 'closed'; value: C })[] = shown.map((value) => ({ type: 'open', value }))
+  const byPlace = [...closed].sort((a, b) => a.at - b.at)
+  byPlace.forEach((value, n) => out.splice(Math.min(value.at + n, out.length), 0, { type: 'closed', value }))
+  return out
+}

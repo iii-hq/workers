@@ -22,10 +22,11 @@ import {
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { respond } from './api'
-import { channelTrail, doneChip, isBrowserKey, isTerminalWait, terminalAgentWord, terminalWaitText, terminalWentOn } from './company'
+import { channelTrail, doneChip, isBrowserKey, isTerminalWait, questionText, terminalAgentWord, terminalWaitText, terminalWentOn } from './company'
 import { fetchResolved } from './api'
 import { useReducedMotion } from './media'
 import { activityWord, previewOf, type QueueEntry, queueEntries } from './model'
+import { placeClosed } from './model-work'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
 import type { ActivitySummary, AttentionAction, AttentionItem, PreviewRequest } from './types'
@@ -90,7 +91,7 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null):
     case 'approval':
       return { who, what: item.subject?.value ? <>wants to call <code className="cp-ui-mono">{item.subject.value}</code></> : (item.title ?? 'wants your approval'), mono: false }
     case 'question':
-      return { who, what: `asks “${item.description ?? item.title ?? 'a question'}”`, mono: false }
+      return { who, what: `asks “${questionText(item)}”`, mono: false }
     case 'orphan':
       return { who, what: 'orphan: its agent session ended and nothing uses it', mono: false }
     case 'failure':
@@ -153,7 +154,7 @@ function Expanded({
   const choices = action.input?.type === 'choice' && options.length > 0
   return (
     <div className="cp-wk-ask">
-      <div className="cp-wk-ask-q">{item.description ?? item.title ?? 'A question'}</div>
+      <div className="cp-wk-ask-q">{questionText(item)}</div>
       <div className="cp-wk-ask-ctx cp-ui-faint">
         <MessageSquare size={16} />
         Asked while working on {activity?.name ?? 'a session'}
@@ -414,20 +415,20 @@ export function NeedsYouPanel({
   const reduced = useReducedMotion()
   const visible = items.filter((i) => i.kind !== 'resource_warning')
   const { shown, more } = queueEntries(visible, activities, 3)
-  const [closed, setClosed] = useState<{ item: AttentionItem; resolved: AttentionItem | null; leaving: boolean }[]>([])
-  const seen = useRef<Map<string, AttentionItem>>(new Map())
+  const [closed, setClosed] = useState<{ item: AttentionItem; resolved: AttentionItem | null; leaving: boolean; at: number }[]>([])
+  const seen = useRef<Map<string, { item: AttentionItem; at: number }>>(new Map())
   const timers = useRef<number[]>([])
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
   useEffect(() => {
-    const now = new Map(shown.map((e) => [e.item.id, e.item]))
-    const gone = [...seen.current.values()].filter((i) => !now.has(i.id) && !visible.some((v) => v.id === i.id))
+    const now = new Map(shown.map((e, at) => [e.item.id, { item: e.item, at }]))
+    const gone = [...seen.current.values()].filter((s) => !now.has(s.item.id) && !visible.some((v) => v.id === s.item.id))
     seen.current = now
     if (gone.length === 0) return
     void fetchResolved(handlers.host.iii)
       .catch(() => [] as AttentionItem[])
       .then((resolved) => {
-        for (const item of gone) {
-          const row = { item, resolved: resolved.find((r) => r.id === item.id) ?? null, leaving: false }
+        for (const { item, at } of gone) {
+          const row = { item, at, resolved: resolved.find((r) => r.id === item.id) ?? null, leaving: false }
           setClosed((c) => [...c, row])
           timers.current.push(
             window.setTimeout(() => {
@@ -452,12 +453,13 @@ export function NeedsYouPanel({
         </Button>
       </div>
       <div className="cp-wk-needs-b" role="list" aria-label="Needs you, most urgent first">
-        {shown.map((entry) => (
-          <NeedsYouRow key={entry.item.id} entry={entry} handlers={handlers} narrow={narrow} now={now} />
-        ))}
-        {closed.map((c) => (
-          <ClosedRow key={`closed:${c.item.id}`} item={c.item} resolved={c.resolved} narrow={narrow} leaving={c.leaving} reduced={reduced} />
-        ))}
+        {placeClosed(shown, closed).map((e) =>
+          e.type === 'open' ? (
+            <NeedsYouRow key={e.value.item.id} entry={e.value} handlers={handlers} narrow={narrow} now={now} />
+          ) : (
+            <ClosedRow key={`closed:${e.value.item.id}`} item={e.value.item} resolved={e.value.resolved} narrow={narrow} leaving={e.value.leaving} reduced={reduced} />
+          ),
+        )}
         {more > 0 && (
           <button type="button" className="cp-wk-more" data-row="" data-key="need:more" tabIndex={-1} onClick={onOpenAttention}>
             +{more} more in Attention
