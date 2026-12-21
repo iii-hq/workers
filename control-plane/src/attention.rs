@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use iii_activity::{
-    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority, Origin,
-    RespondRequest, RespondResponse, now_ms,
+    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority,
+    CommandStatus, Origin, RespondRequest, RespondResponse, now_ms,
 };
 use iii_sdk::{CallRequest, Error};
 use rusqlite::params;
@@ -880,6 +880,16 @@ async fn forward(
         })
         .await?;
     let response: RespondResponse = serde_json::from_value(answer).map_err(db)?;
+    // The worker did it: the item closes now, signed by who answered, so the
+    // Console, iii cloud and the channels say who and where. The worker's own
+    // clear comes later and finds it closed.
+    if response.status == CommandStatus::Completed {
+        let state = match request.action_id.as_str() {
+            "deny" | "dismiss" => "dismissed",
+            _ => "resolved",
+        };
+        close_and_tell(ctx, &request.item_id, by, state).await;
+    }
     Ok(serde_json::to_value(response).unwrap_or_default())
 }
 

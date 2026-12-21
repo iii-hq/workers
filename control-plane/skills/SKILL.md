@@ -41,8 +41,9 @@ Install it with `iii call compose::add worker=control-plane`.
 A conversation the person opened (the Chat, a terminal, the Activity page,
 iii cloud) acts as the person: read every project with `summary::get`,
 `activities::list`, `activities::explain` and `attention::list`, and do what
-they ask directly. A block such as `<iii-context scope="project"
-project="prj_…"/>` says what the conversation is about; it limits nothing.
+they ask directly. An `<iii-context scope="project" project="prj_…">` block
+on top of the first message says what the conversation is about; it limits
+nothing.
 
 - Approve, deny or answer an item: `control-plane::attention::respond`.
 - Stop, pause, resume or restart work, start new work

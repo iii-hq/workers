@@ -996,6 +996,15 @@ async fn transcript(
         .await
         .map_err(|_| ())?;
     let mut messages = answer["messages"].as_array().cloned().unwrap_or_default();
+    // The person's words, without the block this machine put on top of them.
+    for message in &mut messages {
+        if message["role"] == "person"
+            && let Some(text) = message["text"].as_str()
+        {
+            let said = crate::chat::without_context(text).to_owned();
+            message["text"] = Value::String(said);
+        }
+    }
     // What the conversation's actions did goes with the message that called them (§3.3).
     crate::acted::for_messages(&ctx.store, &conversation.activity_id, &mut messages);
     // A provider that gives no cursor is read on from the id of the last message.

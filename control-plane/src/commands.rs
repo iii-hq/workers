@@ -310,7 +310,10 @@ pub fn plan(
                     } else {
                         candidates.push(found);
                     }
-                } else if found.terminal() {
+                } else if found.terminal() && !(action == "message" && found.state != "stopped") {
+                    // An agent between turns (`completed`, or `failed` on its
+                    // last turn) takes the next message; its provider says
+                    // whether it can. Only a stopped one is over.
                     skipped.push((found, "terminal"));
                 } else if (found.management == "observed" || found.management == "external")
                     && !via_system(&action, &found)
@@ -1100,6 +1103,18 @@ pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Auth
         completed(ctx, command_id, status, origin).await;
         return;
     }
+    // Nothing to apply, only what the preview skipped: say why, never "done".
+    if plan.will_apply.is_empty() && !plan.skipped.is_empty() {
+        let results: Vec<Value> = plan
+            .skipped
+            .iter()
+            .map(|(item, why)| result(item, "refused", Some(why), None))
+            .collect();
+        let status = overall(&results);
+        save(ctx, command_id, status, &results);
+        completed(ctx, command_id, status, origin).await;
+        return;
+    }
     let changed = identity_changed(ctx, &plan.will_apply).await;
     let ordered = order(&plan.will_apply);
     let kept: Vec<&Info> = plan.kept_shared.iter().map(|(i, _)| i).collect();
@@ -1768,6 +1783,47 @@ mod tests {
         assert_eq!(
             ids(&plan(&store, &person, None, &asked).unwrap().will_apply),
             vec!["child"]
+        );
+    }
+
+    #[test]
+    fn a_message_reaches_an_agent_between_turns_and_never_a_stopped_one() {
+        let store = Store::open_in_memory().unwrap();
+        for (id, state) in [
+            ("idle", "completed"),
+            ("failed", "failed"),
+            ("gone", "stopped"),
+        ] {
+            put(
+                &store,
+                id,
+                None,
+                r#"["message","stop"]"#,
+                state,
+                "managed",
+                "p",
+            );
+        }
+        let person = Authority::local_user();
+        let to = |id: &str| {
+            let mut asked = request("message", json!({ "activity_id": id }));
+            asked.args = Some(json!({ "text": "Go on" }));
+            plan(&store, &person, None, &asked).unwrap()
+        };
+        assert_eq!(ids(&to("idle").will_apply), vec!["idle"]);
+        assert_eq!(ids(&to("failed").will_apply), vec!["failed"]);
+        let gone = to("gone");
+        assert!(gone.will_apply.is_empty());
+        assert_eq!(gone.skipped.len(), 1);
+        assert_eq!(gone.skipped[0].1, "terminal");
+        // A stop is still not sent to what ended.
+        let mut stop = request("stop", json!({ "activity_id": "idle" }));
+        stop.args = None;
+        assert!(
+            plan(&store, &person, None, &stop)
+                .unwrap()
+                .will_apply
+                .is_empty()
         );
     }
 
