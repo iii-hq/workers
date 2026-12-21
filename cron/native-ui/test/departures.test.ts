@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { readListing } from '../src/model/api'
 import { boardWindow, departures, failures } from '../src/model/departures'
-import { countIn, firstIn, isSpent, nextOf, togetherIn, withMark, withRun } from '../src/model/fires'
+import { countIn, firstIn, isSpent, nextOf, togetherIn, withHeard, withMark, withRun } from '../src/model/fires'
 import { huesOf } from '../src/model/hues'
 import { HOUR, midnight } from '../src/model/time'
 import { ALL, at, clockOf, listing, NOW, rows, windowOf } from './data'
@@ -216,11 +216,38 @@ describe('a run as it happens', () => {
     expect([began.fires, began.saved?.running, began.saved?.last]).toEqual([49, 1, null])
     const ended = withRun(began, { scheduleId: 'inventory', run: run('failed') })
     expect([ended.fires, ended.failed, ended.saved?.running, ended.saved?.last?.status]).toEqual([49, 2, 0, 'failed'])
-    const missed = withRun(ended, { scheduleId: 'inventory', run: run('missed', { startedAt: null, count: 12 }) })
+    const missed = withRun(ended, { scheduleId: 'inventory', run: run('missed', { id: 'b'.repeat(32), startedAt: null, count: 12 }) })
     expect([missed.dropped, missed.fires, missed.saved?.running]).toEqual([12, 49, 0])
     // How it goes is said by the last one that ran.
     expect(missed.saved?.last?.status).toBe('failed')
     expect(withRun(s, { scheduleId: 'other', run: run('ok') })).toBe(s)
+  })
+
+  it('is counted once, whether the listing that was read is from before it or after', () => {
+    const l = listing(['inventory'])
+    const event = (status: string, id: string, more = {}) => ({
+      scheduleId: 'inventory',
+      run: run(status, { id: id.repeat(32), ...more }),
+    })
+    const heard = [
+      event('running', 'a'),
+      event('ok', 'a'),
+      event('skipped', 's', { startedAt: null }),
+      event('running', 'b'),
+      event('failed', 'b'),
+      event('running', 'c'),
+    ]
+    const told = (from: number) => {
+      const known = { ...l, schedules: heard.reduce((all, e) => all.map((s) => withRun(s, e)), l.schedules) }
+      const read = { ...l, schedules: heard.slice(0, from).reduce((all, e) => all.map((s) => withRun(s, e)), l.schedules) }
+      const [s] = withHeard(read, heard, known).schedules
+      return [s.fires, s.failed, s.dropped, s.saved?.fired, s.saved?.running, s.saved?.last?.id[0]]
+    }
+    const all = heard.map((_, from) => told(from))
+    expect(all).toEqual(heard.map(() => told(heard.length)))
+    expect(all[0]).toEqual([51, 2, 1, 51, 1, 'b'])
+    // Nothing happened meanwhile: as it was read.
+    expect(withHeard(l, [], l)).toBe(l)
   })
 
   it('its mark changes state and goes when it passed', () => {

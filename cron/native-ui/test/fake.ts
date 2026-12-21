@@ -123,7 +123,10 @@ export async function runs(host: TestHost, world: Cron, id: string, run: Json): 
 const notFound = (id: unknown) => new HostError('SCHEDULE_NOT_FOUND', `there is no saved schedule '${id}'`)
 
 /** The app over `world`, at 14:26:48 on Friday 18 December 2026, in São Paulo. */
-export async function app(world: Cron, options: Partial<TestHostOptions> = {}): Promise<TestHost> {
+export async function app(
+  world: Cron,
+  { hold, ...options }: Partial<TestHostOptions> & { hold?: Held } = {},
+): Promise<TestHost> {
   let revision = 3
   const row = (id: string, now: number): Json => {
     const [found] = world.ids.includes(id) ? rows([id], now) : []
@@ -230,7 +233,8 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
       fn,
       (payload: unknown, host: TestHost) => {
         if (world.broken[fn]) throw world.broken[fn]
-        return JSON.parse(JSON.stringify(answer(payload as Json, host)))
+        const said = JSON.parse(JSON.stringify(answer(payload as Json, host)))
+        return hold ? hold.pass(fn, said) : said
       },
     ]),
   )
@@ -242,6 +246,28 @@ export async function app(world: Cron, options: Partial<TestHostOptions> = {}): 
     env: { timeZone: SAO_PAULO, ...options.env },
     calls: { ...calls, ...options.calls } as TestHostOptions['calls'],
   })
+}
+
+/** Answers of `fn` that are slow on their way: each says what the worker knew when it was asked. */
+export class Held {
+  private waiting: (() => void)[] | null = null
+  constructor(readonly fn: string) {}
+
+  hold(): void {
+    this.waiting = []
+  }
+
+  async letGo(host: TestHost): Promise<void> {
+    const waiting = this.waiting ?? []
+    this.waiting = null
+    for (const go of waiting) go()
+    await host.tick(1)
+  }
+
+  pass(fn: string, answer: unknown): unknown {
+    const { waiting } = this
+    return waiting && fn === this.fn ? new Promise((done) => waiting.push(() => done(answer))) : answer
+  }
 }
 
 /** Every text on screen, in order: what a person reads. */

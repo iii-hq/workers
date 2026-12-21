@@ -1,0 +1,118 @@
+/** What happens while an answer is on its way: the answer may be from before it, or after. */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { SECOND } from '../src/model/time'
+import { at, NOW } from './data'
+import { app, type Cron, called, cron, Held, read, runs } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+
+const id = (c: string) => c.padEnd(32, '0')
+const failed = {
+  id: id('bad'),
+  status: 'failed',
+  scheduled_at: at(0, 14, 26),
+  started_at: at(0, 14, 26),
+  took_ms: 9,
+  error: 'no reply',
+}
+
+describe('a run that ends while an answer is on its way', () => {
+  const said = () => read(host, 'beside')[0]
+  const wide = (world: Cron, hold: Held) =>
+    app(world, { hold, env: { windowClass: 'wide', width: 1200 } })
+
+  it('of the listing, is not undone by it, nor is one that starts', async () => {
+    const world = cron({ ids: ['inventory'] })
+    const list = new Held('cron::schedules::list')
+    host = await wide(world, list)
+    await host.mount('root', {})
+    await host.tick(250)
+    const again = async () => {
+      list.hold()
+      await host.emitObserved('cron::on-schedule-changed', { id: 'inventory', change: 'updated' } as never)
+      await host.tick(200)
+    }
+    await again()
+    await runs(host, world, 'inventory', { ...failed, status: 'running', took_ms: undefined, error: undefined })
+    expect(said()).toBe('Made by hand · Running')
+    // The answer is from before it started.
+    await list.letGo(host)
+    expect(said()).toBe('Made by hand · Running')
+    world.over.inventory = { ...world.over.inventory, running: 1 }
+    await again()
+    await runs(host, world, 'inventory', failed)
+    // The answer is from before it ended.
+    await list.letGo(host)
+    expect(said()).toBe('Made by hand · Active')
+  })
+
+  it('of the times of a window, keeps its mark, also in a view that opens later', async () => {
+    const world = cron({ ids: ['inventory'], marks: {} })
+    const fires = new Held('cron::schedules::fires')
+    host = await wide(world, fires)
+    fires.hold()
+    const page = await host.mount('root', {})
+    await host.tick(250)
+    await runs(host, world, 'inventory', failed)
+    await fires.letGo(host)
+    const marks = () =>
+      (host.prop('tracks', 'tracks') as { marks: { at: number; state?: string }[] }[])[0].marks.filter(
+        (m) => m.at === failed.scheduled_at,
+      )
+    expect(marks()).toMatchObject([{ state: 'failed' }])
+    await host.mount('root', {})
+    await host.unmount(page)
+    expect(called(host, 'cron::schedules::fires')).toHaveLength(1)
+    expect(marks()).toMatchObject([{ state: 'failed' }])
+  })
+
+  it('asked for by hand, frees its button though its answer comes later', async () => {
+    const world = cron()
+    const run = new Held('cron::schedules::run')
+    host = await app(world, { hold: run })
+    await host.mount('schedule', { id: 'inventory' })
+    await host.tick(250)
+    run.hold()
+    const pressed = host.press('run')
+    await host.emitObserved('cron::on-run', {
+      schedule_id: 'inventory',
+      run: { id: id('new'), status: 'ok', started_at: host.clock, took_ms: 5 },
+    } as never)
+    await run.letGo(host)
+    await pressed
+    await host.press('run')
+    expect(called(host, 'cron::schedules::run')).toHaveLength(2)
+  })
+})
+
+describe('one that fires every few seconds', () => {
+  it('counts its hours again while it runs well, now and then', async () => {
+    const hour = { from: at(0, 14), ok: 100, failed: 0, skipped: 0, took_ms: 500 }
+    const dense = { expression: '*/10 * * * * *', per_day: 8640, description: { kind: 'custom' } }
+    const world = cron({
+      ids: ['inventory'],
+      over: { inventory: dense },
+      runs: { inventory: { totals: {}, runs: [], hours: [hour] } },
+    })
+    host = await app(world)
+    await host.mount('schedule', { id: 'inventory' })
+    await host.tick(250)
+    expect(host.prop('hours', 'series')).toEqual([100])
+    hour.ok = 103
+    for (let i = 0; i < 3; i++) {
+      const when = NOW + i * 10 * SECOND
+      const run = { id: id(`p${i}`), status: 'ok', scheduled_at: when, started_at: when, took_ms: 5 }
+      await host.emitObserved('cron::on-run', { schedule_id: 'inventory', run } as never)
+    }
+    expect(called(host, 'cron::runs::list')).toHaveLength(1)
+    await host.tick(12 * SECOND)
+    expect(host.prop('hours', 'series')).toEqual([103])
+    expect(called(host, 'cron::runs::list')).toHaveLength(2)
+  })
+})

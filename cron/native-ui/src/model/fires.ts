@@ -1,6 +1,6 @@
 /** Questions about the fires of a window: how many, which is next, what starts in the same second. */
 
-import { type Fires, markOfRun, type Run, type RunEvent, type Schedule, type Skip, type Window } from './api'
+import { type Fires, type Listing, markOfRun, type Run, type RunEvent, type Schedule, type Skip, type Window } from './api'
 import { isBad, isDense, isFrequent, isUntold, nameOf } from './words'
 
 /** The fires of a band's stretch inside `from` (included) to `to` (not): how many, and the first. */
@@ -89,17 +89,23 @@ export const rarestFirst = (schedules: readonly Schedule[]): Schedule[] =>
 /** When a run belongs on a time axis: its scheduled time, or when it was asked for. */
 export const momentOf = (run: Run): number => run.scheduledAt ?? run.startedAt ?? 0
 
-/** `schedule` after what a `cron::on-run` event says, or itself. */
+/**
+ * `schedule` after what a `cron::on-run` event says, or itself. What was read
+ * of it may be from after the event: what it knows already is not counted
+ * twice. One runs at a time.
+ */
 export function withRun(schedule: Schedule, event: RunEvent): Schedule {
   const { saved } = schedule
   if (!saved || schedule.id !== event.scheduleId) return schedule
   const { run } = event
+  if (saved.last?.id === run.id) return schedule
+  const ran = run.startedAt !== null
   if (run.status === 'running') {
+    if (saved.running) return schedule
     // A run by hand is not one of its fires.
     const fired = saved.fired + (run.scheduledAt === null ? 0 : 1)
-    return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, fired, running: saved.running + 1 } }
+    return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, fired, running: 1 } }
   }
-  const ran = run.startedAt !== null
   // One that fails every few seconds keeps the reason that was read until the next is.
   const error = isDense(schedule) && isUntold(run) && saved.last && isBad(saved.last.status) ? saved.last.error : null
   return {
@@ -112,9 +118,27 @@ export function withRun(schedule: Schedule, event: RunEvent): Schedule {
       last: ran ? (error ? { ...run, error } : run) : saved.last,
       lastFailed: isBad(run.status) ? (error ? { ...run, error } : run) : saved.lastFailed,
       skip: run.onRequest ? null : saved.skip,
-      running: Math.max(0, saved.running - (ran ? 1 : 0)),
+      running: ran ? 0 : saved.running,
     },
   }
+}
+
+/**
+ * The listing that was `read`, after the events `heard` since it was asked
+ * for: it may be from before any of them. `known` is the one on screen.
+ */
+export function withHeard(read: Listing, heard: readonly RunEvent[], known: Listing | null): Listing {
+  if (!heard.length) return read
+  const ran = heard.filter((e) => e.run.startedAt !== null)
+  const had = new Map(known?.schedules.map((s) => [s.id, s]))
+  const schedules = read.schedules.map((s) => {
+    // Nothing tells which of the fires that started none the answer counted, and they only add up.
+    const dropped = Math.max(s.dropped, had.get(s.id)?.dropped ?? 0)
+    const until = ran.map((e) => e.run.id).lastIndexOf(s.saved?.last?.id ?? '')
+    const after = ran.slice(until + 1).reduce(withRun, s)
+    return dropped === after.dropped ? after : { ...after, dropped }
+  })
+  return { ...read, schedules }
 }
 
 /** The schedule with what was read of its last run and its last failure, unless a later one ended meanwhile. */

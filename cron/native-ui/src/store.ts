@@ -32,7 +32,7 @@ import {
   type Schedule,
   type Window,
 } from './model/api'
-import { isSpent, nextOf, skipOf, withMark, withReason, withRun } from './model/fires'
+import { isSpent, nextOf, skipOf, withHeard, withMark, withReason, withRun } from './model/fires'
 import { huesOf, type Kept, readKept } from './model/hues'
 import { withRunIn } from './model/runs'
 import { type Clock, HOUR, midnight, SECOND, UTC } from './model/time'
@@ -137,19 +137,25 @@ export async function read(fn: string, payload: JsonObject): Promise<unknown> {
 
 // Bumped on each read, so an older answer never overwrites a newer one.
 let generation = 0
+/** The events since the listing was asked for, until it comes: it may be from before them. */
+let heard: RunEvent[] | null = null
 
 export async function load(): Promise<void> {
   const mine = ++generation
+  heard = []
   try {
     const [raw] = await Promise.all([read(FN.list, {}), readHues()])
     const answer = readListing(raw)
     if (mine !== generation) return
     setNow(Date.now())
-    setListing(answer)
+    setListing(withHeard(answer, heard ?? [], untrack(listing)))
+    heard = null
     setVersion((v) => v + 1)
     setLoadError('')
   } catch (e) {
-    if (mine === generation) setLoadError(why(e))
+    if (mine !== generation) return
+    heard = null
+    setLoadError(why(e))
   }
 }
 
@@ -157,6 +163,8 @@ export async function load(): Promise<void> {
 
 /** Per schedule, the run asked for here and not ended yet (null: its answer is not back). */
 const [asked, setAsked] = createSignal<ReadonlyMap<string, string | null>>(new Map())
+/** The runs that ended while the answer of one asked for was not back: it may be one of them. */
+const early = new Map<string, Set<string>>()
 
 /** Whether a run of `id` was asked for here and has not ended: one tap is one run, also from a widget. */
 export const isStarting = (id: string): boolean => asked().has(id)
@@ -164,13 +172,16 @@ export const isStarting = (id: string): boolean => asked().has(id)
 /** Takes the turn of `id`; false when a run asked for is still going. */
 export function askRun(id: string): boolean {
   if (untrack(asked).has(id)) return false
+  early.set(id, new Set())
   setAsked((all) => new Map(all).set(id, null))
   return true
 }
 
 /** The run that was asked for started as `run`, or null: it did not, and the turn is free. */
 export function ranAsked(id: string, run: string | null, timeoutMs: number): void {
-  if (run === null) return void setAsked((all) => drop(all, id))
+  const ended = run === null || early.get(id)?.has(run)
+  early.delete(id)
+  if (ended) return void setAsked((all) => drop(all, id))
   setAsked((all) => new Map(all).set(id, run))
   // An end that is never heard frees it when the run would have timed out.
   setTimeout(() => untrack(asked).get(id) === run && setAsked((all) => drop(all, id)), timeoutMs + 30 * SECOND)
@@ -184,11 +195,18 @@ const drop = (all: ReadonlyMap<string, string | null>, id: string) => {
 
 function onRun(payload: unknown): void {
   const event = readRunEvent(payload)
-  if (event && event.run.status !== 'running' && untrack(asked).get(event.scheduleId) === event.run.id) {
-    setAsked((all) => drop(all, event.scheduleId))
+  if (!event) return
+  if (event.run.status !== 'running') {
+    early.get(event.scheduleId)?.add(event.run.id)
+    if (untrack(asked).get(event.scheduleId) === event.run.id) setAsked((all) => drop(all, event.scheduleId))
+  }
+  heard?.push(event)
+  for (const r of reading.values()) {
+    if (r.window) r.window = withMark(r.window, event)
+    else r.heard.push(event)
   }
   const current = untrack(listing)
-  if (!event || !current) return
+  if (!current) return
   setListing({ ...current, schedules: current.schedules.map((s) => withRun(s, event)) })
   for (const handler of [...runHandlers]) handler(event)
 }
@@ -264,18 +282,34 @@ export function useCron(): void {
 
 // ── Windows of fires ────────────────────────────────────────────────────────
 
-/** The answer being read or read last per window, so two views of the same one ask once. */
-const reading = new Map<string, { version: number; answer: Promise<Window> }>()
+interface Reading {
+  version: number
+  answer: Promise<void>
+  /** What was read, with the runs since; null until then. */
+  window: Window | null
+  /** The runs since it was asked for, until it comes: it may be from before them. */
+  heard: RunEvent[]
+}
+
+/** The windows being read or read last, so two views of the same one ask once. */
+const reading = new Map<string, Reading>()
 
 function readWindow(from: number, to: number, max: number, v: number): Promise<Window> {
   const key = `${from} ${to} ${max}`
   const known = reading.get(key)
-  if (known?.version === v) return known.answer
+  if (known?.version === v) return known.answer.then(() => known.window as Window)
   for (const [k, r] of reading) if (r.version !== v) reading.delete(k)
-  const answer = read(FN.fires, { from, to, max_per_schedule: max }).then((raw) => readFires(raw, from, to))
-  reading.set(key, { version: v, answer })
-  answer.catch(() => reading.delete(key))
-  return answer
+  const mine: Reading = {
+    version: v,
+    answer: read(FN.fires, { from, to, max_per_schedule: max }).then((raw) => {
+      mine.window = mine.heard.reduce(withMark, readFires(raw, from, to))
+    }),
+    window: null,
+    heard: [],
+  }
+  reading.set(key, mine)
+  mine.answer.catch(() => reading.delete(key))
+  return mine.answer.then(() => mine.window as Window)
 }
 
 /** The fires of a range while the calling scope lives, read again when the schedules change, marked as runs happen. */
@@ -348,7 +382,7 @@ export function useRuns(
   // A run changes the schedule, not its id: most of what it did comes with its event.
   const stable = createMemo(id)
   const [again, setAgain] = createSignal(0)
-  const askWhy = useSoon(() => setAgain((n) => n + 1))
+  const askAgain = useSoon(() => setAgain((n) => n + 1))
   let mine = 0
   let shown: string | null = null
   /** The events since a question that is not answered yet: the answer may be from before them. */
@@ -374,16 +408,19 @@ export function useRuns(
       (e: unknown) => {
         if (turn !== mine) return
         setError(why(e))
-        if (untrack(runs)?.runs.some(isUntold)) askWhy()
+        if (untrack(runs)?.runs.some(isUntold)) askAgain()
       },
     )
   })
   const add = (event: RunEvent) => {
-    if (event.scheduleId !== untrack(stable)) return
+    const of = untrack(stable)
+    if (event.scheduleId !== of) return
     heard?.push(event.run)
     const current = untrack(runs)
     if (current) setRuns(withRunIn(current, event.run))
-    if (isUntold(event.run)) askWhy()
+    // One that fires all the time counts its runs by the hour, and an event says one.
+    const counted = event.run.status !== 'running' && untrack(listing)?.schedules.some((s) => s.id === of && isDense(s))
+    if (counted || isUntold(event.run)) askAgain()
   }
   runHandlers.add(add)
   onCleanup(() => {
