@@ -682,10 +682,65 @@ as `<id>.jsonl.diverged-<time>`. A step that fails (the old session still
 running, a copy that cannot be written) fails the turn and leaves the
 conversation where it was, to move at the next one.
 
-Claude Code is never stopped while it is busy in the session (working, or
-waiting on a question or a permission): neither a move nor another model or
-effort restarts it then. The message goes to the running session as it is,
-and the restart waits for a turn that finds it idle.
+Claude Code is never stopped while it is at work in the session: an answer
+under way, sub-agents that run, or a question or a permission waiting on the
+person (harness-hub D392). Neither a move nor another model or effort
+restarts it then. The message goes to the running session as it is, and the
+restart waits for a turn that finds it idle. Background commands and
+monitors alone never hold it: they end with the restart, and its notice
+names them. Claude Code 2.1.353 lists a session with only those left as
+`busy`; the worker reads the status its process records in
+`<folder>/sessions/<pid>.json` (`shell`) to tell the two apart, and a record
+that is missing, cannot be read or names another session counts as at work.
+
+A move that waits says so once in the Chat, naming the account it runs on,
+the one it goes to, and what holds it: "Still on Work: it moves to Personal
+when 1 sub-agent finishes." (or "when you answer what Claude Code asks",
+"when its answer ends"). Another choice while it waits says it again; a
+choice back to the account it runs on says "Stays on Work." and nothing
+restarts. Done, the move says "Now on Personal." and what ended with it:
+"Ended with the move: 1 background command (Wait for the review)." Claude
+Code tells the model itself, as it resumes, which commands did not finish.
+
+The conversation's metadata names the account its Claude Code runs on
+(`account_in_use`, harness-hub D390): an account id, or `global` for
+`~/.claude`. The worker writes it with `session::patch-meta` (`touch:
+false`, so the Chat's list keeps its order) each time Claude Code starts,
+moves or starts again, and when it sees Claude Code running for a
+conversation that has none yet (one from before this field, at the worker's
+start or the next turn). A write that fails (an older session-manager
+without `session::patch-meta`, one that is away) is tried again, later and
+later, up to every 10 minutes, and kept in the worker's state across
+restarts. Nothing is written for a sub-agent, nor for a conversation that
+runs in a `harness.config_dir` of its own whose folder no account owns.
+
+"Switch now" (harness-hub D393, `claude-code::accounts::switch-now`, which
+the harness calls; internal, denied to agents) moves a conversation at once.
+It checks the target account first: tmux lists it (`unknown_target`), it is
+signed in (`not_signed_in`), and no switch of the global account or sign-in
+of it is under way (`busy`, retry). Then it stops, in order, the answer
+under way (as the person's Stop does), the sub-agents (with Claude Code's
+own stop of background agents, ctrl+x ctrl+k twice: stopped only with
+Claude Code, they start again by themselves at the resume), and Claude Code
+with its background commands; it starts Claude Code on the account, idle,
+and answers `{state: moved | unchanged, account, stopped: {answer,
+sub_agents, commands}}`. Two at once make one move. A start that fails
+answers `failed`, saying the next message starts Claude Code there; a worker
+that restarts between the stop and the start finishes the start when it
+starts. `claude-code::accounts::stop-holders {account}` (D394, for
+`set_default {now}`) stops only what holds a switch of the global account in
+the conversations on that account's folder (their answer and sub-agents);
+their Claude Code goes on and moves with its next message.
+
+A conversation idle on an account's folder whose sign-in moved to
+`~/.claude` (the account became the global one) and that a background
+command then wakes gets "Not logged in" from Claude Code, with no end of the
+turn after it. The worker ends that turn at once and has it run again in
+`~/.claude` (harness-hub D396): the Chat shows no error, Claude Code answers
+the wake there from its transcript, and nothing runs twice (the refused
+request never left). The notes Claude Code writes as it resumes a session
+whose commands or sub-agents its last process left ("… before the previous
+session ended") open no turn.
 
 Claude Code keeps one background service per folder, so a conversation on
 an account opens in a terminal with that folder too

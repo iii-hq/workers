@@ -4,6 +4,44 @@
 
 ### Added
 
+- **The account a conversation runs on** (harness-hub D390): the
+  conversation's metadata gets `account_in_use` (an account id, or `global`
+  for `~/.claude`), written with `session::patch-meta` (`touch: false`) each
+  time Claude Code starts, moves or starts again, and for a conversation
+  from before this field when Claude Code is seen running. A failed write
+  (an older session-manager) is tried again, later and later, across
+  restarts. The Chat's header can name the account Claude Code really runs
+  on, not the one chosen for it while the move waits.
+
+- **"Switch now"** (harness-hub D393, D394): `claude-code::accounts::switch-now
+  {session_id, account?}` and `claude-code::accounts::stop-holders {account}`,
+  internal (denied to agents with the rest of `claude-code::*`), for the
+  harness's account menu and `set_default {now}`. Switch-now checks the target
+  first (`unknown_target`, `not_signed_in`, `busy`), then stops the answer as
+  the Stop does, the sub-agents with Claude Code's own stop of background
+  agents, and Claude Code, and starts it on the account, idle. Errors are one
+  JSON object `{code, message, retry?}`.
+
+### Fixed
+
+- **A background command alone no longer holds a move** (harness-hub D392,
+  D397). Claude Code 2.1.353 lists a session with only background commands
+  or monitors left as `busy`, which held a move to another account for as
+  long as they ran. The worker reads the status the session's process
+  records (`sessions/<pid>.json`, `shell`); a turn, a sub-agent, a permission
+  or a dialog still hold it, and so does a record it cannot read.
+
+- **A move's words say where it is** (D391): "Still on Work: it moves to
+  Personal when 1 sub-agent finishes.", "Stays on Work." for a choice back,
+  and "Now on Personal. Ended with the move: 1 background command (Wait for
+  the review)." once done. Other held restarts keep their sentence.
+
+- **A wake after the account became the global one goes on in `~/.claude`**
+  (D396): Claude Code's "Not logged in" in a turn it started by itself ends
+  that turn at once (it writes no end of its own) and runs it again where the
+  sign-in is, instead of after 30 seconds. The notes Claude Code writes as it
+  resumes ("… before the previous session ended") open no turn.
+
 - **`provider::claude-code::auth::status`** says who the Claude Code sign-in
   belongs to: `{signed_in, email?, organization?, plan?}`, read from the
   `oauthAccount` block in Claude Code's own config
