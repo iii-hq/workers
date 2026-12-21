@@ -19,7 +19,7 @@
     "Cargo.lock": "sha256:4cbb8264b5bf23d85fce64707c7a8c5a52accbcc284c1c1b066e0e01c18080ec",
     "Cargo.toml": "sha256:e8a803eeb8fdc3c2ad37142761da551b1d8b8bc4c3a8943537af6896abdf6aae",
     "build.rs": "sha256:93ab9d023127900de08ead568e69d1a4a5b5f403ac5266660ce913fdb19691f0",
-    "cases.json": "sha256:f7798125de49b531653ae6cd3a7a71115febe5ac26aa153bfb0c9a134c9cd498",
+    "cases.json": "sha256:54c826025aa0ceb5e5d9f7cf8c01bf8a3f7a112220427905f38dc01c801c95d2",
     "iii.worker.yaml": "sha256:c771c671c9afdae978db69b1ed5e1c2d0c7933aabbdff4610fb1d82c4fda78f6",
     "src/bundled.rs": "sha256:a9dd7ddfa32bbf961743a4f9c09ccda20931fb81dc21b73a25ddf6d991a97eff",
     "src/config.rs": "sha256:d8e71feb037ed06ffe8e6e6eabcd8e2abc7ff45a96d38c49cac42b174ae14603",
@@ -141,8 +141,7 @@
         "title": "AgentWriteOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -228,8 +227,7 @@
         "title": "AgentDeleteOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -347,8 +345,7 @@
         "title": "AgentFunctionsOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -515,8 +512,7 @@
         "title": "AgentFunctionsOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -865,8 +861,7 @@
         "title": "AgentGetOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -1138,8 +1133,7 @@
         "title": "ListAgentsOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -1296,8 +1290,7 @@
         "title": "ChangeEvent",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -1351,8 +1344,7 @@
         "title": "AgentWriteOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -2593,8 +2585,7 @@
         "title": "KitPlanResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -2860,8 +2851,7 @@
         "title": "FunctionInfoOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -2948,8 +2938,7 @@
         "title": "HintPreviewResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -4192,8 +4181,7 @@
         "title": "KitPlanResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -4494,8 +4482,7 @@
         "title": "CheckUpdatesOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -4626,8 +4613,7 @@
         "title": "FileSides",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -4714,8 +4700,7 @@
         "title": "DiscardOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -5382,8 +5367,7 @@
         "title": "KitInfo",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -5484,8 +5468,7 @@
         "title": "IgnoreOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -5773,8 +5756,7 @@
         "title": "KitsListing",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -5901,8 +5883,7 @@
         "title": "KitsChangeEvent",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -6988,8 +6969,7 @@
         "title": "PlanGetOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -8185,8 +8165,7 @@
         "title": "KitPlanResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -9455,8 +9434,7 @@
         "title": "KitPlanResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -9579,8 +9557,7 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -9813,8 +9790,7 @@
         "title": "AckResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -10032,8 +10008,7 @@
         "title": "PreGenerateHookResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -10411,8 +10386,7 @@
         "title": "Info",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -10608,8 +10582,7 @@
         "title": "Page",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -10872,8 +10845,7 @@
         "title": "WorkerInfoOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -11092,8 +11064,7 @@
         "title": "WorkerListOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -11367,8 +11338,7 @@
         "title": "SearchFunctionsResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -11425,8 +11395,7 @@
         "title": "SkillCreateOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -11575,8 +11544,7 @@
         "title": "SkillDeleteOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -11808,8 +11776,7 @@
         "title": "DownloadOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -12099,8 +12066,7 @@
         "title": "DownloadOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -12389,8 +12355,7 @@
         "title": "DownloadOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -12657,8 +12622,7 @@
         "title": "SkillGetOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -12796,8 +12760,7 @@
         "title": "IndexSkillsOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -12993,8 +12956,7 @@
         "title": "ListSkillsOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -13184,8 +13146,7 @@
         "title": "ChangeEvent",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -13242,8 +13203,7 @@
         "title": "SkillUpdateOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -13420,8 +13380,7 @@
         "title": "SystemPromptCreateOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -13488,8 +13447,7 @@
         "title": "SystemPromptDeleteOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -13565,8 +13523,7 @@
         "title": "SystemPromptGetOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -13688,8 +13645,7 @@
         "title": "ListSystemPromptsOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -13846,8 +13802,7 @@
         "title": "ChangeEvent",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -13896,8 +13851,7 @@
         "title": "SystemPromptUpdateOutput",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -14009,8 +13963,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -14060,8 +14013,7 @@
         "title": "EmbedResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": ["start: write of the file /tmp/fx: seen, no type on a line that ran"],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
