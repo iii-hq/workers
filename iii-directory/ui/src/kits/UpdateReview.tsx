@@ -18,7 +18,7 @@ import {
   type ChangeItem,
   type Choices,
   changeCount,
-  claudeSkillsFolder,
+  copyFolders,
   decisionsPayload,
   effectiveDecision,
   ownerLabel,
@@ -265,7 +265,7 @@ function stateFor(item: ChangeItem, plan: Plan, choices: Choices): { label: stri
 function itemLabel(item: ChangeItem, plan: Plan): string {
   if (item.type === 'permissions') return 'grants'
   if (item.type === 'worker') return item.worker.name
-  return item.file.kind === 'agent' ? item.file.id : skillLabel(item.file, claudeSkillsFolder(plan))
+  return item.file.kind === 'agent' ? item.file.id : skillLabel(item.file, copyFolders(plan))
 }
 
 function ChangeRow({
