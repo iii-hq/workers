@@ -75,7 +75,7 @@ pub struct MessagesTailResponse {
     pub oldest_entry_id: Option<String>,
 }
 
-pub async fn handle(
+pub async fn handle_messages_tail(
     deps: &Deps,
     req: MessagesTailRequest,
 ) -> Result<MessagesTailResponse, SessionError> {

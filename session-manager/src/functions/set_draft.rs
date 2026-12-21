@@ -36,7 +36,10 @@ pub struct SetDraftResponse {
     pub attachments: Vec<AttachmentMeta>,
 }
 
-pub async fn handle(deps: &Deps, req: SetDraftRequest) -> Result<SetDraftResponse, SessionError> {
+pub async fn handle_set_draft(
+    deps: &Deps,
+    req: SetDraftRequest,
+) -> Result<SetDraftResponse, SessionError> {
     let (resp, _) = deps.service.set_draft(req).await?;
     Ok(resp)
 }
