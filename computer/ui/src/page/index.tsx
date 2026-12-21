@@ -33,7 +33,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Monitor, Plus } from '@iii-workers/icons'
+import { ChevronLeft, Keyboard, Monitor, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ActPayload,
@@ -53,7 +53,7 @@ import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
 import { SessionRail } from './SessionRail'
 import { useLiveFrames } from './useLiveFrames'
-import { Viewport } from './Viewport'
+import { Viewport, type ViewportHandle } from './Viewport'
 
 const NO_SESSIONS: ComputerSessionInfo[] = []
 
@@ -157,6 +157,9 @@ export function ComputerPage({
     if (stageVisible && !showLauncher && selectedId)
       return claimOnPage(selectedId)
   }, [stageVisible, showLauncher, selectedId])
+
+  const viewportRef = useRef<ViewportHandle>(null)
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
 
   const runAct = useCallback(
     (payload: ActPayload) => {
@@ -372,6 +375,7 @@ export function ComputerPage({
                 </header>
                 <div className="cp-ui-stage-body">
                   <Viewport
+                    ref={viewportRef}
                     frame={frame}
                     loading={frameLoading}
                     error={frameError}
@@ -389,8 +393,18 @@ export function ComputerPage({
                     onScrollAt={(x, y, notches) =>
                       runAct({ action: 'scroll', x, y, scroll_y: notches })
                     }
+                    onDrag={(from, to) =>
+                      runAct({
+                        action: 'drag',
+                        x: from.x,
+                        y: from.y,
+                        to_x: to.x,
+                        to_y: to.y,
+                      })
+                    }
                     onTextInput={(text) => runAct({ action: 'type', text })}
                     onPressKeys={(keys) => runAct({ action: 'press', keys })}
+                    onKeyboardChange={setKeyboardOpen}
                   />
                 </div>
                 <StatusBar
@@ -398,10 +412,27 @@ export function ComputerPage({
                   className="cp-ui-status"
                   end={
                     <>
-                      <span className="cp-ui-hint">
+                      <span className="cp-ui-hint cp-ui-hint-mouse">
                         Click the desktop to control it
                       </span>
-                      <span className="cp-ui-hint">Shift+Esc releases it</span>
+                      <span className="cp-ui-hint cp-ui-hint-mouse">
+                        Shift+Esc releases it
+                      </span>
+                      <span className="cp-ui-hint cp-ui-hint-touch">
+                        Hold to right-click · two fingers scroll
+                      </span>
+                      <IconButton
+                        className="cp-ui-keyboard"
+                        size="sm"
+                        label={keyboardOpen ? 'Hide keyboard' : 'Show keyboard'}
+                        aria-pressed={keyboardOpen}
+                        // Keeps focus in the hidden field, so a tap here
+                        // closes the keyboard instead of reopening it.
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => viewportRef.current?.toggleKeyboard()}
+                      >
+                        <Keyboard size={16} aria-hidden />
+                      </IconButton>
                     </>
                   }
                 >
