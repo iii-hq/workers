@@ -133,13 +133,13 @@ fn not_installed() -> Value {
         "models": { "count": 1, "listed_at": 1, "error": "The Antigravity CLI is not installed on build-box", "error_kind": "permanent" },
         "registered": true,
         "last_turn_error": null,
-        "login": { "command": "agy acp --login", "cwd": "/home/u" },
+        "login": { "command": "agy login", "cwd": "/home/u" },
     })
 }
 
 fn signed_out() -> Value {
     let mut status = not_installed();
-    status["binary"] = json!({ "path": "/home/u/.local/bin/agy", "source": "home", "version": "1.5.18", "error": null });
+    status["binary"] = json!({ "path": "/home/u/.local/bin/agy", "source": "home", "version": "1.6.1", "error": null });
     status["signed_in"] = json!(false);
     status["models"] = json!({
         "count": 1,
@@ -147,7 +147,7 @@ fn signed_out() -> Value {
         "error": "The Antigravity CLI is not signed in on build-box. (agy: agy models exited with 1: UNAUTHENTICATED)",
         "error_kind": "auth_expired",
     });
-    status["login"] = json!({ "command": "/home/u/.local/bin/agy acp --login", "cwd": "/home/u" });
+    status["login"] = json!({ "command": "/home/u/.local/bin/agy login", "cwd": "/home/u" });
     status
 }
 
@@ -189,11 +189,11 @@ fn the_setup_checklist_walks_through_installing_agy_then_signing_in_on_the_worke
     );
     assert_eq!(
         commands(signed_out),
-        [json!("/home/u/.local/bin/agy acp --login")]
+        [json!("/home/u/.local/bin/agy login")]
     );
     assert!(text_matches(
         signed_out,
-        r"/home/u/\.local/bin/agy · ~/\.local/bin · agy 1\.5\.18"
+        r"/home/u/\.local/bin/agy · ~/\.local/bin · agy 1\.6\.1"
     ));
     assert!(text_matches(signed_out, "not signed in on build-box"));
     assert!(text_matches(
