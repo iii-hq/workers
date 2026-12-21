@@ -452,8 +452,10 @@ def main(argv: list[str] | None = None) -> int:
         compose = str(folder / "worker-compose.yaml")
         Path(compose).write_text(fx_targets.compose(fx_targets.Tree.at("HEAD", root), root))
     title = f"## fx::check (sandbox={args.sandbox or 'auto'})"
-    for name, mode in work:
-        if mode == "full":
+    if any(mode == "full" for _, mode in work):
+        # A target may start a worker of this repository as a dependency (`state`):
+        # the daemon builds it too, so each typed worker gets its stand-ins.
+        for name in sorted({*(name for name, _ in work), *(path.parent.name for path in root.glob("*/iii.worker.yaml"))}):
             for made in stub_console_ui(root / name):
                 print(f"stub for the Rust build (SKIP_UI_BUILD=1): {made}", file=sys.stderr)
 
