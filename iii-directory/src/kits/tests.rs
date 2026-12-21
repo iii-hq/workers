@@ -4319,6 +4319,35 @@ async fn installing_by_itself_keeps_what_is_already_there() {
     assert!(!q.env.agents_folder.join("default.md").exists());
 }
 
+/// Every project on the machine starts from the same kit, so they share the
+/// coding agents' copies instead of keeping each other's.
+#[tokio::test]
+async fn projects_share_the_base_kits_copies() {
+    let a = base_project();
+    auto_round(&a).await;
+    let mut b = with_agents(neighbour(&a));
+    b.env.agents_skills_folder = a.env.agents_skills_folder.clone();
+    b.registry.id = auto::BASE_KIT.into();
+    b.registry.publish(
+        "0.2.0",
+        &[
+            ("agents/default.md", DEFAULT_MD),
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V2),
+        ],
+        &[],
+    );
+    assert_eq!(auto_round(&b).await.len(), 1);
+    let files = &lock_of(&b).kits[auto::BASE_KIT].files;
+    assert!(files.values().all(|f| !f.skipped), "{files:?}");
+    for root in [claude_root(&a), agents_root(&a)] {
+        assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+        match claude::read_marker(&root.join("iii-storage")) {
+            claude::MarkerRead::Found(m) => assert_eq!(m.owners.len(), 2),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_failed_try_leaves_no_plan_behind() {
     let mut p = base_project();

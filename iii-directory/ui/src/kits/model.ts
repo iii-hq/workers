@@ -311,14 +311,10 @@ export function skillFolders(
  */
 export function skillLabel(file: PlanFile, copies: CopyFolders = DEFAULT_COPY_FOLDERS): string {
   if (file.target) {
-    return `${folderPrefix(copies[file.target])}${insideTarget(file.path).replace(/\.md$/, '')}`
+    const inside = file.path.replace(/^(claude|agents)-skills\//, '').replace(/\.md$/, '')
+    return `${folderPrefix(copies[file.target])}${inside}`
   }
   return file.source.replace(/^skills\//, '').replace(/\.md$/, '')
-}
-
-/** A copy's path inside its agent's skills folder: `iii-backend/SKILL.md`. */
-export function insideTarget(path: string): string {
-  return path.replace(/^(claude|agents)-skills\//, '')
 }
 
 /** Frontmatter of a profile as display fields, plus its body. */

@@ -519,7 +519,9 @@ Compose runs and with `auto_download` on, this worker installs its latest
 version if `kits.lock` does not have the kit. Nobody reviews that plan, so it
 only writes what is free: a file that is already there (your own
 `agents/default.md`, a user-global `default`, another kit's or your own skill
-folder) is kept and recorded `skipped`. If the registry does not answer, it
+folder) is kept and recorded `skipped`. The only exception is the coding
+agents' copy that another project's `iii/base` installed and nobody edited:
+the projects share it, and it follows the newest version. If the registry does not answer, it
 tries again, waiting from one minute up to an hour; the bundled `default`
 serves meanwhile.
 
@@ -832,8 +834,8 @@ its badge counts plans waiting for review plus available updates.
   update state; "Check for updates".
 - **An installed kit** — Overview (README), Profiles and Skills (the files on
   disk, read-only, with "Edit in Agents" or "Edit in Skills"), Workers (as Compose has them),
-  Files (intact / edited / missing / kept, with "View my changes" for edited
-  ones), Remove, and a registry link.
+  Files (the coding agents' copies too: intact / edited / missing / kept, with
+  "View my changes" for edited ones), Remove, and a registry link.
 - **Install review** — the collisions on top (never collapsible) with
   replace / keep and a split diff for each, the permissions the kit asks for
   (workers and binaries it adds or moves, functions its profiles preload), the
