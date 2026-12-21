@@ -261,7 +261,7 @@
           },
           "source": {
             "default": "text",
-            "description": "`text` (named in what was said) or `fetched` (a successful `web::fetch` of this conversation or one of its subagents; a URL both named and fetched is `fetched`). chat-ux W3.4.",
+            "description": "`text` (named in what was said) or `fetched` (a successful `web::fetch`, or fetch tool of an ACP agent, of this conversation or one of its subagents; a URL both named and fetched is `fetched`). chat-ux W3.4.",
             "type": "string"
           },
           "title": {

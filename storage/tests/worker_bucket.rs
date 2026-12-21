@@ -19,8 +19,8 @@ use storage::config::WorkerConfig;
 use storage::configuration::StorageRuntime;
 use storage::events::dispatcher::EngineDispatcher;
 use storage::handlers::{
-    AppState, copy_object, delete_object, get_object, head_object, list_buckets, list_objects,
-    presign_url, put_object, test_bucket,
+    AppState, copy_object, delete_object, delete_objects, get_object, head_object, list_buckets,
+    list_objects, move_object, presign_url, put_object, test_bucket, upload,
 };
 use tokio::sync::RwLock;
 
@@ -293,6 +293,201 @@ async fn a_worker_without_copy_object_is_copied_through_storage() {
         provider.operations(),
         ["putObject", "getObject", "headObject", "putObject"]
     );
+}
+
+async fn drive_with(entry: Value, objects: &[&str]) -> (AppState, Arc<MemoryProvider>) {
+    let provider = Arc::new(MemoryProvider::default());
+    for key in objects {
+        provider.serve(
+            "putObject",
+            json!({ "bucket": "drive", "key": key, "body_base64": B64.encode(key),
+                    "content_type": "text/plain", "metadata": { "from": key } }),
+        );
+    }
+    provider.calls.lock().unwrap().clear();
+    let state = state_with(
+        json!({ "buckets": { "drive": entry } }),
+        Engine {
+            provider: provider.clone(),
+            worker: "drive",
+            copy: true,
+        },
+    )
+    .await;
+    (state, provider)
+}
+
+#[tokio::test]
+async fn a_move_and_a_batch_delete_go_through_the_provider_contract() {
+    let (state, provider) = drive_with(
+        json!({ "provider": "worker", "worker": "drive" }),
+        &["a", "b", "c"],
+    )
+    .await;
+    let moved = move_object::handle(
+        &state,
+        req(json!({ "bucket": "drive", "source_key": "a", "key": "moved/a" })),
+    )
+    .await
+    .unwrap();
+    assert!(moved.source_deleted && !moved.server_side);
+    assert_eq!(
+        provider.operations(),
+        [
+            "getObject",
+            "headObject",
+            "putObject",
+            "headObject",
+            "deleteObject"
+        ]
+    );
+    let head = head_object::handle(&state, req(json!({ "bucket": "drive", "key": "moved/a" })))
+        .await
+        .unwrap();
+    assert_eq!(head.metadata.unwrap()["from"], "a");
+
+    let deleted = delete_objects::handle(
+        &state,
+        req(json!({ "bucket": "drive", "keys": ["b", "c", "moved/a"] })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(deleted.deleted, ["b", "c", "moved/a"]);
+    assert!(deleted.errors.is_empty());
+    let left = list_objects::handle(&state, req(json!({ "bucket": "drive" })))
+        .await
+        .unwrap();
+    assert!(left.objects.is_empty());
+}
+
+/// The contract has no conditional write: a provider that ignored the
+/// condition would replace the object, so storage never forwards one.
+#[tokio::test]
+async fn create_only_writes_are_refused_before_the_provider_writes() {
+    let (state, provider) = drive_with(
+        json!({ "provider": "worker", "worker": "drive" }),
+        &["a", "taken"],
+    )
+    .await;
+    let put = |key: &str| {
+        put_object::handle(
+            &state,
+            req(
+                json!({ "bucket": "drive", "key": key, "body_base64": B64.encode(b"x"),
+                        "if_none_match": "*" }),
+            ),
+        )
+    };
+    let copy = |key: &str| {
+        copy_object::handle(
+            &state,
+            req(
+                json!({ "source_bucket": "drive", "source_key": "a", "bucket": "drive",
+                        "key": key, "if_none_match": "*" }),
+            ),
+        )
+    };
+    let rename = |key: &str| {
+        move_object::handle(
+            &state,
+            req(json!({ "bucket": "drive", "source_key": "a", "key": key,
+                        "if_none_match": "*" })),
+        )
+    };
+    for error in [
+        put("free").await.unwrap_err(),
+        put("taken").await.unwrap_err(),
+        copy("free").await.unwrap_err(),
+        rename("free").await.unwrap_err(),
+    ] {
+        let error: Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(
+            (error["code"].as_str(), error["inner_code"].as_str()),
+            (Some("PROVIDER_ERROR"), Some("IF_NONE_MATCH_UNSUPPORTED")),
+            "{error}"
+        );
+    }
+    // A taken key is looked up first, as on every backend.
+    assert_eq!(code(&copy("taken").await.unwrap_err()), "OBJECT_EXISTS");
+    assert_eq!(code(&rename("taken").await.unwrap_err()), "OBJECT_EXISTS");
+    let writes = ["putObject", "copyObject", "deleteObject"];
+    assert!(
+        provider
+            .operations()
+            .iter()
+            .all(|operation| !writes.contains(&operation.as_str())),
+        "{:?}",
+        provider.operations()
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_worker_bucket_refuses_writes_and_serves_reads() {
+    let (state, provider) = drive_with(
+        json!({ "provider": "worker", "worker": "drive", "read_only": true }),
+        &["a"],
+    )
+    .await;
+    let errors = [
+        put_object::handle(
+            &state,
+            req(json!({ "bucket": "drive", "key": "k", "body_base64": B64.encode(b"x") })),
+        )
+        .await
+        .unwrap_err(),
+        copy_object::handle(
+            &state,
+            req(json!({ "source_bucket": "drive", "source_key": "a",
+                        "bucket": "drive", "key": "k" })),
+        )
+        .await
+        .unwrap_err(),
+        move_object::handle(
+            &state,
+            req(json!({ "bucket": "drive", "source_key": "a", "key": "k" })),
+        )
+        .await
+        .unwrap_err(),
+        delete_object::handle(&state, req(json!({ "bucket": "drive", "key": "a" })))
+            .await
+            .unwrap_err(),
+        delete_objects::handle(&state, req(json!({ "bucket": "drive", "keys": ["a"] })))
+            .await
+            .unwrap_err(),
+        upload::start(
+            &state,
+            req(json!({ "bucket": "drive", "key": "k", "size": 1 })),
+        )
+        .await
+        .unwrap_err(),
+    ];
+    for error in errors {
+        assert_eq!(code(&error), "BUCKET_READ_ONLY", "{error}");
+    }
+    assert!(provider.operations().is_empty());
+
+    let got = get_object::handle(&state, req(json!({ "bucket": "drive", "key": "a" })))
+        .await
+        .unwrap();
+    assert_eq!(B64.decode(got.body_base64).unwrap(), b"a");
+    let buckets = list_buckets::handle(&state, Default::default())
+        .await
+        .unwrap();
+    assert!(buckets.buckets[0].read_only);
+}
+
+#[tokio::test]
+async fn a_relay_upload_to_a_worker_bucket_is_unsupported() {
+    let (state, provider) =
+        drive_with(json!({ "provider": "worker", "worker": "drive" }), &[]).await;
+    let error = upload::start(
+        &state,
+        req(json!({ "bucket": "drive", "key": "k", "size": 1 })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(&error), "PRESIGN_UNSUPPORTED");
+    assert!(provider.operations().is_empty());
 }
 
 /// The reference provider's pagination, for provider authors: storage passes

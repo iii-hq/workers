@@ -346,13 +346,22 @@ export async function takeScreenshot(
 
 export type ActPayload = Record<string, unknown> & { action: string }
 
+/** Longest an act from the page may take before its input is dropped. */
+export const ACT_TIMEOUT_MS = 15_000
+
 export async function act(
   iii: ExtensionIii,
   sessionId: string,
   payload: ActPayload,
 ): Promise<void> {
   // Session id last: an action payload cannot retarget another desktop.
-  await iii.call(ACT_FUNCTION_ID, { ...payload, session_id: sessionId })
+  // A short timeout: the page's input waits on each act in turn, so one
+  // lost on a dead socket must not hold it for the client's 5 minutes.
+  await iii.call(
+    ACT_FUNCTION_ID,
+    { ...payload, session_id: sessionId },
+    { timeoutMs: ACT_TIMEOUT_MS },
+  )
 }
 
 export async function startScreencast(

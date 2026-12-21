@@ -189,6 +189,11 @@ catalog, or a remote endpoint. It is injected into any running console at
 registration time — nothing to install, nothing to rebuild. Every `computer::*`
 call in chat and traces renders through the same asset.
 
+On a phone or tablet the viewport takes touch: tap to click, tap twice to
+double-click, press and hold (or tap with two fingers) to right-click, drag
+with one finger, and scroll with two. The keyboard button in the status bar
+opens the soft keyboard, and what you type there goes to the desktop.
+
 When an agent drives a session (`computer::act`, `computer::run`), a live
 preview of it floats in a corner of the console, like the browser's and the
 iOS simulator's: drag it, pinch or double-click to resize, tap to fan several

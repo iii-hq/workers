@@ -25,7 +25,7 @@ export function VoiceSetupMic() {
       data-voice-setup={setup.phase}
       aria-busy={installing || undefined}
       onClick={() => {
-        void installVoice({ start: true })
+        void installVoice()
       }}
     >
       {installing ? (

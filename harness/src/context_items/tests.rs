@@ -330,6 +330,36 @@ fn summarizes_checks_by_their_worst_state() {
 }
 
 #[test]
+fn a_subagent_renamed_since_it_started_goes_by_its_title() {
+    let child = |title: &str, metadata: serde_json::Value| {
+        let title = title.into();
+        let metadata = metadata.as_object().cloned();
+        SessionSummary {
+            title,
+            metadata,
+            ..SessionSummary::default()
+        }
+        .subagent_name()
+    };
+    let display = json!({ "name": "Explore" });
+    let spawned = json!({ "subagent_display": display });
+    let by_agent = json!({ "subagent_display": display, "title_by": "agent" });
+    let by_person = json!({ "subagent_display": display, "title_manual": true });
+    assert_eq!(child("A title", spawned).as_deref(), Some("Explore"));
+    assert_eq!(
+        child("Auth review", by_agent.clone()).as_deref(),
+        Some("Auth review")
+    );
+    assert_eq!(
+        child("Auth review", by_person).as_deref(),
+        Some("Auth review")
+    );
+    assert_eq!(child(" ", by_agent).as_deref(), Some("Explore"));
+    assert_eq!(child("A title", json!({})).as_deref(), Some("A title"));
+    assert_eq!(child("", json!({})), None);
+}
+
+#[test]
 fn subagents_read_their_status_and_label() {
     let child = SessionSummary {
         session_id: "s_child".into(),
@@ -817,4 +847,163 @@ fn the_inputs_cache_is_bounded() {
     assert_eq!(cache.weight, INPUTS_WEIGHT + 1);
     cache.remove("big");
     assert_eq!((cache.map.len(), cache.weight), (0, 0));
+}
+
+/// What an ACP agent's fetch tool leaves: its input or its title names the
+/// page, and its result is only text (acp-client).
+#[test]
+fn pages_an_acp_agent_fetched_are_listed() {
+    let call = |id: &str, title: &str, input: Value| {
+        json!({ "entry_id": format!("a_{id}"), "message": { "role": "assistant", "timestamp": 1,
+            "content": [{ "type": "function_call", "id": id, "function_id": "agent::fetch",
+                          "arguments": { "title": title, "kind": "fetch", "input": input } }] }})
+    };
+    let text = json!([{ "type": "text", "text": "Example Domain" }]);
+    let mut failed = result("r3", "f3", "agent::fetch", text.clone(), Value::Null);
+    failed["message"]["is_error"] = json!(true);
+    let items = [
+        call(
+            "f1",
+            "webfetch",
+            json!({ "url": "https://example.com/docs" }),
+        ),
+        result("r1", "f1", "agent::fetch", text.clone(), Value::Null),
+        call(
+            "f2",
+            "Fetch https://example.com/title",
+            json!({ "prompt": "x" }),
+        ),
+        result("r2", "f2", "agent::fetch", text.clone(), Value::Null),
+        call(
+            "f3",
+            "webfetch",
+            json!({ "url": "https://example.com/gone" }),
+        ),
+        failed,
+        call("f4", "Web search", json!({ "query": "iii" })),
+        result("r4", "f4", "agent::fetch", text, Value::Null),
+    ];
+    let (_, links, _, _, _) = lists(&items, json!({}));
+    let mut seen: Vec<(&str, &str, &str)> = links
+        .iter()
+        .map(|l| (l.url.as_str(), l.source.as_str(), l.entry_id.as_str()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("https://example.com/docs", "fetched", "r1"),
+            ("https://example.com/title", "fetched", "r2"),
+        ]
+    );
+}
+
+/// A session-manager that holds `entries`, and the entries it was asked for
+/// one by one.
+async fn session_manager(
+    entries: Arc<Mutex<Vec<Value>>>,
+) -> (SessionClient, Arc<Mutex<Vec<String>>>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let read = asked.clone();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let hello =
+            json!({ "type": "workerregistered", "worker_id": "context-items", "features": [] });
+        let _ = socket.send(Message::Text(hello.to_string().into())).await;
+        while let Some(Ok(frame)) = socket.next().await {
+            let request: Value =
+                serde_json::from_str(frame.to_text().unwrap_or("")).unwrap_or(Value::Null);
+            if request["type"] != "invokefunction" {
+                continue;
+            }
+            let (function, payload) = (&request["function_id"], &request["data"]);
+            let result = {
+                let entries = entries.lock().unwrap();
+                let at = |key: &str| entries.iter().position(|e| e["entry_id"] == payload[key]);
+                match function.as_str().unwrap() {
+                    "session::messages-tail" => json!({ "messages": [entries.last()] }),
+                    "session::messages" => json!({ "messages": entries[..1] }),
+                    "session::messages-range" => json!({ "messages":
+                        entries[at("from_entry_id").unwrap()..=at("to_entry_id").unwrap()] }),
+                    "session::get-message" => {
+                        let id = payload["entry_id"].as_str().unwrap();
+                        read.lock().unwrap().push(id.to_string());
+                        json!({ "entry": entries[at("entry_id").unwrap()] })
+                    }
+                    _ => Value::Null,
+                }
+            };
+            let reply = json!({ "type": "invocationresult", "function_id": function,
+                                "invocation_id": request["invocation_id"], "result": result });
+            let _ = socket.send(Message::Text(reply.to_string().into())).await;
+        }
+    });
+    let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+    (SessionClient::new(Arc::new(iii), 5_000), asked)
+}
+
+/// acp-client completes a call where it is while it runs, and entries after
+/// it can be scanned before that.
+#[tokio::test]
+async fn an_agents_call_completed_after_it_was_scanned_lists_what_it_did() {
+    let calls = |fetch: Value, edit: Value| {
+        json!({ "entry_id": "e1", "message": { "role": "assistant", "timestamp": 1, "content": [
+            fetch, edit,
+            { "type": "function_call", "id": "z", "function_id": "agent::other", "arguments": {} },
+        ]}})
+    };
+    let call = |id: &str, kind: &str, arguments: Value| {
+        json!({ "type": "function_call", "id": id, "function_id": format!("agent::{kind}"),
+                "arguments": arguments })
+    };
+    let text = json!([{ "type": "text", "text": "ok" }]);
+    let entries = Arc::new(Mutex::new(vec![
+        calls(
+            call("f", "other", json!({ "title": "webfetch" })),
+            call("w", "edit", json!({ "title": "edit" })),
+        ),
+        result("r1", "z", "agent::other", text.clone(), Value::Null),
+    ]));
+    let (session, asked) = session_manager(entries.clone()).await;
+    let summary: SessionSummary = serde_json::from_value(json!({ "session_id": "s1" })).unwrap();
+    let index = rescan(&session, &summary, SessionIndex::default())
+        .await
+        .unwrap();
+    assert_eq!(index.last_entry_id.as_deref(), Some("r1"));
+    assert!(asked.lock().unwrap().is_empty());
+
+    {
+        let mut entries = entries.lock().unwrap();
+        entries[0] = calls(
+            call(
+                "f",
+                "fetch",
+                json!({ "input": { "url": "https://example.com/docs" } }),
+            ),
+            call(
+                "w",
+                "edit",
+                json!({ "locations": [{ "path": "/work/a.rs" }] }),
+            ),
+        );
+        entries.push(result("r2", "f", "agent::fetch", text.clone(), Value::Null));
+        entries.push(result("r3", "w", "agent::edit", text, Value::Null));
+    }
+    let index = rescan(&session, &summary, index).await.unwrap();
+    assert_eq!(*asked.lock().unwrap(), ["e1"], "read once for both results");
+    let (_, links, ..) = aggregate(&index, None);
+    let links: Vec<_> = links.iter().map(|l| (&*l.url, &*l.source)).collect();
+    assert_eq!(links, [("https://example.com/docs", "fetched")]);
+    assert_eq!(index.entries, scan(&entries.lock().unwrap()).entries);
+    assert!(index.entries.iter().any(|e| !e.files.is_empty()));
+
+    // The newest entry again asks for nothing more.
+    let again = rescan(&session, &summary, index.clone()).await.unwrap();
+    assert_eq!(again.entries, index.entries);
+    assert_eq!(asked.lock().unwrap().len(), 1);
 }
