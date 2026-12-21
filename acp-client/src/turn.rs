@@ -18,6 +18,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
+use crate::launch::TurnEnd;
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::options::{AgentOption, OptionValue};
@@ -273,11 +274,15 @@ pub(crate) async fn run(
     // at once, not once the report is out.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
     if let Some(live) = live.as_mut() {
-        let stopped = matches!(result, Ok(StopReason::Aborted));
+        let end = match &result {
+            Ok(StopReason::Aborted) => TurnEnd::Stopped,
+            Ok(StopReason::Error) | Err(_) => TurnEnd::Failed,
+            Ok(_) => TurnEnd::Finished,
+        };
         let mapper = &mut turn.mapper;
         let writes = live
             .subagents
-            .turn_over(stopped, &turn.req.turn_id, mapper)
+            .turn_over(end, &turn.req.turn_id, mapper)
             .await;
         turn.write(writes).await;
         live.subagents.settled();

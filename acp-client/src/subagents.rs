@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::host::Host;
-use crate::launch::{Launches, Read};
+use crate::launch::{Launches, Read, TurnEnd};
 use crate::permission::single_line;
 use crate::transcript::{End, Mapper, StopReason, Write, sanitize, stop_reason};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -222,6 +222,17 @@ impl Subagents {
             Read::Other(update) => return Some(update),
             Read::Nothing => return None,
             Read::Subagent(updates) => updates,
+            Read::Step {
+                child,
+                first,
+                update,
+            } => {
+                if let Some(first) = first {
+                    writes.extend(self.conversation(&first, turn, mapper).await);
+                }
+                self.child(Some(&child), &update, turn).await;
+                return None;
+            }
         };
         for update in updates {
             writes.extend(self.conversation(&update, turn, mapper).await);
@@ -229,15 +240,10 @@ impl Subagents {
         None
     }
 
-    /// The turn `turn` is over: the writes for the children its stop ended.
-    pub async fn turn_over(
-        &mut self,
-        cancelled: bool,
-        turn: &str,
-        mapper: &mut Mapper,
-    ) -> Vec<Write> {
+    /// The turn `turn` is over: the writes for the children that ended with it.
+    pub async fn turn_over(&mut self, end: TurnEnd, turn: &str, mapper: &mut Mapper) -> Vec<Write> {
         let mut writes = Vec::new();
-        for update in self.launches.end_turn(cancelled) {
+        for update in self.launches.end_turn(end) {
             writes.extend(self.conversation(&update, Some(turn), mapper).await);
         }
         writes

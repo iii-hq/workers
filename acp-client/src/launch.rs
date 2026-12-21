@@ -6,12 +6,28 @@
 //! with the capability sends, and [`crate::subagents`] does the rest. What
 //! the sub-agent does meanwhile is not told, so its transcript holds its
 //! task and its reply.
+//!
+//! Antigravity's `invoke_subagent` ends as soon as the sub-agent started,
+//! with no result, and the turn ends after every sub-agent did: its
+//! sub-agents end with the turn, and their replies are not told. Some of
+//! their own calls are, on the conversation's session, with the id of the
+//! sub-agent's conversation before the call's. Nothing says which launch that
+//! conversation came from, and the order they come in does not either, so a
+//! call goes to a sub-agent only when it can be no other's.
 
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
 use crate::transcript::content_lines;
+
+/// How the turn that launched them ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TurnEnd {
+    Finished,
+    Stopped,
+    Failed,
+}
 
 /// How an update of the conversation's own session goes on.
 #[derive(Debug, PartialEq)]
@@ -22,6 +38,13 @@ pub enum Read {
     Nothing,
     /// A sub-agent's: what `Subagents::conversation` takes instead of it.
     Subagent(Vec<Value>),
+    /// The sub-agent `child`'s own call, for its transcript, once
+    /// `Subagents::conversation` took `first`.
+    Step {
+        child: String,
+        first: Option<Value>,
+        update: Value,
+    },
 }
 
 enum Call {
@@ -35,12 +58,19 @@ enum Call {
 #[derive(Default)]
 pub struct Launches {
     calls: HashMap<String, Call>,
+    /// The sub-agents that work on after their call ended.
+    background: Vec<String>,
+    /// The sub-agents' conversations by id, and whose each is: `None` when
+    /// it could be more than one's. Settled at its first call, for good.
+    conversations: HashMap<String, Option<String>>,
 }
 
 struct Launch {
     name: String,
-    agent: String,
+    agent: Option<String>,
     task: String,
+    /// The call ends when the sub-agent starts.
+    background: bool,
 }
 
 impl Launches {
@@ -55,6 +85,18 @@ impl Launches {
             return Read::Other(update);
         };
         let id = id.to_string();
+        if let Some(child) = self.runs(&id) {
+            // One that had ended works again.
+            let first = (!self.background.contains(&child)).then(|| {
+                self.background.push(child.clone());
+                running(&child)
+            });
+            return Read::Step {
+                child,
+                first,
+                update,
+            };
+        }
         let mut out = Vec::new();
         let (child, whole) = match self.calls.remove(&id) {
             Some(Call::Subagent { child, done }) => {
@@ -77,10 +119,15 @@ impl Launches {
                     return Read::Other(whole);
                 };
                 let child = format!("call:{scope}:{id}");
-                out.push(json!({
-                    "sessionUpdate": "subagent_update", "sessionId": child, "title": launch.name,
-                    "description": launch.agent, "state": {"state": "running"},
-                }));
+                let mut start = running(&child);
+                start["title"] = json!(launch.name);
+                if let Some(agent) = launch.agent {
+                    start["description"] = json!(agent);
+                }
+                out.push(start);
+                if launch.background {
+                    self.background.push(child.clone());
+                }
                 out.push(json!({
                     "sessionUpdate": "session_message", "messageId": format!("{child}:task"),
                     "recipientSessionId": child, "content": [{"type": "text", "text": launch.task}],
@@ -93,6 +140,11 @@ impl Launches {
         if done {
             let text = reply(&whole);
             let failed = status == Some("failed");
+            if !failed && text.is_empty() && self.background.contains(&child) {
+                self.calls.insert(id, Call::Subagent { child, done });
+                return Read::Subagent(out);
+            }
+            self.background.retain(|c| *c != child);
             if !failed && !text.is_empty() {
                 out.push(json!({
                     "sessionUpdate": "session_message", "messageId": format!("{child}:reply"),
@@ -112,28 +164,72 @@ impl Launches {
         Read::Subagent(out)
     }
 
-    /// The turn is over. A call whose input never came shows nothing, and
-    /// when the turn was `cancelled` its sub-agents were stopped with it:
-    /// the updates that say so. The next turn may use the ids of ended calls
-    /// again.
-    pub fn end_turn(&mut self, cancelled: bool) -> Vec<Value> {
-        let mut out = Vec::new();
+    /// The turn is over: the updates that say so of the sub-agents that end
+    /// with it. Those are the ones in the background, and all of them when
+    /// the turn was stopped. A call whose input never came shows nothing.
+    /// The next turn may use the ids of ended calls again.
+    pub fn end_turn(&mut self, end: TurnEnd) -> Vec<Value> {
+        let background = std::mem::take(&mut self.background);
+        let mut out: Vec<Value> = background
+            .iter()
+            .map(|child| match end {
+                TurnEnd::Finished => idle(child, json!({"stopReason": "end_turn"})),
+                TurnEnd::Stopped => idle(child, json!({"stopReason": "cancelled"})),
+                TurnEnd::Failed => update(child, json!({"state": "unknown"})),
+            })
+            .collect();
         self.calls.retain(|_, call| match call {
-            Call::Subagent { child, done: false } => {
-                if cancelled {
+            Call::Subagent { child, done: false } if !background.contains(child) => {
+                if end == TurnEnd::Stopped {
                     out.push(idle(child, json!({"stopReason": "cancelled"})));
                 }
-                !cancelled
+                end != TurnEnd::Stopped
             }
             Call::Subagent { .. } | Call::Held(_) => false,
         });
         out
     }
+
+    /// The sub-agent whose own call `id` is, when that is certain.
+    fn runs(&mut self, id: &str) -> Option<String> {
+        let (conversation, _) = id.split_once(':').filter(|(c, _)| is_uuid(c))?;
+        if let Some(whose) = self.conversations.get(conversation) {
+            return whose.clone();
+        }
+        let taken = |child: &String| {
+            let mut whose = self.conversations.values();
+            whose.any(|w| w.as_ref() == Some(child))
+        };
+        let mut free = self.background.iter().filter(|child| !taken(child));
+        let whose = match (free.next(), free.next()) {
+            (Some(only), None) => Some(only.clone()),
+            _ => None,
+        };
+        self.conversations
+            .insert(conversation.to_string(), whose.clone());
+        whose
+    }
+}
+
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+fn update(child: &str, state: Value) -> Value {
+    json!({"sessionUpdate": "subagent_update", "sessionId": child, "state": state})
+}
+
+fn running(child: &str) -> Value {
+    update(child, json!({"state": "running"}))
 }
 
 fn idle(child: &str, mut state: Value) -> Value {
     state["state"] = json!("idle");
-    json!({"sessionUpdate": "subagent_update", "sessionId": child, "state": state})
+    update(child, state)
 }
 
 /// `first` with what `update` says anew, as one `tool_call`.
@@ -154,16 +250,27 @@ fn said<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The sub-agent a call starts, by the input of the `task` tool OpenCode has
-/// (and the agents made from it, or with Claude Code's own tool).
+/// (and the agents made from it, or with Claude Code's own tool) or of
+/// Antigravity's `invoke_subagent`.
 fn launch(call: &Value) -> Option<Launch> {
     let input = call.get("rawInput")?;
+    if let (Some(agent), Some(task)) = (said(input, "TypeName"), said(input, "Prompt")) {
+        return Some(Launch {
+            name: said(input, "Role").unwrap_or(task).to_string(),
+            // `self`: another of the agent itself.
+            agent: Some(agent.to_string()).filter(|agent| agent != "self"),
+            task: task.to_string(),
+            background: true,
+        });
+    }
     let agent = said(input, "subagent_type")?;
     let task = said(input, "prompt")?;
     let name = said(input, "description").or_else(|| said(call, "title"));
     Some(Launch {
         name: name.unwrap_or(agent).to_string(),
-        agent: agent.to_string(),
+        agent: Some(agent.to_string()),
         task: task.to_string(),
+        background: false,
     })
 }
 
@@ -282,15 +389,106 @@ mod tests {
         );
         // One the agent says nothing more of ends with the stopped turn only.
         read(&mut launches, running("c3"));
-        assert_eq!(launches.end_turn(false), [Value::Null; 0]);
+        assert_eq!(launches.end_turn(TurnEnd::Finished), [Value::Null; 0]);
         assert_eq!(
-            launches.end_turn(true),
+            launches.end_turn(TurnEnd::Stopped),
             [
                 json!({"sessionUpdate": "subagent_update", "sessionId": "call:t1:c3",
                     "state": {"state": "idle", "stopReason": "cancelled"}})
             ]
         );
-        assert_eq!(launches.end_turn(true), [Value::Null; 0]);
+        assert_eq!(launches.end_turn(TurnEnd::Stopped), [Value::Null; 0]);
+    }
+
+    /// What Antigravity 1.6.1 sends for one `invoke_subagent` call.
+    fn invoked(launches: &mut Launches, id: &str, role: &str) -> String {
+        let call = |kind: &str, status: &str| {
+            json!({"sessionUpdate": kind, "toolCallId": id, "name": "invoke_subagent", "status": status,
+                   "kind": "other", "title": "Run invoke_subagent",
+                   "rawInput": {"Prompt": "Count the files.", "Role": role, "TypeName": "self"}})
+        };
+        let child = format!("call:t1:{id}");
+        assert_eq!(
+            read(launches, call("tool_call", "in_progress")),
+            Read::Subagent(vec![
+                json!({"sessionUpdate": "subagent_update", "sessionId": child, "title": role,
+                       "state": {"state": "running"}}),
+                json!({"sessionUpdate": "session_message", "messageId": format!("{child}:task"),
+                       "recipientSessionId": child,
+                       "content": [{"type": "text", "text": "Count the files."}]}),
+            ])
+        );
+        // It only started.
+        let started = read(launches, call("tool_call_update", "completed"));
+        assert_eq!(started, Read::Subagent(vec![]));
+        child
+    }
+
+    const ONE: &str = "2218a73e-49e5-47b4-9d92-fe08d64959f0";
+    const TWO: &str = "037c88c5-0b82-40cc-8ad6-4576aa636d5b";
+
+    fn step(conversation: &str) -> Value {
+        json!({"sessionUpdate": "tool_call", "toolCallId": format!("{conversation}:call_1"),
+               "kind": "execute", "status": "pending", "title": "ls", "rawInput": {"CommandLine": "ls"}})
+    }
+
+    #[test]
+    fn an_antigravity_sub_agent_works_until_the_turn_ends() {
+        let ends = [
+            (
+                TurnEnd::Finished,
+                json!({"state": "idle", "stopReason": "end_turn"}),
+            ),
+            (
+                TurnEnd::Stopped,
+                json!({"state": "idle", "stopReason": "cancelled"}),
+            ),
+            (TurnEnd::Failed, json!({"state": "unknown"})),
+        ];
+        for (end, state) in ends {
+            let mut launches = Launches::default();
+            let child = invoked(&mut launches, "c1", "Count files");
+            assert_eq!(
+                launches.end_turn(end),
+                [json!({"sessionUpdate": "subagent_update", "sessionId": child, "state": state})]
+            );
+            assert_eq!(launches.end_turn(end), [Value::Null; 0]);
+        }
+    }
+
+    #[test]
+    fn a_background_sub_agents_calls_are_its_own_when_they_can_be_no_others() {
+        let mut launches = Launches::default();
+        let own = |child: &str, first: Option<Value>, conversation: &str| Read::Step {
+            child: child.into(),
+            first,
+            update: step(conversation),
+        };
+        // Nothing was launched, and it stays the conversation's.
+        let early = "11111111-0b82-40cc-8ad6-4576aa636d5b";
+        assert_eq!(read(&mut launches, step(early)), Read::Other(step(early)));
+        let one = invoked(&mut launches, "c1", "One");
+        assert_eq!(read(&mut launches, step(early)), Read::Other(step(early)));
+        assert_eq!(read(&mut launches, step(ONE)), own(&one, None, ONE));
+        // The other conversation is the only other sub-agent's.
+        let two = invoked(&mut launches, "c2", "Two");
+        assert_eq!(read(&mut launches, step(TWO)), own(&two, None, TWO));
+        assert_eq!(read(&mut launches, step(ONE)), own(&one, None, ONE));
+        // Given more work in a later turn, it works again until that one ends.
+        launches.end_turn(TurnEnd::Finished);
+        let again = json!({"sessionUpdate": "subagent_update", "sessionId": one, "state": {"state": "running"}});
+        assert_eq!(read(&mut launches, step(ONE)), own(&one, Some(again), ONE));
+        assert_eq!(read(&mut launches, step(ONE)), own(&one, None, ONE));
+        assert_eq!(launches.end_turn(TurnEnd::Finished).len(), 1);
+
+        // Two at once: whose it is cannot be told, now or later.
+        let mut launches = Launches::default();
+        invoked(&mut launches, "c1", "One");
+        invoked(&mut launches, "c2", "Two");
+        assert_eq!(read(&mut launches, step(ONE)), Read::Other(step(ONE)));
+        launches.end_turn(TurnEnd::Finished);
+        invoked(&mut launches, "c3", "Three");
+        assert_eq!(read(&mut launches, step(ONE)), Read::Other(step(ONE)));
     }
 
     #[test]

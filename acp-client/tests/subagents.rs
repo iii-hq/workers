@@ -390,6 +390,93 @@ async fn a_task_call_is_a_child_named_by_its_description() {
     assert!(result(&s, "s1", "c1").is_none());
 }
 
+/// What Antigravity 1.6.1 sends for one `invoke_subagent` call: it ends when
+/// the sub-agent starts.
+fn invoke(id: &str, role: &str) -> [Value; 2] {
+    ["in_progress", "completed"].map(|status| {
+        let kind = match status {
+            "in_progress" => "tool_call",
+            _ => "tool_call_update",
+        };
+        json!({"sessionUpdate": kind, "toolCallId": id, "name": "invoke_subagent", "status": status,
+               "kind": "other", "title": "Run invoke_subagent",
+               "rawInput": {"Prompt": "Count the files.", "Role": role, "TypeName": "self"}})
+    })
+}
+
+/// A sub-agent's own call, on the conversation's session.
+fn own_call(status: &str) -> Value {
+    let kind = match status {
+        "pending" => "tool_call",
+        _ => "tool_call_update",
+    };
+    let mut call = json!({"sessionUpdate": kind, "status": status, "kind": "execute",
+        "toolCallId": "2218a73e-49e5-47b4-9d92-fe08d64959f0:call_1", "name": "run_command",
+        "title": "ls | wc -l", "rawInput": {"CommandLine": "ls | wc -l"}});
+    if status == "completed" {
+        call["rawOutput"] = json!({"output": "3", "exit_code": 0});
+        call["content"] = json!([{"type": "content", "content": {"type": "text", "text": "3"}}]);
+    }
+    call
+}
+
+#[tokio::test]
+async fn an_invoked_sub_agent_works_until_the_turn_ends_with_its_own_calls() {
+    let [start_call, started] = invoke("c1", "Count files");
+    let updates = [
+        start_call,
+        started,
+        msg("Waiting."),
+        own_call("pending"),
+        own_call("completed"),
+        msg("Three."),
+    ];
+    let s = start(json!({"prompts": [{"updates": updates}]}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("call:t1:c1");
+    ended(&s, &id).await;
+
+    let ensured = calls_to(&s, "session::ensure");
+    assert_eq!(ensured.len(), 1, "{ensured:?}");
+    assert_eq!(ensured[0]["title"], "Count files");
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+    let entries = s.host.transcript(&id);
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "Count the files."}])
+    );
+    let own = "2218a73e-49e5-47b4-9d92-fe08d64959f0:call_1";
+    assert_eq!(result_text(&s, &id, own).as_deref(), Some("3"));
+
+    assert_eq!(said(&s, "s1"), "Waiting.Three.");
+    assert!(result(&s, "s1", own).is_none());
+    assert!(result(&s, "s1", "c1").is_none());
+    let card = result_text(&s, "s1", &card_id("call:t1:c1"));
+    assert_eq!(card.as_deref(), Some("The sub-agent finished."));
+}
+
+/// Nothing says which of the two made the call, so it stays in sight in the
+/// conversation and in neither's transcript.
+#[tokio::test]
+async fn a_call_of_one_of_two_invoked_sub_agents_stays_in_the_conversation() {
+    let mut updates = Vec::from(invoke("c1", "One"));
+    updates.extend(invoke("c2", "Two"));
+    updates.extend([own_call("pending"), own_call("completed")]);
+    let s = start(json!({"prompts": [{"updates": updates}]}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let own = "2218a73e-49e5-47b4-9d92-fe08d64959f0:call_1";
+    assert_eq!(result_text(&s, "s1", own).as_deref(), Some("3"));
+    assert_eq!(cards(&s, "s1").len(), 2);
+    for call in ["call:t1:c1", "call:t1:c2"] {
+        let id = child(call);
+        ended(&s, &id).await;
+        assert_eq!(statuses(&s, &id), [working(), done()]);
+        assert!(result(&s, &id, own).is_none());
+    }
+}
+
 /// Nothing tells how the call a stop cut off ended, and the agent runs on.
 #[tokio::test]
 async fn a_stopped_turn_stops_the_child_of_its_call() {
