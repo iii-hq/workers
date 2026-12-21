@@ -220,6 +220,8 @@ A card here is what `"auto_allow": false` does: a card during a turn; between tu
 
 **Warning:** this is not a sandbox. The kind and the paths are what the agent says about its own tool call, the same a card would show, and the worker cannot check that the tool does only that. The agent's own permission rules and its sandbox stay the real limit. Reads outside the chat's folder are allowed with no card. Inside the folder only `.git` is kept back: an agent may change, with no card, a file that runs later, such as a script, a build file or an editor task, and its own settings file in the project. An agent whose requests carry no kind or no path gets a card for each change, so for it `"edits"` works as `false`. pi's requests, which only the extension in [pi](#pi) makes, have the kind `other` and no path.
 
+**Only what the agent asks about.** The worker decides on the requests an agent sends, and an agent set to ask for nothing sends none: it then runs the same at `"edits"` as at `true`. OpenCode asks only for what its own settings mark `ask` (its `permission` key, such as `{"edit": "ask", "bash": "ask"}`), and Codex asks in its modes `read-only` and `workspace-write`, not in its default one, where it reviews its own tool calls. Set that in the agent's settings, or as the entry's `mode`: a mode picked in a chat makes that chat ask for everything. Seen with OpenCode 2.4 and Codex's adapter 2.13 on ACP version 1: a file change comes with the kind `edit` and the file in `locations` (OpenCode adds a diff), a command with the kind `execute`.
+
 ### Options in a chat
 
 A person can pick an agent's mode and its other options for one chat. The ADE calls four internal functions of each agent, which never start it:
