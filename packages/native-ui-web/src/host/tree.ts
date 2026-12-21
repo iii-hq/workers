@@ -24,6 +24,9 @@ import {
 
 const TEXT_FIELD = typesByName.get('TextField')!.tag
 const LIST = typesByName.get('List')!.tag
+/** Catalogue 5: a DataGrid's rows come as a List's items do, by listSplice. */
+const DATA_GRID = typesByName.get('DataGrid')?.tag
+const holdsItems = (type: number) => type === LIST || type === DATA_GRID
 
 export interface HostNode {
   readonly id: number
@@ -104,7 +107,7 @@ export class HostTree {
           n.text = ''
           n.count = 0
         }
-        if (type === LIST) n.items = []
+        if (holdsItems(type)) n.items = []
         this.nodes.set(id, n)
         this.touched.add(id)
         this.changed.add(id)
@@ -234,8 +237,8 @@ export class HostTree {
         const [, id, start, deleteCount, items] = e as [number, number, number, number, Json]
         const n = this.node(id, 'listSplice')
         if (!n) return
-        if (n.type !== LIST || !n.items) {
-          this.violation(`listSplice: node ${id} is not a List`)
+        if (!holdsItems(n.type) || !n.items) {
+          this.violation(`listSplice: node ${id} is not a List or a DataGrid`)
           return
         }
         if (!Array.isArray(items)) {
@@ -254,9 +257,10 @@ export class HostTree {
         const next = n.items.slice()
         next.splice(start, deleteCount, ...(items as JsonObjectItem[]))
         n.items = next
-        const keyField = (n.props.get(16) as string | undefined) ?? 'key'
+        // A List names its key field (prop 16); a DataGrid's rows are {key, cells}.
+        const keyField = n.type === LIST ? ((n.props.get(16) as string | undefined) ?? 'key') : 'key'
         const keys = next.map((it) => it[keyField])
-        if (new Set(keys).size !== keys.length) this.violation(`listSplice: duplicate keys in List ${id}`)
+        if (new Set(keys).size !== keys.length) this.violation(`listSplice: duplicate keys in node ${id}`)
         this.bump(n)
         return
       }
@@ -420,7 +424,7 @@ export class HostTree {
         if (id !== null) this.apply([3, n.id, slot.slot, this.slot(n, slot.slot).length, id])
       }
     }
-    if (n.type === LIST && view.items) n.items = view.items.map((it) => ({ ...it }))
+    if (holdsItems(n.type) && view.items) n.items = view.items.map((it) => ({ ...it }))
     return n.id
   }
 

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
+use crate::options::{OptionsGet, OptionsReset, OptionsSet};
 use crate::permission::AnswerRequest;
 use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
@@ -206,10 +207,10 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             // Names no agent, so a rename keeps it registered.
             "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs.".to_string(),
             serde_json::to_value(schemars::schema_for!(ReleaseRequest)).expect("a schema serializes"),
-            handler(manager, &entry.key, |m, _, input| async move {
+            handler(manager, &entry.key, |m, key, input| async move {
                 let request: ReleaseRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not a release request: {e}"))?;
-                Ok(json!(m.release(request).await?))
+                Ok(json!(m.release(&key, request).await?))
             }),
         ),
         wanted(
@@ -238,6 +239,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         ),
         task(manager, entry),
     ]);
+    functions.extend(options_functions(manager, entry));
     // Only ACP v2 lets a message reach the agent while it works.
     if entry.protocol == 2 {
         functions.extend([wanted(
@@ -253,6 +255,57 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         )]);
     }
     functions
+}
+
+/// The view the options functions answer.
+const VIEW: &str = "{rev, options: [{id, name, description?, type: select | boolean, permission, value, values?: [{value, name, description?}]}], chosen, asks, auto_allow}";
+
+/// The mode and other options a person picks for one chat.
+fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
+    // Name no agent, so a rename keeps them registered.
+    WantedSet::from([
+        wanted(
+            entry,
+            "options::get",
+            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says."),
+            serde_json::to_value(schemars::schema_for!(OptionsGet)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: OptionsGet = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an options request: {e}"))?;
+                m.options_get(&key, request).await
+            }),
+        ),
+        wanted(
+            entry,
+            "options::set",
+            "Pick a value of one of this ACP agent's options for one chat; picking a mode makes the chat ask before each permission request. Answers the view once stored; the agent takes it with the next message.".to_string(),
+            serde_json::to_value(schemars::schema_for!(OptionsSet)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: OptionsSet = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an options request: {e}"))?;
+                m.options_set(&key, request).await
+            }),
+        ),
+        wanted(
+            entry,
+            "options::reset",
+            "Put one chat's options back to the settings' defaults: auto_allow decides again. Answers the view.".to_string(),
+            serde_json::to_value(schemars::schema_for!(OptionsReset)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: OptionsReset = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an options request: {e}"))?;
+                m.options_reset(&key, request).await
+            }),
+        ),
+        wanted(
+            entry,
+            "options::on-changed",
+            "Called by acp-client, for windows to observe, when a chat's options changed: {session_id, ...view}. Does nothing.".to_string(),
+            // Windows filter on it.
+            json!({"type": "object", "required": ["session_id"], "properties": {"session_id": {"type": "string"}}}),
+            handler(manager, &entry.key, |_, _, _| async move { Ok(json!({})) }),
+        ),
+    ])
 }
 
 /// `<ns>::task`, for agents to list and call: not internal.

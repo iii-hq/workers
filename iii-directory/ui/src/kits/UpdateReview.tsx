@@ -18,6 +18,7 @@ import {
   type ChangeItem,
   type Choices,
   changeCount,
+  copyFolders,
   decisionsPayload,
   effectiveDecision,
   ownerLabel,
@@ -261,10 +262,10 @@ function stateFor(item: ChangeItem, plan: Plan, choices: Choices): { label: stri
   return { label: f.change === 'added' ? 'new' : 'changed', tone: 'quiet' }
 }
 
-function itemLabel(item: ChangeItem): string {
+function itemLabel(item: ChangeItem, plan: Plan): string {
   if (item.type === 'permissions') return 'grants'
   if (item.type === 'worker') return item.worker.name
-  return item.file.kind === 'agent' ? item.file.id : skillLabel(item.file)
+  return item.file.kind === 'agent' ? item.file.id : skillLabel(item.file, copyFolders(plan))
 }
 
 function ChangeRow({
@@ -297,7 +298,7 @@ function ChangeRow({
         <span className="dir-ui-kit-sign" data-sign={s.kind}>
           {s.glyph}
         </span>
-        <span className="dir-ui-kit-pr-row-label">{itemLabel(item)}</span>
+        <span className="dir-ui-kit-pr-row-label">{itemLabel(item, plan)}</span>
         <span className="dir-ui-kit-pr-row-state" data-tone={state.tone}>
           {state.label}
         </span>
@@ -306,7 +307,9 @@ function ChangeRow({
         type="button"
         className="dir-ui-kit-pr-tick"
         aria-pressed={reviewed}
-        aria-label={reviewed ? `Mark ${itemLabel(item)} as not reviewed` : `Mark ${itemLabel(item)} as reviewed`}
+        aria-label={
+          reviewed ? `Mark ${itemLabel(item, plan)} as not reviewed` : `Mark ${itemLabel(item, plan)} as reviewed`
+        }
         title={reviewed ? 'Reviewed' : 'Mark as reviewed'}
         onClick={onToggleReviewed}
       >

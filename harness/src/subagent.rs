@@ -700,6 +700,7 @@ async fn seed_child(
         AgentMessage::User(user) => ContentBlock::join_text(&user.content),
         _ => String::new(),
     };
+    let display = display.or_else(|| named_by_task(&task_text));
     let (seeded_contracts, seeded_digests) = seed_contracts(
         deps,
         child_contract_ids(
@@ -1229,6 +1230,9 @@ fn merged_display(
     }
 }
 
+/// The most characters of a sub-agent's display name.
+pub(crate) const DISPLAY_NAME_CHARS: usize = 48;
+
 pub(crate) fn normalize_display(
     display: Option<&SubagentDisplay>,
 ) -> Result<Option<SubagentDisplay>, HarnessError> {
@@ -1244,12 +1248,40 @@ pub(crate) fn normalize_display(
     // Display-only, like the colour: a long name is cut, not refused. A
     // refused spawn cost live orchestrators a step per lead whose
     // `<KEY> · <title>` ran past the cap.
-    let name: String = name.chars().take(48).collect();
+    let name: String = name.chars().take(DISPLAY_NAME_CHARS).collect();
     Ok(Some(SubagentDisplay {
         name: name.trim_end().to_string(),
         icon: display.icon,
         color: display.color,
     }))
+}
+
+/// The name of a child its caller did not name: the start of its task's first
+/// line, so no sub-agent is listed without one. `None` for a task with no
+/// words (a picture alone).
+pub(crate) fn named_by_task(task: &str) -> Option<SubagentDisplay> {
+    let markdown = |c: char| c.is_whitespace() || matches!(c, '#' | '*' | '-' | '>' | '`' | '_');
+    let line = task
+        .lines()
+        .map(|line| line.trim_matches(markdown))
+        .find(|line| !line.is_empty())?;
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = if line.chars().count() <= DISPLAY_NAME_CHARS {
+        line
+    } else {
+        let cut: String = line.chars().take(DISPLAY_NAME_CHARS).collect();
+        // At a word, unless that leaves too little of a long one.
+        let name = match cut.rfind(' ').filter(|at| *at >= cut.len() / 2) {
+            Some(at) => cut[..at].to_string(),
+            None => cut.chars().take(DISPLAY_NAME_CHARS - 1).collect(),
+        };
+        format!("{name}…")
+    };
+    Some(SubagentDisplay {
+        name,
+        icon: None,
+        color: None,
+    })
 }
 
 /// The `model` key of a child's session metadata: the model the child runs
@@ -1832,6 +1864,23 @@ mod tests {
         let spaced = format!("{} tail", "a".repeat(47));
         let cut = normalize_display(Some(&display(&spaced))).unwrap().unwrap();
         assert_eq!(cut.name, "a".repeat(47));
+    }
+
+    #[test]
+    fn a_child_nobody_named_is_named_by_the_start_of_its_task() {
+        let name = |task: &str| named_by_task(task).map(|d| d.name);
+        assert_eq!(
+            name("\n## Count the files\n\nThen answer."),
+            Some("Count the files".into())
+        );
+        let long = "Review the acp-client worker for places where a sub-agent is lost";
+        assert_eq!(
+            name(long).as_deref(),
+            Some("Review the acp-client worker for places where a…")
+        );
+        let unbroken = name(&"é".repeat(60)).unwrap();
+        assert_eq!(unbroken.chars().count(), 48);
+        assert_eq!(name(" \n---\n"), None);
     }
 
     #[test]

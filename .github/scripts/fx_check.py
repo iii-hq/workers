@@ -254,26 +254,32 @@ def stub_console_ui(folder: Path) -> list[Path]:
     """The assets of a console UI (crates/console-ui) that a Rust build embeds: with
     SKIP_UI_BUILD=1 the build takes them as they are, so empty files stand in for
     the ones that are not there, as in harness-integration. The scan skips `dist`:
-    no `source` key changes. The files that it made."""
+    no `source` key changes. The files that it made.
+
+    The assets of each other frontend of the build (`ensure_built(&Frontend {
+    dir, assets, .. })`, as a native app in `native-ui/`) get a stand-in too. It is
+    not empty: the worker refuses an empty bundle at start, and reads a `.json`
+    asset (the widget declarations) as a JSON array."""
     build = folder / "build.rs"
     text = build.read_text() if build.is_file() else ""
+    wanted: list[tuple[Path, str]] = []
     call = re.search(r"ensure_console_ui\(\s*&\[([^\]]*)\]", text)
-    made = []
     for asset in re.findall(r'"([^"]+)"', call.group(1) if call else ""):
-        path = folder / "ui" / asset
+        wanted.append((folder / "ui" / asset, ""))
+    for body in re.findall(r"ensure_built\(\s*&(?:ui_build::)?Frontend\s*\{([^}]*)\}", text):
+        directory = re.search(r'\bdir:\s*"([^"]+)"', body)
+        assets = re.search(r"\bassets:\s*&\[([^\]]*)\]", body)
+        if not (directory and assets):
+            continue
+        for asset in re.findall(r'"([^"]+)"', assets.group(1)):
+            stand_in = "[]\n" if asset.endswith(".json") else "/* fx check: a stand-in */\n"
+            wanted.append((folder / directory.group(1) / asset, stand_in))
+    made = []
+    for path, stand_in in wanted:
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
+            path.write_text(stand_in)
             made.append(path)
-    # A native app (`ensure_built(&Frontend { dir: "native-ui", assets: ..})`): its
-    # bundle must not be empty, or the worker stops at start.
-    for frontend in re.finditer(r'dir:\s*"([^"]+)",\s*assets:\s*&\[([^\]]*)\]', text):
-        for asset in re.findall(r'"([^"]+)"', frontend.group(2)):
-            path = folder / frontend.group(1) / asset
-            if not path.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("[]\n" if path.suffix == ".json" else "/* stub for fx::check */\n")
-                made.append(path)
     return made
 
 

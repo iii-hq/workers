@@ -38,6 +38,20 @@ describe('the VM sandbox', () => {
     expect(h.prop('ticks', 'text')).toBe('micro,i,i,t50@50,t100@100')
   })
 
+  it("gives Date the fake clock when the test says what time it is, else this machine's", async () => {
+    const now = Date.UTC(2026, 11, 18, 14, 26)
+    const h = await mounted('sandbox', { now })
+    await h.tick(1500)
+    await h.press('date')
+    expect(h.prop('ticks', 'text')).toBe(
+      `${now + 1500},2026-12-18T14:26:01.500Z,2,1970-01-01T00:00:00.000Z,true,string,1000`,
+    )
+    const real = await mounted('sandbox')
+    const before = Date.now()
+    await real.press('date')
+    expect(Number(String(real.prop('ticks', 'text')).split(',')[0])).toBeGreaterThanOrEqual(before)
+  })
+
   it('stops a script that passes the step deadline', async () => {
     const h = await mounted('sandbox', { stepBudgetMs: 50 })
     await expect(h.press('spin')).rejects.toBeInstanceOf(VmFailure)
