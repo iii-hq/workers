@@ -264,6 +264,7 @@ impl Bus for Wire {
                 };
             }
             if id == crate::fire::FUNCTION_INFO_FN {
+                lock(&world.calls).push(call.clone());
                 let asked = call.payload["function_id"].as_str().unwrap_or_default();
                 return match lock(&world.targets).contains_key(asked) {
                     true => Ok(json!({ "function_id": asked })),

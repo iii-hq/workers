@@ -167,10 +167,9 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// As it stands at `now`: what a clock that was ahead wrote counts from
-    /// now on.
-    fn put_right(mut self, now: DateTime<Utc>) -> Self {
-        let (at, latest) = clock_limits(now);
+    /// As it stands: what a clock that was ahead wrote counts from now on.
+    fn put_right(mut self) -> Self {
+        let (at, latest) = clock_limits();
         if let Some(definition) = self.definition.put_right(at, latest) {
             self.definition = Arc::new(definition);
         }
@@ -261,6 +260,9 @@ struct Entry {
     turn: tokio::sync::Mutex<()>,
     /// Scheduled times on their way to be claimed: not missed yet.
     due: Mutex<BTreeSet<i64>>,
+    /// Up to when a run that waits for its turn makes up for what passed. One
+    /// such run at a time: what passes meanwhile is made up for by it too.
+    late: Mutex<Option<DateTime<Utc>>>,
     /// Up to when the timer handed its fires on. The one that takes over from
     /// it goes on from there: a fire right now is neither lost nor run twice.
     handed: Mutex<Option<DateTime<Utc>>>,
@@ -287,6 +289,7 @@ impl Entry {
             alive: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             due: Mutex::default(),
+            late: Mutex::default(),
             handed: Mutex::default(),
             deleting: AtomicBool::new(false),
             deleted: AtomicBool::new(false),
@@ -319,7 +322,7 @@ impl Entry {
         // the schedule before, and are told as such.
         let log = self.log();
         let definition = self.definition();
-        Kept { definition, log }.put_right(Utc::now())
+        Kept { definition, log }.put_right()
     }
 
     /// Takes the log State has. After a crash it may have come back to one of
@@ -348,6 +351,23 @@ impl Entry {
         }
         *handed = Some(at);
         Some(Due::new(self, at.timestamp_millis()))
+    }
+
+    /// The fires up to `until` that were not dealt with. One on its way to be
+    /// claimed is not missed.
+    fn passed(&self, definition: &Definition, log: &Log, until: DateTime<Utc>) -> Option<Gap> {
+        let first_due = lock(&self.due).first().copied();
+        let until = first_due.map_or(until, |due| until.min(instant(due - 1)));
+        gap(definition, log, until)
+    }
+
+    /// The fire that a late run is made for, now that it has its turn: the
+    /// last one that passed and nobody dealt with since.
+    fn late_due(self: &Arc<Self>) -> Option<Due> {
+        let mut late = lock(&self.late);
+        let until = late.take()?;
+        let passed = self.passed(&self.definition(), &self.log(), until)?;
+        Some(Due::new(self, passed.last))
     }
 
     fn stop(&self) {
@@ -407,9 +427,10 @@ fn since(definition: &Definition, log: &Log) -> i64 {
         .max(definition.armed_at)
 }
 
-/// `now`, and the latest instant that a clock put right a little may have
-/// written before it.
-fn clock_limits(now: DateTime<Utc>) -> (i64, i64) {
+/// What the clock says now, and the latest instant that it may have written
+/// before it was put right a little.
+fn clock_limits() -> (i64, i64) {
+    let now = Utc::now();
     let latest = now + CLOCK_SLACK;
     (now.timestamp_millis(), latest.timestamp_millis())
 }
@@ -1004,22 +1025,25 @@ impl Keeper {
 
     /// [`Self::make_up`] in a task of its own: the timer that asks for it can
     /// be stopped at any point, a claim cannot.
-    async fn make_up_to(self: &Arc<Self>, entry: &Arc<Entry>, now: DateTime<Utc>) {
+    async fn make_up_to(self: &Arc<Self>, entry: &Arc<Entry>, until: DateTime<Utc>) {
         let keeper = self.clone();
         let entry = entry.clone();
-        let _ = tokio::spawn(async move { keeper.make_up(&entry, now).await }).await;
+        let _ = tokio::spawn(async move { keeper.make_up(&entry, until).await }).await;
     }
 
-    /// Deals with the time until `now` this schedule was not kept: a run
-    /// nobody waits for any more was interrupted, and the fires that passed
-    /// were missed, or run once.
-    async fn make_up(self: &Arc<Self>, entry: &Arc<Entry>, now: DateTime<Utc>) {
-        let (at, latest) = clock_limits(now);
-        if entry.definition().put_right(at, latest).is_some() {
+    /// Deals with the time this schedule was not kept, up to `until`, which
+    /// may be long ago: a run nobody waits for any more was interrupted, and
+    /// the fires that passed were missed, or run once.
+    async fn make_up(self: &Arc<Self>, entry: &Arc<Entry>, until: DateTime<Utc>) {
+        let put_right = || {
+            let (at, latest) = clock_limits();
+            entry.definition().put_right(at, latest)
+        };
+        if put_right().is_some() {
             let _one_at_a_time = entry.editing.lock().await;
             let _no_claim = entry.logging.lock().await;
             let stored = Entry::read(&entry.definition, |held| held.stored.clone());
-            if let Some(definition) = entry.definition().put_right(at, latest) {
+            if let Some(definition) = put_right() {
                 Entry::write(&entry.definition, definition, stored);
             }
         }
@@ -1027,6 +1051,7 @@ impl Keeper {
             .write_log(entry, on_disk, |definition, log| {
                 let alive = lock(&entry.alive);
                 let mut next = Cow::Borrowed(log);
+                let (at, latest) = clock_limits();
                 if let Some(log) = next.put_right(at, latest) {
                     next = Cow::Owned(log);
                 }
@@ -1034,7 +1059,7 @@ impl Keeper {
                 {
                     next = Cow::Owned(log);
                 }
-                if let Some(log) = past_skip(definition, &next, now) {
+                if let Some(log) = past_skip(definition, &next, until) {
                     next = Cow::Owned(log);
                 }
                 match next {
@@ -1050,24 +1075,24 @@ impl Keeper {
         if !definition.enabled {
             return;
         }
-        // Fires on their way to be claimed are not missed.
-        let now = lock(&entry.due)
-            .first()
-            .map_or(now, |due| now.min(instant(due - 1)));
-        let Some(passed) = gap(&definition, &entry.log(), now) else {
+        if entry.passed(&definition, &entry.log(), until).is_none() {
             return;
-        };
+        }
         if definition.missed == Missed::RunOnce && !definition.is_past_its_end(now_ms()) {
+            if lock(&entry.late).replace(until).is_some() {
+                return;
+            }
             let keeper = self.clone();
             let entry = entry.clone();
-            let due = Due::new(&entry, passed.last);
             tokio::spawn(async move {
                 let patience = keeper.patience.grace.to_std().unwrap_or_default();
                 target_is_there(keeper.bus.as_ref(), &definition, patience).await;
                 let _turn = entry.turn.lock().await;
+                let Some(due) = entry.late_due() else {
+                    return;
+                };
                 let give_up = Utc::now() + keeper.patience.grace;
-                let cause = Cause::Late(passed.last);
-                keeper.run(&entry, cause, give_up, due).await;
+                keeper.run(&entry, Cause::Late(due.at), give_up, due).await;
             });
             return;
         }
@@ -1075,7 +1100,7 @@ impl Keeper {
         // Not written: it is found missing again when State is back.
         let _ = self
             .write_log(entry, on_disk, |definition, log| {
-                let passed = gap(definition, log, now)?;
+                let passed = entry.passed(definition, log, until)?;
                 entry
                     .expects(definition, log, passed.last)
                     .then(|| log.missed(passed, &id))?

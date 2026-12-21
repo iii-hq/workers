@@ -545,3 +545,163 @@ async fn a_late_run_is_not_made_once_nobody_wants_it() {
     assert!(world.calls_of(SYNC).is_empty());
     keeper.shutdown();
 }
+
+/// Every hour, at a minute that is not about to come or just gone.
+fn hourly_away_from_now() -> String {
+    let minute = (chrono::Timelike::minute(&Utc::now()) + 30) % 60;
+    format!("0 {minute} * * * *")
+}
+
+/// Every day, at the time it was `ago`.
+fn daily_since(ago: TimeDelta) -> String {
+    (Utc::now() - ago).format("%-S %-M %-H * * *").to_string()
+}
+
+/// What a change made hours after the last fire makes of the time in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_long_after_the_last_fire_starts_from_now() {
+    let hours = |hours: i64| TimeDelta::hours(hours);
+    let yearly = || wanted("0 0 0 1 1 *");
+    let hourly = || wanted(&hourly_away_from_now());
+    let at = |expression: String| Wanted {
+        expression: Some(expression),
+        ..Wanted::default()
+    };
+    let on = || Wanted {
+        enabled: Some(true),
+        ..Wanted::default()
+    };
+    let paused = Wanted {
+        enabled: Some(false),
+        ..hourly()
+    };
+    let after_three = Wanted {
+        max_fires: Some(Some(3)),
+        ..hourly()
+    };
+    let more = Wanted {
+        max_fires: Some(Some(10)),
+        ..Wanted::default()
+    };
+    let last = (Utc::now() - hours(6)).timestamp_millis();
+    let until_then = Wanted {
+        expires_at: Some(Some(last + 1)),
+        ..hourly()
+    };
+    let no_end = Wanted {
+        expires_at: Some(None),
+        ..Wanted::default()
+    };
+    let changes = [
+        ("a time of hours ago", yearly(), at(daily_since(hours(5)))),
+        (
+            "a time of a moment ago",
+            yearly(),
+            at(daily_since(TimeDelta::seconds(20))),
+        ),
+        ("a resume", paused, on()),
+        ("more runs", after_three, more),
+        ("a later end", until_then, no_end),
+    ];
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let ran = || Log {
+        last_scheduled_at: Some(last),
+        fired: 3,
+        ..Log::default()
+    };
+    let mut made = Vec::new();
+    for missed in [Missed::Skip, Missed::RunOnce] {
+        for (what, before, change) in &changes {
+            let before = Wanted {
+                missed: Some(missed),
+                ..before.clone()
+            };
+            let id = left_behind(&world, before, hours(7), Some(ran()));
+            made.push((format!("{what}, {missed:?}"), id, change.clone()));
+        }
+    }
+    let keeper = start(&world).await;
+    let mut changed = Vec::new();
+    for (what, id, change) in made {
+        // As its timer has it hours after a fire, which is when it was last
+        // started or handed one on.
+        *lock(&keeper.entry(&id).unwrap().handed) = Some(Utc::now() - hours(6));
+        let from = now_ms();
+        match change.enabled {
+            Some(true) => keeper.resume(&id, None).await.unwrap(),
+            _ => keeper.update(&id, None, change).await.unwrap(),
+        };
+        changed.push((what, id, from));
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let wrong: Vec<_> = changed
+        .iter()
+        .filter_map(|(what, id, from)| {
+            let kept = keeper.get(id).unwrap();
+            let armed = kept.definition.armed_at >= *from;
+            let quiet = kept.log.runs.is_empty() && kept.log.totals.missed == 0;
+            let ahead = next_of(&keeper, id).is_some_and(|next| next > *from);
+            (!(armed && quiet && ahead)).then(|| (what, armed, kept.log.runs.clone()))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(world.calls_of(SYNC).len(), 0);
+    keeper.shutdown();
+}
+
+/// However often its time is kept anew while the run waits for its target.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_outage_is_made_up_for_once() {
+    let world = World::new();
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..wanted(&hourly_away_from_now())
+    };
+    let id = left_behind(&world, once, TimeDelta::hours(5), None);
+    let keeper = start(&world).await;
+    let looks = || world.calls_of(crate::fire::FUNCTION_INFO_FN).len();
+    until("it waits for its target", || looks() == 1).await;
+    for name in ["Sync", "Sync all"] {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let renamed = Wanted {
+            name: Some(name.to_string()),
+            ..Wanted::default()
+        };
+        keeper.update(&id, None, renamed).await.unwrap();
+    }
+    keeper.lost.notify_one();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Back right after the first one looked: another would find it first.
+    let before = looks();
+    until("it looks again", || looks() > before).await;
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    until("it ran", || log(&keeper, &id).totals.ok >= 1).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(world.calls_of(SYNC).len(), 1);
+    let totals = &log(&keeper, &id).totals;
+    assert_eq!((totals.ok, totals.missed), (1, 4));
+    keeper.shutdown();
+}
+
+/// The computer sleeps again before the late run has its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_makes_up_also_for_what_passed_while_it_waited() {
+    let world = World::new();
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..wanted(&hourly_away_from_now())
+    };
+    let id = left_behind(&world, once, TimeDelta::hours(5), None);
+    let keeper = start(&world).await;
+    let entry = keeper.entry(&id).unwrap();
+    until("it waits for its target", || lock(&entry.late).is_some()).await;
+    let later = Utc::now() + TimeDelta::hours(2);
+    keeper.make_up_to(&entry, later).await;
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    until("it ran", || log(&keeper, &id).totals.ok >= 1).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(world.calls_of(SYNC).len(), 1);
+    assert_eq!(log(&keeper, &id).totals.missed, 6);
+    keeper.shutdown();
+}
