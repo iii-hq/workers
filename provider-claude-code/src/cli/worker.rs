@@ -187,6 +187,8 @@ impl Worker {
             s.steers = saved.steers;
             s.background = saved.background;
             s.background.restore(now_ms());
+            s.in_use = saved.in_use;
+            s.switch_to = saved.switch_to;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -336,6 +338,8 @@ impl Worker {
                 delegated: s.delegated,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
+                in_use: s.in_use.clone(),
+                switch_to: s.switch_to.clone(),
             });
         }
         SavedState { sessions }
@@ -493,6 +497,15 @@ impl Worker {
             loop {
                 tick.tick().await;
                 me.terminal_tick().await;
+            }
+        });
+        // The account in use, written again where a write failed (D400).
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                me.in_use_tick();
             }
         });
         // The background shells' and monitors' files (H26).
@@ -695,8 +708,13 @@ impl Worker {
         }
 
         self.resume_turns().await;
+        // A "Switch now" the last run stopped Claude Code for, and the
+        // account in use of the conversations still running (D390).
+        self.finish_switches().await;
         self.resumed.send_replace(true);
         self.spawn_loops();
+        let me = self.clone();
+        tokio::spawn(async move { me.in_use_after_boot().await });
         settings?;
         tracing::info!(claude = %config.claude_bin.display(), "the Claude Code harness is ready");
         Ok(())
@@ -911,6 +929,48 @@ fn register(worker: &Arc<Worker>) {
 
     register_background(worker);
     register_permissions(worker);
+    register_accounts(worker);
+}
+
+/// `claude-code::accounts::*` (harness-hub D393, D394): what the harness's
+/// "Switch now" and `set_default { now }` ask of this worker. Internal, and
+/// denied to agents with the rest of `claude-code::*`.
+fn register_accounts(worker: &Arc<Worker>) {
+    let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::SWITCH_NOW_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::SwitchNowRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a switch-now request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.switch_now(request).await.map_err(|e| e.into_error())
+                }
+            }),
+            surface::SWITCH_NOW_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::STOP_HOLDERS_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::StopHoldersRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a stop-holders request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.stop_holders(request).await.map_err(|e| e.into_error())
+                }
+            }),
+            surface::STOP_HOLDERS_ID,
+        )
+        .metadata(internal()),
+    );
 }
 
 /// `claude-code::background::*` (H26): the conversations' background shells

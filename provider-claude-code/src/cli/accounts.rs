@@ -963,6 +963,8 @@ mod tests {
     use crate::cli::worker::tests_support::{calls, record_calls};
     use hyper::header::HeaderValue;
 
+    mod moves;
+
     #[test]
     fn a_turn_names_its_account_and_whether_it_is_the_global_one() {
         let pinned =

@@ -1018,6 +1018,23 @@ pub fn notifications(text: &str) -> Vec<Notification> {
         .collect()
 }
 
+/// Whether `text` holds only the notes Claude Code writes as it resumes a
+/// session whose last process ended with tasks left (a stop, a restart, a
+/// move to another account): "Background shell command didn't finish
+/// before the previous session ended", "Background agent "…" was
+/// restarted after the previous session ended". Measured on 2.1.348 and
+/// 2.1.353: they start no turn, and the model reads them with its next
+/// message, so they open no Chat turn either (D402).
+pub fn left_by_a_restart(text: &str) -> bool {
+    let found = notifications(text);
+    !found.is_empty()
+        && found.iter().all(|n| {
+            n.summary
+                .as_deref()
+                .is_some_and(|s| s.contains("the previous session ended"))
+        })
+}
+
 /// The exit code a notification's summary names (`… (exit code 1)`,
 /// `… failed with exit code 144`, `… failed (exit 144)`).
 pub fn summary_exit_code(summary: &str) -> Option<i64> {
@@ -1085,6 +1102,16 @@ impl Tracker {
     /// the ones running.
     pub fn busy(&self) -> bool {
         self.items.iter().any(|i| i.state.is_live())
+    }
+
+    /// The shells and monitors that still run, as the Chat names them
+    /// (a restart ends them: its notice says which, D392).
+    pub fn live_labels(&self) -> Vec<(Kind, String)> {
+        self.items
+            .iter()
+            .filter(|i| i.state.is_live())
+            .map(|i| (i.kind, i.label()))
+            .collect()
     }
 
     fn item_mut(&mut self, id: &str) -> Option<&mut Item> {

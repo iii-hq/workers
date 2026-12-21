@@ -40,6 +40,9 @@ const HARNESS_WAIT_MS: u64 = 30_000;
 const HARNESS_POLL_MS: u64 = 500;
 /// The idempotency key of a wake's send (and its marker in `Sess::external`).
 const WAKE_PREFIX: &str = "cc_wake_";
+/// How long after Claude Code's sign-in error a wake's turn ends (D396):
+/// a last line of it may still come.
+const WAKE_FAILURE_END_MS: u64 = if cfg!(test) { 300 } else { 1_500 };
 
 /// Whom a launch is for ([`Worker::ensure_claude_for`]), whose `want` it
 /// starts Claude Code with.
@@ -262,17 +265,23 @@ impl Worker {
         // on its sign-in asks only under the launch's lock, within its wait
         // (below), never for tmux's ordinary 15 seconds before it: the
         // worker's own folder until then.
+        // The pinned account whose folder that is: the account in use once
+        // Claude Code starts there (D390, `in_use.rs`).
+        let mut on_account: Option<String> = None;
         let mut wanted = if restart.is_some() {
             None
         } else {
             let (folder_now, ended) = self
-                .watching_stop(id, asking.as_deref(), self.account_folder(id))
+                .watching_stop(id, asking.as_deref(), self.account_place(id))
                 .await;
             if ended {
                 return Err(EnsureError::Stopped);
             }
             match folder_now {
-                Ok(wanted) => wanted,
+                Ok((wanted, account)) => {
+                    on_account = account;
+                    wanted
+                }
                 // Stopped while tmux was asked: it ends cancelled, on nothing.
                 Err(_) if asking.as_deref().is_some_and(|t| self.turn_stopping(id, t)) => {
                     return Err(EnsureError::Stopped);
@@ -344,6 +353,7 @@ impl Worker {
                 Ok(place) => {
                     if pinned.is_some() {
                         wanted = crate::cli::folder::sign_in_folder(&place.home);
+                        on_account = wanted.as_ref().map(|_| place.account.clone());
                     }
                     // The worker's own folder, or the account's when it is
                     // the same one.
@@ -520,6 +530,8 @@ impl Worker {
         // Listed idle, but its terminal showed nothing the last look could
         // read.
         let mut unread = false;
+        // What holds the restart, for the words of a move that waits.
+        let mut holds = crate::cli::in_use::Holds::Unknown;
         // A Stop while a restart on its sign-in looks (its daemon asked, its
         // terminal read) ends the turn at once.
         let (busy, ended) = self
@@ -619,6 +631,15 @@ impl Worker {
                     }
                     break true;
                 }
+                holds = if subagents > 0 {
+                    crate::cli::in_use::Holds::SubAgents(subagents)
+                } else if look.only_waits {
+                    crate::cli::in_use::Holds::Asking
+                } else if look.listed {
+                    crate::cli::in_use::Holds::Answer
+                } else {
+                    crate::cli::in_use::Holds::Unknown
+                };
                 break subagents > 0
                     || (look.busy && !self.held_by_account_question(id, bg_id).await);
             },
@@ -655,17 +676,24 @@ impl Worker {
                 skip_changes = !fits_skip, mode_resets = !fits_mode, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
-            // Said once in the Chat, until the restart happens.
-            if self.with(id, |s| !std::mem::replace(&mut s.restart_held_told, true)) == Some(true) {
-                self.notice(id, RESTART_HELD).await;
-            }
+            // Said once in the Chat, until the restart happens; a move to
+            // another account says where it goes and what holds it (D391).
+            self.tell_held(id, moving, wanted.as_deref(), on_account.as_deref(), holds)
+                .await;
         } else if fits {
             // Nothing waits any more (the setting went back, say).
             self.with(id, |s| s.restart_held_told = false);
+            self.tell_move_dropped(id).await;
         }
         if matches!(step, Start::Attach | Start::Keep) {
             if let Some(bg_id) = &bg_id {
                 let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
+                // Seen running with no account in use known (a conversation
+                // from before D390): written now.
+                if self.with(id, |s| s.in_use.account.is_none()) == Some(true) {
+                    let (me, id) = (self.clone(), id.to_string());
+                    tokio::spawn(async move { me.seen_running(&id).await });
+                }
                 // A launch that gave up waiting for the prompt left its pane
                 // (and a client attached anew draws nothing yet): what shows
                 // may be a dialog, which the message would answer.
@@ -713,9 +741,16 @@ impl Worker {
             .effort
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
+        // What ends with the restart, for its notice (D392): the background
+        // shells and monitors, and the account it ran on.
+        let (ended_commands, was_in_use) = self
+            .with(id, |s| {
+                (s.background.live_labels(), s.in_use.account.clone())
+            })
+            .unwrap_or_default();
         if running && let Some(bg_id) = &bg_id {
-            if self.with(id, |s| s.background.busy()) == Some(true) {
-                tracing::info!(session = %id, "the restart ends the session's background shells and monitors");
+            if !ended_commands.is_empty() {
+                tracing::info!(session = %id, count = ended_commands.len(), "the restart ends the session's background shells and monitors");
             }
             self.set_pane(id, None);
             // A Stop while Claude Code stops ends the turn cancelled at
@@ -995,6 +1030,7 @@ impl Worker {
                 mode_reset: false,
             });
             s.restart_held_told = false;
+            s.move_held_told = None;
             if copy {
                 // The copy's transcript starts with the conversation so far:
                 // read it from the start, skipping what was handled.
@@ -1027,6 +1063,9 @@ impl Worker {
             return Err(EnsureError::Failed("conversation gone".into()));
         }
         self.save_state();
+        // The conversation's metadata names the account it runs on now (D390).
+        self.now_runs_on(id, wanted.as_deref(), on_account.as_deref())
+            .await;
         {
             let (me, id) = (self.clone(), id.to_string());
             tokio::spawn(async move {
@@ -1056,13 +1095,34 @@ impl Worker {
             "{}", if claude.is_none() { "started claude in the background" } else if copy { "restarted claude as a copy" } else { "continued claude" }
         );
         let attach = attach_command(target.config_dir_env.as_deref(), &new_bg);
+        // What a "Switch now" stopped first, else what this restart ended.
+        let ended = self
+            .with(id, |s| s.switch_ended.take())
+            .flatten()
+            .unwrap_or_else(|| crate::cli::in_use::Ended {
+                commands: if running { ended_commands } else { Vec::new() },
+                ..Default::default()
+            });
+        // A move to another account says so, and what ended with it (D391).
+        let moved_to = match (&claude, moving) {
+            (Some(_), true) => self.moved_label(id, was_in_use.as_deref()).await,
+            _ => None,
+        };
         let line = if claude.is_none() {
             format!(
                 "Claude Code is running in the background ({how}). To open the same terminal: {attach}"
             )
-        } else {
+        } else if let Some(to) = moved_to {
             format!(
-                "Restarted Claude Code ({how}); the conversation goes on. To open the same terminal: {attach}"
+                "{} To open the same terminal: {attach}",
+                crate::cli::in_use::moved(&to, &ended)
+            )
+        } else {
+            let ended = crate::cli::in_use::ended_words(&ended)
+                .map(|what| format!(" Ended with the restart: {what}."))
+                .unwrap_or_default();
+            format!(
+                "Restarted Claude Code ({how}); the conversation goes on.{ended} To open the same terminal: {attach}"
             )
         };
         // A restart for a sign-in says so in words of its own, naming the
@@ -1223,6 +1283,9 @@ impl Worker {
             // the harness: it is reported, and the new one goes on.
             let recovering = s.turn.take().filter(|t| t.recovering);
             let mut turn = Turn::new(&turn_id, now_ms());
+            // Claude Code's sign-in error that came before a wake's turn:
+            // only that turn fails on it.
+            let early = s.early_failure.take();
             // Only the turn the harness started for a marker's own send
             // follows it: a Chat message it recorded before that send is
             // typed as usual, even when it reaches this worker after it.
@@ -1239,6 +1302,9 @@ impl Worker {
                     s.waking = false;
                 }
                 let ended = std::mem::take(&mut s.ended_without_turn);
+                if turn.wake && early.is_some() {
+                    s.failure = early;
+                }
                 Plan::Follow {
                     wake: turn.wake,
                     ended,
@@ -1284,6 +1350,14 @@ impl Worker {
         match plan {
             Some(Plan::Follow { wake, ended }) => {
                 tracing::info!(turn = %turn_id, "turn follows {}", if wake { "output that started by itself" } else { "a prompt typed in the terminal" });
+                let failed = self
+                    .with(&session_id, |s| {
+                        matches!(&s.failure, Some(crate::cli::accounts::Failure::Api { message }) if crate::cli::accounts::sign_in_error(message).is_some())
+                    })
+                    .unwrap_or(false);
+                if wake && failed {
+                    self.end_failed_wake_soon(&session_id, &turn_id);
+                }
                 if ended {
                     // Claude Code finished before this turn started.
                     let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
@@ -2446,11 +2520,40 @@ impl Worker {
     // -----------------------------------------------------------------------
     // Output that starts without a prompt (a background task ending, a wake-up)
 
+    /// Ends the wake `turn_id` that met Claude Code's sign-in error, a
+    /// moment later (D396): Claude Code writes no end of its own for it.
+    /// Its end runs it again where the account's sign-in lives now
+    /// (`run_again_after_sign_in`): the notification that woke it is in the
+    /// transcript, and Claude Code answers it there. A turn that ended or
+    /// ran again meanwhile is left as it is.
+    pub(crate) fn end_failed_wake_soon(self: &Arc<Self>, id: &str, turn_id: &str) {
+        let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
+        tokio::spawn(async move {
+            sleep_ms(WAKE_FAILURE_END_MS).await;
+            let waits = me
+                .with(&id, |s| {
+                    s.turn
+                        .as_ref()
+                        .is_some_and(|t| t.id == turn_id && t.wake && !t.sign_in_retried)
+                        && s.failure.is_some()
+                })
+                .unwrap_or(false);
+            if waits {
+                tracing::info!(session = %id, turn = %turn_id, "a turn Claude Code started by itself met its sign-in error: it ends, and runs again where the sign-in is");
+                me.end_turn_of(&id, Some(&turn_id), "completed", json!({}), false)
+                    .await;
+            }
+        });
+    }
+
     /// Whether Claude Code is answering with no Chat turn for it, and none on the way.
     pub fn needs_wake(&self, id: &str) -> bool {
         self.with(id, |s| {
             // A card waiting for its answer: Claude Code is still in the turn that asked.
+            // A "Switch now" stops what Claude Code does: nothing it starts
+            // meanwhile is a turn of the Chat's.
             s.parent.is_none()
+                && !s.switching
                 && s.turn.is_none()
                 && !s.waking
                 && s.external.is_empty()
@@ -2506,6 +2609,7 @@ impl Worker {
                     if let Some(at) = s.external.iter().position(|k| k == &key) {
                         s.external.remove(at);
                         s.waking = false;
+                        s.early_failure = None;
                     }
                 });
             }
@@ -2514,6 +2618,7 @@ impl Worker {
                 self.with(id, |s| {
                     s.external.retain(|k| k != &key);
                     s.waking = false;
+                    s.early_failure = None;
                 });
             }
         }
