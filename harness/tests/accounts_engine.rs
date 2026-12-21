@@ -1194,6 +1194,62 @@ async fn a_sign_in_the_feed_shows_first_is_still_the_one_started() {
     stack.finish();
 }
 
+// Prevents: the default account left as it was because another client asked
+// about the sign-in, or it was done, before tmux answered its start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_asked_about_while_it_starts_is_still_the_one_started() {
+    let Some(stack) = stack().await else { return };
+    let login_start = "tmux::accounts::login_start";
+    let late = Duration::from_millis(800);
+    stack.tmux.world().late.insert(login_start, late);
+    let payload = json!({ "harness": "claude-code", "account": "personal",
+        "client_ref": "phone-1", "make_default": true });
+    let (login, ()) = tokio::join!(stack.ok(facade::SIGN_IN_START_ID, payload), async {
+        let logins = |tmux: &Tmux| tmux.world().claude["logins"].as_array().unwrap().clone();
+        stack
+            .tmux
+            .wait("listed", |tmux| !logins(tmux).is_empty())
+            .await;
+        let listed = logins(&stack.tmux).remove(0);
+        let early = stack.status(&listed).await.unwrap();
+        assert_eq!(
+            (&early["state"], &early["version"]),
+            (&json!("waiting"), &json!(0))
+        );
+        let summary = &stack.family().await["sign_ins"][0];
+        assert_eq!(summary["login_id"], listed["login_id"]);
+        // Finished in the browser already.
+        let login_id = listed["login_id"].as_str().unwrap();
+        stack.tmux.world().end(login_id, "done", Value::Null);
+        assert_eq!(stack.status(&listed).await.unwrap()["state"], "checking");
+    });
+    assert_eq!(login["version"], 1);
+    let done = stack.ended(&login).await;
+    assert_eq!(done["result"]["default"], true);
+    assert_eq!(stack.family().await["default"], "personal");
+
+    // What is asked of one that starts waits for it.
+    let payload = json!({ "harness": "claude-code", "account": "client" });
+    let (login, cancelled) = tokio::join!(stack.ok(facade::SIGN_IN_START_ID, payload), async {
+        let listed = |tmux: &Tmux| {
+            let world = tmux.world();
+            let logins = world.claude["logins"].as_array().unwrap();
+            logins
+                .iter()
+                .find(|login| login["account"] == "client")
+                .cloned()
+        };
+        stack
+            .tmux
+            .wait("listed", |tmux| listed(tmux).is_some())
+            .await;
+        stack.cancel(&listed(&stack.tmux).unwrap()).await
+    });
+    assert_eq!(cancelled, "cancelled");
+    assert_eq!(stack.status(&login).await.unwrap()["state"], "cancelled");
+    stack.finish();
+}
+
 // Prevents: a sign-in on ~/.claude as another account told as the first
 // one's, and that one made the default again (G6).
 #[tokio::test(flavor = "multi_thread")]

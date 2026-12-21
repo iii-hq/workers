@@ -533,13 +533,13 @@ async fn start_one(
             problem: None,
             result: None,
         };
-        // Somebody may have asked tmux about it already ([`refresh`]).
-        let tracked = book
-            .sign_ins
-            .entry(started.login_id.clone())
-            .or_insert_with(|| Tracked::new(shown, before));
+        // Nobody took it up before ([`Mark::Starting`]).
+        let mut tracked = Tracked::new(shown, before);
         tracked.client_ref = client_ref;
         tracked.make_default = request.make_default.unwrap_or(false);
+        let login_id = started.login_id.clone();
+        let tracked = book.sign_ins.entry(login_id).insert_entry(tracked);
+        let tracked = tracked.get();
         told.push(tracked.subject());
         tracked.shown.clone()
     };
@@ -1091,20 +1091,47 @@ async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
 
 // ── status, input, cancel ──
 
-/// Follow tmux now, then make sure `login_id` is known here.
-async fn refresh(deps: &Deps, login_id: &str) -> Result<(), HarnessError> {
+/// Follow tmux now, then make sure `login_id` is known here. One whose start
+/// tmux hasn't answered yet isn't taken up: that says who it is for and
+/// whether it makes the default account. It is answered as tmux shows it.
+async fn refresh(deps: &Deps, login_id: &str) -> Result<Option<SignIn>, HarnessError> {
     let snapshot = look(deps).await?;
     let mut book = deps.accounts_facade.book();
     if !book.sign_ins.contains_key(login_id)
         && let Some(login) = snapshot.login(login_id)
     {
-        // One that ended, or is starting, before anybody here followed it.
         let new = book.provisional.contains_key(&login.account);
-        book.sign_ins
-            .insert(login_id.to_string(), adopted(&snapshot, login, new));
+        let tracked = adopted(&snapshot, login, new);
+        if book.marked(Mark::Starting(login.account.clone())) {
+            // Whatever `start` tells of it is newer.
+            let version = 0;
+            return Ok(Some(SignIn {
+                version,
+                ..tracked.shown
+            }));
+        }
+        // One that ended before anybody here followed it.
+        book.sign_ins.insert(login_id.to_string(), tracked);
         drop(book);
         watch_end(deps, login_id);
         follow_tmux(deps, &snapshot, None);
+    }
+    Ok(None)
+}
+
+/// [`refresh`], and wait for the start of a sign-in that isn't answered yet.
+async fn started(deps: &Deps, login_id: &str) -> Result<(), HarnessError> {
+    let deadline = Instant::now() + Duration::from_millis(OWNER_MS);
+    while refresh(deps, login_id).await?.is_some() {
+        if Instant::now() >= deadline {
+            let busy = "The sign-in is still starting: try again.";
+            return Err(HarnessError::rejected(
+                "busy",
+                busy,
+                json!({ "retry": true }),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Ok(())
 }
@@ -1135,10 +1162,16 @@ pub(super) async fn status(
         {
             return Ok(sign_in);
         }
-        let read = refresh(deps, login_id).await;
-        let Some((sign_in, mut version)) = shown(deps, login_id) else {
-            read?;
-            return Err(no_such_sign_in());
+        let mut read = refresh(deps, login_id).await;
+        let starting = read.as_mut().ok().and_then(Option::take);
+        let known = shown(deps, login_id);
+        let (sign_in, version) = match (known, starting) {
+            (Some((sign_in, version)), _) => (sign_in, Some(version)),
+            (None, Some(sign_in)) => (sign_in, None),
+            (None, None) => {
+                read?;
+                return Err(no_such_sign_in());
+            }
         };
         let left = deadline.saturating_duration_since(Instant::now());
         if request.version.is_none_or(|v| sign_in.version > v) || left.is_zero() {
@@ -1146,7 +1179,12 @@ pub(super) async fn status(
             return Ok(sign_in);
         }
         let pause = left.min(deps.accounts_facade.timings().status_poll);
-        let _ = tokio::time::timeout(pause, version.changed()).await;
+        match version {
+            Some(mut version) => {
+                let _ = tokio::time::timeout(pause, version.changed()).await;
+            }
+            None => tokio::time::sleep(pause).await,
+        }
     }
 }
 
@@ -1167,7 +1205,7 @@ pub(super) async fn input(
     }
     let login_id = request.login_id.trim();
     if shown(deps, login_id).is_none() {
-        refresh(deps, login_id).await?;
+        started(deps, login_id).await?;
     }
     // Until its answer stands here: a cancel waits for that.
     let checking = Marked::new(&deps.accounts_facade, Mark::Checking(login_id.to_string()));
@@ -1305,7 +1343,7 @@ pub(super) async fn cancel(
         &deps.accounts_facade,
         Mark::Cancelling(login_id.to_string()),
     );
-    refresh(deps, login_id).await?;
+    started(deps, login_id).await?;
     if let Some(answer) = answered(deps) {
         return Ok(answer);
     }
