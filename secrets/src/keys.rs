@@ -15,12 +15,14 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use iii_sdk::fx::{Fx, Read, Write};
 use zeroize::Zeroizing;
 
 use crate::api::KeyReason;
 use crate::crypto::MasterKey;
 use crate::error::{SecretsError, codes};
 use crate::fsutil;
+use crate::fx::MasterKeyFile;
 use crate::secret::REDACTED;
 
 pub const KEY_ENV: &str = "III_SECRETS_KEY";
@@ -164,7 +166,7 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
         ));
     }
     for _ in 0..2 {
-        match std::fs::read_to_string(file) {
+        match std::fs::read_to_string(file).fx::<Read<MasterKeyFile>>() {
             Ok(text) => {
                 let text = Zeroizing::new(text);
                 let key = MasterKey::from_base64(&text).ok_or_else(|| {
@@ -210,7 +212,9 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                 let key = MasterKey::generate()?;
                 let mut contents = key.to_base64();
                 contents.push('\n');
-                match fsutil::create_private_exclusive(file, contents.as_bytes()) {
+                match fsutil::create_private_exclusive(file, contents.as_bytes())
+                    .fx::<Write<MasterKeyFile>>()
+                {
                     Ok(true) => {
                         return Ok(LoadedKey {
                             key,

@@ -510,6 +510,7 @@ pub mod testing {
                     code: FUNCTION_NOT_FOUND.into(),
                     message: format!("Function {function_id} not found in namespace default."),
                     stacktrace: None,
+                    details: None,
                 });
             }
             if let Some(error) = self.fail_with.lock().unwrap().clone() {
@@ -716,6 +717,7 @@ mod tests {
             code: "BACKEND_AUTH_FAILED".into(),
             message: "token sk-leaked-123456 refused".into(),
             stacktrace: None,
+            details: None,
         });
         let error = get(&stand_in, &target(), "A", "item-1").await.unwrap_err();
         assert_eq!(error.code, codes::BACKEND_AUTH_FAILED);
@@ -850,6 +852,7 @@ mod tests {
                                 code: "NOT_FOUND".into(),
                                 message: "no such worker".into(),
                                 stacktrace: None,
+                                details: None,
                             }),
                         },
                         other => panic!("unexpected call {other}"),
@@ -951,6 +954,7 @@ mod tests {
             code: LEAKED.into(),
             message: "password hunter2 refused".into(),
             stacktrace: None,
+            details: None,
         });
         check(get(&stand_in, &target(), "A", "item-1").await.unwrap_err());
     }
