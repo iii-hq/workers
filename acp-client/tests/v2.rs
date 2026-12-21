@@ -1388,6 +1388,25 @@ async fn a_steer_is_refused_for_a_message_it_cannot_carry() {
 }
 
 #[tokio::test]
+async fn a_steer_is_refused_while_a_change_of_the_chats_options_waits() {
+    let steps = json!([{"updates": [msg("before")], "then": "stall"}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    let pick = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    let options = |what: &str| format!("acp-fake::harness::options::{what}");
+    s.host.invoke(&options("set"), pick.clone()).await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    first_reply(&s).await;
+    // The turn took the pick; a reset drops it, and waits for the next turn.
+    let reset = json!({"session_id": "s1"});
+    s.host.invoke(&options("reset"), reset).await.unwrap();
+    let waits = "an option picked in the chat waits for the next turn";
+    steer_refused(&steer(&s, "t1", says("also")).await, waits);
+    s.host.invoke(&options("set"), pick).await.unwrap();
+    steer_refused(&steer(&s, "t1", says("also")).await, waits);
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+}
+
+#[tokio::test]
 async fn a_steer_is_refused_while_a_card_is_open() {
     let options = json!([
         {"optionId": "allow_once", "name": "Yes", "kind": "allow_once"},

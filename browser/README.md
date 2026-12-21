@@ -933,8 +933,7 @@ Chromium's major version with matching client hints
 events, then the click the page makes of them). `mobile: false` (or
 omitting it) restores the desktop page exactly as the tab opened it. The
 response carries `mobile` (the mode in force) and `mode_changed`: the user
-agent reaches the page on its next load, so reload once when it is true. A
-pane fit that is only grown because several viewers watch keeps the mode.
+agent reaches the page on its next load, so reload once when it is true.
 The emulation lives with the page: a tab that slept wakes as a desktop at
 the configured viewport, so a viewer resizes again when it reattaches.
 

@@ -6,7 +6,7 @@
  */
 
 import { frontmatterBody, readFrontmatterField, readFrontmatterStringList } from '../page/frontmatter'
-import type { Collision, Decision, KitFunction, Plan, PlanFile, PlanWorker } from './types'
+import type { Collision, Decision, KitFunction, Plan, PlanFile, PlanWorker, SkillTarget } from './types'
 
 /** A caller's choice for one file: the decision, plus edited text for `merged`. */
 export interface FileChoice {
@@ -261,22 +261,59 @@ export function changeCount(plan: Plan): number {
     .reduce((n, g) => n + g.items.length, 0)
 }
 
-/** Skill rows grouped by their first directory, for the contents column. */
-export function skillFolders(files: readonly PlanFile[]): { folder: string; files: PlanFile[] }[] {
-  const groups = new Map<string, PlanFile[]>()
+/** Where each coding agent's copies land, as the person reads it (`~/.claude/skills`). */
+export type CopyFolders = Record<SkillTarget, string>
+
+const DEFAULT_COPY_FOLDERS: CopyFolders = { claude_code: '~/.claude/skills', agents_skills: '~/.agents/skills' }
+
+export function copyFolders(plan: Pick<Plan, SkillTarget>): CopyFolders {
+  const shown = (target: SkillTarget) => {
+    const folder = plan[target]?.display || plan[target]?.folder || DEFAULT_COPY_FOLDERS[target]
+    // `/` is a folder too: only the slashes after a name go.
+    return folder.replace(/\/+$/, '') || '/'
+  }
+  return { claude_code: shown('claude_code'), agents_skills: shown('agents_skills') }
+}
+
+/** A folder as the start of a path inside it: `claude-code/`, `~/.claude/skills/`, `/`. */
+export function folderPrefix(folder: string): string {
+  return folder.endsWith('/') ? folder : `${folder}/`
+}
+
+/**
+ * Skill rows grouped by their first directory, for the contents column. A
+ * coding agent's copy comes from the same kit file as the skill's iii copy, so
+ * it is grouped by the folder it is copied to, last.
+ */
+export function skillFolders(
+  files: readonly PlanFile[],
+  copies: CopyFolders = DEFAULT_COPY_FOLDERS,
+): { folder: string; target?: SkillTarget; files: PlanFile[] }[] {
+  const groups = new Map<string, { folder: string; target?: SkillTarget; files: PlanFile[] }>()
   for (const f of files) {
     if (f.kind !== 'skill') continue
     const rest = f.source.replace(/^skills\//, '')
-    const folder = rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : ''
-    groups.set(folder, [...(groups.get(folder) ?? []), f])
+    const folder = f.target ? copies[f.target] : rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : ''
+    const key = `${f.target ?? ''} ${folder}`
+    const group = groups.get(key) ?? { folder, ...(f.target ? { target: f.target } : {}), files: [] }
+    group.files.push(f)
+    groups.set(key, group)
   }
-  return [...groups.entries()]
-    .map(([folder, list]) => ({ folder, files: list }))
-    .sort((a, b) => (a.folder === '' ? -1 : b.folder === '' ? 1 : a.folder.localeCompare(b.folder)))
+  const rank = (g: { folder: string; target?: SkillTarget }) =>
+    g.target === 'agents_skills' ? 3 : g.target === 'claude_code' ? 2 : g.folder === '' ? 0 : 1
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b) || a.folder.localeCompare(b.folder))
 }
 
-/** The skill's path inside the kit, without `skills/` and `.md`. */
-export function skillLabel(file: PlanFile): string {
+/**
+ * The skill's path inside the kit, without `skills/` and `.md`; a coding
+ * agent's copy is named by where it lands (`~/.claude/skills/<name>/SKILL`), so
+ * it never reads as the skill's iii copy.
+ */
+export function skillLabel(file: PlanFile, copies: CopyFolders = DEFAULT_COPY_FOLDERS): string {
+  if (file.target) {
+    const inside = file.path.replace(/^(claude|agents)-skills\//, '').replace(/\.md$/, '')
+    return `${folderPrefix(copies[file.target])}${inside}`
+  }
   return file.source.replace(/^skills\//, '').replace(/\.md$/, '')
 }
 
