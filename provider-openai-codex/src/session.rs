@@ -61,10 +61,10 @@ impl SessionError {
     }
     pub fn error_kind(&self) -> llm_router::types::events::ErrorKind {
         use llm_router::types::events::ErrorKind;
-        if self.code == "auth_expired" {
-            ErrorKind::AuthExpired
-        } else {
-            ErrorKind::Transient
+        match self.code.as_str() {
+            "auth_expired" | "not_signed_in" => ErrorKind::AuthExpired,
+            "unknown_account" => ErrorKind::Permanent,
+            _ => ErrorKind::Transient,
         }
     }
 }
@@ -255,6 +255,17 @@ impl AuthManager {
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// The managed session as it is stored: nothing is renewed.
+    pub(crate) async fn stored(&self) -> Result<Option<SessionRecord>, SessionError> {
+        self.store.load().await
+    }
+
+    /// Whether Codex refused this vault or CLI token.
+    pub(crate) fn refused(&self, token: &str) -> bool {
+        let rejected = self.rejected_legacy.lock().expect("rejected mutex");
+        rejected.as_deref() == Some(token)
     }
 
     /// `rejected_token` forces one refresh after a 401, only if that exact
@@ -598,7 +609,7 @@ impl AuthManager {
     }
 }
 
-fn account_id(value: &Value) -> Option<String> {
+pub(crate) fn account_id(value: &Value) -> Option<String> {
     let inner = value.get("credential").unwrap_or(value);
     inner
         .get("account_id")

@@ -5,6 +5,7 @@ use crate::{PROVIDER_ID, router_client};
 use base64::Engine as _;
 use iii_sdk::IIIClient;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 /// The ChatGPT account-id claim namespace in Codex OAuth JWTs.
 const AUTH_CLAIM: &str = "https://api.openai.com/auth";
@@ -16,7 +17,7 @@ const EXPIRY_MARGIN_SECS: i64 = 60;
 /// refresh-when-expiring.
 pub const REFRESH_FN_ID: &str = "oauth::openai-codex::refresh";
 
-fn decode_jwt_payload(token: &str) -> Option<Value> {
+pub(crate) fn claims(token: &str) -> Option<Value> {
     let seg = token.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(seg.as_bytes())
@@ -31,7 +32,7 @@ fn decode_jwt_payload(token: &str) -> Option<Value> {
 
 /// ChatGPT account id from a Codex OAuth access/id token (unsigned decode).
 pub fn account_id_from_access_token(token: &str) -> Option<String> {
-    let v = decode_jwt_payload(token)?;
+    let v = claims(token)?;
     if let Some(a) = v
         .get(AUTH_CLAIM)
         .and_then(|c| c.get("chatgpt_account_id"))
@@ -47,9 +48,15 @@ pub fn account_id_from_access_token(token: &str) -> Option<String> {
 
 /// Access-token expiry (`exp`, seconds since epoch) from the JWT payload.
 pub fn expires_at_from_access_token(token: &str) -> Option<i64> {
-    decode_jwt_payload(token)?
-        .get("exp")
-        .and_then(Value::as_i64)
+    claims(token)?.get("exp").and_then(Value::as_i64)
+}
+
+/// The email and the ChatGPT plan in a token's claims.
+pub(crate) fn person(claims: &Value) -> (Option<String>, Option<String>) {
+    let text = |value: &Value| value.as_str().map(str::to_string);
+    let email =
+        text(&claims["email"]).or_else(|| text(&claims["https://api.openai.com/profile"]["email"]));
+    (email, text(&claims[AUTH_CLAIM]["chatgpt_plan_type"]))
 }
 
 /// Token expiry (seconds) from the credential's `expires_at`, else its JWT.
@@ -69,18 +76,25 @@ fn near_expiry(cred: &Value) -> bool {
     }
 }
 
-/// `${CODEX_HOME:-$HOME/.codex}/auth.json`.
-fn codex_auth_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var("CODEX_HOME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| std::path::Path::new(&h).join(".codex"))
-        })?;
-    Some(home.join("auth.json"))
+/// The Codex CLI's own folder: `${CODEX_HOME:-$HOME/.codex}`.
+pub fn codex_home() -> Option<PathBuf> {
+    let folder = |name| std::env::var_os(name).filter(|path| !path.is_empty());
+    own_home(
+        folder("CODEX_HOME").map(PathBuf::from),
+        folder("HOME").map(PathBuf::from),
+        crate::accounts::root().as_deref(),
+    )
+}
+
+/// An engine started from a Codex that runs on an added account has that
+/// account's folder for its `CODEX_HOME`: that isn't the CLI's own.
+fn own_home(
+    set: Option<PathBuf>,
+    user: Option<PathBuf>,
+    accounts: Option<&Path>,
+) -> Option<PathBuf> {
+    set.filter(|set| !accounts.is_some_and(|accounts| set.starts_with(accounts)))
+        .or_else(|| Some(user?.join(".codex")))
 }
 
 /// Read the access credential from a CLI login without copying its refresh token.
@@ -88,7 +102,10 @@ fn credential_from_auth_json(root: &Value) -> Option<Value> {
     if root.get("auth_mode").and_then(Value::as_str) != Some("chatgpt") {
         return None;
     }
-    let tokens = root.get("tokens")?;
+    credential_from_tokens(root.get("tokens")?)
+}
+
+pub(crate) fn credential_from_tokens(tokens: &Value) -> Option<Value> {
     let access_token = tokens.get("access_token").and_then(Value::as_str)?;
     let account_id = tokens
         .get("account_id")
@@ -112,7 +129,7 @@ fn credential_from_auth_json(root: &Value) -> Option<Value> {
 /// file's refresh; this provider never writes it. Returns None if the file is
 /// absent/unreadable (e.g. a sandboxed home), not JSON, or not a ChatGPT login.
 pub fn read_codex_home_credential() -> Option<Value> {
-    let path = codex_auth_path()?;
+    let path = codex_home()?.join("auth.json");
     let contents = std::fs::read_to_string(&path).ok()?;
     let root: Value = serde_json::from_str(&contents).ok()?;
     credential_from_auth_json(&root)
@@ -153,10 +170,10 @@ pub async fn fetch_legacy_credential(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*; // brings `base64::Engine as _` into scope for `.encode()`
 
-    fn jwt_with(payload: Value) -> String {
+    pub(crate) fn jwt_with(payload: Value) -> String {
         let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string());
         format!("h.{b}.s")
     }
@@ -192,6 +209,25 @@ mod tests {
         assert!(!near_expiry(&far));
         let unknown = serde_json::json!({ "access_token": "no-exp" });
         assert!(!near_expiry(&unknown));
+    }
+
+    #[test]
+    fn an_added_accounts_folder_is_not_the_clis_own() {
+        let path = |path: &str| Some(PathBuf::from(path));
+        let own = |set| {
+            own_home(
+                set,
+                path("/home/ana"),
+                Some(Path::new("/data/codex-accounts")),
+            )
+        };
+        assert_eq!(own(None), path("/home/ana/.codex"));
+        assert_eq!(own(path("/srv/codex")), path("/srv/codex"));
+        assert_eq!(
+            own(path("/data/codex-accounts/studio")),
+            path("/home/ana/.codex")
+        );
+        assert_eq!(own_home(None, None, None), None);
     }
 
     #[test]

@@ -4,9 +4,9 @@
 //! successful non-empty refresh replaces the router slice wholesale, so newly
 //! published models appear and retired models disappear. Failed or empty
 //! refreshes leave the last known router catalog untouched.
+use crate::accounts::CodexAuth;
 use crate::config::{CodexBackendConfig, build_backend_config};
 use crate::request::{CODEX_COMPAT_VERSION, build_backend_headers};
-use crate::session::AuthManager;
 use crate::{PROVIDER_ID, router_client, state as registration_state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
@@ -274,7 +274,7 @@ pub async fn refresh_models(
     http: &reqwest::Client,
     refresh_state: &CatalogRefreshState,
     force_reconcile: bool,
-    auth: &Arc<AuthManager>,
+    auth: &CodexAuth,
 ) -> Result<usize, Error> {
     // Serialize refreshes so a slower older response cannot overwrite a newer one.
     let mut snapshot = refresh_state.snapshot.lock().await;
@@ -282,6 +282,8 @@ pub async fn refresh_models(
     let resolved = router_client::resolve(iii, token.as_deref())
         .await
         .unwrap_or_else(|_| default_resolve());
+    // One catalog for the provider: the default account's.
+    let auth = auth.on(None).await.map_err(|e| e.into_bus())?;
     let credential = auth.resolve(None).await.map_err(|e| e.into_bus())?;
     let cfg = build_backend_config(&resolved, credential.as_ref().map(|c| &c.value))
         .map_err(|e| provider_error("models_not_configured", e.to_string()))?;
@@ -299,10 +301,7 @@ pub async fn refresh_models(
                     "Codex account changed. Check the connection again.",
                 ));
             }
-            if fresh
-                .as_ref()
-                .is_none_or(|c| c.source != crate::session::CredentialSource::Managed)
-            {
+            if fresh.as_ref().is_none_or(|fresh| !auth.renewed(fresh)) {
                 return Err(provider_error(
                     "models_auth_expired",
                     "Codex rejected the current session. Sign in again.",
@@ -333,7 +332,7 @@ pub fn make_refresh_models(
     iii: IIIClient,
     http: reqwest::Client,
     refresh_state: Arc<CatalogRefreshState>,
-    auth: Arc<AuthManager>,
+    auth: CodexAuth,
 ) -> impl Fn(RefreshModelsRequest) -> BoxFuture<'static, Result<RefreshModelsResponse, Error>>
 + Send
 + Sync
@@ -357,7 +356,7 @@ pub async fn refresh_models_periodically(
     iii: IIIClient,
     http: reqwest::Client,
     refresh_state: Arc<CatalogRefreshState>,
-    auth: Arc<AuthManager>,
+    auth: CodexAuth,
 ) {
     loop {
         tokio::time::sleep(MODELS_REFRESH_INTERVAL).await;

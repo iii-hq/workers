@@ -1264,6 +1264,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-harness-accounts"
+version = "0.1.0"
+dependencies = [
+ "iii-sdk",
+ "libc",
+ "portable-pty",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "iii-helpers"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2093,10 +2109,12 @@ name = "provider-openai-codex"
 version = "0.5.15"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "clap",
  "futures",
  "httpdate",
  "iii-console-ui",
+ "iii-harness-accounts",
  "iii-sdk",
  "iii-worker-paths",
  "image",
@@ -2105,6 +2123,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sysinfo",
  "tokio",
  "tracing",
  "tracing-subscriber",

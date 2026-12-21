@@ -21,10 +21,11 @@
 //! or `inline: "full"`. Agent-callable on purpose: images have no router
 //! front door.
 
+use crate::accounts::CodexAuth;
 use crate::config::{CodexBackendConfig, CodexConfig, build_backend_config};
 use crate::errors::{classify, classify_bus_error};
 use crate::request::build_headers;
-use crate::session::AuthManager;
+use crate::session::SessionError;
 use crate::state;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -38,7 +39,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// The image models this surface accepts (pinned on the `image_generation` tool).
 pub const IMAGE_MODELS: [&str; 2] = ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"];
@@ -768,7 +768,7 @@ pub async fn handle(
     iii: &IIIClient,
     http: &reqwest::Client,
     cache: &ScaffoldCache,
-    auth: &Arc<AuthManager>,
+    auth: &CodexAuth,
     req: ImageGenerateRequest,
 ) -> Result<ImageGenerateResponse, Error> {
     let params = validate(req).map_err(|m| Error::Handler(format!("invalid_input: {m}")))?;
@@ -788,13 +788,15 @@ pub async fn handle(
             default_resolve()
         }
     };
-    let credential = auth.resolve(None).await.map_err(|e| {
+    let failed = |e: SessionError| {
         Error::Handler(format!(
             "provider/auth [{:?}]: {}",
             e.error_kind(),
             e.message
         ))
-    })?;
+    };
+    let auth = auth.on(None).await.map_err(failed)?;
+    let credential = auth.resolve(None).await.map_err(failed)?;
     let backend = build_backend_config(&resolved, credential.as_ref().map(|c| &c.value))
         .map_err(|e| Error::Handler(format!("provider/not_configured: {e}")))?;
 

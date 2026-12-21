@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[derive(Default)]
 pub(crate) struct MemoryStore {
     pub(crate) value: Mutex<Option<SessionRecord>>,
-    fail: AtomicBool,
+    pub(crate) fail: AtomicBool,
     fail_write: AtomicBool,
     conflict_next_write: AtomicBool,
 }
@@ -514,11 +514,11 @@ async fn a_forced_refresh_reuses_a_token_already_rotated_by_another_request() {
     assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 1);
 }
 
-const STREAM_OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
-const UNAUTHORIZED: &str = "HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n{}";
+pub(crate) const STREAM_OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+pub(crate) const UNAUTHORIZED: &str = "HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n{}";
 
-async fn stream_requests(
-    manager: Arc<AuthManager>,
+pub(crate) async fn stream_requests(
+    auth: impl Into<crate::accounts::CallAuth>,
     replies: Vec<&'static str>,
 ) -> (
     Vec<llm_router::types::events::AssistantMessageEvent>,
@@ -560,7 +560,7 @@ async fn stream_requests(
             ("chatgpt-account-id", "account".into()),
         ],
     };
-    let mut rx = crate::upstream::spawn_upstream(reqwest::Client::new(), args, Some(manager));
+    let mut rx = crate::upstream::spawn_upstream(reqwest::Client::new(), args, Some(auth.into()));
     let mut events = Vec::new();
     while let Some(event) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await

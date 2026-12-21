@@ -105,6 +105,44 @@ entirely in the backend.
 API-key credentials are rejected — they belong on `provider-openai` under
 provider id `openai`.
 
+## Accounts
+
+This worker is the owner of the `codex` accounts of its computer:
+`provider::openai-codex::accounts::*` answers `harness::accounts::*`
+([`crates/harness-accounts`](../crates/harness-accounts/README.md) has the
+messages). Clients call the harness worker, never this prefix; agents are
+denied both.
+
+- **An account is a `CODEX_HOME`.** The built-in one, `default`, is the Codex
+  CLI's own (`${CODEX_HOME:-$HOME/.codex}`). Added ones are folders in
+  `<data>/iii/codex-accounts/<id>` (`III_CODEX_ACCOUNTS_DIR` moves them), with
+  `accounts.json` beside them. The default account is a pointer: no file moves,
+  and a `codex` typed in a shell keeps its own folder.
+- **Signing in** runs `codex login --device-auth` in the account's folder and
+  passes on its page and its code, so the CLI writes its own `auth.json`. It
+  needs the Codex CLI on this computer: `CODEX_BIN`, the `PATH`, or the folders
+  its installers use. A cancelled sign-in leaves an earlier one as it was. The
+  provider's own sign-in above needs no CLI, and is only this provider's.
+- **Usage** is what Codex records in the account's `sessions/`, at most 30 s
+  old. An account only the API path uses records none.
+- **Removing** an account with its files is refused while a turn of this
+  provider or a process with its `CODEX_HOME` runs.
+
+A turn runs on the account in its `provider_options.account` (an id; `global`
+or none is the default account) and stays on it:
+
+| Account | Credential |
+| --- | --- |
+| none asked for, and the default is `default` | the provider's own session, then the vault, then `auth.json`, as described above |
+| `default`, by its name | the CLI's `auth.json`; the provider's own session when the CLI isn't signed in, or when that is the same ChatGPT account |
+| an added one | its `auth.json`, read-only |
+
+The token in an `auth.json` is renewed by the CLI, when it runs on that
+account: once it expired, or OpenAI refused it, a turn fails with
+`auth_expired` until Codex runs there or the account is signed in again. It
+never goes on with another account. The model catalog, `image::generate` and
+`auth::token` follow the default account.
+
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with backoff,

@@ -9,7 +9,7 @@
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
-use provider_openai_codex::register::register_provider;
+use provider_openai_codex::register::register_provider_and_accounts;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -37,6 +37,21 @@ fn has_config_keys(contents: &str) -> bool {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .any(|line| line != "{}")
+}
+
+/// Ctrl-C, or SIGTERM: how a worker is stopped by whoever runs it.
+async fn stop_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {
+            stopped = tokio::signal::ctrl_c() => stopped,
+            _ = term.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }
 
 #[tokio::main]
@@ -85,12 +100,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
 
-    register_provider(iii.clone()).await?;
+    let accounts = register_provider_and_accounts(iii.clone()).await?;
     #[cfg(feature = "console-ui")]
     provider_openai_codex::ui::register(&iii);
     tracing::info!(url = %cli.url, "provider-openai-codex registered");
 
-    tokio::signal::ctrl_c().await?;
+    stop_signal().await?;
+    // First the sign-ins under way, with their CLIs.
+    accounts.shutdown().await;
     iii.shutdown_async().await;
     Ok(())
 }
