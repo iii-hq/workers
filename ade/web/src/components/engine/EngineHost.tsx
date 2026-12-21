@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
   PanelDialogContent,
   PanelDialogDescription,
@@ -22,6 +21,7 @@ import { AddEngineDialog } from './AddEngineDialog'
 import { EngineList, useEngineChoices } from './EngineList'
 import { EngineOverlayCard } from './EngineOverlayCard'
 import { engineUi, useEngineUi } from './engine-ui'
+import { RemoveEngineDialog } from './RemoveEngineDialog'
 
 /** Read once per page: the engine a switch reloaded this page onto. */
 const arrivingName = typeof window === 'undefined' ? null : takeArriving()
@@ -125,33 +125,22 @@ export function EngineHost({
           open ? engineUi.openAdd() : engineUi.closeAdd()
         }
       />
-      <ConfirmDialog
-        open={remove !== null}
-        onOpenChange={(open) => {
-          if (!open) engineUi.closeRemove()
-        }}
-        title="Remove engine?"
-        description={
-          removingCurrent
-            ? 'The ADE forgets its address, its access token and what this browser kept for it, and moves this tab to this ADE’s engine. Nothing on the engine changes.'
-            : 'The ADE forgets its address, its access token and what this browser kept for it. Nothing on the engine changes.'
-        }
-        confirmLabel="Remove"
-        tone="danger"
-        onConfirm={() => {
-          if (!remove) return
-          engineUi.closeRemove()
+      <RemoveEngineDialog
+        engine={remove}
+        current={removingCurrent}
+        onClose={engineUi.closeRemove}
+        onRemoved={(engine) => {
           if (removingCurrent) {
             // Kept until the move home succeeds: a failed check leaves this
             // tab on the engine, still in the list.
             const homeChoice = choices.find((c) => c.id === HOME_ENGINE_ID)
             if (homeChoice) {
-              void switchEngine(homeChoice, { removing: remove.id })
+              void switchEngine(homeChoice, { removing: engine.id })
             }
             return
           }
-          removeSavedEngine(remove.id)
-          forgetEngineStorage(remove.id)
+          removeSavedEngine(engine.id)
+          forgetEngineStorage(engine.id)
         }}
       />
       <EngineSwitchOverlay />
@@ -230,16 +219,30 @@ function EngineSwitchOverlay() {
         <Button type="button" variant="secondary" onClick={cancelSwitch}>
           Stay here
         </Button>
-        <Button
-          type="button"
-          onClick={() => {
-            const start = state.startable === true
-            cancelSwitch()
-            void switchEngine(target, { start })
-          }}
-        >
-          {state.startable ? 'Start and switch' : 'Try again'}
-        </Button>
+        {state.gone ? (
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={() => {
+              cancelSwitch()
+              removeSavedEngine(target.id)
+              forgetEngineStorage(target.id)
+            }}
+          >
+            Remove from list
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            onClick={() => {
+              const start = state.startable === true
+              cancelSwitch()
+              void switchEngine(target, { start })
+            }}
+          >
+            {state.startable ? 'Start and switch' : 'Try again'}
+          </Button>
+        )}
       </EngineOverlayCard>
     )
   }

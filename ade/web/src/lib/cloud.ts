@@ -59,7 +59,7 @@ export interface CloudComputer {
   memory_gib?: number
   state: ComputerState | string
   failure?: { message: string } | null
-  can?: { open?: boolean; operate?: boolean }
+  can?: { open?: boolean; operate?: boolean; delete?: boolean }
 }
 
 export const COMPUTER_SIZES = ['small', 'medium', 'large'] as const
@@ -90,7 +90,7 @@ function base(): URL {
 
 async function request<T>(
   path: string,
-  init: { method?: 'GET' | 'POST'; body?: unknown } = {},
+  init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
 ): Promise<T> {
   let res: Response
   try {
@@ -160,6 +160,21 @@ export const cloud = {
       `cloud/teams/${team(teamId)}/computers/${team(id)}/power/${action}`,
       { method: 'POST' },
     ),
+  /** Deletes it in iii Cloud: it stops now, its disk goes 7 days later. */
+  remove: (teamId: string, id: string) =>
+    request<{ deleted: boolean }>(
+      `cloud/teams/${team(teamId)}/computers/${team(id)}`,
+      { method: 'DELETE' },
+    ),
+}
+
+/** iii Cloud has no such computer: it was deleted there. */
+export function computerGone(error: unknown): boolean {
+  return (
+    error instanceof CloudError &&
+    error.status === 404 &&
+    error.code === 'NOT_FOUND'
+  )
 }
 
 /** The page's socket to a computer's engine, through this ADE's worker. */

@@ -118,6 +118,19 @@ async fn fake_cloud() -> String {
                 }] }))
                 .into_response()
             }),
+        )
+        .route(
+            "/api/v1/teams/team1/computers/c1",
+            axum::routing::delete(|headers: HeaderMap| async move {
+                if bearer(&headers).as_deref() != Some(&format!("Bearer {TOKEN}")) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                // Every authenticated write needs one; without it the cloud answers 422.
+                if !headers.contains_key("idempotency-key") {
+                    return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+                }
+                StatusCode::ACCEPTED.into_response()
+            }),
         );
     serve(api).await
 }
@@ -219,6 +232,21 @@ async fn sign_in_list_computers_and_relay_the_engine_socket_with_the_session() {
         .unwrap()
         .unwrap();
     assert_eq!(answer.into_text().unwrap().as_str(), "echo hello");
+
+    let deleted = http
+        .delete(format!("http://{ade}/cloud/teams/team1/computers/c1"))
+        .header("x-iii-ade", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 200);
+    assert_eq!(deleted.json::<Value>().await.unwrap()["deleted"], true);
+    let refused = http
+        .delete(format!("http://{ade}/cloud/teams/team1/computers/c1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403, "a delete needs the caller header");
 
     let out: Value = http
         .post(format!("http://{ade}/cloud/sign-out"))

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import type { IIIConnectionState, ISdk } from 'iii-browser-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CloudError } from './cloud'
+import { findGoneComputers } from './cloud-gone'
 import {
   __resetSwitchForTests,
   __setCloudForTests,
@@ -253,6 +255,41 @@ describe('switching to an iii Cloud computer', () => {
       message: 'ada-dev is stopped. Start it to switch.',
     })
     expect(opened).toHaveLength(0)
+  })
+
+  it('says a computer deleted in iii Cloud was deleted, and stays here', async () => {
+    __setCloudForTests({
+      computer: vi.fn(async () => {
+        throw new CloudError(404, 'NOT_FOUND', 'No such computer.')
+      }),
+    })
+    await switchEngine(choice())
+    expect(getSwitchState()).toMatchObject({
+      phase: 'failed',
+      gone: true,
+      message: 'ada-dev was deleted in iii Cloud.',
+    })
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(opened).toHaveLength(0)
+  })
+
+  it('finds saved computers no longer in their team, and trusts no unreadable team', async () => {
+    upsertSavedEngine(computer)
+    upsertSavedEngine({
+      ...computer,
+      id: 'other',
+      cloud: { team: 't-gone', computer: 'c-9' },
+    })
+    const gone = await findGoneComputers(loadSavedEngines(), async (team) => {
+      if (team === 't-gone') throw new CloudError(403, 'FORBIDDEN', 'No.')
+      return []
+    })
+    expect(gone).toEqual([computer.id])
+    const kept = await findGoneComputers(loadSavedEngines(), async () => [
+      at('running'),
+      { ...at('running'), id: 'c-9' },
+    ])
+    expect(kept).toEqual([])
   })
 
   it('starts it, waits until it runs, then opens it through this ADE', async () => {

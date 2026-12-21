@@ -18,8 +18,10 @@ import {
   type CloudComputer,
   CloudError,
   cloud,
+  computerGone,
   computerSettling,
 } from './cloud'
+import { markComputerGone } from './cloud-gone'
 import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
 import {
   type EngineChoice,
@@ -229,6 +231,8 @@ export type SwitchState =
       message: string
       /** A stopped iii Cloud computer: the overlay offers to start it. */
       startable?: boolean
+      /** Its iii Cloud computer was deleted: the overlay offers to remove it. */
+      gone?: boolean
     }
 
 let state: SwitchState = { phase: 'idle' }
@@ -310,6 +314,20 @@ function cloudMessage(error: unknown): string {
     : 'iii Cloud couldn’t answer. Try again.'
 }
 
+/** Why a call about `target`'s computer failed, as the overlay says it. */
+function cloudFailure(target: EngineChoice, error: unknown): SwitchState {
+  if (computerGone(error)) {
+    markComputerGone(target.id)
+    return {
+      phase: 'failed',
+      target,
+      message: `${target.name} was deleted in iii Cloud.`,
+      gone: true,
+    }
+  }
+  return { phase: 'failed', target, message: cloudMessage(error) }
+}
+
 /**
  * Whether the computer behind `saved` is up, after starting it if `start`.
  * `null` when it is; otherwise the failed state to show.
@@ -328,7 +346,7 @@ async function computerReady(
       : await cloudApi.computer(ref.team, ref.computer)
   } catch (error) {
     if (!live()) return gone
-    return { phase: 'failed', target, message: cloudMessage(error) }
+    return cloudFailure(target, error)
   }
   if (!live()) return gone
   if (c.state === 'running') return null
@@ -356,7 +374,7 @@ async function computerReady(
       c = await cloudApi.computer(ref.team, ref.computer)
     } catch (error) {
       if (!live()) return gone
-      return { phase: 'failed', target, message: cloudMessage(error) }
+      return cloudFailure(target, error)
     }
     if (!live()) return gone
     if (c.state === 'running') return null
@@ -365,7 +383,7 @@ async function computerReady(
         c = await cloudApi.power(ref.team, ref.computer, 'start')
       } catch (error) {
         if (!live()) return gone
-        return { phase: 'failed', target, message: cloudMessage(error) }
+        return cloudFailure(target, error)
       }
       if (!live()) return gone
     } else if (!computerSettling(c.state) && c.state !== 'stopping') {

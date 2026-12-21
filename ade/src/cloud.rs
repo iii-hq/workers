@@ -228,6 +228,9 @@ impl Cloud {
         if method == Method::POST {
             req = req.header("Idempotency-Key", uuid::Uuid::new_v4().to_string());
             req = req.json(&body.unwrap_or_else(|| json!({})));
+        } else if method == Method::DELETE {
+            // Every authenticated write takes one, a DELETE too.
+            req = req.header("Idempotency-Key", uuid::Uuid::new_v4().to_string());
         }
         let res = req
             .send()
@@ -811,6 +814,30 @@ async fn power_handler(
     }
 }
 
+/// Deletes a computer in iii Cloud (stops it; its disk goes 7 days later).
+async fn delete_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((team, id)): Path<(String, String)>,
+) -> Response {
+    let cloud = guard!(state, headers);
+    ids!(team, id);
+    match cloud
+        .signed_call(
+            Method::DELETE,
+            &format!("teams/{team}/computers/{id}"),
+            None,
+        )
+        .await
+    {
+        Ok(_) => {
+            cloud.inner.lock().await.addresses.remove(&key(&team, &id));
+            Json(json!({ "deleted": true })).into_response()
+        }
+        Err(f) => f.into_response(),
+    }
+}
+
 /// The page's engine socket for a computer, relayed with the session on.
 async fn ws_handler(
     State(state): State<AppState>,
@@ -959,7 +986,7 @@ pub fn routes() -> axum::Router<AppState> {
             "/cloud/teams/{team}/computers",
             get(computers_handler).post(create_handler),
         )
-        .route(computer, get(computer_handler))
+        .route(computer, get(computer_handler).delete(delete_handler))
         .route(&format!("{computer}/power/{{action}}"), post(power_handler))
         .route(&format!("{computer}/ws"), get(ws_handler))
         .route(

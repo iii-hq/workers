@@ -1,8 +1,13 @@
 import { Check, Cloud, Monitor, Plus, Server, Trash2 } from '@iii-workers/icons'
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import {
+  findGoneComputers,
+  markComputerGone,
+  useGoneEngines,
+} from '@/lib/cloud-gone'
 import {
   ENGINE_KIND_LABEL,
   type EngineChoice,
@@ -37,6 +42,31 @@ export function useEngineChoices(homeAddress?: string): EngineChoice[] {
   return useMemo(() => engineChoices(homeAddress), [raw, homeAddress])
 }
 
+/**
+ * The saved iii Cloud engines whose computer was deleted there, checked
+ * against iii Cloud each time the list shows.
+ */
+function useGoneCloudEngines(choices: EngineChoice[]): ReadonlySet<string> {
+  const gone = useGoneEngines()
+  const cloudKey = choices
+    .filter((c) => c.saved?.cloud)
+    .map((c) => c.id)
+    .join(' ')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cloudKey is the cloud engines' identity
+  useEffect(() => {
+    if (!cloudKey) return
+    let live = true
+    const saved = choices.flatMap((c) => (c.saved?.cloud ? [c.saved] : []))
+    void findGoneComputers(saved).then((ids) => {
+      if (live) for (const id of ids) markComputerGone(id)
+    })
+    return () => {
+      live = false
+    }
+  }, [cloudKey])
+  return gone
+}
+
 interface EngineListProps {
   choices: EngineChoice[]
   /** The engine this tab is on. */
@@ -61,6 +91,7 @@ export function EngineList({
   onAdd,
   touch,
 }: EngineListProps) {
+  const gone = useGoneCloudEngines(choices)
   return (
     <div className="flex flex-col gap-0.5 font-inter font-normal">
       <ul aria-label="Engines" className="flex flex-col gap-0.5">
@@ -89,7 +120,14 @@ export function EngineList({
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-sm">{choice.name}</span>
                   <span className="truncate text-xs text-ink-faint tabular-nums">
-                    {ENGINE_KIND_LABEL[choice.kind]} · {choice.address}
+                    {gone.has(choice.id) ? (
+                      <span className="text-destructive-ink">
+                        Deleted in iii Cloud
+                      </span>
+                    ) : (
+                      ENGINE_KIND_LABEL[choice.kind]
+                    )}{' '}
+                    · {choice.address}
                   </span>
                 </span>
                 {current ? (
