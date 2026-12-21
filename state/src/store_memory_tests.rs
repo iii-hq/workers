@@ -12,7 +12,7 @@ pub(super) fn manual_store(dir: &Path) -> KvStore {
         store: Arc::new(RwLock::new(HashMap::new())),
         order: Arc::default(),
         kept_order: Arc::default(),
-        owes_names: Arc::default(),
+        names: Arc::default(),
         file_store_dir: Some(dir.to_path_buf()),
         dirty: Arc::new(RwLock::new(HashMap::new())),
         save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
@@ -981,6 +981,14 @@ pub(super) fn on_sync(path: &Path) -> std::io::Result<()> {
 /// directory itself. The files of a save are synced side by side: they come by
 /// name.
 fn take_synced(dir: &Path) -> Vec<String> {
+    let mut taken = take_synced_as_it_was(dir);
+    for files in taken.split_mut(String::is_empty) {
+        files.sort();
+    }
+    taken
+}
+
+fn take_synced_as_it_was(dir: &Path) -> Vec<String> {
     let mut taken = Vec::new();
     SYNCED
         .lock()
@@ -992,9 +1000,6 @@ fn take_synced(dir: &Path) -> Vec<String> {
             }
             Err(_) => true,
         });
-    for files in taken.split_mut(String::is_empty) {
-        files.sort();
-    }
     taken
 }
 
@@ -1072,7 +1077,8 @@ async fn a_save_says_that_the_last_place_was_not_kept_and_tries_again() {
     assert_eq!(read_legacy(&dir, "s")["k"], Value::Bool(true));
     assert!(store.dirty.read().await.is_empty());
     assert_eq!(load_order(&dir), 0);
-    assert!(store.flush_durable("s").await.is_err());
+    // Whoever asks for a scope to be durable is told of that scope.
+    store.flush_durable("s").await.unwrap();
     FAIL_SYNC.lock().unwrap().retain(|fail| *fail != temp);
     store.flush().await.unwrap();
     assert_eq!(load_order(&dir), store.order.last());
@@ -1139,16 +1145,17 @@ async fn a_durable_flush_does_not_wait_for_a_whole_save() {
     durable.await.unwrap();
     save.await.unwrap().unwrap();
 
-    let synced = take_synced(&dir);
-    // The scopes, the last place given, and the directory for each of the two.
-    let files = synced.iter().filter(|name| !name.is_empty()).count();
-    assert_eq!((files, synced.len()), (scopes + 1, scopes + 3));
-    // The durable one was over after its scope and the batch in flight, and
-    // whatever the save did next: not after all of it.
-    let first = synced.iter().position(String::is_empty).unwrap();
-    assert!(synced[..first].contains(&format!("{urgent}.bin.tmp")));
-    assert!(first < files, "{first}");
-    assert_eq!(synced.last().unwrap(), "");
+    let synced = take_synced_as_it_was(&dir);
+    let files: Vec<_> = synced.iter().filter(|name| !name.is_empty()).collect();
+    // The scopes and the last place given.
+    assert_eq!(files.len(), scopes + 1);
+    assert_eq!(
+        *files[BATCH_SCOPES + 1],
+        format!("{urgent}.bin.tmp"),
+        "right after the batch in flight and the last place"
+    );
+    // The directory for each of the two.
+    assert_eq!(synced.len(), files.len() + 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1211,8 +1218,8 @@ async fn the_files_of_a_save_are_synced_side_by_side() {
     );
     assert_eq!(
         take_synced(&dir).len(),
-        200 + 2,
-        "and the last place given, and the directory"
+        200 + 1 + usize::from(cfg!(unix)),
+        "and the last place given, and the directory where one can be synced"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1262,7 +1269,9 @@ async fn a_stop_writes_everything_though_the_disk_does_not_answer() {
 /// its way to a disk that does not answer: neither holds it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_does_not_wait_for_the_last_place_nor_the_directory() {
-    for slow in [format!("{ORDER_FILE}.tmp"), String::new()] {
+    let slow = [format!("{ORDER_FILE}.tmp"), String::new()];
+    // Windows waits for no directory.
+    for slow in &slow[..1 + usize::from(cfg!(unix))] {
         let dir = directory();
         let store = Arc::new(manual_store(&dir));
         store.set("s".into(), "k".into(), Value::Bool(true)).await;
@@ -1271,7 +1280,7 @@ async fn a_stop_does_not_wait_for_the_last_place_nor_the_directory() {
             NOT_SLOW.lock().unwrap().push(dir.clone());
             dir.clone()
         } else {
-            dir.join(&slow)
+            dir.join(slow)
         };
         SLOW_SYNC
             .lock()
@@ -1303,31 +1312,93 @@ async fn a_stop_does_not_wait_for_the_last_place_nor_the_directory() {
     }
 }
 
-/// With a single thread every file is still synced; with none, no file is, and
-/// the save goes on: the scopes are written and stay owed to the disk.
+/// With a single thread every file is still synced. With none a save fails and
+/// the last good files stay; a stop writes them all the same.
 #[test]
-fn a_system_without_threads_does_not_stop_a_save() {
-    for (threads, unsynced) in [(1, 0), (0, 3)] {
+fn a_system_without_threads_loses_no_good_file() {
+    for (threads, stops) in [(1, false), (0, false), (0, true)] {
         let dir = directory();
         let store = manual_store(&dir);
-        for scope in ["a", "b", "c"] {
-            let values = IndexMap::from([("k".to_string(), Arc::new(Value::Bool(true)))]);
-            store.store.blocking_write().insert(scope.into(), values);
-            store
-                .dirty
-                .blocking_write()
-                .insert(scope.into(), DirtyOp::Upsert);
+        let write = |value: i32| {
+            for scope in ["a", "b", "c"] {
+                let values = IndexMap::from([("k".to_string(), Arc::new(value.into()))]);
+                store.store.blocking_write().insert(scope.into(), values);
+                store
+                    .dirty
+                    .blocking_write()
+                    .insert(scope.into(), DirtyOp::Upsert);
+            }
+            store.order.of_change(clock());
+        };
+        let save = || {
+            let mut left = ["a", "b", "c"].map(String::from).into_iter();
+            store.writer().unwrap().flush_batch(&mut left, true)
+        };
+        write(1);
+        save();
+        let kept = load_order(&dir);
+        take_synced(&dir);
+
+        write(2);
+        if stops {
+            let soon = std::time::Instant::now() + Duration::from_secs(5);
+            store.stop_by.set(soon).unwrap();
         }
-        let mut left = ["a", "b", "c"].map(String::from).into_iter();
         THREADS.set(threads);
-        let written = store.writer().unwrap().flush_batch(&mut left, true);
+        let written = save();
         THREADS.set(usize::MAX);
-        assert_eq!((written.failed, written.unsynced), (0, unsynced));
-        assert_eq!(store.dirty.blocking_read().len(), unsynced);
-        assert_eq!(take_synced(&dir).len(), 3 - unsynced);
-        assert_eq!(load_store_from_dir(&dir).len(), 3);
+        let there = load_store_from_dir(&dir);
+        let on_disk = |value: i32| there.values().all(|scope| *scope["k"] == value);
+        let owed = store.dirty.blocking_read().len();
+        let synced = take_synced(&dir).len();
+        if threads == 1 {
+            assert_eq!((written, owed, synced), (Flushed::default(), 0, 4));
+            assert!(on_disk(2) && load_order(&dir) == store.order.last());
+        } else if stops {
+            assert_eq!((written.failed, written.unsynced, owed), (0, 3, 3));
+            assert!(on_disk(2) && load_order(&dir) == store.order.last());
+            assert!(store.writer().unwrap().is_order_ahead(), "still owed");
+        } else {
+            assert_eq!((written.failed, written.order_failed, owed), (3, true, 3));
+            assert!(on_disk(1) && load_order(&dir) == kept);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// A durable flush syncs the directory with the lock let go: until that is
+/// over, another save must not take its own names for synced.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn names_are_owed_until_a_sync_of_them_is_over() {
+    let dir = directory();
+    let store = Arc::new(manual_store(&dir));
+    NOT_SLOW.lock().unwrap().push(dir.clone());
+    SLOW_SYNC
+        .lock()
+        .unwrap()
+        .push((dir.clone(), Duration::from_millis(500)));
+    store.set("s".into(), "k".into(), Value::Bool(true)).await;
+    let durable = {
+        let store = store.clone();
+        tokio::spawn(async move { store.flush_durable("s").await })
+    };
+    while !ASLEEP.lock().unwrap().contains(&dir) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(store.names.are_owed());
+    store.flush().await.unwrap();
+    assert_eq!(
+        take_synced(&dir)
+            .iter()
+            .filter(|name| name.is_empty())
+            .count(),
+        2,
+        "the save has a sync of its own"
+    );
+    durable.await.unwrap().unwrap();
+    assert!(!store.names.are_owed());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// What saving costs on a real disk; `STATE_BENCH_DIR` must not be a tmpfs.
