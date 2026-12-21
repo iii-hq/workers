@@ -1,0 +1,117 @@
+{
+  "worker": "cron",
+  "source": {
+    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
+    "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
+    "Cargo.lock": "sha256:8a3f34db0b1f1e1c06abaca7a1471d9de65bdc7fc9a82efbd25d3edad658a8a8",
+    "Cargo.toml": "sha256:a77c748e70f4c89fc982874240970162274fbd0c362bdc8924fc37df4db219c9",
+    "build.rs": "sha256:1e72f8e1f25513c06ef95c3d8f62e879016e0d9eb296f485b8f4d8b103780b04",
+    "cases.json": "sha256:d3986f8f29635a76df13b46ed24649196223687afe52366dcb423c025653a472",
+    "iii.worker.yaml": "sha256:88475b7a9e8ff10cf798ac0c2a4f992b3638890f67362c8e3c9e965ac3ea5c67",
+    "src/boot.rs": "sha256:c6f0daa2d30ee4aa48bf2de903ee3ea4f8d32c1d8795e893c8e46f64cc9b52b0",
+    "src/lib.rs": "sha256:559c1f9843a4f0283aae35e75553204ed71857431b4d3cfbd87c2923c927de74",
+    "src/main.rs": "sha256:9acdb88b66936b34534bcf6f333b8ef2fd6a4565f77eb3bda34e749a950b54d2",
+    "src/manifest.rs": "sha256:13812c4a3f06659c171877f8f161866eb083e5b137ea2c2c6ae6c438a5c08697",
+    "src/on_tick.rs": "sha256:6b57cfdfeb1e981a68921c84e88407d4c799fa52b736e2f289a1786d8361f442",
+    "src/scheduler.rs": "sha256:34b58b8e3e9a119950289b2a620f496650cc054e4a3f86935707488e20a0ac96",
+    "src/ui.rs": "sha256:001292e92acd980426fa5980eed29de2ef9060e76f1590515e34d8138d3d54c1",
+    "ui/build.mjs": "sha256:47e29b211c4ff296d2489f67786dbd7b4cea8c28c083e8e6e08c445862b0d1d2",
+    "ui/src/lib/api.ts": "sha256:675e613c9054f04099d136d6fabca82d5927a4b057520a09548fdc0d2f6797d1",
+    "ui/src/lib/cron.ts": "sha256:750e91a54e513f7318c78874d6fc664389879714f1c7a3764fc22ae0667c0beb",
+    "ui/src/lib/prompts.ts": "sha256:5c52358241dd2db1f6ea388ce0b0827e6cc38ce5636158b40c22fe170c90a7ff",
+    "ui/src/page/panel-context.ts": "sha256:0f233369826d03de75713e9e2864abe6ac248dfb6828557bcc9219c2d4adfade",
+    "ui/src/page/status.ts": "sha256:6002be17f10852a36d47172da281719b0eff71b09e84d80334029a6e085dbe86",
+    "ui/src/palette.ts": "sha256:62ea5041bf574226aeeaea21dd3899e8a4feee80ea1f9b32da815542d35fa6db"
+  },
+  "build": {},
+  "functions": [
+    {
+      "id": "cron::on-tick",
+      "private": true,
+      "description": "One call per fire of a cron expression. Observe it with args { expression } (UTC; 6 fields: sec min hour day month weekday, a 7th year field is accepted); every observer of that expression receives { expression, scheduled_time, actual_time } once per fire. Only the cron worker calls it.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "One fire of an expression: the function's input and what its observers observe.",
+        "properties": {
+          "actual_time": {
+            "description": "When the worker fired it: RFC 3339 in UTC with a `+00:00` offset.",
+            "type": "string"
+          },
+          "expression": {
+            "description": "The expression that fired, exactly as its observers passed it in args.",
+            "type": "string"
+          },
+          "scheduled_time": {
+            "description": "The fire's scheduled time: RFC 3339 in UTC with a `+00:00` offset, whole seconds.",
+            "type": "string"
+          }
+        },
+        "required": ["actual_time", "expression", "scheduled_time"],
+        "title": "CronTick",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "One fire of an expression: the function's input and what its observers observe.",
+        "properties": {
+          "actual_time": {
+            "description": "When the worker fired it: RFC 3339 in UTC with a `+00:00` offset.",
+            "type": "string"
+          },
+          "expression": {
+            "description": "The expression that fired, exactly as its observers passed it in args.",
+            "type": "string"
+          },
+          "scheduled_time": {
+            "description": "The fire's scheduled time: RFC 3339 in UTC with a `+00:00` offset, whole seconds.",
+            "type": "string"
+          }
+        },
+        "required": ["actual_time", "expression", "scheduled_time"],
+        "title": "CronTick",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "cron::ui-content",
+      "description": "Serve the cron worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Input of the content function: the console asks for one asset by path.",
+        "properties": {
+          "path": {
+            "description": "The asset path from the observer's args (e.g. `state/page.js`).",
+            "type": "string"
+          }
+        },
+        "required": ["path"],
+        "title": "UiContentInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Output of the content function.",
+        "properties": {
+          "content": {
+            "description": "The asset source, verbatim.",
+            "type": "string"
+          },
+          "content_type": {
+            "description": "MIME type the console should serve the asset with.",
+            "type": "string"
+          }
+        },
+        "required": ["content", "content_type"],
+        "title": "UiContentResult",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": []
+    }
+  ]
+}

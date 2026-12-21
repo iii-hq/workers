@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {
+      "function": "cron::on-tick",
+      "payload": {
+        "expression": "* * * * * *",
+        "scheduled_time": "2026-12-21T00:00:00+00:00",
+        "actual_time": "2026-12-21T00:00:00.004+00:00"
+      }
+    },
+    {
+      "function": "cron::ui-content",
+      "name": "the page script",
+      "payload": { "path": "cron/page.js" }
+    },
+    {
+      "function": "cron::ui-content",
+      "name": "the stylesheet",
+      "payload": { "path": "cron/styles.css" }
+    },
+    {
+      "function": "cron::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": { "path": "cron/nope.js" }
+    }
+  ]
+}
