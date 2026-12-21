@@ -597,6 +597,13 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
+                // Signing in and switching the default account are the person's
+                // (harness-hub D105).
+                | "tmux::accounts::login_start"
+                | "tmux::accounts::login_code"
+                | "tmux::accounts::login_cancel"
+                | "tmux::accounts::global"
+                | "tmux::accounts::switch"
         )
     {
         return Some(
@@ -1701,6 +1708,8 @@ mod tests {
             ("slack::events", "policy denies"),
             ("openwiki::cron::refresh-due", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
+            ("tmux::accounts::login_start", "policy denies"),
+            ("tmux::accounts::global", "policy denies"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");
