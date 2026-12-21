@@ -1393,6 +1393,8 @@ async fn the_control_plane_pauses_resumes_runs_and_stops_a_saved_schedule() {
     live.until("it waits, in p1", takes(json!(["pause", "run", "stop"])))
         .await;
     let record = activity(&plane, &id).await.unwrap();
+    // A person's call with no tree and no origin: saved by you (D-31).
+    assert_eq!(record["context"]["started_from"], "console");
     let command = |action: &str| {
         let request = iii_activity::CommandRequest {
             command_id: format!("c-{action}"),
