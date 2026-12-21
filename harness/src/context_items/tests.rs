@@ -330,6 +330,36 @@ fn summarizes_checks_by_their_worst_state() {
 }
 
 #[test]
+fn a_subagent_renamed_since_it_started_goes_by_its_title() {
+    let child = |title: &str, metadata: serde_json::Value| {
+        let title = title.into();
+        let metadata = metadata.as_object().cloned();
+        SessionSummary {
+            title,
+            metadata,
+            ..SessionSummary::default()
+        }
+        .subagent_name()
+    };
+    let display = json!({ "name": "Explore" });
+    let spawned = json!({ "subagent_display": display });
+    let by_agent = json!({ "subagent_display": display, "title_by": "agent" });
+    let by_person = json!({ "subagent_display": display, "title_manual": true });
+    assert_eq!(child("A title", spawned).as_deref(), Some("Explore"));
+    assert_eq!(
+        child("Auth review", by_agent.clone()).as_deref(),
+        Some("Auth review")
+    );
+    assert_eq!(
+        child("Auth review", by_person).as_deref(),
+        Some("Auth review")
+    );
+    assert_eq!(child(" ", by_agent).as_deref(), Some("Explore"));
+    assert_eq!(child("A title", json!({})).as_deref(), Some("A title"));
+    assert_eq!(child("", json!({})), None);
+}
+
+#[test]
 fn subagents_read_their_status_and_label() {
     let child = SessionSummary {
         session_id: "s_child".into(),

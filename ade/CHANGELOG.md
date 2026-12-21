@@ -51,6 +51,11 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
+  while its result is not fetched yet. It showed the function id and the raw arguments until it was
+  opened. A row whose arguments are not fetched either still shows the function id.
+- A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
+  above the composer, on its card and on its task. They kept the name it was spawned with.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted

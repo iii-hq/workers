@@ -101,7 +101,9 @@
   the blank block when it stores the message and when it builds a request, so a conversation
   already broken this way works again with its next message.
 - A sub-agent spawned with no `display.name` and no profile is named by the start of its task,
-  in place of a session id.
+  in place of a session id. One that names itself later (`title` in `harness::set-description`)
+  changes its `subagent_display.name` with its title, so every client shows the new name. One a
+  person renamed goes by its title among the files of `harness::context-items`.
 - The context meter fills for a conversation another worker runs (an ACP agent, Claude Code).
   The context a harness worker reports was kept on its turn only, while the ADE's meter reads
   the `harness_context` row, so it said "waiting for usage" for good. Its breakdown shows one

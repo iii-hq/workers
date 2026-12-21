@@ -1231,7 +1231,7 @@ fn merged_display(
 }
 
 /// The most characters of a sub-agent's display name.
-const DISPLAY_NAME_CHARS: usize = 48;
+pub(crate) const DISPLAY_NAME_CHARS: usize = 48;
 
 pub(crate) fn normalize_display(
     display: Option<&SubagentDisplay>,

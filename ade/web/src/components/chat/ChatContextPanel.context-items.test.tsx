@@ -228,6 +228,35 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(text).toContain('ExploreRead the retry code')
   })
 
+  it('names a loaded sub-agent once too, and by its new title', async () => {
+    const child = (id: string, extra: Partial<Conversation>) =>
+      chat({ id, parentId: 'main', status: 'done', ...extra })
+    const main = chat()
+    const view = await render(main, {
+      conversations: [
+        main,
+        child('s-1', {
+          title: 'Count files',
+          subagentAppearance: { name: 'Count files' },
+        }),
+        child('s-2', {
+          title: 'Retry code',
+          titleManual: true,
+          subagentAppearance: { name: 'Read notes' },
+        }),
+        child('s-3', {
+          title: 'Read the login',
+          subagentAppearance: { name: 'Explore' },
+        }),
+      ],
+    })
+    const text = view.textContent ?? ''
+    expect(text.split('Count files')).toHaveLength(2)
+    expect(text.split('Retry code')).toHaveLength(2)
+    expect(text).not.toContain('Read notes')
+    expect(text).toContain('ExploreRead the login')
+  })
+
   it("keeps the engine's pull requests when gh in the folder reads none", async () => {
     // gh runs (the shell worker is there) but never answers for these PRs:
     // the engine's rows still list them.

@@ -1428,18 +1428,6 @@ struct Descendant {
     link_entry_id: Option<String>,
 }
 
-/// A subagent's name for `by`: its display name, else its title.
-fn subagent_name(child: &SessionSummary) -> Option<String> {
-    child
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get("subagent_display"))
-        .and_then(|d| d.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| (!child.title.trim().is_empty()).then(|| child.title.clone()))
-}
-
 /// The entry the spawn of `child` returned in its parent.
 fn spawn_entry_id(child: &SessionSummary) -> Option<String> {
     Some(crate::ids::function_result_entry_id(
@@ -1491,7 +1479,7 @@ async fn subagents(
                 below[top].push(Descendant {
                     by: files::FileBy {
                         session_id: grandchild.session_id.clone(),
-                        name: subagent_name(&grandchild),
+                        name: grandchild.subagent_name(),
                     },
                     summary: grandchild,
                     link_entry_id: links[top].clone(),
@@ -1507,7 +1495,7 @@ async fn subagents(
             summary: child.clone(),
             by: files::FileBy {
                 session_id: child.session_id.clone(),
-                name: subagent_name(child),
+                name: child.subagent_name(),
             },
             link_entry_id,
         });
