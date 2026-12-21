@@ -578,7 +578,7 @@ struct GeneratedStep {
     durable_abort: bool,
     guard: crate::locks::LockGuard,
     /// The stored reply of a redelivered step, not a new generation: it was
-    /// counted when it generated.
+    /// counted when it generated, or by [`restore_checkpoints`].
     replayed: bool,
 }
 
@@ -835,6 +835,18 @@ async fn generate_step(
 
     // max_turns guard: cap runaway loops with a synthetic notice.
     if record.turn_count >= record.options.max_turns {
+        // At the cap too, a reply whose calls already ran replays: a replay is no new generation.
+        let entries = session.messages(&record.session_id, false).await?;
+        if crate::window::dispatched(
+            &entries,
+            &ids::assistant_entry_id(&record.turn_id, payload.step),
+        ) && let Some(message) = restore_checkpoints(&mut record, &entries)
+        {
+            return Ok(Box::pin(replay_step(
+                deps, payload, cfg, session, record, message, _guard,
+            ))
+            .await);
+        }
         let notice = format!(
             "max_turns ({}) reached; ending the turn.",
             record.options.max_turns
@@ -2120,7 +2132,8 @@ async fn dispatched_reply(
 }
 
 /// Finish the step with its stored `message` instead of a new generation: it
-/// was counted when it generated.
+/// was counted when it generated, or by [`restore_checkpoints`] when a rolled-back
+/// record lost that count.
 async fn replay_step(
     deps: &Deps,
     payload: TurnStepPayload,
@@ -2153,7 +2166,8 @@ async fn replay_step(
 }
 
 /// Rebuild the checkpoints of this step's calls a rolled-back turn record lost
-/// from their logged results, and return the step's stored reply. A call with
+/// from their logged results, count its generation when the record lost that
+/// too, and return the step's stored reply. A call with
 /// neither a result nor a checkpoint closes as interrupted (it may have been
 /// in flight), unless every result was `Done` and another call is `Dispatched`:
 /// calls run one at a time in content order, so then it never started.
@@ -2171,6 +2185,17 @@ fn restore_checkpoints(
         })
     };
     let logged = |id: &str| results.iter().any(|(_, r)| r.function_call_id == id);
+    // A generation's count is first stored with its first call checkpoint (with the write that
+    // ends the step when its only call is submit_result): a reply with no checkpoint in the
+    // record lost that write, so its generation is counted here.
+    // shortcut: agent::extend stores the record before its checkpoint, so a kill between those
+    // two writes counts the generation twice; exact needs a durable turn record.
+    let counted = reply.content.iter().any(|block| {
+        matches!(block, ContentBlock::FunctionCall { id, .. } if record.calls.contains_key(id))
+    });
+    if !counted {
+        record.turn_count += 1;
+    }
     let in_flight = reply.content.iter().any(|block| {
         matches!(block, ContentBlock::FunctionCall { id, .. } if !logged(id)
             && record.calls.get(id).is_some_and(|c| c.state == CallState::Dispatched))
