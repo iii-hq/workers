@@ -17,7 +17,7 @@ use crate::harness::{Harness, Held, Identity, Place, Spec};
 use crate::registry::{
     Book, DEFAULT, Delete, Entry, GLOBAL, Hold, Registry, Went, unknown_account,
 };
-use crate::sign_in::Live;
+use crate::sign_in::{Live, who};
 use crate::terminal::SUPPORTED;
 use crate::wire::{
     Account, AccountState, AccountUsage, AccountUsageRow, AddRequest, CONTRACT, Can, ChangeKind,
@@ -622,7 +622,14 @@ impl<H: Harness> Inner<H> {
             .await
             .unwrap_or_default();
         if identity.held != Held::Unknown {
-            locked(&self.known).insert(place.account.clone(), identity.clone());
+            let known = locked(&self.known).insert(place.account.clone(), identity.clone());
+            // Somebody else signed in outside this process: the usage read
+            // before is not theirs. A refused sign-in is still the same one's.
+            if identity.held != Held::Refused
+                && known.is_some_and(|known| who(&known) != who(&identity))
+            {
+                locked(&self.readings).remove(&place.account);
+            }
         }
         identity
     }

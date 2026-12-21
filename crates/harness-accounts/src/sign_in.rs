@@ -156,7 +156,9 @@ fn same_start(live: &Live, asked: Option<&str>, shape: Shape) -> Result<(), Refu
     ))
 }
 
-fn who(identity: &Identity) -> (Option<&str>, Option<&str>) {
+/// The person, as far as the CLI tells: with another organization it is
+/// another plan and another usage.
+pub(crate) fn who(identity: &Identity) -> (Option<&str>, Option<&str>) {
     (identity.email.as_deref(), identity.organization.as_deref())
 }
 

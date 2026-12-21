@@ -19,7 +19,7 @@ use iii_harness_accounts::wire::{
     SignInStatusRequest, SwitchState, UpdateRequest, UsageReadRequest,
 };
 use iii_harness_accounts::{
-    Accounts, Clocks, Command, DEFAULT, Harness, Identity, Page, Place, Printed, Said, Spec,
+    Accounts, Clocks, Command, DEFAULT, Harness, Held, Identity, Page, Place, Printed, Said, Spec,
     catalog,
 };
 use tempfile::TempDir;
@@ -1512,6 +1512,63 @@ async fn usage_and_state_are_the_harnesss() {
         list.harnesses[0].accounts[0].state,
         AccountState::NeedsSignIn
     );
+}
+
+#[tokio::test]
+async fn the_usage_goes_with_the_person() {
+    let demo = demo();
+    let used = |percent: &str| std::fs::write(demo.folder(DEFAULT).join("used"), percent).unwrap();
+    let signs_in = |auth: &str| {
+        std::fs::write(demo.folder(DEFAULT).join("auth.json"), auth).unwrap();
+    };
+    let shown = || async {
+        let list = demo.accounts.list(ListRequest::default()).await.unwrap();
+        let account = list.harnesses[0].accounts[0].clone();
+        let usage = account.usage.unwrap().windows[0].used_percent;
+        (account.email, account.state, usage)
+    };
+    demo.sign_in_on_disk(DEFAULT);
+    used("100");
+    let bia = Some("bia@studio.example".to_string());
+    assert_eq!(shown().await, (bia, AccountState::AtLimit, 100.0));
+    // In a terminal: neither her limit nor her usage is somebody else's.
+    used("5");
+    signs_in(r#"{"email":"ana@studio.example"}"#);
+    let ana = Some("ana@studio.example".to_string());
+    assert_eq!(shown().await, (ana, AccountState::Ok, 5.0));
+    // A sign-in that is refused now is still the same person's.
+    used("70");
+    signs_in(r#"{"refused":true}"#);
+    assert_eq!(shown().await, (None, AccountState::NeedsSignIn, 5.0));
+}
+
+#[tokio::test]
+async fn the_demo_adapter_tells_only_what_it_knows() {
+    let root = tempfile::tempdir().unwrap();
+    let acme = acme_in(root.path());
+    let place = |folder| Place {
+        account: DEFAULT.into(),
+        folder,
+        builtin: true,
+    };
+    let own = place(Some(root.path().to_path_buf()));
+    assert_eq!(acme.identity(&own).await.held, Held::Nothing);
+    for (auth, held) in [
+        ("{}", Held::Unknown),
+        ("[]", Held::Unknown),
+        (r#"{"email":"#, Held::Unknown),
+        (r#"{"token":"x"}"#, Held::Unknown),
+        (r#"{"email":"ana@studio.example"}"#, Held::SignIn),
+        (r#"{"refused":true}"#, Held::Refused),
+    ] {
+        std::fs::write(root.path().join("auth.json"), auth).unwrap();
+        assert_eq!(acme.identity(&own).await.held, held, "{auth}");
+    }
+    // Without a folder it is nowhere, not where this runs.
+    let nowhere = place(None);
+    assert_eq!(acme.identity(&nowhere).await.held, Held::Unknown);
+    assert!(acme.command(&nowhere, Shape::DeviceCode, None).is_err());
+    assert!(acme.sign_out(&nowhere).await.is_err());
 }
 
 #[tokio::test]
