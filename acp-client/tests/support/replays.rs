@@ -62,6 +62,41 @@ pub fn antigravity_replay(note: &str) -> Vec<Value> {
     ]
 }
 
+/// pi-acp's shapes: a shell command comes completed or failed with a
+/// terminal item, then its output and exit only in a later update's `_meta`;
+/// another tool comes completed with pi's whole message as `rawOutput`, then
+/// its text in a later update; the person's chunks and replies carry no id.
+pub fn pi_replay() -> Vec<Value> {
+    let terminal = |id: &str, status: &str, command: &str| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": command, "kind": "execute",
+               "status": status, "rawInput": {"command": command},
+               "content": [{"type": "terminal", "terminalId": id}],
+               "_meta": {"terminal_info": {"terminal_id": id, "cwd": "/work/app"}}})
+    };
+    let output = |id: &str, status: &str, data: &str, code: i64| {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status,
+               "_meta": {"terminal_output": {"terminal_id": id, "data": data},
+                         "terminal_exit": {"terminal_id": id, "exit_code": code, "signal": null}}})
+    };
+    let read = json!({"role": "toolResult", "toolCallId": "call_3", "toolName": "read",
+                      "content": [{"type": "text", "text": "granite"}], "isError": false, "timestamp": 1});
+    vec![
+        user_chunk("List the files, then run the tests.", None),
+        agent_chunk("Listing.", None),
+        terminal("call_1", "completed", "ls"),
+        output("call_1", "completed", "a.txt\nb.txt\n", 0),
+        terminal("call_2", "failed", "make test"),
+        output("call_2", "failed", "boom\n\nCommand exited with code 2", 1),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_3", "title": "read", "kind": "read",
+               "status": "completed", "locations": [{"path": "/work/app/notes.txt"}],
+               "rawInput": {"path": "notes.txt"}, "rawOutput": read}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_3", "status": "completed",
+               "content": [{"type": "content", "content": {"type": "text", "text": "granite"}}],
+               "rawOutput": read}),
+        agent_chunk("The tests fail.", None),
+    ]
+}
+
 /// The rows without their `timestamp`.
 pub fn untimed(rows: &[Value]) -> Vec<Value> {
     rows.iter()
