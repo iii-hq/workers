@@ -5,7 +5,7 @@
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/config-client/src/lib.rs": "sha256:f6a0d7bee51dac457a8e1ee05cbc87e19a5147d17292af1d39b28d7d68727a5b",
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
-    "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
+    "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/mention-contract/Cargo.toml": "sha256:700d022e2dac8256c0e6fa4fc958ee8dc58d34efa0c6c413f65aa4587fa9e6ac",
     "../crates/mention-contract/src/lib.rs": "sha256:37f13c20ef7190cd80f92413924925ef2c15cce8b8b76a90ad98d5fd584f303b",
@@ -16,10 +16,10 @@
     "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:fa0540647c0f3a1c0d7ca043a5c941ddb88200eb6d876c2954f9dcb0b0120ffb",
-    "Cargo.toml": "sha256:ce0a323e8b8b782779d48a011e29a11046c9f1e518a6d8b159b82dc98b0b22a6",
+    "Cargo.lock": "sha256:9384fc3ef672989e5b55cddc9bed08b3aaed84956adb9158a8d873d9ce25fa3b",
+    "Cargo.toml": "sha256:05634a0023f182b5b1305c559961a0827393deb5cd1d7e9d88d5b78fe2d69de7",
     "build.rs": "sha256:44d0c2680b4c2e85b6635b38836ea90e4917a6c7d6dd3e1abda320e2c0a7ef3c",
-    "cases.json": "sha256:d27807e09e423d86ca39b19ec4102bdcfec9734db027a3e7c348a060b55037d2",
+    "cases.json": "sha256:07f79a69cc86b5d7c7cd304a5c4649dd1929508a850c5eccf3cdb01f9e66d9df",
     "iii.worker.yaml": "sha256:7d03b9eb71fa6d880bab89784a493e733dcd3c9637400a118696259e14596d3f",
     "native-ui/build.mjs": "sha256:f6783bfcaabc563e54192ccc6f5718c664ca9333e2aaa81762c901c74d3517e7",
     "native-ui/src/activity.ts": "sha256:705d11fd8eab913ab6e2ace88c2e67984e02ee8f401bc3671b59c1aa14b9ba4a",
@@ -2853,7 +2853,10 @@
         "title": "NativeUiContent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "kanban::native-ui: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/config-client/src/lib.rs:391, ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, ../crates/native-ui/src/lib.rs:550)"
+      ],
       "laws": [],
       "effects": []
     },
@@ -5257,13 +5260,26 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "kanban::on-config-change: ../crates/config-client/src/lib.rs:268: the check cannot read its code: it calls the function that `self.f` holds, which the scan does not follow"
+      ],
       "laws": [],
       "effects": [
         {
           "kind": "call",
           "function": "configuration::get",
           "grade": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "kanban::on-change",
+          "grade": "in code"
         }
       ]
     },
@@ -6732,14 +6748,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::get",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -6755,14 +6763,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -7010,14 +7010,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::get",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -7033,14 +7025,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -12789,7 +12773,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     }
