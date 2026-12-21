@@ -129,6 +129,7 @@ The agent CLIs the worker knows:
 | Key | Name | Command | Source |
 |---|---|---|---|
 | `antigravity` | Antigravity | `agy acp` | Verified live |
+| `omp` | omp | `omp acp` | Verified live |
 | `opencode` | OpenCode | `opencode acp` | Verified live |
 | `auggie` | Auggie CLI | `auggie --acp` | ACP registry |
 | `autohand` | Autohand Code | `autohand --acp` | ACP registry |
@@ -160,7 +161,7 @@ The agent CLIs the worker knows:
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
 | `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
 
-The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi).
+The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp).
 
 ## Conversations
 
@@ -318,6 +319,24 @@ The built-in `codex` speaks version 2 of ACP with the adapter, while `protocol_v
 Not there yet: work Codex keeps running in the background after a turn, the lines a file change adds and removes (the card names the file), going back to an earlier point of a session or forking it, the harness capability `retry`, the details beyond the question and its reason that Codex sends with a permission request, and steering a message that has files attached.
 
 Version 2 was run live with adapter 2.13.0 as an own entry of a test build, on Linux, with a stand-in for the engine (not through a running engine or the ADE): a plain turn; a command, with its output in the card and as the result; a message sent while the command ran, which Codex followed; a permission card in `read-only` mode, with Codex's question and its reason; the effort and the mode set for a turn; a turn stopped while Codex worked; and a session's earlier messages copied with the command and its output. Not run live on version 2: sub-agents, plans, `/review` and `/compact`, an adapter that refuses version 2, a signed-out Codex, a command that fails, and the cards as a console draws them. The rest of this section comes from the adapter's code and the fake agent's tests.
+
+## omp
+
+The `omp` [built-in](#built-in-agents) runs omp (oh-my-pi), which speaks ACP version 1 itself, as `omp acp`. It needs no adapter.
+
+**What it needs.** `omp` on the agent PATH. omp's install script puts a standalone program in `~/.local/bin`, one of the folders the worker looks in. The npm package, `@oh-my-pi/pi-coding-agent`, is a script that Bun runs (omp 19.8 refuses a Bun older than 1.4.4): then `bun` must be on the agent PATH too. Bun's own folder, `~/.bun/bin`, is not one of the usual install folders, so `omp` and `bun` are found there only when the worker's `PATH` or your login shell's holds it.
+
+**Sign-in.** Sign in from a terminal: run `omp`, type `/login`. The worker cannot tell a signed-out omp from a signed-in one: omp answers the probe either way, shows as `ready`, and the app offers no **Sign in** for it. A turn of a signed-out omp fails with a text that starts with "Internal error" and holds omp's own, such as "No model selected" or "No API key found". After `/login`, start a new chat: an open chat keeps its omp process, which still has no model, until it has sat idle for `idle_timeout_s`. A key for a model goes in your own `omp` entry's `env` (see [Configuration](#configuration)); omp also uses a model server it finds on this computer, signed in or not.
+
+**Approvals.** omp asks before its shell tool runs a command and before it deletes or moves a file. It does not ask before it changes a file's content, nor for the code its `eval` tool runs, which can start shell commands, nor for what its sub-agents do. Whether a question shows as a card follows `auto_allow` and the chat's mode (see [Allow everything](#allow-everything)); what omp asks about is in omp's own settings (`tools.approvalMode`, `tools.approval`).
+
+**Questions.** omp's `ask` tool sends a form. A form of up to four questions, each a choice of two to four options, shows as a question card. For a radio or checkbox group the card's "Other" text is the group's own free answer; a dropdown has none, and text typed for it does not reach omp. A form with any other field (a number, a yes or no box, a text field, a list of more than four options) cannot be shown: it is answered `cancel` with a notice in the chat (see **Questions from the agent** under [Conversations](#conversations)), and omp stops its run there: the turn ends as stopped, with the chat's "stopped by user." line, though nobody stopped it. Dismissing a card stops the run the same way.
+
+**Mode and thinking.** The chat's Mode option has omp's `default` and `plan`. In `plan`, omp asks on a card whether to "Approve and execute" the finished plan or "Refine plan". Of omp's thinking levels, `auto`, `max` and `persistent` are not offered.
+
+**MCP servers.** The worker passes no MCP servers to an agent, and in a chat omp does not load the ones of its own configuration, but for those its setting `mcp.acpServers` names.
+
+A message sent while omp works waits for the turn to end. Run live with omp 19.8.7 on Linux, by the worker's functions and with a model server on the computer: the built-in found and `ready`, a turn with a shell command behind its permission card, a question card with a typed answer and one with a picked option, a form with a number field that ended the turn as above, and a chat that kept its omp session after the worker restarted. The sign-in text, a dismissed card, the plan's approval card, the approvals of a delete and a move, `eval` and sub-agents, and MCP come from omp's source.
 
 ## pi
 
