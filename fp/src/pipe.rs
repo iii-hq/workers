@@ -1709,7 +1709,10 @@ mod tests {
             ("openwiki::cron::refresh-due", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
             ("tmux::accounts::login_start", "policy denies"),
+            ("tmux::accounts::login_code", "policy denies"),
+            ("tmux::accounts::login_cancel", "policy denies"),
             ("tmux::accounts::global", "policy denies"),
+            ("tmux::accounts::switch", "policy denies"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");
