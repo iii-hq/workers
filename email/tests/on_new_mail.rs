@@ -137,6 +137,7 @@ fn mail(account: &str, folder: &str, uid: u32) -> Event {
         authentication: Default::default(),
         in_reply_to: Vec::new(),
         body_head: String::new(),
+        envelope: Default::default(),
     }
 }
 

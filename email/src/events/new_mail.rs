@@ -90,6 +90,7 @@ mod tests {
             },
             in_reply_to: vec!["x@y.test".into()],
             body_head: "private".into(),
+            envelope: Default::default(),
         };
         let wire = serde_json::to_value(NewMailEvent::from(event)).unwrap();
         assert_eq!(

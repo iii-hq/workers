@@ -169,13 +169,17 @@ func TestAttentionGateRefusesWithForbiddenOutsideAnInvocation(t *testing.T) {
 
 func TestAttentionMetadataIsTheDocumentedManifest(t *testing.T) {
 	var metadata map[string]any
-	if err := json.Unmarshal(attentionMetadata(), &metadata); err != nil {
+	if err := json.Unmarshal(attentionMetadata("person"), &metadata); err != nil {
 		t.Fatal(err)
 	}
 	manifest := metadata["iii.attention_channel"].(map[string]any)
 	if metadata["internal"] != true || manifest["contract"] != float64(1) || manifest["channel"] != "whatsapp" || manifest["label"] != "WhatsApp" ||
-		manifest["deliver"] != "whatsapp::attention::deliver" || manifest["withdraw"] != "whatsapp::attention::withdraw" || manifest["status"] != "whatsapp::attention::status" || manifest["pairing"] != "message" || len(manifest) != 7 {
+		manifest["deliver"] != "whatsapp::attention::deliver" || manifest["withdraw"] != "whatsapp::attention::withdraw" || manifest["status"] != "whatsapp::attention::status" || manifest["pairing"] != "message" || len(manifest) != 8 {
 		t.Fatalf("unexpected manifest: %v", metadata)
+	}
+	inbound, _ := manifest["inbound"].(map[string]any)
+	if inbound["reply"] != "whatsapp::inbound::reply" || inbound["sends_as"] != "person" || len(inbound) != 2 {
+		t.Fatalf("unexpected inbound manifest: %v", manifest["inbound"])
 	}
 }
 

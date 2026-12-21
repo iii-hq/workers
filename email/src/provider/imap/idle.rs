@@ -59,7 +59,8 @@ pub async fn run(
                     "imap IDLE: server pushed data; new uids fetched"
                 );
                 for uid in new_uids {
-                    match crate::provider::imap::fetch::header_summary(&mut session, uid).await {
+                    match crate::provider::imap::fetch::new_message_summary(&mut session, uid).await
+                    {
                         Ok(summary) => {
                             high_water = high_water.max(uid);
                             tracing::info!(
@@ -83,6 +84,7 @@ pub async fn run(
                                     authentication: summary.authentication,
                                     in_reply_to: summary.in_reply_to,
                                     body_head: summary.body_head,
+                                    envelope: summary.envelope,
                                 })
                                 .await;
                         }

@@ -75,6 +75,8 @@ type Manager struct {
 	cloudEpoch         uint64
 	// attention carries "needs you" to the person; nil in interface collection.
 	attention *attentionService
+	// inbound reports the messages addressed to the person; nil in interface collection.
+	inbound *inboundService
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
