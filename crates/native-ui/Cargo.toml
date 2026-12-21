@@ -31,6 +31,7 @@ tracing = "0.1"
 [features]
 # Set by a worker that builds on iii-sdk 0.28 (`Error::Remote` has `details`).
 sdk-0-28 = []
+# This crate's own Cargo.lock is on the 0.28 alpha, so its `--all-features` CI build has the field.
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
