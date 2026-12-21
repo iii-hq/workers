@@ -40,39 +40,53 @@ pub async fn call(
     match tokio::time::timeout(Duration::from_millis(timeout_ms + 1_000), request).await {
         Err(_) => Err(CallError::Timeout),
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(classify(&error)),
+        Ok(Err(error)) => Err(classify(function_id, &error)),
     }
 }
 
-fn classify(error: &iii_sdk::errors::Error) -> CallError {
+/// What `error` says of the call to `function_id`. "Not found" is about that
+/// function only when it can be: an owner passes on the same code when it is
+/// one of its own calls that found nothing.
+fn classify(function_id: &str, error: &iii_sdk::errors::Error) -> CallError {
     use iii_sdk::errors::Error;
     match error {
         Error::Timeout => CallError::Timeout,
-        Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND" => {
-            CallError::Absent
-        }
-        // Its worker left while it worked on it.
-        Error::Remote { code, .. } if code == "invocation_stopped" => {
-            CallError::Bus(error.to_string())
-        }
-        Error::Remote { message, .. } | Error::Handler(message) => {
-            if message.contains("function_not_found") {
-                return CallError::Absent;
-            }
-            refusal(message)
-        }
         Error::NotConnected | Error::WebSocket(_) => CallError::Bus(error.to_string()),
+        Error::Remote { code, message, .. } => match code.as_str() {
+            "function_not_found" | "NOT_FOUND" if !names_another(function_id, message) => {
+                CallError::Absent
+            }
+            // Its worker left while it worked on it.
+            "invocation_stopped" => CallError::Bus(error.to_string()),
+            _ => refusal(message),
+        },
+        // No code: the words, when they name the function.
         other => {
             let text = other.to_string();
-            if text.contains("function_not_found") {
+            let not_found = text.contains("function_not_found") || text.contains("not found");
+            if not_found && functions_in(&text).any(|named| named == function_id) {
                 CallError::Absent
-            } else if text.contains("timed out") {
+            } else if !matches!(other, Error::Handler(_)) && text.contains("timed out") {
                 CallError::Timeout
             } else {
                 refusal(&text)
             }
         }
     }
+}
+
+/// Whether `message` is about other functions than `function_id`. The SDK of
+/// a worker that lacks a function names none.
+fn names_another(function_id: &str, message: &str) -> bool {
+    let mut named = functions_in(message).peekable();
+    named.peek().is_some() && named.all(|named| named != function_id)
+}
+
+/// The function ids `text` names.
+fn functions_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || "_-:.".contains(c)))
+        .map(|word| word.trim_matches(['.', ':']))
+        .filter(|word| word.contains("::"))
 }
 
 /// A handler's refusal as clients read it: the first `{` to the last `}`
@@ -92,4 +106,54 @@ pub fn refusal(message: &str) -> CallError {
         .trim()
         .to_string();
     CallError::Sentence(sentence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iii_sdk::errors::Error;
+
+    // Prevents: a family lost because its worker calls something this engine
+    // hasn't, or kept once its worker left.
+    #[test]
+    fn a_function_is_absent_only_when_it_is_the_one_not_found() {
+        const LIST: &str = "provider::acme::accounts::list";
+        let remote = |code: &str, message: &str| {
+            let error = Error::Remote {
+                code: code.into(),
+                message: message.into(),
+                stacktrace: None,
+            };
+            classify(LIST, &error)
+        };
+        // The engine's words, and those of a worker that lacks it.
+        for message in [
+            "Function provider::acme::accounts::list not found in namespace default.",
+            "Function not found",
+        ] {
+            assert_eq!(remote("function_not_found", message), CallError::Absent);
+        }
+        // A call of its own that found nothing, passed on with its code or in
+        // words.
+        let own = "Function secrets::get not found in namespace default.";
+        let said = CallError::Sentence(own.into());
+        assert_eq!(remote("function_not_found", own), said);
+        assert_eq!(remote("invocation_failed", own), said);
+        let words = format!("remote error (function_not_found): {own}");
+        assert_eq!(
+            remote("invocation_failed", &format!("handler error: {words}")),
+            CallError::Sentence(words.clone())
+        );
+        assert!(matches!(
+            classify(LIST, &Error::Handler(words)),
+            CallError::Sentence(_)
+        ));
+        // With no code, its own words say it.
+        let gone = format!("function_not_found: {LIST}");
+        assert_eq!(classify(LIST, &Error::Runtime(gone)), CallError::Absent);
+        assert!(matches!(
+            remote("invocation_stopped", "gone"),
+            CallError::Bus(_)
+        ));
+    }
 }
