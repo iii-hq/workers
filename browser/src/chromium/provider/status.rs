@@ -40,8 +40,9 @@ pub struct ProviderStatus {
     /// `provider_not_named_worker`, `provider_not_configured`,
     /// `provider_unsupported_platform`, `provider_refused`,
     /// `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`,
-    /// `install_pending` (still downloading after two minutes) or
-    /// `launch_failed`.
+    /// `install_pending` (still downloading after two minutes),
+    /// `launch_failed` or `settings_changed` (the browser's settings changed
+    /// while the provider was asked).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// The same in words, the browser's own.

@@ -267,8 +267,10 @@ worker answers:
   `--profile-directory`, `--password-store`, `--use-mock-keychain`,
   `--no-sandbox` and the other sandbox switches, `--proxy-server`,
   `--load-extension`, `--headless`, ...), and those the browser sets itself
-  (`--window-size`, `--force-device-scale-factor`, ...), are refused, as is
-  `NetworkServiceSandbox` in `--disable-features`: a
+  (`--window-size`, `--force-device-scale-factor`, ...), are refused, as are
+  the network service's sandbox and filters (`NetworkServiceSandbox`, ...)
+  and site isolation (`IsolateOrigins`, `site-per-process`) in
+  `--disable-features`: a
   guard against a provider unsettling what the browser owns, not a sandbox
   for the build, which is code the provider chose.
 - **`args.drop`** names switches chromiumoxide adds by default

@@ -305,7 +305,7 @@
             ]
           },
           "code": {
-            "description": "Why it was not used (failed): `provider_unavailable`, `provider_not_named_worker`, `provider_not_configured`, `provider_unsupported_platform`, `provider_refused`, `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`, `install_pending` (still downloading after two minutes) or `launch_failed`.",
+            "description": "Why it was not used (failed): `provider_unavailable`, `provider_not_named_worker`, `provider_not_configured`, `provider_unsupported_platform`, `provider_refused`, `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`, `install_pending` (still downloading after two minutes), `launch_failed` or `settings_changed` (the browser's settings changed while the provider was asked).",
             "type": [
               "string",
               "null"
