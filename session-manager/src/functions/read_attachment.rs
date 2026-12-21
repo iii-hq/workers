@@ -142,7 +142,7 @@ async fn recipe_functions(bus: &dyn Bus) -> RecipeFunctions {
     }
 }
 
-pub async fn handle(
+pub async fn handle_read_attachment(
     deps: &Deps,
     bus: &dyn Bus,
     req: ReadAttachmentRequest,
