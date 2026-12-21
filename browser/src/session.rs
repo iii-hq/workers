@@ -5044,6 +5044,19 @@ async fn spawn_event_pumps(
             // old renderer; restart it so the stream never blanks.
             while to_recast.recv().await.is_some() {
                 sx.nudge_screencast(&s).await;
+                // A commit can drop the view size of the tab's device-metrics
+                // override while the page still lays out at it (Chrome 159
+                // does, under its automation infobar): the cast then streams
+                // the window, and a capped cast drops every such frame as
+                // stale, until the override is sent again. Only a Chromium
+                // of the worker's own has an override to lose. After the
+                // nudge: on a loading page this waits on the renderer, and
+                // the nudge must not.
+                if matches!(s.backing, Backing::Shared(_)) && s.engine() == BrowserEngine::Chromium
+                {
+                    let _emulation = s.emulation.lock().await;
+                    let _ = s.page.execute(s.device_metrics()).await;
+                }
             }
         }));
     }

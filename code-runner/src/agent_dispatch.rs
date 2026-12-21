@@ -30,7 +30,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // Another harness's turn controls (a message typed into its running
         // turn included), release, the adoption of a session and the list of
         // its agent's sessions, its background shells and monitors (read and
-        // stopped from the person's tray, H26), the calls its worker makes
+        // stopped from the person's tray, H26), the options a person picked for
+        // its chat (a guest must not loosen them), the calls its worker makes
         // back, the switch, the write behind it and the hand-off text: a
         // guest must not drive an agent that runs with its own permissions,
         // or move a chat.
@@ -46,6 +47,10 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::background::read",
             "::background::stop",
             "::background::on-changed",
+            "::harness::options::get",
+            "::harness::options::set",
+            "::harness::options::reset",
+            "::harness::options::on-changed",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
