@@ -48,6 +48,9 @@
 
 ### Fixed
 
+- The sign-in window of an ACP agent says that the agent's own command closes by itself once the
+  agent is signed in. With acp-client's change that stops such a command, a person no longer has to
+  quit a command that stays open, as pi's terminal does after `/login`.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.

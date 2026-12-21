@@ -122,6 +122,9 @@ pub struct SignInTimings {
     pub kept: Duration,
     /// How long `status` waits for something newer.
     pub status_wait: Duration,
+    /// How often a command that is still open is asked, by a probe of its
+    /// agent, whether it signed in.
+    pub ready_every: Duration,
 }
 
 impl Default for SignInTimings {
@@ -130,6 +133,7 @@ impl Default for SignInTimings {
             whole: Duration::from_secs(15 * 60),
             kept: Duration::from_secs(60),
             status_wait: Duration::from_secs(25),
+            ready_every: Duration::from_secs(5),
         }
     }
 }
@@ -820,11 +824,12 @@ async fn by_link(
 }
 
 /// Runs the method's own command in a terminal of its own, after the
-/// agent's process stopped, until it exits: `Ok` on exit 0. All it printed
-/// is published before this returns.
+/// agent's process stopped, until it exits: `Ok` on exit 0. A command still
+/// open once a probe finds the agent ready is stopped: `Ok` too. All it
+/// printed is published before this returns.
 #[cfg(unix)]
 async fn by_command(
-    manager: &Manager,
+    manager: &Arc<Manager>,
     entry: &AgentEntry,
     login: &Login,
     tx: &watch::Sender<SignInState>,
@@ -876,9 +881,39 @@ async fn by_command(
         let state = tx.borrow();
         (state.cols.unwrap_or(COLS), state.rows.unwrap_or(ROWS))
     };
-    let code = loop {
+    // A command may stay open after it signed the agent in, as pi's does: a
+    // probe after each change of its screen tells. Never for an agent that
+    // was ready before, which the first probe would end.
+    let cache = manager.cache(&entry.key).await;
+    let watched = cache.is_none_or(|c| c.status != crate::cache::ProbeStatus::Ready);
+    let every = manager.options.sign_in.ready_every;
+    let mut checks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut probe: Option<tokio::task::JoinHandle<bool>> = None;
+    // The screen's end at the last probe.
+    let mut probed = 0;
+    let exit = loop {
         tokio::select! {
-            code = terminal.wait() => break code,
+            code = terminal.wait() => break Some(code),
+            _ = checks.tick(), if watched && probe.is_none() => {
+                let end = pty.screen.borrow().end();
+                if end != probed {
+                    probed = end;
+                    let (manager, key) = (manager.clone(), entry.key.clone());
+                    // A task: the terminal goes on taking what is typed.
+                    probe = Some(tokio::spawn(async move {
+                        manager.probe(&key).await.is_ok_and(|row| row.state == "ready")
+                    }));
+                }
+            }
+            ready = async { probe.as_mut().expect("checked").await }, if probe.is_some() => {
+                probe = None;
+                if ready.unwrap_or(false) {
+                    break None;
+                }
+                // A tick that came due while the probe ran would start the next one at once.
+                checks.reset();
+            }
             Some(Input { typed, size: asked }) = pty.typed.recv() => {
                 if let Some((cols, rows)) = asked {
                     let asked = (cols.clamp(2, MAX_COLS), rows.clamp(2, MAX_ROWS));
@@ -908,6 +943,14 @@ async fn by_command(
         }
     };
     pty.typed.close();
+    let Some(code) = exit else {
+        tracing::info!(agent = %entry.key, "the agent is signed in: the sign-in stops its command");
+        if let Some((terminal, mut printer)) = held.terminal.take() {
+            terminal.stop(manager.options.probe.stop_grace).await;
+            drain(&mut printer).await;
+        }
+        return Ok(());
+    };
     // `wait` killed what was left of its group: the rest of its output is on its way.
     if let Some((_, printer)) = &mut held.terminal {
         drain(printer).await;

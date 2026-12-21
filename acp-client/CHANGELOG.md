@@ -130,6 +130,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- A sign-in command that stays open after it signed the agent in, as pi's
+  terminal does after `/login`, no longer keeps the sign-in waiting until
+  the person quits it or 15 minutes pass. While the command runs, the worker
+  probes the agent after each change of its screen, and stops the command
+  once the agent is ready.
 - **A tool call's late details are kept.** The kind and the files an agent
   gives only in a `tool_call_update` reach the call's card, also once its
   message is closed. They were dropped, so an edit announced bare stayed an
