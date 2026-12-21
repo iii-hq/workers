@@ -20,7 +20,7 @@ use database::handlers::{
     AppState, browse, connection_check, execute, insert_row, list_databases, query, schema,
 };
 use database::runtime::Runtime;
-use database::secrets::{Fetch, SecretCache, SecretError, SecretValue};
+use database::secrets::{Fetch, ResolveSecret, SecretCache, SecretError, SecretValue};
 use database::transaction::TxRegistry;
 use iii_helpers::observability::Logger;
 use serde_json::{Value, json};
@@ -56,16 +56,25 @@ fn file(dir: &std::path::Path, rel: &str) -> String {
 
 type Secrets = Arc<Mutex<HashMap<String, String>>>;
 
-fn runtime(secrets: Secrets) -> Arc<Runtime> {
-    let fetch: Fetch = Arc::new(move |key: String| {
-        let secrets = secrets.clone();
+struct MapSecrets(Secrets);
+
+impl ResolveSecret for MapSecrets {
+    fn resolve_secret(
+        &self,
+        key: String,
+    ) -> futures_util::future::BoxFuture<'static, Result<SecretValue, SecretError>> {
+        let secrets = self.0.clone();
         Box::pin(async move {
             match secrets.lock().unwrap().get(&key) {
                 Some(v) => Ok(SecretValue::new(v.clone())),
                 None => Err(SecretError::NotFound),
             }
         })
-    });
+    }
+}
+
+fn runtime(secrets: Secrets) -> Arc<Runtime> {
+    let fetch: Fetch = Arc::new(MapSecrets(secrets));
     Arc::new(Runtime::new(Arc::new(SecretCache::new(fetch))))
 }
 

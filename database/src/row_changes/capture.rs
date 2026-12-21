@@ -141,7 +141,17 @@ pub fn call_keys(input: &Value) -> Vec<String> {
 type Installed = (String, String);
 
 /// Late-rejects one observer: its `obs.reject`.
-type Reject = Arc<dyn Fn(&str, String) + Send + Sync>;
+trait RejectObserver: Send + Sync {
+    fn reject_observer(&self, code: &str, message: String);
+}
+
+impl RejectObserver for Observer {
+    fn reject_observer(&self, code: &str, message: String) {
+        self.reject(code, message);
+    }
+}
+
+type Reject = Arc<dyn RejectObserver>;
 
 /// An observer this worker accepted: its args, the native capture it holds,
 /// and how to reject it when a reload leaves it unserved.
@@ -419,7 +429,7 @@ impl NativeCapture {
     fn reject(&self, observer_id: &str, code: &str, message: String) {
         if let Some(admitted) = self.forget(observer_id) {
             tracing::info!(observer = %observer_id, code, %message, "row-changed observer rejected");
-            (admitted.reject)(code, message);
+            admitted.reject.reject_observer(code, message);
         }
     }
 
@@ -450,12 +460,7 @@ impl NativeCapture {
             "row-changed observer added"
         );
         let id = obs.id().to_string();
-        self.accept(
-            &id,
-            args,
-            holds,
-            Arc::new(move |code: &str, message: String| obs.reject(code, message)),
-        );
+        self.accept(&id, args, holds, Arc::new(obs));
         Ok(())
     }
 
@@ -839,13 +844,18 @@ mod tests {
     /// The rejections a test observer received, as `(code, message)`.
     type Rejections = Arc<Mutex<Vec<(String, String)>>>;
 
+    struct Recorded(Rejections);
+
+    impl RejectObserver for Recorded {
+        fn reject_observer(&self, code: &str, message: String) {
+            self.0.lock().unwrap().push((code.to_string(), message));
+        }
+    }
+
     /// A `Reject` that records into the returned list.
     fn recorded() -> (Reject, Rejections) {
         let rejections = Rejections::default();
-        let sink = rejections.clone();
-        let reject: Reject = Arc::new(move |code: &str, message: String| {
-            sink.lock().unwrap().push((code.to_string(), message));
-        });
+        let reject: Reject = Arc::new(Recorded(rejections.clone()));
         (reject, rejections)
     }
 

@@ -74,15 +74,6 @@ impl Function for ConfigurationRegister {
     const ID: &'static str = "configuration::register";
 }
 
-/// The function of the `secrets` worker that resolves a `secret://`
-/// reference. The worker calls it through a `Fetch` closure, so the line of
-/// the call is not the line that asks for it.
-pub struct SecretsResolve;
-
-impl Function for SecretsResolve {
-    const ID: &'static str = "secrets::resolve";
-}
-
 /// A PEM file of an entry's `tls` block, when the value is a path: the CA
 /// bundle, the client certificate and its key. The worker only reads them.
 pub struct TlsCaCert;
