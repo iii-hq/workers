@@ -3,11 +3,16 @@
 
 use std::collections::VecDeque;
 
-/// How much of what a CLI printed is kept: its end.
+/// How much of what a CLI printed is kept: its beginning, where the page is,
+/// and its end, where the outcome is.
 const KEPT: usize = 256 * 1024;
+/// How much of that is the beginning, at most.
+const HEAD: usize = 64 * 1024;
 /// A line at least this wide that a link fills to its end may have been cut
 /// there by a CLI that wraps its own text (the terminal is far wider).
 const WRAPPED_FROM: usize = 60;
+/// The widths CLIs wrap at when they don't ask the terminal.
+const WRAP_WIDTHS: [usize; 10] = [64, 70, 72, 74, 76, 78, 79, 80, 100, 120];
 
 /// How a CLI ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,30 +27,39 @@ impl Exit {
     }
 }
 
-/// The end of what a CLI printed, and where the person's last answer went in.
+/// What a CLI printed, and where the person's last answer went in.
 #[derive(Default)]
 pub(crate) struct Screen {
     bytes: VecDeque<u8>,
-    start: u64,
-    typed_at: u64,
+    /// Where the beginning that is kept ends, once something was left out.
+    head: Option<usize>,
+    typed: usize,
 }
 
 impl Screen {
     pub fn push(&mut self, bytes: &[u8]) {
         self.bytes.extend(bytes);
         let over = self.bytes.len().saturating_sub(KEPT);
-        self.bytes.drain(..over);
-        self.start += over as u64;
+        if over == 0 {
+            return;
+        }
+        let head = *self.head.get_or_insert_with(|| {
+            let line = self.bytes.range(..HEAD).rposition(|byte| *byte == b'\n');
+            line.map_or(0, |end| end + 1)
+        });
+        self.bytes.drain(head..head + over);
+        if self.typed > head {
+            self.typed = self.typed.saturating_sub(over).max(head);
+        }
     }
 
     /// A value goes in now: what comes after answers it.
     pub fn typed(&mut self) {
-        self.typed_at = self.start + self.bytes.len() as u64;
+        self.typed = self.bytes.len();
     }
 
     /// `quiet`: nothing more came for a while, so its last line is whole.
     pub fn printed(&self, exit: Option<Exit>, quiet: bool) -> Printed {
-        let since = self.typed_at.saturating_sub(self.start) as usize;
         let text = |from: usize| {
             let bytes: Vec<u8> = self.bytes.range(from..).copied().collect();
             String::from_utf8_lossy(&bytes).into_owned()
@@ -53,7 +67,7 @@ impl Screen {
         Printed {
             whole: quiet,
             exit,
-            ..Printed::new(text(0), &text(since))
+            ..Printed::new(text(0), &text(self.typed))
         }
     }
 }
@@ -72,9 +86,13 @@ pub struct Printed {
 
 impl Printed {
     fn new(raw: String, answer: &str) -> Self {
+        let text = plain(&raw);
         Self {
-            text: plain(&raw),
-            answer: plain(answer),
+            answer: match answer.len() == raw.len() {
+                true => text.clone(),
+                false => plain(answer),
+            },
+            text,
             raw,
             exit: None,
             whole: false,
@@ -100,8 +118,8 @@ impl Printed {
         }
     }
 
-    /// Everything it printed (the last 256 KiB), one line per line, without
-    /// colours or any other escape.
+    /// Everything it printed (of more than 256 KiB, the beginning and the
+    /// end), one line per line, without colours or any other escape.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -118,14 +136,17 @@ impl Printed {
     }
 
     /// The first whole link `wanted` takes: from the terminal's own links
-    /// (OSC 8), then from the text. One still arriving is not taken half,
-    /// and one the CLI cut at the end of a line is offered joined.
+    /// (OSC 8), then from the text. Only one a person may be sent to is
+    /// offered: `https`, or `http` on this computer, with no user name in
+    /// it; that it is the provider's own is for `wanted` to say. One still
+    /// arriving is not taken half, and one the CLI cut at the end of a line
+    /// is offered joined.
     pub fn link(&self, wanted: impl Fn(&str) -> bool) -> Option<String> {
         osc8(&self.raw)
             .into_iter()
             .map(str::to_string)
             .chain(links(&self.text, self.whole))
-            .find(|link| wanted(link))
+            .find(|link| is_page(link) && wanted(link))
     }
 
     /// The first code to type on a page, as services write them: groups of
@@ -239,6 +260,35 @@ fn osc8(raw: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether `link` is an address a person may be sent to: `https`, or `http`
+/// on this computer, to a plain host and with no user name in it. Never
+/// `file:`, `javascript:` or a CLI's own scheme.
+pub(crate) fn is_page(link: &str) -> bool {
+    let (rest, secure) = match link.split_once("://") {
+        Some(("https", rest)) => (rest, true),
+        Some(("http", rest)) => (rest, false),
+        _ => return false,
+    };
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let (host, port) = match authority.strip_prefix("[::1]") {
+        Some(port) => ("[::1]", port),
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    };
+    let here = matches!(host, "localhost" | "[::1]")
+        || host
+            .parse()
+            .is_ok_and(|ip: std::net::Ipv4Addr| ip.is_loopback());
+    let named = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
+    let port = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|port| port.parse::<u16>().is_ok());
+    link.chars().all(in_link) && port && (here || (secure && named))
+}
+
 fn in_link(c: char) -> bool {
     c.is_ascii_graphic()
         && !matches!(
@@ -299,38 +349,53 @@ enum Rest {
 }
 
 /// The rest of a link that ends where `line` does, when a CLI cut it there:
-/// the line is wide, and what follows is one bare word on each line, as wide
-/// as the first one but for the last.
+/// one bare word on each of the next lines, as wide as the first one but for
+/// the last. The lines alone don't prove it, so there has to be a sign: a
+/// second full line, or a width CLIs wrap at and a rest no sentence has
+/// ("Waiting" on the next line is no rest).
 fn rest_of(link: &str, line: &str, after: &[&str], whole: bool) -> Rest {
-    let width = line.trim_end().chars().count();
+    let columns = |line: &str| line.trim_end().chars().count();
+    let width = columns(line);
     if width < WRAPPED_FROM || link.len() < WRAPPED_FROM / 2 {
         return Rest::None;
     }
     let mut rest = String::new();
+    let mut full = false;
+    let mut last = "";
     for (at, next) in after.iter().enumerate() {
         let word = next.trim();
-        let continues = !word.is_empty()
-            && word.chars().all(in_link)
+        let bare = word.chars().all(in_link);
+        if at + 1 == after.len() && !whole && bare {
+            return Rest::Arriving;
+        }
+        let continues = bare
+            && !word.is_empty()
             && !word.starts_with("http")
             && !word.ends_with([':', '…'])
             && !word.ends_with("...")
-            && !is_user_code(word);
+            && !is_user_code(word)
+            && columns(next) <= width;
         if !continues {
             break;
         }
-        if at + 1 == after.len() && !whole {
-            return Rest::Arriving;
-        }
         rest.push_str(word);
-        if next.trim_end().chars().count() < width {
+        last = word;
+        if columns(next) < width {
             break;
         }
+        full = true;
     }
-    if rest.is_empty() {
-        Rest::None
-    } else {
-        Rest::More(rest)
+    let cut = full || (WRAP_WIDTHS.contains(&width) && is_piece(last));
+    match cut && !rest.is_empty() {
+        true => Rest::More(rest),
+        false => Rest::None,
     }
+}
+
+/// Whether `word` reads as a piece of a link's query rather than as a word.
+fn is_piece(word: &str) -> bool {
+    word.contains(|c: char| c.is_ascii_digit() || matches!(c, '%' | '&' | '=' | '_'))
+        && !word.ends_with(['.', ',', ';', '!', '?', ')', ']'])
 }
 
 /// `link` without the punctuation of the sentence it stood in.
@@ -343,20 +408,34 @@ fn tidy(link: &str) -> String {
 }
 
 /// What a person reads of a CLI's own words: one line, at most 300
-/// characters, without the `secrets` and without any link's query.
+/// characters, without the `secrets` and without what a link carries (its
+/// query, its fragment, a user name and password).
 pub(crate) fn told(words: &str, secrets: &[String]) -> String {
     let mut words = plain(words);
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
         words = words.replace(secret.as_str(), "…");
     }
-    let words: Vec<String> = words
-        .split_whitespace()
-        .map(|word| match (word.contains("://"), word.split_once('?')) {
-            (true, Some((page, _))) => format!("{page}?…"),
-            _ => word.to_string(),
-        })
-        .collect();
+    let words: Vec<String> = words.split_whitespace().map(bare_link).collect();
     words.join(" ").chars().take(300).collect()
+}
+
+/// `word`, without what it carries when it is a link, also one written
+/// without its scheme.
+fn bare_link(word: &str) -> String {
+    let at = word.find(['?', '#']).unwrap_or(word.len());
+    let (page, carried) = word.split_at(at);
+    let link = page.contains("://");
+    let mut bare = match carried.len() > 1 && (link || page.contains(['/', '.'])) {
+        true => format!("{page}{}…", &carried[..1]),
+        false => word.to_string(),
+    };
+    if let Some(host) = page.find("://").map(|scheme| scheme + 3) {
+        let end = page[host..].find('/').map_or(page.len(), |end| host + end);
+        if let Some(user) = page[host..end].rfind('@') {
+            bare.replace_range(host..host + user, "…");
+        }
+    }
+    bare
 }
 
 #[cfg(test)]
@@ -407,6 +486,81 @@ mod tests {
         let raw = format!("\u{1b}]8;id=1;{LONG}\u{7}Sign in\u{1b}]8;;\u{7}\n");
         assert_eq!(any(&Printed::of(&raw)).as_deref(), Some(LONG));
         assert_eq!(any(&Printed::of("\u{1b}]8;;https://half.example")), None);
+    }
+
+    #[test]
+    fn a_wrapped_link_that_comes_line_by_line_is_never_handed_out_cut() {
+        for width in [72, 80] {
+            let cut = LONG.as_bytes().chunks(width);
+            let cut: Vec<&str> = cut.map(|line| std::str::from_utf8(line).unwrap()).collect();
+            let mut screen = Screen::default();
+            screen.push(b"Open this link:\r\n");
+            let (last, full) = cut.split_last().unwrap();
+            for line in full {
+                screen.push(line.as_bytes());
+                assert_eq!(any(&screen.printed(None, false)), None);
+                screen.push(b"\r\n");
+                assert_eq!(any(&screen.printed(None, false)), None, "after {line}");
+            }
+            // A line that isn't full ends it, and so does silence.
+            screen.push(last.as_bytes());
+            assert_eq!(any(&screen.printed(None, false)), None);
+            assert_eq!(any(&screen.printed(None, true)).as_deref(), Some(LONG));
+            screen.push(b"\r\n");
+            assert_eq!(any(&screen.printed(None, false)).as_deref(), Some(LONG));
+        }
+    }
+
+    #[test]
+    fn one_word_after_a_link_is_not_its_rest() {
+        // A width CLIs wrap at is no proof, and any other is none at all.
+        for width in [72, 80, 83, 100] {
+            let link = format!("https://a.example/{}", "x".repeat(width - 18));
+            assert_eq!(link.len(), width);
+            for word in ["Waiting", "Done", "DONE", "ok", "Ctrl-C", "y/N", "2."] {
+                let printed = Printed::of(&format!("{link}\n{word}\n"));
+                assert_eq!(any(&printed).as_deref(), Some(link.as_str()), "{word}");
+            }
+            let printed = Printed::of(&format!("{link}\nstate=7hQk2\n"));
+            let joined = format!("{link}state=7hQk2");
+            let expected = if width == 83 { &link } else { &joined };
+            assert_eq!(any(&printed).as_ref(), Some(expected), "{width}");
+        }
+    }
+
+    #[test]
+    fn only_a_page_a_person_may_be_sent_to_is_offered() {
+        for page in [
+            "https://auth.example/device",
+            "https://auth.example:8443?user_code=ABCD",
+            "http://127.0.0.1:1455/callback",
+            "http://localhost:8080",
+            "http://[::1]:9000/x",
+        ] {
+            assert!(is_page(page), "{page}");
+            assert_eq!(
+                any(&Printed::of(&format!("{page}\n"))).as_deref(),
+                Some(page)
+            );
+        }
+        for other in [
+            "http://auth.example/device",
+            "http://127.0.0.1.example/",
+            "https://auth.example@evil.example/",
+            "https://ana:pw@auth.example/",
+            "https://auth.example\\@evil.example/",
+            "https://auth.example:port/",
+            "https:///etc/passwd",
+            "https://",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "javascript://auth.example/%0aalert(1)",
+            "vscode://auth.example/device",
+        ] {
+            assert!(!is_page(other), "{other}");
+            let linked = format!("\u{1b}]8;;{other}\u{7}Sign in\u{1b}]8;;\u{7}\n");
+            assert_eq!(any(&Printed::of(&linked)), None, "{other}");
+        }
     }
 
     #[test]
@@ -462,14 +616,34 @@ mod tests {
     }
 
     #[test]
-    fn only_the_end_is_kept() {
+    fn of_a_flood_the_beginning_and_the_end_are_kept() {
+        let mut screen = Screen::default();
+        screen.push(b"Open https://acme.example/device\nWXYZ-1234\n");
+        for _ in 0..40 {
+            screen.push(&b"Waiting...\r".repeat(1000));
+        }
+        let printed = screen.printed(None, false);
+        assert!(printed.text().len() <= KEPT);
+        assert_eq!(
+            any(&printed).as_deref(),
+            Some("https://acme.example/device")
+        );
+        assert_eq!(printed.user_code().as_deref(), Some("WXYZ-1234"));
+        screen.typed();
+        screen.push(b"end");
+        assert_eq!(screen.printed(None, false).answer(), "end");
+        screen.push(&vec![b'x'; 2 * KEPT]);
+        let printed = screen.printed(None, false);
+        assert!(printed.text().starts_with("Open https://"));
+        assert!(printed.answer().ends_with('x') && !printed.answer().contains("Open"));
+
+        // With no line to end the beginning at, only the end.
         let mut screen = Screen::default();
         screen.push(&vec![b'x'; KEPT]);
         screen.typed();
         screen.push(b"end");
         let printed = screen.printed(None, false);
-        assert_eq!(printed.text().len(), KEPT);
-        assert_eq!(printed.answer(), "end");
+        assert_eq!((printed.text().len(), printed.answer()), (KEPT, "end"));
     }
 
     #[test]
@@ -482,5 +656,23 @@ mod tests {
             "Error: … at https://a.example/cb?… again"
         );
         assert_eq!(told(&"x".repeat(900), &[]).len(), 300);
+        for (words, read) in [
+            (
+                "at https://a.example/cb#token=1",
+                "at https://a.example/cb#…",
+            ),
+            ("see acme.example/cb?code=1.", "see acme.example/cb?…"),
+            (
+                "via http://ana:pw@proxy.example:80/x",
+                "via http://…@proxy.example:80/x",
+            ),
+            ("Continue? (y/N)", "Continue? (y/N)"),
+            (
+                "Is it https://a.example/dev?",
+                "Is it https://a.example/dev?",
+            ),
+        ] {
+            assert_eq!(told(words, &[]), read);
+        }
     }
 }
