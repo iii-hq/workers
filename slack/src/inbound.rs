@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use iii_activity::channel::{
-    self, EarlierMessage, INBOUND_CONTRACT, InboundFrom, InboundMessage, InboundRefusalReason,
-    InboundReplyRequest, InboundReplyResponse, InboundWhere, InboundWhereKind, InboundWhy,
-    MAX_EARLIER, MAX_INBOUND_TEXT,
+    self, EarlierMessage, INBOUND_CONTRACT, InboundAttachment, InboundFrom, InboundMessage,
+    InboundRefusalReason, InboundReplyRequest, InboundReplyResponse, InboundWhere,
+    InboundWhereKind, InboundWhy, MAX_EARLIER, MAX_INBOUND_TEXT,
 };
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ use crate::clients::{slack, state};
 use crate::config::WorkerConfig;
 use crate::deps::{Deps, STATE_SCOPE};
 use crate::kv;
-use crate::types::MessageEvent;
+use crate::types::{MessageEvent, SlackFile};
 
 /// How long who the person is is remembered, so a message does not cost a
 /// Slack call, and a changed token or pairing is noticed soon.
@@ -303,6 +303,7 @@ pub async fn route(deps: &Deps, team: Option<&str>, m: &MessageEvent, event: Eve
         text,
         me,
         person: &person,
+        files: &m.files,
     };
 
     // A DM or group DM: the bot's own is the person's talk with the agent, and
@@ -387,6 +388,22 @@ async fn mentions_bot(deps: &Deps, text: &str) -> bool {
     }
 }
 
+/// A file by name (else title) and kind (the mimetype's first part, else `file`).
+fn attachment(file: &SlackFile) -> InboundAttachment {
+    let named = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+    let kind = file
+        .mimetype
+        .as_deref()
+        .and_then(|mime| mime.split('/').next())
+        .filter(|kind| !kind.is_empty());
+    InboundAttachment {
+        name: named(&file.name)
+            .or_else(|| named(&file.title))
+            .unwrap_or_else(|| "file".to_string()),
+        kind: kind.unwrap_or("file").to_string(),
+    }
+}
+
 /// One message on its way to the control plane.
 struct Say<'a> {
     team: Option<&'a str>,
@@ -396,6 +413,7 @@ struct Say<'a> {
     text: &'a str,
     me: bool,
     person: &'a str,
+    files: &'a [SlackFile],
 }
 
 impl Say<'_> {
@@ -448,7 +466,7 @@ impl Say<'_> {
                 label,
             }),
             text: cut_text(self.text),
-            attachments: Vec::new(),
+            attachments: self.files.iter().map(attachment).collect(),
             at: ts_ms(self.ts).unwrap_or_else(now_ms),
             earlier,
         };

@@ -309,7 +309,7 @@ applies and the bridge works as before.
   how an answer given in Slack closes the item). The first report of a thread
   carries up to ten earlier messages of it. The thread is `team:channel:thread_ts`,
   or `team:channel` for a DM without a thread. A channel's label is `#name`; a
-  sender's, the name `users.info` gives. Attachments are not reported.
+  sender's, the name `users.info` gives. A message with files (`file_share`) is reported like any other, its files named in `attachments` (name, else title; kind from the mimetype).
 - **What others say to the bot.** A DM to the bot or a mention of the bot by
   anybody but the person is reported as `why: bot`, and starts no turn. To let
   a team talk to the agent through the bot, list Slack user ids in

@@ -93,8 +93,18 @@ async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
 }
 
 async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
-    // Ignore bot/self messages and edits/joins/etc. (any subtype).
-    if m.bot_id.is_some() || m.subtype.is_some() || is_self(deps, m.user.as_deref()).await {
+    // Ignore bot/self messages and edits/joins/etc. (any subtype) ...
+    let file_share = m.subtype.as_deref() == Some("file_share");
+    if m.bot_id.is_some()
+        || (m.subtype.is_some() && !file_share)
+        || is_self(deps, m.user.as_deref()).await
+    {
+        return;
+    }
+    // ... except a message with a file, which is a message for the person like
+    // any other. The agent never took it, and still does not.
+    if file_share {
+        inbound::route(deps, team, &m, Event::Message).await;
         return;
     }
     let Some(channel) = m.channel.clone() else {

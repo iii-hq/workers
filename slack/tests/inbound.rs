@@ -770,3 +770,44 @@ async fn the_manifest_says_the_answer_goes_out_as_the_person_when_there_is_a_use
     }
     iii.shutdown_async().await;
 }
+
+#[tokio::test]
+async fn a_file_in_a_dm_the_bot_is_not_in_is_reported_with_its_name_and_other_subtypes_are_not() {
+    let rig = rig(true, &[]).await;
+    let shared: EventCallback = serde_json::from_value(json!({
+        "team_id": "T1", "event_id": "EvFile",
+        "event": { "type": "message", "subtype": "file_share", "user": BOB,
+                   "text": "here is the log", "channel": "D0BOB", "channel_type": "im",
+                   "ts": "100.000100",
+                   "files": [
+                       { "name": "build.log", "mimetype": "text/plain" },
+                       { "title": "Screenshot", "mimetype": "image/png" },
+                       { "id": "F3" }
+                   ] }
+    }))
+    .unwrap();
+    slack::dispatch::process_event(&rig.deps, shared).await;
+    settle().await;
+    let message = &rig.received()[0];
+    assert_eq!(message["why"], "dm");
+    assert_eq!(message["text"], "here is the log");
+    assert_eq!(
+        message["attachments"],
+        json!([
+            { "name": "build.log", "kind": "text" },
+            { "name": "Screenshot", "kind": "image" },
+            { "name": "file", "kind": "file" }
+        ])
+    );
+    assert!(rig.calls_of("harness::send").is_empty());
+
+    let edited: EventCallback = serde_json::from_value(json!({
+        "team_id": "T1", "event_id": "EvEdit",
+        "event": { "type": "message", "subtype": "message_changed", "user": BOB,
+                   "text": "x", "channel": "D0BOB", "channel_type": "im", "ts": "101.000100" }
+    }))
+    .unwrap();
+    slack::dispatch::process_event(&rig.deps, edited).await;
+    settle().await;
+    assert_eq!(rig.received().len(), 1);
+}
