@@ -51,4 +51,14 @@ describe('WebHost', () => {
     expect(text.props.get(16)).toBe('Count 1')
     host.dispose()
   })
+
+  it('draws catalogue 4: an app that needs 5 fails to load as on an older iii app', async () => {
+    const host = await start(COUNTER.replace('defineApp({', 'defineApp({ catalog: 5,'))
+    expect(host.getState().failure).toEqual({
+      kind: 'catalog',
+      message: 'Needs a newer iii app: the bundle needs catalogue 5',
+    })
+    expect(host.wire.filter((w) => w.dir === 'toVm')).toEqual([])
+    host.dispose()
+  })
 })

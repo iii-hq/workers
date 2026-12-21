@@ -27,6 +27,7 @@ use crate::config::HARNESS_PREFIX;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
+use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
@@ -369,6 +370,8 @@ pub(crate) struct Live {
     pub(crate) process: AgentProcess,
     pub(crate) inbound: UnboundedReceiver<Inbound>,
     pub(crate) acp_session_id: String,
+    /// The iii session's id.
+    pub(crate) session_id: String,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
     /// The entry key the process was started with.
@@ -532,7 +535,10 @@ impl Manager {
         }
         let host = self.host().as_ref();
         let saved = async {
-            let row = load_row(host, &session_id).await?.unwrap_or_default();
+            // Read before the turn runs, so its first request knows whether the chat asks.
+            let (row, ()) =
+                tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;
+            let row = row.unwrap_or_default();
             let row = if row.agent == key {
                 row
             } else {
@@ -628,7 +634,17 @@ impl Manager {
 
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
-    pub async fn release(&self, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    /// `key` is the agent asked.
+    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+        // One that arrives after the chat moved on would stop the next
+        // agent's process and empty what the chat picked there. Asked before
+        // anything is stopped: one that cannot tell leaves the agent session.
+        if self.runs_elsewhere(key, &req.session_id).await? {
+            return Err(MOVED.into());
+        }
+        // The chat's options as they are now: a release that gets to them
+        // after they changed leaves them.
+        let rev = self.options_rev(&req.session_id).await?;
         let conv = {
             let mut convs = lock(&self.runs.conversations);
             let held = convs.get(&req.session_id);
@@ -656,6 +672,8 @@ impl Manager {
         if let Some(row) = load_row(host, &req.session_id).await? {
             save_row(host, &row.released()).await?;
         }
+        // A chat that comes back to this agent starts from the settings.
+        self.release_options(&req.session_id, key, rev).await?;
         Ok(ReleaseResponse::Released)
     }
 

@@ -532,6 +532,10 @@ rules:
   - configuration::schema
   - state::get
   - state::list
+  - state::entries
+  - state::scopes
+  # Who observes a key: part of what engine::observers::list tells (below).
+  - state::watchers
   - router::models::list
   - router::models::get
   - router::models::budget
@@ -651,6 +655,24 @@ rules:
   - system::interfaces
   - system::disks
   - system::sensors
+  # cron: the saved schedules and their runs as the state worker keeps them
+  # are cron's own: cron::schedules::* and cron::runs::list speak of them.
+  - '!cron::state::*'
+  # cron::on-run and cron::on-schedule-changed have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide. A call,
+  # which would make an event up, asks.
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # form offers.
+  - '!cron::native-ui'
+  - '!cron::schedules::options'
+  - '!cron::schedules::agents'
+  # Reading what is scheduled, what it did, and what an expression would do,
+  # is safe.
+  - cron::schedules::list
+  - cron::schedules::get
+  - cron::schedules::fires
+  - cron::schedules::preview
+  - cron::runs::list
   # ui-runtime: the iii app's plumbing. It opens, feeds, renews and closes the
   # VMs that draw workers' native UIs on a device; on-vm-event and fence are
   # the worker's own (private: only it calls them). None is for agents.

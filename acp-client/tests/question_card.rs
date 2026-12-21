@@ -219,7 +219,7 @@ async fn a_request_with_one_option_is_declined_with_a_notice() {
         notice["custom"]["data"],
         json!({
             "reason": "permission_declined",
-            "message": "Fake asked for permission to “Run ls” and it could not be shown as a question, so it was declined. The agent's mode in the acp-client settings decides what it may do without asking.",
+            "message": "Fake asked for permission to “Run ls” and it could not be shown as a question, so it was declined. The agent's mode decides what it may do without asking.",
             "tone": "warn",
         })
     );
@@ -862,4 +862,167 @@ async fn the_agent_withdrawing_a_permission_request_withdraws_its_card() {
     assert_eq!(answer(&s, json!({})).await, json!({"delivered": false}));
     cancel_turn(&s).await;
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+const SET: &str = "acp-fake::harness::options::set";
+
+async fn pick_mode(s: &Started, session: &str) {
+    let pick = json!({"session_id": session, "id": "mode", "value": "default"});
+    s.host.invoke(SET, pick).await.unwrap();
+}
+
+/// The permission answers the agent got, in order.
+fn permission_answers(s: &Started) -> Vec<Value> {
+    let answers = s.log().into_iter().filter(|f| {
+        f["id"].as_str().is_some_and(|id| id.starts_with("perm-")) && f.get("result").is_some()
+    });
+    answers.map(|f| f["result"].clone()).collect()
+}
+
+#[tokio::test]
+async fn a_picked_mode_shows_the_card_with_auto_allow_on() {
+    let on = json!({"auto_allow": true});
+    let s = boot_with(asks(allow_reject()), json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    pick_mode(&s, "s1").await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    // Back to the settings: `auto_allow` decides again.
+    let reset = json!({"session_id": "s1"});
+    let reset = s.host.invoke("acp-fake::harness::options::reset", reset);
+    reset.await.unwrap();
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    // Another chat with no pick of its own.
+    s.turn("s2", "t3", json!({})).await.unwrap();
+    assert_eq!(s.completed("s2", "t3").await["status"], "completed");
+
+    assert_eq!(permission_answers(&s), vec![selected("allow"); 3]);
+    let opened = calls_to(&s, OPEN);
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["question_id"], "q_t1_1");
+}
+
+#[tokio::test]
+async fn a_picked_collaboration_mode_shows_the_card_with_auto_allow_on() {
+    let select = |id: &str, values: [&str; 2]| {
+        let values: Vec<Value> = values
+            .iter()
+            .map(|v| json!({"value": v, "name": v}))
+            .collect();
+        json!({"id": id, "name": id, "category": id, "type": "select", "currentValue": "default", "options": values})
+    };
+    let options = json!([
+        select("mode", ["default", "auto"]),
+        select("collaboration_mode", ["default", "plan"])
+    ]);
+    let mut script = asks(allow_reject());
+    script["answers"] =
+        json!({"session/new": {"result": {"sessionId": "fake-1", "configOptions": options}}});
+    let on = json!({"auto_allow": true});
+    let s = boot_with(script, json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    let pick = json!({"session_id": "s1", "id": "collaboration_mode", "value": "plan"});
+    s.host.invoke(SET, pick).await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+#[tokio::test]
+async fn a_pick_during_a_turn_shows_the_next_request() {
+    let on = json!({"auto_allow": true});
+    let s = boot_with(asks_twice(500), json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    assert_eq!(answer_to(&s, "perm-1").await, selected("allow"));
+    pick_mode(&s, "s1").await;
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t1_q_t1_2").is_some()
+    })
+    .await;
+    let opened = calls_to(&s, OPEN);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["question_id"], "q_t1_2");
+    let second = json!({"question_id": "q_t1_2"});
+    assert_eq!(answer(&s, second).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_restarted_worker_still_asks() {
+    let on = json!({"auto_allow": true});
+    let s = boot_with(asks(allow_reject()), json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    // What a worker that stopped left: in state only.
+    let record = json!({"session_id": "s1", "agent": "fake", "rev": 3, "values": {"mode": "default"},
+        "waiting": [], "picks": ["mode"]});
+    s.host
+        .set_state_value(acp_client::options::SCOPE, "s1", record);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+/// A turn of `s1` after which the agent asks five times; `pick` picks a
+/// mode in the chat first.
+async fn asked_between_turns(top: Value, pick: bool) -> Started {
+    let ask = |n: u32| {
+        let mut params = permission(allow_reject());
+        params["sessionId"] = json!("fake-1");
+        json!({"jsonrpc": "2.0", "id": format!("bg-{n}"), "method": "session/request_permission", "params": params})
+    };
+    let later: Vec<Value> = (1..=5).map(ask).collect();
+    let script = json!({"prompts": [{"later_delay_ms": 50, "later": later}]});
+    let s = boot_with(script, json!({}), top, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    if pick {
+        pick_mode(&s, "s1").await;
+    }
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    s
+}
+
+#[tokio::test]
+async fn a_request_between_turns_in_a_chat_that_asks_is_cancelled_with_a_notice() {
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    for (top, pick) in [(json!({"auto_allow": true}), true), (json!({}), false)] {
+        let s = asked_between_turns(top, pick).await;
+        for n in 1..=5 {
+            assert_eq!(answer_to(&s, &format!("bg-{n}")).await, cancelled);
+        }
+        eventually("the notices are written", || async {
+            entry(&s, "e_t1_after_declined_3").is_some()
+        })
+        .await;
+        let notice = entry(&s, "e_t1_after_declined_1").unwrap();
+        assert_eq!(
+            notice["custom"]["data"],
+            json!({
+                "reason": "permission_declined",
+                "message": "Fake asked for permission to “Run ls” while no turn ran, so it was cancelled.",
+                "tone": "warn",
+            })
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let notices: Vec<Value> = (s.host.transcript("s1").into_iter())
+            .filter(|e| e["custom"]["data"]["reason"] == "permission_declined")
+            .collect();
+        assert_eq!(notices.len(), 3, "{notices:?}");
+        assert!(calls_to(&s, OPEN).is_empty());
+    }
+
+    let s = asked_between_turns(json!({"auto_allow": true}), false).await;
+    for n in 1..=5 {
+        assert_eq!(answer_to(&s, &format!("bg-{n}")).await, selected("allow"));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(entry(&s, "e_t1_after_declined_1").is_none());
 }

@@ -58,9 +58,11 @@ npx skills add iii-hq/iii --all
 
 [`kits/`](kits/) holds kits: agent profiles, skills and the workers they need,
 installed together through `iii-directory` (see [Kits](iii-directory/README.md#kits)).
-Current kits: [`deepwork`](kits/deepwork/), dynamic multi-agent workflows on the
-kanban board, the [`workflow` kit](kits/workflow/), the same ticket strategy
-with every wave run by the `workflow` worker, and [`app-skills`](kits/app-skills/),
+Current kits: [`base`](kits/base/), the Default agent profile and the `iii-backend`
+skill every engine with `iii-directory` starts from, [`deepwork`](kits/deepwork/),
+dynamic multi-agent workflows on the kanban board, the [`workflow` kit](kits/workflow/),
+the same ticket strategy with every wave run by the `workflow` worker, and
+[`app-skills`](kits/app-skills/),
 Claude Code skills for building lean backends on iii and for bringing an agent's work
 to the iii app.
 
@@ -134,7 +136,7 @@ to the iii app.
 | [`state`](state/) | Rust | Distributed key-value state addressed by scope and key — `state::set`/`get`/`update`/`delete`/`compare-and-set`/`list`/… over a pluggable `kv` or `redis` adapter, and `state::on-changed`, which observers watch for every committed change. |
 | [`queue`](queue/) | Rust | Durable function queues — hosts `queue::on-message`, which topic subscribers observe, plus the queue and dead-letter service functions (`queue::enqueue`, `queue::topic_stats`, `queue::dlq_messages`, `queue::redrive`, …) that replace the legacy built-in queue worker. |
 | [`pubsub`](pubsub/) | Rust | **Deprecated**, scheduled for removal — topic-based publish/subscribe: registers the `publish` function, which subscribers observe with a filter on `input.topic`. New code observes a worker-owned event function instead, or uses `queue` when delivery must not be lost. |
-| [`cron`](cron/) | Rust | Cron schedules — hosts `cron::on-tick`; a function that observes it with `{ expression }` as args runs on every fire of that expression, at the next matching UTC time. |
+| [`cron`](cron/) | Rust | Cron schedules — keeps the ones saved with `cron::schedules::create`, each in its own timezone and with a record of its runs, and hosts `cron::on-tick`; a function that observes it with `{ expression }` as args runs on every fire of that expression, at the next matching UTC time. |
 | [`http`](http/) | Rust | Exposes functions as HTTP endpoints — hosts `http::on-request`; each observer declares a route as args and its target answers the matched requests, with path params, per-route and global middleware, CORS, and chunked streaming responses. |
 | [`web`](web/) | Rust | Outbound HTTP(S) client on the bus — `web::fetch` returns a parsed `{ ok, status, headers, body }` envelope with size/timeout caps and server-side SSRF protection; the network counterpart to `shell::exec` in `ide`. |
 | [`email`](email/) | Rust | SMTP send and real-time IMAP read with `IDLE` push (`email::send`, `email::list`, `email::get`, `email::search`, …); each inbound message is a call of `email::on-new-mail`, and a server without `IDLE` fails fast instead of falling back to polling. |

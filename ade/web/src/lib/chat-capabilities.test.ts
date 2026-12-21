@@ -70,6 +70,7 @@ describe('chat capabilities (spec §0.2)', () => {
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
+      optionHarnesses: [],
     })
   })
 
@@ -104,6 +105,7 @@ describe('chat capabilities (spec §0.2)', () => {
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
+      optionHarnesses: [],
     })
   })
 
@@ -180,6 +182,26 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(capabilitiesFromCatalog(engineList()).backgroundHarnesses).toEqual(
       [],
     )
+  })
+
+  it('lists the harnesses with all four of their internal options functions', () => {
+    const four = (harness: string) =>
+      ['get', 'set', 'reset', 'on-changed'].map((name) => ({
+        function_id: `${harness}::harness::options::${name}`,
+      }))
+    const caps = (functions: Array<{ function_id: string }>) =>
+      capabilitiesFromCatalog({ functions }).optionHarnesses
+    expect(caps([...four('acp-opencode'), ...four('acp-codex')])).toEqual([
+      'acp-codex',
+      'acp-opencode',
+    ])
+    // An older acp-client, or one missing any of the four: no control.
+    const all = four('acp-codex')
+    for (const missing of all) {
+      const rest = all.filter((row) => row !== missing)
+      expect(caps(rest), missing.function_id).toEqual([])
+    }
+    expect(capabilitiesFromCatalog(engineList()).optionHarnesses).toEqual([])
   })
 
   it('reads harness::projects::list alone as the old folder catalogue, not projects', () => {
