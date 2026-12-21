@@ -55,7 +55,7 @@ pub struct TxLock {
     pub guard: OwnedMutexGuard<PinnedConn>,
 }
 
-/// Return shape for `TxRegistry::take`. The caller has exclusive ownership
+/// Return shape for `TxRegistry::take_tx`. The caller has exclusive ownership
 /// of the conn Arc; locking it and running COMMIT/ROLLBACK on the variant
 /// is the caller's job.
 pub struct TakenTx {
