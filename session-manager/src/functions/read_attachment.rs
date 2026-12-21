@@ -418,7 +418,7 @@ mod tests {
         );
         assert!(first.how_to_read.is_none());
 
-        let rest = read(
+        let rest = read_window(
             &service,
             &EVERYTHING,
             request(&id, first.next_offset, Some(8)),
@@ -494,7 +494,7 @@ mod tests {
         assert!(pdf_read.how_to_read.unwrap().contains("pdf::to-markdown"));
 
         // A missing worker is named, not offered.
-        let bare = read(
+        let bare = read_window(
             &service,
             &Stub {
                 functions: Some(&[reading::FP_PIPE, reading::DOCUMENT_TO_MARKDOWN]),
