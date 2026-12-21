@@ -1102,6 +1102,21 @@ fn kill(pid: i32) {
 }
 
 #[tokio::test]
+async fn what_a_cli_leaves_when_it_is_done_goes_too() {
+    let demo = demo_with(clocks(), "stubborn");
+    let sign_in = demo.start(request(Shape::DeviceCode)).await;
+    let left = pids(&demo.folder(&sign_in.account)).await;
+    demo.approve(&sign_in.account);
+    assert_eq!(demo.ended(&sign_in).await.state, SignInState::Done);
+    all_gone(&left).await;
+    // Nothing keeps the account busy.
+    demo.accounts
+        .remove(removal(&sign_in.account))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_cli_that_outlives_its_worker_is_ended_first() {
     let root = tempfile::tempdir().unwrap();
     let running = killed_worker(root.path()).await.concat();
