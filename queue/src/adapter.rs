@@ -398,7 +398,7 @@ impl SwappableAdapter {
         self.name.read().await.clone()
     }
 
-    pub async fn replace(&self, adapter: Arc<dyn QueueAdapter>, name: impl Into<String>) {
+    pub async fn replace_adapter(&self, adapter: Arc<dyn QueueAdapter>, name: impl Into<String>) {
         *self.inner.write().await = adapter;
         *self.name.write().await = name.into();
     }
@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
 
         let second = Arc::new(CountingAdapter::default());
-        swappable.replace(second.clone(), "second").await;
+        swappable.replace_adapter(second.clone(), "second").await;
         swappable.enqueue("demo", Value::Null, None, None).await;
 
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
@@ -673,7 +673,7 @@ mod tests {
         assert_eq!(swappable.current_name().await, "builtin");
 
         let second = Arc::new(CountingAdapter::default());
-        swappable.replace(second, "redis").await;
+        swappable.replace_adapter(second, "redis").await;
         assert_eq!(swappable.current_name().await, "redis");
     }
 

@@ -55,6 +55,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use iii_sdk::fx::{Connect, Fx};
 use lapin::{Channel, Connection, ConnectionProperties, message::Delivery, options::*};
 use serde_json::Value;
 use tokio::{
@@ -64,6 +65,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
+use crate::fx::RabbitMq;
 use crate::store::TopicStats;
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
@@ -124,6 +126,7 @@ impl OpsConnection {
     async fn connect(amqp_url: &str) -> anyhow::Result<Self> {
         let connection = Connection::connect(amqp_url, ConnectionProperties::default())
             .await
+            .fx::<Connect<RabbitMq>>()
             // Never the URL: it carries the password.
             .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?;
         let errored = Arc::new(AtomicBool::new(false));
@@ -355,6 +358,7 @@ impl RabbitMQAdapter {
         let connection = Arc::new(
             Connection::connect(&config.amqp_url, ConnectionProperties::default())
                 .await
+                .fx::<Connect<RabbitMq>>()
                 // Never the URL: it carries the password.
                 .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?,
         );
