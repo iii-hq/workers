@@ -160,7 +160,7 @@ async fn wait_for_pid(path: &std::path::Path) -> u32 {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("descendant pid was not written");
+    panic!("pid file was not written");
 }
 
 async fn wait_until_not_running(pid: u32) -> bool {
