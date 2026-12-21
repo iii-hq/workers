@@ -41,6 +41,9 @@ pub const CHUNK_BYTES: u64 = RELAY_WRITE_MAX;
 const SETTLED_KEPT: Duration = Duration::from_secs(10 * 60);
 /// How often idle sessions are looked for.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
+/// How long a provider has to remove what an upload staged: one that never
+/// answers must not keep the session's slot, nor hold the sweep up.
+const ABORT_WITHIN: Duration = Duration::from_secs(60);
 
 /// The limits on relay upload sessions (`--relay-max-sessions`,
 /// `--relay-memory-mib`).
@@ -402,8 +405,12 @@ impl Sessions {
         session: &mut Session,
         reason: Option<EndReason>,
     ) -> StorageError {
-        if let Some(mut upload) = session.upload.take() {
-            upload.abort().await;
+        if let Some(mut upload) = session.upload.take()
+            && tokio::time::timeout(ABORT_WITHIN, upload.abort())
+                .await
+                .is_err()
+        {
+            tracing::warn!(bucket = %entry.bucket(), "the provider did not answer a relay upload's abort: what it staged stays there");
         }
         self.settle(
             id,
@@ -438,12 +445,17 @@ impl Sessions {
                 return false;
             };
             // A chunk may have been acknowledged since the look above.
-            if session.upload.is_none() || !self.expired(&entry) {
+            if !self.expired(&entry) {
                 return false;
             }
+            // No upload: settled since the look above, or left behind by a
+            // call dropped while it ended the session.
+            let open = session.upload.is_some();
             self.end(&id, &entry, &mut session, None).await;
-            tracing::info!(bucket = %entry.bucket(), "aborted an idle relay upload session");
-            true
+            if open {
+                tracing::info!(bucket = %entry.bucket(), "aborted an idle relay upload session");
+            }
+            open
         }))
         .await;
         ended.into_iter().filter(|ended| *ended).count()
@@ -1529,6 +1541,32 @@ mod tests {
         assert_eq!(error["code"], "BUCKET_READ_ONLY", "{error}");
         let relay = mock.relay.lock().unwrap();
         assert!(relay.aborted && !relay.finished);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abort_the_provider_never_answers_frees_the_slot() {
+        let (state, mock) = state();
+        let id = open(&state, 3).await;
+        mock.relay.lock().unwrap().hold_abort = Some(Hold::default());
+        age(&state, &id, state.uploads.limits().idle_empty);
+        assert_eq!(state.uploads.abort_idle().await, 1);
+        assert!(state.uploads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_sweep_removes_a_session_whose_abort_was_dropped() {
+        let (state, mock) = state();
+        let id = open(&state, 3).await;
+        let hold = Hold::default();
+        mock.relay.lock().unwrap().hold_abort = Some(hold.clone());
+        tokio::select! {
+            _ = abort(&state, AbortReq { upload_id: id.clone() }) => panic!("held"),
+            () = hold.reached() => {}
+        }
+        assert_eq!(state.uploads.len(), 1);
+        age(&state, &id, state.uploads.limits().idle_empty);
+        state.uploads.abort_idle().await;
+        assert!(state.uploads.is_empty());
     }
 
     const SOON: Duration = Duration::from_secs(30);

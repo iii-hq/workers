@@ -797,6 +797,7 @@ pub mod mock {
         pub hold_write: Option<Hold>,
         pub hold_prepare: Option<Hold>,
         pub hold_finish: Option<Hold>,
+        pub hold_abort: Option<Hold>,
     }
 
     struct MockRelayUpload(std::sync::Arc<Mutex<MockRelay>>, u64);
@@ -837,6 +838,8 @@ pub mod mock {
         }
 
         async fn abort(&mut self) {
+            let hold = self.0.lock().unwrap().hold_abort.clone();
+            Hold::pass(hold).await;
             self.0.lock().unwrap().aborted = true;
         }
     }
