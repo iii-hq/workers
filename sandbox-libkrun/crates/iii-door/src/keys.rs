@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! crates/iii-door/
-//!   EPOCH                       one line: the epoch-min, decimal u32 + LF (CODEOWNERS: owner)
-//!   keys/release-<id>.pub       one per release key: 64 lowercase hex + LF (CODEOWNERS: owner)
+//!   EPOCH                       one line: the epoch-min, decimal u32 + LF (CODEOWNERS: the iii team)
+//!   keys/release-<id>.pub       one per release key: 64 lowercase hex + LF (CODEOWNERS: the iii team)
 //!   keys/.gitkeep               the only other file allowed in keys/
 //! build.rs ── checks every file, id == key_id(public) ──> OUT_DIR/release_keys.rs, epoch_min.rs
 //! ```
