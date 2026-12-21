@@ -170,7 +170,7 @@ impl Backend for GcsBackend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         let mut get_req = GetObjectRequest {
             bucket: self.bucket.clone(),
             object: req.key.clone(),
@@ -231,7 +231,7 @@ impl Backend for GcsBackend {
         })
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         if req.checksum_mode {
             return Err(BackendError::PresignUnsupported(
                 "checksum-enabled HEAD is unsupported".into(),
@@ -547,7 +547,7 @@ mod tests {
             host_key_file: false,
         };
         let head = backend
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "key".into(),
                 ..Default::default()
             })
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(head.metadata.unwrap()["source"], "test");
         assert!(head.checksum_sha256.is_none() && head.checksum_type.is_none());
         let result = backend
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "key".into(),
                 checksum_mode: true,
                 ..Default::default()

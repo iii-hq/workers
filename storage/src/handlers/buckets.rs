@@ -124,7 +124,7 @@ pub(crate) async fn stored_entry(
     name: &str,
 ) -> Result<Option<Value>, String> {
     let raw = store(runtime)?
-        .get(true)
+        .read_entry(true)
         .await
         .map_err(|e| config_error(format!("reading the stored configuration failed: {e}")))?;
     Ok(stored_buckets(&raw)
@@ -143,13 +143,13 @@ pub(crate) async fn stored_buckets_both(
         return (Map::new(), None);
     };
     let raw = store
-        .get(true)
+        .read_entry(true)
         .await
         .ok()
         .and_then(|value| stored_buckets(&value).ok())
         .unwrap_or_default();
     let expanded = store
-        .get(false)
+        .read_entry(false)
         .await
         .ok()
         .and_then(|value| stored_buckets(&value).ok());
@@ -463,7 +463,7 @@ pub async fn save(
     let _saving = runtime.saves().lock().await;
 
     let raw = store
-        .get(true)
+        .read_entry(true)
         .await
         .map_err(|e| config_error(format!("reading the stored configuration failed: {e}")))?;
     let plan = plan_save(raw.clone(), &req).map_err(config_error)?;
@@ -529,7 +529,7 @@ pub async fn delete(
     let store = store(runtime)?;
     let _saving = runtime.saves().lock().await;
     let raw = store
-        .get(true)
+        .read_entry(true)
         .await
         .map_err(|e| config_error(format!("reading the stored configuration failed: {e}")))?;
     let Some(value) = plan_delete(raw.clone(), &req.name).map_err(config_error)? else {
@@ -577,7 +577,7 @@ pub(crate) async fn write_with_retry<P: Planned>(
     let mut plan = plan;
     for attempt in 0..3 {
         let replaced = store
-            .set(plan.value().clone())
+            .write_entry(plan.value().clone())
             .await
             .map_err(|e| config_error(format!("configuration::set refused the value: {e}")))?;
         match replaced {
@@ -589,7 +589,7 @@ pub(crate) async fn write_with_retry<P: Planned>(
                 plan = match replan(other.clone()) {
                     Ok(plan) => plan,
                     Err(error) => {
-                        let _ = store.set(other).await;
+                        let _ = store.write_entry(other).await;
                         return Err(error);
                     }
                 };
@@ -648,13 +648,13 @@ pub(crate) mod tests {
 
     #[async_trait]
     impl ConfigStore for MemoryStore {
-        async fn get(&self, raw: bool) -> Result<Value, String> {
+        async fn read_entry(&self, raw: bool) -> Result<Value, String> {
             if !raw && let Some(expanded) = self.expanded.lock().unwrap().clone() {
                 return Ok(expanded);
             }
             Ok(self.value.lock().unwrap().clone())
         }
-        async fn set(&self, value: Value) -> Result<Option<Value>, String> {
+        async fn write_entry(&self, value: Value) -> Result<Option<Value>, String> {
             let mut current = self.value.lock().unwrap();
             // A concurrent writer, scripted by a test: it lands right before
             // this write.

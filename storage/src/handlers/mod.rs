@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+pub mod bucket_probe;
 pub mod buckets;
 pub mod copy_object;
 pub mod delete_object;
@@ -20,7 +21,6 @@ pub mod list_objects;
 pub mod presign_post;
 pub mod presign_url;
 pub mod put_object;
-pub mod test_bucket;
 
 /// Hard safety cap for the intentionally small inline convenience calls.
 /// Direct signed HTTP transfers are the supported path for files.
@@ -269,37 +269,37 @@ mod tests {
     async fn every_key_handler(state: &AppState, key: &str) -> Vec<Result<(), String>> {
         let bucket = "b";
         vec![
-            super::put_object::handle(
+            super::put_object::handle_put(
                 state,
                 from_value(json!({"bucket": bucket, "key": key, "body_base64": ""})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::get_object::handle(
+            super::get_object::handle_get(
                 state,
                 from_value(json!({"bucket": bucket, "key": key})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::head_object::handle(
+            super::head_object::handle_head(
                 state,
                 from_value(json!({"bucket": bucket, "key": key})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::delete_object::handle(
+            super::delete_object::handle_delete(
                 state,
                 from_value(json!({"bucket": bucket, "key": key})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::presign_url::handle(
+            super::presign_url::handle_presign_url(
                 state,
                 from_value(json!({"bucket": bucket, "key": key, "method": "GET"})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::presign_post::handle(
+            super::presign_post::handle_presign_post(
                 state,
                 from_value(json!({"bucket": bucket, "key": key, "content_type": "text/plain"}))
                     .unwrap(),

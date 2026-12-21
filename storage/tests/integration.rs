@@ -669,7 +669,7 @@ async fn multipart_controls_contract() {
         },
     )
     .await;
-    let head = head_object::handle(
+    let head = head_object::handle_head(
         &state,
         head_object::HeadReq {
             bucket: "test".into(),

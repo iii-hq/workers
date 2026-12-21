@@ -40,7 +40,7 @@ const FUNCTION_NOT_FOUND: &str = "function_not_found";
 /// tests.
 #[async_trait]
 pub trait FunctionCaller: Send + Sync {
-    async fn call(
+    async fn call_function(
         &self,
         function_id: &str,
         payload: Value,
@@ -50,7 +50,7 @@ pub trait FunctionCaller: Send + Sync {
 
 #[async_trait]
 impl FunctionCaller for iii_sdk::IIIClient {
-    async fn call(
+    async fn call_function(
         &self,
         function_id: &str,
         payload: Value,
@@ -110,7 +110,7 @@ impl WorkerBackend {
         let function_id = self.function_id(op);
         let reply = match self
             .caller
-            .call(&function_id, payload, self.timeout_ms)
+            .call_function(&function_id, payload, self.timeout_ms)
             .await
         {
             Ok(reply) => reply,
@@ -395,7 +395,7 @@ impl Backend for WorkerBackend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         let cap = req
             .max_inline_bytes
             .map_or(INLINE_BODY_CAP, |cap| cap.min(INLINE_BODY_CAP));
@@ -469,7 +469,7 @@ impl Backend for WorkerBackend {
         })
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         let reply: HeadReply = self
             .invoke(
                 "headObject",
@@ -664,7 +664,7 @@ mod tests {
 
     #[async_trait]
     impl FunctionCaller for Canned {
-        async fn call(
+        async fn call_function(
             &self,
             function_id: &str,
             payload: Value,
@@ -713,7 +713,7 @@ mod tests {
             stacktrace: None,
             details: None,
         }));
-        let err = backend(caller).get(get("k")).await.unwrap_err();
+        let err = backend(caller).read_object(get("k")).await.unwrap_err();
         match err {
             BackendError::Unavailable(message) => {
                 assert!(message.contains("drive::storage::getObject"), "{message}")
@@ -731,7 +731,7 @@ mod tests {
             stacktrace: None,
             details: None,
         }));
-        let err = backend(caller).get(get("k")).await.unwrap_err();
+        let err = backend(caller).read_object(get("k")).await.unwrap_err();
         match err {
             BackendError::Provider { inner_code, .. } => {
                 assert_eq!(inner_code.as_deref(), Some("function_not_found"))
@@ -766,7 +766,11 @@ mod tests {
     }
 
     async fn invalid(reply: Value, req: GetReq) -> String {
-        match backend(Canned::new(Ok(reply))).get(req).await.unwrap_err() {
+        match backend(Canned::new(Ok(reply)))
+            .read_object(req)
+            .await
+            .unwrap_err()
+        {
             BackendError::Provider {
                 inner_code,
                 message,
@@ -794,7 +798,7 @@ mod tests {
         invalid(object(b"", 3, None), ranged(5, None)).await;
         // The exact span, clamped to the end, passes.
         let got = backend(Canned::new(Ok(object(b"ef", 6, Some(4)))))
-            .get(ranged(4, Some(9)))
+            .read_object(ranged(4, Some(9)))
             .await
             .unwrap();
         assert_eq!((got.body, got.offset), (b"ef".to_vec(), 4));
@@ -818,7 +822,7 @@ mod tests {
         };
         // And an unranged read has no offset to be past the end.
         for req in [ranged, get("k")] {
-            let err = backend(reply()).get(req).await.unwrap_err();
+            let err = backend(reply()).read_object(req).await.unwrap_err();
             assert!(
                 matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "INVALID_RANGE"),
                 "{err:?}"
@@ -1004,7 +1008,7 @@ mod tests {
         for (error, expected) in cases {
             let caller = Canned::new(Ok(json!({ "error": error })));
             let err = backend(caller)
-                .get(GetReq {
+                .read_object(GetReq {
                     key: "k".into(),
                     max_inline_bytes: Some(10),
                     range: Some(ByteRange {
@@ -1038,7 +1042,7 @@ mod tests {
         })));
         let b = backend(caller.clone());
         let got = b
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 max_inline_bytes: Some(u64::MAX),
                 ..Default::default()
@@ -1062,7 +1066,7 @@ mod tests {
             "size": 11
         })));
         let err = backend(caller)
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 max_inline_bytes: Some(4),
                 ..Default::default()
@@ -1083,7 +1087,7 @@ mod tests {
         // "abcd" is `YWJjZA==`: two padding characters, four bytes.
         let caller = Canned::new(Ok(object(b"abcd", 4, None)));
         let got = backend(caller)
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 max_inline_bytes: Some(4),
                 ..Default::default()
@@ -1107,7 +1111,7 @@ mod tests {
         };
         // One byte over: "abcde" is `YWJjZGU=`.
         let err = backend(Canned::new(Ok(over("YWJjZGU="))))
-            .get(get())
+            .read_object(get())
             .await
             .unwrap_err();
         assert!(
@@ -1123,7 +1127,7 @@ mod tests {
         // Not base64 at all, yet refused for the size it claims: it was never
         // decoded.
         let err = backend(Canned::new(Ok(over("!!!!!!!="))))
-            .get(get())
+            .read_object(get())
             .await
             .unwrap_err();
         assert!(
@@ -1204,7 +1208,7 @@ mod tests {
             ..Default::default()
         };
         // Lower than what storage sent: the service's own limit is reported.
-        let err = backend(too_large(5)).get(get()).await.unwrap_err();
+        let err = backend(too_large(5)).read_object(get()).await.unwrap_err();
         assert!(
             matches!(
                 err,
@@ -1216,7 +1220,7 @@ mod tests {
             "{err:?}"
         );
         // Higher: storage's cap stands.
-        let err = backend(too_large(50)).get(get()).await.unwrap_err();
+        let err = backend(too_large(50)).read_object(get()).await.unwrap_err();
         assert!(
             matches!(
                 err,
@@ -1301,7 +1305,7 @@ mod tests {
         assert!(is_provider_error(err));
         // A 2 MiB ranged read refused with the 30 MiB of the whole object.
         let err = backend(too_large(30 * 1024 * 1024))
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 range: Some(ByteRange {
                     offset: 0,
@@ -1315,7 +1319,7 @@ mod tests {
         assert!(is_provider_error(err));
         // The span asked for, over the cap: really too large.
         let err = backend(too_large(2 * 1024 * 1024))
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 range: Some(ByteRange {
                     offset: 0,
@@ -1350,7 +1354,7 @@ mod tests {
         let caller = Canned::new(Ok(
             json!({ "error": { "code": "X", "size": "secret-ish" } }),
         ));
-        let err = backend(caller).get(get("k")).await.unwrap_err();
+        let err = backend(caller).read_object(get("k")).await.unwrap_err();
         let text = format!("{err:?}");
         assert!(
             text.contains("`error.size`") && !text.contains("secret-ish"),
@@ -1367,7 +1371,7 @@ mod tests {
         };
         let is_provider_error = |err: BackendError| matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "OBJECT_TOO_LARGE");
         let head = backend(too_large())
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "k".into(),
                 ..Default::default()
             })
@@ -1401,7 +1405,7 @@ mod tests {
             "error": { "code": "OBJECT_TOO_LARGE", "size": 10485761 }
         })));
         let err = backend(caller)
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 range: Some(ByteRange {
                     offset: u64::MAX,

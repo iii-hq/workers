@@ -47,7 +47,7 @@ async fn native_local_round_trip_and_signed_download() {
         .await
         .expect("put");
     let got = backend
-        .get(GetReq {
+        .read_object(GetReq {
             key: key.into(),
             ..Default::default()
         })

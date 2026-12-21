@@ -860,7 +860,7 @@ impl Backend for LocalBackend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         reject_version(req.version_id.as_deref())?;
         // Keep an overwrite from retiring the referenced data file between
@@ -906,7 +906,7 @@ impl Backend for LocalBackend {
         })
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         reject_version(req.version_id.as_deref())?;
         if req.checksum_mode {
             return Err(BackendError::PresignUnsupported(
@@ -1618,7 +1618,7 @@ mod tests {
             .await
             .unwrap();
         let head = backend
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "key".into(),
                 ..Default::default()
             })
@@ -1632,7 +1632,7 @@ mod tests {
         for key in ["key", "missing"] {
             assert!(matches!(
                 backend
-                    .head(HeadReq {
+                    .head_object(HeadReq {
                         key: key.into(),
                         checksum_mode: true,
                         ..Default::default()
@@ -1657,7 +1657,7 @@ mod tests {
             .await
             .unwrap();
         let got = backend
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "reports/2026/a.txt".into(),
                 ..Default::default()
             })
@@ -1829,7 +1829,7 @@ mod tests {
             .expect("local buckets copy server-side");
         assert_eq!(kept.size, body.len() as u64);
         let read = cdn
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "kept.dmg".into(),
                 ..Default::default()
             })
@@ -1839,7 +1839,7 @@ mod tests {
         assert_eq!(read.etag, kept.etag);
         assert_eq!(read.content_type, "application/octet-stream");
         let head = cdn
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "kept.dmg".into(),
                 ..Default::default()
             })
@@ -1861,7 +1861,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let head = cdn
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "workers/app/1/app.dmg".into(),
                 ..Default::default()
             })
@@ -1874,7 +1874,7 @@ mod tests {
         // The source stays; a missing one is NotFound and writes nothing.
         assert!(
             staging
-                .head(HeadReq {
+                .head_object(HeadReq {
                     key: "staging/1/app.dmg".into(),
                     ..Default::default()
                 })
@@ -1893,7 +1893,7 @@ mod tests {
             .await;
         assert!(matches!(missing, Err(BackendError::NotFound)));
         assert!(matches!(
-            cdn.head(HeadReq {
+            cdn.head_object(HeadReq {
                 key: "never".into(),
                 ..Default::default()
             })
@@ -2085,7 +2085,7 @@ mod tests {
             let backend = backend.clone();
             async move {
                 backend
-                    .get(GetReq {
+                    .read_object(GetReq {
                         key: "k".into(),
                         version_id: None,
                         max_inline_bytes: cap,
@@ -2152,7 +2152,7 @@ mod tests {
         assert_eq!(upload.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert!(matches!(
             backend
-                .head(HeadReq {
+                .head_object(HeadReq {
                     key: "limited.bin".into(),
                     version_id: None,
                     checksum_mode: false,

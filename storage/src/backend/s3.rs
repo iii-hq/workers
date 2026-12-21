@@ -211,7 +211,7 @@ impl S3Backend {
         range: ByteRange,
     ) -> Result<GetResp, BackendError> {
         let head = self
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key,
                 version_id,
                 checksum_mode: false,
@@ -394,7 +394,7 @@ impl Backend for S3Backend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         if let Some(range) = req.range {
             return self
                 .get_range(req.key, req.version_id, range, req.max_inline_bytes)
@@ -664,7 +664,7 @@ impl Backend for S3Backend {
         }
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         let mut h = self.client.head_object().bucket(&self.bucket).key(&req.key);
         if let Some(v) = req.version_id {
             h = h.version_id(v);
@@ -822,7 +822,7 @@ impl Backend for S3Backend {
         // source's content type and metadata: read them, and pin the copy to
         // the object they describe.
         let head = source
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: req.source_key.clone(),
                 ..Default::default()
             })
@@ -1130,7 +1130,7 @@ mod tests {
         .unwrap();
         for mode in [false, true] {
             let head = backend
-                .head(HeadReq {
+                .head_object(HeadReq {
                     key: "key".into(),
                     version_id: None,
                     checksum_mode: mode,

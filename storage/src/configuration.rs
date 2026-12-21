@@ -69,11 +69,11 @@ pub trait ConfigStore: Send + Sync {
     /// The stored value: `raw` as written (`${VAR}` templates and
     /// references unexpanded), else env-expanded. `Null` when nothing is
     /// stored.
-    async fn get(&self, raw: bool) -> Result<Value, String>;
+    async fn read_entry(&self, raw: bool) -> Result<Value, String>;
     /// Replace the whole stored value (validated against the registered
     /// schema, then announced to every consumer). Answers the value it
     /// replaced, when the store says (there is no compare-and-set).
-    async fn set(&self, value: Value) -> Result<Option<Value>, String>;
+    async fn write_entry(&self, value: Value) -> Result<Option<Value>, String>;
 }
 
 /// [`ConfigStore`] over the configuration worker.
@@ -89,7 +89,7 @@ impl EngineStore {
 
 #[async_trait]
 impl ConfigStore for EngineStore {
-    async fn get(&self, raw: bool) -> Result<Value, String> {
+    async fn read_entry(&self, raw: bool) -> Result<Value, String> {
         let mut payload = json!({ "id": config_id() });
         if raw {
             payload["raw"] = json!(true);
@@ -101,7 +101,7 @@ impl ConfigStore for EngineStore {
         }
     }
 
-    async fn set(&self, value: Value) -> Result<Option<Value>, String> {
+    async fn write_entry(&self, value: Value) -> Result<Option<Value>, String> {
         // One attempt: a rejected value (schema) must surface at once.
         let response = self
             .iii
@@ -195,7 +195,7 @@ impl StorageRuntime {
             return Err("no configuration store".into());
         };
         let _apply = self.apply_lock.lock().await;
-        let value = store.get(false).await?;
+        let value = store.read_entry(false).await?;
         let cfg = if value.is_null() {
             WorkerConfig::default()
         } else {

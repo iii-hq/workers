@@ -65,7 +65,10 @@ pub struct ListBucketsResp {
     pub config_id: String,
 }
 
-pub async fn handle(state: &AppState, _req: ListBucketsReq) -> Result<ListBucketsResp, String> {
+pub async fn handle_list_buckets(
+    state: &AppState,
+    _req: ListBucketsReq,
+) -> Result<ListBucketsResp, String> {
     let (catalog, backends) = {
         let _gate = state.reconfigure_gate.read().await;
         (
@@ -264,7 +267,7 @@ mod tests {
             errors,
             notification_errors: HashMap::new(),
         };
-        let resp = handle(&st, ListBucketsReq {}).await.unwrap();
+        let resp = handle_list_buckets(&st, ListBucketsReq {}).await.unwrap();
         assert_eq!(resp.count, 4);
         let by_name: HashMap<_, _> = resp.buckets.iter().map(|b| (b.name.as_str(), b)).collect();
         let photos = by_name["photos"];
@@ -311,7 +314,7 @@ mod tests {
     async fn a_state_without_a_snapshot_still_lists_its_backends() {
         let mut backends: HashMap<String, Arc<dyn Backend>> = HashMap::new();
         backends.insert("uploads".into(), Arc::new(MockBackend::default()));
-        let resp = handle(&AppState::new(backends), ListBucketsReq {})
+        let resp = handle_list_buckets(&AppState::new(backends), ListBucketsReq {})
             .await
             .unwrap();
         assert_eq!(resp.count, 1);
