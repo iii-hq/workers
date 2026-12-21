@@ -574,6 +574,28 @@ pub async fn resolve_turn(
     }
 }
 
+/// Why a turn has to ask for its account again: the one it got is going,
+/// with its folder.
+pub(crate) const BEING_REMOVED: &str = "the account is being removed";
+
+/// Take the turn, already written with its account, off one whose folder is
+/// being deleted: it is resolved again once the account is gone, or back.
+/// `None` when it stays.
+pub(crate) fn leave_removed(
+    iii: &iii_sdk::IIIClient,
+    record: &mut TurnRecord,
+    resolution: &TurnResolution,
+) -> Option<TurnResolution> {
+    let account = record.account.as_ref()?;
+    if *resolution == TurnResolution::Unknown
+        || !crate::accounts_facade::conversations::being_removed(iii, &account.id)
+    {
+        return None;
+    }
+    record.account = None;
+    Some(TurnResolution::Unavailable(BEING_REMOVED.into()))
+}
+
 // ── foreign harnesses (chat-harnesses H22) ──
 
 /// Pause before tmux (or the projects) is asked once more for a foreign

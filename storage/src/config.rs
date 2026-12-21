@@ -111,6 +111,9 @@ pub struct S3BucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for S3BucketConfig {
@@ -134,6 +137,7 @@ impl std::fmt::Debug for S3BucketConfig {
             .field("force_path_style", &self.force_path_style)
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -161,6 +165,9 @@ pub struct GcsBucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for GcsBucketConfig {
@@ -178,6 +185,7 @@ impl std::fmt::Debug for GcsBucketConfig {
             )
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -205,6 +213,9 @@ pub struct R2BucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for R2BucketConfig {
@@ -220,6 +231,7 @@ impl std::fmt::Debug for R2BucketConfig {
             )
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -246,6 +258,9 @@ pub struct LocalBucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// A bucket served by another worker: every object call is forwarded to its
@@ -268,6 +283,9 @@ pub struct WorkerBucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through storage (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// Bounds of a worker bucket's `timeout_ms`.
@@ -351,6 +369,7 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "force_path_style",
             "notifications",
             "display",
+            "read_only",
         ],
         "r2" => &[
             "provider",
@@ -361,6 +380,7 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "endpoint_url",
             "notifications",
             "display",
+            "read_only",
         ],
         "gcs" => &[
             "provider",
@@ -370,9 +390,17 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "endpoint_url",
             "notifications",
             "display",
+            "read_only",
         ],
-        "local" => &["provider", "bucket", "display"],
-        "worker" => &["provider", "worker", "bucket", "timeout_ms", "display"],
+        "local" => &["provider", "bucket", "display", "read_only"],
+        "worker" => &[
+            "provider",
+            "worker",
+            "bucket",
+            "timeout_ms",
+            "display",
+            "read_only",
+        ],
         _ => return None,
     })
 }
@@ -450,6 +478,17 @@ impl BucketConfig {
             .filter(|value| !value.is_empty())
             .unwrap_or(name)
             .to_string()
+    }
+
+    /// `read_only: true`: the worker refuses writes to the bucket.
+    pub fn read_only(&self) -> bool {
+        match self {
+            Self::S3(v) => v.read_only,
+            Self::Gcs(v) => v.read_only,
+            Self::R2(v) => v.read_only,
+            Self::Local(v) => v.read_only,
+            Self::Worker(v) => v.read_only,
+        }
     }
 
     pub fn display(&self) -> Option<&BucketDisplay> {
@@ -653,6 +692,39 @@ impl WorkerConfig {
             }
         }
         Ok(())
+    }
+
+    /// Local buckets that cannot be served: a writable bucket on the same
+    /// directory as a `read_only` one (two names, one `bucket:`) would write
+    /// where the read-only one promises nothing changes. By bucket, why.
+    pub fn local_read_only_conflicts(&self) -> HashMap<String, String> {
+        let mut by_dir: BTreeMap<String, Vec<(&String, bool)>> = BTreeMap::new();
+        for (name, bucket) in &self.buckets {
+            if let BucketConfig::Local(_) = bucket {
+                by_dir
+                    .entry(bucket.underlying(name))
+                    .or_default()
+                    .push((name, bucket.read_only()));
+            }
+        }
+        let mut conflicts = HashMap::new();
+        for (dir, buckets) in by_dir {
+            let Some((read_only, _)) = buckets.iter().find(|(_, read_only)| *read_only) else {
+                continue;
+            };
+            for (name, flag) in &buckets {
+                if !flag {
+                    conflicts.insert(
+                        (*name).clone(),
+                        format!(
+                            "bucket `{name}`: local bucket `{dir}` is also bucket `{read_only}`, \
+                             which is read_only; set read_only on both or use another bucket"
+                        ),
+                    );
+                }
+            }
+        }
+        conflicts
     }
 
     /// Parse a config from a JSON value already env-expanded by the
@@ -1119,6 +1191,19 @@ buckets:
             "got: {err}"
         );
         assert!(err.contains("not set"), "got: {err}");
+    }
+
+    #[test]
+    fn a_writable_alias_of_a_read_only_local_bucket_is_a_conflict() {
+        let cfg = WorkerConfig::from_yaml(
+            "buckets:\n  archive:\n    provider: local\n    bucket: shared\n    read_only: true\n  \
+             inbox:\n    provider: local\n    bucket: shared\n  both:\n    provider: local\n    \
+             bucket: other\n  other:\n    provider: local\n",
+        )
+        .unwrap();
+        let conflicts = cfg.local_read_only_conflicts();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(conflicts["inbox"].contains("archive"), "{conflicts:?}");
     }
 
     #[test]

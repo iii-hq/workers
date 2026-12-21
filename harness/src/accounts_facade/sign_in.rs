@@ -4,9 +4,12 @@
 //!
 //! The facade keeps, in memory, the sign-ins it knows and which accounts
 //! are provisional (D108): made for a sign-in, and removed with their
-//! folder when it ends without `done`. A restarted harness adopts the
-//! sign-ins still under way from tmux; an account it made before stays
-//! `signed_out` until the person removes it or signs it in (D143).
+//! folder when it ends without `done`, unless they hold a sign-in all the
+//! same (D154). A restarted harness adopts the
+//! sign-ins still under way from tmux, without what only it knew
+//! (`client_ref`, `make_default`, that it made the account); an account it
+//! made before stays `signed_out` until the person removes it or signs it
+//! in (D143).
 //!
 //! A sign-in's link leaves only in the answers to the client that runs it,
 //! and what the person types is passed on and forgotten.
@@ -26,8 +29,9 @@ use super::wire::{
     SignInStatusRequest, SignInSummary,
 };
 use super::{
-    Hub, INPUT_MS, OWNER_MS, START_MS, STATUS_WAIT_MAX_MS, SWITCH_MS, ask, conversations,
-    driven_family, invalid_input, now_ms, owner_failed, refused, unknown_account, unreadable,
+    Hub, INPUT_MS, OWNER_MS, START_MS, STATUS_WAIT_MAX_MS, SWITCH_MS, Timings, ask, conversations,
+    driven_family, handlers, invalid_input, now_ms, owner_failed, owner_unavailable, refused,
+    unknown_account,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -41,10 +45,6 @@ const LOST_AFTER: usize = 20;
 const SWITCH_IN_SIGN_IN: Duration = Duration::from_secs(60);
 /// How many times tmux is asked for the account a sign-in landed on.
 const READ_TRIES: usize = 3;
-/// How long a cancel waits for the answer to a code being checked: tmux
-/// ends that check with the sign-in.
-const CODE_ANSWER: Duration = Duration::from_secs(3);
-
 /// One sign-in the facade follows.
 struct Tracked {
     /// What `status` answers. No `browser_url`: only `start` gives it.
@@ -56,18 +56,19 @@ struct Tracked {
     /// tmux says it is done, and the answer is being completed (the
     /// default account switched, the account read).
     finishing: bool,
-    /// Codes passed on from here and not answered yet.
-    checking: u32,
-    /// The person is cancelling it, or starting another in its place:
-    /// whatever ends it now is that.
-    cancelling: bool,
-    /// Whether its account held a sign-in before this one.
-    signed_in_before: bool,
+    /// The last code was refused: nothing more comes of it.
+    refused: bool,
+    /// The person cancelled it while Claude Code checked a code, which it
+    /// may still save: told as checking until that is known.
+    given_up: bool,
+    /// Something here follows it to its end ([`watch_end`]).
+    watched: bool,
+    before: Before,
     version: watch::Sender<u64>,
 }
 
 impl Tracked {
-    fn new(shown: SignIn, signed_in_before: bool) -> Self {
+    fn new(shown: SignIn, before: Before) -> Self {
         let (version, _) = watch::channel(shown.version);
         Self {
             shown,
@@ -76,9 +77,10 @@ impl Tracked {
             started: Instant::now(),
             ended: None,
             finishing: false,
-            checking: 0,
-            cancelling: false,
-            signed_in_before,
+            refused: false,
+            given_up: false,
+            watched: false,
+            before,
             version,
         }
     }
@@ -93,9 +95,11 @@ impl Tracked {
     }
 
     /// tmux has the sign-in, and the caller its completing. Told as still
-    /// checking until `done` can say what came of it.
-    fn take_on(&mut self) {
+    /// checking until `done` can say what came of it. One the person gave
+    /// up is not made the default account any more.
+    fn take_on(&mut self, cancelling: bool) {
         self.finishing = true;
+        self.make_default &= !(cancelling || self.given_up);
         self.set(SignInState::Checking, None);
     }
 
@@ -135,22 +139,107 @@ impl Tracked {
     }
 }
 
+/// tmux's side of an account before a sign-in of it, to tell what the
+/// sign-in changed there.
+#[derive(Default)]
+struct Before {
+    /// `None` for an account made for it.
+    account: Option<TmuxAccount>,
+    last_switch: Option<Value>,
+}
+
+impl Before {
+    fn of(snapshot: &Snapshot, account: &str) -> Self {
+        Self {
+            account: snapshot.account(account).cloned(),
+            last_switch: snapshot.last_switch.clone(),
+        }
+    }
+
+    /// The account a sign-in of `account` landed on, when tmux's accounts
+    /// show that one landed. `None` proves nothing: the same person signed
+    /// in again looks the same.
+    fn landed(&self, account: &str, now: &Snapshot) -> Option<String> {
+        self.became_default(account, now).or_else(|| {
+            let after = now.account(account).filter(|after| after.signed_in)?;
+            let gained = self.account.as_ref().is_none_or(|before| {
+                let other = |before: &Option<String>, after: &Option<String>| {
+                    before.is_some() && after.is_some() && before != after
+                };
+                !before.signed_in
+                    || (before.sign_in_refused && !after.sign_in_refused)
+                    || other(&before.email, &after.email)
+                    || other(&before.organization, &after.organization)
+            });
+            gained.then(|| account.to_string())
+        })
+    }
+
+    /// The account that a sign-in on ~/.claude as another one made the
+    /// default (tmux's `login` and `login_new` switches).
+    fn became_default(&self, account: &str, now: &Snapshot) -> Option<String> {
+        let last = now.last_switch.as_ref()?;
+        let by_sign_in = matches!(last["reason"].as_str(), Some("login" | "login_new"));
+        (by_sign_in && last["from"] == account && self.last_switch.as_ref() != Some(last))
+            .then(|| last["to"].as_str().map(str::to_string))?
+    }
+}
+
 /// The sign-ins and the provisional accounts, in memory.
 #[derive(Default)]
 pub(super) struct Book {
     sign_ins: BTreeMap<String, Tracked>,
     provisional: BTreeMap<String, Provisional>,
     gates: BTreeMap<Gate, Arc<RwLock<()>>>,
+    marks: BTreeMap<Mark, u32>,
+}
+
+/// What is under way, by the sign-in or the account it is about.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Mark {
+    /// Another sign-in of this account is starting: tmux ends the one
+    /// before it, and what it lists of the new one is known in a moment.
+    Starting(String),
+    /// A code passed on for this sign-in is not answered yet.
+    Checking(String),
+    /// The person is cancelling this sign-in: whatever ends it now is that.
+    Cancelling(String),
+}
+
+/// A [`Mark`] that stands until this is dropped, however its work ends.
+struct Marked {
+    hub: Hub,
+    mark: Mark,
+}
+
+impl Marked {
+    fn new(hub: &Hub, mark: Mark) -> Self {
+        let hub = hub.clone();
+        *hub.book().marks.entry(mark.clone()).or_insert(0) += 1;
+        Self { hub, mark }
+    }
+}
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        let mut book = self.hub.book();
+        if let Some(count) = book.marks.get_mut(&self.mark) {
+            *count -= 1;
+            if *count == 0 {
+                book.marks.remove(&self.mark);
+            }
+        }
+    }
 }
 
 /// An account made for a sign-in that isn't done.
-#[derive(Default)]
 struct Provisional {
+    made: Instant,
     /// Its latest removal: an earlier one stands down.
     removal: u64,
-    /// The person cancelled its sign-in: it goes even when Claude Code
-    /// still saved that sign-in (tmux lets a check end).
-    given_up: bool,
+    /// Until then a Claude Code being stopped may still save a sign-in
+    /// there: tmux's list doesn't tell before.
+    settles: Option<Instant>,
 }
 
 /// What must not run at the same time.
@@ -171,28 +260,30 @@ struct Held {
 }
 
 impl Held {
-    fn lock(deps: &Deps, gate: &Gate) -> Arc<RwLock<()>> {
-        let mut book = deps.accounts_facade.book();
-        book.gates.entry(gate.clone()).or_default().clone()
+    /// At the gate, not through it yet: whoever gives up waiting leaves no
+    /// gate behind either.
+    fn at(hub: &Hub, gate: Gate) -> (Self, Arc<RwLock<()>>) {
+        let hub = hub.clone();
+        let lock = hub.book().gates.entry(gate.clone()).or_default().clone();
+        let held = Self {
+            hub,
+            gate,
+            guard: None,
+        };
+        (held, lock)
     }
 
-    async fn alone(deps: &Deps, gate: Gate) -> Self {
-        let guard = Self::lock(deps, &gate).write_owned().await;
-        Self {
-            hub: deps.accounts_facade.clone(),
-            gate,
-            guard: Some(Box::new(guard)),
-        }
+    async fn alone(hub: &Hub, gate: Gate) -> Self {
+        let (mut held, lock) = Self::at(hub, gate);
+        held.guard = Some(Box::new(lock.write_owned().await));
+        held
     }
 
     /// Beside the others that share it.
-    async fn shared(deps: &Deps, gate: Gate) -> Self {
-        let guard = Self::lock(deps, &gate).read_owned().await;
-        Self {
-            hub: deps.accounts_facade.clone(),
-            gate,
-            guard: Some(Box::new(guard)),
-        }
+    async fn shared(hub: &Hub, gate: Gate) -> Self {
+        let (mut held, lock) = Self::at(hub, gate);
+        held.guard = Some(Box::new(lock.read_owned().await));
+        held
     }
 }
 
@@ -213,13 +304,18 @@ impl Book {
             .retain(|_, tracked| tracked.ended.is_none_or(|ended| ended.elapsed() < kept));
     }
 
-    /// The sign-ins of `account` under way, being ended by the person or not.
-    fn ending(&mut self, account: &str, ending: bool) {
-        for tracked in self.sign_ins.values_mut() {
-            if tracked.open() && tracked.shown.account == account {
-                tracked.cancelling = ending;
-            }
-        }
+    fn marked(&self, mark: Mark) -> bool {
+        self.marks.contains_key(&mark)
+    }
+
+    /// Whether the person is ending this sign-in, by a cancel or by
+    /// starting another in its place.
+    fn being_ended(&self, login_id: &str) -> bool {
+        self.marked(Mark::Cancelling(login_id.to_string()))
+            || self
+                .sign_ins
+                .get(login_id)
+                .is_some_and(|of| self.marked(Mark::Starting(of.shown.account.clone())))
     }
 
     fn live_on(&self, account: &str) -> bool {
@@ -228,10 +324,24 @@ impl Book {
             .any(|tracked| tracked.live() && tracked.shown.account == account)
     }
 
+    /// The sign-in `client_ref` started, unless the person gave it up.
     fn live_by_ref(&self, client_ref: &str) -> Option<&Tracked> {
-        self.sign_ins
-            .values()
-            .find(|tracked| tracked.live() && tracked.client_ref.as_deref() == Some(client_ref))
+        self.sign_ins.values().find(|tracked| {
+            tracked.live() && !tracked.given_up && tracked.client_ref.as_deref() == Some(client_ref)
+        })
+    }
+
+    /// tmux is stopping a Claude Code that signed `account` in.
+    fn stopping(&mut self, account: &str, timings: &Timings, checking: bool) {
+        let within = if checking {
+            timings.check_grace
+        } else {
+            timings.stop_grace
+        };
+        if let Some(provisional) = self.provisional.get_mut(account) {
+            let settles = Instant::now() + within;
+            provisional.settles = provisional.settles.max(Some(settles));
+        }
     }
 
     /// The family's sign-ins as `list` shows them: the facade's, then the
@@ -268,6 +378,10 @@ fn problem(code: &str, message: impl Into<String>) -> Problem {
 
 fn gone(message: &str) -> HarnessError {
     refused("gone", message)
+}
+
+fn cancelled() -> HarnessError {
+    gone("The sign-in was cancelled.")
 }
 
 fn no_such_sign_in() -> HarnessError {
@@ -325,12 +439,16 @@ pub(super) async fn start(
         ));
     }
     let _one = match &client_ref {
-        Some(client_ref) => Some(Held::alone(deps, Gate::ClientRef(client_ref.clone())).await),
+        Some(client_ref) => {
+            Some(Held::alone(&deps.accounts_facade, Gate::ClientRef(client_ref.clone())).await)
+        }
         None => None,
     };
     // Its removal, when it is a provisional one, waits for this start.
     let _kept = match &account {
-        Some(account) => Some(Held::shared(deps, Gate::Account(account.clone())).await),
+        Some(account) => {
+            Some(Held::shared(&deps.accounts_facade, Gate::Account(account.clone())).await)
+        }
         None => None,
     };
     start_one(deps, &request, account, client_ref).await
@@ -356,20 +474,18 @@ async fn start_one(
         Some(account) => account,
         None => make_account(deps, request, &snapshot).await?,
     };
-    let signed_in_before = snapshot
-        .account(&account)
-        .is_some_and(|account| account.signed_in);
+    let before = Before::of(&snapshot, &account);
     let browser = request.browser.unwrap_or_default();
     let payload = json!({ "account": account, "browser": browser });
     // tmux ends the one it replaces first, then answers in seconds.
-    deps.accounts_facade.book().ending(&account, true);
+    let starting = Marked::new(&deps.accounts_facade, Mark::Starting(account.clone()));
     let started = ask(deps, tmux::LOGIN_START_ID, payload, START_MS)
         .await
         .and_then(|value| super::parse::<LoginStarted>(tmux::LOGIN_START_ID, value));
     let started = match started {
         Ok(started) => started,
         Err(error) => {
-            deps.accounts_facade.book().ending(&account, false);
+            drop(starting);
             if made {
                 forsake(deps, &account).await;
             }
@@ -380,14 +496,20 @@ async fn start_one(
     let shown = {
         let mut book = deps.accounts_facade.book();
         // The one it replaces (contract §1.5).
+        let mut replaced = None;
         for tracked in book.sign_ins.values_mut() {
             if tracked.open()
                 && tracked.shown.account == account
                 && tracked.shown.login_id != started.login_id
             {
+                let checking = tracked.shown.state == SignInState::Checking;
+                replaced = replaced.max(Some(checking));
                 tracked.set(SignInState::Cancelled, None);
                 told.push(tracked.subject());
             }
+        }
+        if let Some(checking) = replaced {
+            book.stopping(&account, deps.accounts_facade.timings(), checking);
         }
         let shown = SignIn {
             login_id: started.login_id.clone(),
@@ -411,19 +533,17 @@ async fn start_one(
             problem: None,
             result: None,
         };
-        let tracked = Tracked {
-            client_ref,
-            make_default: request.make_default.unwrap_or(false),
-            ..Tracked::new(shown.clone(), signed_in_before)
-        };
+        // Somebody may have asked tmux about it already ([`refresh`]).
+        let tracked = book
+            .sign_ins
+            .entry(started.login_id.clone())
+            .or_insert_with(|| Tracked::new(shown, before));
+        tracked.client_ref = client_ref;
+        tracked.make_default = request.make_default.unwrap_or(false);
         told.push(tracked.subject());
-        if let Some(provisional) = book.provisional.get_mut(&account) {
-            provisional.given_up = false;
-        }
-        // tmux's feed may have shown it already (adopted, with no ref).
-        book.sign_ins.insert(started.login_id.clone(), tracked);
-        shown
+        tracked.shown.clone()
     };
+    drop(starting);
     for subject in told {
         changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
     }
@@ -462,39 +582,36 @@ async fn make_account(
     let name = named.map_or_else(|| next_name(&fresh), str::to_string);
     let color = color.map_or_else(|| next_color(&fresh), str::to_string);
     let payload = json!({ "name": name, "color": color });
-    let error = match tmux::call(&deps.iii, tmux::ADD_ID, payload, OWNER_MS).await {
+    // Without tmux's answer the account may be there all the same. It stays:
+    // one with this name may be another client's (D280).
+    let maybe_made = "The new account may be in the list all the same, signed out: look there \
+                      before you try again.";
+    match tmux::call(&deps.iii, tmux::ADD_ID, payload, OWNER_MS).await {
         Ok(value) => match value["account"]["id"].as_str() {
             Some(id) => {
                 let mut book = deps.accounts_facade.book();
-                book.provisional
-                    .insert(id.to_string(), Provisional::default());
-                return Ok(id.to_string());
+                let provisional = Provisional {
+                    made: Instant::now(),
+                    removal: 0,
+                    settles: None,
+                };
+                book.provisional.insert(id.to_string(), provisional);
+                Ok(id.to_string())
             }
-            None => unreadable(tmux::ADD_ID),
+            None => Err(refused(
+                "failed",
+                format!(
+                    "The tmux worker answered {} in a shape this harness can't read. {maybe_made}",
+                    tmux::ADD_ID
+                ),
+            )),
         },
-        Err(error) => {
-            let maybe_made = matches!(error, CallError::Timeout | CallError::Bus(_));
-            let error = owner_failed(deps, tmux::ADD_ID, error).await;
-            if !maybe_made {
-                return Err(error);
-            }
-            error
-        }
-    };
-    // It may have made it all the same: names are unique, so by its name.
-    if let Ok(after) = tmux_list(deps).await
-        && let Some(made) = after
-            .accounts
-            .iter()
-            .find(|made| made.name == name && fresh.account(&made.id).is_none())
-    {
-        let mut book = deps.accounts_facade.book();
-        book.provisional
-            .insert(made.id.clone(), Provisional::default());
-        drop(book);
-        remove_later(deps, &made.id, Duration::ZERO);
+        Err(CallError::Timeout | CallError::Bus(_)) => Err(owner_unavailable(format!(
+            "The tmux worker did not answer {}. {maybe_made}",
+            tmux::ADD_ID
+        ))),
+        Err(error) => Err(owner_failed(deps, tmux::ADD_ID, error).await),
     }
-    Err(error)
 }
 
 /// "Account <n>": the next number no account has.
@@ -540,6 +657,10 @@ async fn forsake(deps: &Deps, account: &str) {
             let _ = tmux::call(&deps.iii, tmux::LOGIN_CANCEL_ID, payload, OWNER_MS).await;
         }
     }
+    let timings = deps.accounts_facade.timings();
+    deps.accounts_facade
+        .book()
+        .stopping(account, timings, false);
     remove_later(deps, account, Duration::ZERO);
 }
 
@@ -558,26 +679,37 @@ pub(super) fn follow_tmux(deps: &Deps, snapshot: &Snapshot, asked: Option<Instan
     {
         let mut book = deps.accounts_facade.book();
         book.purge(deps.accounts_facade.timings().ended_kept);
+        // Removed by someone else: another account may get its id.
+        book.provisional.retain(|id, provisional| {
+            asked.is_none_or(|asked| asked < provisional.made) || snapshot.account(id).is_some()
+        });
         for login in &snapshot.logins {
             if !book.sign_ins.contains_key(&login.login_id)
                 && !tmux::sign_in_state(&login.state).ended()
+                // One started from here says who started it, and what for.
+                && !book.marked(Mark::Starting(login.account.clone()))
             {
                 let new = book.provisional.contains_key(&login.account);
                 book.sign_ins
                     .insert(login.login_id.clone(), adopted(snapshot, login, new));
-                if new {
-                    taken_up.push(login.login_id.clone());
-                }
+                taken_up.push(login.login_id.clone());
             }
         }
-        for tracked in book.sign_ins.values_mut() {
+        let Book {
+            sign_ins, marks, ..
+        } = &mut *book;
+        for tracked in sign_ins.values_mut() {
             if !tracked.open() {
                 continue;
             }
+            let login_id = tracked.shown.login_id.clone();
+            let checking = marks.contains_key(&Mark::Checking(login_id.clone()));
+            let cancelling = marks.contains_key(&Mark::Cancelling(login_id));
+            let replaced = marks.contains_key(&Mark::Starting(tracked.shown.account.clone()));
             let (state, why) = match snapshot.login(&tracked.shown.login_id) {
                 Some(login) => told_by(login),
                 // Its code's answer, or its cancel, says how it ended.
-                None if tracked.checking > 0 || tracked.cancelling => continue,
+                None if checking || cancelling || replaced || tracked.given_up => continue,
                 None if asked.is_none_or(|asked| asked < tracked.started) => {
                     missing = true;
                     continue;
@@ -588,13 +720,15 @@ pub(super) fn follow_tmux(deps: &Deps, snapshot: &Snapshot, asked: Option<Instan
                 ),
             };
             match state {
+                // Only the code's answer names the account it landed on.
+                SignInState::Done if checking => continue,
                 SignInState::Done => {
-                    tracked.take_on();
+                    tracked.take_on(cancelling);
                     done.push(tracked.shown.login_id.clone());
                     continue;
                 }
                 // The code passed on from here is on its way to tmux.
-                SignInState::Waiting if tracked.checking > 0 => continue,
+                SignInState::Waiting if checking => continue,
                 // Still waiting after a value it could not read: that
                 // problem stands until the next one.
                 SignInState::Waiting if tracked.shown.state == SignInState::Waiting => continue,
@@ -675,10 +809,7 @@ fn adopted(snapshot: &Snapshot, login: &TmuxLogin, new: bool) -> Tracked {
         problem: why,
         result: None,
     };
-    let signed_in = snapshot
-        .account(&login.account)
-        .is_some_and(|account| account.signed_in);
-    let mut tracked = Tracked::new(shown, signed_in);
+    let mut tracked = Tracked::new(shown, Before::of(snapshot, &login.account));
     tracked.ended = state.ended().then(Instant::now);
     tracked
 }
@@ -688,10 +819,13 @@ fn adopted(snapshot: &Snapshot, login: &TmuxLogin, new: bool) -> Tracked {
 /// and the account made for one that isn't goes once its link is over.
 fn watch_end(deps: &Deps, login_id: &str) {
     let (expires_at_ms, mut version) = {
-        let book = deps.accounts_facade.book();
-        let Some(tracked) = book.sign_ins.get(login_id) else {
+        let mut book = deps.accounts_facade.book();
+        let Some(tracked) = book.sign_ins.get_mut(login_id) else {
             return;
         };
+        if std::mem::replace(&mut tracked.watched, true) {
+            return;
+        }
         (tracked.shown.expires_at_ms, tracked.version.subscribe())
     };
     let (deps, login_id) = (deps.clone(), login_id.to_string());
@@ -730,12 +864,27 @@ fn over(deps: &Deps, login_id: &str) -> bool {
 /// Take the completing of a sign-in on: once per sign-in.
 fn claim(deps: &Deps, login_id: &str) -> bool {
     let mut book = deps.accounts_facade.book();
+    let cancelling = book.marked(Mark::Cancelling(login_id.to_string()));
     let tracked = book.sign_ins.get_mut(login_id);
     let Some(tracked) = tracked.filter(|tracked| tracked.open()) else {
         return false;
     };
-    tracked.take_on();
+    tracked.take_on(cancelling);
     true
+}
+
+/// [`complete`] to its end, even when nobody waits for it any more.
+async fn see_completed(
+    deps: &Deps,
+    login_id: &str,
+    landed: Option<TmuxAccount>,
+    deadline: Instant,
+) {
+    let (deps, login_id) = (deps.clone(), login_id.to_string());
+    let done = tokio::spawn(async move { complete(&deps, &login_id, landed, deadline).await });
+    if let Err(error) = done.await {
+        tracing::error!(%error, "a finished sign-in could not be completed");
+    }
 }
 
 /// tmux has the sign-in, and the caller its completing (`finishing`): read
@@ -749,10 +898,16 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
         };
         (tracked.shown.account.clone(), tracked.make_default)
     };
+    let snapshot = read_landed(deps, deadline).await;
     // A sign-in on ~/.claude to another account lands on that one (G6).
-    let id = landed
-        .as_ref()
-        .map_or_else(|| account.clone(), |landed| landed.id.clone());
+    let id = landed.as_ref().map(|landed| landed.id.clone());
+    let id = id
+        .or_else(|| {
+            let book = deps.accounts_facade.book();
+            let before = &book.sign_ins.get(login_id)?.before;
+            before.became_default(&account, snapshot.as_ref()?)
+        })
+        .unwrap_or_else(|| account.clone());
     let created = {
         let mut book = deps.accounts_facade.book();
         book.provisional.remove(&id).is_some()
@@ -760,7 +915,6 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
     if id != account {
         ended_without_account(deps, &account);
     }
-    let snapshot = read_landed(deps, deadline).await;
     let mut default = snapshot
         .as_ref()
         .is_some_and(|snapshot| snapshot.global == id);
@@ -817,11 +971,12 @@ async fn switch_by(deps: &Deps, account: &str, deadline: Instant) -> bool {
         let (deps, account) = (deps.clone(), account.to_string());
         tokio::spawn(async move {
             let payload = json!({ "account": account });
-            ask(&deps, tmux::GLOBAL_ID, payload, SWITCH_MS).await
+            let answer = ask(&deps, tmux::GLOBAL_ID, payload, SWITCH_MS).await?;
+            handlers::default_after(&deps, &answer).await
         })
     };
     match tokio::time::timeout_at(deadline.into(), switch).await {
-        Ok(Ok(Ok(answer))) => answer["global"].as_str() == Some(account),
+        Ok(Ok(Ok(default))) => default == account,
         Ok(Ok(Err(error))) => {
             tracing::info!(%account, %error, "signed in, but not the default account");
             false
@@ -844,6 +999,11 @@ fn ended_without_account(deps: &Deps, account: &str) {
     }
 }
 
+/// The person removed `account`: what comes to have its id isn't ours.
+pub(super) fn forget_made(deps: &Deps, account: &str) {
+    deps.accounts_facade.book().provisional.remove(account);
+}
+
 /// What one try at removing a provisional account came to.
 enum Removal {
     /// It is gone, or no longer to be removed.
@@ -852,18 +1012,20 @@ enum Removal {
     Again,
 }
 
-/// Remove a provisional account `after` a while, then after each of
-/// `removal_retries` while tmux's guards refuse (its Claude Code may still
-/// be saving a sign-in). Then it stays, `signed_out`, for the person to
-/// remove (D108).
+/// Remove a provisional account `after` a while, and not before its Claude
+/// Code is gone, then after each of `removal_retries` while tmux's guards
+/// refuse or its list can't be read. Then it stays, `signed_out`, for the
+/// person to remove (D108).
 fn remove_later(deps: &Deps, account: &str, after: Duration) {
-    let turn = {
+    let (turn, after) = {
         let mut book = deps.accounts_facade.book();
         let Some(provisional) = book.provisional.get_mut(account) else {
             return;
         };
         provisional.removal += 1;
-        provisional.removal
+        let settles = provisional.settles.unwrap_or_else(Instant::now);
+        let settled = settles.saturating_duration_since(Instant::now());
+        (provisional.removal, after.max(settled))
     };
     let (deps, account) = (deps.clone(), account.to_string());
     tokio::spawn(async move {
@@ -883,7 +1045,7 @@ fn remove_later(deps: &Deps, account: &str, after: Duration) {
 async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
     // A new link on its way ("Get a new link") keeps the account, if it
     // comes.
-    let _alone = Held::alone(deps, Gate::Account(account.to_string())).await;
+    let _alone = Held::alone(&deps.accounts_facade, Gate::Account(account.to_string())).await;
     let stands = |deps: &Deps| {
         let book = deps.accounts_facade.book();
         let latest = book.provisional.get(account);
@@ -892,28 +1054,28 @@ async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
     if !stands(deps) {
         return Removal::Settled;
     }
-    // Its sign-in may have been taken up elsewhere meanwhile.
+    let Ok(_reserved) = conversations::reserve(deps, account).await else {
+        return Removal::Again;
+    };
+    // The last thing asked before it goes: nothing that holds a sign-in is
+    // removed but by the person, and what can't be read may hold one.
     let Ok(snapshot) = look(deps).await else {
         return Removal::Again;
     };
     if !stands(deps) {
         return Removal::Settled;
     }
-    let given_up = {
-        let book = deps.accounts_facade.book();
-        let provisional = book.provisional.get(account);
-        provisional.is_some_and(|provisional| provisional.given_up)
-    };
     match snapshot.account(account) {
-        Some(found) if (!found.signed_in || given_up) && snapshot.global != account => {}
-        // Gone, signed in by other means, or the default account.
+        Some(found) if !found.signed_in && snapshot.global != account => {
+            if snapshot.unreadable() {
+                return Removal::Again;
+            }
+        }
+        // Gone, signed in after all, or the default account.
         _ => {
             deps.accounts_facade.book().provisional.remove(account);
             return Removal::Settled;
         }
-    }
-    if conversations::running_on(account) > 0 {
-        return Removal::Again;
     }
     let payload = json!({ "account": account, "delete_files": true });
     match ask(deps, tmux::REMOVE_ID, payload, SWITCH_MS).await {
@@ -937,11 +1099,12 @@ async fn refresh(deps: &Deps, login_id: &str) -> Result<(), HarnessError> {
     if !book.sign_ins.contains_key(login_id)
         && let Some(login) = snapshot.login(login_id)
     {
-        // One that ended before anybody here followed it.
+        // One that ended, or is starting, before anybody here followed it.
         let new = book.provisional.contains_key(&login.account);
         book.sign_ins
             .insert(login_id.to_string(), adopted(&snapshot, login, new));
         drop(book);
+        watch_end(deps, login_id);
         follow_tmux(deps, &snapshot, None);
     }
     Ok(())
@@ -998,13 +1161,17 @@ pub(super) async fn input(
             "This sign-in takes the code its page shows (`as: \"code\"`).",
         ));
     }
-    if request.value.trim().is_empty() {
-        return Err(invalid_input("`value` is the code the sign-in page shows."));
+    if request.secret_value.trim().is_empty() {
+        return Err(invalid_input(
+            "`secret_value` is the code the sign-in page shows.",
+        ));
     }
     let login_id = request.login_id.trim();
     if shown(deps, login_id).is_none() {
         refresh(deps, login_id).await?;
     }
+    // Until its answer stands here: a cancel waits for that.
+    let checking = Marked::new(&deps.accounts_facade, Mark::Checking(login_id.to_string()));
     let subject = {
         let mut book = deps.accounts_facade.book();
         let tracked = book
@@ -1014,29 +1181,28 @@ pub(super) async fn input(
         if !tracked.live() {
             return answer(&tracked.shown);
         }
-        tracked.checking += 1;
+        if tracked.given_up {
+            return Err(cancelled());
+        }
+        tracked.refused = false;
         tracked.set(SignInState::Checking, None);
         tracked.subject()
     };
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
     let began = Instant::now();
-    let payload = json!({ "login_id": login_id, "code": request.value });
+    let payload = json!({ "login_id": login_id, "code": request.secret_value });
     let checked = tmux::call(&deps.iii, tmux::LOGIN_CODE_ID, payload, INPUT_MS).await;
-    // What the answer says stands before the code stops counting as one
-    // being checked: a cancel waits for that.
     let claimed = checked.is_ok() && claim(deps, login_id);
     if let Err(CallError::Refused(object)) = &checked {
         value_refused(deps, login_id, &refusal_of(object));
     }
-    if let Some(tracked) = deps.accounts_facade.book().sign_ins.get_mut(login_id) {
-        tracked.checking = tracked.checking.saturating_sub(1);
-    }
+    drop(checking);
     match checked {
         Ok(value) => {
             let deadline = (began + Duration::from_millis(INPUT_MS))
                 .max(Instant::now() + Duration::from_secs(2));
             if claimed {
-                complete(deps, login_id, landed(&value), deadline).await;
+                see_completed(deps, login_id, landed(&value), deadline).await;
             }
             // Another call, or tmux's feed, may be completing it.
             let (sign_in, mut version) = shown(deps, login_id).ok_or_else(no_such_sign_in)?;
@@ -1086,11 +1252,14 @@ fn value_refused(deps: &Deps, login_id: &str, why: &Problem) {
     };
     let subject = {
         let mut book = deps.accounts_facade.book();
+        let being_ended = book.being_ended(login_id);
         let Some(tracked) = book.sign_ins.get_mut(login_id) else {
             return;
         };
-        // The cancel under way says how it ends.
-        if !tracked.open() || tracked.cancelling {
+        // `gone` is the cancel's: Claude Code may still save the sign-in.
+        tracked.refused = why.code != "gone";
+        // The cancel says how it ends.
+        if !tracked.open() || being_ended || tracked.given_up {
             return;
         }
         tracked.set(state, Some(why.clone()));
@@ -1106,66 +1275,61 @@ fn value_refused(deps: &Deps, login_id: &str, why: &Problem) {
 /// An ended sign-in as `input` answers it: signed in, or why not.
 fn answer(sign_in: &SignIn) -> Result<SignIn, HarnessError> {
     match (&sign_in.state, &sign_in.problem) {
-        (SignInState::Cancelled, _) => Err(gone("The sign-in was cancelled.")),
+        (SignInState::Cancelled, _) => Err(cancelled()),
         (SignInState::Failed | SignInState::Expired, Some(why)) => Err(refused_value(why)),
         _ => Ok(sign_in.clone()),
     }
 }
 
-/// Stop a sign-in. One that finished all the same is `done`: the account
-/// has it. But it isn't made the default any more.
+/// Stop a sign-in, and say how it ended. One that finished all the same is
+/// `done`: the account has it, but isn't made the default any more. One
+/// whose code Claude Code is still checking may yet finish: `checking`, and
+/// `status` and the event tell which it was (D281). An account made for the
+/// sign-in goes either way, so that one is `cancelled` at once.
 pub(super) async fn cancel(
     deps: &Deps,
     request: SignInCancelRequest,
 ) -> Result<SignInCancelResponse, HarnessError> {
     driven_family(&request.harness, "sign in")?;
     let login_id = request.login_id.trim();
-    let over = |deps: &Deps| {
+    let answered = |deps: &Deps| {
         let mut book = deps.accounts_facade.book();
         book.purge(deps.accounts_facade.timings().ended_kept);
         let tracked = book.sign_ins.get(login_id)?;
-        (!tracked.open()).then(|| tracked.outcome())
+        (!tracked.open() || tracked.given_up).then(|| tracked.outcome())
     };
-    if let Some(over) = over(deps) {
-        return Ok(over);
+    if let Some(answer) = answered(deps) {
+        return Ok(answer);
     }
+    // From here on nothing makes it the default account.
+    let _cancelling = Marked::new(
+        &deps.accounts_facade,
+        Mark::Cancelling(login_id.to_string()),
+    );
     refresh(deps, login_id).await?;
-    let (account, signed_in_before) = {
-        let mut book = deps.accounts_facade.book();
-        let tracked = book
-            .sign_ins
-            .get_mut(login_id)
-            .ok_or_else(no_such_sign_in)?;
-        if !tracked.open() {
-            return Ok(tracked.outcome());
-        }
-        tracked.cancelling = true;
-        tracked.make_default = false;
-        (tracked.shown.account.clone(), tracked.signed_in_before)
+    if let Some(answer) = answered(deps) {
+        return Ok(answer);
+    }
+    let Some((sign_in, _)) = shown(deps, login_id) else {
+        return Err(no_such_sign_in());
     };
     let payload = json!({ "login_id": login_id });
-    if let Err(error) = ask(deps, tmux::LOGIN_CANCEL_ID, payload, OWNER_MS).await {
-        if let Some(tracked) = deps.accounts_facade.book().sign_ins.get_mut(login_id) {
-            tracked.cancelling = false;
-        }
-        return Err(error);
-    }
+    ask(deps, tmux::LOGIN_CANCEL_ID, payload, OWNER_MS).await?;
+    let checking = sign_in.state == SignInState::Checking;
+    let timings = deps.accounts_facade.timings();
+    deps.accounts_facade
+        .book()
+        .stopping(&sign_in.account, timings, checking);
     code_answered(deps, login_id).await;
-    if let Some(over) = over(deps) {
-        return Ok(over);
+    if let Some(answer) = answered(deps) {
+        return Ok(answer);
     }
     // tmux says nothing of a sign-in it dropped: the account does.
-    let signed_in = !signed_in_before
-        && tmux_list(deps).await.is_ok_and(|snapshot| {
-            snapshot
-                .account(&account)
-                .is_some_and(|account| account.signed_in)
-        });
-    if signed_in && claim(deps, login_id) {
+    if landed_all_the_same(deps, login_id).await == Some(true) {
         let deadline = Instant::now() + Duration::from_millis(OWNER_MS);
-        complete(deps, login_id, None, deadline).await;
+        see_completed(deps, login_id, None, deadline).await;
     }
-    let subject = {
+    let undecided = {
         let mut book = deps.accounts_facade.book();
         let tracked = book
             .sign_ins
@@ -1173,31 +1337,170 @@ pub(super) async fn cancel(
             .ok_or_else(no_such_sign_in)?;
         if !tracked.open() {
             return Ok(tracked.outcome());
+        }
+        tracked.given_up = tracked.shown.state == SignInState::Checking && !tracked.refused;
+        tracked.given_up.then(|| tracked.outcome())
+    };
+    if let Some(answer) = undecided {
+        see_given_up(deps, login_id);
+        return Ok(answer);
+    }
+    end_cancelled(deps, login_id);
+    answered(deps).ok_or_else(no_such_sign_in)
+}
+
+/// The sign-in ended as cancelled, unless it ended otherwise.
+fn end_cancelled(deps: &Deps, login_id: &str) {
+    let subject = {
+        let mut book = deps.accounts_facade.book();
+        let Some(tracked) = book.sign_ins.get_mut(login_id) else {
+            return;
+        };
+        if !tracked.open() {
+            return;
         }
         tracked.set(SignInState::Cancelled, None);
         tracked.subject()
     };
+    let account = subject.account.clone().unwrap_or_default();
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
-    // The person gave it up: nothing to keep the account for.
-    if let Some(provisional) = deps.accounts_facade.book().provisional.get_mut(&account) {
-        provisional.given_up = true;
-    }
     remove_later(deps, &account, Duration::ZERO);
-    Ok(SignInCancelResponse {
-        state: SignInState::Cancelled,
-    })
 }
 
 /// Wait for the answer to a code passed on from here, if one is being
 /// checked: it says whether tmux took it before the cancel.
 async fn code_answered(deps: &Deps, login_id: &str) {
-    let deadline = Instant::now() + CODE_ANSWER;
-    let checking = || {
-        let book = deps.accounts_facade.book();
-        let tracked = book.sign_ins.get(login_id);
-        tracked.is_some_and(|tracked| tracked.checking > 0)
-    };
-    while checking() && Instant::now() < deadline {
+    let deadline = Instant::now() + deps.accounts_facade.timings().code_answer;
+    let mark = Mark::Checking(login_id.to_string());
+    while deps.accounts_facade.book().marked(mark.clone()) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Whether tmux's accounts show that the sign-in finished; it is then the
+/// caller's to complete. `None` when they could not be read.
+async fn landed_all_the_same(deps: &Deps, login_id: &str) -> Option<bool> {
+    let snapshot = tmux_list(deps).await.ok()?;
+    let landed = {
+        let book = deps.accounts_facade.book();
+        book.sign_ins.get(login_id).is_some_and(|tracked| {
+            let landed = tracked.before.landed(&tracked.shown.account, &snapshot);
+            landed.is_some()
+        })
+    };
+    Some(landed && claim(deps, login_id))
+}
+
+/// Follow a sign-in given up while Claude Code checked its code until it is
+/// known how that ended: by the code's late answer (`input`), or by the
+/// account, for as long as tmux lets the check go on.
+fn see_given_up(deps: &Deps, login_id: &str) {
+    let (deps, login_id) = (deps.clone(), login_id.to_string());
+    let timings = deps.accounts_facade.timings().clone();
+    let deadline = Instant::now() + timings.check_grace;
+    tokio::spawn(async move {
+        let mut late = 0;
+        while late < READ_TRIES {
+            tokio::time::sleep(timings.status_poll).await;
+            let refused = {
+                let book = deps.accounts_facade.book();
+                match book.sign_ins.get(&login_id) {
+                    Some(tracked) if tracked.open() => tracked.refused,
+                    _ => return,
+                }
+            };
+            let over = Instant::now() >= deadline;
+            match landed_all_the_same(&deps, &login_id).await {
+                Some(true) => {
+                    let deadline = Instant::now() + Duration::from_millis(OWNER_MS);
+                    return complete(&deps, &login_id, None, deadline).await;
+                }
+                Some(false) if over || refused => break,
+                Some(false) => {}
+                None => late += usize::from(over),
+            }
+        }
+        end_cancelled(&deps, &login_id);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: a gate or a mark left for good by a call that ended early,
+    // which would hold every later one on that account.
+    #[tokio::test]
+    async fn what_is_held_ends_with_whoever_held_it() {
+        let hub = Hub::default();
+        let gate = || Gate::Account("a".into());
+        let first = Held::alone(&hub, gate()).await;
+        let mut waiting = Box::pin(Held::shared(&hub, gate()));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        // The first one goes, then the one that waited gives up.
+        drop(first);
+        drop(waiting);
+        assert!(hub.book().gates.is_empty());
+
+        let mark = || Mark::Starting("a".into());
+        let one = Marked::new(&hub, mark());
+        let two = Marked::new(&hub, mark());
+        drop(one);
+        assert!(hub.book().marked(mark()));
+        drop(two);
+        assert!(hub.book().marks.is_empty());
+    }
+
+    fn snapshot(accounts: Value, last_switch: Value) -> Snapshot {
+        serde_json::from_value(json!({ "accounts": accounts, "last_switch": last_switch })).unwrap()
+    }
+
+    // Prevents: a cancelled sign-in told as done because the account's token
+    // was renewed, or one that landed told as cancelled.
+    #[test]
+    fn an_account_shows_that_a_sign_in_landed() {
+        let of = |email: &str, more: Value| {
+            let mut account = json!({ "id": "a", "signed_in": true, "email": email });
+            for (field, value) in more.as_object().unwrap() {
+                account[field] = value.clone();
+            }
+            json!([account])
+        };
+        let switch = json!({ "from": "a", "to": "b", "reason": "login_new", "at_ms": 1 });
+        let ana = || of("ana@acme.example", json!({}));
+        for (before, after, landed) in [
+            (ana(), ana(), None),
+            // An ordinary renewal.
+            (
+                of("ana@acme.example", json!({ "token_expired": true })),
+                ana(),
+                None,
+            ),
+            (ana(), of("ana@team.example", json!({})), Some("a")),
+            (
+                of("ana@acme.example", json!({ "sign_in_refused": true })),
+                ana(),
+                Some("a"),
+            ),
+            (json!([{ "id": "a" }]), ana(), Some("a")),
+            (json!([]), json!([{ "id": "a" }]), None),
+            (json!([]), ana(), Some("a")),
+        ] {
+            let before = Before::of(&snapshot(before, Value::Null), "a");
+            let after = snapshot(after, Value::Null);
+            assert_eq!(before.landed("a", &after).as_deref(), landed);
+        }
+        // On ~/.claude, as another account (G6): that one is the default now.
+        let after = snapshot(json!([{ "id": "a" }]), switch.clone());
+        let before = Before::of(&snapshot(ana(), Value::Null), "a");
+        assert_eq!(before.landed("a", &after).as_deref(), Some("b"));
+        // A switch from before, or by a person.
+        let before = Before::of(&snapshot(ana(), switch.clone()), "a");
+        assert_eq!(before.landed("a", &after), None);
+        let mut by_hand = switch;
+        by_hand["reason"] = Value::Null;
+        let after = snapshot(ana(), by_hand);
+        let before = Before::of(&snapshot(ana(), Value::Null), "a");
+        assert_eq!(before.landed("a", &after), None);
     }
 }

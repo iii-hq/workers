@@ -628,11 +628,12 @@ fn an_agent_waits_for_a_person_to_raise_an_objectives_budget() {
     );
 }
 
-/// Agents read the harnesses' accounts; sign-ins, tokens and the default
-/// account are never theirs, and what changes an account or a pin waits for
-/// the person (harness-hub D105).
+/// Agents read the harnesses' accounts; a sign-in, the default account and
+/// every other change wait for the person, on the harness's functions as on
+/// tmux's. A token is never theirs, whatever the person would approve
+/// (harness-hub D105).
 #[test]
-fn agents_read_accounts_and_never_sign_in_or_switch_them() {
+fn agents_read_accounts_and_ask_the_person_to_change_them() {
     let permissions = repository_permissions();
     let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
     for id in [
@@ -646,11 +647,6 @@ fn agents_read_accounts_and_never_sign_in_or_switch_them() {
         );
     }
     for id in [
-        "harness::accounts::sign_in::start",
-        "harness::accounts::sign_in::status",
-        "harness::accounts::sign_in::input",
-        "harness::accounts::sign_in::cancel",
-        "harness::accounts::set_default",
         "harness::accounts::resolve",
         "harness::accounts::on-changed",
         "harness::accounts::on-tmux-changed",
@@ -658,11 +654,6 @@ fn agents_read_accounts_and_never_sign_in_or_switch_them() {
         "provider::openai-codex::accounts::list",
         "provider::antigravity::accounts::list",
         "tmux::accounts::credential",
-        "tmux::accounts::login_start",
-        "tmux::accounts::login_code",
-        "tmux::accounts::login_cancel",
-        "tmux::accounts::global",
-        "tmux::accounts::switch",
     ] {
         assert!(
             matches!(check(id), Decision::Deny { .. }),
@@ -670,11 +661,21 @@ fn agents_read_accounts_and_never_sign_in_or_switch_them() {
         );
     }
     for id in [
+        "harness::accounts::sign_in::start",
+        "harness::accounts::sign_in::status",
+        "harness::accounts::sign_in::input",
+        "harness::accounts::sign_in::cancel",
+        "harness::accounts::set_default",
         "harness::accounts::pin",
         "harness::accounts::update",
         "harness::accounts::remove",
         "harness::accounts::rules",
         "harness::accounts::dismiss",
+        "tmux::accounts::login_start",
+        "tmux::accounts::login_code",
+        "tmux::accounts::login_cancel",
+        "tmux::accounts::global",
+        "tmux::accounts::switch",
     ] {
         assert_eq!(
             check(id),

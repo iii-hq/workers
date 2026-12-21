@@ -1421,7 +1421,7 @@ export function applyEntryUpsert(
       functionId: result.function_id,
       input: undefined,
       ...(elided
-        ? { unloaded: true }
+        ? { unloaded: true, ...(result.is_error ? { failed: true } : {}) }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
       functionCallId: result.function_call_id,
@@ -1474,6 +1474,7 @@ export function applyEntryUpsert(
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),
+      ...(existing.failed ? { failed: true } : {}),
       // A re-read placeholder keeps the label its result already resolved
       // when the page itself only knows the wrapper name.
       ...(segment.unloaded && !isAgentCall(existing.functionId)

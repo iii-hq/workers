@@ -31,6 +31,7 @@ import {
   errorSubtitle,
   formatRowDuration,
   resultSummary,
+  unreadOutput,
 } from '@/components/function-call/row-summary'
 import {
   ChromiumMissingAction,
@@ -660,16 +661,16 @@ export function FunctionCallCard({
       : { rawInput: message.input, rawOutput: message.output }
   }, [renderers, message.functionId, message.input, message.output])
   // The collapsed row's words from the claiming renderer, read from the same
-  // redacted values as the args digest. An unloaded placeholder has no input
-  // yet, so its row stays the host's.
+  // redacted values as the args digest. A placeholder with no input yet keeps
+  // the host's row; one that only lacks its result has its words already.
   const summary = useMemo(
     () =>
-      unloaded
+      unloaded && rawInput === undefined
         ? null
         : rowSummaryOf(renderers, {
             ...message,
             input: rawInput,
-            output: rawOutput,
+            output: unloaded ? unreadOutput(message.failed) : rawOutput,
           }),
     [renderers, message, rawInput, rawOutput, unloaded],
   )

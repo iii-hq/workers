@@ -4,6 +4,8 @@
 //! `Debug` and are never logged (D105).
 
 use schemars::JsonSchema;
+use schemars::r#gen::SchemaGenerator;
+use schemars::schema::Schema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -506,7 +508,10 @@ pub enum InputAs {
 pub struct SignInInputRequest {
     pub harness: String,
     pub login_id: String,
-    pub value: String,
+    /// What the sign-in's page showed (a code), or what it takes (a key).
+    /// Its name has iii's traces mask it.
+    #[serde(alias = "value")]
+    pub secret_value: String,
     /// Defaults from the sign-in's shape.
     #[serde(default, rename = "as")]
     pub input_as: Option<InputAs>,
@@ -520,7 +525,8 @@ pub struct SignInCancelRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SignInCancelResponse {
-    /// How the sign-in ended.
+    /// How the sign-in ended. `checking`: that is not known yet, as its code
+    /// was being checked; `status` and the event tell.
     pub state: SignInState,
 }
 
@@ -575,16 +581,36 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<S
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct PinRequest {
     pub harness: String,
     pub target: PinTarget,
-    /// An account id pins the target to it; `"global"` pins it to the
-    /// default account, even inside a pinned project; `null` removes the
-    /// pin (the target inherits).
+    /// Required, `null` included: `None` is a request without it, which is
+    /// refused.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Option<String>")]
     pub account: Option<Option<String>>,
+}
+
+impl JsonSchema for PinRequest {
+    fn schema_name() -> String {
+        "PinRequest".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        // `account` as a client must send it: there, `null` included.
+        #[derive(JsonSchema)]
+        #[allow(dead_code)]
+        struct PinRequest {
+            harness: String,
+            target: PinTarget,
+            /// An account id pins the target to it; `"global"` pins it to
+            /// the default account, even inside a pinned project; `null`
+            /// removes the pin (the target inherits).
+            #[schemars(schema_with = "Option::<String>::json_schema")]
+            account: Option<String>,
+        }
+        PinRequest::json_schema(generator)
+    }
 }
 
 /// Why a target runs on its account.

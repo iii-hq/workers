@@ -7,4 +7,9 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: cron
 tags: [cron, schedule, timer, job]
-description: Run functions on cron schedules — hosts `cron::on-tick`; each observer of it passes `{ expression }` as args and receives that expression's ticks.
+description: Run functions on cron schedules — keeps the ones saved with `cron::schedules::create`, with their runs, and hosts `cron::on-tick`, whose observers receive the ticks of the `{ expression }` they pass as args.
+dependencies:
+  state: "latest"
+  # It runs this worker's app (src/native_ui.rs) for an iPhone or iPad, which
+  # run no script themselves.
+  ui-runtime: "latest"

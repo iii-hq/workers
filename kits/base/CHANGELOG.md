@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.1
+
+- **A child spawned at the session's 64-observer limit is no longer left to chance.** Default counts its wakes and
+  timers against the limit too (`harness::observe` refuses one more), checks `harness::observers::list` before
+  spawning and spawns no more children than there are free observers. When a spawn still says "No report will
+  come", it follows the child with a deadline timer (which leaves the other children's reports as they are), freeing
+  for it only an observer it no longer needs, never another child's report, or waiting for a report to free one.
+  When the timer fires it reads `harness::status { session_id, verbose: true }` and takes an `iii` child's `result`
+  as its report only for the turn the spawn started, once that turn has ended and no wake of the child's own is
+  left (`expects_wake` false); an external child's status has no result, so near the limit its `task` names a
+  result destination, read once it has ended. It removes the timer when the child ends or the user stops the
+  work. Before, it armed a wake that the limit refused, or waited to check the child "when it next acted", which
+  nothing triggered.
+- **A child in the `iii` harness gets the skill's id as well as its path**: it may have no file reader loaded, and
+  reads the same file with `directory::skills::get`.
+
 ## 0.1.0
 
 - **`Default`** (`agents/default.md`), the agent profile every new conversation starts with, now shipped as a kit:

@@ -369,14 +369,18 @@ jobs:
           docker run -d --name redis -p 6379:6379 valkey/valkey:8.1.10-alpine
           for _ in $(seq 1 30); do docker exec redis valkey-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
           echo "III_REDIS_REQUIRE=1" >> "$GITHUB_ENV"
+          # The tests have no default server: they write keys and ACL users.
+          echo "III_REDIS_URL=redis://localhost:6379" >> "$GITHUB_ENV"
 
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
-      # (observers, accounts, the ask relay). Under CI=true they fail without it.
+      # (observers, accounts, the ask relay), two of them an iii 0.28 or later
+      # (tests/support/engine.rs). Under CI=true they fail without it.
       - name: Install pinned iii engine (iii-cloud, harness)
         if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
@@ -394,6 +398,35 @@ jobs:
       - name: Run tests (default features)
         if: matrix.worker == 'browser'
         run: cargo test --locked
+
+      # cron: its saved schedules against an engine and a State that the tests
+      # kill themselves. Without both the suite above skips them.
+      - name: Install pinned iii engine and build State (cron)
+        if: matrix.worker == 'cron'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          (cd ../state/ui && pnpm install --frozen-lockfile && pnpm build)
+          cargo build --locked --manifest-path ../state/Cargo.toml --bin state
+          state_bin="$GITHUB_WORKSPACE/state/target/debug/state"
+          [[ -x "$state_bin" ]] || { echo "::error::state worker is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_STATE_BIN=$state_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: Saved schedules end to end (cron)
+        if: matrix.worker == 'cron'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_saved
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
@@ -1117,7 +1150,9 @@ jobs:
         run: pnpm --filter '@iii-workers/*-native-ui' typecheck
 
       - name: Native apps tests
-        run: pnpm --filter '@iii-workers/*-native-ui' test
+        # One app at a time: each runs its files side by side already, and five at once
+        # on 4 cores took a script past even the scaled deadline.
+        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' test
 
   # ──────────────────────────────────────────────────────────────
   # The traces page package (packages/traces-ui, @iii-dev/traces-ui). The rust

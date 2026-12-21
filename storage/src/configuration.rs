@@ -455,8 +455,13 @@ async fn build_buckets(
     current: &HashMap<String, Arc<dyn Backend>>,
     fingerprints: &HashMap<String, u64>,
 ) -> Vec<(String, Result<BuiltBucket, BucketError>)> {
+    let conflicts = cfg.local_read_only_conflicts();
+    let conflicts = &conflicts;
     let builds = cfg.buckets.iter().map(|(name, bucket)| async move {
         let result = async {
+            if let Some(message) = conflicts.get(name) {
+                return Err(BucketError::new(Stage::Config, message.clone()));
+            }
             let material = Material::resolve(bucket, |key| state.secrets.lookup(key))?;
             let fingerprint = material::fingerprint(name, bucket, &material);
             if !matches!(bucket, BucketConfig::Local(_))

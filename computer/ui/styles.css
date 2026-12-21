@@ -479,6 +479,7 @@
   padding: 8px;
 }
 [data-iii-ui="computer"] .cp-ui-vp {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -490,6 +491,13 @@
   border-radius: var(--radius-sm);
   overflow: hidden;
   outline: none;
+  /* every touch is the desktop's: no browser pan or zoom, no long-press
+   * callout, no selection */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 [data-iii-ui="computer"] .cp-ui-vp:focus-visible {
   outline: 2px solid var(--color-rule-focus);
@@ -501,6 +509,22 @@
   object-fit: contain;
   user-select: none;
   -webkit-user-drag: none;
+}
+/* the field a soft keyboard types into: there, focusable, never seen */
+[data-iii-ui="computer"] .cp-ui-vp-typing {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  overflow: hidden;
+  pointer-events: none;
+  /* iOS zooms the page into a focused field set smaller than 16px */
+  font-size: 16px;
 }
 [data-iii-ui="computer"] .cp-ui-vp-empty {
   margin: 0;
@@ -529,6 +553,23 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* touch first: the gesture hint and the soft keyboard button; a mouse
+ * layout swaps them for the click and release hints */
+[data-iii-ui="computer"] .cp-ui-hint-mouse {
+  display: none;
+}
+[data-iii-ui="computer"] .cp-ui-keyboard {
+  flex: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-iii-ui="computer"] .cp-ui-hint-mouse {
+    display: inline;
+  }
+  [data-iii-ui="computer"] .cp-ui-hint-touch,
+  [data-iii-ui="computer"] .cp-ui-keyboard {
+    display: none;
+  }
 }
 
 /* ── chat cards (function-call views) ───────────────────────────────── */
