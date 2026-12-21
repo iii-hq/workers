@@ -57,6 +57,89 @@ fn alive(pid: u32) -> bool {
             .unwrap_or(false)
 }
 
+/// A program outside iii that listens on a port: detached, so no worker's
+/// process tree (this test's included, a connected worker) holds it.
+struct Outside {
+    pid: String,
+    port: u16,
+}
+
+impl Outside {
+    fn listen(dir: &std::path::Path) -> Self {
+        let file = dir.join("outside");
+        let script = format!(
+            "import os, socket, time\n\
+             s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen()\n\
+             open('{0}.tmp', 'w').write(f'{{s.getsockname()[1]}} {{os.getpid()}}')\n\
+             os.rename('{0}.tmp', '{0}')\n\
+             time.sleep(120)\n",
+            file.display()
+        );
+        let mut detach = Command::new("sh")
+            .arg("-c")
+            .arg("python3 -c \"$0\" </dev/null >/dev/null 2>&1 &")
+            .arg(script)
+            .spawn()
+            .expect("sh starts");
+        detach.wait().unwrap();
+        for _ in 0..100 {
+            if let Ok(said) = std::fs::read_to_string(&file) {
+                let (port, pid) = said.split_once(' ').unwrap();
+                return Self {
+                    pid: pid.to_owned(),
+                    port: port.parse().unwrap(),
+                };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the outside program did not listen");
+    }
+}
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").arg(&self.pid).status();
+    }
+}
+
+/// SPEC, "O que está fora do iii": with the defaults, a port a program
+/// outside iii listens on shows as a `process.listener` of the provider
+/// `ports`, though nothing of iii runs and nobody watches.
+#[tokio::test]
+async fn a_port_nobody_owns_shows_with_the_defaults() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let Some(_system) = System::start(&engine.url) else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let outside = Outside::listen(data.path());
+    let name = format!("Port {}", outside.port);
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let shown = until(60, || async {
+        let listed = call(
+            &caller,
+            "control-plane::activities::list",
+            json!({ "filter": { "provider": "ports" }, "limit": 500 }),
+        )
+        .await
+        .ok()?;
+        listed["activities"]
+            .as_array()?
+            .iter()
+            .find(|a| a["name"] == name.as_str())
+            .cloned()
+    })
+    .await
+    .expect("the port shows without turning anything on");
+    assert_eq!(shown["kind"], "process.listener");
+    assert_eq!(shown["management"], "observed");
+    drop(outside);
+}
+
 #[tokio::test]
 async fn resources_identity_and_a_stop_through_the_system_worker() {
     let Some(engine) = Engine::start() else {

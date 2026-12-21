@@ -155,15 +155,17 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 | Situation | Tick |
 | --- | --- |
 | something observes `control-plane::on-resources-sampled` (the Console is open) | `resources.sample_interval_observed_s` (5) |
-| nobody observes, an active activity has a process, a memory budget is set, or `show_unmanaged_listeners` is on | `resources.sample_interval_s` (30) |
-| none of those | no sampling at all |
+| nobody observes, and an active activity has a process, a memory budget is set, or `show_unmanaged_listeners` is on (the default) | `resources.sample_interval_s` (30) |
+| none of those (`show_unmanaged_listeners` off) | no sampling at all |
 
 * **Series**: `raw` (30 min), `minute` (24 h), `hour` (7 d) per activity and `_machine`, averaged as
   samples arrive; `resources::usage {activity_id | project_id, window}` reads them.
 * **Ports**: a listening port belongs to the activity whose process tree holds the listener's pid (the
   smallest tree wins). An activity that targets a local port *uses* the one that listens on it, which
-  *serves* it. With `resources.show_unmanaged_listeners` the listeners nobody owns appear as observed
-  `process.listener` activities (provider `ports`) that a person can adopt and stop.
+  *serves* it. The listeners nobody owns (the ports programs outside iii open) appear as observed
+  `process.listener` activities (provider `ports`) that a person can adopt and stop;
+  `resources.show_unmanaged_listeners: false` hides them. A configuration stored before this default
+  keeps the value it was stored with.
 * **Pressure**: the level is the system's. macOS reports `normal|warning|critical`; Linux reports
   `unknown` (plus `machine.memory_stall_percent`) and this worker never invents a threshold. A change of
   level emits `on-resource-pressure` and, for `warning`/`critical`, opens a `resource_warning` item with
