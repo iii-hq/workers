@@ -1690,8 +1690,7 @@ impl SessionStore for FsStore {
 
     async fn put_attachment(&self, meta: &AttachmentMeta, bytes: &[u8]) -> Result<(), StoreError> {
         let dir = self.attachments_dir(&meta.session_id);
-        std::fs::create_dir_all(&dir)
-            .fx::<Write<Sessions>>()
+        create_dir_all_in(&dir)
             .map_err(|e| StoreError(format!("create {}: {e}", dir.display())))?;
         let (meta_path, bin_path) = self.attachment_paths(&meta.session_id, &meta.attachment_id);
         // Bytes first, metadata last: the metadata file is what makes an
@@ -1720,7 +1719,7 @@ impl SessionStore for FsStore {
         let Some(meta) = read_attachment_meta(&meta_path)? else {
             return Ok(None);
         };
-        let bytes = match std::fs::read(&bin_path).fx::<Read<Sessions>>() {
+        let bytes = match read_bytes_in(&bin_path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(StoreError(format!(
@@ -1734,7 +1733,7 @@ impl SessionStore for FsStore {
 
     async fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentMeta>, StoreError> {
         let dir = self.attachments_dir(session_id);
-        let entries = match std::fs::read_dir(&dir).fx::<Read<Sessions>>() {
+        let entries = match read_dir_in(&dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(StoreError(format!("read {}: {e}", dir.display()))),
@@ -1763,12 +1762,12 @@ impl SessionStore for FsStore {
         // `list`/`get`, so a crash before the blob removal leaves only an
         // orphan `.bin` (swept with the session folder), never a listed
         // attachment with missing bytes.
-        let existed = match std::fs::remove_file(&meta_path).fx::<Delete<Sessions>>() {
+        let existed = match remove_file_in(&meta_path) {
             Ok(()) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(StoreError(format!("remove {}: {e}", meta_path.display()))),
         };
-        match std::fs::remove_file(&bin_path).fx::<Delete<Sessions>>() {
+        match remove_file_in(&bin_path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError(format!("remove {}: {e}", bin_path.display()))),
@@ -1788,7 +1787,7 @@ impl SessionStore for FsStore {
 
     async fn delete_attachments(&self, session_id: &str) -> Result<(), StoreError> {
         let dir = self.attachments_dir(session_id);
-        match std::fs::remove_dir_all(&dir).fx::<Delete<Sessions>>() {
+        match remove_dir_all_in(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError(format!("remove {}: {e}", dir.display()))),
@@ -1863,6 +1862,28 @@ fn folder_bytes(dir: &Path) -> Result<u64, StoreError> {
         }
     }
     Ok(total)
+}
+
+/// The calls of the data folder that an `async fn` makes: plain functions, so the
+/// line of each type is a line of its own.
+fn create_dir_all_in(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir).fx::<Write<Sessions>>()
+}
+
+fn read_bytes_in(path: &Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path).fx::<Read<Sessions>>()
+}
+
+fn read_dir_in(dir: &Path) -> std::io::Result<std::fs::ReadDir> {
+    std::fs::read_dir(dir).fx::<Read<Sessions>>()
+}
+
+fn remove_file_in(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path).fx::<Delete<Sessions>>()
+}
+
+fn remove_dir_all_in(dir: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(dir).fx::<Delete<Sessions>>()
 }
 
 /// Write `bytes` to `path` via a sibling temp file + rename, so a reader
