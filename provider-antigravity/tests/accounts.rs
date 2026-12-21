@@ -324,6 +324,27 @@ async fn a_cancel_leaves_the_sign_in_agy_had() {
 }
 
 #[tokio::test]
+async fn a_cancel_changes_nothing_of_a_sign_in_made_at_a_terminal_meanwhile() {
+    let demo = demo("").signed_in("ana@studio.example");
+    let sign_in = ok(demo.start().await);
+    let demo = demo.signed_in("ana@client.example");
+    // What the account holds decides, and the result says who.
+    assert!(demo.cancel(&sign_in).await == SignInState::Done);
+    let result = demo.status(&sign_in).await.result.unwrap();
+    assert_eq!(result.email.as_deref(), Some("ana@client.example"));
+    assert!(!result.created);
+    assert_eq!(demo.account_file().as_deref(), Some("ana@client.example"));
+    assert_eq!(demo.ran("login --no-browser"), 1);
+    assert_eq!(demo.ran("logout"), 0);
+    let family = demo.family().await;
+    assert_eq!(family.accounts.len(), 1);
+    assert_eq!(
+        family.accounts[0].email.as_deref(),
+        Some("ana@client.example")
+    );
+}
+
+#[tokio::test]
 async fn signing_in_as_somebody_else_changes_the_account_and_its_usage() {
     let demo = demo("").signed_in("ana@studio.example");
     assert!(demo.account().await.usage.is_some());
@@ -392,17 +413,52 @@ async fn a_usage_read_while_somebody_else_signs_in_is_nobodys() {
 }
 
 #[tokio::test]
-async fn a_usage_read_before_anyone_could_look_is_the_accounts() {
+async fn a_quota_status_read_before_the_first_look_is_nobodys() {
+    let demo = demo("").signed_in("ana@studio.example");
+    demo.provider.quota().await.unwrap();
+    // Somebody else signs in at a terminal before anyone asked whose it is.
+    let demo = demo.signed_in("ana@client.example");
+    let account = demo.account().await;
+    assert_eq!(account.email.as_deref(), Some("ana@client.example"));
+    assert_eq!(account.usage.unwrap().windows.len(), 4);
+    assert_eq!(demo.ran("usage --json"), 2);
+}
+
+#[tokio::test]
+async fn a_usage_read_before_anyone_was_found_is_read_again_for_them() {
     let demo = demo("status-hangs").signed_in("ana@studio.example");
     let harness = demo.accounts.harness();
     let place = place();
     let (usage, ()) = tokio::join!(harness.usage(&place), async {
         demo.runs("login --status").await;
         demo.play("usage-slow");
+        demo.runs("usage --json").await;
+        std::fs::write(demo.home.join("account"), "ana@client.example").unwrap();
     });
     assert_eq!(usage.unwrap().windows.len(), 4);
     let identity = harness.identity(&place).await;
-    assert_eq!(identity.email.as_deref(), Some("ana@studio.example"));
+    assert_eq!(identity.email.as_deref(), Some("ana@client.example"));
+    assert_eq!(demo.ran("usage --json"), 2);
+}
+
+#[tokio::test]
+async fn a_usage_nobody_can_say_whose_it_is_is_not_shown() {
+    // Nobody was ever found.
+    let nobody = demo("status-offline").signed_in("ana@studio.example");
+    let usage = nobody.accounts.harness().usage(&place()).await;
+    assert!(usage.is_none());
+    assert_eq!(nobody.ran("usage --json"), 1);
+
+    // Ana was: what she had stays, not what was read since.
+    let demo = demo("").signed_in("ana@studio.example");
+    let harness = demo.accounts.harness();
+    let read_at = async || harness.usage(&place()).await.unwrap().as_of_ms;
+    let hers = read_at().await;
+    demo.play("status-offline");
+    demo.provider.forget_quota();
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    assert_eq!(read_at().await, hers);
+    assert_eq!(demo.ran("usage --json"), 2);
 }
 
 #[tokio::test]
@@ -433,6 +489,16 @@ async fn a_sign_out_is_what_agy_says_after_it() {
         assert!(refusal.message.contains(words), "{}", refusal.message);
         demo.accounts.harness().close();
     }
+}
+
+#[tokio::test]
+async fn a_logout_killed_at_its_limit_is_what_agy_says_after_it() {
+    let gone = demo("logout-hangs-after").signed_in("ana@studio.example");
+    let kept = demo("logout-hangs").signed_in("ana@studio.example");
+    let (gone, kept) = tokio::join!(gone.sign_out(), kept.sign_out());
+    assert!(ok(gone));
+    let refusal = kept.unwrap_err();
+    assert!(refusal.message.contains("timed out"), "{}", refusal.message);
 }
 
 #[tokio::test]

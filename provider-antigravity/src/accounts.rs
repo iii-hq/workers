@@ -93,8 +93,10 @@ struct State {
     turn: u64,
     reading: Option<Reading>,
     running: Option<Running>,
-    /// Whose the usage and the provider's quota are.
+    /// Whose the usage is, as the last look that could tell found them.
     who: Option<Who>,
+    /// When that look began.
+    found_at: i64,
     /// The last usage that could be read, for one that can't.
     usage: Option<AccountUsage>,
     version: Option<Version>,
@@ -243,8 +245,10 @@ fn keep(state: &Mutex<State>, provider: &Provider, reading: Reading) {
         return;
     }
     if let Some(who) = who(&reading.identity) {
-        let before = state.who.replace(who);
-        if before.is_some() && before != state.who {
+        state.found_at = reading.at;
+        // Also the first one found: whose the quota before was, nobody knows.
+        if state.who.as_ref() != Some(&who) {
+            state.who = Some(who);
             state.usage = None;
             provider.forget_quota();
         }
@@ -613,31 +617,45 @@ impl Harness for AgyAccount {
             .unwrap_or_default()
     }
 
-    /// The quota of whom the account says it is. One read while somebody
-    /// else signed in at a terminal is dropped: the next one is theirs.
+    /// The quota of whom the account says it is: only one that was read before
+    /// a look that found them. What is read while somebody else signs in at a
+    /// terminal, or while nobody can say who it is, is nobody's.
     async fn usage(&self, place: &Place) -> Option<AccountUsage> {
-        self.identity(place).await;
-        let (told, looked_at) = {
-            let state = lock(&self.state);
-            let looked_at = state.reading.as_ref().map_or(0, |look| look.at);
-            (state.who.clone(), looked_at)
-        };
-        let reading = self.provider.quota().await?;
-        if reading.read_at_ms > looked_at {
-            // Not a look that began before it either.
-            self.touch();
+        // Once more for whoever is first found while it was read.
+        for _ in 0..2 {
             self.identity(place).await;
+            let (told, found_at) = {
+                let state = lock(&self.state);
+                (state.who.clone(), state.found_at)
+            };
+            let reading = self.provider.quota().await;
+            if reading
+                .as_ref()
+                .is_some_and(|reading| reading.read_at_ms > found_at)
+            {
+                // Not a look that began before it either.
+                self.touch();
+                self.identity(place).await;
+            }
+            let mut state = lock(&self.state);
+            if state.who != told {
+                match told {
+                    Some(_) => return None,
+                    None => continue,
+                }
+            }
+            let reading = reading?;
+            let theirs = told.is_some() && reading.read_at_ms <= state.found_at;
+            if reading.error.is_none() && !theirs {
+                return state.usage.clone();
+            }
+            let usage = usage_of(reading, state.usage.clone(), &host())?;
+            if usage.error.is_none() {
+                state.usage = Some(usage.clone());
+            }
+            return Some(usage);
         }
-        let mut state = lock(&self.state);
-        // Not to know who it was before is no change.
-        if told.is_some() && state.who != told {
-            return None;
-        }
-        let usage = usage_of(reading, state.usage.clone(), &host())?;
-        if usage.error.is_none() {
-            state.usage = Some(usage.clone());
-        }
-        Some(usage)
+        None
     }
 
     /// The documented command, which prints the page wherever it runs (D250):
@@ -711,21 +729,24 @@ impl Harness for AgyAccount {
         }
         let output = agy_output(&bin, &["logout"], LOGOUT_TIMEOUT).await;
         self.touch();
-        let output = output.map_err(|error| Refusal::new("failed", error.message))?;
         // Never its word for it: without a keyring agy removes its file, then
-        // fails; past one it couldn't open, it says it did.
+        // fails; past one it couldn't open, it says it did; and one stopped at
+        // its limit may have.
         let held = self.identity(place).await.held;
         if held == Held::Nothing {
             self.forget();
             return Ok(());
         }
         let host = host();
-        let why = match output.status.success() {
-            true if held == Held::Unknown => format!(
+        let why = match output {
+            Err(error) => error.message,
+            Ok(output) if output.status.success() && held == Held::Unknown => format!(
                 "agy says it signed out, but its sign-in can't be read on {host} to make sure."
             ),
-            true => format!("agy says it signed out, but it is still signed in on {host}."),
-            false => {
+            Ok(output) if output.status.success() => {
+                format!("agy says it signed out, but it is still signed in on {host}.")
+            }
+            Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let error = stderr
                     .lines()

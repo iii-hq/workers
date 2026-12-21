@@ -99,7 +99,7 @@ function login() {
 function status() {
   if (play === 'status-hangs') return hang();
   if (play === 'api-key') return say('Signed in via Gemini API key (GEMINI_API_KEY).');
-  if (play === 'offline' && account) {
+  if (['offline', 'status-offline'].includes(play) && account) {
     return fail(
       'could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: network is unreachable',
     );
@@ -119,8 +119,10 @@ function logout() {
     );
   }
   if (!account) return say('Not currently signed in.');
+  if (play === 'logout-hangs') return hang();
   if (play === 'logout-keeps-it') return say(`Signed out of ${account}.`);
   rmSync(at('account'));
+  if (play === 'logout-hangs-after') return hang();
   if (play === 'logout-then-hangs') writeFileSync(at('play'), 'status-hangs');
   if (keyring) {
     keyringLog('Failed keyring RemoveToken, falling back to file when applicable');
