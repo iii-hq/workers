@@ -324,7 +324,7 @@ impl RowChangeBus {
         // observing this db, table and op: no serialization, no call, no
         // frames. Awaited, so a transaction's statements reach iii's delivery
         // in commit order (a target can receive them in any order).
-        self.capture.call(&event).await;
+        self.capture.announce(&event).await;
     }
 }
 

@@ -630,7 +630,7 @@ mod tests {
             runtime: Default::default(),
         };
         super::apply_config(&st, cfg, None).await.unwrap();
-        let ok = crate::handlers::query::handle(
+        let ok = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(serde_json::json!({ "db": "good", "sql": "SELECT 1 AS one" }))
                 .unwrap(),
@@ -638,7 +638,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ok.rows[0]["one"], 1);
-        let err = crate::handlers::query::handle(
+        let err = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(serde_json::json!({ "db": "huge", "sql": "SELECT 1" })).unwrap(),
         )
@@ -648,9 +648,10 @@ mod tests {
             err.contains("CONFIG_ERROR") && err.contains("`pool.max`"),
             "{err}"
         );
-        let listed = crate::handlers::list_databases::handle(&st, Default::default())
-            .await
-            .unwrap();
+        let listed =
+            crate::handlers::list_databases::handle_list_databases(&st, Default::default())
+                .await
+                .unwrap();
         let huge = listed.databases.iter().find(|d| d.name == "huge").unwrap();
         assert!(huge.error.as_deref().unwrap().contains("`pool.max`"));
         assert_eq!(listed.count, 2);

@@ -22,7 +22,10 @@ pub struct RollbackTxResp {
     pub rolled_back: bool,
 }
 
-pub async fn handle(state: &AppState, req: RollbackTxReq) -> Result<RollbackTxResp, String> {
+pub async fn handle_rollback_transaction(
+    state: &AppState,
+    req: RollbackTxReq,
+) -> Result<RollbackTxResp, String> {
     let taken = match state.transactions.take(&req.transaction_id).await {
         Ok(t) => t,
         Err(e) => {
@@ -120,15 +123,18 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rollback_returns_rolled_back_true_and_removes_from_registry() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
-        let resp = handle(&st, req(json!({ "transaction_id": begin.transaction.id })))
-            .await
-            .unwrap();
+        let resp = handle_rollback_transaction(
+            &st,
+            req(json!({ "transaction_id": begin.transaction.id })),
+        )
+        .await
+        .unwrap();
         assert!(resp.rolled_back);
         assert_eq!(st.transactions.len().await, 0);
     }
@@ -136,7 +142,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rollback_unknown_id_returns_transaction_not_found() {
         let st = state();
-        let err = handle(
+        let err = handle_rollback_transaction(
             &st,
             req(json!({ "transaction_id": "00000000-0000-0000-0000-000000000000" })),
         )
@@ -148,7 +154,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rollback_drops_changes_staged_by_an_in_flight_execute() {
         let (st, bus) = state_with_bus();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
@@ -160,7 +166,7 @@ mod tests {
         let task_state = st.clone();
         let task_id = id.clone();
         let rollback = tokio::spawn(async move {
-            handle(
+            handle_rollback_transaction(
                 &task_state,
                 RollbackTxReq {
                     transaction_id: task_id,
@@ -182,7 +188,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rollback_losing_to_commit_does_not_clear_pending_changes() {
         let (st, bus) = state_with_bus();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
@@ -196,7 +202,7 @@ mod tests {
         let task_state = st.clone();
         let task_id = id.clone();
         let commit = tokio::spawn(async move {
-            crate::handlers::commit_transaction::handle(
+            crate::handlers::commit_transaction::handle_commit_transaction(
                 &task_state,
                 crate::handlers::commit_transaction::CommitTxReq {
                     transaction_id: task_id,
@@ -206,7 +212,7 @@ mod tests {
         });
         wait_until_taken(&st).await;
 
-        let err = handle(
+        let err = handle_rollback_transaction(
             &st,
             RollbackTxReq {
                 transaction_id: id.clone(),
@@ -242,7 +248,7 @@ mod tests {
             runtime: Default::default(),
         };
 
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({ "db": "primary", "sql": "CREATE TABLE t (n INT)" }))
                 .unwrap(),
@@ -250,7 +256,7 @@ mod tests {
         .await
         .unwrap();
 
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
@@ -258,7 +264,7 @@ mod tests {
         .unwrap();
         let id = begin.transaction.id;
 
-        crate::handlers::transaction_execute::handle(
+        crate::handlers::transaction_execute::handle_transaction_execute(
             &st,
             serde_json::from_value(json!({
                 "transaction_id": id.clone(),
@@ -270,11 +276,11 @@ mod tests {
         .await
         .unwrap();
 
-        handle(&st, req(json!({ "transaction_id": id })))
+        handle_rollback_transaction(&st, req(json!({ "transaction_id": id })))
             .await
             .unwrap();
 
-        let q = crate::handlers::query::handle(
+        let q = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(
                 json!({ "db": "primary", "sql": "SELECT COUNT(*) AS c FROM t" }),

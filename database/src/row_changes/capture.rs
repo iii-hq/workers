@@ -16,7 +16,7 @@
 //!   event's db, table and op, wildcards included ([`call_keys`]). The
 //!   observer's own filters run after, in iii's delivery.
 //!
-//! The worker calls the function itself ([`NativeCapture::call`]): the bus
+//! The worker calls the function itself ([`NativeCapture::announce`]): the bus
 //! calls it from the invocation that made the write, so the call's `caller`
 //! names that invocation and `caller.parent` the worker that asked for the
 //! write; native listeners call it from their own tasks. A call from any
@@ -248,7 +248,7 @@ impl NativeCapture {
     /// in-process calls. Each delivery is a call of the target of its own,
     /// so a target can receive the events in any order; an observer with
     /// `max_in_flight: 1` receives them in the order of these calls.
-    pub async fn call(&self, event: &RowChangedEvent) {
+    pub async fn announce(&self, event: &RowChangedEvent) {
         let Some(function) = self.function.get() else {
             return;
         };
