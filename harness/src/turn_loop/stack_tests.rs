@@ -401,6 +401,366 @@ async fn a_redelivered_step_without_a_dispatched_call_regenerates() {
     }
 }
 
+/// The result entry `call` logged, as `test::hold` answered it.
+fn logged_result(call: &str) -> Value {
+    json!({"entry_id": format!("e_t1_{call}"), "message": {
+        "role": "function_result", "function_call_id": call, "function_id": "test::hold",
+        "content": [{"type": "text", "text": "held"}], "details": {}, "is_error": false,
+        "timestamp": 3}})
+}
+
+/// `hold_reply` calling `test::hold` once per id in `calls`.
+fn hold_reply_calling(calls: &[&str]) -> Value {
+    let mut reply = hold_reply();
+    let call = reply["message"]["content"][0].clone();
+    reply["message"]["content"] = calls
+        .iter()
+        .map(|id| {
+            let mut call = call.clone();
+            call["id"] = json!(id);
+            call
+        })
+        .collect();
+    reply
+}
+
+/// Whether the step generated, or wrote over its stored reply.
+fn regenerated(calls: &[(String, Value)]) -> bool {
+    calls.iter().any(|(f, data)| {
+        f == "router::chat"
+            || f == "context::assemble"
+            || (f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant")
+            || (f == "session::append"
+                && data["custom"]["custom_type"] == crate::turn_loop::SUPERSEDED_GENERATION)
+    })
+}
+
+fn interrupted(calls: &[(String, Value)], call: &str) -> bool {
+    calls.iter().any(|(f, data)| {
+        f == "session::append"
+            && data["entry_id"] == format!("e_t1_{call}")
+            && data.to_string().contains("\"interrupted\"")
+    })
+}
+
+fn enqueued_step(calls: &[(String, Value)]) -> Option<u64> {
+    calls
+        .iter()
+        .find(|(f, _)| f == "harness::turn")
+        .and_then(|(_, data)| data["step"].as_u64())
+}
+
+/// The state worker lost the writes after the step's reply was generated: the
+/// record has no checkpoint, but the transcript holds the reply and the result
+/// of its call. The step replays the reply, rebuilds the checkpoint from the
+/// logged result, and moves on: nothing generates or runs again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_whose_call_result_is_logged_replays_its_reply_on_a_rolled_back_record() {
+    let (result, calls, turn) =
+        redeliver(json!({}), json!([hold_reply(), logged_result("call_hold")])).await;
+    let result = result.expect("the step finishes with the stored reply");
+    assert!(!regenerated(&calls), "the step regenerated: {calls:?}");
+    assert!(
+        !calls.iter().any(|(f, _)| f == "test::hold"),
+        "the call ran again"
+    );
+    assert!(!interrupted(&calls, "call_hold"), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{turn}");
+    assert_eq!(turn["calls"]["call_hold"]["entry_id"], "e_t1_call_hold");
+    assert_eq!(result.next_step, Some(2));
+    assert_eq!(enqueued_step(&calls), Some(2), "{calls:?}");
+    assert_eq!(
+        turn["turn_count"], 3,
+        "the replayed generation's lost count comes back"
+    );
+}
+
+/// On a record proven stale (a logged result with no checkpoint), a call of
+/// the same reply with no result may have been in flight at the kill: it is
+/// closed as interrupted, never run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_record_closes_the_calls_without_a_result_as_interrupted() {
+    let stored = json!([
+        hold_reply_calling(&["call_a", "call_b"]),
+        logged_result("call_a")
+    ]);
+    let (result, calls, turn) = redeliver(json!({}), stored).await;
+    assert_eq!(result.expect("the step replays").next_step, Some(2));
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert!(
+        !calls.iter().any(|(f, _)| f == "test::hold"),
+        "a call ran: {calls:?}"
+    );
+    assert!(!interrupted(&calls, "call_a"), "{calls:?}");
+    assert!(interrupted(&calls, "call_b"), "{calls:?}");
+    assert_eq!(turn["calls"]["call_a"]["entry_id"], "e_t1_call_a", "{turn}");
+    assert_eq!(turn["calls"]["call_b"]["state"], "done", "{turn}");
+}
+
+/// A record whose every logged result is `Done` but with no call in flight may
+/// have lost only the `Dispatched` write of the next call, which then ran: it
+/// closes as interrupted, never runs twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_current_record_closes_a_call_without_a_checkpoint_as_interrupted() {
+    let done = json!({"call_a": {"state": "done", "function_id": "test::hold",
+        "entry_id": "e_t1_call_a"}});
+    let stored = json!([
+        hold_reply_calling(&["call_a", "call_b"]),
+        logged_result("call_a")
+    ]);
+    let (result, calls, turn) = redeliver(done, stored).await;
+    assert_eq!(result.expect("the step replays").next_step, Some(2));
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert!(
+        !calls.iter().any(|(f, _)| f == "test::hold"),
+        "a call ran: {calls:?}"
+    );
+    assert!(!interrupted(&calls, "call_a"), "{calls:?}");
+    assert!(interrupted(&calls, "call_b"), "{calls:?}");
+    assert_eq!(turn["calls"]["call_b"]["state"], "done", "{turn}");
+    assert_eq!(
+        turn["turn_count"], 2,
+        "a checkpoint of the reply proves its count survived"
+    );
+}
+
+/// The harness alone died running `call_a`: the record is exact, so the call
+/// after the one in flight never started and runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exact_record_runs_the_calls_after_the_one_in_flight() {
+    let dispatched = json!({"call_a": {"state": "dispatched", "function_id": "test::hold"}});
+    let stored = json!([hold_reply_calling(&["call_a", "call_b"])]);
+    let (result, calls, turn) = redeliver(dispatched, stored).await;
+    assert_eq!(result.expect("the step replays").next_step, Some(2));
+    assert!(!regenerated(&calls), "{calls:?}");
+    let runs = calls.iter().filter(|(f, _)| f == "test::hold").count();
+    assert_eq!(runs, 1, "call_b runs, call_a does not: {calls:?}");
+    assert!(interrupted(&calls, "call_a"), "{calls:?}");
+    assert!(!interrupted(&calls, "call_b"), "{calls:?}");
+    assert_eq!(turn["calls"]["call_b"]["state"], "done", "{turn}");
+}
+
+/// A replayed reply's submit_result gets no rebuilt checkpoint: the harness
+/// still consumes it and the turn completes with its value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replayed_submit_result_is_consumed_without_a_checkpoint() {
+    let mut reply = hold_reply_calling(&["call_a"]);
+    reply["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "function_call", "id": "call_submit",
+            "function_id": "submit_result", "arguments": {"ok": true}}));
+    let stored = json!([reply, logged_result("call_a")]);
+    let (result, calls, turn) = redeliver(json!({}), stored).await;
+    assert_eq!(
+        result.expect("the step replays").status,
+        TurnStatus::Completed
+    );
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert!(!interrupted(&calls, "call_submit"), "{calls:?}");
+    assert!(turn["calls"].get("call_submit").is_none(), "{turn}");
+    assert_eq!(turn["result"], json!({"ok": true}), "{turn}");
+}
+
+/// A reply with only `submit_result` has no checkpoint to prove its count
+/// survived: on a record still at its step, the replay counts its generation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replayed_reply_with_only_submit_result_is_counted() {
+    let mut reply = hold_reply();
+    reply["message"]["content"] = json!([{"type": "function_call", "id": "call_submit",
+        "function_id": "submit_result", "arguments": {"ok": true}}]);
+    let mut submitted = logged_result("call_submit");
+    submitted["message"]["function_id"] = json!("submit_result");
+    let (result, calls, turn) = redeliver(json!({}), json!([reply, submitted])).await;
+    assert_eq!(
+        result.expect("the step replays").status,
+        TurnStatus::Completed
+    );
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert_eq!(turn["result"], json!({"ok": true}), "{turn}");
+    assert_eq!(turn["turn_count"], 3, "{turn}");
+}
+
+/// At the step cap a step whose call already ran still finishes with its
+/// stored reply: the turn's result is its `submit_result`, not the notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_step_cap_replays_a_stored_reply_whose_call_ran() {
+    let done = json!({"call_a": {"state": "done", "function_id": "test::hold",
+        "entry_id": "e_t1_call_a"}});
+    let mut reply = hold_reply_calling(&["call_a"]);
+    reply["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "function_call", "id": "call_submit",
+            "function_id": "submit_result", "arguments": {"ok": true}}));
+    let stored = json!([reply, logged_result("call_a")]);
+    let (result, calls, turn) =
+        run_on_fake_engine(done, stored, None, json!({}), |deps| async move {
+            let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
+                .await?
+                .expect("the turn is stored");
+            record.options.max_turns = record.turn_count;
+            crate::state::put_turn(&deps.iii, &record, 2_000).await?;
+            step_one(deps).await
+        })
+        .await;
+    assert_eq!(
+        result.expect("the step replays").status,
+        TurnStatus::Completed
+    );
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert_eq!(turn["result"], json!({"ok": true}), "{turn}");
+    assert_ne!(turn["stop_reason"], "max_turns", "{turn}");
+    assert!(
+        !calls
+            .iter()
+            .any(|(f, data)| f == "session::append" && data["entry_id"] == "e_t1_max_turns"),
+        "{calls:?}"
+    );
+}
+
+/// A session whose results lost their call (a step regenerated over calls that
+/// ran) continues: the request never carries a result with no earlier call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_with_no_earlier_call_is_left_out_of_the_request() {
+    let assembled = json!({"context::assemble": {
+        "messages": [{"role": "user", "timestamp": 1,
+            "content": [{"type": "text", "text": "hold"}]},
+            logged_result("call_gone")["message"]],
+        "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100},
+        "context::count-tokens": {"tokens": 12}});
+    let (result, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.25)["message"].clone()),
+        assembled,
+        step_one,
+    )
+    .await;
+    result.expect("the step generates");
+    let chat = calls
+        .iter()
+        .find(|(f, _)| f == "router::chat")
+        .map(|(_, data)| data)
+        .expect("the model is asked");
+    assert!(
+        !chat["messages"].to_string().contains("call_gone"),
+        "{chat}"
+    );
+}
+
+/// The early replay path (a `Dispatched` checkpoint) on a partly rolled back
+/// record: the call whose result is logged is not run again, and the call
+/// after it, which may have been in flight, closes as interrupted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dispatched_replay_does_not_rerun_a_call_whose_result_is_logged() {
+    let dispatched = json!({"call_a": {"state": "dispatched", "function_id": "test::hold"}});
+    let stored = json!([
+        hold_reply_calling(&["call_a", "call_b", "call_c"]),
+        logged_result("call_b")
+    ]);
+    let (result, calls, turn) = redeliver(dispatched, stored).await;
+    assert_eq!(result.expect("the step replays").next_step, Some(2));
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert!(
+        !calls.iter().any(|(f, _)| f == "test::hold"),
+        "a call ran: {calls:?}"
+    );
+    assert!(interrupted(&calls, "call_a"), "{calls:?}");
+    assert!(!interrupted(&calls, "call_b"), "{calls:?}");
+    assert!(interrupted(&calls, "call_c"), "{calls:?}");
+    assert_eq!(turn["calls"]["call_b"]["entry_id"], "e_t1_call_b", "{turn}");
+}
+
+/// A delivery ahead of the record (the write advancing to it was lost) runs
+/// the record's step now; an older one is still dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_ahead_of_the_record_replays_the_records_step() {
+    let stored = json!([hold_reply(), logged_result("call_hold")]);
+    let (result, calls, turn) =
+        run_on_fake_engine(json!({}), stored.clone(), None, json!({}), |deps| {
+            step_at(deps, 2)
+        })
+        .await;
+    let result = result.expect("the step replays");
+    assert!(!result.skipped);
+    assert_eq!(result.next_step, Some(2));
+    assert_eq!(enqueued_step(&calls), Some(2), "{calls:?}");
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{turn}");
+
+    let (result, calls, _) =
+        run_on_fake_engine(json!({}), stored, None, json!({}), |deps| step_at(deps, 0)).await;
+    assert!(result.expect("the step is acked").skipped);
+    assert_eq!(enqueued_step(&calls), None, "{calls:?}");
+}
+
+/// A parked turn whose resolution writes were lost (the call's result is
+/// logged, the record still parks on it) resumes from the logged result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rolled_back_parked_turn_resumes_from_the_logged_result() {
+    let stored = json!([hold_reply(), logged_result("call_hold")]);
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({"call_hold": held_call()}),
+        stored,
+        None,
+        json!({}),
+        |deps| async move {
+            let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
+                .await?
+                .expect("the turn is stored");
+            record.status = TurnStatus::AwaitingFunctions;
+            crate::state::put_turn(&deps.iii, &record, 2_000).await?;
+            step_at(deps, 2).await
+        },
+    )
+    .await;
+    assert_eq!(result.expect("the turn advances").next_step, Some(2));
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert!(
+        !calls.iter().any(|(f, _)| f == "test::hold"),
+        "the call ran: {calls:?}"
+    );
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{turn}");
+    assert_eq!(turn["calls"]["call_hold"]["entry_id"], "e_t1_call_hold");
+    assert_eq!(turn["status"], "running", "{turn}");
+}
+
+/// What a spawn and an accepted ask recorded comes back from their logged
+/// results: the child ids, and the marker that ends the turn on the question.
+#[test]
+fn restored_checkpoints_keep_a_spawns_child_and_an_accepted_ask() {
+    let mut record: TurnRecord = serde_json::from_value(json!({
+        "session_id": "s", "turn_id": "t1", "status": "running", "step": 1,
+        "turn_count": 2, "depth": 0, "options": {"model": "fake", "max_turns": 16},
+        "calls": {}, "created_at": 1, "updated_at": 1}))
+    .unwrap();
+    let result = |call: &str, function: &str, details: Value| {
+        let mut entry = logged_result(call);
+        entry["message"]["function_id"] = json!(function);
+        entry["message"]["details"] = details;
+        entry
+    };
+    let entries: Vec<LoadedEntry> = serde_json::from_value(json!([
+        {"entry_id": "e_user", "message": {"role": "user", "timestamp": 1,
+            "content": [{"type": "text", "text": "hold"}]}},
+        hold_reply_calling(&["call_spawn", "call_ask", "call_open"]),
+        result("call_spawn", crate::functions::SPAWN_ID,
+            json!({"child_session_id": "c", "child_turn_id": "ct", "reused": true})),
+        result("call_ask", crate::functions::ASK_ID, json!({"status": "awaiting_answer"})),
+    ]))
+    .unwrap();
+    assert!(restore_checkpoints(&mut record, &entries).is_some());
+    let spawn = &record.calls["call_spawn"];
+    assert_eq!(spawn.state, CallState::Done);
+    assert_eq!(spawn.child_session_id.as_deref(), Some("c"));
+    assert_eq!(spawn.child_turn_id.as_deref(), Some("ct"));
+    assert!(spawn.child_session_reused);
+    assert!(ask_accepted_this_step(&record));
+    assert_eq!(record.calls["call_open"].state, CallState::Dispatched);
+    assert_eq!(record.watermark_entry_id.as_deref(), Some("e_user"));
+}
+
 /// A redelivered text-only step regenerates over its billed reply, and keeps
 /// that generation's usage first: metrics then count both generations, as
 /// the running session cost does.
@@ -3866,10 +4226,10 @@ fn phases(calls: &[(String, Value)]) -> Vec<&str> {
 }
 
 /// Run step 1 of turn `t1` again on a fake engine, as the queue redelivers it
-/// after the worker died: the record as the first delivery persisted it (the
-/// generation counted, `calls` checkpointed) and the entries that step left
-/// after the user message (`stored`). Returns the outcome, every RPC, and the
-/// last record.
+/// after the worker died: the record with `checkpoints` (with none for the
+/// step's reply, it stands for the save before that reply generated) and the
+/// entries that step left after the user message (`stored`). Returns the
+/// outcome, every RPC, and the last record.
 async fn redeliver(
     checkpoints: Value,
     stored: Value,
@@ -3906,8 +4266,12 @@ async fn generate_observed(
 }
 
 async fn step_one(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    step_at(deps, 1).await
+}
+
+async fn step_at(deps: Deps, step: u64) -> Result<TurnStepResult, HarnessError> {
     let payload =
-        serde_json::from_value(json!({"session_id": "s", "turn_id": "t1", "step": 1})).unwrap();
+        serde_json::from_value(json!({"session_id": "s", "turn_id": "t1", "step": step})).unwrap();
     run_step(&deps, payload).await
 }
 
