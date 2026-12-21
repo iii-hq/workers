@@ -209,7 +209,9 @@ function packSubtrees(
  * lines until it settles. Spans stranded by malformed parent chains are
  * appended on their own lines at the bottom.
  */
-export function buildHierarchyLayout(spans: readonly TimelineSpan[]): HierarchyLayout {
+export function buildHierarchyLayout(
+  spans: readonly TimelineSpan[],
+): HierarchyLayout {
   const byId = new Map(spans.map((s) => [s.id, s]))
   const childrenOf = new Map<string, TimelineSpan[]>()
   const roots: TimelineSpan[] = []
