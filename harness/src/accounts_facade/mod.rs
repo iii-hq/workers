@@ -21,6 +21,7 @@
 //! - **`harness::accounts::on-changed`** is a hint to read `list` again,
 //!   coalesced per family; tmux's feed is observed only while it is (P48).
 
+mod calls;
 pub mod conversations;
 mod feed;
 mod handlers;
@@ -259,25 +260,25 @@ pub(crate) fn unknown_account(account: &str) -> HarnessError {
 /// A call to the owner that did not answer as the facade needs, as the
 /// client reads it: tmux's own `{code, …}` passes through (P47), a plain
 /// sentence is `failed`, no answer is `owner_unavailable`.
-pub(crate) fn owner_error(function_id: &str, error: tmux::CallError) -> HarnessError {
+pub(crate) fn owner_error(function_id: &str, error: calls::CallError) -> HarnessError {
     match error {
-        tmux::CallError::Absent => owner_unavailable(
+        calls::CallError::Absent => owner_unavailable(
             "The tmux worker, which holds Claude Code's accounts, is not on this engine.",
         ),
-        tmux::CallError::Timeout => owner_unavailable(format!(
+        calls::CallError::Timeout => owner_unavailable(format!(
             "The tmux worker did not answer {function_id} in time: try again."
         )),
-        tmux::CallError::Bus(message) => owner_unavailable(format!(
+        calls::CallError::Bus(message) => owner_unavailable(format!(
             "The tmux worker could not be reached ({message}): try again."
         )),
-        tmux::CallError::Refused(object) => {
+        calls::CallError::Refused(object) => {
             let mut object = object;
             if object.get("message").and_then(Value::as_str).is_none() {
                 object["message"] = json!(format!("{function_id} refused."));
             }
             HarnessError::Rejected(object.to_string())
         }
-        tmux::CallError::Sentence(message) => refused("failed", message),
+        calls::CallError::Sentence(message) => refused("failed", message),
     }
 }
 
@@ -286,9 +287,9 @@ pub(crate) fn owner_error(function_id: &str, error: tmux::CallError) -> HarnessE
 pub(crate) async fn owner_failed(
     deps: &Deps,
     function_id: &str,
-    error: tmux::CallError,
+    error: calls::CallError,
 ) -> HarnessError {
-    if error == tmux::CallError::Absent && Offered::by_tmux(deps).await.lacks(function_id) {
+    if error == calls::CallError::Absent && Offered::by_tmux(deps).await.lacks(function_id) {
         return refused(
             "not_supported",
             format!("The tmux worker on this engine has no {function_id}: update it."),
@@ -340,7 +341,7 @@ pub(crate) async fn ask(
     payload: Value,
     timeout_ms: u64,
 ) -> Result<Value, HarnessError> {
-    match tmux::call(&deps.iii, function_id, payload, timeout_ms).await {
+    match calls::call(&deps.iii, function_id, payload, timeout_ms).await {
         Ok(value) => Ok(value),
         Err(error) => Err(owner_failed(deps, function_id, error).await),
     }

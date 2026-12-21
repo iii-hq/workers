@@ -9,8 +9,9 @@ use std::time::Instant;
 use iii_sdk::IIIClient;
 use serde_json::{Map, Value, json};
 
+use super::calls::{self, CallError};
 use super::conversations::{Reserved, Taken};
-use super::tmux::{self, CallError, CodexUsage, FamilyFrame, Snapshot, TmuxAccount, UsageSnapshot};
+use super::tmux::{self, CodexUsage, FamilyFrame, Snapshot, TmuxAccount, UsageSnapshot};
 use super::wire::{
     Account, AccountUsageRow, CONTRACT, DismissRequest, Empty, Family, FamilyUsage, ListRequest,
     ListResponse, RemoveRequest, RemoveResponse, RulesRequest, RulesResponse, SetDefaultRequest,
@@ -48,7 +49,7 @@ async fn read_usage(deps: &Deps, refresh: bool) -> Result<Value, CallError> {
     } else {
         (json!({}), OWNER_MS)
     };
-    tmux::call(&deps.iii, tmux::USAGE_READ_ID, payload, timeout).await
+    calls::call(&deps.iii, tmux::USAGE_READ_ID, payload, timeout).await
 }
 
 // ── reads ──
@@ -111,7 +112,7 @@ fn told(error: &HarnessError) -> (String, String) {
 async fn claude_code(deps: &Deps) -> Family {
     let asked = Instant::now();
     let read = async {
-        let value = tmux::call(&deps.iii, tmux::LIST_ID, json!({}), OWNER_MS).await?;
+        let value = calls::call(&deps.iii, tmux::LIST_ID, json!({}), OWNER_MS).await?;
         Ok(super::parse::<Snapshot>(tmux::LIST_ID, value))
     };
     let (read, runs, conversations) = tokio::join!(
@@ -349,7 +350,7 @@ pub(super) async fn remove(
         remove_with_files(deps, account, reserved).await
     } else {
         let payload = json!({ "account": account, "delete_files": false });
-        tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await
+        calls::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await
     };
     match answer {
         Ok(_) => {
@@ -371,7 +372,7 @@ pub(super) async fn remove_with_files(
     let deps = deps.clone();
     let payload = json!({ "account": account, "delete_files": true });
     let removal = tokio::spawn(async move {
-        let answer = tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await;
+        let answer = calls::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await;
         match &answer {
             Err(CallError::Timeout | CallError::Bus(_)) => reserved.until(through(deps)),
             // Done or refused; or no tmux got it.
@@ -395,7 +396,7 @@ async fn through(deps: Deps) {
     loop {
         tokio::time::sleep(deps.accounts_facade.timings().watch_poll).await;
         let payload = json!({ "account": "", "delete_files": false });
-        match tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await {
+        match calls::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await {
             Ok(_) | Err(CallError::Refused(_) | CallError::Sentence(_)) => return,
             Err(CallError::Absent | CallError::Timeout | CallError::Bus(_)) => {}
         }

@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, watch};
 
+use super::calls::{self, CallError};
 use super::feed::{Subject, changed};
-use super::tmux::{self, CallError, LoginStarted, Snapshot, TmuxAccount, TmuxLogin};
+use super::tmux::{self, LoginStarted, Snapshot, TmuxAccount, TmuxLogin};
 use super::wire::{
     Browser, ChangeKind, InputAs, Problem, RetryHint, Shape, SignIn, SignInCancelRequest,
     SignInCancelResponse, SignInInputRequest, SignInResult, SignInStartRequest, SignInState,
@@ -636,7 +637,7 @@ async fn make_account(
     // one with this name may be another client's (D280).
     let maybe_made = "The new account may be in the list all the same, signed out: look there \
                       before you try again.";
-    match tmux::call(&deps.iii, tmux::ADD_ID, payload, OWNER_MS).await {
+    match calls::call(&deps.iii, tmux::ADD_ID, payload, OWNER_MS).await {
         Ok(value) => match value["account"]["id"].as_str() {
             Some(id) => {
                 let mut book = deps.accounts_facade.book();
@@ -704,7 +705,7 @@ async fn forsake(deps: &Deps, account: &str) {
             .filter(|login| login.account == account)
         {
             let payload = json!({ "login_id": login.login_id });
-            let _ = tmux::call(&deps.iii, tmux::LOGIN_CANCEL_ID, payload, OWNER_MS).await;
+            let _ = calls::call(&deps.iii, tmux::LOGIN_CANCEL_ID, payload, OWNER_MS).await;
         }
     }
     let timings = deps.accounts_facade.timings();
@@ -1309,7 +1310,7 @@ pub(super) async fn input(
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
     let began = Instant::now();
     let payload = json!({ "login_id": login_id, "code": request.secret_value });
-    let checked = tmux::call(&deps.iii, tmux::LOGIN_CODE_ID, payload, INPUT_MS).await;
+    let checked = calls::call(&deps.iii, tmux::LOGIN_CODE_ID, payload, INPUT_MS).await;
     let claimed = checked.is_ok() && claim(deps, login_id);
     if let Err(CallError::Refused(object)) = &checked {
         value_refused(deps, login_id, &refusal_of(object));

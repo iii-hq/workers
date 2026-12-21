@@ -4,21 +4,18 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "account": {
-        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "harness": {
-        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "refresh": {
-        "default": null,
         "description": "Read now: at most once a minute per account, never inside a rate-limit back-off.",
         "type": [
           "boolean",

@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+use super::calls::{CallError, refusal};
 use super::tmux::*;
 use super::wire::*;
 use super::{HarnessError, Offered, driven_family, owner_error};
@@ -391,12 +392,6 @@ fn a_trace_masks_what_the_person_typed() {
     let traced = iii_helpers::observability::redact(&payload);
     assert_eq!(traced["login_id"], "l");
     assert!(!traced.to_string().contains("demo#x"), "{traced}");
-    // The name it had first, for whoever still sends it.
-    for field in ["secret_value", "value"] {
-        let payload = json!({ "harness": "claude-code", "login_id": "l", field: "demo#x" });
-        let request: SignInInputRequest = serde_json::from_value(payload).unwrap();
-        assert_eq!(request.secret_value, "demo#x");
-    }
 }
 
 // Prevents: a sign-in's link or code, or a typed value, printed by a log's

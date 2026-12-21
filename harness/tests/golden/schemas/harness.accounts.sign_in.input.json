@@ -26,7 +26,6 @@
             "type": "null"
           }
         ],
-        "default": null,
         "description": "Defaults from the sign-in's shape."
       },
       "harness": {
@@ -36,7 +35,6 @@
         "type": "string"
       },
       "secret_value": {
-        "description": "What the sign-in's page showed (a code), or what it takes (a key). Its name has iii's traces mask it.",
         "type": "string"
       }
     },
@@ -79,6 +77,7 @@
         "type": "object"
       },
       "Problem": {
+        "description": "`unreadable` comes with a sign-in that is `done`: the CLI says so, and this computer can't tell who it is.",
         "properties": {
           "code": {
             "type": "string"

@@ -5,7 +5,6 @@
     "description": "`{ harness? }`: one family, or all of them.",
     "properties": {
       "harness": {
-        "default": null,
         "type": [
           "string",
           "null"
