@@ -76,12 +76,25 @@ impl Info {
     fn terminal(&self) -> bool {
         matches!(self.state.as_str(), "stopped" | "completed" | "failed")
     }
-    fn item(&self) -> Value {
-        json!({
+    /// The item of `will_apply`, with what `action` does to it when that is
+    /// not only its verb.
+    fn item(&self, action: &str) -> Value {
+        let mut item = json!({
             "activity_id": self.id, "name": self.name, "label": self.label, "kind": self.kind,
             "parent_id": self.parent_id, "project_id": self.project_id, "observed_state": self.state,
-        })
+        });
+        if let Some(effect) = effect_of(action, self) {
+            item["effect"] = json!(effect);
+        }
+        item
     }
+}
+
+/// What an action does to an activity when it is more than its verb
+/// (ARCHITECTURE-empresa A22 c): the stop of a saved schedule deletes it, and
+/// it never runs again (D-37).
+fn effect_of(action: &str, info: &Info) -> Option<&'static str> {
+    (action == "stop" && info.provider == "cron" && info.kind == "schedule").then_some("deleted")
 }
 
 pub fn info(conn: &Connection, id: &str) -> rusqlite::Result<Option<Info>> {
@@ -457,7 +470,7 @@ impl Plan {
             "action": self.action, "target": self.target, "args": self.args,
             "counts": { "will_apply": self.will_apply.len(), "kept_shared": self.kept_shared.len(),
                         "impacted": self.impacted.len(), "skipped": self.skipped.len() },
-            "will_apply": self.will_apply.iter().map(Info::item).collect::<Vec<_>>(),
+            "will_apply": self.will_apply.iter().map(|i| i.item(&self.action)).collect::<Vec<_>>(),
             "kept_shared": self.kept_shared.iter().map(|(i, users)| {
                 json!({ "activity_id": i.id, "name": i.name, "used_by": users })
             }).collect::<Vec<_>>(),
@@ -1531,6 +1544,54 @@ mod tests {
             all.plan_hash, plan.plan_hash,
             "the plan hash follows the plan"
         );
+    }
+
+    /// D-37: the preview of a stop did not say a saved schedule is deleted,
+    /// and the agent of the chat could not tell.
+    #[test]
+    fn the_preview_of_a_stop_says_a_saved_schedule_is_deleted() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO activities (id, kind, name, label, provider, namespace, external_id,
+                                             observed_state, capabilities, management)
+                     VALUES ('default:cron:schedule:s1', 'schedule', 'Resumo diário', 'Scheduled task',
+                             'cron', 'default', 's1', 'waiting', '[\"pause\",\"run\",\"stop\"]', 'managed')",
+                    [],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+        put(
+            &store,
+            "job",
+            None,
+            r#"["stop"]"#,
+            "running",
+            "managed",
+            "p",
+        );
+        let preview = |action: &str, id: &str| {
+            plan(
+                &store,
+                &Authority::local_user(),
+                None,
+                &request(action, json!({ "activity_id": id })),
+            )
+            .unwrap()
+            .to_json("pv", 0, &Authority::local_user())
+        };
+        let stop = preview("stop", "default:cron:schedule:s1");
+        assert_eq!(stop["will_apply"][0]["effect"], "deleted", "{stop}");
+        let pause = preview("pause", "default:cron:schedule:s1");
+        assert_eq!(
+            pause["will_apply"][0]["activity_id"],
+            "default:cron:schedule:s1"
+        );
+        assert!(pause["will_apply"][0].get("effect").is_none(), "{pause}");
+        let job = preview("stop", "job");
+        assert!(job["will_apply"][0].get("effect").is_none(), "{job}");
     }
 
     #[test]

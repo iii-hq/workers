@@ -114,6 +114,33 @@ pub fn current_in(ctx: &Ctx) -> Authority {
     authority
 }
 
+/// `control-plane::authority::of` (ARCHITECTURE-empresa A22 a).
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct OfRequest {
+    /// The harness session (`__harness_session`) a call came from.
+    pub session_id: String,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema, PartialEq)]
+pub struct OfResponse {
+    /// `person` when the session is one of the person's conversations, which
+    /// act as the person; `agent` otherwise, an unknown session included.
+    pub acts_as: &'static str,
+}
+
+/// Whether a harness session acts as the person, as [`current_in`] decides
+/// for the calls it makes here. Another worker asks it for a call of that
+/// session's (the cron, for an agent's schedule).
+pub fn of(store: &Store, request: &OfRequest) -> OfResponse {
+    let mut authority = build(Some(request.session_id.clone()), None, Via::default());
+    let acts_as = if is_conversation(store, &mut authority) {
+        "person"
+    } else {
+        "agent"
+    };
+    OfResponse { acts_as }
+}
+
 /// Whether the agent's session is one of the person's conversations.
 fn is_conversation(store: &Store, authority: &mut Authority) -> bool {
     resolve_agent(store, authority);
@@ -277,6 +304,57 @@ pub fn in_agent_tree(store: &Store, session_activity_id: &str, id: &str) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-38: the cron asks whether a session acts as the person before it
+    /// takes an agent's schedule call the harness did not check.
+    #[test]
+    fn a_conversation_of_the_person_acts_as_the_person_and_any_other_session_does_not() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|c| {
+                for (id, session, from) in [
+                    ("h:chat", "s-chat", Some("chat")),
+                    ("h:term", "s-term", Some("terminal")),
+                    ("h:cloud", "s-cloud", Some("cloud")),
+                    ("h:cron", "s-cron", Some("cron")),
+                    ("h:none", "s-none", None),
+                ] {
+                    c.execute(
+                        "INSERT INTO activities (id, kind, session_id, started_from, observed_state)
+                         VALUES (?1, 'agent.session', ?2, ?3, 'running')",
+                        rusqlite::params![id, session, from],
+                    )?;
+                }
+                // A child of the chat's takes its root's origin.
+                c.execute(
+                    "INSERT INTO activities (id, kind, session_id, root_id, observed_state)
+                     VALUES ('h:child', 'agent.session', 's-child', 'h:chat', 'running')",
+                    [],
+                )?;
+                // iii cloud's conversation about the machine has a scope.
+                c.execute(
+                    "INSERT INTO chat_scopes (activity_id, scope, created_by, created_at)
+                     VALUES ('h:cloud', 'machine', 'cloud', 1)",
+                    [],
+                )
+            })
+            .unwrap();
+        let acts_as = |session: &str| {
+            of(
+                &store,
+                &OfRequest {
+                    session_id: session.into(),
+                },
+            )
+            .acts_as
+        };
+        for person in ["s-chat", "s-term", "s-child", "s-cloud"] {
+            assert_eq!(acts_as(person), "person", "{person}");
+        }
+        for agent in ["s-cron", "s-none", "s-unknown"] {
+            assert_eq!(acts_as(agent), "agent", "{agent}");
+        }
+    }
 
     #[test]
     fn a_session_in_the_baggage_or_the_stamp_makes_an_agent_and_nothing_else_does() {

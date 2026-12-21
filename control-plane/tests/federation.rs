@@ -31,6 +31,8 @@ const SECRET_TEXT: &str = "SENTINEL-do-not-leak";
 #[derive(Default)]
 struct Seen {
     starts: Vec<StartRequest>,
+    /// The context each start came with.
+    contexts: Vec<iii_activity::ExecutionContext>,
     commands: Vec<CommandRequest>,
     responds: Vec<RespondRequest>,
 }
@@ -124,7 +126,13 @@ async fn world() -> Option<World> {
         let no_model = request.input["command"] == "no-model";
         let crash = request.input["command"] == "crash-me";
         starts.lock().unwrap().starts.push(request);
+        let contexts = starts.clone();
         async move {
+            contexts
+                .lock()
+                .unwrap()
+                .contexts
+                .push(iii_activity::ExecutionContext::current());
             if crash {
                 return Err(Error::Handler("database is locked".into()));
             }
@@ -1098,6 +1106,11 @@ async fn sealed_work_opens_passes_the_checks_in_order_and_starts_at_the_provider
         );
         assert_eq!(seen.starts[0].order_id, "w-ok");
         assert_eq!(seen.starts[0].by.origin, Origin::Cloud);
+        // It says where it came from: iii cloud's Send work, this order (D-42).
+        let context = &seen.contexts[0];
+        assert_eq!(context.started_from.as_deref(), Some("cloud"));
+        assert_eq!(context.started_from_ref.as_deref(), Some("w-ok"));
+        assert_eq!(context.project_id.as_deref(), Some("p1"));
     }
     // The activity the provider reports carries the order's id, and says so.
     w.put(job(
