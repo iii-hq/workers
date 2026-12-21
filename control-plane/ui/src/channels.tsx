@@ -346,6 +346,7 @@ function BoundaryDialog({ rows, onClose }: { rows: ChannelRow[]; onClose: () => 
               <span className="cp-ui-meta">Never leaves for any channel</span>
               <Chips kind="Never leaves" items={leavesFor('').never.map((label) => ({ label, lock: true }))} />
               <span className="cp-ui-meta">iii cloud never sees any of this: each channel's worker sends it from this machine.</span>
+              <span className="cp-ui-meta">Your reply goes out as you, in the same conversation.</span>
             </div>
           </section>
         </div>

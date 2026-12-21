@@ -54,10 +54,14 @@ import {
   mastWord,
   originAction,
   originChip,
+  outsideDetailPanel,
+  outsideSentence,
   ownActivityId,
   takesMessages,
   ticketOf,
 } from './model-detail'
+import { outsideActions, outsideStatus } from './model-outside'
+import { OutsideGlyph } from './outside'
 import { PreviewHost } from './preview'
 import type { ActivityDetail, ActivitySummary, HistoryEntry, OriginLink, PreviewRequest, ProjectRow, UsagePoint } from './types'
 import { CountTile, FactList, Sparkline } from './ui'
@@ -166,6 +170,10 @@ export interface DetailHandlers {
   onOpenLink?: (link: NonNullable<OriginLink['link']>) => void
   /** The name of an activity this Console already loaded (names the schedule an origin points at). */
   nameOf?: (id: string) => string | null
+  /** Stop something outside iii: asks once. */
+  onStopOutside?: (activity: ActivitySummary, anchor: HTMLElement | null) => void
+  /** `open` on an agent outside tmux. */
+  onOpenTerminal?: (activity: ActivitySummary) => void
 }
 
 function ResourceTiles({ activity, usage, cpuCount }: { activity: ActivityDetail; usage: UsagePoint[]; cpuCount: number | null }) {
@@ -243,28 +251,31 @@ function DetailBody({
   }, [host, activity.id, activity.cp_rev])
   const orphan = data.get.attention.find((a) => a.kind === 'orphan')
   const mood = detailMood(activity)
+  const outside = mood === 'outside' || mood === 'outside_ended'
   const managed = managedByIii(activity)
   const parentStep = lens.steps[lens.steps.length - 1]
   const parent = parentStep ? { kind: parentStep.kind, name: parentStep.name } : null
   const port = activity.ports?.[0] ?? null
   const ticket = ticketOf(lens)
-  const link = originAction(origin, ticket?.key)
-  const chip = originChip(activity.started_from)
+  // What runs outside iii has no origin to open and no "From" chip: the chips already say Outside iii or Docker.
+  const outsideRow = detailMood(activity) === 'outside' || detailMood(activity) === 'outside_ended'
+  const link = outsideRow ? null : originAction(origin, ticket?.key)
+  const chip = outsideRow ? null : originChip(activity.started_from)
   const impact = impactCounts(explain)
   const nextRunWord = mastNextRun(activity, Date.now())
   // An origin that points at a schedule of this Console is named by that schedule.
   const scheduleId = ownActivityId(origin?.link, PAGE_ID)
   const originName = scheduleId ? (handlers.nameOf?.(scheduleId) ?? null) : null
-  const sentence = lensSentence(activity, lens, parent, port)
+  const sentence = outside ? outsideSentence(activity, formatRelative(activity.started_at ?? Number.NaN)) : lensSentence(activity, lens, parent, port)
   const agoFinished = formatRelative(activity.finished_at ?? activity.last_seen_at ?? Number.NaN)
   const messageCopy = messageBoxCopy(activity)
+  const outsidePanel = outside ? outsideDetailPanel(activity) : null
   return (
     <div className="cp-ui-dt-body">
       <div className="cp-ui-hrow cp-ui-mast">
-        <ToneDot activity={activity} />
-        <span className="cp-ui-dt-word">
-          {mastWord(activity)}
-        </span>
+        {outside ? <StatusDot tone={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).tone} pulse={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).pulse} /> : <ToneDot activity={activity} />}
+        <span className="cp-ui-dt-word">{outside ? outsideStatus(activity as ActivitySummary, activity.attention_count > 0).word : mastWord(activity)}</span>
+        {outside && outsideStatus(activity as ActivitySummary, false).detail && <span className="cp-ui-meta">{`· ${outsideStatus(activity as ActivitySummary, false).detail}`}</span>}
         {nextRunWord ? (
           <span className="cp-ui-meta">{`· ${nextRunWord}`}</span>
         ) : (
@@ -293,6 +304,21 @@ function DetailBody({
       )}
       {mood === 'disconnected' && (
         <StatusPanel variant="warn" icon={<Unplug size={16} />} headline="Can't see this right now" detail="Its worker disconnected. This is what iii knew when it last heard from it." />
+      )}
+      {outsidePanel && (
+        <StatusPanel
+          variant="info"
+          icon={<OutsideGlyph />}
+          headline={outsidePanel.headline}
+          detail={outsidePanel.detail}
+          action={
+            mood === 'outside_ended' ? (
+              <Button size="sm" variant="secondary" onClick={onOpenHistory}>
+                Open History
+              </Button>
+            ) : undefined
+          }
+        />
       )}
       {mood === 'observed' && (
         <StatusPanel
@@ -358,12 +384,13 @@ function DetailBody({
       <HistoryLane entries={data.history} activity={activity} onOpenHistory={onOpenHistory} />
       <TechnicalDetails activity={activity} />
       {orphan && <span className="cp-ui-vh">{tone}</span>}
-      <DetailFooter host={host} activity={activity} orphan={orphan ?? null} narrow={narrow} handlers={handlers} onPreview={onPreview} onChanged={onChanged} />
+      <DetailFooter mood={mood} host={host} activity={activity} orphan={orphan ?? null} narrow={narrow} handlers={handlers} onPreview={onPreview} onChanged={onChanged} />
     </div>
   )
 }
 
 function DetailFooter({
+  mood,
   host,
   activity,
   orphan,
@@ -372,6 +399,7 @@ function DetailFooter({
   onPreview,
   onChanged,
 }: {
+  mood: ReturnType<typeof detailMood>
   host: Host
   activity: ActivityDetail
   orphan: { id: string } | null
@@ -382,6 +410,29 @@ function DetailFooter({
 }) {
   const actions = detailActions(activity, orphan != null)
   const size = narrow ? 'md' : 'sm'
+  if (mood === 'outside' || mood === 'outside_ended') {
+    const asked = outsideActions(activity as ActivitySummary)
+    const port = activity.ports?.[0]
+    return (
+      <footer className={`cp-ui-dt-foot ${narrow ? 'is-bar' : ''}`}>
+        {asked.map((o, i) => (
+          <Button
+            key={o.id}
+            size={size}
+            variant={i === 0 && o.id !== 'stop' ? 'secondary' : 'ghost'}
+            onClick={(e) => {
+              if (o.id === 'stop') handlers.onStopOutside?.(activity as ActivitySummary, e.currentTarget)
+              else if (o.id === 'open_terminal') handlers.onOpenTerminal?.(activity as ActivitySummary)
+              else if (o.id === 'open_port' && port != null) window.open(`http://localhost:${port}`, '_blank', 'noopener')
+              else onPreview({ action: o.id, target: { activity_id: activity.id }, title: activity.name })
+            }}
+          >
+            {o.id === 'stop' ? 'Stop…' : o.id === 'open_port' && port != null ? `Open :${port}` : o.label}
+          </Button>
+        ))}
+      </footer>
+    )
+  }
   return (
     <footer className={`cp-ui-dt-foot ${narrow ? 'is-bar' : ''}`}>
       {actions.map((action) => (
@@ -456,6 +507,8 @@ export function DetailPanel({
   onOpenChat,
   onOpenLink,
   nameOf,
+  onStopOutside,
+  onOpenTerminal,
 }: {
   host: Host
   activityId: string
@@ -541,7 +594,7 @@ export function DetailPanel({
             data={detail}
             narrow={drill}
             cpuCount={cpuCount}
-            handlers={{ onOpenChat, onOpenLink, nameOf }}
+            handlers={{ onOpenChat, onOpenLink, nameOf, onStopOutside, onOpenTerminal }}
             onOpen={onOpen}
             onPreview={send}
             onOpenHistory={() => onNavigate('history')}

@@ -20,6 +20,7 @@ import {
   ticketKey,
   ticketTitle,
 } from './company'
+import { inOutsidePart, isOutside, outsideActions, outsideKind, outsideStartedBy, outsideStatus } from './model-outside'
 import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
 import type { ActivitySummary, AttentionItem, ProjectRow } from './types'
 
@@ -37,6 +38,9 @@ export type RowKind =
   | 'worker'
   | 'ticket'
   | 'terminal'
+  | 'outsideport'
+  | 'outsideproc'
+  | 'container'
   | 'other'
 
 export function isScheduled(a: Pick<ActivitySummary, 'kind' | 'provider'>): boolean {
@@ -47,7 +51,7 @@ export function isWorker(a: Pick<ActivitySummary, 'kind'>): boolean {
   return a.kind.startsWith('worker.')
 }
 
-const NOT_WORK = new Set(['workflow.node', 'worker.instance', 'process.listener'])
+const NOT_WORK = new Set(['workflow.node', 'worker.instance', 'process.listener', 'process.outside', 'container'])
 
 /**
  * The one definition of "running" in the Console: what `control-plane::summary::get`
@@ -68,6 +72,10 @@ export function offersAssign(rk: RowKind, detail: string | null): boolean {
 export function rowKindOf(a: ActivitySummary, parent: ActivitySummary | null): RowKind {
   if (isTicket(a.kind)) return 'ticket'
   if (isTerminalAgent(a.kind)) return 'terminal'
+  const outside = outsideKind(a)
+  if (outside === 'port') return 'outsideport'
+  if (outside === 'process') return 'outsideproc'
+  if (outside === 'container') return 'container'
   if (isWorker(a)) return 'worker'
   if (isScheduled(a)) return 'schedule'
   if (a.kind === 'workflow.node' || a.kind === 'workflow.step') return 'step'
@@ -90,6 +98,9 @@ const KIND_WORDS: Record<RowKind, string> = {
   worker: 'Worker',
   ticket: 'Ticket',
   terminal: 'Terminal agent',
+  outsideport: 'Port',
+  outsideproc: 'Process',
+  container: 'Container',
   other: 'Activity',
 }
 
@@ -152,6 +163,10 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
   const base = (dot: DotTone, word: string, detail: string | null = null, opts: Partial<Status> = {}): Status => ({ dot, hollow: false, pulse: false, word, detail, ...opts })
   // A finished row says Finished (or Failed), whatever its kind: the live words below are for what lives.
   const ended = a.observed_state === 'completed' || a.observed_state === 'stopped' || a.observed_state === 'failed'
+  if (isOutside(a) && !ended) {
+    const o = outsideStatus(a, ctx.terminalWaits)
+    return base(o.tone, o.word, o.detail, { pulse: o.pulse })
+  }
   if (kind === 'terminal' && !ended) {
     const t = terminalStatus(a, ctx.terminalWaits)
     if (a.observed_state === 'unknown') return base('ghost', t.word, t.detail, { hollow: true })
@@ -213,7 +228,7 @@ export function disconnectedSince(a: Pick<ActivitySummary, 'last_seen_at'>, now:
 
 export interface StartedBy {
   /** A glyph name the view maps: an origin, the parent's kind, an eye or iii. */
-  glyph: OriginKey | 'ticket-key' | 'parent' | 'seen' | 'iii'
+  glyph: OriginKey | 'ticket-key' | 'parent' | 'seen' | 'iii' | 'docker'
   word: string
   narrow: string
   /** The starter ended: struck through. */
@@ -223,6 +238,8 @@ export interface StartedBy {
 /** The cell of a row: only a root shows its origin; children show their parent. */
 export function startedByCell(a: ActivitySummary, parent: ActivitySummary | null, rk: RowKind): StartedBy | null {
   if (rk === 'worker') return { glyph: 'iii', word: 'iii', narrow: 'by iii', ended: false }
+  const outside = outsideStartedBy(a)
+  if (outside) return { glyph: outside.glyph, word: outside.word, narrow: outside.narrow, ended: false }
   if (a.management === 'observed' && !isTerminalAgent(a.kind)) return { glyph: 'seen', word: 'Seen by iii', narrow: 'seen by iii', ended: false }
   if (rk === 'terminal') return { glyph: 'terminal', word: 'Terminal', narrow: 'by Terminal', ended: false }
   if (parent) {
@@ -246,7 +263,7 @@ export function startedByCell(a: ActivitySummary, parent: ActivitySummary | null
 
 // --- quick actions ----------------------------------------------------------------------
 
-export type QuickId = 'pause' | 'resume' | 'stop' | 'close' | 'restart' | 'run_now' | 'open_port' | 'open_pane' | 'open_ticket' | 'assign' | 'open_worker'
+export type QuickId = 'pause' | 'resume' | 'stop' | 'close' | 'restart' | 'run_now' | 'open_port' | 'open_pane' | 'open_ticket' | 'assign' | 'open_worker' | 'open_terminal'
 
 export interface QuickAction {
   id: QuickId
@@ -265,6 +282,7 @@ const QUICK_LABEL: Record<QuickId, string> = {
   open_ticket: 'Open ticket',
   assign: 'Assign to agent',
   open_worker: 'Open worker',
+  open_terminal: 'Open in terminal',
 }
 
 export function quickLabel(id: QuickId): string {
@@ -276,6 +294,7 @@ export function quickActions(a: ActivitySummary, rk: RowKind, opts: { noAgent: b
   const caps = rowActions(a)
   const q = (ids: QuickId[]): QuickAction[] => ids.map((id) => ({ id, label: QUICK_LABEL[id] }))
   const has = (c: string) => caps.includes(c)
+  if (isOutside(a)) return outsideActions(a).map((o) => ({ id: o.id as QuickId, label: o.id === 'stop' ? 'Stop' : o.label }))
   if (rk === 'terminal') return q(['open_pane', ...(has('stop') ? (['stop'] as QuickId[]) : [])])
   if (rk === 'ticket') return q(opts.noAgent ? ['open_ticket', 'assign'] : ['open_ticket'])
   if (a.management === 'observed') return []
@@ -316,6 +335,7 @@ export type MenuId =
   | 'open_pane'
   | 'open_ticket'
   | 'open_cloud'
+  | 'open_terminal'
 
 export interface MenuItem {
   id: MenuId
@@ -349,6 +369,7 @@ const MENU_LABEL: Record<MenuId, string> = {
   open_pane: 'Open pane',
   open_ticket: 'Open ticket',
   open_cloud: 'Open in iii cloud',
+  open_terminal: 'Open in terminal',
 }
 
 /** The ⋯ menu of a row (work-B §5.4 and empresa §1.9): what the kind offers, then Ask, Message and Open chat. */
@@ -356,6 +377,12 @@ export function menuItems(a: ActivitySummary, rk: RowKind, opts: { orphan: boole
   const caps = a.capabilities
   const m = (ids: MenuId[]): MenuItem[] => ids.map((id) => ({ id, label: MENU_LABEL[id] }))
   const out: MenuItem[] = []
+  if (isOutside(a)) {
+    out.push(...m(['details']))
+    for (const o of outsideActions(a)) out.push(...m([o.id === 'stop' ? 'stop' : o.id === 'restart' ? 'restart' : o.id === 'open_port' ? 'open_port' : 'open_terminal']))
+    if (a.kind === 'process.outside' || a.kind === 'process.listener') out.push(...m(['copy_command']))
+    return out
+  }
   if (rk === 'terminal') {
     out.push(...m(['open_pane', 'details']))
     for (const [cap, id] of [['pause', 'pause'], ['resume', 'resume'], ['stop', 'stop'], ['close', 'close']] as const) {
@@ -449,8 +476,8 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
     if (!b) buckets.set(key, (b = { rows: [], done: [] }))
     return b
   }
-  for (const a of active) if (!isWorker(a)) bucket(a.project_id ?? '').rows.push(a)
-  for (const a of completed) if (!isWorker(a)) bucket(a.project_id ?? '').done.push(a)
+  for (const a of active) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').rows.push(a)
+  for (const a of completed) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').done.push(a)
   const groups: ProjectGroup[] = []
   let other: ProjectGroup | null = null
   for (const [key, b] of buckets) {
@@ -648,7 +675,7 @@ export function heavyPanel(heavy: ActivitySummary[], projectName: (id: string | 
 
 export interface Filters {
   search: string
-  show: 'all' | 'needs'
+  show: 'all' | 'needs' | 'messages'
   project: string
   kind: KindFilter
   startedBy: 'all' | OriginKey
@@ -679,6 +706,7 @@ export function filterActive(rows: ActivitySummary[], f: Filters, ctx: FilterCon
     if (f.project !== 'all' && a.project_id !== f.project) return false
     if (f.kind !== 'all' && rowKindOf(a, a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null) !== f.kind) return false
     if (!matchesStartedBy(a, ctx.byId, f.startedBy)) return false
+    if (f.show === 'messages') return false
     if (f.show === 'needs' && a.attention_count === 0 && !ctx.flags.waits.has(a.id) && !ctx.flags.terminalWaits.has(a.id) && !ctx.flags.orphans.has(a.id)) return false
     if (!searchMatches(a, f.search, ctx.projectName(a.project_id))) return false
     return true
@@ -702,6 +730,7 @@ export function isFiltered(f: Filters): boolean {
 /** The empty state of a filter that hides everything. */
 export function noMatch(f: Filters, projectName: string | null): { title: string; description: string; action: string } {
   if (f.search.trim()) return { title: `Nothing matches “${f.search.trim()}”`, description: 'Search looks at names, commands, ports and projects.', action: 'Clear search' }
+  if (f.show === 'messages') return { title: 'No message waits for you', description: 'Messages people send you on Slack, email, WhatsApp or Telegram show up here.', action: 'Show all work' }
   if (f.show === 'needs' && f.project === 'all' && f.kind === 'all' && f.startedBy === 'all')
     return { title: 'Nothing needs you', description: 'Approvals, questions and orphans show up here when they happen.', action: 'Show all work' }
   const plural = kindPlural(f.kind)

@@ -63,7 +63,7 @@ import type { ActivitySummary, CloudConnection, Federation, FederationChange, Re
 type Sub = 'main' | 'accept' | 'budgets' | 'history'
 type Apply = (change: FederationChange) => Promise<string | null>
 
-const NEVER_LEAVES = ['Names and titles', 'Commands and arguments', 'URLs', 'Paths', 'Prompts', 'Code', 'Logs']
+const NEVER_LEAVES = ['Names and titles', 'Commands and arguments', 'URLs', 'Paths', 'Prompts', 'Code', 'Logs', "Senders' addresses and numbers"]
 const REQUEST_POLL_MS = 3000
 
 function Retry({ onClick }: { onClick: () => void }) {
@@ -255,6 +255,8 @@ function ReadableView({ view, f }: { view: SharedViewAnswer; f: Federation }) {
       </dd>
       <dt>Needs you</dt>
       <dd>{view.attention.length === 0 ? 'Nothing' : `${view.attention.length} ${view.attention.length === 1 ? 'item' : 'items'}`}</dd>
+      <dt>Messages</dt>
+      <dd>Who, text, context and brief, sealed for your browsers</dd>
       <dt>Grants</dt>
       <dd>{grantsLine(f)}</dd>
     </dl>
@@ -284,6 +286,7 @@ function LeavesDialog({ host, f, onClose }: { host: Host; f: Federation; onClose
         {live.error && !live.data && <StatusPanel variant="alert" role="alert" headline="Couldn't read it" detail={live.error} action={<Retry onClick={live.refresh} />} />}
         {live.data && mode === 'readable' && <ReadableView view={live.data} f={f} />}
         {live.data && mode === 'json' && <pre className="cp-sh-json">{JSON.stringify(live.data, null, 2)}</pre>}
+        <p className="cp-ui-meta">To prepare the brief, your agent's model reads the message and the project's context.</p>
         <div className="cp-sh-actions">
           <Button variant="secondary" onClick={onClose}>
             Close
