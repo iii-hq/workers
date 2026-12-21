@@ -153,9 +153,11 @@ def test_lock_readers(tmp_path: Path) -> None:
 
 # `feat/effects` only: `state` runs the iii alpha of iii fx. Remove this when
 # `state` moves back to the release pin.
+# `feat/effects` only: the fx workers run the iii alpha of iii fx. Remove this when
+# they move back to the release pin.
 ALPHA = {
     "0.28.0-alpha.1": {"state/Cargo.toml"},
-    "0.28.0-alpha.2": {"session-manager/Cargo.toml"},
+    "0.28.0-alpha.2": {"http/Cargo.toml", "session-manager/Cargo.toml"},
 }
 
 
