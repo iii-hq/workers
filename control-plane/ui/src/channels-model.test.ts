@@ -18,12 +18,11 @@ describe('ages and keys', () => {
     expect(activeKeys([{ id: 'a', label: 'a', created_at: 1, blocked_at: null }, { id: 'b', label: 'b', created_at: 1, blocked_at: 5 }]).map((k) => k.id)).toEqual(['a'])
   })
 
-  it('needs Accept work with Agent sessions before the switch works', () => {
-    expect(chatPanelState({ chat: true, accept_work: { enabled: false, kinds: ['agent.session'] } })).toBe('blocked_by_accept')
-    expect(chatPanelState({ chat: false, accept_work: { enabled: true, kinds: ['workflow.run'] } })).toBe('blocked_by_accept')
-    expect(chatPanelState({ chat: false, accept_work: { enabled: true, kinds: ['agent.session'] } })).toBe('off')
-    expect(chatPanelState({ chat: true, accept_work: { enabled: true, kinds: ['agent.session'] } })).toBe('on')
-    expect(chatPanelState({ accept_work: { enabled: true, kinds: ['agent.session'] } })).toBe('off')
+  it('turns the chat on and off by its own switch', () => {
+    // Its own switch: Accept work does not hold it.
+    expect(chatPanelState({ chat: true })).toBe('on')
+    expect(chatPanelState({ chat: false })).toBe('off')
+    expect(chatPanelState({})).toBe('off')
   })
 })
 

@@ -399,7 +399,7 @@ pub struct FederationSettings {
     pub remote_commands: String,
     #[serde(default)]
     pub accept_work: AcceptWorkSettings,
-    /// The chat from iii cloud (company view §3, D69): needs `accept_work` with `agent.session`.
+    /// The chat from iii cloud (company view §3): its own switch, apart from `accept_work`.
     #[serde(default)]
     pub chat: bool,
     #[serde(default)]

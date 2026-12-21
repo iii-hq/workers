@@ -434,7 +434,7 @@ pub struct FederationResponse {
     /// `off`, `respond` or `respond_and_control`.
     pub remote_commands: String,
     pub accept_work: AcceptWork,
-    /// The chat from iii cloud is on (needs `accept_work` with `agent.session`).
+    /// The chat from iii cloud is on.
     pub chat: bool,
     pub fleet_budgets: bool,
     pub history_sync: bool,
@@ -488,7 +488,7 @@ pub struct FederationSetRequest {
     pub accept_work: Option<AcceptWorkChange>,
     pub fleet_budgets: Option<bool>,
     pub history_sync: Option<bool>,
-    /// The chat from iii cloud; refused while `accept_work` lacks `agent.session`.
+    /// The chat from iii cloud, on or off by itself.
     pub chat: Option<bool>,
     /// Block or allow one browser's chat key.
     pub chat_key: Option<ChatKeyChange>,

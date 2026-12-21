@@ -413,9 +413,9 @@ fn early(reason: &str) -> (String, Outcome) {
     (String::new(), audited(refused(reason), None))
 }
 
-/// The chat has its own grant, which rides on the work of agent sessions (D69).
+/// The chat has its own grant, whatever Accept work says ("liberar tudo primeiro").
 fn chat_on(grants: &Grants) -> bool {
-    grants.chat && grants.accept_work_on && grants.accept_work.iter().any(|k| k == SESSION_KIND)
+    grants.chat
 }
 
 /// The `chat` kind of `remote::execute`: the checks of §3.7, in order.
@@ -900,7 +900,7 @@ async fn open(asked: &Asked<'_>) -> Done {
             message: text.to_owned(),
             title: None,
             agent: None,
-            by: authority(&asked.key.id, "accept_work"),
+            by: authority(&asked.key.id, "chat"),
             started_from: "cloud".into(),
             started_from_ref: Some(asked.msg_id.to_owned()),
         },
@@ -950,7 +950,7 @@ async fn send(asked: &Asked<'_>) -> Done {
         external_id: conversation.external_id,
         message_id: asked.msg_id.to_owned(),
         text: text.to_owned(),
-        by: authority(&asked.key.id, "accept_work"),
+        by: authority(&asked.key.id, "chat"),
     };
     let answer = ctx
         .iii

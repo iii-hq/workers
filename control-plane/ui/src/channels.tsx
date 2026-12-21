@@ -491,10 +491,9 @@ export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; fede
           <h3 className="cp-sh-h3">Chat from iii cloud</h3>
           <p className="cp-ui-meta">Browsers that can talk to this machine's agents</p>
         </div>
-        <Switch checked={state === 'on'} disabled={state === 'blocked_by_accept'} aria-label="Chat from iii cloud" onChange={(e) => void run({ chat: e.target.checked })} />
+        <Switch checked={state === 'on'} aria-label="Chat from iii cloud" onChange={(e) => void run({ chat: e.target.checked })} />
       </header>
-      {state === 'blocked_by_accept' && <p className="cp-ui-desc">Needs Accept work on, with Agent sessions.</p>}
-      {live.length === 0 && blocked.length === 0 && state !== 'blocked_by_accept' && (
+      {live.length === 0 && blocked.length === 0 && (
         <p className="cp-ui-desc">No browser has a key yet. The first chat from iii cloud makes one and shows it here.</p>
       )}
       {(live.length > 0 || blocked.length > 0) && (
