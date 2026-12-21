@@ -90,6 +90,11 @@
       "payload": { "path": "state/nope.js" }
     },
     {
+      "function": "state::watchers",
+      "name": "who reacts to a key",
+      "payload": { "scope": "fx", "key": "k1" }
+    },
+    {
       "function": "state::delete",
       "payload": { "scope": "fx", "key": "k2" }
     },
