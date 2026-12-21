@@ -960,11 +960,16 @@ async fn command(ctx: &Arc<Ctx>, machine_id: &str, data: Value) {
                     json!({ "status": "failed", "reason": "control_plane_unavailable" })
                 }
             };
-            let mut inner = ctx.fleet.inner();
-            inner.answered.push_back((id.clone(), answer.clone()));
-            while inner.answered.len() > ANSWERED_KEPT {
-                inner.answered.pop_front();
+            {
+                let mut inner = ctx.fleet.inner();
+                inner.answered.push_back((id.clone(), answer.clone()));
+                while inner.answered.len() > ANSWERED_KEPT {
+                    inner.answered.pop_front();
+                }
             }
+            // What it changed (an ask approved, work stopped) goes out in the
+            // view now, not at the next keepalive (D-41).
+            ctx.fleet.wake();
             answer
         }
     };
