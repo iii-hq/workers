@@ -20,13 +20,13 @@ use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use iii_sdk::fx::{Connect, Fx};
+use iii_sdk::fx::{Connect, Fx, Read};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio_postgres::config::SslMode;
 
 use crate::config::{DatabaseConfig, DriverKind, TlsMode};
-use crate::fx::{Mysql, SshServer};
+use crate::fx::{Mysql, SshServer, TlsCaCert, TlsClientCert, TlsClientKey};
 use crate::pool::tls::{ResolvedTls, make_mysql_ssl_opts, make_pg_connector};
 use crate::secrets::{SecretError, SecretValue, parse_ref};
 use crate::ssh::{SshSettings, SshTunnel, TunnelErrorKind};
@@ -182,7 +182,11 @@ impl Material {
         }
         let path = iii_worker_paths::resolve_path(text.trim());
         // Never echo the value: what looked like a path may be key material.
-        std::fs::read(&path).map(Some).map_err(|e| {
+        let read = std::fs::read(&path)
+            .fx::<Read<TlsCaCert>>()
+            .fx::<Read<TlsClientCert>>()
+            .fx::<Read<TlsClientKey>>();
+        read.map(Some).map_err(|e| {
             ConnectError::new(
                 Stage::Config,
                 format!("`{field}`: cannot read the file ({e})"),
