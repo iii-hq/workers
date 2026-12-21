@@ -283,6 +283,15 @@ def stub_console_ui(folder: Path) -> list[Path]:
     return made
 
 
+def stub_console_uis(root: Path, targets: list[str]) -> None:
+    """stub_console_ui for the targets and each worker of the repository: the
+    compose file of a check names them all, so the daemon can build any one."""
+    repository = (path.parent.name for path in root.glob("*/iii.worker.yaml"))
+    for name in sorted({*targets, *repository}):
+        for made in stub_console_ui(root / name):
+            print(f"stub for the Rust build (SKIP_UI_BUILD=1): {made}", file=sys.stderr)
+
+
 class Stack:
     """An engine and a bare compose daemon, each in its own process group."""
 
@@ -453,11 +462,9 @@ def main(argv: list[str] | None = None) -> int:
         Path(compose).write_text(fx_targets.compose(fx_targets.Tree.at("HEAD", root), root))
     title = f"## fx::check (sandbox={args.sandbox or 'auto'})"
     if any(mode == "full" for _, mode in work):
-        # A target may start a worker of this repository as a dependency (`state`):
-        # the daemon builds it too, so each typed worker gets its stand-ins.
-        for name in sorted({*(name for name, _ in work), *(path.parent.name for path in root.glob("*/iii.worker.yaml"))}):
-            for made in stub_console_ui(root / name):
-                print(f"stub for the Rust build (SKIP_UI_BUILD=1): {made}", file=sys.stderr)
+        # A target may start a worker of this repository as a dependency (`state`)
+        # or as a dependent (one that needs the target).
+        stub_console_uis(root, [name for name, _ in work])
 
     stack = None
     try:

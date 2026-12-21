@@ -327,8 +327,7 @@ def _run_check(args: argparse.Namespace, root: Path, path: str) -> tuple[bytes, 
     compose = work / "worker-compose.yaml"
     compose.write_text(fx_targets.compose(fx_targets.Tree.at("HEAD", root), root), encoding="utf-8")
     folder = root / path
-    for made in fx_check.stub_console_ui(folder):
-        print(f"stub for the Rust build (SKIP_UI_BUILD=1): {made}", file=sys.stderr)
+    fx_check.stub_console_uis(root, [path])
     stack = None
     try:
         if args.engine:
