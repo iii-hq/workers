@@ -335,10 +335,11 @@ impl ConnectionTracker {
         });
     }
 
-    /// At the limit, remove one finished connection (Closed first, else the
-    /// first opened of those in TIME-WAIT): a TIME-WAIT socket held a slot
-    /// for 10 s, so more than `max_connections` short connections in 10 s
-    /// got a RST for each new SYN.
+    /// At the limit, remove one finished connection (one whose proxy has
+    /// ended first, as a Closed one can still relay an upload; then Closed
+    /// first, then the first opened): a TIME-WAIT socket held a slot for
+    /// 10 s, so more than `max_connections` short connections in 10 s got a
+    /// RST for each new SYN.
     fn evict_finished(&mut self, sockets: &mut SocketSet<'_>) -> bool {
         let victim = self
             .connections
@@ -346,7 +347,8 @@ impl ConnectionTracker {
             .filter(|&(&handle, conn)| is_finished(sockets.get::<tcp::Socket>(handle), conn))
             .min_by_key(|&(&handle, conn)| {
                 let closed = sockets.get::<tcp::Socket>(handle).state() == tcp::State::Closed;
-                (!closed, conn.created_at)
+                let proxy_live = conn.proxy_spawned && !conn.from_proxy.is_closed();
+                (proxy_live, !closed, conn.created_at)
             })
             .map(|(&handle, _)| handle);
         let Some(handle) = victim else {
@@ -722,6 +724,23 @@ mod tests {
         assert_eq!(sockets.iter().count(), 0);
         // The proxy's `guest.closed()` wakes: the task ends.
         assert!(proxy_end.to_smoltcp.is_closed());
+    }
+
+    /// A Closed socket can still relay an upload (LastAck close): at the
+    /// limit, one whose proxy has ended goes first, even if opened later.
+    #[test]
+    fn at_the_limit_a_closed_socket_with_a_live_proxy_goes_last() {
+        let mut tracker = ConnectionTracker::new(Some(2));
+        let mut sockets = SocketSet::new(vec![]);
+        assert!(tracker.create_tcp_socket(addr(1000), dst_addr(80), &mut sockets));
+        assert!(tracker.create_tcp_socket(addr(1001), dst_addr(80), &mut sockets));
+        start_proxy(&mut tracker, addr(1000));
+        abort(&mut tracker, &mut sockets, addr(1000));
+        abort(&mut tracker, &mut sockets, addr(1001));
+
+        assert!(tracker.create_tcp_socket(addr(1002), dst_addr(80), &mut sockets));
+        assert!(tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+        assert!(!tracker.has_socket_for(&addr(1001), &dst_addr(80)));
     }
 
     #[test]

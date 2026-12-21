@@ -1760,6 +1760,13 @@ async fn same_port_syn_in_time_wait_then_a_linux_retry_after_one_second_connects
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
+    // On a slow runner A's proxy may outlive that second: wait for it.
+    let got = uploads
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the server saw attempt A end");
+    assert_eq!(got, b"upload-a", "attempt A's upload was cut short");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
     let syn = guest_b.retransmit_syn();
     shared.tx_ring.push(syn).unwrap();
     for _ in 0..5 {
@@ -1776,10 +1783,6 @@ async fn same_port_syn_in_time_wait_then_a_linux_retry_after_one_second_connects
         guest_b.established,
         "the 1 s retry of attempt B got no SYN-ACK"
     );
-    let got = uploads
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("the server saw attempt A end");
-    assert_eq!(got, b"upload-a", "attempt A's upload was cut short");
 }
 
 /// The socket that served a pair can be tracked under another key: a
