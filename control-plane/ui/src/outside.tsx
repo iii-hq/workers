@@ -4,7 +4,7 @@
  * grey and dashed, never an error.
  */
 
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, StatusPanel } from '@iii-dev/console-ui'
+import { Button, Popover, PopoverContent, PopoverTrigger, StatusPanel } from '@iii-dev/console-ui'
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { CircleDashed, LoaderCircle } from '@iii-workers/icons'
@@ -25,7 +25,7 @@ type Phase = { name: 'ask' } | { name: 'busy' } | { name: 'failed'; headline: st
  * "Stop Program name?": it says what stopping ends and frees, once. It informs and never blocks: Stop goes
  * straight through the control plane's own stop (preview, then execute), which ends the process by its identity.
  */
-export function StopOutsideDialog({ host, activity, onClose, onStopped }: { host: Host; activity: ActivitySummary; onClose: () => void; onStopped: () => void }) {
+export function StopOutsidePopover({ host, activity, anchor, onClose, onStopped }: { host: Host; activity: ActivitySummary; anchor: HTMLElement | null; onClose: () => void; onStopped: () => void }) {
   const [phase, setPhase] = useState<Phase>({ name: 'ask' })
   const [pid, setPid] = useState<number | null>(null)
   useEffect(() => {
@@ -62,11 +62,15 @@ export function StopOutsideDialog({ host, activity, onClose, onStopped }: { host
     }
   }
   const command = pid != null ? `kill ${pid}` : null
+  const box = anchor?.getBoundingClientRect()
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="cp-os-stop">
-        <DialogTitle>{q.headline}</DialogTitle>
-        <DialogDescription>{q.detail}</DialogDescription>
+    <Popover open onOpenChange={(open) => !open && onClose()}>
+      <PopoverTrigger
+        render={<span className="cp-os-anchor" aria-hidden="true" style={box ? { left: box.left, top: box.top, width: box.width, height: box.height } : undefined} />}
+      />
+      <PopoverContent align="end" className="cp-os-stop">
+        <p className="cp-os-q">{q.headline}</p>
+        <p className="cp-ui-meta cp-os-d">{q.detail}</p>
         {phase.name === 'failed' && (
           <StatusPanel
             variant="alert"
@@ -82,17 +86,17 @@ export function StopOutsideDialog({ host, activity, onClose, onStopped }: { host
             }
           />
         )}
-        <div className="cp-sh-actions">
-          <Button variant="ghost" onClick={onClose}>
+        <div className="cp-os-acts">
+          <Button size="sm" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={phase.name === 'busy'} onClick={() => void stop()}>
+          <Button size="sm" variant="primary" disabled={phase.name === 'busy'} onClick={() => void stop()}>
             {phase.name === 'busy' && <LoaderCircle size={16} className="iii-ui-spin" />}
             Stop
           </Button>
         </div>
-      </DialogContent>
-    </Dialog>
+      </PopoverContent>
+    </Popover>
   )
 }
 

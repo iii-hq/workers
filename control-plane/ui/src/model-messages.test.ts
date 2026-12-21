@@ -26,6 +26,8 @@ import {
   UNLINKED_NEEDS_YOU,
   waitingMessages,
   whereWords,
+  isAnswered,
+  settleUnlinked,
 } from './model-messages'
 import type { ActivitySummary, AttentionItem, ThreadAnswer } from './types'
 
@@ -228,5 +230,21 @@ describe('the context column', () => {
     expect(howWords({ by: 'ticket', ref: 'MOT-12' })).toBe('Linked by ticket MOT-12')
     expect(howWords({ by: 'agent' })).toBe("The agent's guess")
     expect(howWords(null)).toBeNull()
+  })
+})
+
+describe('Q13 (a): nothing unlinked counts', () => {
+  const item = (id: string, project: string | null, kind = 'message') => ({ id, kind, project_id: project, activity_id: `T${id}` }) as never
+  const act = (id: string, project: string | null, kind = 'message.thread') => ({ id, kind, project_id: project }) as never
+  it('drops an unlinked thread from the rows and the counts, and keeps the rest', () => {
+    const out = settleUnlinked({ active: [act('T1', 'pa'), act('T2', null), act('w', null, 'agent.session')], attention: [item('1', 'pa'), item('2', null), item('3', null, 'approval')], openAttention: 3 })
+    expect(out.active.map((a: { id: string }) => a.id)).toEqual(['T1', 'w'])
+    expect(out.attention.map((i: { id: string }) => i.id)).toEqual(['1', '3'])
+    expect(out.openAttention).toBe(2)
+  })
+  it('asks for an answer while the person waits and for a follow-up after', () => {
+    expect(isAnswered([{ role: 'contact' }])).toBe(false)
+    expect(isAnswered([{ role: 'contact' }, { role: 'person' }])).toBe(true)
+    expect(isAnswered([{ role: 'person' }, { role: 'contact' }])).toBe(false)
   })
 })

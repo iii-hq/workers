@@ -46,7 +46,7 @@ import {
   User,
   X,
 } from '@iii-workers/icons'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { respond } from './api'
 import { outsideParts, outsideTitle, type OutsideParts, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
 import { isTicket, ticketHasNoAgent, ticketKey, ticketTitle } from './company'
@@ -91,7 +91,7 @@ export interface WorkHandlers extends NeedsHandlers {
   onOpenTicket: (ticket: ActivitySummary) => void
   onOpenPort?: (port: number) => void
   /** Stop something outside iii: asks once, then stops it. */
-  onStopOutside?: (activity: ActivitySummary) => void
+  onStopOutside?: (activity: ActivitySummary, anchor: HTMLElement | null) => void
   /** `open` on an agent outside tmux that can be opened. */
   onOpenTerminal?: (activity: ActivitySummary) => void
   /** Adopt an observed activity; without it the preview of `adopt` opens. */
@@ -250,9 +250,9 @@ function previewFor(a: ActivitySummary, action: string): PreviewRequest {
   return { action, target: { activity_id: a.id }, title: a.name }
 }
 
-function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx) {
+function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLElement | null = null) {
   const h = ctx.handlers
-  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a)
+  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a, anchor)
   switch (id) {
     case 'open_terminal':
       return h.onOpenTerminal?.(a)
@@ -280,9 +280,9 @@ function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx) {
   }
 }
 
-function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx) {
+function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLElement | null = null) {
   const h = ctx.handlers
-  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a)
+  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a, anchor)
   switch (id) {
     case 'open_terminal':
       return h.onOpenTerminal?.(a)
@@ -329,10 +329,11 @@ function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx) {
 
 function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx }) {
   const items = menuItems(a, rk, { orphan: ctx.flags.orphans.has(a.id), fromCloud: fromCloud(a), noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all) })
+  const trigger = useRef<HTMLButtonElement>(null)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconButton label="More actions" size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
+        <IconButton ref={trigger} label="More actions" size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
           <Ellipsis size={16} />
         </IconButton>
       </DropdownMenuTrigger>
@@ -340,7 +341,7 @@ function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx
         {items.map((m, i) => (
           <span key={`${m.id}-${i}`}>
             {m.separatorBefore && <DropdownMenuSeparator />}
-            <DropdownMenuItem disabled={m.disabled} onSelect={() => !m.note && runMenu(m.id, a, ctx)}>
+            <DropdownMenuItem disabled={m.disabled} onSelect={() => !m.note && runMenu(m.id, a, ctx, trigger.current)}>
               {m.note ? (
                 <span className="cp-ui-faint cp-wk-note-line">
                   <Eye size={16} /> {m.label}
@@ -475,7 +476,7 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
         quick.map((q) => {
           const QI = QUICK_ICON[q.id]
           return (
-            <IconButton key={q.id} label={q.label} size="sm" variant="ghost" onClick={() => runQuick(q.id, a, ctx)}>
+            <IconButton key={q.id} label={q.label} size="sm" variant="ghost" onClick={(e) => runQuick(q.id, a, ctx, e.currentTarget)}>
               <QI size={16} />
             </IconButton>
           )

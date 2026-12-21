@@ -171,7 +171,7 @@ export interface DetailHandlers {
   /** The name of an activity this Console already loaded (names the schedule an origin points at). */
   nameOf?: (id: string) => string | null
   /** Stop something outside iii: asks once. */
-  onStopOutside?: (activity: ActivitySummary) => void
+  onStopOutside?: (activity: ActivitySummary, anchor: HTMLElement | null) => void
   /** `open` on an agent outside tmux. */
   onOpenTerminal?: (activity: ActivitySummary) => void
 }
@@ -257,21 +257,23 @@ function DetailBody({
   const parent = parentStep ? { kind: parentStep.kind, name: parentStep.name } : null
   const port = activity.ports?.[0] ?? null
   const ticket = ticketOf(lens)
-  const link = originAction(origin, ticket?.key)
-  const chip = originChip(activity.started_from)
+  // What runs outside iii has no origin to open and no "From" chip: the chips already say Outside iii or Docker.
+  const outsideRow = detailMood(activity) === 'outside' || detailMood(activity) === 'outside_ended'
+  const link = outsideRow ? null : originAction(origin, ticket?.key)
+  const chip = outsideRow ? null : originChip(activity.started_from)
   const impact = impactCounts(explain)
   const nextRunWord = mastNextRun(activity, Date.now())
   // An origin that points at a schedule of this Console is named by that schedule.
   const scheduleId = ownActivityId(origin?.link, PAGE_ID)
   const originName = scheduleId ? (handlers.nameOf?.(scheduleId) ?? null) : null
-  const sentence = outside ? outsideSentence(activity, Date.now()) : lensSentence(activity, lens, parent, port)
+  const sentence = outside ? outsideSentence(activity, formatRelative(activity.started_at ?? Number.NaN)) : lensSentence(activity, lens, parent, port)
   const agoFinished = formatRelative(activity.finished_at ?? activity.last_seen_at ?? Number.NaN)
   const messageCopy = messageBoxCopy(activity)
   const outsidePanel = outside ? outsideDetailPanel(activity) : null
   return (
     <div className="cp-ui-dt-body">
       <div className="cp-ui-hrow cp-ui-mast">
-        <ToneDot activity={activity} />
+        {outside ? <StatusDot tone={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).tone} pulse={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).pulse} /> : <ToneDot activity={activity} />}
         <span className="cp-ui-dt-word">{outside ? outsideStatus(activity as ActivitySummary, activity.attention_count > 0).word : mastWord(activity)}</span>
         {outside && outsideStatus(activity as ActivitySummary, false).detail && <span className="cp-ui-meta">{`· ${outsideStatus(activity as ActivitySummary, false).detail}`}</span>}
         {nextRunWord ? (
@@ -418,8 +420,8 @@ function DetailFooter({
             key={o.id}
             size={size}
             variant={i === 0 && o.id !== 'stop' ? 'secondary' : 'ghost'}
-            onClick={() => {
-              if (o.id === 'stop') handlers.onStopOutside?.(activity as ActivitySummary)
+            onClick={(e) => {
+              if (o.id === 'stop') handlers.onStopOutside?.(activity as ActivitySummary, e.currentTarget)
               else if (o.id === 'open_terminal') handlers.onOpenTerminal?.(activity as ActivitySummary)
               else if (o.id === 'open_port' && port != null) window.open(`http://localhost:${port}`, '_blank', 'noopener')
               else onPreview({ action: o.id, target: { activity_id: activity.id }, title: activity.name })

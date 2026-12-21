@@ -429,12 +429,12 @@ export function outsideDetailPanel(activity: Pick<ActivityDetail, 'kind' | 'attr
   }
 }
 
-/** The sentence under the lens for something outside iii. */
-export function outsideSentence(activity: Pick<ActivityDetail, 'kind' | 'attributes' | 'started_at'> & { name: string }, now: number): string {
+/** The sentence under the lens for something outside iii. `ago` is how long it ran ("20 min"), or "" when unknown. */
+export function outsideSentence(activity: Pick<ActivityDetail, 'kind' | 'attributes' | 'started_at'> & { name: string }, ago: string): string {
   const kind = outsideKind(activity as never)
   const cwd = typeof activity.attributes?.cwd === 'string' ? activity.attributes.cwd : null
-  const ago = activity.started_at != null ? `, started ${Math.max(0, Math.round((now - activity.started_at) / 3600000))} h ago` : ''
+  const since = ago ? `, started ${ago} ago` : ''
   if (kind === 'agent') return `Found by its process: ${outsideTitle(activity as never).title}${cwd ? ` in ${cwd}` : ''}. iii didn't start it.`
-  if (kind === 'container') return `Container ${activity.name}${ago}. Docker started it, not iii.`
-  return `${outsideTitle(activity as never).title}${ago}. iii didn't start it.`
+  if (kind === 'container') return `Container ${activity.name}${since}. Docker started it, not iii.`
+  return `${outsideTitle(activity as never).title}${since}. iii didn't start it.`
 }

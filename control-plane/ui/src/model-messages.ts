@@ -334,6 +334,12 @@ export function canSend(state: BoxState, text: string, sending: boolean): boolea
   return (state === 'writing' || state === 'draft_ready') && text.trim() !== '' && !sending
 }
 
+/** True once the thread's last word is ours: the item closed, so the box asks for a follow-up. */
+export function isAnswered(messages: readonly { role: string }[]): boolean {
+  const last = messages[messages.length - 1]
+  return last != null && last.role !== 'contact'
+}
+
 export function placeholder(hasAnswered: boolean): string {
   return hasAnswered ? 'Write a follow-up…' : 'Write your answer…'
 }
@@ -449,4 +455,21 @@ export function initialOf(name: string): string {
 export function ticketColumnWord(status: string): string {
   const clean = status.replace(/[_-]+/g, ' ').trim()
   return clean ? clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase() : ''
+}
+
+/**
+ * Q13 (a): a thread no project holds is not waiting. Nothing about it may count: it leaves the attention list and the
+ * active rows (the "Other messages" fold keeps it, from the raw items), so no panel, tile, strip or briefing sees it.
+ */
+export function settleUnlinked<T extends { active: ActivitySummary[]; attention: AttentionItem[]; openAttention: number }>(snap: T): T {
+  if (UNLINKED_NEEDS_YOU) return snap
+  const aside = (i: AttentionItem) => isMessageItem(i) && !i.project_id
+  const dropped = snap.attention.filter(aside)
+  if (dropped.length === 0 && !snap.active.some((a) => a.kind === 'message.thread' && !a.project_id)) return snap
+  return {
+    ...snap,
+    active: snap.active.filter((a) => !(a.kind === 'message.thread' && !a.project_id)),
+    attention: snap.attention.filter((i) => !aside(i)),
+    openAttention: snap.openAttention ? Math.max(0, snap.openAttention - dropped.length) : 0,
+  }
 }

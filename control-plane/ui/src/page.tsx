@@ -31,8 +31,8 @@ import { useMarkSeen } from './live-company'
 import { useMachine, useRead, useWork } from './live'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
-import { channelDown, type GroupBy, isMessageItem, splitMessages, threadIdOf } from './model-messages'
-import { openInTerminal, StopOutsideDialog } from './outside'
+import { channelDown, settleUnlinked, type GroupBy, isMessageItem, splitMessages, threadIdOf } from './model-messages'
+import { openInTerminal, StopOutsidePopover } from './outside'
 import { useIsPhone, useWidth } from './media'
 import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
 import { NewWorkDialog, StartedPanel, type StartedInfo } from './newwork'
@@ -83,7 +83,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [reviewKey, setReviewKey] = useState<AttentionItem | null>(null)
   const [message, setMessage] = useState<{ threadId: string; draft: boolean; key: number } | null>(null)
   const [groupBy, setGroupBy] = useState<GroupBy>('person')
-  const [stopping, setStopping] = useState<ActivitySummary | null>(null)
+  const [stopping, setStopping] = useState<{ activity: ActivitySummary; anchor: HTMLElement | null } | null>(null)
+  const askStop = useCallback((activity: ActivitySummary, anchor: HTMLElement | null) => setStopping({ activity, anchor }), [])
   const [outsideNote, setOutsideNote] = useState<{ headline: string; detail: string } | null>(null)
   const segRow = useRef<HTMLDivElement>(null)
   const { ref: paneRef, width } = useWidth()
@@ -105,7 +106,9 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     if (context?.new_work) setNewWork({ mode: context.new_work.mode, ticket: null, context: context.new_work })
   }, [context, pane.panelContext?.id, setView])
 
-  const snapshot = work.data
+  const raw = work.data
+  // Q13 (a): what no project holds stays out of every count; the Other messages fold reads `raw`.
+  const snapshot = useMemo(() => (raw ? settleUnlinked(raw) : raw), [raw])
   const active = snapshot?.active ?? []
   const load = {
     loaded: snapshot != null,
@@ -232,11 +235,15 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenPane: openPane,
     onReviewKey: setReviewKey,
     viaCloud: () => false,
-    onStopOutside: setStopping,
+    onStopOutside: askStop,
     onOpenTerminal: (a) => {
       setOutsideNote(null)
       void openInTerminal(host, a).then((r) => {
-        if (r.ok) host.panels?.openScreen?.({ screen: 'ext:claude-code', relativeTo: `ext:${PAGE_ID}` })
+        if (r.ok) {
+          // The Claude Code page takes no request to open a given session, so it opens beside this one and the person picks it there.
+          host.panels?.openScreen?.({ screen: 'ext:claude-code', relativeTo: `ext:${PAGE_ID}` })
+          setOutsideNote({ headline: 'Claude Code is open beside this page', detail: 'Pick this session in its list to continue it there.' })
+        }
         else setOutsideNote({ headline: r.headline, detail: r.detail })
       })
     },
@@ -256,7 +263,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenChannel: (row) => openChannel(snapshot?.attention.find((i) => i.id === row.itemId)?.activity_id ?? null),
     channelDown: (channel) => channelDown(channelRows.data, channel),
   }
-  const messageRows = useMessageRows(host, snapshot?.attention ?? [], active, projectName)
+  const messageRows = useMessageRows(host, raw?.attention ?? [], raw?.active ?? [], projectName)
 
   // The commands of the palette.
   useEffect(() => {
@@ -389,7 +396,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         onOpenChat={openChatOf}
         onOpenLink={openLink}
         nameOf={nameOf}
-        onStopOutside={setStopping}
+        onStopOutside={askStop}
         onOpenTerminal={handlers.onOpenTerminal}
       />
     ) : null
@@ -409,7 +416,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     )
     const panel = request ? preview : detail
     if (message) {
-      const open = snapshot.attention.find((i) => isMessageItem(i) && threadIdOf(i) === message.threadId)
+      const open = (raw ?? snapshot).attention.find((i) => isMessageItem(i) && threadIdOf(i) === message.threadId)
       body = (
         <MessageScreen
           host={host}
@@ -626,7 +633,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         />
       )}
       {!drillIn && newWorkView}
-      {stopping && <StopOutsideDialog host={host} activity={stopping} onClose={() => setStopping(null)} onStopped={work.refresh} />}
+      {stopping && <StopOutsidePopover host={host} activity={stopping.activity} anchor={stopping.anchor} onClose={() => setStopping(null)} onStopped={work.refresh} />}
       {reviewKey && (
         <ReviewKeyDialog
           fingerprint={reviewKey.description ?? ''}

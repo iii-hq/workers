@@ -47,6 +47,7 @@ import {
   initialOf,
   isMessageChannel,
   lineText,
+  isAnswered,
   placeholder,
   refusalCode,
   refusalWords,
@@ -113,7 +114,9 @@ function Thread({ t, now, pendingAgent }: { t: ThreadAnswer; now: number; pendin
   const list = bubbles(t.messages, t.item_id != null)
   const event = answerEvent(t.messages, channel, t.item_id != null)
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [t.messages.length, pendingAgent])
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' })
+  }, [t.messages.length, pendingAgent])
   const waitsFrom = list.find((b) => b.waiting)
   return (
     <div className="cp-ms-msgs" role="log" aria-label="The conversation">
@@ -196,7 +199,7 @@ function AnswerBox({
   const channel = isMessageChannel(t.channel) ? t.channel : null
   const channelName = channel ? channelWord(channel) : 'the channel'
   const line = sendsAsLine(channel, t.reply_as, whereWords(channel, t.where), who)
-  const answered = t.messages.some((m) => m.role !== 'contact')
+  const answered = isAnswered(t.messages)
   const bar = state === 'agent_answering' || state === 'answered_by_agent' ? agentBar(state, who, channel) : null
   const ok = canSend(state, text, sending)
   const words = refusal?.code ? refusalWords(refusal.code, channel) : null

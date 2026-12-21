@@ -43,6 +43,7 @@ import {
   messageRow,
   moreMessagesLine,
   type PersonRow,
+  UNLINKED_NEEDS_YOU,
   refusalCode,
   refusalWords,
   threadIdOf,
@@ -239,7 +240,8 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
   }
   const age = minutesWord(row.at, now)
   const channelName = row.channel ? channelWord(row.channel) : 'the channel'
-  const waitingNow = phase === 'rest' || phase === 'busy'
+  // An unlinked message does not count as waiting (Q13 a), so it carries no waits dot.
+  const waitingNow = (phase === 'rest' || phase === 'busy') && (UNLINKED_NEEDS_YOU || row.project != null)
   const projectChip = (
     <ProjectPicker
       projects={handlers.projects}
