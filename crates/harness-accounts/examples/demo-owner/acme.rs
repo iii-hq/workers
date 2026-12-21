@@ -191,7 +191,10 @@ impl Harness for Acme {
             if !renew {
                 return Err(Refusal::busy("This account is signing in: try again."));
             }
-            let _ = std::fs::remove_file(ran_out);
+            let renewed = std::fs::remove_file(ran_out);
+            if renewed.is_err_and(|error| error.kind() != ErrorKind::NotFound) {
+                return Err(Refusal::new("failed", "A new token could not be kept."));
+            }
         }
         match self.identity(place).await.held {
             Held::SignIn => Ok(CredentialResponse {

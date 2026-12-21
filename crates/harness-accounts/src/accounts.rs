@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::sync::{OwnedMutexGuard, RwLock, Semaphore, broadcast, oneshot, watch};
+use tokio::sync::{
+    OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore, broadcast, oneshot, watch,
+};
+use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at};
 
 use crate::harness::{Harness, Held, Identity, Place, Spec};
@@ -105,9 +108,9 @@ pub(crate) struct Inner<H> {
     /// waits for them.
     pub starts: RwLock<()>,
     pub closing: watch::Sender<bool>,
-    pub tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    pub tasks: Mutex<Vec<JoinHandle<()>>>,
     /// What the adapter does to accounts now ([`Self::act`]).
-    pub acts: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    pub acts: Mutex<Vec<JoinHandle<()>>>,
     gates: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     swept: Mutex<Option<Instant>>,
     /// Who each account was when that could be told last.
@@ -253,11 +256,11 @@ impl<H: Harness> Accounts<H> {
         let read = |entry: Entry| {
             let (inner, turns, id) = (inner.clone(), turns.clone(), entry.id.clone());
             let reading = tokio::spawn(async move {
-                let _turn = turns.acquire().await;
+                let turn = turns.acquire_owned().await.ok();
                 let place = inner.place_of(&id);
                 match inner.identity(&place).await.held {
                     Held::Nothing => None,
-                    _ => inner.usage(&place, refresh).await,
+                    _ => inner.usage(&place, refresh, turn).await,
                 }
             });
             (entry.id, reading)
@@ -482,9 +485,11 @@ impl<H: Harness> Accounts<H> {
     }
 
     /// Do something to what the CLI keeps of `account` while nothing else
-    /// can: no sign-in, no removal, on any engine of this computer. `doing`
-    /// names it for a person ("renewing its sign-in"). Like a sign-out it goes
-    /// on when nobody waits any more, and is given up when it hangs.
+    /// can: no sign-in, no removal, on any engine of this computer; on this
+    /// one alone for a family of one account, which has nothing to hold over
+    /// several. `doing` names it for a person ("renewing its sign-in"). Like a
+    /// sign-out it goes on when nobody waits any more, and is given up when it
+    /// hangs.
     pub async fn with_account<T: Send + 'static>(
         &self,
         account: &str,
@@ -629,11 +634,21 @@ fn held_elsewhere(refusal: Refusal) -> Refusal {
     }
 }
 
+/// A question nobody waits for any more is not asked on.
+struct Asked<T>(JoinHandle<T>);
+
+impl<T> Drop for Asked<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 impl<H: Harness> Inner<H> {
     // ── asking the adapter ──
 
     /// What the adapter answers to a question, on a task of its own: one that
-    /// hangs or panics is `None` after `limit`, and holds up nobody else.
+    /// hangs or panics is `None` after `limit`, and holds up nobody else. It
+    /// ends with whoever asks.
     pub async fn ask<T, F>(
         self: &Arc<Self>,
         limit: Duration,
@@ -643,11 +658,10 @@ impl<H: Harness> Inner<H> {
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let mut asked = tokio::spawn(ask(self.clone()));
-        if let Ok(answer) = timeout(limit, &mut asked).await {
+        let mut asked = Asked(tokio::spawn(ask(self.clone())));
+        if let Ok(answer) = timeout(limit, &mut asked.0).await {
             return answer.ok();
         }
-        asked.abort();
         tracing::warn!(family = self.spec.id, "the adapter did not answer in time");
         None
     }
@@ -1111,7 +1125,7 @@ impl<H: Harness> Inner<H> {
         }
         let usage = match identity.held {
             Held::Nothing => None,
-            _ => self.usage(&place, false).await,
+            _ => self.usage(&place, false, None).await,
         };
         let state = account_state(&identity, usage.as_ref(), now_ms());
         Account {
@@ -1134,8 +1148,14 @@ impl<H: Harness> Inner<H> {
     }
 
     /// The account's usage, read again when the last reading is old. One
-    /// that takes long goes on, and the reading before it is answered.
-    async fn usage(self: &Arc<Self>, place: &Place, refresh: bool) -> Option<AccountUsage> {
+    /// that takes long goes on, and the reading before it is answered; its
+    /// `turn` is over only when it is.
+    async fn usage(
+        self: &Arc<Self>,
+        place: &Place,
+        refresh: bool,
+        turn: Option<OwnedSemaphorePermit>,
+    ) -> Option<AccountUsage> {
         let every = self.spec.usage_every?;
         let old = if refresh {
             every.min(REFRESH_EVERY)
@@ -1149,6 +1169,7 @@ impl<H: Harness> Inner<H> {
         let read = {
             let (inner, place, reading) = (self.clone(), place.clone(), reading.clone());
             tokio::spawn(async move {
+                let _turn = turn;
                 let mut at = reading.at.lock().await;
                 if at.is_none_or(|at| at.elapsed() >= old) {
                     let usage = timeout(READING, inner.harness.usage(&place)).await;

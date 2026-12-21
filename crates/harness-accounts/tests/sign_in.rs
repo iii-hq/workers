@@ -1683,6 +1683,12 @@ async fn a_cli_without_a_terminal_goes_with_its_whole_group() {
     let (cli, pids) = stubborn().await;
     drop(cli);
     all_gone(&pids).await;
+    // Its leader goes as it should, and leaves a helper.
+    let leaves = "sleep 600 >/dev/null & echo $!; read -r line";
+    let mut cli = script(leaves).pipe().unwrap();
+    let helper = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    cli.stop(SOON).await;
+    all_gone(&[helper]).await;
 }
 
 #[tokio::test]
@@ -1700,10 +1706,11 @@ async fn a_line_without_an_end_ends_who_says_it() {
     assert_eq!(cli.hear().await.unwrap(), None);
     assert_eq!(cli.say("more").await.unwrap_err().code, "failed");
 
-    let endless = script(&format!(
-        "echo $$; {}; echo; exec sleep 600",
+    let endless = format!(
+        "trap '' PIPE; echo $$; {}; echo; exec sleep 600",
         long(5_000_000)
-    ));
+    );
+    let endless = script(&endless);
     let mut cli = endless.pipe().unwrap();
     let pid = cli.hear().await.unwrap().unwrap().parse().unwrap();
     assert_eq!(cli.hear().await.unwrap_err().code, "failed");
@@ -1716,9 +1723,11 @@ async fn who_takes_no_line_is_not_waited_for_without_end() {
     let mut cli = script("echo $$; exec sleep 600").pipe().unwrap();
     let pid = cli.hear().await.unwrap().unwrap().parse().unwrap();
     tokio::time::pause();
+    let began = tokio::time::Instant::now();
     // More than a pipe holds.
     let refusal = cli.say(&"x".repeat(1_000_000)).await.unwrap_err();
     assert_eq!(refusal.code, "failed");
+    assert!(began.elapsed() < SOON);
     tokio::time::resume();
     all_gone(&[pid]).await;
 }
@@ -2095,9 +2104,9 @@ async fn usages_are_read_a_few_at_once_and_not_waited_for_without_end() {
         let auth = r#"{"email":"ana@studio.example"}"#;
         std::fs::write(folder.join("auth.json"), auth).unwrap();
     }
-    let read = || async {
+    let read = async |refresh| {
         let request = UsageReadRequest {
-            refresh: Some(true),
+            refresh: Some(refresh),
             ..UsageReadRequest::default()
         };
         let read = accounts.usage_read(request).await.unwrap();
@@ -2112,15 +2121,78 @@ async fn usages_are_read_a_few_at_once_and_not_waited_for_without_end() {
     let every: Vec<_> = std::iter::once(None)
         .chain((0..6).map(|n| Some(f64::from(n))))
         .collect();
-    assert_eq!(read().await, every);
+    assert_eq!(read(true).await, every);
     // Now none of them answers: the one before is told, in the time of one.
+    // One that nobody waits for any more is still read, and keeps its turn.
     let stuck = &accounts.harness().stuck;
     stuck.store(true, Ordering::SeqCst);
     accounts.harness().asked.store(0, Ordering::SeqCst);
     let began = Instant::now();
-    assert_eq!(read().await, every);
+    assert_eq!(read(false).await, every);
     assert!(began.elapsed() < SOON);
     assert_eq!(accounts.harness().asked.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_question_nobody_waits_for_is_not_asked_on() {
+    let root = tempfile::tempdir().unwrap();
+    let odd = Odd {
+        hangs: Some(DEFAULT),
+        ..Odd::from(acme_in(root.path()))
+    };
+    let asking = Arc::downgrade(&odd.asking);
+    let clocks = Clocks {
+        act: Duration::from_millis(200),
+        // Longer than this test.
+        answer: Duration::from_secs(600),
+        ..clocks()
+    };
+    let accounts = Accounts::with_clocks(odd, clocks);
+    let read = accounts.usage_read(UsageReadRequest::default());
+    let read = tokio::time::timeout(SOON, read).await.expect("no end");
+    assert!(read.unwrap().harnesses[0].accounts[0].usage.is_none());
+    let until = Instant::now() + SOON;
+    while asking.strong_count() > 1 {
+        assert!(Instant::now() < until, "it is still asked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_start_that_failed_late_takes_no_sign_in_away() {
+    let signed_in = r#"{"email":"ana@studio.example"}"#;
+    // Nobody can tell whose the second one is.
+    for early in [Some(signed_in), Some("{"), None] {
+        let root = tempfile::tempdir().unwrap();
+        let odd = Odd {
+            early,
+            ..Odd::from(acme_in(root.path()))
+        };
+        let accounts = Accounts::with_clocks(odd, clocks());
+        // What its CLI runs as can't be written down.
+        let folder = root.path().join("accounts");
+        std::fs::create_dir_all(folder.join("studio.running.part")).unwrap();
+        let start = SignInStartRequest {
+            name: Some("Studio".into()),
+            ..request(Shape::DeviceCode)
+        };
+        assert_eq!(refused(accounts.start(start).await).code, "failed");
+        // Also once somebody looks at the accounts.
+        for _ in 0..2 {
+            let auth = std::fs::read_to_string(folder.join("studio/auth.json")).ok();
+            assert_eq!(auth.as_deref(), early);
+            assert_eq!(folder.join("studio").exists(), early.is_some(), "{early:?}");
+            let stays = if early.is_some() {
+                &[DEFAULT, "studio"][..]
+            } else {
+                &[DEFAULT]
+            };
+            assert_eq!(ids(&accounts).await, stays);
+        }
+        // Kept for good, it is no sign-in's any more.
+        let made = std::fs::read_to_string(folder.join("provisional.json")).unwrap();
+        assert_eq!(made.contains("studio"), early == Some("{"), "{made}");
+    }
 }
 
 #[tokio::test]
@@ -2309,6 +2381,10 @@ struct Odd {
     notes: bool,
     /// Its CLI keeps no sign-in, whatever it says.
     loses: AtomicBool,
+    /// What its CLI left in `auth.json` before anything else went wrong.
+    early: Option<&'static str>,
+    /// One more for each question that hangs.
+    asking: Arc<()>,
     /// Its first command says that it is asked for, then waits to go on.
     held_up: Mutex<Option<HeldUp>>,
     usage_every: Option<Duration>,
@@ -2337,6 +2413,8 @@ impl From<Acme> for Odd {
             read: AtomicUsize::new(0),
             notes: false,
             loses: AtomicBool::new(false),
+            early: None,
+            asking: Arc::default(),
             held_up: Mutex::default(),
             usage_every: None,
             stuck: AtomicBool::new(false),
@@ -2348,6 +2426,7 @@ impl From<Acme> for Odd {
 impl Odd {
     async fn answer(&self, place: &Place) {
         if self.hangs == Some(place.account.as_str()) {
+            let _asking = self.asking.clone();
             std::future::pending::<()>().await;
         }
     }
@@ -2425,6 +2504,9 @@ impl Harness for Odd {
         if let Some((began, waits)) = self.held_up.lock().unwrap().take() {
             began.send(()).unwrap();
             waits.recv().unwrap();
+        }
+        if let (Some(auth), Some(folder)) = (self.early, &place.folder) {
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
         }
         let mut command = self.acme.command(place, shape, email)?;
         command.keyring = self.keyring;

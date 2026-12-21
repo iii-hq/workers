@@ -111,6 +111,34 @@ pub(crate) fn signal(group: libc::pid_t, signal: libc::c_int) {
     unsafe { libc::kill(-group, signal) };
 }
 
+/// Whether the group's leader, a child of ours, ended. What is left of the
+/// group is ended with it, before anybody reaps the leader: until then its
+/// number can't be another group's.
+#[cfg(unix)]
+pub(crate) fn ended(leader: libc::pid_t) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let without_reaping = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: the buffer is one `siginfo_t` and outlives the call.
+    let asked = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            leader as libc::id_t,
+            info.as_mut_ptr(),
+            without_reaping,
+        )
+    };
+    if asked != 0 {
+        // Reaped already, by somebody else.
+        return true;
+    }
+    // SAFETY: filled, or as it was: zero, while it runs.
+    if unsafe { info.assume_init().si_pid() } == 0 {
+        return false;
+    }
+    signal(leader, libc::SIGKILL);
+    true
+}
+
 /// Whether the group has a process left that runs. A dead one nobody reaped
 /// is none: in a container without an init they stay.
 #[cfg(unix)]

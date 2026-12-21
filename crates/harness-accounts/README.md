@@ -170,8 +170,9 @@ came after the person's last value.
   may write the same files, on any engine. Then it answers the token that is
   there while that works, and else `busy`.
 - `Accounts::with_account` does something to what the CLI keeps of an account
-  while no sign-in and no removal can, on any engine of this computer. It goes
-  on to its end like a sign-out: whoever asked is told `busy` after 20 s.
+  while no sign-in and no removal can, on any engine of this computer (on this
+  one alone, for a family of one account). It goes on to its end like a
+  sign-out: whoever asked is told `busy` after 20 s.
 - `Command::pipe` runs a CLI without a terminal, spoken to in lines, for one
   with a protocol for programs (`codex app-server`). It has a sign-in's
   environment and a process group that goes with it. One that says a line of
@@ -248,9 +249,10 @@ came after the person's last value.
 - One family per prefix.
 - A sign-in that is done is known by its `client_ref` for 60 s and only to the
   engine that ran it: on another one the same start makes a second account.
-- A family of one account keeps no files of its own, so two engines on one
-  computer can each start its sign-in, and `Harness::credential` may be told to
-  renew a token while the other one signs in.
+- A family of one account keeps no files of its own, so nothing is held over two
+  engines on one computer: each can start its sign-in, and `Harness::credential`
+  may be told to renew a token, or `Accounts::with_account` act, while the other
+  one signs in. An adapter that must not do that finds a way of its own.
 - A CLI that was started in the moment its worker was killed, and that ignores its
   terminal going, may outlive the time its account is kept from others: nobody
   knows its number, so nothing but a restart could prove that it is gone.

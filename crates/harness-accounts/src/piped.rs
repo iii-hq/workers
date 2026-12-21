@@ -64,8 +64,8 @@ mod imp {
     use tokio::time::timeout;
 
     use super::{Command, LINE_MAX, Refusal, TAKES, failed};
-    use crate::group::{GONE, signal};
-    use crate::terminal::pty::{environment, home, openers};
+    use crate::group::{GONE, ended, signal};
+    use crate::terminal::pty::{REAP_EVERY, environment, home, openers};
 
     pub struct Running {
         child: Child,
@@ -157,10 +157,12 @@ mod imp {
             let goes = async {
                 // It may still have something to say before it can go.
                 while let Ok(Some(_)) = self.hear().await {}
-                let _ = self.child.wait().await;
+                while !ended(self.pid) {
+                    tokio::time::sleep(REAP_EVERY).await;
+                }
             };
             let _ = timeout(grace, goes).await;
-            signal(self.pid, libc::SIGKILL);
+            self.end();
             let _ = timeout(GONE, self.child.wait()).await;
         }
     }

@@ -549,22 +549,30 @@ impl<H: Harness> Inner<H> {
         self.tell(ChangeKind::Accounts, Some(&entry.id));
         let place = self.place_of(&entry.id);
         let before = self.cli_identity(&place).await;
-        // No CLI got anywhere in it: only what the adapter prepared can be
-        // there, and a sign-in it seems to have is another's.
-        let delete = match before.held {
-            Held::Unknown => Delete::IfEmpty,
-            _ => Delete::Everything,
-        };
+        if has_one(&before) {
+            // No CLI ran on it: only what the adapter prepared can be there,
+            // and the sign-in it seems to have is another's.
+            let delete = Delete::Everything;
+            self.discard(&hold, &entry.id, &token, delete).await;
+            return Err(self.one_sign_in());
+        }
         let made = Some(token.clone());
-        let started = if has_one(&before) {
-            drop(hold);
-            Err(self.one_sign_in())
-        } else {
-            self.open(request, place, shape, made, before, hold).await
-        };
+        let started = self
+            .open(request, place.clone(), shape, made, before, hold)
+            .await;
         if started.is_err()
             && let Ok(hold) = self.hold(&entry.id).await
         {
+            // Its CLI may have run, and signed in, by the time that failed.
+            let delete = match self.cli_identity(&place).await.held {
+                Held::Nothing => Delete::Everything,
+                Held::Unknown => Delete::IfEmpty,
+                Held::SignIn | Held::Refused => {
+                    // Else the next look keeps it.
+                    let _ = self.keep(&entry.id, Some(token)).await;
+                    return started;
+                }
+            };
             self.discard(&hold, &entry.id, &token, delete).await;
         }
         started
