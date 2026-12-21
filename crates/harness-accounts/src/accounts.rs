@@ -244,7 +244,9 @@ impl<H: Harness> Accounts<H> {
             Some(_) => return Err(signing_in()),
             None => inner.hold(&place.account).await.map_err(held_elsewhere)?,
         };
-        if inner.identity(&place).await.held == Held::Nothing {
+        // The built-in one always can: it is how things were with no accounts,
+        // and the way to remove the only other one.
+        if !place.builtin && inner.identity(&place).await.held == Held::Nothing {
             return Err(Refusal::new(
                 "not_signed_in",
                 "This account isn't signed in: sign it in first.",

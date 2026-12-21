@@ -52,7 +52,7 @@ const CANCEL: FunctionSpec = FunctionSpec {
 };
 const SET_DEFAULT: FunctionSpec = FunctionSpec {
     name: "set_default",
-    description: "Make an account the one new runs use. Nothing that runs moves. state: switched | unchanged. Errors: not_signed_in, unknown_account, not_supported.",
+    description: "Make an account the one new runs use. Nothing that runs moves. state: switched | unchanged. Errors: not_signed_in (never for the built-in one), unknown_account, not_supported.",
 };
 const ADD: FunctionSpec = FunctionSpec {
     name: "add",
