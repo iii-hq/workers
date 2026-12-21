@@ -67,6 +67,12 @@ INTEGRATION_DOC_GLOBS = (
     "**/AGENTS-*.md",
 )
 INTEGRATION_INFRA_PATHS = {
+    ".github/actions/harness-stack/action.yml",
+    ".github/actions/sccache/action.yml",
+    ".github/scripts/ci_cache.py",
+    ".github/scripts/harness_stack.mk",
+    ".github/scripts/harness_stack_build.sh",
+    ".github/scripts/harness_stack_bundle.sh",
     ".github/scripts/discover_changed_workers.py",
     ".github/workflows/ci.yml",
     ".github/workflows/_harness-integration.yml",

@@ -5,9 +5,12 @@ on:
   push:
     branches: [main]
 
+# A new push to a pull request replaces its run. Every push to main runs to the
+# end: its result is that commit's, and its caches are what the next pull
+# requests start from.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,10 +32,10 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: pip install --quiet pytest pyyaml
+      - run: pip install --quiet pytest pytest-xdist pyyaml
       # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
-      - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
+      - run: pytest -n auto .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
       # script and rule in iii-hq/registry and iii-hq/iii-cloud).
       - name: The iii mark
@@ -156,19 +159,6 @@ jobs:
     defaults:
       run:
         working-directory: ${{ matrix.worker }}
-    # One sccache compile cache shared by every worker and every run, on the
-    # GitHub Actions cache backend. GitHub scopes those entries by ref: pull
-    # requests read main's entries and never write (READ_ONLY), and only the
-    # trusted push after merge publishes. Release builds (_deploy-build.yml)
-    # use their own S3 cache and never read this one. rust-cache keeps the
-    # per-worker target/ below: when it restores, Cargo compiles almost
-    # nothing; when it misses (new lockfile, evicted entry), sccache serves
-    # the dependencies another worker already compiled. A lookup the cache
-    # service rate-limits (HTTP 429) is compiled as a miss.
-    env:
-      SCCACHE_GHA_ENABLED: 'true'
-      SCCACHE_GHA_VERSION: ci-rust-v1
-      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -189,27 +179,17 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
           workspaces: ${{ matrix.worker }} -> target
 
-      - name: Install sccache
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      # One compile cache for every worker and every run, an entry per crate
+      # (docs/architecture/testing-and-ci.md). rust-cache above restores the
+      # worker's target/ and Cargo compiles almost nothing; when it misses (new
+      # lockfile, evicted entry), sccache serves what any worker compiled
+      # before. After rust-cache, so its variables do not change that key.
+      - uses: ./.github/actions/sccache
         with:
-          # SCCACHE_GHA_RW_MODE needs a recent sccache; pin it instead of
-          # resolving the latest release on every run.
-          version: v0.19.0
-
-      # Set after rust-cache so its key does not change. sccache cannot cache
-      # incremental builds. A missing binary or an unreachable cache service
-      # (fork token, rate limit, outage) compiles without the cache instead
-      # of failing the job.
-      - name: Enable sccache
-        run: |
-          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
-          if sccache rustc -vV >/dev/null 2>&1; then
-            echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
-          else
-            sccache --stop-server >/dev/null 2>&1 || true
-            echo '::warning::sccache unavailable; compiling without the shared cache'
-          fi
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
       # Workers and their direct local Rust dependencies can embed a frontend
       # through build.rs. For example, approval-gate's tests depend on harness,
@@ -1565,15 +1545,6 @@ jobs:
       fail-fast: false
       matrix:
         worker: ${{ fromJSON(needs.discover.outputs.binary) }}
-    # This job restores the `rust` job's target/ (same rust-cache key), which
-    # was built with RUSTC_WRAPPER=sccache. The cmake crate records that as
-    # CMAKE_C_COMPILER_LAUNCHER in the cached CMakeCache.txt, so a cmake build
-    # (llama.cpp in the judge workers) calls sccache here too: install it the
-    # same way, read-only.
-    env:
-      SCCACHE_GHA_ENABLED: 'true'
-      SCCACHE_GHA_VERSION: ci-rust-v1
-      SCCACHE_GHA_RW_MODE: READ_ONLY
     steps:
       # A job container starts bare. Give it what the steps below expect of a
       # runner (git before the checkout, so the checkout is a repository), as
@@ -1645,23 +1616,16 @@ jobs:
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
-      - name: Install sccache
+      # The target/ restored above was built through sccache. The cmake crate
+      # records it as CMAKE_C_COMPILER_LAUNCHER in the cached CMakeCache.txt,
+      # so a cmake build (llama.cpp in the judge workers) calls it here too.
+      - uses: ./.github/actions/sccache
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
         with:
-          version: v0.19.0
-
-      - name: Enable sccache
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
-        run: |
-          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
-          if sccache rustc -vV >/dev/null 2>&1; then
-            echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
-          else
-            sccache --stop-server >/dev/null 2>&1 || true
-            echo '::warning::sccache unavailable; compiling without the shared cache'
-          fi
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
@@ -1787,6 +1751,10 @@ jobs:
         if: steps.optout.outputs.skip != 'true'
         run: |
           set -euo pipefail
+          # The engine's port is inside Linux's ephemeral range: any outgoing
+          # connection may be holding it. Keep it for the engine (not
+          # possible, nor needed, in a job container's own network).
+          sudo sysctl -qw net.ipv4.ip_local_reserved_ports=49134 || true
           printf 'workers: []\n' > config.yaml
           iii --config config.yaml --no-update-check > iii-engine.log 2>&1 &
           echo "$!" > iii-engine.pid
@@ -1933,11 +1901,37 @@ jobs:
       contents: read
     uses: ./.github/workflows/_harness-integration.yml
     with:
-      # Pull requests and the trusted main push build on the standard runner:
-      # the 8-core pool missed the 10-minute p95 that kept it
-      # (docs/architecture/testing-and-ci.md).
-      runner: ubuntu-latest
-      save-cache: ${{ github.event_name == 'push' }}
+      # Pull requests test the stack built without LTO (same optimization
+      # level, a fraction of the compile time). The push to main tests the
+      # profile that ships.
+      profile: ${{ github.event_name == 'push' && 'release' || 'ci' }}
+      runner: ${{ !github.event.pull_request.head.repo.fork && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+      execution-runner: ${{ !github.event.pull_request.head.repo.fork && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    secrets:
+      CI_CACHE_ENDPOINT: ${{ secrets.CI_CACHE_ENDPOINT }}
+      CI_CACHE_ACCESS_KEY_ID: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+      CI_CACHE_SECRET_ACCESS_KEY: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
+
+  # What the next pull requests start from: main publishes the stack in the
+  # profile they build, one entry per worker.
+  harness-stack-cache:
+    name: publish harness stack cache
+    needs: discover
+    if: github.event_name == 'push' && needs.discover.outputs.integration_changed == 'true'
+    runs-on: ${{ vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/harness-stack
+        with:
+          profile: ci
+          bin-dir: target/harness-stack-bin
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
   # ──────────────────────────────────────────────────────────────
   # Harness E2E (non-required). A pull request from this repository that

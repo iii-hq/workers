@@ -21,6 +21,12 @@ def workflow(name: str) -> dict:
     return value
 
 
+def composite_action(name: str) -> dict:
+    value = yaml.load((GITHUB / "actions" / name / "action.yml").read_text(), Loader=yaml.BaseLoader)
+    assert value["runs"]["using"] == "composite"
+    return value
+
+
 def named_step(steps: list[dict], name: str) -> dict:
     return next(step for step in steps if step.get("name") == name)
 
@@ -29,7 +35,10 @@ def test_rust_toolchain_is_pinned_to_the_last_verified_stable() -> None:
     toolchain = tomllib.loads((REPOSITORY / "rust-toolchain.toml").read_text())
     assert toolchain["toolchain"]["channel"] == "1.97.1"
 
-    bodies = "\n".join(path.read_text() for path in WORKFLOWS.glob("*.yml"))
+    bodies = "\n".join(
+        path.read_text()
+        for path in [*WORKFLOWS.glob("*.yml"), *GITHUB.glob("actions/*/action.yml")]
+    )
     workflow_toolchains = re.findall(r"dtolnay/rust-toolchain@([^\s]+)", bodies)
     assert workflow_toolchains
     assert set(workflow_toolchains) == {"6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772"}
@@ -40,7 +49,7 @@ def test_rust_toolchain_is_pinned_to_the_last_verified_stable() -> None:
 
 
 def test_all_external_actions_are_pinned_by_commit_sha() -> None:
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    for path in sorted([*WORKFLOWS.glob("*.yml"), *GITHUB.glob("actions/*/action.yml")]):
         for line_number, line in enumerate(path.read_text().splitlines(), start=1):
             match = re.search(r"\buses:\s*([^\s#]+)", line)
             if not match or match.group(1).startswith("./"):
@@ -71,38 +80,79 @@ def test_prs_restore_rust_caches_and_main_pushes_publish_them() -> None:
     assert rust_cache["with"]["save-if"] == expected
     assert crate_cache["with"]["save-if"] == expected
     assert "github.event_name == 'pull_request'" in ci["jobs"]["interface-smoke"]["if"]
-    assert ci["jobs"]["harness-integration"]["with"]["runner"] == "ubuntu-latest"
-    assert ci["jobs"]["harness-integration"]["with"]["save-cache"] == expected
 
 
-def test_rust_job_shares_a_read_only_sccache_on_prs() -> None:
-    rust = workflow("ci.yml")["jobs"]["rust"]
-    env = rust["env"]
-    assert env["SCCACHE_GHA_ENABLED"] == "true"
-    # Only the trusted push after merge may publish compile cache entries.
-    assert env["SCCACHE_GHA_RW_MODE"] == (
-        "${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}"
+def test_every_push_to_main_runs_to_the_end_and_a_pull_request_only_its_last() -> None:
+    concurrency = workflow("ci.yml")["concurrency"]
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert concurrency["group"] == (
+        "ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
     )
 
-    steps = rust["steps"]
-    names = [step.get("name") for step in steps]
+
+def test_pull_requests_test_the_fast_stack_and_main_the_one_that_ships() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    integration = jobs["harness-integration"]
+    assert integration["with"]["profile"] == (
+        "${{ github.event_name == 'push' && 'release' || 'ci' }}"
+    )
+    # A variable moves these jobs to a larger machine; a fork's pull request
+    # never reaches it.
+    for name in ("runner", "execution-runner"):
+        assert integration["with"][name] == (
+            "${{ !github.event.pull_request.head.repo.fork && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}"
+        )
+    assert set(integration["secrets"]) == {
+        "CI_CACHE_ENDPOINT", "CI_CACHE_ACCESS_KEY_ID", "CI_CACHE_SECRET_ACCESS_KEY",
+    }
+
+    # main also publishes the profile pull requests build.
+    warm = jobs["harness-stack-cache"]
+    assert "github.event_name == 'push'" in warm["if"]
+    stack = next(step for step in warm["steps"] if step.get("uses") == "./.github/actions/harness-stack")
+    assert stack["with"]["profile"] == "ci"
+
+
+def test_the_compile_cache_is_written_by_main_alone() -> None:
+    steps = composite_action("sccache")["runs"]["steps"]
     install = named_step(steps, "Install sccache")
     assert install["continue-on-error"] == "true"
-    enable = named_step(steps, "Enable sccache")["run"]
+    enable = named_step(steps, "Enable sccache")
+    assert enable["env"]["TRUSTED"] == (
+        "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}"
+    )
+    run = enable["run"]
+    assert '[[ "$TRUSTED" == true ]] || export SCCACHE_S3_RW_MODE=READ_ONLY' in run
+    # The job goes on without the cache, and its steps never inherit the keys.
+    assert "sccache unavailable; compiling without the shared cache" in run
+    exported = [line for line in run.splitlines() if "GITHUB_ENV" in line]
+    assert exported and not any("KEY" in line or "SECRET" in line for line in exported)
+
+
+def test_release_builds_never_read_the_ci_cache() -> None:
+    for name in ("_deploy-build.yml", "build.yml"):
+        body = (WORKFLOWS / name).read_text()
+        assert "CI_CACHE_" not in body, name
+        assert "./.github/actions/sccache" not in body, name
+
+
+def test_rust_jobs_share_the_compile_cache() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    for job_name in ("rust", "interface-smoke"):
+        steps = jobs[job_name]["steps"]
+        uses = [step.get("uses") for step in steps]
+        cache = steps[uses.index("./.github/actions/sccache")]
+        assert cache["with"]["endpoint"] == "${{ secrets.CI_CACHE_ENDPOINT }}"
+        # rust-cache hashes CARGO_* variables into its key: enable sccache after it.
+        assert uses.index(RUST_CACHE_ACTION) < uses.index("./.github/actions/sccache")
+    last = jobs["rust"]["steps"][-1]
+    assert last["name"] == "sccache stats"
+    assert "sccache --show-stats" in last["run"]
+
+    enable = named_step(composite_action("sccache")["runs"]["steps"], "Enable sccache")["run"]
     assert "CARGO_INCREMENTAL=0" in enable
     assert "sccache rustc -vV" in enable
     assert "RUSTC_WRAPPER=sccache" in enable
-    rust_cache = next(
-        index for index, step in enumerate(steps) if step.get("uses") == RUST_CACHE_ACTION
-    )
-    # rust-cache hashes CARGO_* variables into its key: enable sccache after it.
-    assert rust_cache < names.index("Enable sccache")
-    assert names[-1] == "sccache stats"
-    assert "sccache --show-stats" in steps[-1]["run"]
-
-    # Release builds keep their own S3 cache and never read the CI one.
-    deploy = (WORKFLOWS / "_deploy-build.yml").read_text()
-    assert "SCCACHE_GHA" not in deploy
 
 
 def test_harness_integration_builds_once_then_fans_out_on_standard_runners() -> None:
@@ -118,22 +168,44 @@ def test_harness_integration_builds_once_then_fans_out_on_standard_runners() -> 
         assert reusable["jobs"][job_name]["runs-on"] == "${{ inputs.execution-runner }}"
 
     build_steps = reusable["jobs"]["build"]["steps"]
-    assert "integration-build" in named_step(build_steps, "Build integration stack once")["run"]
+    stack = named_step(build_steps, "Build integration stack once")
+    assert stack["uses"] == "./.github/actions/harness-stack"
+    assert stack["with"]["profile"] == "${{ inputs.profile }}"
     assert named_step(build_steps, "Upload stack bundle")["with"]["if-no-files-found"] == "error"
     for job_name in ("integration", "playwright"):
         job = reusable["jobs"][job_name]
-        assert job["needs"] == ["validate", "build"]
+        # Scenario validation reports on its own; nothing waits for it.
+        assert job["needs"] == "build"
         assert named_step(job["steps"], "Download stack bundle")
 
     integration_run = named_step(
         reusable["jobs"]["integration"]["steps"], "Run integration scenarios"
     )["run"]
     assert "integration-run" in integration_run
+    assert 'INTEGRATION_JOBS="$(nproc)"' in integration_run
     assert "cargo build" not in integration_run
 
     playwright_steps = reusable["jobs"]["playwright"]["steps"]
     playwright_body = "\n".join(str(step.get("run", "")) for step in playwright_steps)
     assert "cargo build" not in playwright_body
+
+
+def test_playwright_suites_are_split_and_every_part_runs() -> None:
+    jobs = workflow("_harness-integration.yml")["jobs"]
+    for job_name, step_name in (
+        ("playwright", "Run Console Playwright scenarios"),
+        ("workers-settings", "Run Workers settings Playwright scenarios"),
+    ):
+        job = jobs[job_name]
+        shards = job["strategy"]["matrix"]["shard"]
+        assert job["strategy"]["fail-fast"] == "false"
+        assert shards == [str(number) for number in range(1, len(shards) + 1)]
+        run = named_step(job["steps"], step_name)["run"]
+        assert run.endswith(f"--shard=${{{{ matrix.shard }}}}/{len(shards)}")
+        # One artifact name per part: a second upload of a name fails.
+        for step in job["steps"]:
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                assert "matrix.shard" in step["with"]["name"]
 
 
 def test_harness_benchmark_is_manual_and_keeps_cold_caches_isolated() -> None:
@@ -148,11 +220,12 @@ def test_harness_benchmark_is_manual_and_keeps_cold_caches_isolated() -> None:
     call = benchmark["jobs"]["integration"]
     assert call["uses"] == "./.github/workflows/_harness-integration.yml"
     assert call["with"]["runner"] == "${{ inputs.runner }}"
-    assert call["with"]["save-cache"] == "${{ inputs.cache-mode == 'warm' }}"
-    assert "github.run_id" in call["with"]["cache-key-suffix"]
+    assert call["with"]["use-cache"] == "${{ inputs.cache-mode == 'warm' }}"
 
-    reusable_body = (WORKFLOWS / "_harness-integration.yml").read_text()
-    assert "format('-{0}', inputs.cache-key-suffix)" in reusable_body
+    # Cold: no bucket endpoint, so nothing is restored nor published.
+    reusable = workflow("_harness-integration.yml")
+    stack = named_step(reusable["jobs"]["build"]["steps"], "Build integration stack once")
+    assert stack["with"]["endpoint"] == "${{ inputs.use-cache && secrets.CI_CACHE_ENDPOINT || '' }}"
 
 
 def test_actionlint_knows_the_repository_runner_pool_labels() -> None:
@@ -183,7 +256,7 @@ def test_runner_pool_contract_is_documented() -> None:
     assert "improvement over `ubuntu-latest` is at least 25%" in runner_docs
     assert "8-core warm | 7 | 8m54 | 9m17" in runner_docs
     assert "builds the complete stack once" in runner_docs
-    assert "the trusted `main` push build\nthe stack on `ubuntu-latest`" in runner_docs
+    assert "`CI_LINUX_RUNNER`" in runner_docs
     assert "Integration and Playwright jobs verify\nthat bundle and run in parallel" in runner_docs
     assert "17m42 p95 against the 10-minute target" in runner_docs
 
@@ -247,7 +320,6 @@ def test_harness_integration_downloads_latest_rc_engine_without_building_it() ->
         **integration["jobs"]["build"].get("env", {}),
         **install.get("env", {}),
     }
-    stack_cache = named_step(steps, "Restore integration Rust cache")
 
     assert "https://install.iii.dev/iii/main/install.sh" in install["run"]
     assert 'sh "$installer" --rc' in install["run"]
@@ -255,8 +327,6 @@ def test_harness_integration_downloads_latest_rc_engine_without_building_it() ->
     assert "III_ENGINE_VERSION" in install["run"]
     assert "Build pinned engine" not in {step.get("name") for step in steps}
     assert "integration-engine-src" not in (WORKFLOWS / "_harness-integration.yml").read_text()
-    assert "cron -> target" in stack_cache["with"]["workspaces"]
-    assert "database -> target" in stack_cache["with"]["workspaces"]
 
     summary = next(
         step["run"] for step in steps
@@ -325,33 +395,12 @@ def test_engine_installs_require_only_iii() -> None:
         assert not re.search(r"iii-(init|worker)(?![-\w])", text), text[:120]
 
 
-def test_harness_integration_cache_key_ignores_preinstalled_toolchains() -> None:
-    # rust-cache hashes every installed toolchain into its key. The trusted
-    # main build (larger-runner image) and PR builds (ubuntu-latest) ship
-    # different preinstalled stables, so the extras must go before the key
-    # is computed or PRs never restore the cache main publishes.
-    integration = workflow("_harness-integration.yml")
-    steps = integration["jobs"]["build"]["steps"]
-    names = [step.get("name") or step.get("uses") for step in steps]
-    toolchain = next(
-        index for index, step in enumerate(steps)
-        if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")
-    )
-    prune = names.index("Keep only the pinned Rust toolchain")
-    restore = names.index("Restore integration Rust cache")
-    assert toolchain < prune < restore
-
-    run = named_step(steps, "Keep only the pinned Rust toolchain")["run"]
-    assert "rustup show active-toolchain" in run
-    assert "rustup toolchain uninstall" in run
-    assert "rustup toolchain list --quiet" in run
-
-
 def test_slow_rust_builds_upload_cargo_timing_reports() -> None:
     integration = workflow("_harness-integration.yml")
     integration_steps = integration["jobs"]["build"]["steps"]
     timing_upload = named_step(integration_steps, "Upload Rust build timings")
-    assert timing_upload["if"] == "always()"
+    # A run served whole by the cache compiles nothing and has no report.
+    assert timing_upload["if"] == "always() && steps.stack.outputs.built != ''"
     assert "cargo-timings/*.html" in timing_upload["with"]["path"]
 
     e2e = workflow("_worker-e2e.yml")
