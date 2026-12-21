@@ -66,7 +66,7 @@
     "src/service.rs": "sha256:ec200a6f9ab80ee013eadf732361a84697a5895ea9ad1381f2619d3fbc85f835",
     "src/store/bridge.rs": "sha256:b7a3e98002c8c3a5a00f2ad0808de1ac6d014eade2882a9e6c170bc317a2cd68",
     "src/store/counting.rs": "sha256:60c04d3dc6fdc39c2add59853a6ab0de7ca4f8c172c44a9211f3012011aabe24",
-    "src/store/fs.rs": "sha256:57c9b2d3d597e6ba0c9d0ecf069558dc0953d60c6f131c3117d421b739308411",
+    "src/store/fs.rs": "sha256:ea01871a89085eaba5ade61e758d2369a6210df2123514dc70098b6a7d7c4aec",
     "src/store/mod.rs": "sha256:aab448b78ecbf011a29b25bcd42f65e4d4f247009d60ff5d44094527e1079fd3",
     "src/surface.rs": "sha256:a857559085f2f2e7a15e6e39abbb7950dcd5ed6b48962d2b10721b237fdaef6a",
     "src/types.rs": "sha256:6cd0625a1e8fe91b67f4c51731e818d21e7c8b275f8d5f79359637d1d1c66de5"
@@ -2723,10 +2723,7 @@
         "title": "ReloadStatus",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "session::config-status: src/store/fs.rs:614 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
