@@ -12,9 +12,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   inside the chat's folder, with no card, and shows a card for each command
   and for everything else. The worker decides from the request alone: the
   tool call's kind, and the paths it names, resolved on disk so that `..`
-  and symbolic links count. A change with a path outside the folder, with
-  no path, or inside `.git` gets a card, and so does a request that offers
-  no `allow_once` option. A chat where a mode was picked still asks for
+  and symbolic links count. A change of the folder itself, with a path
+  outside it, with no path, or inside `.git` gets a card, and so does a
+  request that offers no `allow_once` option. A chat where a mode was picked still asks for
   every request. `true` and `false` keep their meaning, and any other value
   still reads as `false`. The options view's `auto_allow` now carries
   `true`, `"edits"` or `false`; it was `true` or `false`.

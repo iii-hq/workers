@@ -48,11 +48,14 @@ fn changes_stay_in(call: &Value, folder: &Path) -> bool {
     let Ok(folder) = std::fs::canonicalize(folder) else {
         return false;
     };
-    let items = |key: &str| call[key].as_array().into_iter().flatten();
-    let locations = items("locations").map(|location| location["path"].as_str());
-    let diffs = items("content")
+    let (Some(locations), Some(content)) = (list(call, "locations"), list(call, "content")) else {
+        return false;
+    };
+    let locations = locations.iter().map(|location| location["path"].as_str());
+    let diffs = content
+        .iter()
         .filter(|content| content["type"] == "diff")
-        .map(|diff| diff["path"].as_str());
+        .flat_map(diff_paths);
     // `None` when one of them has no path: not all its files can be read.
     let paths: Option<Vec<&str>> = locations.chain(diffs).collect();
     paths.is_some_and(|paths| {
@@ -60,7 +63,41 @@ fn changes_stay_in(call: &Value, folder: &Path) -> bool {
     })
 }
 
-/// `path` is in `folder`, itself resolved, once its links and `..` are
+/// The list at `key`, empty when the key is absent or null. `None` when it
+/// holds anything else: what that means cannot be read.
+fn list<'a>(of: &'a Value, key: &str) -> Option<&'a [Value]> {
+    match &of[key] {
+        Value::Null => Some(&[]),
+        Value::Array(items) => Some(items),
+        _ => None,
+    }
+}
+
+/// The files a diff names, `None` for one it does not name: its own `path`,
+/// and on ACP v2 the `path` of each of its `changes`, with the `oldPath` of
+/// a move.
+fn diff_paths(diff: &Value) -> Vec<Option<&str>> {
+    let Some(changes) = list(diff, "changes") else {
+        return vec![None];
+    };
+    let mut paths: Vec<Option<&str>> = changes
+        .iter()
+        .flat_map(|change| {
+            let old = &change["oldPath"];
+            [
+                Some(change["path"].as_str()),
+                (!old.is_null()).then(|| old.as_str()),
+            ]
+        })
+        .flatten()
+        .collect();
+    if changes.is_empty() || !diff["path"].is_null() {
+        paths.push(diff["path"].as_str());
+    }
+    paths
+}
+
+/// `path` is below `folder`, itself resolved, once its links and `..` are
 /// followed, and in no `.git`.
 fn inside(folder: &Path, path: &Path) -> bool {
     let Some(real) = resolved(path) else {
@@ -69,10 +106,10 @@ fn inside(folder: &Path, path: &Path) -> bool {
     let Ok(below) = real.strip_prefix(folder) else {
         return false;
     };
-    // A hook written there would run later, with nobody asked.
-    !below
-        .components()
-        .any(|name| name.as_os_str().eq_ignore_ascii_case(".git"))
+    let mut names = below.components().peekable();
+    // The folder itself is not in it: deleting or moving it takes everything.
+    // In `.git`, a hook written there would run later, with nobody asked.
+    names.peek().is_some() && !names.any(|name| name.as_os_str().eq_ignore_ascii_case(".git"))
 }
 
 /// The real path of an absolute `path` that may not exist yet: its nearest
@@ -81,8 +118,11 @@ fn resolved(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
+    // Without a trailing `/` or `.`, which would follow a link the check
+    // below must see.
+    let path: PathBuf = path.components().collect();
     let mut below = Vec::new();
-    let mut at = path;
+    let mut at = path.as_path();
     loop {
         if let Ok(real) = std::fs::canonicalize(at) {
             return Some(below.iter().rev().fold(real, |real, name| real.join(name)));
@@ -229,6 +269,7 @@ mod tests {
     #[test]
     fn a_request_with_no_readable_path_gets_a_card() {
         let d = disk();
+        let file = d.proj.join("a.txt");
         let calls = [
             json!({}),
             json!({"locations": null}),
@@ -239,6 +280,10 @@ mod tests {
             json!({"content": [{"type": "diff", "newText": ""}]}),
             json!({"locations": [{"path": "a.txt"}]}),
             json!({"locations": [{"path": ""}]}),
+            // Not a list: what it holds cannot be read.
+            json!({"locations": {"path": file}, "content": [{"type": "diff", "path": file}]}),
+            json!({"locations": [{"path": file}], "content": {"type": "diff", "path": file}}),
+            json!({"locations": [{"path": file}], "content": [{"type": "diff", "changes": {}}]}),
         ];
         for call in calls {
             assert!(!allows(E, &edit_of(call.clone()), Some(&d.proj)), "{call}");
@@ -266,6 +311,59 @@ mod tests {
             assert!(!d.edits(path), "{path}");
         }
         assert!(d.edits("proj/in/b.txt"));
+    }
+
+    #[test]
+    fn the_folder_itself_gets_a_card() {
+        let d = disk();
+        for kind in ["edit", "delete", "move"] {
+            for path in ["proj", "proj/", "proj/.", "proj/sub/.."] {
+                let path = d.root.path().join(path);
+                let asked = ask(kind, &[&path]);
+                assert!(!allows(E, &asked, Some(&d.proj)), "{kind} {path:?}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nothing_gets_a_card_however_it_is_written() {
+        let d = disk();
+        std::os::unix::fs::symlink("../proj-other/missing", d.proj.join("gone")).unwrap();
+        for path in ["proj/gone", "proj/gone/", "proj/gone/."] {
+            assert!(!d.edits(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_diff_of_several_changes_names_each_path() {
+        let d = disk();
+        let (file, new, out) = (
+            d.proj.join("a.txt"),
+            d.proj.join("b.txt"),
+            d.other.join("a.txt"),
+        );
+        let allowed = |changes: Value| {
+            let patch = json!({"format": "git_patch", "text": ""});
+            let diff = json!({"type": "diff", "changes": changes, "patch": patch});
+            allows(E, &edit_of(json!({"content": [diff]})), Some(&d.proj))
+        };
+        assert!(allowed(json!([{"path": file, "operation": "update"}])));
+        assert!(allowed(json!([
+            {"path": file, "operation": "update"},
+            {"oldPath": file, "path": new, "operation": "move"},
+        ])));
+        let cards = [
+            json!([{"path": file, "operation": "update"}, {"path": out, "operation": "add"}]),
+            json!([{"oldPath": out, "path": new, "operation": "move"}]),
+            json!([{"oldPath": file, "path": out, "operation": "move"}]),
+            json!([{"oldPath": 3, "path": new, "operation": "move"}]),
+            json!([{"operation": "update"}]),
+            json!([]),
+        ];
+        for changes in cards {
+            assert!(!allowed(changes.clone()), "{changes}");
+        }
     }
 
     #[test]
