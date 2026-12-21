@@ -52,6 +52,7 @@ import {
   joinPath,
   jsonChoice,
   jsonChoiceValue,
+  jsonSelectLiteralForRawValue,
   numberLiteralForRawValue,
   pointerFor,
   selectLiteralForRawValue,
@@ -201,12 +202,13 @@ function ScalarField({ field, basePath = [], ...context }: FieldProps) {
     const choices = field.optionsFrom ? mergeChoices(field.options, remote, selected) : field.options
     const knownSelection = choices.some((option) => option.value === selected)
     if (selected !== undefined && !knownSelection) {
-      const fallback = choices[0]?.value ?? ''
-      const replacement = selectLiteralForRawValue(
-        selected,
-        choices.map((option) => option.value),
-        fallback,
-      )
+      const fallback = field.rawFallback ?? choices[0]?.value ?? ''
+      const values = choices.map((option) => option.value)
+      // A `json` select's raw value is the stored string, not its JSON text.
+      const replacement =
+        field.json && typeof value === 'string'
+          ? jsonSelectLiteralForRawValue(value, values, fallback)
+          : selectLiteralForRawValue(selected, values, fallback)
       const replacementLabel = choices.find((option) => option.value === replacement)?.label ?? replacement
       control = (
         <RawScalarControl

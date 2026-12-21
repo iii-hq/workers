@@ -242,6 +242,8 @@ test('acp-client has a select for permission requests that stores true, "edits" 
   )
   assert.equal(autoAllow.json, true)
   assert.equal(autoAllow.defaultValue, 'true')
+  // acp-client reads a value it does not know as "ask": the form offers that one in its place.
+  assert.equal(autoAllow.rawFallback, 'false')
   assert.ok(spec.expectedFields.includes('auto_allow'))
 
   const values = await loadConfigurationValues()
@@ -253,6 +255,15 @@ test('acp-client has a select for permission requests that stores true, "edits" 
   assert.equal(values.jsonChoice('all', 'true'), '"all"')
   assert.equal(values.jsonChoice('true', 'true'), '"true"')
   assert.deepEqual(['true', '"edits"', 'false', 'x'].map(values.jsonChoiceValue), [true, 'edits', false, 'x'])
+  // An environment value's default names its choice, as JSON text or as a bare word.
+  const texts = ['true', '"edits"', 'false']
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:false}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:edits}', texts, 'false'), '"edits"')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:"edits"}', texts, 'false'), '"edits"')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:true}', texts, 'false'), 'true')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:all}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('all', texts, 'false'), 'false')
 
   // The worker's default entry has no key, so the select shows its default.
   const normalization = await loadConfigurationNormalization()

@@ -92,7 +92,7 @@ export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
     options: list(r.options).flatMap(parseOption),
     chosen: r.chosen === true,
     asks: r.asks === true,
-    autoAllow:
-      r.auto_allow === true || r.auto_allow === 'edits' ? r.auto_allow : false,
+    // An older acp-client sends no level: its boolean is the whole of it.
+    autoAllow: r.auto_allow_level === 'edits' ? 'edits' : r.auto_allow === true,
   }
 }

@@ -206,6 +206,13 @@ export function jsonChoiceValue(text: string): JsonValue {
   }
 }
 
+/** For a `json` select, whose choices are JSON texts: the default may be one, or a bare word. */
+export function jsonSelectLiteralForRawValue(value: string, options: readonly string[], fallback: string): string {
+  const candidate = environmentValueDefault(value)
+  if (candidate === undefined) return fallback
+  return [candidate, JSON.stringify(candidate)].find((text) => options.includes(text)) ?? fallback
+}
+
 export function selectLiteralForRawValue(value: string, options: readonly string[], fallback: string): string {
   const candidate = environmentValueDefault(value)
   return candidate !== undefined && options.includes(candidate) ? candidate : fallback

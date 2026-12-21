@@ -57,6 +57,8 @@ export interface SelectFieldSpec extends FieldBase {
   json?: boolean
   /** With `json`: the choice shown while the key is absent. */
   defaultValue?: string
+  /** The choice offered in place of a stored value that is none of them: what the worker reads such a value as. The first choice without it. */
+  rawFallback?: string
 }
 
 /**

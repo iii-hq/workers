@@ -107,7 +107,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               },
             ],
             'What an agent may do on this computer without asking you. With "Allow every request" it runs commands and changes files without asking. A chat where you picked a mode asks for every request.',
-            { json: true, defaultValue: 'true' },
+            { json: true, defaultValue: 'true', rawFallback: 'false' },
           ),
           toggle(
             'protocol_v2',
