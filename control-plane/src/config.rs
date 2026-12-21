@@ -359,8 +359,10 @@ impl Default for AdmissionSettings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResourceSettings {
-    /// List listening processes no activity claims (off by default).
-    #[serde(default)]
+    /// List the listening processes no activity claims, as observed
+    /// activities of the provider `ports`: the ports programs outside iii
+    /// open. On by default; `false` hides them.
+    #[serde(default = "listeners_shown")]
     pub show_unmanaged_listeners: bool,
     /// Seconds between samples while nobody watches but something runs (§6.1).
     #[serde(default = "sample_interval")]
@@ -372,6 +374,9 @@ pub struct ResourceSettings {
     #[serde(default)]
     pub day_offset_minutes: i32,
 }
+fn listeners_shown() -> bool {
+    true
+}
 fn sample_interval() -> u32 {
     30
 }
@@ -381,7 +386,7 @@ fn sample_interval_observed() -> u32 {
 impl Default for ResourceSettings {
     fn default() -> Self {
         Self {
-            show_unmanaged_listeners: false,
+            show_unmanaged_listeners: true,
             sample_interval_s: 30,
             sample_interval_observed_s: 5,
             day_offset_minutes: 0,
@@ -607,6 +612,23 @@ mod tests {
         assert_eq!(config.federation.remote_commands, "off");
         assert!(!config.federation.sharing);
         assert_eq!(config.priorities[0], "interactive");
+    }
+
+    /// SPEC, "O que está fora do iii": the ports programs outside iii open
+    /// show unless the person turns them off, an entry without the key too.
+    #[test]
+    fn the_ports_nobody_owns_show_unless_turned_off() {
+        assert!(PolicyConfig::default().resources.show_unmanaged_listeners);
+        let without = PolicyConfig::from_json(
+            &json!({ "contract": 1, "resources": { "sample_interval_s": 30 } }),
+        )
+        .unwrap();
+        assert!(without.resources.show_unmanaged_listeners);
+        let off = PolicyConfig::from_json(
+            &json!({ "contract": 1, "resources": { "show_unmanaged_listeners": false } }),
+        )
+        .unwrap();
+        assert!(!off.resources.show_unmanaged_listeners);
     }
 
     #[test]

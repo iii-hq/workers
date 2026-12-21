@@ -570,6 +570,13 @@ mod tests {
             ..none
         };
         assert_eq!(interval(&listeners, &s), Some(30));
+        // The ports nobody owns show by default, so the defaults sample at
+        // the idle pace even when nothing of iii runs.
+        let by_default = Need {
+            listeners: s.show_unmanaged_listeners,
+            ..none
+        };
+        assert_eq!(interval(&by_default, &s), Some(30));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! processes include the listener's pid, which is determinism, not
 //! inference. From that the control plane derives `uses` (an activity that
 //! targets a local port uses the activity that listens on it) and `serves`
-//! (the other way round); and, when the person asks for it, the internal
+//! (the other way round); and, unless the person turns it off, the internal
 //! provider `ports` shows the listeners nobody owns as observed activities
 //! they can adopt.
 
