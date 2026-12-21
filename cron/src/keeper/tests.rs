@@ -872,7 +872,13 @@ async fn a_state_in_memory_is_said_to_be_one() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_state_that_lost_everything_gets_it_back() {
+    lost_everything(json!({ "durable": true })).await;
+    lost_everything(json!({ "durable": true, "volatile": true })).await;
+}
+
+async fn lost_everything(says: Value) {
     let world = World::new();
+    *lock(&world.says) = says;
     world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(EVERY_SECOND)).await;
@@ -903,10 +909,7 @@ async fn a_state_that_lost_everything_gets_it_back() {
         assert_eq!(world.record(SCHEDULES, id)["id"], json!(id));
     }
 
-    // One in memory may restart without being missed: the next write finds
-    // nothing.
-    *lock(&world.says) = json!({ "durable": false });
-    keeper.resume(&quiet, None).await.unwrap();
+    // The next write may be what finds nothing.
     lock(&world.stored).clear();
     keeper.pause(&quiet).await.unwrap();
     assert_eq!(world.record(SCHEDULES, &quiet)["enabled"], json!(false));
@@ -915,7 +918,13 @@ async fn a_state_that_lost_everything_gets_it_back() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_last_schedule_deleted_elsewhere_stays_deleted() {
+    deleted_elsewhere(json!({ "durable": true })).await;
+    deleted_elsewhere(json!({ "durable": true, "volatile": true })).await;
+}
+
+async fn deleted_elsewhere(says: Value) {
     let world = World::new();
+    *lock(&world.says) = says;
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
     world.state_is(StateIs::Away);

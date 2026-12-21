@@ -572,16 +572,10 @@ impl Keeper {
         lock(&self.standing).durable
     }
 
-    /// Whether State may have lost what it does not have: it keeps everything
-    /// in memory, and restarts. From any other, somebody deleted it, unless
-    /// it is another store ([`Self::is_same_store`]).
-    fn may_lose(&self) -> bool {
-        self.durable() != Some(true)
-    }
-
     /// Whether State still has the store the schedules were read from. What
     /// is not in it was deleted; when it is not that one, State lost them all
-    /// and is asked for another look.
+    /// and is asked for another look. One that keeps everything in memory has
+    /// another store after each restart.
     async fn is_same_store(&self) -> Result<bool, Unavailable> {
         let store = self.records.store().await;
         let store = store.inspect_err(|error| self.lose(error))?;
@@ -749,8 +743,7 @@ impl Keeper {
         for entry in self.entries() {
             let _one_at_a_time = entry.editing.lock().await;
             if !saved.contains(entry.id.as_str()) && !entry.is_deleted() {
-                let lost = self.may_lose() || lost_all;
-                if entry.deleting.load(Ordering::SeqCst) || !lost {
+                if entry.deleting.load(Ordering::SeqCst) || !lost_all {
                     self.forget(&entry);
                     continue;
                 }
@@ -1078,11 +1071,8 @@ impl Keeper {
     /// Whether the schedule is still the one State has: another worker on this
     /// store may have changed or deleted it.
     async fn look_again(self: &Arc<Self>, entry: &Arc<Entry>) -> Result<(), Unavailable> {
-        let is_kept = |stored: &Value| {
-            Entry::read(&entry.definition, |held| held.stored == *stored)
-                // The next write puts it back.
-                || (stored.is_null() && self.may_lose())
-        };
+        let is_kept =
+            |stored: &Value| Entry::read(&entry.definition, |held| held.stored == *stored);
         let look = || self.records.get(SCHEDULES, &entry.id);
         if is_kept(&look().await.inspect_err(|error| self.lose(error))?) {
             return Ok(());
@@ -1372,6 +1362,8 @@ impl Keeper {
         // No run is claimed from here until State has the change: one that was
         // before it is of whoever had the schedule, one after it is not.
         let _no_claim = entry.logging.lock().await;
+        // State has another store, which never had it.
+        let mut lost = false;
         for _ in 0..SWAPS {
             if entry.is_deleted() {
                 return not_found(id);
@@ -1379,6 +1371,7 @@ impl Keeper {
             let (before, stored) = Entry::read(&entry.definition, |held| {
                 (held.value.clone(), held.stored.clone())
             });
+            let stored = if lost { Value::Null } else { stored };
             let next = change(&before, &entry.log())?;
             let value = serde_json::to_value(&next).unwrap_or(Value::Null);
             let written = self
@@ -1400,14 +1393,15 @@ impl Keeper {
             self.note_durable(swap.durable);
             if !swap.stored(&value) {
                 if !swap.current.is_null() {
+                    lost = false;
                     self.adopt(&entry, swap.current)?;
-                } else if self.may_lose() {
-                    let before = Definition::clone(&before);
-                    Entry::write(&entry.definition, before, Value::Null);
-                } else if matches!(self.is_same_store().await, Ok(true)) {
-                    self.forget(&entry);
-                } else {
-                    return Err(self.unavailable());
+                    continue;
+                }
+                match self.is_same_store().await {
+                    Ok(true) => self.forget(&entry),
+                    // This write puts it back, and the next look the others.
+                    Ok(false) => lost = true,
+                    Err(_) => return Err(self.unavailable()),
                 }
                 continue;
             }

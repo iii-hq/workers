@@ -453,10 +453,17 @@ fn a_clock_put_back_is_told_from_one_put_right() {
     }
 }
 
-/// From a State that keeps what it is given, what is not there was deleted.
+/// What is not in the store it was read from was deleted, whether or not that
+/// store outlives State.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deletion_through_another_worker_holds_here() {
+    deleted_through_another(json!({ "durable": true })).await;
+    deleted_through_another(json!({ "durable": true, "volatile": true })).await;
+}
+
+async fn deleted_through_another(says: Value) {
     let world = World::new();
+    *lock(&world.says) = says;
     world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
     let keeper = start(&world).await;
     let running = create(&keeper, wanted(EVERY_SECOND)).await;
