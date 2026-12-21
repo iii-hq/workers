@@ -398,8 +398,8 @@ impl Ctx {
     }
 
     /// Do `jobs`. One that fails does not hold the others up; the answer is
-    /// the last failure. `settled` gets the others, so that one with nothing
-    /// to do is not asked about again.
+    /// the last failure. `settled` gets the ones that turned out to have
+    /// nothing to do (a kit without a valid skill), not to ask again.
     async fn auto_install(
         &self,
         jobs: Vec<auto::Job>,
@@ -417,7 +417,12 @@ impl Ctx {
                         tracing::info!(kit = %out.kit, "{}", out.message);
                         self.after(&out, &cfg).await;
                     }
-                    settled.insert(job);
+                    // Still to do, with nothing done: there is nothing for
+                    // it. One a review holds up is not listed now, and comes
+                    // back when that review ends.
+                    if auto::jobs(&env, &env.read_lock()?).contains(&job) {
+                        settled.insert(job);
+                    }
                 }
                 Err(e) => answer = Err(format!("{}: {e}", job.kit())),
             }
