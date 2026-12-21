@@ -42,7 +42,7 @@ pub struct MessagesRangeResponse {
     pub next_cursor: Option<String>,
 }
 
-pub async fn handle(
+pub async fn handle_messages_range(
     deps: &Deps,
     req: MessagesRangeRequest,
 ) -> Result<MessagesRangeResponse, SessionError> {
