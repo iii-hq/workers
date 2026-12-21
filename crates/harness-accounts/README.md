@@ -75,6 +75,12 @@ iii_harness_accounts::register(&iii, "provider::openai-codex", &accounts);
 accounts.shutdown().await;
 ```
 
+How long `shutdown` takes: a moment as a rule. Added to it are 3 s for a CLI
+that ignores being asked to go (then it is killed, and the system may need 2 s
+more to let go of it), 5 s for each question the adapter leaves unanswered, and
+up to 20 s for a sign-out or a token under way. A worker that can't wait that
+long puts a limit of its own around it: the next one cleans up what is left.
+
 `examples/demo-owner` is a whole owner over a stand-in CLI (`acme.sh`), and
 the tests' subject. `iii-permissions.yaml` must deny
 `<prefix>::accounts::*` to agents.
@@ -161,9 +167,10 @@ came after the person's last value.
   account's folder too, once nothing runs on it. The built-in account's folder
   is never deleted; a CLI whose own folder is inside the accounts' gets no
   accounts at all.
-- **What couldn't be deleted is tried again.** The account is off the list, the
-  answer of `remove` says that its folder is still there and why, and every look
-  at the accounts (at most one in 30 s) tries again. Nobody gets its id
+- **What couldn't be deleted is tried again.** The account is off the list,
+  `remove` answers `failed` and says that its folder is still there and why, and
+  every look at the accounts (at most one in 30 s) tries again. So it is while a
+  process of an earlier sign-in may still write in it. Nobody gets its id
   meanwhile.
 - **Nothing secret leaves.** Links, codes, keys and tokens are in no log, no
   event, no `list`, and their types have no `Debug`. A CLI's own words reach
@@ -178,16 +185,17 @@ came after the person's last value.
   retry never makes a second one.
 - **No CLI is left behind.** A sign-in has ended only once its CLI's process
   group is gone (SIGTERM, 3 s, SIGKILL). The CLI of a worker that was killed is
-  ended when its account is looked at next, told by its process number and
-  start time. A group whose first process is gone is never signalled, as its
-  number may be another's; its account is kept until nothing of it runs.
+  ended when its account is looked at next, told by its process number and when
+  it and the computer started. A group whose first process is gone is never
+  signalled, as its number may be another's; until nothing of it runs nobody
+  signs in on its account or makes it the default (`busy`).
 - **No account is left behind.** One made for a sign-in that ends without
   `done` goes at once when cancelled, after 60 s when it failed, and at the
   next look after its worker was killed.
 - **An adapter that hangs holds up its own account only**: a question is
   dropped after 5 s, then nobody knows. Signing out and fetching a token are
-  never dropped half way: whoever asked is told `busy` after 20 s, and they go
-  on, alone with the account.
+  not dropped half way: whoever asked is told `busy` after 20 s, and they go on,
+  alone with the account. One that still hangs after 2 min is given up.
 - **The CLI sees little of the worker**: its environment is an allow-list
   (home, locale, XDG folders, proxy, certificates) and what the adapter sets;
   `open`, `xdg-open` and `$BROWSER` are stand-ins that open nothing. One that
@@ -196,8 +204,8 @@ came after the person's last value.
   written whole, under a lock, and what this version doesn't know in it, fields
   or whole accounts, stays as it was; so it is with `<root>/provisional.json`,
   the accounts whose sign-in isn't done and the folders still to delete.
-  `<id>.signing-in` are lock files, with the CLI's process group while it runs:
-  they stay.
+  `<id>.signing-in` are lock files, which stay; `<id>.running` is the CLI's
+  process group, while it runs.
 
 ## Limits
 
@@ -210,8 +218,7 @@ came after the person's last value.
   computer can each start its sign-in.
 - A process that leaves the CLI's group on purpose (`setsid`) outlives a
   cancel, and nobody knows of it. After a worker was killed, one whose CLI is
-  gone is left running; until it ends, its account can be removed, but not with
-  its files.
+  gone is left running, until it ends or the computer starts again.
 - `list` shows an account nobody could read just now as it was known last; the
   contract has no place on the row to say so.
 - The traces iii keeps of every call mask a field by its name:
