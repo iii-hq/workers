@@ -1842,6 +1842,12 @@ async fn who_takes_no_line_is_not_waited_for_without_end() {
     assert!(began.elapsed() < SOON);
     tokio::time::resume();
     all_gone(&[pid]).await;
+    // One that closed its input got none of it, and may have more to say.
+    let closes = "exec <&-; echo closed; sleep 1; echo more; exec sleep 600";
+    let mut cli = script(closes).pipe().unwrap();
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("closed"));
+    assert_eq!(cli.say("hello").await.unwrap_err().code, "failed");
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("more"));
 }
 
 #[tokio::test]
@@ -2352,6 +2358,28 @@ async fn while_the_list_cannot_be_read_nobody_guesses_the_default() {
     let apart = accounts_in(demo.root.path(), clocks());
     assert!(ids(&apart).await.is_empty());
     assert_eq!(place(&apart, None).await.unwrap(), DEFAULT);
+}
+
+/// Nor on whoever was the default one before.
+#[tokio::test]
+async fn what_was_read_before_another_was_made_the_default_is_forgotten() {
+    let demo = demo();
+    demo.accounts.add(named("Client")).await.unwrap();
+    demo.sign_in_on_disk("client");
+    let mut before = Box::pin(demo.accounts.place(None));
+    // It reads the list, and has no turn to say what is in it for a while.
+    tokio::select! {
+        biased;
+        _ = &mut before => panic!("it waits for the disk"),
+        () = std::future::ready(()) => {}
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let default = demo.accounts.set_default(to_default("client"));
+    default.await.unwrap();
+    assert_eq!(before.await.unwrap().account, DEFAULT);
+    std::fs::write(demo.root.path().join("accounts/accounts.json"), "{ half").unwrap();
+    let place = demo.accounts.place(None).await.unwrap();
+    assert_eq!(place.account, "client");
 }
 
 #[tokio::test]

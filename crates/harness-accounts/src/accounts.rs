@@ -117,7 +117,7 @@ pub(crate) struct Inner<H> {
     gates: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     swept: Mutex<Option<Instant>>,
     /// The default account as the list named it last.
-    last_default: Mutex<Option<String>>,
+    last_default: Mutex<LastDefault>,
     /// Who each account was when that could be told last.
     known: Mutex<HashMap<String, Identity>>,
     readings: Mutex<HashMap<String, Arc<Reading>>>,
@@ -129,6 +129,13 @@ pub(crate) struct Inner<H> {
     /// such, and what tells each from another with its id: they stay.
     pub keeps: Mutex<HashMap<String, String>>,
     watched: Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct LastDefault {
+    id: Option<String>,
+    /// How often this process made one the default.
+    made: u64,
 }
 
 /// An account's latest usage. One reading at a time.
@@ -207,7 +214,7 @@ impl<H: Harness> Accounts<H> {
             error = refusal.message,
             "the accounts can't be read"
         );
-        let last = || locked(&inner.last_default).clone();
+        let last = || locked(&inner.last_default).id.clone();
         let id = match account.map(str::trim) {
             None | Some("" | GLOBAL) => match last() {
                 Some(id) => id,
@@ -890,8 +897,13 @@ impl<H: Harness> Inner<H> {
     }
 
     async fn read_book(&self) -> Result<Book, Refusal> {
+        let made = locked(&self.last_default).made;
         let book = self.registry(Registry::read).await?;
-        *locked(&self.last_default) = Some(book.default().into());
+        let mut last = locked(&self.last_default);
+        // One read before another was made the default says what no longer is.
+        if last.made == made {
+            last.id = Some(book.default().into());
+        }
         Ok(book)
     }
 
@@ -1124,7 +1136,11 @@ impl<H: Harness> Inner<H> {
         let moved = self
             .registry(move |registry| registry.set_default(&account))
             .await?;
-        *locked(&self.last_default) = Some(id.into());
+        {
+            let mut last = locked(&self.last_default);
+            last.id = Some(id.into());
+            last.made += 1;
+        }
         if moved {
             self.tell(ChangeKind::Default, Some(id));
         }

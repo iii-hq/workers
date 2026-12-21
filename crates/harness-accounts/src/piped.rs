@@ -21,9 +21,9 @@ impl Command {
 }
 
 impl Piped {
-    /// Give it a line. A `failed` one when the line is several, or when the
-    /// CLI is gone or doesn't take it within 10 s; that one is ended, as
-    /// it may have got half of it.
+    /// Give it a line. `failed` for several, for a CLI that takes no more, and
+    /// for one that doesn't take it within 10 s. Only the last is ended, as it
+    /// may have got half of it.
     pub async fn say(&mut self, line: &str) -> Result<(), Refusal> {
         if line.contains(['\n', '\r']) {
             return Err(failed("What it is told must be one line."));
