@@ -12,6 +12,7 @@ pub(super) fn manual_store(dir: &Path) -> KvStore {
         store: Arc::new(RwLock::new(HashMap::new())),
         order: Arc::default(),
         kept_order: Arc::default(),
+        order_retry: Arc::default(),
         names: Arc::default(),
         file_store_dir: Some(dir.to_path_buf()),
         dirty: Arc::new(RwLock::new(HashMap::new())),
@@ -1065,7 +1066,7 @@ async fn a_failed_sync_keeps_the_old_file_and_fails_the_durable_flush() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The scopes are saved then: only the save that comes next has to try again.
+/// The scopes are saved then: only the place is left to try again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_says_that_the_last_place_was_not_kept_and_tries_again() {
     let dir = directory();
@@ -1103,6 +1104,54 @@ async fn a_flush_fails_when_its_directory_cannot_be_synced() {
     assert!(store.flush_durable("s").await.is_err());
     FAIL_SYNC.lock().unwrap().retain(|fail| *fail != dir);
     store.flush_durable("s").await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What a save owes besides its scopes waits like they do, and holds none back.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_place_and_the_directory_back_off_too() {
+    let dir = directory();
+    let store = manual_store(&dir);
+    let writer = store.writer().unwrap();
+    let tick = || writer.flush_dirty(false);
+    let failures = |retry: &Retry| retry.lock().map_or(0, |retry| retry.failures);
+    let kept = || {
+        (
+            failures(&store.order_retry),
+            failures(&store.names.retry),
+            load_order(&dir) == store.order.last(),
+        )
+    };
+    let failing = [dir.join(format!("{ORDER_FILE}.tmp")), dir.clone()];
+    FAIL_SYNC.lock().unwrap().extend(failing.clone());
+    store.set("s".into(), "k".into(), Value::Bool(false)).await;
+    assert!(tick().await.is_err());
+    assert_eq!(kept(), (1, 1, false));
+    // The ticks after it are inside the backoff: idle ones, and ones with a scope to save.
+    assert!(tick().await.is_ok());
+    store.set("s".into(), "k".into(), Value::Bool(true)).await;
+    assert!(tick().await.is_ok());
+    assert_eq!(read_legacy(&dir, "s")["k"], Value::Bool(true));
+    assert_eq!(kept(), (1, 1, false));
+    // A durable write waits for no backoff, and neither does the stop.
+    assert!(store.flush_durable("s").await.is_err());
+    assert_eq!(kept(), (2, 2, false));
+    assert!(store.flush().await.is_err());
+    assert_eq!(kept(), (3, 3, false));
+    // Once due, a tick tries again, though nothing was written since.
+    FAIL_SYNC
+        .lock()
+        .unwrap()
+        .retain(|fail| !failing.contains(fail));
+    assert!(tick().await.is_ok());
+    assert_eq!(kept(), (3, 3, false));
+    for retry in [&store.order_retry, &store.names.retry] {
+        retry.lock().as_mut().unwrap().next_attempt = std::time::Instant::now();
+    }
+    tick().await.unwrap();
+    assert_eq!(kept(), (0, 0, true));
+    assert!(!store.names.are_owed());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

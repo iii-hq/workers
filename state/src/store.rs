@@ -54,6 +54,55 @@ struct RetryBackoff {
     next_attempt: std::time::Instant,
 }
 
+impl RetryBackoff {
+    /// It failed once more, after `last`: when it is tried again.
+    fn after(last: Option<Self>) -> (Self, std::time::Duration) {
+        let failures = last.map_or(0, |retry| retry.failures).saturating_add(1);
+        let delay = retry_delay(failures);
+        let next_attempt = std::time::Instant::now() + delay;
+        (
+            Self {
+                failures,
+                next_attempt,
+            },
+            delay,
+        )
+    }
+
+    fn is_due(&self) -> bool {
+        self.next_attempt <= std::time::Instant::now()
+    }
+}
+
+/// The same schedule for what a save owes besides its scopes: the last place
+/// given, and the sync of the directory.
+#[derive(Default)]
+struct Retry(std::sync::Mutex<Option<RetryBackoff>>);
+
+impl Retry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<RetryBackoff>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn is_due(&self) -> bool {
+        self.lock().is_none_or(|retry| retry.is_due())
+    }
+
+    /// Returns how long it is not tried again for.
+    fn failed(&self) -> std::time::Duration {
+        let mut last = self.lock();
+        let (next, delay) = RetryBackoff::after(*last);
+        *last = Some(next);
+        delay
+    }
+
+    fn went_well(&self) {
+        *self.lock() = None;
+    }
+}
+
 type Backoff = Arc<std::sync::Mutex<HashMap<String, RetryBackoff>>>;
 
 fn retry_delay(failures: u32) -> std::time::Duration {
@@ -88,6 +137,7 @@ const STOP_SYNC_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 struct Names {
     moved: AtomicU64,
     synced: AtomicU64,
+    retry: Retry,
 }
 
 impl Names {
@@ -437,6 +487,7 @@ pub struct KvStore {
     order: Arc<Order>,
     /// The last place on the disk.
     kept_order: Arc<AtomicU64>,
+    order_retry: Arc<Retry>,
     names: Arc<Names>,
     file_store_dir: Option<PathBuf>,
     dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
@@ -457,7 +508,7 @@ pub struct KvStore {
     stop_by: StopBy,
     /// Retry schedule of scopes whose last disk operation failed. The save
     /// loop skips a scope until its next attempt is due; the shutdown flush
-    /// retries every scope regardless.
+    /// retries every scope regardless. `order_retry` and `names` have theirs.
     backoff: Backoff,
     /// The boot-configured save cadence (ms, already floored). A reconfigure
     /// that clears `save_interval_ms` reverts to this rather than to the global
@@ -474,6 +525,7 @@ struct DiskWriter {
     store: Store,
     order: Arc<Order>,
     kept_order: Arc<AtomicU64>,
+    order_retry: Arc<Retry>,
     names: Arc<Names>,
     dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
     flush_lock: Arc<tokio::sync::Mutex<()>>,
@@ -485,16 +537,17 @@ impl DiskWriter {
     /// Write the scopes that are dirty now to disk, batch by batch. Failed
     /// entries are re-marked dirty so a later flush retries them, and the count
     /// of failures comes back as an error so the shutdown path can report that
-    /// the final persistence attempt did not fully succeed. A scope that failed
-    /// is retried with an exponential backoff unless `force` is set (the
-    /// shutdown flush). Two at once share the work.
+    /// the final persistence attempt did not fully succeed. What failed (a
+    /// scope, the last place given, the sync of the directory) is retried with
+    /// an exponential backoff unless `force` is set (the shutdown flush). Two at
+    /// once share the work.
     async fn flush_dirty(&self, force: bool) -> anyhow::Result<()> {
         // Taken before looking: shutdown must still wait for a write in flight,
         // whose scope has already left the dirty map.
         let mut first = Some(Arc::clone(&self.flush_lock).lock_owned().await);
         // Empty ticks need neither Arc clones nor a blocking task.
         let dirty: Vec<String> = self.dirty.read().await.keys().cloned().collect();
-        if dirty.is_empty() && !self.is_order_ahead() && !self.names.are_owed() {
+        if dirty.is_empty() && !self.is_order_due(force) && !self.are_names_due(force) {
             return Ok(());
         }
         let mut left = dirty.into_iter();
@@ -514,7 +567,7 @@ impl DiskWriter {
                 let written = writer.flush_batch(&mut left, force);
                 // Once for all the batches, after the last rename.
                 let names = (left.len() == 0).then(|| {
-                    if writer.names.are_owed() {
+                    if writer.are_names_due(force) {
                         writer.sync_names()
                     } else {
                         Ok(true)
@@ -537,12 +590,7 @@ impl DiskWriter {
                 "the disk is too slow for this stop: it was not waited for, and a power cut now may lose what was saved"
             );
         }
-        let names = names.map(drop).inspect_err(|error| {
-            tracing::error!(
-                error = format!("{error:#}"),
-                "a power cut may undo this save"
-            )
-        });
+        let names = names.map(drop);
         if total.failed > 0 {
             anyhow::bail!(
                 "{} scope(s) failed to persist and were requeued",
@@ -550,7 +598,7 @@ impl DiskWriter {
             );
         }
         if total.order_failed {
-            anyhow::bail!("the last place given was not kept, and the next save tries again");
+            anyhow::bail!("the last place given was not kept, and a later save tries again");
         }
         names
     }
@@ -558,6 +606,14 @@ impl DiskWriter {
     /// Whether a place was given that the disk does not have.
     fn is_order_ahead(&self) -> bool {
         self.order.last() > self.kept_order.load(Ordering::Acquire)
+    }
+
+    fn is_order_due(&self, force: bool) -> bool {
+        self.is_order_ahead() && (force || self.order_retry.is_due())
+    }
+
+    fn are_names_due(&self, force: bool) -> bool {
+        self.names.are_owed() && (force || self.names.retry.is_due())
     }
 
     /// Write the next scopes of `indexes`, as many as make a batch. The caller
@@ -604,7 +660,7 @@ impl DiskWriter {
         // Read after the scopes and put in its place before them, so it is past
         // every change they hold: a store started again after its clock went
         // back goes on after it.
-        let order = self.is_order_ahead().then(|| {
+        let order = self.is_order_due(force).then(|| {
             let last = self.order.last();
             (last, write_order(&self.dir, last))
         });
@@ -621,11 +677,17 @@ impl DiskWriter {
             match written.and_then(|order| order.publish_synced(synced)) {
                 Ok(()) if confirmed => {
                     self.kept_order.fetch_max(last, Ordering::AcqRel);
+                    self.order_retry.went_well();
                 }
                 // Still owed, as the scopes are.
                 Ok(()) => {}
                 Err(error) => {
-                    tracing::warn!(%error, "failed to keep the last place given");
+                    let delay = self.order_retry.failed();
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        retry_in_secs = delay.as_secs(),
+                        "failed to keep the last place given"
+                    );
                     flushed.order_failed = true;
                 }
             }
@@ -652,9 +714,17 @@ impl DiskWriter {
     fn sync_names(&self) -> anyhow::Result<bool> {
         // Read before: a rename made meanwhile may not be in this sync.
         let moved = self.names.moved.load(Ordering::Acquire);
-        let synced = sync_dir(&self.dir, &self.stop_by)?;
+        let synced = sync_dir(&self.dir, &self.stop_by).inspect_err(|error| {
+            let delay = self.names.retry.failed();
+            tracing::error!(
+                error = format!("{error:#}"),
+                retry_in_secs = delay.as_secs(),
+                "a power cut may undo the last saves"
+            );
+        })?;
         if synced {
             self.names.synced.fetch_max(moved, Ordering::AcqRel);
+            self.names.retry.went_well();
         }
         Ok(synced)
     }
@@ -663,10 +733,9 @@ impl DiskWriter {
     /// its retry is not due yet: then the intent stays queued.
     fn take_dirty(&self, index: &str, force: bool) -> Option<DirtyOp> {
         if !force {
-            let now = std::time::Instant::now();
             let waiting = lock_backoff(&self.backoff)
                 .get(index)
-                .is_some_and(|retry| retry.next_attempt > now);
+                .is_some_and(|retry| !retry.is_due());
             if waiting {
                 return None;
             }
@@ -682,13 +751,8 @@ impl DiskWriter {
         };
         let (failures, delay) = {
             let mut retries = lock_backoff(&self.backoff);
-            let retry = retries.entry(index.to_owned()).or_insert(RetryBackoff {
-                failures: 0,
-                next_attempt: std::time::Instant::now(),
-            });
-            retry.failures = retry.failures.saturating_add(1);
-            let delay = retry_delay(retry.failures);
-            retry.next_attempt = std::time::Instant::now() + delay;
+            let (retry, delay) = RetryBackoff::after(retries.get(index).copied());
+            retries.insert(index.to_owned(), retry);
             (retry.failures, delay)
         };
         tracing::error!(
@@ -778,6 +842,7 @@ impl KvStore {
             store,
             order: Arc::new(Order::after(last_order)),
             kept_order: Arc::new(AtomicU64::new(last_order)),
+            order_retry: Arc::default(),
             names: Arc::default(),
             file_store_dir,
             dirty,
@@ -802,6 +867,7 @@ impl KvStore {
             store: Arc::clone(&self.store),
             order: Arc::clone(&self.order),
             kept_order: Arc::clone(&self.kept_order),
+            order_retry: Arc::clone(&self.order_retry),
             names: Arc::clone(&self.names),
             dirty: Arc::clone(&self.dirty),
             flush_lock: Arc::clone(&self.flush_lock),
@@ -1411,6 +1477,8 @@ mod test {
             );
         }
 
+        // The save that removed it may still be writing the last place given.
+        kv_store.flush().await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
