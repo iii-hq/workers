@@ -192,6 +192,7 @@ fn only_the_structured_function_not_found_code_means_missing() {
             code: code.into(),
             message: message.into(),
             stacktrace: None,
+            details: None,
         })
     };
     assert!(function_missing(&remote(
