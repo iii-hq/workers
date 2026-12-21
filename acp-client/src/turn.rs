@@ -397,6 +397,19 @@ impl Turn {
         Ok(cwd)
     }
 
+    /// True when the agent session last ran in another folder than `cwd`
+    /// and the agent would not move it there. Never for a session still
+    /// marked adopted: the person asked for that one.
+    fn moved(&self, cwd: &str) -> bool {
+        let (was, now) = (Path::new(&self.row.cwd), Path::new(cwd));
+        let same = || matches!((was.canonicalize(), now.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        !self.row.cwd.is_empty()
+            && !self.row.adopted
+            && was != now
+            && !same()
+            && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
+    }
+
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
@@ -593,6 +606,19 @@ impl Turn {
                 );
                 None
             }
+            // Resumed in another folder, an agent may keep the session in
+            // its first one, or refuse.
+            Some(_) if self.moved(cwd) => {
+                let why = format!(
+                    "This chat's folder changed, so {} starts a new agent session there",
+                    self.entry.name
+                );
+                self.no_resume(
+                    format!("{why}, which does not remember the earlier messages."),
+                    format!("{why}, which gets the earlier messages as text."),
+                );
+                None
+            }
             Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
         };
         let (id, new) = match reopened {
@@ -631,6 +657,10 @@ impl Turn {
             let entry_id = &self.req.user_entry_id;
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
+            self.save().await;
+        } else if self.row.cwd != cwd {
+            // Resumed in another folder: the next turn compares with this one.
+            self.row.cwd = cwd.to_string();
             self.save().await;
         }
         Ok((id, values, new.is_some()))
@@ -833,6 +863,11 @@ impl Turn {
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        // A Mode picked while the agent's thinking levels were offered as one was never a mode.
+        let levels = live.values.modes_were_thinking_levels || shared.modes_were_thinking_levels;
+        let never_a_mode = |values: &AgentCache, id: &str| {
+            levels && id == "mode" && values.reported(id).is_none() && shared.reported(id).is_none()
+        };
         let mut ids: Vec<String> = Vec::new();
         let listed = [live.values.chat_options(), shared.chat_options()];
         let listed = listed.into_iter().flatten().map(|o| o.id);
@@ -903,7 +938,7 @@ impl Turn {
                             ..option
                         }
                     }
-                    None if person => {
+                    None if person && !never_a_mode(&live.values, &id) => {
                         let value = json!(value);
                         return Err(Failure::Other(format!(
                             "{name} has no {id} {value}.{again}"
@@ -963,7 +998,11 @@ impl Turn {
             }
         }
         // Also when the answer to a set left a picked option with one value, or none.
-        for id in &record.picks {
+        for id in record
+            .picks
+            .iter()
+            .filter(|id| !never_a_mode(&live.values, id))
+        {
             let Some(wanted) = record.values.get(id) else {
                 continue;
             };
