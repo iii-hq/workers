@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Commutative, Fx, Idempotent};
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use std::collections::{HashMap, HashSet};
@@ -151,7 +152,9 @@ async fn main() -> Result<()> {
                 }
             })
             .request_format(schema_of::<get_object::GetReq>())
-            .description("Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference to show the person."),
+            .description("Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference to show the person.")
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
@@ -190,7 +193,9 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move { list_buckets::handle_list_buckets(&st, req).await.map_err(Error::from) }
             })
-            .description("List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built."),
+            .description("List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built.")
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
@@ -208,7 +213,9 @@ async fn main() -> Result<()> {
             .request_format(schema_of::<buckets::GetBucketReq>())
             .description(
                 "Read one stored bucket entry for editing: references and templates intact, literal secret keys, session tokens, credentials JSON and API tokens as \"__redacted__\".",
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
@@ -279,7 +286,9 @@ async fn main() -> Result<()> {
             })
             .description(
                 "List objects and common prefixes in a bucket with provider-native pagination. Each object has `uri` (iii://storage/<bucket>/<key>), its reference in the iii apps: show the person the `uri`; presign only for a browser outside iii.",
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
@@ -305,7 +314,9 @@ async fn main() -> Result<()> {
             })
             .description(
                 "Fetch object metadata (size, ETag, content-type, last-modified) and its `uri` (iii://storage/<bucket>/<key>, the reference to show the person) without downloading the body.",
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 

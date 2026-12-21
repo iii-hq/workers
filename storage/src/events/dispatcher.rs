@@ -7,7 +7,9 @@ use crate::events::normalize::{EventKind, ObjectEventNormalized};
 use crate::events::object_created::ObjectCreatedEvent;
 use crate::events::object_deleted::ObjectDeletedEvent;
 use crate::events::source::{self, Delivery};
-use iii_sdk::{Call, CallRequest, IIIClient};
+use crate::fx::{OnObjectCreated, OnObjectDeleted};
+use iii_sdk::fx::{Call, Fx};
+use iii_sdk::{Call as Invocation, CallRequest, IIIClient};
 use serde_json::{Value, json};
 
 #[async_trait::async_trait]
@@ -34,9 +36,9 @@ impl EventDispatcher for EngineDispatcher {
         let function_id = source::function_id(event.event_kind);
         // One hash lookup on the bucket's key: an event nobody watches is
         // never built.
-        let probe = Call {
+        let probe = Invocation {
             input: json!({ "bucket": event.bucket }),
-            ..Call::default()
+            ..Invocation::default()
         };
         if !self.iii.is_observed_for(function_id, &probe) {
             return true;
@@ -58,6 +60,8 @@ impl EventDispatcher for EngineDispatcher {
         let request = CallRequest {
             timeout_ms: Some(timeout_ms),
             ..CallRequest::new(function_id, payload)
+                .fx::<Call<OnObjectCreated>>()
+                .fx::<Call<OnObjectDeleted>>()
         };
         match self.iii.call(request).await {
             Ok(answer) => acked(&answer),

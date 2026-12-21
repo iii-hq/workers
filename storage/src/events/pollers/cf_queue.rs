@@ -6,6 +6,8 @@
 //! pagination or auth shape, this module is the place to adjust.
 
 use crate::events::normalize::{EventKind, NormalizeError, ObjectEventNormalized, normalize_r2};
+use crate::fx::CloudflareApi;
+use iii_sdk::fx::{Fx, Post};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,6 +76,7 @@ impl CfQueuePoller {
                 "visibility_timeout_ms": 60_000
             }))
             .send()
+            .fx::<Post<CloudflareApi>>()
             .await
         {
             Ok(r) => r,
@@ -149,6 +152,7 @@ impl CfQueuePoller {
                 .bearer_auth(&self.api_token)
                 .json(&serde_json::json!({ "acks": acked_lease_ids }))
                 .send()
+                .fx::<Post<CloudflareApi>>()
                 .await;
         }
         count
@@ -198,6 +202,7 @@ pub async fn probe_auth(
         .bearer_auth(api_token)
         .json(&serde_json::json!({ "batch_size": 1, "visibility_timeout_ms": 1000 }))
         .send()
+        .fx::<Post<CloudflareApi>>()
         .await
         .map_err(|e| crate::error::StorageError::CfQueueAuthFailed {
             message: format!("probe: {e}"),

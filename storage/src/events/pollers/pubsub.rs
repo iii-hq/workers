@@ -2,6 +2,8 @@
 //! notification JSON, dispatches.
 
 use crate::events::normalize::{EventKind, NormalizeError, ObjectEventNormalized, normalize_gcs};
+use crate::fx::PubSub;
+use iii_sdk::fx::{Fx, Post};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -67,7 +69,7 @@ pub async fn run_loop<D>(
     let subscription = pubsub_client.subscription(&poller.subscription);
     loop {
         // batch=10, no retry on the pull itself — let the outer loop retry.
-        let messages = match subscription.pull(10, None).await {
+        let messages = match subscription.pull(10, None).fx::<Post<PubSub>>().await {
             Ok(m) => m,
             Err(e) => {
                 tracing::warn!(
@@ -106,7 +108,7 @@ pub async fn run_loop<D>(
                         error = %e,
                         "pubsub message data not JSON; acking poison message"
                     );
-                    if let Err(e) = received.ack().await {
+                    if let Err(e) = received.ack().fx::<Post<PubSub>>().await {
                         tracing::warn!(error = %e, "pubsub ack (poison) failed");
                     }
                     continue;
@@ -124,10 +126,10 @@ pub async fn run_loop<D>(
                 })
                 .await;
             if acked {
-                if let Err(e) = received.ack().await {
+                if let Err(e) = received.ack().fx::<Post<PubSub>>().await {
                     tracing::warn!(error = %e, "pubsub ack failed; will redeliver");
                 }
-            } else if let Err(e) = received.nack().await {
+            } else if let Err(e) = received.nack().fx::<Post<PubSub>>().await {
                 tracing::warn!(error = %e, "pubsub nack failed");
             }
         }

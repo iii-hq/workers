@@ -22,8 +22,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use crate::fx::SecretsResolve;
 use futures_util::future::{BoxFuture, join_all};
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -376,7 +378,7 @@ impl SecretCache {
     ) -> HashMap<String, Result<SecretValue, SecretError>> {
         let keys: BTreeSet<String> = keys.into_iter().collect();
         join_all(keys.into_iter().map(|key| {
-            let fetch = (self.fetch)(key.clone());
+            let fetch = (self.fetch)(key.clone()).fx::<Call<SecretsResolve>>();
             async move { (key, fetch.await) }
         }))
         .await
@@ -430,7 +432,7 @@ impl SecretCache {
             return Vec::new();
         }
         let results = join_all(keys.into_iter().map(|key| {
-            let fetch = (self.fetch)(key.clone());
+            let fetch = (self.fetch)(key.clone()).fx::<Call<SecretsResolve>>();
             async move { (key, fetch.await) }
         }))
         .await;
