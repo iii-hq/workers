@@ -107,10 +107,10 @@ pub fn chat_of(definition: &Definition) -> Option<String> {
 
 impl Firing<'_> {
     /// Makes the call and waits for how it went.
-    pub async fn run(&self, bus: &dyn Bus) -> Outcome {
+    pub async fn fire(&self, bus: &dyn Bus) -> Outcome {
         let work = async {
             match (&self.definition.target, self.authority) {
-                (Work::Function(target), None) => self.call(bus, target).await,
+                (Work::Function(target), None) => self.call_target(bus, target).await,
                 (Work::Function(target), Some(authority)) => {
                     self.through_the_harness(bus, target, authority.grant())
                         .await
@@ -136,7 +136,7 @@ impl Firing<'_> {
         Duration::from_millis(self.definition.timeout_ms)
     }
 
-    async fn call(&self, bus: &dyn Bus, target: &FunctionWork) -> Outcome {
+    async fn call_target(&self, bus: &dyn Bus, target: &FunctionWork) -> Outcome {
         let call = Outgoing::new(
             target.function_id.clone(),
             target.input.clone(),
@@ -397,16 +397,16 @@ mod tests {
             let calls = self.calls.lock().unwrap();
             let sent: Vec<_> = calls
                 .iter()
-                .filter(|call| call.function_id == HARNESS_SEND_FN)
+                .filter(|call| call.request.function_id == HARNESS_SEND_FN)
                 .collect();
             assert_eq!(sent.len(), 1, "one message a run");
-            sent[0].payload.clone()
+            sent[0].request.payload.clone()
         }
     }
 
     impl Bus for Harness {
         fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
-            let answer = if call.function_id == HARNESS_STATUS_FN {
+            let answer = if call.request.function_id == HARNESS_STATUS_FN {
                 let mut statuses = self.statuses.lock().unwrap();
                 let next = statuses.front().cloned().unwrap_or(Value::Null);
                 if statuses.len() > 1 {
@@ -460,7 +460,7 @@ mod tests {
             run_id: "r1",
             scheduled_at: 1000,
         }
-        .run(harness)
+        .fire(harness)
         .await
     }
 
