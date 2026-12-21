@@ -390,6 +390,46 @@ async fn a_task_call_is_a_child_named_by_its_description() {
     assert!(result(&s, "s1", "c1").is_none());
 }
 
+/// The later updates of a call tell neither the name nor the task again.
+#[tokio::test]
+async fn a_task_call_whose_session_could_not_be_made_at_first_keeps_its_name_and_task() {
+    let [first, known, again] = launch("c1");
+    let said = json!([{"type": "content", "content": {"type": "text", "text": "Two files."}}]);
+    let output = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "status": "in_progress", "content": said});
+    let over =
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"});
+    let script = json!({"prompts": [{"updates": [first, known, again, output, over]}]});
+    let s = start(script, fast_run()).await;
+    let failed = AtomicBool::new(false);
+    s.host.answer_with("session::get", move |payload| {
+        match failed.swap(true, Ordering::SeqCst) {
+            false => Err("session-manager is restarting".into()),
+            true => Ok(json!({"meta": {"session_id": payload["session_id"]}})),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("call:t1:c1");
+    ended(&s, &id).await;
+    let ensured = calls_to(&s, "session::ensure");
+    assert_eq!(ensured.len(), 1, "{ensured:?}");
+    assert_eq!(ensured[0]["title"], "List the folder");
+    let entries = s.host.transcript(&id);
+    let roles = entries.iter().map(|e| e["message"]["role"].clone());
+    assert_eq!(roles.collect::<Vec<_>>(), ["user", "assistant"]);
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "List every file."}])
+    );
+    let cards = cards(&s, "s1");
+    let arguments = json!({"title": "List the folder", "description": "explore", "session_id": id});
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["arguments"], arguments);
+    let card = result_text(&s, "s1", &card_id("call:t1:c1"));
+    assert_eq!(card.as_deref(), Some("Two files."));
+}
+
 /// What Antigravity 1.6.1 sends for one `invoke_subagent` call: it ends when
 /// the sub-agent starts.
 fn invoke(id: &str, role: &str) -> [Value; 2] {

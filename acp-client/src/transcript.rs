@@ -574,11 +574,15 @@ impl Mapper {
             out.push(self.add_call(id, format!("agent::{kind}"), arguments));
         } else {
             // An agent may announce a call before it knows what it is for:
-            // its kind and the files it touches come later too.
-            let kind = present(update, "kind").and_then(Value::as_str);
-            let function_id = kind.map(|kind| format!("agent::{kind}"));
+            // its kind and the files it touches come later too. Its result
+            // names its kind, so one that ended keeps the kind it has.
+            let running = self.calls.iter_mut().find(|c| c.id == id && !c.done);
+            let kind = present(update, "kind").filter(|_| running.is_some());
+            let function_id = kind
+                .and_then(Value::as_str)
+                .map(|kind| format!("agent::{kind}"));
             if let Some(function_id) = &function_id
-                && let Some(call) = self.calls.iter_mut().find(|c| c.id == id && !c.done)
+                && let Some(call) = running
             {
                 call.function_id = function_id.clone();
             }
@@ -587,13 +591,13 @@ impl Mapper {
                 if let Some(function_id) = function_id {
                     changed |= set(&mut block["function_id"], json!(function_id));
                 }
-                for (key, argument) in [
-                    ("title", "title"),
-                    ("kind", "kind"),
-                    ("locations", "locations"),
-                    ("rawInput", "input"),
+                for (value, argument) in [
+                    (present(update, "title"), "title"),
+                    (kind, "kind"),
+                    (present(update, "locations"), "locations"),
+                    (present(update, "rawInput"), "input"),
                 ] {
-                    if let Some(value) = present(update, key) {
+                    if let Some(value) = value {
                         changed |= set(&mut block["arguments"][argument], value.clone());
                     }
                 }
@@ -1687,6 +1691,41 @@ mod tests {
             panic!("{writes:?}")
         };
         assert_eq!(content[0]["arguments"]["progress"], "a.txt");
+    }
+
+    /// Two calls of one message: it is held while the second runs.
+    #[test]
+    fn a_kind_that_comes_after_the_result_changes_nothing() {
+        let mut m = Mapper::new("t1");
+        for id in ["c1", "c2"] {
+            m.update(
+                &json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "x",
+                             "kind": "other", "status": "in_progress"}),
+            );
+        }
+        let writes = m.update(&completed("c1", "a.txt"));
+        let result = writes.iter().find_map(|w| match w {
+            Write::AppendResult { function_id, .. } => Some(function_id.as_str()),
+            _ => None,
+        });
+        assert_eq!(result, Some("agent::other"));
+        let late = |id: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "read"});
+        assert!(m.update(&late("c1")).is_empty());
+        // The one that still runs takes it.
+        let writes = m.update(&late("c2"));
+        let [Write::Rewrite { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        let kinds = content
+            .iter()
+            .map(|b| (&b["function_id"], &b["arguments"]["kind"]));
+        assert_eq!(
+            kinds.collect::<Vec<_>>(),
+            [
+                (&json!("agent::other"), &json!("other")),
+                (&json!("agent::read"), &json!("read"))
+            ]
+        );
     }
 
     #[test]

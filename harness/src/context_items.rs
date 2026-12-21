@@ -149,6 +149,9 @@ pub const LINK_FETCHED: &str = "fetched";
 const WEB_FETCH: &str = "web::fetch";
 /// The fetch tool of an ACP agent (acp-client), whose result is only text.
 const AGENT_FETCH: &str = "agent::fetch";
+/// The calls of an ACP agent. acp-client completes one where it is while it
+/// runs: its kind and its arguments can come after its message was scanned.
+const AGENT_CALLS: &str = "agent::";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachmentItem {
@@ -397,6 +400,8 @@ struct WrittenFile {
 /// attachments) and the files its arguments name.
 #[derive(Debug, Clone, PartialEq)]
 struct PendingCall {
+    /// The entry that holds an [`AGENT_CALLS`] call.
+    held_by: Option<String>,
     written: Vec<WrittenFile>,
     function: Option<files::FileFunction>,
     touches: Vec<files::Touch>,
@@ -648,10 +653,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                     AGENT_FETCH => agent_fetch_url(&payload).map(|url| (url, false)),
                     _ => None,
                 };
-                if !written.is_empty() || function.is_some() || fetch.is_some() {
+                let held_by = function_id
+                    .starts_with(AGENT_CALLS)
+                    .then(|| entry_id.clone());
+                if !written.is_empty() || function.is_some() || fetch.is_some() || held_by.is_some()
+                {
                     pending.insert(
                         id.to_string(),
                         PendingCall {
+                            held_by,
                             written,
                             function,
                             touches,
@@ -797,6 +807,40 @@ impl SessionIndex {
                 }),
             ))
         })
+    }
+
+    /// The entries scanned before `items` that hold an [`AGENT_CALLS`] call
+    /// one of `items` is the result of.
+    fn holders(&self, items: &[Value]) -> Vec<String> {
+        let mut holders: Vec<String> = Vec::new();
+        for item in items {
+            let message = &item["message"];
+            let call = message["function_call_id"]
+                .as_str()
+                .filter(|_| message["role"] == "function_result")
+                .and_then(|id| self.pending.get(id));
+            let Some(holder) = call.and_then(|call| call.held_by.as_ref()) else {
+                continue;
+            };
+            let here = items.iter().any(|item| item["entry_id"] == holder.as_str());
+            if !here && !holders.contains(holder) {
+                holders.push(holder.clone());
+            }
+        }
+        holders
+    }
+
+    /// The calls of `entry`, one of [`Self::holders`], as they are now.
+    fn read_calls_again(&mut self, entry: &Value) {
+        let mut calls = HashMap::new();
+        scan_entry(entry, &mut calls);
+        for (id, call) in calls {
+            for pending in [&mut self.pending, &mut self.pending_before_last] {
+                if let Some(held) = pending.get_mut(&id) {
+                    *held = call.clone();
+                }
+            }
+        }
     }
 
     /// Scan `items` (path order). With `rescan_last`, the first item is
@@ -1297,7 +1341,13 @@ async fn scan_range(
             payload["cursor"] = json!(cursor);
         }
         let response = session.call_raw("session::messages-range", payload).await?;
-        index.apply(&messages_of(&response), rescan_last && first_page);
+        let items = messages_of(&response);
+        for holder in index.holders(&items) {
+            if let Some(entry) = session.entry(session_id, &holder).await? {
+                index.read_calls_again(&entry);
+            }
+        }
+        index.apply(&items, rescan_last && first_page);
         first_page = false;
         match response.get("next_cursor").and_then(Value::as_str) {
             Some(next) if !next.is_empty() && cursor.as_deref() != Some(next) => {

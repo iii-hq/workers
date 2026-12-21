@@ -162,6 +162,15 @@ struct Message {
     seq: u64,
 }
 
+/// A child whose session could not be made, until an update tries again: it
+/// may say neither its title nor its description again.
+struct Unannounced {
+    /// `session::ensure` itself failed, and may have made it.
+    made: bool,
+    title: Option<String>,
+    description: Option<String>,
+}
+
 /// The children of one agent process, by their ACP session id.
 pub struct Subagents {
     host: Arc<dyn Host>,
@@ -176,9 +185,8 @@ pub struct Subagents {
     messages: HashMap<(String, String), Message>,
     /// The messages seen so far.
     seen: u64,
-    /// The children whose session could not be made yet: true once
-    /// `session::ensure` itself failed, and may have made it.
-    unannounced: HashMap<String, bool>,
+    /// The children whose session could not be made yet.
+    unannounced: HashMap<String, Unannounced>,
     /// The card results `end` handed a caller that has not called `settled`
     /// yet, with the ACP parent whose transcript holds the card: a caller
     /// cut off before it wrote them leaves them to `lose`.
@@ -437,6 +445,7 @@ impl Subagents {
                 };
                 self.children.insert(id.to_string(), child);
                 if retried {
+                    self.replay_tasks(parent, id).await;
                     out.extend(self.replay_reply(parent, id).await);
                 }
             }
@@ -535,7 +544,12 @@ impl Subagents {
             reply: None,
             tasks: HashSet::new(),
         };
+        if let Some(earlier) = &earlier {
+            child.title = earlier.title.clone();
+            child.description = earlier.description.clone();
+        }
         child.describe(update);
+        let earlier = earlier.map(|earlier| earlier.made);
         // A child of a session that is not this worker's is not either.
         let Some((parent_session, _)) = up else {
             return Some(child);
@@ -545,8 +559,12 @@ impl Subagents {
             Ok(None) => return Some(child),
             Err(made) => {
                 // Once ensure may have made the session, a later failed read does not undo that.
-                self.unannounced
-                    .insert(id.to_string(), made || earlier == Some(true));
+                let unannounced = Unannounced {
+                    made: made || earlier == Some(true),
+                    title: child.title,
+                    description: child.description,
+                };
+                self.unannounced.insert(id.to_string(), unannounced);
                 return None;
             }
         };
@@ -653,6 +671,22 @@ impl Subagents {
                 tracing::warn!(%session_id, %error, "could not create a sub-agent's session; its next update tries again");
                 Err(true)
             }
+        }
+    }
+
+    /// The tasks `id` was given while it was not known, kept unwritten until now.
+    async fn replay_tasks(&mut self, parent: Option<&str>, id: &str) {
+        let on = parent.unwrap_or_default();
+        let given = self.messages.iter().filter(|((key, _), m)| {
+            key == on && m.recipient.as_deref() == Some(id) && m.written.is_none()
+        });
+        let mut given: Vec<(u64, String)> =
+            given.map(|((_, mid), m)| (m.seq, mid.clone())).collect();
+        given.sort();
+        for (_, message_id) in given {
+            let replay = json!({"sessionUpdate": "session_message", "messageId": message_id});
+            // It goes to the child's own transcript.
+            self.message(parent, &replay).await;
         }
     }
 

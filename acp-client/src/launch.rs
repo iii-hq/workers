@@ -50,8 +50,13 @@ pub enum Read {
 enum Call {
     /// Its input has not come, so what it is for is not known yet.
     Held(Value),
-    /// The sub-agent it runs, and whether it ended.
-    Subagent { child: String, done: bool },
+    /// The sub-agent it runs, the output its updates gave so far, and
+    /// whether it ended.
+    Subagent {
+        child: String,
+        output: Value,
+        done: bool,
+    },
 }
 
 /// The tool calls that run a sub-agent, by their id.
@@ -99,13 +104,12 @@ impl Launches {
         }
         let mut out = Vec::new();
         let (child, whole) = match self.calls.remove(&id) {
-            Some(Call::Subagent { child, done }) => {
-                if done {
-                    self.calls.insert(id, Call::Subagent { child, done });
-                    return Read::Nothing;
-                }
-                (child, update)
+            Some(ended @ Call::Subagent { done: true, .. }) => {
+                self.calls.insert(id, ended);
+                return Read::Nothing;
             }
+            // The last update may carry only its status.
+            Some(Call::Subagent { child, output, .. }) => (child, merged(output, update)),
             held => {
                 let whole = match held {
                     Some(Call::Held(first)) => merged(first, update),
@@ -137,11 +141,20 @@ impl Launches {
         };
         let status = whole.get("status").and_then(Value::as_str);
         let done = matches!(status, Some("completed" | "failed"));
+        let output = match done {
+            true => Value::Null,
+            false => json!({"content": whole["content"], "rawOutput": whole["rawOutput"]}),
+        };
+        let call = Call::Subagent {
+            child: child.clone(),
+            output,
+            done,
+        };
+        self.calls.insert(id, call);
         if done {
             let text = reply(&whole);
             let failed = status == Some("failed");
             if !failed && text.is_empty() && self.background.contains(&child) {
-                self.calls.insert(id, Call::Subagent { child, done });
                 return Read::Subagent(out);
             }
             self.background.retain(|c| *c != child);
@@ -160,7 +173,6 @@ impl Launches {
                 ),
             });
         }
-        self.calls.insert(id, Call::Subagent { child, done });
         Read::Subagent(out)
     }
 
@@ -179,7 +191,9 @@ impl Launches {
             })
             .collect();
         self.calls.retain(|_, call| match call {
-            Call::Subagent { child, done: false } if !background.contains(child) => {
+            Call::Subagent {
+                child, done: false, ..
+            } if !background.contains(child) => {
                 if end == TurnEnd::Stopped {
                     out.push(idle(child, json!({"stopReason": "cancelled"})));
                 }
@@ -366,6 +380,39 @@ mod tests {
             read(&mut launches, ended("c1", "completed", result)),
             Read::Nothing
         );
+    }
+
+    #[test]
+    fn output_that_came_before_the_end_is_the_reply() {
+        let said = |launches: &mut Launches, id: &str, end: Value| {
+            let Read::Subagent(updates) = read(launches, end) else {
+                panic!("{id}")
+            };
+            updates
+        };
+        let only_status = |id: &str, status: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status});
+        let mut launches = Launches::default();
+        read(&mut launches, running("c1"));
+        read(&mut launches, ended("c1", "in_progress", "One file."));
+        read(&mut launches, ended("c1", "in_progress", "Two files."));
+        read(&mut launches, running("c1"));
+        let updates = said(&mut launches, "c1", only_status("c1", "completed"));
+        assert_eq!(updates[0]["content"][0]["text"], "Two files.");
+
+        // What the last update says replaces it.
+        read(&mut launches, running("c2"));
+        read(&mut launches, ended("c2", "in_progress", "One file."));
+        let updates = said(&mut launches, "c2", ended("c2", "completed", "Three."));
+        assert_eq!(updates[0]["content"][0]["text"], "Three.");
+
+        read(&mut launches, running("c3"));
+        read(
+            &mut launches,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c3",
+                   "status": "in_progress", "rawOutput": {"output": "No such model"}}),
+        );
+        let updates = said(&mut launches, "c3", only_status("c3", "failed"));
+        assert_eq!(updates[0]["state"]["error"]["message"], "No such model");
     }
 
     #[test]

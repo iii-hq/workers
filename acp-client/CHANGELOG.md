@@ -134,6 +134,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   gives only in a `tool_call_update` reach the call's card, also once its
   message is closed. They were dropped, so an edit announced bare stayed an
   `agent::other` with no file.
+- A sub-agent whose session could not be created at first keeps its name and
+  its task when a later update creates it. It was named "Sub-agent" and its
+  transcript had no task.
 - **A sub-agent the agent starts on iii has a name.** The note the agent gets
   now tells it to give `harness::spawn` a `display` name.
 - The README says that listing an agent's sessions records whether the
