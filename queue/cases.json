@@ -71,6 +71,7 @@
     },
     {
       "function": "queue::on-message",
+      "name": "a call that names no subscriber: OBSERVER_NOT_ACTIVE",
       "payload": { "n": 1 }
     },
     {
