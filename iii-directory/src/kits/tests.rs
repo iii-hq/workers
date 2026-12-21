@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::apply::{ApplyTiming, DecisionInput};
+use super::auto;
 use super::claude;
 use super::compose::ComposeControl;
 use super::lock::{FileState, KitsLock, sha256_hex};
@@ -35,6 +36,8 @@ struct Version {
 
 #[derive(Default)]
 struct MockRegistry {
+    /// The one kit it serves; empty: [`KIT`].
+    id: String,
     versions: Mutex<BTreeMap<String, Version>>,
     log: Arc<Mutex<Vec<String>>>,
     updates: Mutex<Vec<UpdateAnswer>>,
@@ -64,6 +67,10 @@ fn frontmatter_list(content: &str, key: &str) -> Vec<String> {
 }
 
 impl MockRegistry {
+    fn id(&self) -> &str {
+        if self.id.is_empty() { KIT } else { &self.id }
+    }
+
     fn publish(&self, version: &str, files: &[(&str, &str)], workers: &[(&str, &str, &str)]) {
         self.versions.lock().unwrap().insert(
             version.to_string(),
@@ -126,14 +133,14 @@ impl MockRegistry {
             .iter()
             .filter(|(p, _)| p.starts_with("skills/"))
             .map(|(p, c)| SkillEntry {
-                id: super::paths::skill_id_for_source(KIT, p).unwrap(),
+                id: super::paths::skill_id_for_source(self.id(), p).unwrap(),
                 path: p.clone(),
                 sha256: sha256_hex(c.as_bytes()),
                 ..Default::default()
             })
             .collect();
         Some(KitDetail {
-            id: KIT.into(),
+            id: self.id().into(),
             author: Author {
                 handle: "acme".into(),
                 name: Some("Acme".into()),
@@ -187,7 +194,7 @@ impl MockRegistry {
 #[async_trait]
 impl KitRegistry for MockRegistry {
     async fn detail(&self, kit: &str, version: &str) -> Result<Option<KitDetail>, String> {
-        if kit != KIT {
+        if kit != self.id() {
             return Ok(None);
         }
         let version = if version == "latest" {
@@ -363,6 +370,8 @@ fn project() -> Project {
         global_agent_roots: vec![root.join("home-agents")],
         skills_folder: root.join("skills"),
         claude_skills_folder: Some(root.join("home/.claude/skills")),
+        agents_skills_folder: None,
+        agents_readers: Vec::new(),
         lock_path: root.join("kits.lock"),
         compose_file: root.join("worker-compose.yaml"),
         plans_dir: root.join(".iii/directory/kit-plans"),
@@ -2922,7 +2931,7 @@ async fn claude_remove_waits_for_a_known_owner_between_its_files_and_its_lock() 
     // registered, upload.md written, kits.lock still at 1.0.0.
     claude::update_owners(
         &root,
-        "iii-storage",
+        &claude::SkillFolder::of("claude-skills/iii-storage/SKILL.md").unwrap(),
         KIT,
         &b.env.lock_path,
         claude::OwnerOp::Register { take: false },
@@ -3737,7 +3746,7 @@ async fn claude_an_owner_still_installing_keeps_its_files() {
     assert!(!b.env.lock_path.exists());
     claude::update_owners(
         &root,
-        "iii-storage",
+        &claude::SkillFolder::of("claude-skills/iii-storage/SKILL.md").unwrap(),
         KIT,
         &b.env.lock_path,
         claude::OwnerOp::Register { take: false },
@@ -3979,4 +3988,399 @@ async fn claude_a_leftover_staging_file_does_not_make_a_folder_someones() {
     let out = download(&p, KIT, true).await;
     assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
     assert_eq!(read(&folder.join("SKILL.md")), STORAGE_V1);
+}
+
+// ───────────────────────── the other coding agents ───────────────────
+
+/// The same project on a machine with Codex: `~/.agents/skills` is a target.
+fn with_agents(mut p: Project) -> Project {
+    p.env.agents_skills_folder = Some(p.root.join("home/.agents/skills"));
+    p.env.agents_readers = vec!["Codex".into()];
+    p
+}
+
+fn agents_root(p: &Project) -> PathBuf {
+    p.env.agents_skills_folder.clone().unwrap()
+}
+
+fn lock_of(p: &Project) -> KitsLock {
+    KitsLock::read(&p.env.lock_path).unwrap()
+}
+
+#[tokio::test]
+async fn agents_skills_are_installed_updated_and_removed_beside_claude_codes() {
+    let p = with_agents(project());
+    publish_claude_v1(&p);
+    let (claude, agents) = (claude_root(&p), agents_root(&p));
+
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert_eq!(
+        (plan.counts.claude_skills, plan.counts.claude_files),
+        (2, 3)
+    );
+    assert_eq!(
+        (plan.counts.agents_skills, plan.counts.agents_skills_files),
+        (2, 3)
+    );
+    assert_eq!(plan.counts.skills, 3, "iii copies only");
+    assert_eq!(plan.agents_skills.readers, vec!["Codex"]);
+    let copy = plan
+        .files
+        .iter()
+        .find(|f| f.path == "agents-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(copy.id, "iii-storage");
+    assert_eq!(copy.claude_skill, None, "that one names Claude Code's");
+    assert_eq!(copy.source, "skills/claude-code/iii-storage/SKILL.md");
+    let json = serde_json::to_value(copy).unwrap();
+    assert_eq!(json["target"], "agents_skills");
+    // Review order: a folder's files together, one agent after the other.
+    let order: Vec<_> = plan.files.iter().map(|f| f.target).collect();
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted);
+
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let report = out.report.unwrap();
+    assert_eq!(report.agents_skills, vec!["iii-database", "iii-storage"]);
+    assert_eq!(report.claude_skills, report.agents_skills);
+    assert!(report.agents_skills_changed);
+    assert_eq!(
+        report.agents_skills_folder.as_deref(),
+        Some(agents.display().to_string().as_str())
+    );
+    for root in [&claude, &agents] {
+        assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+        assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);
+        assert!(claude::marker_path(&root.join("iii-storage")).is_file());
+    }
+    let files = service::list(&p.env).unwrap().kits[0].files.clone();
+    assert_eq!(
+        (
+            files.agents_skills,
+            files.agents_skills_files,
+            files.agents_skills_missing,
+            files.intact
+        ),
+        (2, 3, 0, 9)
+    );
+    let info = service::get(&p.env, &p.registry, KIT, false).await.unwrap();
+    assert!(info.agents_skills.enabled);
+    assert!(info.file_list.iter().any(|f| {
+        f.path == "agents-skills/iii-storage/SKILL.md"
+            && f.target == Some(FileTarget::AgentsSkills)
+            && f.state == FileState::Intact
+    }));
+    assert_eq!(download(&p, KIT, true).await.status, PlanStatus::UpToDate);
+
+    // A file deleted from one folder is repaired there.
+    std::fs::remove_file(agents.join("iii-storage/reference.md")).unwrap();
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert!(
+        out.message.contains("(skills for other coding agents)"),
+        "{}",
+        out.message
+    );
+    assert_eq!(read(&agents.join("iii-storage/reference.md")), STORAGE_REF);
+
+    publish_claude_v2(&p);
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    for root in [&claude, &agents] {
+        assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+        assert_eq!(read(&root.join("iii-storage/examples/upload.md")), UPLOAD);
+    }
+
+    let plan = service::plan_remove(&p.env, &p.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    for root in [&claude, &agents] {
+        assert_skill_removed(root, "iii-storage");
+        assert_skill_removed(root, "iii-database");
+    }
+}
+
+/// Someone's own skill in one agent's folder is a decision for that folder
+/// alone.
+#[tokio::test]
+async fn agents_skills_are_decided_apart_from_claude_codes() {
+    let p = with_agents(project());
+    publish_claude_v1(&p);
+    let (claude, agents) = (claude_root(&p), agents_root(&p));
+    write(&agents.join("iii-storage/SKILL.md"), "mine\n");
+
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+    assert_eq!(plan.warnings[0].code, "claude_skill_exists");
+    assert_eq!(
+        plan.warnings[0].path.as_deref(),
+        Some("agents-skills/iii-storage/")
+    );
+    assert_plain_choice(&plan.warnings[0].message);
+    assert_eq!(plan.counts.decisions_required, 2);
+
+    // Claude Code's key says nothing about the other folder.
+    let refused = apply(&p, &plan.plan_id, folder_key("iii-storage", Decision::Keep)).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let keep = [(
+        "agents-skills/iii-storage/".to_string(),
+        DecisionInput::Choice(Decision::Keep),
+    )]
+    .into();
+    let out = apply(&p, &plan.plan_id, keep).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&agents.join("iii-storage/SKILL.md")), "mine\n");
+    assert!(!agents.join("iii-storage/.iii-kit.json").exists());
+    assert_eq!(read(&agents.join("iii-database/SKILL.md")), DATABASE);
+    assert_eq!(read(&claude.join("iii-storage/SKILL.md")), STORAGE_V1);
+    let files = &lock_of(&p).kits[KIT].files;
+    assert!(files["agents-skills/iii-storage/SKILL.md"].skipped);
+    assert!(!files["claude-skills/iii-storage/SKILL.md"].skipped);
+
+    // Replacing it instead saves what was there, apart from Claude Code's.
+    let q = with_agents(project());
+    publish_claude_v1(&q);
+    write(&agents_root(&q).join("iii-storage/SKILL.md"), "mine\n");
+    let plan = download(&q, KIT, false).await.plan.unwrap();
+    let replace = [(
+        "agents-skills/iii-storage/".to_string(),
+        DecisionInput::Choice(Decision::Overwrite),
+    )]
+    .into();
+    let out = apply(&q, &plan.plan_id, replace).await.unwrap();
+    let backups = out.report.unwrap().backups;
+    let copy = &backups["agents-skills/iii-storage/SKILL.md"];
+    assert!(copy.contains("/agents-skills/iii-storage/"), "{copy}");
+    assert_eq!(read(Path::new(copy)), "mine\n");
+}
+
+/// Two projects share `~/.agents/skills` as they share `~/.claude/skills`:
+/// the first to leave takes nothing from the other.
+#[tokio::test]
+async fn agents_skills_another_project_uses_survive_a_removal() {
+    let a = with_agents(project());
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let mut b = with_agents(neighbour(&a));
+    b.env.agents_skills_folder = a.env.agents_skills_folder.clone();
+    publish_claude_v1(&b);
+    assert_eq!(download(&b, KIT, true).await.status, PlanStatus::Applied);
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    let paths: Vec<_> = plan
+        .warnings
+        .iter()
+        .filter_map(|w| w.path.as_deref())
+        .collect();
+    assert!(paths.contains(&"agents-skills/iii-storage/"), "{paths:?}");
+    apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(
+        read(&agents_root(&a).join("iii-storage/SKILL.md")),
+        STORAGE_V1
+    );
+    let left = service::list(&b.env).unwrap().kits[0].files.clone();
+    assert_eq!(left.missing, 0);
+}
+
+// ───────────────────────── what installs by itself ───────────────────
+
+const DEFAULT_MD: &str = "---\nname: Default\n---\nYou are an iii agent.\n";
+
+/// A project on a machine with Claude Code and Codex, and a registry that
+/// serves the base kit.
+fn base_project() -> Project {
+    let mut p = with_agents(project());
+    p.registry.id = auto::BASE_KIT.into();
+    p.registry.publish(
+        "0.1.1",
+        &[
+            ("agents/default.md", DEFAULT_MD),
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V1),
+        ],
+        &[],
+    );
+    p
+}
+
+/// Run everything that is missing; the messages of what was done.
+async fn auto_round(p: &Project) -> Vec<String> {
+    let mut done = Vec::new();
+    for job in auto::jobs(&p.env, &lock_of(p)) {
+        let out = auto::run(&p.env, &p.registry, &p.compose, &job, timing())
+            .await
+            .unwrap();
+        done.extend(out.map(|o| o.message));
+    }
+    done
+}
+
+#[tokio::test]
+async fn the_base_kit_installs_by_itself_once() {
+    let p = base_project();
+    // The built-in `default` is the kit's own text: nothing to ask about.
+    let plan = download(&p, auto::BASE_KIT, false).await.plan.unwrap();
+    assert!(super::plan::auto_applicable(&plan), "{:?}", plan.warnings);
+    // That plan is under review now, so the review decides.
+    assert!(auto::jobs(&p.env, &lock_of(&p)).is_empty());
+    service::discard(&p.env, &plan.plan_id).unwrap();
+
+    assert_eq!(auto_round(&p).await.len(), 1);
+    assert_eq!(read(&p.env.agents_folder.join("default.md")), DEFAULT_MD);
+    for root in [claude_root(&p), agents_root(&p)] {
+        assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    }
+    let lock = lock_of(&p);
+    assert_eq!(lock.kits[auto::BASE_KIT].requested, "latest");
+    assert!(store::list(&p.env.plans_dir, chrono::Utc::now()).is_empty());
+
+    // Never again, and never an update by itself.
+    p.registry
+        .publish("0.2.0", &[("agents/default.md", "new\n")], &[]);
+    assert!(auto_round(&p).await.is_empty());
+    assert_eq!(lock_of(&p), lock);
+}
+
+#[tokio::test]
+async fn a_removed_base_kit_does_not_come_back_until_it_is_installed_again() {
+    let p = base_project();
+    auto_round(&p).await;
+    let plan = service::plan_remove(&p.env, &p.compose, auto::BASE_KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert!(!p.env.agents_folder.join("default.md").exists());
+    assert_eq!(lock_of(&p).removed, vec![auto::BASE_KIT]);
+    assert!(auto_round(&p).await.is_empty());
+
+    let out = download(&p, auto::BASE_KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert!(lock_of(&p).removed.is_empty());
+}
+
+/// Nobody is asked, so nothing of the user's is replaced: not the project's
+/// `default`, not the one of all their projects, not a skill of another kit
+/// or of theirs.
+#[tokio::test]
+async fn installing_by_itself_keeps_what_is_already_there() {
+    let p = base_project();
+    write(&p.env.agents_folder.join("default.md"), "my default\n");
+    write(&agents_root(&p).join("iii-storage/SKILL.md"), "my skill\n");
+    let theirs = claude_root(&p).join("iii-storage");
+    write(&theirs.join("SKILL.md"), STORAGE_V1);
+    write(
+        &claude::marker_path(&theirs),
+        &json!({ "kit": "iii/app-skills", "owners": ["/elsewhere/kits.lock"] }).to_string(),
+    );
+    assert_eq!(auto_round(&p).await.len(), 1);
+    assert_eq!(
+        read(&p.env.agents_folder.join("default.md")),
+        "my default\n"
+    );
+    assert_eq!(
+        read(&agents_root(&p).join("iii-storage/SKILL.md")),
+        "my skill\n"
+    );
+    match claude::read_marker(&theirs) {
+        claude::MarkerRead::Found(m) => assert_eq!(m.kit, "iii/app-skills"),
+        other => panic!("{other:?}"),
+    }
+    let files = lock_of(&p).kits[auto::BASE_KIT].files.clone();
+    let kept: Vec<&str> = files
+        .iter()
+        .filter(|(_, f)| f.skipped)
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(
+        kept,
+        vec![
+            "agents-skills/iii-storage/SKILL.md",
+            "agents/default.md",
+            "claude-skills/iii-storage/SKILL.md",
+        ]
+    );
+    assert!(auto_round(&p).await.is_empty(), "decided once");
+
+    let q = base_project();
+    write(&q.env.global_agent_roots[0].join("default.md"), "global\n");
+    auto_round(&q).await;
+    assert!(!q.env.agents_folder.join("default.md").exists());
+}
+
+#[tokio::test]
+async fn a_failed_try_leaves_no_plan_behind() {
+    let mut p = base_project();
+    p.registry.id = "acme/other".into();
+    let out = auto::run(&p.env, &p.registry, &p.compose, &auto::Job::Base, timing()).await;
+    assert!(out.unwrap_err().starts_with("D510"));
+    assert!(store::list(&p.env.plans_dir, chrono::Utc::now()).is_empty());
+    assert!(!p.env.lock_path.exists());
+    assert_eq!(auto::jobs(&p.env, &lock_of(&p)), vec![auto::Job::Base]);
+}
+
+/// The kit came first, Claude Code later: it gets the copies, and nothing
+/// else of the kit is touched.
+#[tokio::test]
+async fn a_coding_agent_that_comes_later_gets_the_copies() {
+    let mut p = with_agents(project());
+    publish_claude_v1(&p);
+    let (claude, agents) = (p.env.claude_skills_folder.take(), agents_root(&p));
+    let claude = claude.unwrap();
+    download(&p, KIT, true).await;
+    // Deleted by the user from the other agents' folder, on purpose.
+    std::fs::remove_dir_all(agents.join("iii-database")).unwrap();
+    let copies = |p: &Project| -> Vec<auto::Job> {
+        auto::jobs(&p.env, &lock_of(p))
+            .into_iter()
+            .filter(|job| *job != auto::Job::Base)
+            .collect()
+    };
+    assert!(copies(&p).is_empty());
+
+    p.env.claude_skills_folder = Some(claude.clone());
+    let jobs = copies(&p);
+    assert_eq!(
+        jobs,
+        vec![auto::Job::Copies {
+            kit: KIT.into(),
+            targets: [FileTarget::ClaudeCode].into(),
+        }]
+    );
+    let before = lock_of(&p);
+    let out = auto::run(&p.env, &p.registry, &p.compose, &jobs[0], timing())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        out.message.contains("(skills for Claude Code)"),
+        "{}",
+        out.message
+    );
+    assert_eq!(read(&claude.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(read(&claude.join("iii-database/SKILL.md")), DATABASE);
+    assert!(!agents.join("iii-database").exists(), "stays deleted");
+    let after = lock_of(&p);
+    for (path, file) in &before.kits[KIT].files {
+        assert_eq!(after.kits[KIT].files.get(path), Some(file), "{path}");
+    }
+    assert!(copies(&p).is_empty());
+
+    // A kit without skills for coding agents is never looked at.
+    let q = with_agents(project());
+    publish_v1(&q);
+    let plan = plan_download(&q, KIT).await.plan.unwrap();
+    apply(&q, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert!(copies(&q).is_empty());
 }
