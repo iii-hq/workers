@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
-    DeliverResponse, LinkRequest, LinkResponse, PairRequest, PairSender, ReplyInput, ReplySender,
-    StatusResponse, WithdrawRequest, WithdrawResponse,
+    DeliverResponse, InboundManifest, LinkRequest, LinkResponse, PairRequest, PairSender,
+    ReplyInput, ReplySender, SendsAs, StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -63,6 +63,13 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let mut manifest = ChannelManifest::new(CHANNEL, "Slack", "config");
     manifest.status = Some("slack::attention::status".to_string());
     manifest.link = Some("slack::origin::link".to_string());
+    // With the person's user token an answer goes out as the person, else as
+    // the bot; the manifest says which as the worker starts.
+    let sends_as = match deps.config.try_read() {
+        Ok(cfg) if cfg.has_user() => SendsAs::Person,
+        _ => SendsAs::Bot,
+    };
+    manifest.inbound = Some(InboundManifest::new("slack", sends_as));
     let (for_deliver, for_withdraw) = (deps.clone(), deps.clone());
     channel::register(
         iii,
@@ -85,6 +92,11 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     channel::register_link(iii, &manifest, move |req| {
         let deps = for_link.clone();
         async move { Ok(link(&deps, req).await) }
+    });
+    let for_reply = deps.clone();
+    channel::register_inbound_reply(iii, &manifest, move |req| {
+        let deps = for_reply.clone();
+        async move { crate::inbound::reply(&deps, req).await }
     });
 }
 

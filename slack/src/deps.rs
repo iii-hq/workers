@@ -51,6 +51,9 @@ pub struct RuntimeState {
     pub stream_locks: DashMap<String, Arc<Mutex<()>>>,
     /// Seen Slack `event_id`s -> first-seen time (retry dedupe, time-windowed).
     pub seen_events: DashMap<String, Instant>,
+    /// What the inbound messages path learned from Slack (who the person is,
+    /// which DMs the bot is in, names).
+    pub inbound: crate::inbound::Cache,
 }
 
 impl RuntimeState {

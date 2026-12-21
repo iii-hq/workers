@@ -6,6 +6,7 @@ pub mod deps;
 pub mod dispatch;
 pub mod functions;
 pub mod httpio;
+pub mod inbound;
 pub mod ingress;
 pub mod kv;
 pub mod manifest;

@@ -143,6 +143,7 @@ of the user token.
 signing_secret: "${SLACK_SIGNING_SECRET}"      # required for the bridge
 public_base_url: "https://your-engine.example" # Slack posts events here
 require_mention: true        # channels fire only on @bot mention (DMs always)
+bridge_users: []             # Slack user ids besides the person that may use the bridge; ["*"] = all
 backfill_thread: true        # pull prior thread replies into the session on first mention
 default_model: null          # optional; else the first model from router::models::list
 functions_allow: ["slack::*"]
@@ -289,6 +290,45 @@ channel manifest (`slack`, "Slack", pairing `config`) in the first one's metadat
 - **Where sessions come from.** The `harness::send` that opens a session for a
   thread carries `iii.started_from=slack` and `iii.started_from.ref`, the first
   16 bytes of the SHA-256 of the thread key as 32 hex characters.
+
+## Messages for the person
+
+With the control plane running, the worker also reports what is addressed to the
+person (the owner of `user_token`, else whoever the channel is linked to) with
+`control-plane::messages::received`, and sends the person's answer with
+`slack::inbound::reply` (callable only by the control plane). None of these
+messages reaches the agent: a DM between Bob and the person never starts a turn
+or gets an answer from the bot. Until the worker knows the person, nothing here
+applies and the bridge works as before.
+
+- **What is reported.** A DM or group DM the bot is not in (`why: dm`; the test
+  is `conversations.info` with the bot's token, which answers
+  `channel_not_found`, remembered per channel); a message with `<@person>` in a
+  channel (`mention`); a reply by somebody else in a thread already reported
+  (`reply`); and the person's own message in a thread already reported (`from.me`,
+  how an answer given in Slack closes the item). The first report of a thread
+  carries up to ten earlier messages of it. The thread is `team:channel:thread_ts`,
+  or `team:channel` for a DM without a thread. A channel's label is `#name`; a
+  sender's, the name `users.info` gives. Attachments are not reported.
+- **What others say to the bot.** A DM to the bot or a mention of the bot by
+  anybody but the person is reported as `why: bot`, and starts no turn. To let
+  a team talk to the agent through the bot, list Slack user ids in
+  `bridge_users` (`["U123", "U456"]`, or `["*"]` for everybody). The person's
+  own DM to the bot and mentions of the bot go to the agent as before.
+- **Answering.** With `user_token`, `slack::inbound::reply` posts as the person
+  in the thread (`chat.postMessage`, `thread_ts`); the manifest says
+  `sends_as: person`. Without one the bot posts in the thread with the person's
+  name on the first line (`sends_as: bot`) and cannot answer in a DM it is not
+  in (`no_user_token`). Slack's `not_in_channel`, `channel_not_found` and
+  `restricted_*` come back as `not_allowed`, anything else as `failed`. The
+  manifest is read as the worker starts, so a change to `user_token` is declared
+  at the next start.
+- **Slack app setup.** For DMs and group DMs the bot is not in, the app
+  subscribes to events on behalf of users: `message.im`, `message.mpim`,
+  `message.channels` and `message.groups`, with the user scopes `im:history`,
+  `mpim:history`, `channels:history`, `groups:history`, `chat:write` and
+  `users:read`. With only a bot token the app sees what the bot sees: mentions of
+  the person in its channels, and what others write to the bot.
 
 ## Observers
 

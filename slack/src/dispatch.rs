@@ -3,6 +3,7 @@
 
 use crate::clients::{approval, slack};
 use crate::deps::Deps;
+use crate::inbound::{self, Event, Verdict};
 use crate::kv::{self, PendingMsg};
 use crate::turn;
 use crate::types::{EventCallback, InteractionPayload, MessageEvent, SlackEvent};
@@ -23,7 +24,7 @@ fn first_time(deps: &Deps, event_id: Option<&str>) -> bool {
 
 /// Record an `event_id`, returning whether it was newly seen, and evict entries
 /// older than the dedupe window once the map grows past the cap (bounds memory).
-fn record_seen(
+pub(crate) fn record_seen(
     seen: &dashmap::DashMap<String, std::time::Instant>,
     id: &str,
     now: std::time::Instant,
@@ -66,6 +67,9 @@ async fn is_self(deps: &Deps, user: Option<&str>) -> bool {
 
 async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
     if m.bot_id.is_some() || is_self(deps, m.user.as_deref()).await {
+        return;
+    }
+    if inbound::route(deps, team, &m, Event::Mention).await == Verdict::Taken {
         return;
     }
     let (Some(channel), Some(ts)) = (m.channel.clone(), m.ts.clone()) else {
@@ -113,6 +117,12 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
     )
     .await
     {
+        return;
+    }
+
+    // What is for the person, and what others say to the bot, is reported to the
+    // control plane; only what is for the agent goes on.
+    if inbound::route(deps, team, &m, Event::Message).await == Verdict::Taken {
         return;
     }
 
