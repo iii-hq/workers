@@ -337,7 +337,7 @@ With `pi-acp` but no `pi`, pi shows as `soon`, and its `detail` says pi could no
 iii call acp-client::agents::probe --json '{"agent":"pi"}'
 ```
 
-**Sign-in.** On Linux and macOS, **Sign in** in Settings › Harnesses opens pi in a terminal in the app. Type `/login`, finish the sign-in, then quit pi with `/quit`. The worker then probes pi: the sign-in succeeds when pi opens a session; when pi still asks for a sign-in, it fails with "The agent still asks for a sign-in."
+**Sign-in.** On Linux and macOS, **Sign in** in Settings › Harnesses opens pi in a terminal in the app. Type `/login` and finish the sign-in. pi's terminal stays open after that: the worker probes pi as its screen changes, and once pi opens a session it closes the terminal and the sign-in ends signed in, some seconds later (see **The command** under [Signing in and out from the app](#signing-in-and-out-from-the-app)). Quitting pi with `/quit` before it is signed in fails the sign-in with "The agent still asks for a sign-in."
 
 **Command output** shows in the tool card and as the result, live and in a session's earlier messages, with a limit on long output (see **Chat cards** under [Conversations](#conversations)).
 
