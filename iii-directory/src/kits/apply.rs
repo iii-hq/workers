@@ -937,7 +937,7 @@ pub async fn apply_plan(
             }
         }
     }
-    if let Err(e) = lock.write(&env.lock_path) {
+    if let Err(e) = lock.write_lock_file(&env.lock_path) {
         set_step(&mut progress, "lock", StepState::Failed, Some(e.clone()));
         progress.error = Some(e.clone());
         save_progress(env, &mut record, &progress, on_progress);
@@ -960,7 +960,7 @@ pub async fn apply_plan(
     }
     on_progress(&progress);
     report.steps = progress.steps.clone();
-    let _ = store::delete(&env.plans_dir, &plan.plan_id);
+    let _ = store::delete_plan(&env.plans_dir, &plan.plan_id);
     Ok(report)
 }
 
@@ -1010,7 +1010,7 @@ async fn run_workers(
                 .unwrap_or("0")
         );
         let op = compose
-            .add(to_add.to_vec(), &op)
+            .add_workers(to_add.to_vec(), &op)
             .await
             .map_err(|e| format!("D515 compose_error: compose::add failed: {e}"))?;
         let header = format!("compose::add {}", names.join(", "));
@@ -1045,7 +1045,7 @@ async fn run_workers(
         save_progress(env, record, progress, on_progress);
         let op = format!("kits-remove-{suffix}");
         let op = compose
-            .remove(to_remove.to_vec(), &op)
+            .remove_workers(to_remove.to_vec(), &op)
             .await
             .map_err(|e| format!("D515 compose_error: compose::remove failed: {e}"))?;
         let outcome = wait_operation(compose, &op, timing.poll, timing.deadline, |_| {}).await?;
@@ -1065,7 +1065,7 @@ fn save_progress(
     on_progress: &(dyn Fn(&ApplyProgress) + Send + Sync),
 ) {
     record.progress = Some(progress.clone());
-    if let Err(e) = store::save(&env.plans_dir, record) {
+    if let Err(e) = store::save_plan(&env.plans_dir, record) {
         tracing::warn!(error = %e, "could not journal kit apply progress");
     }
     on_progress(progress);

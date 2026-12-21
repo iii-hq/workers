@@ -322,7 +322,7 @@ pub fn read_sha(root: &Path, path: &Path) -> Result<Option<String>, String> {
 /// The bytes of a Claude Code file, with [`read_sha`]'s rules.
 pub fn read_text(root: &Path, path: &Path) -> Result<Option<Vec<u8>>, String> {
     check_below_root(root, path)?;
-    match std::fs::read(path) {
+    match std::fs::read(path).fx::<fxt::Read<ClaudeSkillsFolder>>() {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{} cannot be read: {e}", display_path(path))),
@@ -569,7 +569,7 @@ pub fn read_marker(folder: &Path) -> MarkerRead {
         }
         Ok(_) => {}
     }
-    match std::fs::read(&path) {
+    match std::fs::read(&path).fx::<fxt::Read<ClaudeSkillsFolder>>() {
         Ok(bytes) => match serde_json::from_slice::<Marker>(&bytes) {
             Ok(m) if !m.kit.is_empty() => MarkerRead::Found(m),
             Ok(_) => MarkerRead::Unreadable(format!("{} names no kit", display_path(&path))),
@@ -1544,7 +1544,7 @@ mod tests {
             },
         );
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        lock.write(path).unwrap();
+        lock.write_lock_file(path).unwrap();
         path.to_path_buf()
     }
 
@@ -2013,7 +2013,7 @@ mod tests {
                 skipped: false,
             },
         );
-        lock.write(&b).unwrap();
+        lock.write_lock_file(&b).unwrap();
         let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &unshared)
             .unwrap()
             .unwrap();
@@ -2060,7 +2060,7 @@ mod tests {
                     skipped: false,
                 },
             );
-            kits.write(lock).unwrap();
+            kits.write_lock_file(lock).unwrap();
         };
         records_upload(&b);
         std::fs::create_dir_all(folder.join("examples")).unwrap();

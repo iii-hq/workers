@@ -28,7 +28,7 @@
 //! writes it until that choice is reverted.
 
 use crate::fx::ProjectFolder;
-use iii_sdk::fx::{Delete, Fx, Write};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -87,7 +87,7 @@ pub struct LockedFile {
 impl KitsLock {
     /// Read the lock; a missing file is an empty lock.
     pub fn read(path: &Path) -> Result<Self, String> {
-        match std::fs::read_to_string(path) {
+        match std::fs::read_to_string(path).fx::<Read<ProjectFolder>>() {
             Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("read {}: {e}", path.display())),
@@ -124,7 +124,7 @@ impl KitsLock {
     }
 
     /// Write atomically. An empty lock (no kits) removes the file.
-    pub fn write(&self, path: &Path) -> Result<(), String> {
+    pub fn write_lock_file(&self, path: &Path) -> Result<(), String> {
         if self.kits.is_empty() {
             return match std::fs::remove_file(path).fx::<Delete<ProjectFolder>>() {
                 Ok(()) => Ok(()),
@@ -265,9 +265,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("kits.lock");
         assert_eq!(KitsLock::read(&path).unwrap(), KitsLock::default());
-        sample().write(&path).unwrap();
+        sample().write_lock_file(&path).unwrap();
         assert!(path.is_file());
-        KitsLock::default().write(&path).unwrap();
+        KitsLock::default().write_lock_file(&path).unwrap();
         assert!(!path.exists());
     }
 

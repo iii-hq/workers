@@ -389,7 +389,7 @@ impl HttpKitRegistry {
         format!("{}{path}", self.base)
     }
 
-    async fn get(
+    async fn fetch_path(
         &self,
         path: &str,
         query: &[(&str, &str)],
@@ -430,7 +430,7 @@ impl HttpKitRegistry {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Option<T>, String> {
-        match self.get(path, query).await? {
+        match self.fetch_path(path, query).await? {
             Some(response) => response.json::<T>().await.map(Some).map_err(|e| {
                 format!(
                     "D520 registry_error: could not decode the registry response for {path}: {e}"
@@ -545,7 +545,7 @@ impl KitRegistry for HttpKitRegistry {
 
     async fn readme(&self, kit: &str, version: &str) -> Result<Option<String>, String> {
         match self
-            .get(
+            .fetch_path(
                 &format!("{}/readme", kit_path(kit)),
                 &[("version", version)],
             )
@@ -599,7 +599,7 @@ impl KitRegistry for HttpKitRegistry {
         if !sha256.chars().all(|c| c.is_ascii_hexdigit()) || sha256.len() != 64 {
             return Ok(None);
         }
-        let Some(response) = self.get(&format!("/blobs/{sha256}"), &[]).await? else {
+        let Some(response) = self.fetch_path(&format!("/blobs/{sha256}"), &[]).await? else {
             return Ok(None);
         };
         let body = response

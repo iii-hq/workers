@@ -472,7 +472,7 @@ pub fn register(
                 let reg = ctx.registry(&cfg).await;
                 let compose = EngineCompose::new(ctx.iii.clone());
                 let _guard = ctx.apply_lock.clone().lock_owned().await;
-                let kit = store::load(&env.plans_dir, &req.plan_id)
+                let kit = store::load_plan(&env.plans_dir, &req.plan_id)
                     .ok()
                     .flatten()
                     .map(|r| r.plan.kit)
@@ -628,7 +628,7 @@ pub fn register(
             let ctx = c.clone();
             async move {
                 let (_cfg, env) = ctx.env();
-                let kit = store::load(&env.plans_dir, &req.plan_id)
+                let kit = store::load_plan(&env.plans_dir, &req.plan_id)
                     .ok()
                     .flatten()
                     .map(|r| r.plan.kit);
@@ -653,7 +653,7 @@ pub fn register(
             let ctx = c.clone();
             async move {
                 let (_cfg, env) = ctx.env();
-                let record = store::load(&env.plans_dir, &req.plan_id)
+                let record = store::load_plan(&env.plans_dir, &req.plan_id)
                     .map_err(Error::Handler)?
                     .ok_or_else(|| {
                         Error::Handler(format!(
@@ -698,7 +698,8 @@ pub fn register(
                     req.ignore.unwrap_or(true),
                 )
                 .map_err(Error::Handler)?;
-                lock.write(&env.lock_path).map_err(Error::Handler)?;
+                lock.write_lock_file(&env.lock_path)
+                    .map_err(Error::Handler)?;
                 let ignored = lock.kits[&req.kit].ignored_versions.clone();
                 // Ignoring the version an update plan targets retires the plan.
                 if req.ignore.unwrap_or(true) {
@@ -706,7 +707,7 @@ pub fn register(
                         if record.plan.kind == PlanKind::Update
                             && record.plan.to.as_deref() == Some(req.version.as_str())
                         {
-                            let _ = store::delete(&env.plans_dir, &record.plan.plan_id);
+                            let _ = store::delete_plan(&env.plans_dir, &record.plan.plan_id);
                         }
                     }
                 }

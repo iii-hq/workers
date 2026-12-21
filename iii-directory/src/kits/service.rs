@@ -3,7 +3,7 @@
 //! runs in tests without an engine or a registry.
 
 use crate::fx::ProjectFolder;
-use iii_sdk::fx::{Fx, Write};
+use iii_sdk::fx::{Fx, Read, Write};
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -123,7 +123,7 @@ async fn compose_ok(compose: &dyn ComposeControl) -> bool {
 }
 
 fn save_plan(env: &KitsEnv, plan: &Plan, contents: PlanContents) -> Result<(), String> {
-    store::save(
+    store::save_plan(
         &env.plans_dir,
         &PlanRecord {
             plan: plan.clone(),
@@ -137,7 +137,7 @@ fn save_plan(env: &KitsEnv, plan: &Plan, contents: PlanContents) -> Result<(), S
 fn supersede(env: &KitsEnv, kit: &str, kind: PlanKind, keep: &str) {
     for record in store::for_kit(&env.plans_dir, kit, chrono::Utc::now()) {
         if record.plan.kind == kind && record.plan.plan_id != keep {
-            let _ = store::delete(&env.plans_dir, &record.plan.plan_id);
+            let _ = store::delete_plan(&env.plans_dir, &record.plan.plan_id);
         }
     }
 }
@@ -427,7 +427,7 @@ async fn replan(
     compose: &dyn ComposeControl,
     old: &Plan,
 ) -> Result<KitPlanResponse, String> {
-    let _ = store::delete(&env.plans_dir, &old.plan_id);
+    let _ = store::delete_plan(&env.plans_dir, &old.plan_id);
     match old.kind {
         PlanKind::Remove => plan_remove(env, compose, &old.kit).await,
         PlanKind::Install | PlanKind::Update => {
@@ -474,7 +474,7 @@ pub async fn run_apply(
     timing: ApplyTiming,
     on_progress: &(dyn Fn(&ApplyProgress) + Send + Sync),
 ) -> Result<KitPlanResponse, String> {
-    let record = store::load(&env.plans_dir, plan_id)?.ok_or_else(|| {
+    let record = store::load_plan(&env.plans_dir, plan_id)?.ok_or_else(|| {
         format!(
             "D512 not_found: plan {plan_id:?} does not exist (applied, discarded or expired). \
              Next: call directory::kits::list to see pending plans."
@@ -559,7 +559,7 @@ fn applied_message(plan: &Plan, report: &ApplyReport) -> String {
 
 /// `directory::kits::discard`.
 pub fn discard(env: &KitsEnv, plan_id: &str) -> Result<bool, String> {
-    store::delete(&env.plans_dir, plan_id)
+    store::delete_plan(&env.plans_dir, plan_id)
 }
 
 // ───────────────────────── update checks ─────────────────────────────
@@ -591,6 +591,7 @@ pub struct UpdatesCache {
 
 pub fn read_updates(env: &KitsEnv) -> UpdatesCache {
     std::fs::read(&env.updates_cache)
+        .fx::<Read<ProjectFolder>>()
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -854,7 +855,7 @@ fn counts_for(env: &KitsEnv, kit: &str, locked: &LockedKit) -> (FileCounts, Vec<
 pub fn list(env: &KitsEnv) -> Result<KitsListing, String> {
     let lock = env.read_lock()?;
     let now = chrono::Utc::now();
-    let pending = store::list(&env.plans_dir, now);
+    let pending = store::list_plans(&env.plans_dir, now);
     let updates = read_updates(env);
     let kits: Vec<InstalledKit> = lock
         .kits

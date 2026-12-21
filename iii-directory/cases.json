@@ -11,7 +11,7 @@
     "global_agents_skills_folder": "/tmp/fx-agents-skills-global",
     "claude_skills_folder": "/tmp/fx-claude-skills",
     "registry_url": "http://registry.fx.test:8080",
-    "auto_download": false,
+    "auto_download": true,
     "function_search_mode": "lexical",
     "function_search_model_path": "/tmp/fx-model",
     "function_search_model_download": false,
@@ -129,7 +129,7 @@
       "function": "directory::skills::download_from_repo",
       "name": "a repository clone",
       "payload": {
-        "repo": "https://github.com/fx/none",
+        "repo": "https://git.fx.test/none",
         "skill": "fx"
       }
     },
@@ -245,8 +245,43 @@
     {
       "function": "directory::kits::get",
       "payload": {
-        "kit": "acme/fx"
-      }
+        "kit": "acme/fx",
+        "registry": true
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "acme/fx",
+              "name": "fx",
+              "version": "1.0.0"
+            }
+          }
+        },
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx/files"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "files": []
+            }
+          }
+        }
+      ]
     },
     {
       "function": "directory::kits::check-updates",
@@ -286,27 +321,150 @@
     },
     {
       "function": "directory::registry::workers::list",
-      "payload": {}
+      "payload": {},
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "workers": [
+                {
+                  "name": "fxw",
+                  "description": "A worker for the check."
+                }
+              ],
+              "pagination": {}
+            }
+          }
+        }
+      ]
     },
     {
       "function": "directory::registry::workers::info",
       "payload": {
         "name": "state"
-      }
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/state"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "worker": {
+                "name": "state",
+                "description": "State."
+              }
+            }
+          }
+        },
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/state/skills"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "name": "state",
+              "version": "1.0.0",
+              "skills": []
+            }
+          }
+        }
+      ]
     },
     {
       "function": "directory::registry::kits::list",
-      "payload": {}
+      "payload": {},
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "kits": [],
+              "pagination": {}
+            }
+          }
+        }
+      ]
     },
     {
       "function": "directory::registry::kits::info",
       "payload": {
         "kit": "acme/fx"
-      }
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "acme/fx",
+              "name": "fx",
+              "version": "1.0.0"
+            }
+          }
+        },
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx/files"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "files": []
+            }
+          }
+        }
+      ]
     },
     {
       "function": "directory::pre-generate",
-      "payload": {}
+      "payload": {
+        "session_id": "fx-session",
+        "turn_id": "fx-turn",
+        "step": 1,
+        "depth": 0,
+        "generate": {
+          "system_prompt": "You are a test.",
+          "messages": [],
+          "functions_generation": 1,
+          "tools": []
+        }
+      }
     },
     {
       "function": "directory::hint-preview",
@@ -361,6 +519,15 @@
     {
       "function": "directory::on-functions-change",
       "payload": {}
+    },
+    {
+      "function": "directory::__on_workers_changed",
+      "name": "a worker connected",
+      "payload": {
+        "output": {
+          "event": "worker_connected"
+        }
+      }
     }
   ]
 }

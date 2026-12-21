@@ -6,7 +6,12 @@
 //! Skills and system prompts live under the skills folders, agent profiles
 //! under the agents folders, and the kit state under the project folder.
 
-use iii_sdk::fx::{Address, Function, Host, Location, Place, Resource};
+//!
+//! Not typed, for lack of an SDK kind: the `git clone` child process of
+//! `directory::skills::download_from_repo` (it runs a process, reaches any host
+//! and writes a temporary folder), and the `$TMPDIR` staging of that download.
+
+use iii_sdk::fx::{Address, Host, Location, Place, Resource};
 
 /// `skills_folder`: skills and system prompts, the target of downloads.
 pub struct SkillsFolder;
@@ -106,6 +111,9 @@ impl Resource for SearchModel {
 
 /// The project folder: `kits.lock`, the pending kit plans, the update check
 /// cache and the backups sit in it (`III_COMPOSE_DIR`, else the working folder).
+/// Limit: when `III_COMPOSE_FILE` is set, the project folder is the parent of that
+/// file (`kits/paths.rs`), which this place does not follow. Compose sets both
+/// to the same folder.
 pub struct ProjectFolder;
 
 impl Resource for ProjectFolder {
@@ -135,11 +143,4 @@ impl Host for ModelHub {
         host: "huggingface.co",
         port: 443,
     };
-}
-
-/// The functions that the worker calls with an id that is a value in code.
-pub struct ComposeStatus;
-
-impl Function for ComposeStatus {
-    const ID: &'static str = "compose::status";
 }

@@ -1158,6 +1158,7 @@ fn tokenizer_files(root: &Path) -> Result<TokenizerFiles, SemanticUnavailable> {
     let read = |name: &str| {
         let path = root.join(name);
         std::fs::read(&path)
+            .fx::<fxt::Read<SearchModel>>()
             .map_err(|error| unavailable(format!("read {}: {error}", path.display())))
     };
     Ok(TokenizerFiles {
@@ -1172,6 +1173,7 @@ fn tokenizer_files(root: &Path) -> Result<TokenizerFiles, SemanticUnavailable> {
 fn load_verified_minilm(path: &Path) -> Result<LoadedModel, SemanticUnavailable> {
     verify_artifacts(path, &MINILM_FILES)?;
     let onnx = std::fs::read(path.join("onnx/model.onnx"))
+        .fx::<fxt::Read<SearchModel>>()
         .map_err(|error| unavailable(format!("read MiniLM model: {error}")))?;
     let user_model =
         UserDefinedEmbeddingModel::new(onnx, tokenizer_files(path)?).with_pooling(Pooling::Mean);
@@ -1197,6 +1199,7 @@ fn load_verified_minilm(_path: &Path) -> Result<LoadedModel, SemanticUnavailable
 fn load_verified_reranker(path: &Path) -> Result<TextRerank, SemanticUnavailable> {
     verify_artifacts(path, &RERANKER_FILES)?;
     let onnx = std::fs::read(path.join("onnx/model.onnx"))
+        .fx::<fxt::Read<SearchModel>>()
         .map_err(|error| unavailable(format!("read reranker model: {error}")))?;
     let user_model =
         UserDefinedRerankingModel::new(OnnxSource::Memory(onnx), tokenizer_files(path)?);

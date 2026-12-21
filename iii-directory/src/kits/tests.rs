@@ -297,7 +297,7 @@ impl ComposeControl for MockCompose {
             Err("function_not_found".into())
         }
     }
-    async fn add(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String> {
+    async fn add_workers(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String> {
         self.log.lock().unwrap().push(format!(
             "compose::add {}",
             serde_json::to_string(&workers).unwrap()
@@ -315,7 +315,11 @@ impl ComposeControl for MockCompose {
             .insert(operation_id.to_string(), status);
         Ok(operation_id.to_string())
     }
-    async fn remove(&self, containers: Vec<String>, operation_id: &str) -> Result<String, String> {
+    async fn remove_workers(
+        &self,
+        containers: Vec<String>,
+        operation_id: &str,
+    ) -> Result<String, String> {
         self.log
             .lock()
             .unwrap()
@@ -567,7 +571,7 @@ async fn download_of_installed_kit_warns_only_for_incompatible_shared_downgrades
             .unwrap(),
         );
     }
-    lock.write(&p.env.lock_path).unwrap();
+    lock.write_lock_file(&p.env.lock_path).unwrap();
     p.registry
         .publish("1.1.0", &[], &[("kanban", "^1", "1.5.0")]);
 
@@ -686,7 +690,7 @@ async fn install_plan_classifies_collisions_and_workers() {
     assert_eq!(plan.counts.collisions, 1);
 
     // The plan was stored with the bodies it refers to.
-    let record = store::load(&p.env.plans_dir, &plan.plan_id)
+    let record = store::load_plan(&p.env.plans_dir, &plan.plan_id)
         .unwrap()
         .unwrap();
     assert!(
@@ -828,7 +832,7 @@ async fn apply_install_runs_workers_then_files_then_lock() {
     );
     // The plan is gone once applied; agents the kit now provides are listed.
     assert!(
-        store::load(&p.env.plans_dir, &plan.plan_id)
+        store::load_plan(&p.env.plans_dir, &plan.plan_id)
             .unwrap()
             .is_none()
     );
@@ -855,7 +859,7 @@ async fn failed_compose_aborts_before_files_and_retry_converges() {
     assert!(!p.env.agents_folder.join("planner.md").exists());
     assert!(!p.env.lock_path.exists());
     // The journal recorded the failed step for the UI.
-    let record = store::load(&p.env.plans_dir, &plan.plan_id)
+    let record = store::load_plan(&p.env.plans_dir, &plan.plan_id)
         .unwrap()
         .unwrap();
     let progress = record.progress.unwrap();
@@ -874,7 +878,7 @@ async fn journaled_writes_do_not_make_a_retried_plan_stale() {
     compose_declares(&p, "^1.4", "1.6.1");
     let plan = plan_download(&p, KIT).await.plan.unwrap();
     // Simulate an attempt that wrote planner.md and then died.
-    let mut record = store::load(&p.env.plans_dir, &plan.plan_id)
+    let mut record = store::load_plan(&p.env.plans_dir, &plan.plan_id)
         .unwrap()
         .unwrap();
     write(&p.env.agents_folder.join("planner.md"), PLANNER_V1);
@@ -884,7 +888,7 @@ async fn journaled_writes_do_not_make_a_retried_plan_stale() {
         sha256_hex(PLANNER_V1.as_bytes()),
     );
     record.progress = Some(progress);
-    store::save(&p.env.plans_dir, &record).unwrap();
+    store::save_plan(&p.env.plans_dir, &record).unwrap();
 
     let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
     assert_eq!(out.status, PlanStatus::Applied);
@@ -1090,7 +1094,7 @@ async fn update_plan_merges_edits_and_flags_conflicts() {
     assert!(err.starts_with("D513"), "{err}");
     assert!(err.contains("needs a decision"), "{err}");
     // Markers left in the resolved text are refused too.
-    let record = store::load(&p.env.plans_dir, &plan.plan_id)
+    let record = store::load_plan(&p.env.plans_dir, &plan.plan_id)
         .unwrap()
         .unwrap();
     let with_markers = record.contents.merged[&flow_f.path].clone();
@@ -1252,7 +1256,7 @@ async fn taking_a_profile_from_another_kit_marks_it_skipped_there() {
     let mut lock = KitsLock::read(&p.env.lock_path).unwrap();
     let entry = lock.kits.remove(KIT).unwrap();
     lock.kits.insert("other/kit".into(), entry);
-    lock.write(&p.env.lock_path).unwrap();
+    lock.write_lock_file(&p.env.lock_path).unwrap();
     write(
         &p.env.agents_folder.join("planner.md"),
         "---\nname: Planner (other)\n---\nx\n",
@@ -1265,7 +1269,7 @@ async fn taking_a_profile_from_another_kit_marks_it_skipped_there() {
             skipped: false,
         },
     );
-    lock.write(&p.env.lock_path).unwrap();
+    lock.write_lock_file(&p.env.lock_path).unwrap();
 
     let plan = plan_download(&p, KIT).await.plan.unwrap();
     let planner = plan.files.iter().find(|f| f.id == "planner").unwrap();
@@ -1383,7 +1387,7 @@ async fn check_updates_honours_ignored_versions_and_list_counts_attention() {
 
     let mut lock = KitsLock::read(&p.env.lock_path).unwrap();
     super::apply::set_ignored(&mut lock, KIT, "1.1.0", true).unwrap();
-    lock.write(&p.env.lock_path).unwrap();
+    lock.write_lock_file(&p.env.lock_path).unwrap();
     let (cache, changed) = service::check_updates(&p.env, &p.registry, None)
         .await
         .unwrap();
@@ -2981,7 +2985,7 @@ async fn claude_removing_an_edited_file_waits_for_a_known_owner_that_now_records
         .files
         .remove(reference)
         .unwrap();
-    lock.write(&b.env.lock_path).unwrap();
+    lock.write_lock_file(&b.env.lock_path).unwrap();
     write(&root.join("iii-storage/reference.md"), "my notes\n");
 
     let plan = service::plan_remove(&a.env, &a.compose, KIT)
@@ -3009,7 +3013,7 @@ async fn claude_removing_an_edited_file_waits_for_a_known_owner_that_now_records
             ..recorded
         },
     );
-    lock.write(&b.env.lock_path).unwrap();
+    lock.write_lock_file(&b.env.lock_path).unwrap();
     let out = apply(&a, &plan.plan_id, remove()).await.unwrap();
     assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
     assert_eq!(read(&root.join("iii-storage/reference.md")), "my notes\n");
@@ -3365,7 +3369,7 @@ async fn claude_removing_a_shared_file_waits_for_an_owner_the_review_did_not_nam
         .files
         .remove(reference)
         .unwrap();
-    lock.write(&c.env.lock_path).unwrap();
+    lock.write_lock_file(&c.env.lock_path).unwrap();
     let plan = service::plan_remove(&a.env, &a.compose, KIT)
         .await
         .unwrap()
@@ -3393,7 +3397,7 @@ async fn claude_removing_a_shared_file_waits_for_an_owner_the_review_did_not_nam
         .unwrap()
         .files
         .insert(reference.to_string(), recorded);
-    lock.write(&c.env.lock_path).unwrap();
+    lock.write_lock_file(&c.env.lock_path).unwrap();
     let out = apply(&a, &plan.plan_id, remove()).await.unwrap();
     assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
     assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);

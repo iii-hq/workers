@@ -2642,7 +2642,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 
     let search_deps = deps.clone();
     iii.register_function(
-        specs[0].function_id,
+        "directory::search_functions", // the id of specs[0]
         RegisterFunction::new_async(move |request: SearchFunctionsRequest| {
             let deps = search_deps.clone();
             async move { search_functions(&deps, request).await }
@@ -2652,7 +2652,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 
     let hook_deps = deps.clone();
     iii.register_function(
-        specs[1].function_id,
+        "directory::pre-generate", // the id of specs[1]
         RegisterFunction::new_async(move |request: crate::hook::PreGenerateHookRequest| {
             let deps = hook_deps.clone();
             async move { Ok::<_, Error>(crate::hook::pre_generate(&deps, request).await) }
@@ -2662,7 +2662,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     );
 
     iii.register_function(
-        specs[3].function_id,
+        "directory::hint-preview", // the id of specs[3]
         RegisterFunction::new_async(
             move |_request: crate::hook::HintPreviewRequest| async move {
                 Ok::<_, Error>(crate::hook::hint_preview())
@@ -2676,7 +2676,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     let refresh_cell = deps.catalog.clone();
     let refresh_semantic = deps.semantic.clone();
     iii.register_function(
-        specs[2].function_id,
+        "directory::on-functions-change", // the id of specs[2]
         RegisterFunction::new_async(move |_event: OnFunctionsChangeEvent| {
             let iii = refresh_iii.clone();
             let cell = refresh_cell.clone();

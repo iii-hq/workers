@@ -128,9 +128,13 @@ pub trait ComposeControl: Send + Sync {
     /// `Ok` when the Compose daemon answers `compose::status`.
     async fn available(&self) -> Result<(), String>;
     /// `compose::add` with container objects; returns the operation id.
-    async fn add(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String>;
+    async fn add_workers(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String>;
     /// `compose::remove` by container key; returns the operation id.
-    async fn remove(&self, containers: Vec<String>, operation_id: &str) -> Result<String, String>;
+    async fn remove_workers(
+        &self,
+        containers: Vec<String>,
+        operation_id: &str,
+    ) -> Result<String, String>;
     /// `compose::operation` snapshot: `(status, last detail)`.
     async fn operation(&self, operation_id: &str) -> Result<(String, String), String>;
 }
@@ -189,7 +193,7 @@ impl EngineCompose {
         Self { iii }
     }
 
-    async fn call(
+    async fn call_engine(
         &self,
         function: &str,
         mut payload: Value,
@@ -220,14 +224,14 @@ impl EngineCompose {
 #[async_trait]
 impl ComposeControl for EngineCompose {
     async fn available(&self) -> Result<(), String> {
-        self.call("compose::status", json!({}), 5_000)
+        self.call_engine("compose::status", json!({}), 5_000)
             .await
             .map(|_| ())
     }
 
-    async fn add(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String> {
+    async fn add_workers(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String> {
         let out = self
-            .call(
+            .call_engine(
                 "compose::add",
                 json!({ "workers": workers, "operation_id": operation_id }),
                 60_000,
@@ -240,9 +244,13 @@ impl ComposeControl for EngineCompose {
             .to_string())
     }
 
-    async fn remove(&self, containers: Vec<String>, operation_id: &str) -> Result<String, String> {
+    async fn remove_workers(
+        &self,
+        containers: Vec<String>,
+        operation_id: &str,
+    ) -> Result<String, String> {
         let out = self
-            .call(
+            .call_engine(
                 "compose::remove",
                 json!({ "workers": containers, "operation_id": operation_id }),
                 60_000,
@@ -257,7 +265,7 @@ impl ComposeControl for EngineCompose {
 
     async fn operation(&self, operation_id: &str) -> Result<(String, String), String> {
         let out = self
-            .call(
+            .call_engine(
                 "compose::operation",
                 json!({ "operation_id": operation_id }),
                 10_000,
