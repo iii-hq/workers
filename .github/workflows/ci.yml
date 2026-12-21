@@ -369,6 +369,8 @@ jobs:
           docker run -d --name redis -p 6379:6379 valkey/valkey:8.1.10-alpine
           for _ in $(seq 1 30); do docker exec redis valkey-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
           echo "III_REDIS_REQUIRE=1" >> "$GITHUB_ENV"
+          # The tests have no default server: they write keys and ACL users.
+          echo "III_REDIS_URL=redis://localhost:6379" >> "$GITHUB_ENV"
 
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
