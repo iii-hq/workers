@@ -489,11 +489,15 @@ impl ConnectionTracker {
     }
 }
 
-/// Closed or TIME-WAIT, with no proxy task left: until it ends an upload can
-/// still be on its way to the server, or a dial still pending.
+/// Closed (as `cleanup_closed` reaps it), or TIME-WAIT with no proxy task
+/// left: until it ends, an upload can still be on its way to the server.
+/// Removing a Closed socket drops `from_proxy`, which stops its proxy.
 fn is_finished(socket: &tcp::Socket<'_>, conn: &Connection) -> bool {
-    matches!(socket.state(), tcp::State::Closed | tcp::State::TimeWait)
-        && (!conn.proxy_spawned || conn.from_proxy.is_closed())
+    match socket.state() {
+        tcp::State::Closed => true,
+        tcp::State::TimeWait => !conn.proxy_spawned || conn.from_proxy.is_closed(),
+        _ => false,
+    }
 }
 
 fn endpoint(addr: SocketAddr) -> Option<IpEndpoint> {
@@ -678,15 +682,6 @@ mod tests {
         }
     }
 
-    /// As if the proxy task of `src` had ended.
-    fn end_proxy(tracker: &mut ConnectionTracker, src: SocketAddr) {
-        for conn in tracker.connections.values_mut() {
-            if conn.src == src {
-                conn.proxy_channels = None;
-            }
-        }
-    }
-
     #[test]
     fn a_new_syn_retires_only_a_finished_socket_of_its_tuple() {
         let mut tracker = ConnectionTracker::new(None);
@@ -700,16 +695,33 @@ mod tests {
 
         start_proxy(&mut tracker, addr(1000));
         abort(&mut tracker, &mut sockets, addr(1000));
-        // Closed, but its proxy may still relay: kept.
-        tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
-        assert!(tracker.has_socket_for(&addr(1000), &dst_addr(80)));
-
-        end_proxy(&mut tracker, addr(1000));
         tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
         assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
         assert!(tracker.has_socket_for(&addr(1001), &dst_addr(80)));
         assert_eq!(tracker.connections.len(), 1);
         assert_eq!(sockets.iter().count(), 1);
+    }
+
+    /// A guest reset of a keep-alive connection leaves its proxy waiting on
+    /// the server; the guest can reuse the port at once (no TIME-WAIT).
+    #[test]
+    fn closed_with_a_live_proxy_is_retired() {
+        let mut tracker = ConnectionTracker::new(None);
+        let mut sockets = SocketSet::new(vec![]);
+        assert!(tracker.create_tcp_socket(addr(1000), dst_addr(80), &mut sockets));
+        start_proxy(&mut tracker, addr(1000));
+        let proxy_end = tracker
+            .connections
+            .values_mut()
+            .find_map(|conn| conn.proxy_channels.take())
+            .unwrap();
+        abort(&mut tracker, &mut sockets, addr(1000));
+
+        tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
+        assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+        assert_eq!(sockets.iter().count(), 0);
+        // The proxy's `guest.closed()` wakes: the task ends.
+        assert!(proxy_end.to_smoltcp.is_closed());
     }
 
     #[test]
@@ -720,10 +732,7 @@ mod tests {
         assert!(tracker.create_tcp_socket(addr(1001), dst_addr(80), &mut sockets));
         start_proxy(&mut tracker, addr(1000));
         abort(&mut tracker, &mut sockets, addr(1000));
-        // Closed, but its proxy may still relay or dial: no room.
-        assert!(!tracker.create_tcp_socket(addr(1002), dst_addr(80), &mut sockets));
-
-        end_proxy(&mut tracker, addr(1000));
+        // Closed with a live proxy: finished, like `cleanup_closed` sees it.
         assert!(tracker.create_tcp_socket(addr(1002), dst_addr(80), &mut sockets));
         assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
         assert!(tracker.has_socket_for(&addr(1001), &dst_addr(80)));
