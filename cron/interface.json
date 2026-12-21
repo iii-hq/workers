@@ -4,8 +4,8 @@
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
     "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
-    "Cargo.lock": "sha256:42d06ad7740f8e3626936b9f739bce3ed962aedf69cfbe59809473a3e510f686",
-    "Cargo.toml": "sha256:a77c748e70f4c89fc982874240970162274fbd0c362bdc8924fc37df4db219c9",
+    "Cargo.lock": "sha256:3a7c5ebaa89a9d24fea53ff37b3a19243ea0d28fb96a46ae8a9d5bce4a09c151",
+    "Cargo.toml": "sha256:f706d34883575d9b0d76a673d0416422d0220791236c72e42517a455c3351890",
     "build.rs": "sha256:1e72f8e1f25513c06ef95c3d8f62e879016e0d9eb296f485b8f4d8b103780b04",
     "cases.json": "sha256:d3986f8f29635a76df13b46ed24649196223687afe52366dcb423c025653a472",
     "iii.worker.yaml": "sha256:88475b7a9e8ff10cf798ac0c2a4f992b3638890f67362c8e3c9e965ac3ea5c67",
@@ -72,7 +72,10 @@
         "title": "CronTick",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "cron::on-tick: src/on_tick.rs:100 did not run, and the worker states no effect type: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -109,7 +112,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     }
