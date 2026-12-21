@@ -12,7 +12,7 @@
     "Cargo.lock": "sha256:a62f0170f3814f851a94305e8aa8433cbed875cea614896f332bd2d68a0bdc7d",
     "Cargo.toml": "sha256:653f21a306286d075dc8b98c793324bcffffba79af4460535873781cd9305ef8",
     "build.rs": "sha256:26e51f9a29e35390c355f7c37a1c0051e4cc475e5fe5bf314051ea36ae59afe9",
-    "cases.json": "sha256:af75c7c22339fcb98a3a59a91e16af9a6052ff2e1521d054778e63650808dc02",
+    "cases.json": "sha256:68b7a2dc0a29b888f7c77d89c10bc0907ceadedae0c1a338e17f2808e327e633",
     "iii.worker.yaml": "sha256:e55d427369b7e5fc711f5d0743b99175dd93f6d911f876f5c0a9657963911a8a",
     "native-ui/build.mjs": "sha256:e7fce09c43f53ae9bc3e88f45aaff1f631c93dfe3e1adeae9c9a42a21768fa79",
     "native-ui/src/api.ts": "sha256:92f79a5517d13cc4ac482fecb7deca872eea565e21c927f659f708f5f70f7f66",
@@ -44,7 +44,7 @@
     "src/configuration.rs": "sha256:d955d5ec2f3b2e828d1220f2d9cc54c09921ef66744f255cd83b5553886600c9",
     "src/disk_format.rs": "sha256:f97da4425bdaf3a5da5b2654fd4e5e9d3fc19181730170b4869b9f1295f6b556",
     "src/entries.rs": "sha256:185eadbf66c16ec8bd6e42e8335a187a15eb8d47e74e2bdb43825b96908ae682",
-    "src/functions.rs": "sha256:b31a92d02e0815197490556fbf3d7e5a042bffdd0cef3dc9ac459d30b943a9ac",
+    "src/functions.rs": "sha256:5e037cff2d394b1f6a86ee6f0e65718f158ecbf4600011b647002c1a1623e5ca",
     "src/fx.rs": "sha256:ad3c2110a42cb1e7d60cb393339f46e82f206e57d69d6311b403be0b6f80fd66",
     "src/json_budget.rs": "sha256:5a949f015371d6b635cdc105ecf0f0d2fa3a66fca4c5f6843b87aef44e6c9839",
     "src/lib.rs": "sha256:e4f2072b42bc82f03d206adfdebe79d51cc0122a29215b63a26d45a1bf955df5",
@@ -523,8 +523,29 @@
         "type": "object"
       },
       "grade": "declared",
-      "laws": [],
-      "effects": []
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "ran"
+        }
+      ]
     },
     {
       "id": "state::get",
@@ -970,8 +991,19 @@
         "type": "object"
       },
       "grade": "declared",
-      "laws": [],
-      "effects": []
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "ran"
+        }
+      ]
     },
     {
       "id": "state::scopes",
@@ -1014,8 +1046,19 @@
         "type": "object"
       },
       "grade": "declared",
-      "laws": [],
-      "effects": []
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "ran"
+        }
+      ]
     },
     {
       "id": "state::set",
