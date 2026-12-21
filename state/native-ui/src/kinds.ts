@@ -7,7 +7,7 @@
 
 import type { JsonObject, ValueHint, ValueOption } from '@iii-dev/native-ui'
 import { count, decimal, fixed } from './format'
-import { has, hasUnsafeNumber, isObject, type Json, type Path } from './json'
+import { has, hasUnsafeNumber, isObject, type Json, type Path, put } from './json'
 
 export type Hue = 'blue' | 'purple' | 'teal' | 'green' | 'amber' | 'rose'
 const HUES: readonly Hue[] = ['blue', 'purple', 'teal', 'green', 'amber', 'rose']
@@ -336,7 +336,7 @@ export function arranged(value: Json, neighbours: Neighbours): Json {
     left -= fields.length
     const out: JsonObject = {}
     for (const field of left < 0 ? fields : fieldOrder(fields, neighbours, path, at, named)) {
-      out[field] = walk(at[field], path && path.length < MAX_DEPTH ? [...path, field] : null, true)
+      put(out, field, walk(at[field], path && path.length < MAX_DEPTH ? [...path, field] : null, true))
     }
     return out
   }

@@ -78,9 +78,12 @@ function start(): () => void {
     tell(event)
     beatSoon()
   })
-  // The counts move with the clock too.
+  // The counts move with the clock too, down to none.
+  let counted = false
   const clock = setInterval(() => {
-    if (feed.rate(Date.now()).writes) beatSoon()
+    const some = feed.rate(Date.now()).writes > 0
+    if (some || counted) beatSoon()
+    counted = some
   }, 1000)
   void ready.then((heard) => {
     if (!on) return
