@@ -144,6 +144,8 @@ SHARED_TEST_SUPPORT = {
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # iii-directory bundles the base kit's Default as its built-in `default`.
+    "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
 }
 

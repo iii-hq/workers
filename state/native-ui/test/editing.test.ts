@@ -324,3 +324,36 @@ describe('the save bar', () => {
     expect(host.findAll('save-buttons')).toHaveLength(0)
   })
 })
+
+describe('the JSON tab', () => {
+  const json = async () => {
+    const fake = new FakeState().put('s', { k: { n: 1 } })
+    const { host } = await start({ fake, page: 'key', params: { scope: 's', key: 'k' } })
+    await host.select('as', 1)
+    return host
+  }
+
+  it('does not take a number past what a double holds', async () => {
+    const host = await json()
+    await host.type('json-edit', '{"n":1e400}')
+    expect(host.prop('json-edit', 'error')).toBe('Not JSON yet: a number in it is too large')
+    expect(host.prop('save', 'enabled')).toBe(false)
+    const { host: made, fake } = await start({ page: 'new', params: { scope: 'counters' } })
+    await made.type('new-key', 'k')
+    await made.select('new-kind', 3)
+    await made.type('new-value', '[{"n":-1e400}]')
+    expect(made.prop('new-value', 'error')).toBe('Not JSON yet: a number in it is too large')
+    expect(made.prop('create', 'enabled')).toBe(false)
+    expect(fake.get('counters', 'k')).toBeUndefined()
+  })
+
+  it('a long text that is not JSON yet can still be corrected', async () => {
+    const host = await json()
+    const long = `{"n":"${'x'.repeat(61_000)}`
+    await host.type('json-edit', long)
+    expect(host.prop('json-edit', 'value')).toBe(long)
+    await host.type('json-edit', `${long}"}`)
+    // It is JSON now: too long to type in, and it can be saved.
+    expect([host.findAll('json-edit').length, host.prop('save', 'enabled')]).toEqual([0, true])
+  })
+})

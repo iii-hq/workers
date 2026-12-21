@@ -26,7 +26,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { count, plural } from '../format'
-import { KeysList } from '../keys'
+import { KeysList, useKeys } from '../keys'
 import { beat, feed, groups, live, loadScopes, MAX_GROUPED, scopes, scopesError, stale, useLive } from '../live'
 import { go, returns } from '../nav'
 import { Overview } from '../overview'
@@ -72,7 +72,10 @@ function useScopeRows(picked: () => string | null) {
     const at = places
     const known = all.filter((group) => at.has(group.id))
     known.sort((a, b) => (at.get(a.id) ?? 0) - (at.get(b.id) ?? 0))
-    return [...known, ...all.filter((group) => !at.has(group.id))]
+    const fresh = all.filter((group) => !at.has(group.id))
+    // They have their place from now on, over the ones that come later.
+    for (const group of fresh) at.set(group.id, at.size)
+    return [...known, ...fresh]
   })
   createEffect(() => {
     beat()
@@ -357,6 +360,7 @@ function KeysColumn(props: {
   width?: number
 }) {
   const data = props.data
+  const keys = useKeys(data)
   return (
     <Column testTag="keys-column" width={props.width} weight={props.width === undefined ? 1 : 0}>
       <Row align="center" gap={8} padding={[8, 8, 8, 16]}>
@@ -374,7 +378,7 @@ function KeysColumn(props: {
         />
       </Row>
       <Divider />
-      <KeysList data={data} picked={props.picked} open={props.pick} />
+      <KeysList state={keys} picked={props.picked} open={props.pick} />
     </Column>
   )
 }

@@ -216,6 +216,32 @@ describe('live', () => {
     expect(one.host.widgetForm('live', 'M', { of: 'all' })).toEqual(['of'])
   })
 
+  it('starts over when it is to listen to something else, also before a scope is chosen', async () => {
+    const { host, fake, inst } = await widget('live', 'L')
+    await fake.write('orders', '4801', 1)
+    await host.tick(1000)
+    expect(host.findAll('changed')).toHaveLength(1)
+    await host.setWidgetParams(inst, { of: 'scope' })
+    await host.tick(1000)
+    expect(words(host, 'hint')).toEqual(["Choose the scope in the widget's settings."])
+    expect(host.findAll('changed')).toHaveLength(0)
+    expect(host.prop('live-widget', 'badge') ?? null).toBeNull()
+  })
+
+  it('its rate goes down to none, and starts over when it hears again', async () => {
+    const { host, fake } = await widget('live', 'M')
+    await fake.write('orders', '4801', 1)
+    await host.tick(70_000)
+    expect(host.prop('live-widget', 'badge')).toBe('0 writes a minute')
+    await fake.write('orders', '4801', 2)
+    await host.tick(1000)
+    await host.env({ online: false })
+    await host.env({ online: true })
+    await host.tick(100)
+    expect(words(host, 'hint')).toEqual(['Waiting for the first write.'])
+    expect(host.prop('live-widget', 'badge') ?? null).toBeNull()
+  })
+
   it('listens only while it is on screen, and starts its count over', async () => {
     const { host, fake, inst } = await widget('live', 'M')
     await fake.write('orders', '4801', 1)

@@ -23,6 +23,10 @@ const MAX_KEPT_FIELDS = 3000
 const MAX_MOVES = 1000
 /** Places of keys gone kept at most, when more than this came and went in less than `LATE`. */
 const MAX_GONE = 4 * MAX_ENTRIES
+/** A key is quiet when nothing more is heard of it for this, in ms. */
+const QUIET = 1000
+/** How many keys there are is not left in doubt for longer than this, in ms, however long keys go. */
+const MAX_UNCOUNTED = 30_000
 
 export interface ScopeData {
   readonly scope: string
@@ -102,6 +106,8 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   let failures = 0
   /** The last read was of everything. */
   let again = true
+  /** How many times everything was read: what was asked of a key before the last one may be older than it. */
+  let whole = 0
   /** What was heard while a page was out: the page may be older. */
   let meanwhile: StateEvent[] = []
 
@@ -175,6 +181,8 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   /** The keys that came and went, by place: a count on its way may not have the last ones. */
   let moves: { order: number; by: number }[] = []
   let countedAt = -1
+  /** Pages counted: how many keys there are, as asked before the last one, may be older than it. */
+  let counts = 0
   /** A key came or went since the store was asked how many they are. */
   let moved = false
   const recount = (keys: number, order: number | null) => {
@@ -182,8 +190,39 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     countedAt = order ?? -1
     setTotal(moves.reduce((n, move) => n + move.by, keys))
   }
-  const tally = ({ type, key, before, order }: StateEvent) => {
-    // Deleting what is not there is told too, with nothing before it; a null says nothing either.
+  /**
+   * A key asked for only to know how many there are, as any answer says it,
+   * with when the count was first and last put in doubt; null once asked.
+   */
+  let counting: { key: string; since: number; last: number } | null = null
+  /** The count is checked when nothing puts it in doubt for this; twice as long after each check that found it right. */
+  let countWait = QUIET
+  let countTimer: number | undefined
+  const checkCount = () => {
+    countTimer = undefined
+    if (!counting) return
+    const left = Math.min(counting.last + countWait, counting.since + MAX_UNCOUNTED) - Date.now()
+    if (left > 0) countTimer = setTimeout(checkCount, left)
+    else channel.doubts.check(who, counting.key)
+  }
+  const countOnceQuiet = (key: string) => {
+    // With every key here, they are counted.
+    if (untrack(cursor) === null) return
+    const now = Date.now()
+    counting ??= { key, since: now, last: now }
+    counting.last = now
+    countTimer ??= setTimeout(checkCount, countWait)
+  }
+  /**
+   * Whether the count may be off after a change. Deleting what is not there is
+   * told too, with nothing before it, and a null says nothing either. Without
+   * a place, the count may have had it already.
+   */
+  const miscounts = ({ type, before, order }: StateEvent): boolean =>
+    order === null ? type !== 'updated' : type === 'deleted' && before == null && order > countedAt
+  const tally = (event: StateEvent) => {
+    const { type, key, before, order } = event
+    if (miscounts(event)) countOnceQuiet(key)
     const went = type === 'deleted' && (before != null || byKey.get(key)?.value === null)
     const came = type === 'created' || (order === null && type === 'updated' && !byKey.has(key) && !unread(key))
     const by = came ? 1 : went ? -1 : 0
@@ -213,6 +252,39 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     const [was, now] = [held(before, key), held(after, key)]
     return !was || !now || was.omitted !== undefined || now.omitted !== undefined || !same(was.value, now.value)
   }
+  /** When each key was last in doubt, the oldest first: more changes of it may be heard late, for as long as `LATE`. */
+  const doubted = new Map<string, number>()
+  const doubt = (key: string) => {
+    const now = Date.now()
+    doubted.delete(key)
+    doubted.set(key, now)
+    for (const [old, at] of doubted) {
+      if (doubted.size <= MAX_GONE && now - at < LATE / 1000) break
+      doubted.delete(old)
+    }
+    channel.doubts.doubt(who, key)
+  }
+  /** Keys to ask for once they are quiet, by when they were last heard of, the oldest first. */
+  const quiet = new Map<string, number>()
+  let quietTimer: number | undefined
+  const checkQuiet = () => {
+    quietTimer = undefined
+    for (const [key, at] of quiet) {
+      const left = at + QUIET - Date.now()
+      if (left > 0) {
+        quietTimer = setTimeout(checkQuiet, left)
+        return
+      }
+      quiet.delete(key)
+      channel.doubts.check(who, key)
+    }
+  }
+  const checkOnceQuiet = (key: string) => {
+    quiet.delete(key)
+    quiet.set(key, Date.now())
+    quietTimer ??= setTimeout(checkQuiet, QUIET)
+  }
+
   /** Takes a change, unless a later one was. `replayed`: it was heard while a page was out, which may have it. */
   const take = (event: StateEvent, replayed = false) => {
     const { key, after, order } = event
@@ -222,16 +294,18 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     const placed = order !== null && last >= 0
     if (placed && order > last) {
       put(key, held(after, key), order)
-      channel.doubts.settle(who, key)
+      if (key !== counting?.key) channel.doubts.settle(who, key)
     } else if (placed) {
       // Heard late. Or the store is asked: it is later than that, or it goes on from what is here (the places
       // went back: a store's clock, a failover), or its key's place was let go and it is newer than the read.
       const unsure =
         !precedes(order, last) || (own === undefined && order > readFrom) || (follows(event) && changes(event))
-      if (!replayed && unsure) channel.doubts.doubt(who, key)
+      if (!replayed && unsure) doubt(key)
     } else {
       // As for one key (`useKey`); and what was heard meanwhile may be in the page or not.
-      if (replayed || !follows(event)) channel.doubts.doubt(who, key)
+      if (replayed || !follows(event)) doubt(key)
+      // It was in doubt, so this one may have come late, to a value that is again what it began from.
+      else if (Date.now() - (doubted.get(key) ?? 0) < LATE / 1000) checkOnceQuiet(key)
       put(key, held(after, key), order)
     }
   }
@@ -269,18 +343,25 @@ export function createScope(channel: Channel, scope: string): ScopeData {
         places = new Map()
         readAt = readFrom = first ?? -1
         sweepAt = 2 * MAX_ENTRIES
+        whole++
       }
       newest = Math.max(newest, first ?? -1)
       for (const { entry, order } of found) {
         if (!byKey.has(entry.key)) names.push(entry.key)
         byKey.set(entry.key, entry)
         places.set(entry.key, order ?? -1)
+        // An answer about it that was asked for before this may be older.
+        asked.delete(entry.key)
       }
       fields = spent
       setFull(at !== null && room(held, spent) <= 0)
       setCursor(at)
+      counts++
       recount(page.total, page.order)
-      for (const event of meanwhile) take(event, true)
+      for (const event of meanwhile) {
+        if (miscounts(event)) countOnceQuiet(event.key)
+        take(event, true)
+      }
       show()
       if (!untrack(loaded)) setTable(shapeOf(untrack(entries)).table)
       setLoaded(true)
@@ -315,11 +396,22 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     asked(keys) {
       asked = new Set(keys)
       moved = false
+      // What was heard until now is in the answer.
+      for (const key of keys) quiet.delete(key)
+      const checked = counting !== null && asked.has(counting.key)
+      if (checked) counting = null
+      const before = whole
+      const counted = counts
       return (page, sent) => {
         const found = new Map(page.entries.map((entry) => [entry.key, entry]))
         for (const key of sent) {
           const last = places.get(key) ?? readAt
           const newer = page.order === null || last < 0 ? null : page.order >= last
+          if (before !== whole && !newer) {
+            // Everything was read since. Or the places went back: a read asked now tells.
+            channel.doubts.doubt(who, key)
+            continue
+          }
           if (!asked.has(key) && !newer) {
             if (newer === null) channel.doubts.doubt(who, key)
             continue
@@ -327,8 +419,13 @@ export function createScope(channel: Channel, scope: string): ScopeData {
           const entry = found.get(key)
           put(key, entry ? kept(entry) : null, page.order)
         }
-        if (page.order !== null || !moved) recount(page.total, page.order)
-        else if (sent.length) channel.doubts.doubt(who, sent[0])
+        // A page that came since was asked for later, and counted them too.
+        if (counted !== counts && (page.order === null || page.order < countedAt)) return showSoon()
+        if (page.order !== null || !moved) {
+          const was = untrack(total)
+          recount(page.total, page.order)
+          if (checked) countWait = untrack(total) === was ? Math.min(MAX_UNCOUNTED, 2 * countWait) : QUIET
+        } else if (sent.length) countOnceQuiet(sent[0])
         showSoon()
       }
     },
@@ -350,6 +447,8 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     run++
     clearTimeout(showTimer)
     clearTimeout(retry)
+    clearTimeout(quietTimer)
+    clearTimeout(countTimer)
     channel.doubts.forget(who)
   })
 

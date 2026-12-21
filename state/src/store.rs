@@ -54,6 +54,55 @@ struct RetryBackoff {
     next_attempt: std::time::Instant,
 }
 
+impl RetryBackoff {
+    /// It failed once more, after `last`: when it is tried again.
+    fn after(last: Option<Self>) -> (Self, std::time::Duration) {
+        let failures = last.map_or(0, |retry| retry.failures).saturating_add(1);
+        let delay = retry_delay(failures);
+        let next_attempt = std::time::Instant::now() + delay;
+        (
+            Self {
+                failures,
+                next_attempt,
+            },
+            delay,
+        )
+    }
+
+    fn is_due(&self) -> bool {
+        self.next_attempt <= std::time::Instant::now()
+    }
+}
+
+/// The same schedule for what a save owes besides its scopes: the last place
+/// given, and the sync of the directory.
+#[derive(Default)]
+struct Retry(std::sync::Mutex<Option<RetryBackoff>>);
+
+impl Retry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<RetryBackoff>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn is_due(&self) -> bool {
+        self.lock().is_none_or(|retry| retry.is_due())
+    }
+
+    /// Returns how long it is not tried again for.
+    fn failed(&self) -> std::time::Duration {
+        let mut last = self.lock();
+        let (next, delay) = RetryBackoff::after(*last);
+        *last = Some(next);
+        delay
+    }
+
+    fn went_well(&self) {
+        *self.lock() = None;
+    }
+}
+
 type Backoff = Arc<std::sync::Mutex<HashMap<String, RetryBackoff>>>;
 
 fn retry_delay(failures: u32) -> std::time::Duration {
@@ -81,6 +130,22 @@ const BATCH_BYTES: usize = 8 << 20;
 /// power cut may tear but an ordinary stop does not.
 const STOP_SYNC_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The directory of the scopes: how many times files came to their place in it
+/// or went, and how many of those a sync of it is known to have. Another flush's
+/// sync still under way is not known to have any.
+#[derive(Default)]
+struct Names {
+    moved: AtomicU64,
+    synced: AtomicU64,
+    retry: Retry,
+}
+
+impl Names {
+    fn are_owed(&self) -> bool {
+        self.moved.load(Ordering::Acquire) > self.synced.load(Ordering::Acquire)
+    }
+}
+
 /// What became of the scopes of a flush.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Flushed {
@@ -88,6 +153,8 @@ struct Flushed {
     failed: usize,
     /// Written, but the stop did not wait for the disk to say so.
     unsynced: usize,
+    /// The last place given could not be kept: the next save tries again.
+    order_failed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,50 +256,62 @@ fn load_order(dir: &Path) -> u64 {
     }
 }
 
-/// Keeps `last` next to the scope files, in place of the one before; synced
-/// unless the worker is stopping, which does not wait for a slow disk.
-fn keep_order(dir: &Path, last: u64, stop_by: &StopBy) -> anyhow::Result<()> {
-    let path = dir.join(ORDER_FILE);
-    let temp_path = dir.join(format!("{ORDER_FILE}.tmp"));
-    let write = || -> std::io::Result<()> {
-        let file = std::fs::File::create(&temp_path)?;
-        std::io::Write::write_all(&mut &file, format!("{last}\n").as_bytes())?;
-        if stop_by.get().is_none() {
-            sync(&file, &temp_path)?;
-        }
-        std::fs::rename(&temp_path, &path)
-    };
-    write()
-        .inspect_err(|_| discard(&temp_path))
-        .context("failed to keep the last place")
-}
-
-/// A scope's temporary file, written whole but not yet in the place of its last
-/// good one. Between the two it is synced: the filesystem may put the rename on
-/// the disk before the bytes, and a power cut would then leave a scope's file
-/// empty or torn.
-struct Pending {
-    index: String,
-    op: DirtyOp,
+/// A temporary file, written whole but not yet in the place of the last good
+/// one. Between the two it is synced: the filesystem may put the rename on the
+/// disk before the bytes, and a power cut would then leave a file empty or torn.
+struct Temp {
     file: Arc<std::fs::File>,
     temp_path: PathBuf,
     path: PathBuf,
-    json_len: usize,
 }
 
-/// Puts the temporary file in the place of the last good one.
-fn publish(pending: Pending) -> anyhow::Result<()> {
-    let Pending {
-        file,
+impl Temp {
+    /// Puts it in the place of the last good file.
+    fn publish(self) -> std::io::Result<()> {
+        drop(self.file);
+        std::fs::rename(&self.temp_path, self.path).inspect_err(|_| discard(&self.temp_path))
+    }
+
+    /// Puts it in its place unless its sync failed. `None`: nobody waited for
+    /// that, and it is written all the same.
+    fn publish_synced(self, synced: Option<std::io::Result<()>>) -> std::io::Result<()> {
+        match synced {
+            Some(Err(error)) => {
+                discard(&self.temp_path);
+                Err(error)
+            }
+            _ => self.publish(),
+        }
+    }
+
+    fn to_sync(&self) -> ToSync {
+        (Arc::clone(&self.file), self.temp_path.clone())
+    }
+}
+
+/// Writes the last place given to its temporary file, next to the scopes'.
+fn write_order(dir: &Path, last: u64) -> std::io::Result<Temp> {
+    let temp_path = dir.join(format!("{ORDER_FILE}.tmp"));
+    let write = || -> std::io::Result<std::fs::File> {
+        std::fs::create_dir_all(dir)?;
+        let file = std::fs::File::create(&temp_path)?;
+        std::io::Write::write_all(&mut &file, format!("{last}\n").as_bytes())?;
+        Ok(file)
+    };
+    let file = write().inspect_err(|_| discard(&temp_path))?;
+    Ok(Temp {
+        file: Arc::new(file),
         temp_path,
-        path,
-        json_len,
-        ..
-    } = pending;
-    drop(file);
-    std::fs::rename(&temp_path, path)
-        .inspect_err(|_| discard(&temp_path))
-        .with_context(|| format!("failed to persist {json_len}-byte scope JSON"))
+        path: dir.join(ORDER_FILE),
+    })
+}
+
+/// A scope's temporary file.
+struct Pending {
+    index: String,
+    op: DirtyOp,
+    json_len: usize,
+    temp: Temp,
 }
 
 /// Removes the temporary file of a scope that could not be written.
@@ -267,16 +346,19 @@ fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyho
     Ok(Pending {
         index: index.to_owned(),
         op,
-        file: Arc::new(file),
-        temp_path,
-        path,
         json_len,
+        temp: Temp {
+            file: Arc::new(file),
+            temp_path,
+            path,
+        },
     })
 }
 
 #[cfg(test)]
 fn persist_index_to_disk(dir: &Path, index: &str, value: &Scope) -> anyhow::Result<()> {
-    publish(write_temp_file(dir, index, DirtyOp::Upsert, value)?)
+    let pending = write_temp_file(dir, index, DirtyOp::Upsert, value)?;
+    pending.temp.publish().context("scope JSON")
 }
 
 /// When to stop waiting for the disk, once the worker is asked to stop.
@@ -288,26 +370,43 @@ fn is_past(stop_by: &StopBy) -> bool {
         .is_some_and(|at| std::time::Instant::now() >= *at)
 }
 
+/// An open file, and the path it was opened at.
+type ToSync = (Arc<std::fs::File>, PathBuf);
+
 /// Syncs the files side by side, a thread for each of the batch: the filesystem
 /// puts them all on the disk in about the time of one. `None` for a file that
-/// was not synced when `stop_by` passed; its thread is left waiting.
-fn sync_files(files: &[Pending], stop_by: &StopBy) -> Vec<Option<std::io::Result<()>>> {
+/// was not synced when `stop_by` passed; its thread is left waiting. The caller
+/// never syncs one itself, which nothing could cut short: with fewer threads
+/// than files the ones there are take the rest. With none it is a failure, and
+/// no reason to lose the last good file; a stop goes on without the sync.
+fn sync_files(files: Vec<ToSync>, stop_by: &StopBy) -> Vec<Option<std::io::Result<()>>> {
     let mut synced: Vec<_> = files.iter().map(|_| None).collect();
     if is_past(stop_by) {
         return synced;
     }
+    let count = files.len();
+    let left = Arc::new(std::sync::Mutex::new(files.into_iter().enumerate()));
     let (done, results) = std::sync::mpsc::channel();
-    for (at, pending) in files.iter().enumerate() {
-        let file = Arc::clone(&pending.file);
-        let path = pending.temp_path.clone();
-        let done = done.clone();
-        let wait = move || {
-            let _ = done.send((at, sync(&file, &path)));
+    for thread in 0..count {
+        let (left, done) = (Arc::clone(&left), done.clone());
+        let next = move || {
+            left.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next()
         };
-        let thread = std::thread::Builder::new().name("state-sync".into());
-        if thread.spawn(wait.clone()).is_err() {
-            // The system gives no more threads: this one waits, then.
-            wait();
+        let work = move || {
+            while let Some((at, (file, path))) = next() {
+                let _ = done.send((at, sync(&file, &path)));
+            }
+        };
+        if let Err(error) = start_thread(work) {
+            tracing::warn!(%error, "no more threads to sync the files of a save with");
+            if thread == 0 && stop_by.get().is_none() {
+                let failed =
+                    || std::io::Error::other(format!("no thread to sync it with: {error}"));
+                return (0..count).map(|_| Some(Err(failed()))).collect();
+            }
+            break;
         }
     }
     // The wait below ends with the last thread's sender.
@@ -323,6 +422,15 @@ fn sync_files(files: &[Pending], stop_by: &StopBy) -> Vec<Option<std::io::Result
     synced
 }
 
+fn start_thread(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    memory_tests::on_thread()?;
+    std::thread::Builder::new()
+        .name("state-sync".into())
+        .spawn(work)
+        .map(drop)
+}
+
 /// Waits until `file`, opened at `path`, is on stable storage.
 fn sync(file: &std::fs::File, path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
@@ -331,20 +439,28 @@ fn sync(file: &std::fs::File, path: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Waits until the names in `dir` (its last rename or removal) are on stable
-/// storage. Windows opens no directory for this, and some filesystems refuse to
-/// sync one: there, nothing more can be waited for.
-fn sync_dir(dir: &Path) -> anyhow::Result<()> {
+/// Waits until the names in `dir` (its last renames and removals) are on stable
+/// storage, `stop_by` at most: `false` when it stopped waiting. Windows opens no
+/// directory for this, and some filesystems refuse to sync one: there, nothing
+/// more can be waited for.
+fn sync_dir(dir: &Path, stop_by: &StopBy) -> anyhow::Result<bool> {
     #[cfg(unix)]
-    match std::fs::File::open(dir).and_then(|file| sync(&file, dir)) {
-        Err(err) if !matches!(err.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) => {
-            return Err(err).with_context(|| format!("failed to sync {}", dir.display()));
+    {
+        let synced = std::fs::File::open(dir)
+            .map(|file| sync_files(vec![(Arc::new(file), dir.to_owned())], stop_by).remove(0));
+        match synced {
+            Ok(None) => return Ok(false),
+            Ok(Some(Err(err))) | Err(err)
+                if !matches!(err.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) =>
+            {
+                return Err(err).with_context(|| format!("failed to sync {}", dir.display()));
+            }
+            _ => {}
         }
-        _ => {}
     }
     #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
+    let _ = (dir, stop_by);
+    Ok(true)
 }
 
 fn delete_index_from_disk(dir: &Path, index: &str) -> anyhow::Result<()> {
@@ -371,6 +487,8 @@ pub struct KvStore {
     order: Arc<Order>,
     /// The last place on the disk.
     kept_order: Arc<AtomicU64>,
+    order_retry: Arc<Retry>,
+    names: Arc<Names>,
     file_store_dir: Option<PathBuf>,
     dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
     /// Stop signal for the current save-loop instance. Replaced (and the prior
@@ -390,7 +508,7 @@ pub struct KvStore {
     stop_by: StopBy,
     /// Retry schedule of scopes whose last disk operation failed. The save
     /// loop skips a scope until its next attempt is due; the shutdown flush
-    /// retries every scope regardless.
+    /// retries every scope regardless. `order_retry` and `names` have theirs.
     backoff: Backoff,
     /// The boot-configured save cadence (ms, already floored). A reconfigure
     /// that clears `save_interval_ms` reverts to this rather than to the global
@@ -407,6 +525,8 @@ struct DiskWriter {
     store: Store,
     order: Arc<Order>,
     kept_order: Arc<AtomicU64>,
+    order_retry: Arc<Retry>,
+    names: Arc<Names>,
     dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
     flush_lock: Arc<tokio::sync::Mutex<()>>,
     stop_by: StopBy,
@@ -417,18 +537,22 @@ impl DiskWriter {
     /// Write the scopes that are dirty now to disk, batch by batch. Failed
     /// entries are re-marked dirty so a later flush retries them, and the count
     /// of failures comes back as an error so the shutdown path can report that
-    /// the final persistence attempt did not fully succeed. A scope that failed
-    /// is retried with an exponential backoff unless `force` is set (the
-    /// shutdown flush). Two at once share the work.
+    /// the final persistence attempt did not fully succeed. What failed (a
+    /// scope, the last place given, the sync of the directory) is retried with
+    /// an exponential backoff unless `force` is set (the shutdown flush). Two at
+    /// once share the work.
     async fn flush_dirty(&self, force: bool) -> anyhow::Result<()> {
         // Taken before looking: shutdown must still wait for a write in flight,
         // whose scope has already left the dirty map.
         let mut first = Some(Arc::clone(&self.flush_lock).lock_owned().await);
         // Empty ticks need neither Arc clones nor a blocking task.
         let dirty: Vec<String> = self.dirty.read().await.keys().cloned().collect();
+        if dirty.is_empty() && !self.is_order_due(force) && !self.are_names_due(force) {
+            return Ok(());
+        }
         let mut left = dirty.into_iter();
         let mut total = Flushed::default();
-        while left.len() > 0 {
+        let names = loop {
             let guard = match first.take() {
                 Some(guard) => guard,
                 None => Arc::clone(&self.flush_lock).lock_owned().await,
@@ -438,59 +562,66 @@ impl DiskWriter {
             // intents. Aborting this future cannot let another flush overtake
             // the writer or let shutdown return while a previous write still
             // owns the temp files.
-            let (rest, written) = tokio::task::spawn_blocking(move || {
+            let (rest, written, names) = tokio::task::spawn_blocking(move || {
                 let _guard = guard;
                 let written = writer.flush_batch(&mut left, force);
-                (left, written)
+                // Once for all the batches, after the last rename.
+                let names = (left.len() == 0).then(|| {
+                    if writer.are_names_due(force) {
+                        writer.sync_names()
+                    } else {
+                        Ok(true)
+                    }
+                });
+                (left, written, names)
             })
             .await?;
             left = rest;
             total.failed += written.failed;
             total.unsynced += written.unsynced;
-        }
-        // After the scopes, so it is past every change they hold: a store
-        // started again after its clock went back goes on after it.
-        let last = self.order.last();
-        if last > self.kept_order.load(Ordering::Acquire) {
-            let guard = match first.take() {
-                Some(guard) => guard,
-                None => Arc::clone(&self.flush_lock).lock_owned().await,
-            };
-            let (dir, stop_by) = (self.dir.clone(), Arc::clone(&self.stop_by));
-            let kept = tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                keep_order(&dir, last, &stop_by)
-            })
-            .await?;
-            match kept {
-                Ok(()) => {
-                    self.kept_order.fetch_max(last, Ordering::AcqRel);
-                }
-                Err(error) => {
-                    tracing::warn!(error = format!("{error:#}"), "the next save tries again")
-                }
+            total.order_failed |= written.order_failed;
+            if let Some(names) = names {
+                break names;
             }
-        }
-        if total.unsynced > 0 {
+        };
+        if total.unsynced > 0 || matches!(names, Ok(false)) {
             tracing::warn!(
                 scopes = total.unsynced,
-                "the disk is too slow for this stop: scopes were saved without waiting for it, and a power cut now may lose them"
+                "the disk is too slow for this stop: it was not waited for, and a power cut now may lose what was saved"
             );
         }
+        let names = names.map(drop);
         if total.failed > 0 {
             anyhow::bail!(
                 "{} scope(s) failed to persist and were requeued",
                 total.failed
             );
         }
-        Ok(())
+        if total.order_failed {
+            anyhow::bail!("the last place given was not kept, and a later save tries again");
+        }
+        names
+    }
+
+    /// Whether a place was given that the disk does not have.
+    fn is_order_ahead(&self) -> bool {
+        self.order.last() > self.kept_order.load(Ordering::Acquire)
+    }
+
+    fn is_order_due(&self, force: bool) -> bool {
+        self.is_order_ahead() && (force || self.order_retry.is_due())
+    }
+
+    fn are_names_due(&self, force: bool) -> bool {
+        self.names.are_owed() && (force || self.names.retry.is_due())
     }
 
     /// Write the next scopes of `indexes`, as many as make a batch. The caller
     /// holds `flush_lock`.
     ///
     /// The scopes are written one at a time, so only one is in memory as JSON;
-    /// then synced side by side; then each takes the place of its old file.
+    /// then synced side by side, and the last place given with them; then each
+    /// takes the place of its old file.
     fn flush_batch(&self, indexes: &mut impl Iterator<Item = String>, force: bool) -> Flushed {
         let mut flushed = Flushed::default();
         let mut pending = Vec::new();
@@ -518,6 +649,7 @@ impl DiskWriter {
                 }
                 _ => {
                     let removed = delete_index_from_disk(&self.dir, &index);
+                    self.names.moved.fetch_add(1, Ordering::AcqRel);
                     flushed.failed += self.settle(&index, op, removed);
                 }
             }
@@ -525,17 +657,48 @@ impl DiskWriter {
                 break;
             }
         }
-        let synced = sync_files(&pending, &self.stop_by);
-        for (file, synced) in pending.into_iter().zip(synced) {
-            let (index, op) = (file.index.clone(), file.op);
+        // Read after the scopes and put in its place before them, so it is past
+        // every change they hold: a store started again after its clock went
+        // back goes on after it.
+        let order = self.is_order_due(force).then(|| {
+            let last = self.order.last();
+            (last, write_order(&self.dir, last))
+        });
+        let renames = order.is_some() || !pending.is_empty();
+        let mut to_sync: Vec<_> = pending.iter().map(|file| file.temp.to_sync()).collect();
+        if let Some((_, Ok(order))) = &order {
+            to_sync.push(order.to_sync());
+        }
+        let mut synced = sync_files(to_sync, &self.stop_by).into_iter();
+        let scopes: Vec<_> = synced.by_ref().take(pending.len()).collect();
+        if let Some((last, written)) = order {
+            let synced = synced.next().flatten();
             let confirmed = synced.is_some();
-            let result = match synced {
-                Some(Err(error)) => {
-                    discard(&file.temp_path);
-                    Err(error.into())
+            match written.and_then(|order| order.publish_synced(synced)) {
+                Ok(()) if confirmed => {
+                    self.kept_order.fetch_max(last, Ordering::AcqRel);
+                    self.order_retry.went_well();
                 }
-                _ => publish(file),
-            };
+                // Still owed, as the scopes are.
+                Ok(()) => {}
+                Err(error) => {
+                    let delay = self.order_retry.failed();
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        retry_in_secs = delay.as_secs(),
+                        "failed to keep the last place given"
+                    );
+                    flushed.order_failed = true;
+                }
+            }
+        }
+        for (file, synced) in pending.into_iter().zip(scopes) {
+            let (index, op) = (file.index, file.op);
+            let confirmed = synced.is_some();
+            let result = file
+                .temp
+                .publish_synced(synced)
+                .with_context(|| format!("failed to persist {}-byte scope JSON", file.json_len));
             if result.is_ok() && !confirmed {
                 // Still owed to whoever asks for it to be durable.
                 requeue(&self.dirty, index.clone(), op);
@@ -543,17 +706,36 @@ impl DiskWriter {
             }
             flushed.failed += self.settle(&index, op, result);
         }
+        self.names.moved.fetch_add(renames.into(), Ordering::AcqRel);
         flushed
+    }
+
+    /// [`sync_dir`], owed until it goes well.
+    fn sync_names(&self) -> anyhow::Result<bool> {
+        // Read before: a rename made meanwhile may not be in this sync.
+        let moved = self.names.moved.load(Ordering::Acquire);
+        let synced = sync_dir(&self.dir, &self.stop_by).inspect_err(|error| {
+            let delay = self.names.retry.failed();
+            tracing::error!(
+                error = format!("{error:#}"),
+                retry_in_secs = delay.as_secs(),
+                "a power cut may undo the last saves"
+            );
+        })?;
+        if synced {
+            self.names.synced.fetch_max(moved, Ordering::AcqRel);
+            self.names.retry.went_well();
+        }
+        Ok(synced)
     }
 
     /// Takes the dirty intent of a scope. `None` when it is not dirty, or when
     /// its retry is not due yet: then the intent stays queued.
     fn take_dirty(&self, index: &str, force: bool) -> Option<DirtyOp> {
         if !force {
-            let now = std::time::Instant::now();
             let waiting = lock_backoff(&self.backoff)
                 .get(index)
-                .is_some_and(|retry| retry.next_attempt > now);
+                .is_some_and(|retry| !retry.is_due());
             if waiting {
                 return None;
             }
@@ -569,13 +751,8 @@ impl DiskWriter {
         };
         let (failures, delay) = {
             let mut retries = lock_backoff(&self.backoff);
-            let retry = retries.entry(index.to_owned()).or_insert(RetryBackoff {
-                failures: 0,
-                next_attempt: std::time::Instant::now(),
-            });
-            retry.failures = retry.failures.saturating_add(1);
-            let delay = retry_delay(retry.failures);
-            retry.next_attempt = std::time::Instant::now() + delay;
+            let (retry, delay) = RetryBackoff::after(retries.get(index).copied());
+            retries.insert(index.to_owned(), retry);
             (retry.failures, delay)
         };
         tracing::error!(
@@ -665,6 +842,8 @@ impl KvStore {
             store,
             order: Arc::new(Order::after(last_order)),
             kept_order: Arc::new(AtomicU64::new(last_order)),
+            order_retry: Arc::default(),
+            names: Arc::default(),
             file_store_dir,
             dirty,
             save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
@@ -688,6 +867,8 @@ impl KvStore {
             store: Arc::clone(&self.store),
             order: Arc::clone(&self.order),
             kept_order: Arc::clone(&self.kept_order),
+            order_retry: Arc::clone(&self.order_retry),
+            names: Arc::clone(&self.names),
             dirty: Arc::clone(&self.dirty),
             flush_lock: Arc::clone(&self.flush_lock),
             stop_by: Arc::clone(&self.stop_by),
@@ -800,10 +981,16 @@ impl KvStore {
         tokio::task::spawn_blocking(move || {
             let written = writer.flush_batch(&mut std::iter::once(index), true);
             drop(guard);
-            if written != Flushed::default() {
+            // Not for the last place given: that is in the log, and owed by the
+            // next save.
+            if written.failed + written.unsynced > 0 {
                 anyhow::bail!("the scope is not on the disk: {written:?}");
             }
-            sync_dir(&writer.dir)
+            // Also with nothing written: a save under way may owe the name.
+            if !writer.sync_names()? {
+                anyhow::bail!("the disk did not say that the scope is on it");
+            }
+            Ok(())
         })
         .await?
     }
@@ -949,6 +1136,34 @@ impl KvStore {
         self.mark_dirty(index, dirty_op).await;
         crate::adapters::CompareAndSetOutcome::Swapped {
             old_value: current,
+            order: Some(order),
+        }
+    }
+
+    /// Write a key the scope does not have. A stored `null` is there, unlike
+    /// for [`KvStore::compare_and_set`].
+    pub async fn create(
+        &self,
+        index: String,
+        key: String,
+        value: Value,
+    ) -> crate::adapters::CompareAndSetOutcome {
+        let mut store = self.store.write().await;
+        if let Some(current) = store.get(&index).and_then(|index_map| index_map.get(&key)) {
+            return crate::adapters::CompareAndSetOutcome::NotSwapped {
+                current: current.as_ref().clone(),
+            };
+        }
+        store
+            .entry(index.clone())
+            .or_default()
+            .insert(key, Arc::new(value));
+        let order = self.order.of_change(clock());
+        drop(store);
+
+        self.mark_dirty(index, Some(DirtyOp::Upsert)).await;
+        crate::adapters::CompareAndSetOutcome::Swapped {
+            old_value: None,
             order: Some(order),
         }
     }
@@ -1262,6 +1477,8 @@ mod test {
             );
         }
 
+        // The save that removed it may still be writing the last place given.
+        kv_store.flush().await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1544,6 +1761,31 @@ mod cas_tests {
     use super::*;
     use crate::adapters::CompareAndSetOutcome::{NotSwapped, Swapped};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_key_is_created_once_and_a_null_is_one() {
+        let store = in_memory_store();
+        let create = |value| store.create("s".into(), "k".into(), value);
+        assert!(matches!(
+            create(Value::Null).await,
+            Swapped {
+                old_value: None,
+                order: Some(_)
+            }
+        ));
+        assert_eq!(
+            create(json!(1)).await,
+            NotSwapped {
+                current: Value::Null
+            }
+        );
+        // The set-if-absent form still takes it for absent.
+        let set = store
+            .compare_and_set("s".into(), "k".into(), None, Some(json!(2)))
+            .await;
+        assert!(matches!(set, Swapped { .. }));
+        assert_eq!(create(json!(3)).await, NotSwapped { current: json!(2) });
+    }
 
     #[tokio::test]
     async fn a_swap_happens_only_when_the_expectation_holds() {

@@ -6,7 +6,7 @@
 
 import type { GridColumn, GridSummaryPart } from '@iii-dev/native-ui'
 import { clip, count, decimal, fixed, plural, type Size, sizeText } from './format'
-import { has, isObject, type Json } from './json'
+import { byteOrder, has, isObject, type Json } from './json'
 import { amount, choicesOf, type Facts, fieldOrder, LABELS, labelOf, momentOf, Neighbours, optionsOf } from './kinds'
 
 export interface Entry {
@@ -103,10 +103,17 @@ function bars(values: readonly number[], field: string, say: (n: number) => stri
   const each = whole && high - low < BARS
   const size = each ? high - low + 1 : BARS
   const sizes = new Array<number>(size).fill(0)
-  for (const n of values) sizes[each ? n - low : Math.min(size - 1, Math.floor((n - low) / step))]++
+  const start = (i: number) => low + i * step
+  for (const n of values) {
+    let i = each ? n - low : Math.min(size - 1, Math.floor((n - low) / step))
+    // The division rounds: a bar counts what its filter lets through (`passes`).
+    if (!each && i > 0 && n < start(i)) i--
+    else if (!each && i < size - 1 && n >= start(i + 1)) i++
+    sizes[i]++
+  }
   return sizes.map((value, i) => {
-    const from = each ? low + i : low + i * step
-    const to = each ? from : i === size - 1 ? high : low + (i + 1) * step
+    const from = each ? low + i : start(i)
+    const to = each ? from : i === size - 1 ? high : start(i + 1)
     const label = each ? say(from) : `${say(from)} to ${say(to)}${zone}`
     return { part: { value, label }, filter: { field, from, to, last: each || i === size - 1, label } }
   })
@@ -286,7 +293,7 @@ interface Sortable {
 export function sortRows(rows: readonly Entry[], column: string, dir: 'asc' | 'desc'): Entry[] {
   const field = fieldOf(column)
   const sign = dir === 'desc' ? -1 : 1
-  if (field === null) return [...rows].sort((a, b) => (a.key < b.key ? -sign : a.key > b.key ? sign : 0))
+  if (field === null) return [...rows].sort((a, b) => byteOrder(a.key, b.key) * sign)
   const read = reader(field)
   const some: Sortable[] = []
   const nothing: Entry[] = []

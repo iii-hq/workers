@@ -49,7 +49,7 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::get` | `{ scope, key }` | the value, or `null` | — |
 | `state::delete` | `{ scope, key }` | the deleted value, or `null` | `state:deleted` (even when the key did not exist) |
 | `state::update` | `{ scope, key, ops }` — ordered atomic ops: `set`, `merge`, `increment`, `decrement`, `append`, `remove` | `{ old_value, new_value, errors }` | `state:created` or `state:updated` |
-| `state::compare-and-set` | `{ scope, key, expected?, value }` — writes `value` only when the stored value equals `expected`; without `expected`, only when the key is absent | `{ swapped, current? }` — `current` is the stored value when the swap did not happen | `state:created` or `state:updated` when it swaps |
+| `state::compare-and-set` | `{ scope, key, expected?, value, create? }` — writes `value` only when the stored value equals `expected`; without `expected`, only when the key is absent or holds `null`; with `create: true` (and no `expected`), only when the key is not there at all | `{ swapped, current? }` — `current` is the stored value when the swap did not happen | `state:created` or `state:updated` when it swaps |
 | `state::barrier` | `{ event, condition_config: { id, expect, key_from?, carry? } }` — records one arrival at the barrier `id`: `expect` is a count or the list of arrival keys, `key_from` a JSON pointer to the arrival key in `event` (default `/key`), `carry` a JSON pointer to the value to keep (default: the whole event) | `{ decision: "allow", payload, reason }` exactly once, on the arrival that completes the set (`payload` carries every arrival's value); `{ decision: "skip", reason }` otherwise | — |
 | `state::claim-namespace` | `{ functions_prefix, scopes }` — `functions_prefix` must equal the calling worker's name | `{ claimed, scopes, functions }` — the scopes leave the public `state::*` functions and `state::on-changed`; `claimed` is `false` when the worker already owned them all; `functions` names its accessors (next row) | — |
 | `<prefix>::state::get`, `<prefix>::state::list`, `<prefix>::state::compare-and-set` | as `state::get`, `state::list` and `state::compare-and-set`, limited to the scopes the worker `<prefix>` claimed; `compare-and-set` also takes `durable`, and a `null` value removes the key (see [Install](#install)) | as their public counterparts; `compare-and-set` adds `durable` and `volatile?` | — (internal: registered by the first `state::claim-namespace` of `<prefix>`, and at every boot for each namespace claimed before) |
@@ -83,8 +83,11 @@ group listings, and never emit their bookkeeping writes as state events.
 - A value over 8 MB is not sent, because a reply over the engine's 16 MiB
   frame closes the worker's connection. Its entry is
   `{ key, value: null, omitted_bytes }`.
-- `next_cursor` is absent on the last page. `total` counts the scope's keys
-  now, or those that match `prefix`.
+- `next_cursor` is absent on the last page, and only there. A page may have
+  fewer entries than `limit`, or none, and still carry it: the keys it was
+  about to return were deleted meanwhile. So read until there is no cursor,
+  not until a page comes empty.
+- `total` counts the scope's keys now, or those that match `prefix`.
 - `keys` reads the ones it names, without going over the others: the cost is
   theirs, not the scope's. It leaves out the ones that are not there, which
   tells a missing key from one that holds `null` (`state::get` answers `null`
@@ -357,8 +360,9 @@ The target receives the `Observed` envelope; its `output` is the event:
 | `save_interval_ms` | `5000` | Persistence flush cadence (ms) for the file-backed `kv` adapter: a rest of this long between two saves. `100`–`3600000`. Applied live by respawning the adapter's save loop (hot-retune; no-op for in-memory/redis). |
 
 A save writes each changed scope to a temporary file, syncs it to the disk and
-only then renames it over the old one: a power cut leaves the old file or the
-new one, whole, never an empty or torn scope. What was written since the last
+only then renames it over the old one, and at the end syncs the directory: a
+power cut leaves the old file or the new one, whole, never an empty or torn
+scope, and undoes no save that was over. What was written since the last
 save is lost then; a `durable` write is not. The changed scopes are synced side
 by side, up to 64 at once, off the request path: on an NVMe SSD a save of 150
 takes about 30 ms and one of 3,000 about half a second, and a durable write

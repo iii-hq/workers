@@ -322,17 +322,31 @@ function LiveView() {
   })
   const [feed, setFeed] = createSignal(new Feed(Date.now()))
   const [beat, setBeat] = createSignal(0)
-  // Another scope: what was counted is not of it.
-  createEffect(on(only, () => setFeed(new Feed(Date.now())), { defer: true }))
+  // Another scope, or none chosen yet: what was counted is not of it.
+  const listening = createMemo(() => JSON.stringify([w.params().of, only()]))
+  createEffect(on(listening, () => setFeed(new Feed(Date.now())), { defer: true }))
   createEffect(() => {
     if (!iii.env.visible || !iii.env.online) feed().stop(Date.now())
   })
-  createEffect(on(channel.epoch, (heard) => heard && feed().start(Date.now()), { defer: true }))
-  // At most one picture a second, and one a second while the rate moves.
+  createEffect(
+    on(
+      channel.epoch,
+      (heard) => {
+        if (!heard) return
+        feed().start(Date.now())
+        setBeat((n) => n + 1)
+      },
+      { defer: true },
+    ),
+  )
+  // At most one picture a second, and one a second while the rate moves, down to none.
   let heard = false
+  let counted = false
   const clock = setInterval(() => {
-    if (!heard && !feed().rate(Date.now()).writes) return
+    const some = feed().rate(Date.now()).writes > 0
+    if (!heard && !some && !counted) return
     heard = false
+    counted = some
     setBeat((n) => n + 1)
   }, 1000)
   onCleanup(() => clearInterval(clock))

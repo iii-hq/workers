@@ -10,6 +10,7 @@ import {
   createSignal,
   List,
   ListRow,
+  onCleanup,
   Row,
   Show,
   Spinner,
@@ -19,9 +20,9 @@ import {
 } from '@iii-dev/native-ui'
 import { type Search, useSearch } from './find'
 import { count, plural } from './format'
-import { beat, feed } from './live'
+import { beat, feed, pages } from './live'
 import { type KeyRow, keyRows } from './rows'
-import type { ScopeData } from './scope'
+import { MAX_ENTRIES, type ScopeData } from './scope'
 import { Failed, Loading } from './ui'
 
 /** A scope with fewer keys than this is read at a glance. */
@@ -29,34 +30,54 @@ const SEARCH_FROM = 12
 /** Rows the list gets at a time: it asks for more as the person reaches the end. */
 const PAGE = 200
 
-export function KeysList(props: { data: ScopeData; picked: string | null; open: (key: string) => void }) {
-  const rows = createList<KeyRow>({ key: 'key' })
+export interface KeysState {
+  data: ScopeData
+  search: Search
+  text(): string
+  type(text: string): void
+}
+
+/** What a list of keys is asked for: who shows it may want what was found too. */
+export function useKeys(data: ScopeData): KeysState {
   const [text, setText] = createSignal('')
+  return { data, search: useSearch(data, text), text, type: setText }
+}
+
+export function KeysList(props: { state: KeysState; picked: string | null; open: (key: string) => void }) {
+  const { data, search, text } = props.state
+  const rows = createList<KeyRow>({ key: 'key' })
   const [shown, setShown] = createSignal(PAGE)
-  const search = useSearch(props.data, text)
   const { found } = search
   /** When each key last changed, as far as was seen. */
   const seen = createMemo(() => {
     beat()
     const at = new Map<string, number>()
-    for (const row of feed.recent(props.data.scope)) if (!at.has(row.key)) at.set(row.key, row.at)
+    for (const row of feed.recent(data.scope)) if (!at.has(row.key)) at.set(row.key, row.at)
     return at
   })
   /**
    * Nothing moves while the list is open: a key heard changing says when in
    * its place. The keys created meanwhile come first, the latest first (the
-   * place of a key that grows, read the greatest first).
+   * place of a key that grows, read the greatest first). The feed forgets them
+   * long before the list is closed.
    */
-  const since = Date.now()
+  const fresh = new Map<string, number>()
+  let made = 0
+  onCleanup(
+    pages.listen(({ type, scope, key }) => {
+      if (type !== 'created' || scope !== data.scope) return
+      made++
+      fresh.delete(key)
+      fresh.set(key, Date.now())
+      if (fresh.size > MAX_ENTRIES) fresh.delete(fresh.keys().next().value as string)
+    }),
+  )
   const created = createMemo(() => {
     beat()
-    const at = new Map<string, number>()
-    for (const row of feed.recent(props.data.scope))
-      if (row.type === 'created' && row.at >= since && !at.has(row.key)) at.set(row.key, row.at)
-    return at
+    return made
   })
   const ordered = createMemo(() => {
-    const fresh = created()
+    created()
     const list = found()
     if (!fresh.size) return list
     const top = list.filter((entry) => fresh.has(entry.key))
@@ -64,29 +85,27 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
     return [...top, ...list.filter((entry) => !fresh.has(entry.key))]
   })
   createEffect(() =>
-    rows.set(
-      keyRows(ordered().slice(0, shown()), (key) => seen().get(key) ?? null, props.picked, props.data.neighbours()),
-    ),
+    rows.set(keyRows(ordered().slice(0, shown()), (key) => seen().get(key) ?? null, props.picked, data.neighbours())),
   )
   const more = () => {
     if (shown() < ordered().length) setShown((n) => n + PAGE)
-    else props.data.more()
+    else data.more()
   }
   const type = (next: string) => {
-    setText(next)
+    props.state.type(next)
     setShown(PAGE)
   }
   return (
     <Show
-      when={props.data.loaded()}
+      when={data.loaded()}
       fallback={
-        <Show when={props.data.error()} fallback={<Loading />}>
-          {(why) => <Failed what="The keys could not be read" why={why()} retry={props.data.retry} />}
+        <Show when={data.error()} fallback={<Loading />}>
+          {(why) => <Failed what="The keys could not be read" why={why()} retry={data.retry} />}
         </Show>
       }
     >
       <Column weight={1}>
-        <Show when={text() || props.data.total() >= SEARCH_FROM}>
+        <Show when={text() || data.total() >= SEARCH_FROM}>
           <Column padding={[8, 16]}>
             <TextField
               testTag="keys-search"
@@ -123,12 +142,12 @@ export function KeysList(props: { data: ScopeData; picked: string | null; open: 
                 ? 'It has no keys'
                 : search.sure()
                   ? `No key or value with \u201c${text()}\u201d`
-                  : props.data.loading()
+                  : data.loading()
                     ? 'Nothing yet'
                     : `Nothing with \u201c${text()}\u201d in what was searched`}
             </Text>
           }
-          footer={<Rest data={props.data} search={search} count />}
+          footer={<Rest data={data} search={search} count />}
         />
       </Column>
     </Show>

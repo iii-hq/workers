@@ -18,10 +18,10 @@ import {
   withValueAt,
 } from '@iii-dev/native-ui'
 import { readable, state } from './api'
-import { idOf } from './doubts'
+import { idOf, inTurn } from './doubts'
 import { type FeedRow, stands } from './feed'
 import { count, listed } from './format'
-import { at, hasUnsafeNumber, isOver, type Json, type Path, same } from './json'
+import { at, hasInfinity, hasUnsafeNumber, isOver, type Json, type Path, same } from './json'
 import { beat, feed, pages } from './live'
 import { type Changed, type Conflict, changeCount, editsOf, meets, namesOf, planSave, withEach } from './save'
 import { type Held, type KeyValue, MAX_FIELDS, type Saved, save, useKey } from './values'
@@ -55,13 +55,15 @@ export const jsonText = (value: Json): string => JSON.stringify(value, null, 2)
 /** More fields than are edited here: each key typed goes over them all. */
 const isWide = (value: Json | undefined): boolean =>
   value !== undefined && isOver(value, Number.POSITIVE_INFINITY, MAX_FIELDS)
-/** A text longer than this is shown, not edited: the field would be slow to type in. */
+/** A text longer than this is shown, not edited, unless it is to be corrected: the field would be slow to type in. */
 const MAX_TEXT = 60_000
 
 /** A typed text as JSON, or why it is not JSON yet. */
 export function readJson(text: string): { value: Json } | { why: string } {
   try {
-    return { value: JSON.parse(text) as Json }
+    const value = JSON.parse(text) as Json
+    // `1e400` is JSON, and reads as Infinity, which is not.
+    return hasInfinity(value) ? { why: 'a number in it is too large' } : { value }
   } catch (err) {
     return { why: err instanceof Error ? err.message : 'it cannot be read' }
   }
@@ -473,7 +475,7 @@ function createEditor(scope: string, key: string, saved: () => void): Editor {
       })
     },
     wide: createMemo(() => isWide(mine())),
-    textEditable: () => text().length <= MAX_TEXT && !hasUnsafeNumber(base()),
+    textEditable: () => (text().length <= MAX_TEXT || textError() !== null) && !hasUnsafeNumber(base()),
     discard,
     save: run,
     saving,
@@ -511,13 +513,23 @@ function createEditor(scope: string, key: string, saved: () => void): Editor {
     },
     async restore() {
       const to = mine()
-      if (to === undefined) return
-      const why = await writeNew(scope, key, to)
-      batch(() => {
-        if (why) return setResult({ tone: 'alert', headline: 'It was not written', detail: why })
-        landed(to, to, to)
-        iii.ui.toast('Written again', 'success')
-      })
+      if (to === undefined || saving()) return
+      setSaving(true)
+      setResult(null)
+      try {
+        const why = await writeNew(scope, key, to)
+        batch(() => {
+          if (why) setResult({ tone: 'alert', headline: 'It was not written', detail: why })
+          else {
+            landed(to, to, to)
+            iii.ui.toast('Written again', 'success')
+          }
+          setSaving(false)
+        })
+      } finally {
+        setSaving(false)
+        saved()
+      }
     },
     revive: (left, whole) => revive(left, dirty() ? (mine() ?? whole) : whole),
     writes,
@@ -542,7 +554,9 @@ export function revive(scope: string, key: string, left: Json, whole: Json): voi
 /** Writes a key that is not there; why it was not, in words, else null. */
 export async function writeNew(scope: string, key: string, value: Json): Promise<string | null> {
   try {
-    return (await state.create(scope, key, value)) ? null : `${scope} already has a key ${key}.`
+    return (await inTurn(scope, key, () => state.create(scope, key, value)))
+      ? null
+      : `${scope} already has a key ${key}.`
   } catch (err) {
     return readable(err)
   }

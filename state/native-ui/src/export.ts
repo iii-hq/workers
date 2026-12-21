@@ -6,8 +6,8 @@
 import { hasUnsafeNumber } from './json'
 import type { Entry } from './shape'
 
-/** The host takes a message of 8 MiB, base64 included. */
-const MAX_BYTES = 5_000_000
+/** The host takes a message of 8 MiB: the file in base64, with room for the rest of the request. */
+const MAX_DATA = 8 * 1024 * 1024 - 64 * 1024
 const PIECE = 24_000
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -48,6 +48,13 @@ export async function exportRows(rows: readonly Entry[], pause: () => Promise<vo
   const rest: number[] = []
   let [piece, size, left, rounded] = ['{', 0, 0, false]
   let first = true
+  /** Whether it still fits. */
+  const add = (text: string, last: boolean): boolean => {
+    const data = encode(text, rest, last)
+    out.push(data)
+    size += data.length
+    return size <= MAX_DATA
+  }
   for (const entry of rows) {
     if (entry.omitted !== undefined) {
       left++
@@ -59,13 +66,11 @@ export async function exportRows(rows: readonly Entry[], pause: () => Promise<vo
     while (piece.length >= PIECE) {
       // Not through a pair of surrogates.
       const end = PIECE + (/[\ud800-\udbff]/.test(piece[PIECE - 1]) ? 1 : 0)
-      out.push(encode(piece.slice(0, end), rest, false))
+      if (!add(piece.slice(0, end), false)) return null
       piece = piece.slice(end)
-      size += end
-      if (size > MAX_BYTES) return null
       await pause()
     }
   }
-  out.push(encode(`${piece}\n}\n`, rest, true))
+  if (!add(`${piece}\n}\n`, true)) return null
   return { data: out.join(''), left, rounded }
 }

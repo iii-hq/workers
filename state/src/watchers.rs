@@ -142,7 +142,8 @@ fn resolve(
     key: Option<&str>,
 ) -> StateWatchersResult {
     let (changes, calls) = (Writes::told(scope, key), Writes::called(scope, key));
-    let mut rows: Vec<(String, StateWatcher)> = Vec::new();
+    // With each row, its namespace and which of the changes surely reach it.
+    let mut rows: Vec<(String, Vec<bool>, StateWatcher)> = Vec::new();
     for observer in observers {
         // Only an active observer is delivered to, and one that fires on an
         // error alone hears of no write that was made.
@@ -161,29 +162,39 @@ fn resolve(
         }
         let change = observer.function_id == ON_CHANGED_FN;
         let writes = if change { &changes } else { &calls };
-        let Some(certain) = writes.reach(&observer.filters) else {
+        let Some(mut certain) = writes.reach(&observer.filters) else {
             continue;
         };
         let agent = target == AGENT_TARGET;
         // The function takes no args, so the engine refuses an observer with
         // any; if one ever comes through, what they select is unknown here.
         let no_args = observer.args.as_object().is_none_or(Map::is_empty);
+        if !change || !no_args || agent {
+            certain = vec![false; changes.inputs.len()];
+        }
         let row = StateWatcher {
             target,
             worker: observer.worker.worker_name,
             label: agent.then(|| AGENT_LABEL.to_string()),
-            exact: change && certain && no_args && !agent,
+            exact: false,
         };
         let namespace = observer.target.namespace;
-        let same = rows.iter_mut().find(|(ns, other)| {
+        let same = rows.iter_mut().find(|(ns, _, other)| {
             !agent && *ns == namespace && other.target == row.target && other.worker == row.worker
         });
         match same {
-            Some((_, other)) => other.exact |= row.exact,
-            None => rows.push((namespace, row)),
+            // One observer for the created and one for the rest reach it always.
+            Some((_, known, _)) => known.iter_mut().zip(certain).for_each(|(a, b)| *a |= b),
+            None => rows.push((namespace, certain, row)),
         }
     }
-    let mut watchers: Vec<StateWatcher> = rows.into_iter().map(|(_, row)| row).collect();
+    let mut watchers: Vec<StateWatcher> = rows
+        .into_iter()
+        .map(|(_, certain, row)| StateWatcher {
+            exact: certain.iter().all(|certain| *certain),
+            ..row
+        })
+        .collect();
     watchers.sort_by(|a, b| (b.exact, &a.target, &a.worker).cmp(&(a.exact, &b.target, &b.worker)));
     let total = watchers.len() as u64;
     watchers.truncate(MAX_WATCHERS);
@@ -244,13 +255,13 @@ impl Writes {
     }
 
     /// Whether an observer with `filters` (in the engine's normal form) gets
-    /// these writes: `None` when it gets none, `Some(true)` when it gets every
-    /// one, `Some(false)` when that depends on the write.
-    fn reach(&self, filters: &Value) -> Option<bool> {
+    /// these writes: `None` when it gets none, else for each of the inputs
+    /// whether it surely does, or that depends on the write.
+    fn reach(&self, filters: &Value) -> Option<Vec<bool>> {
         let compiled = |unknown: bool| Filter::from_normalized(&self.settle(filters, unknown));
         let (Ok(at_most), Ok(at_least)) = (compiled(true), compiled(false)) else {
             // An operator of a newer engine than this worker's SDK.
-            return Some(false);
+            return Some(vec![false; self.inputs.len()]);
         };
         let matches = |filter: &Filter, input: &Value| {
             filter.matches(&Doc {
@@ -261,7 +272,8 @@ impl Writes {
         self.inputs
             .iter()
             .any(|input| matches(&at_most, input))
-            .then(|| self.inputs.iter().all(|input| matches(&at_least, input)))
+            .then(|| self.inputs.iter().map(|input| matches(&at_least, input)))
+            .map(Iterator::collect)
     }
 
     /// `filter` with each condition on an unknown part replaced by one that
@@ -331,7 +343,11 @@ mod tests {
     }
 
     fn reach(filters: Value, scope: &str, key: Option<&str>) -> Option<bool> {
-        Writes::told(scope, key).reach(&normal(filters))
+        surely(Writes::told(scope, key).reach(&normal(filters)))
+    }
+
+    fn surely(reach: Option<Vec<bool>>) -> Option<bool> {
+        reach.map(|certain| certain.iter().all(|certain| *certain))
     }
 
     const NO: Option<bool> = None;
@@ -461,8 +477,9 @@ mod tests {
     #[test]
     fn a_filter_this_sdk_cannot_read_may_react() {
         let newer = json!({ "$and": [{ "input.key": { "$glob": "48*" } }] });
-        assert_eq!(Writes::told("orders", Some("1")).reach(&newer), MAY);
-        assert_eq!(Writes::called("orders", Some("1")).reach(&newer), MAY);
+        for writes in [Writes::told, Writes::called] {
+            assert_eq!(surely(writes("orders", Some("1")).reach(&newer)), MAY);
+        }
     }
 
     /// A settled filter never disagrees with the filter itself: whatever a
@@ -630,6 +647,38 @@ mod tests {
         );
     }
 
+    /// The observers of one function reach it together, each with its part.
+    #[test]
+    fn a_function_that_hears_of_every_change_between_its_observers_reacts() {
+        let from = |worker, filters| observer("email::receipt", Some(worker), filters);
+        let on = |kinds: &[&str]| from("email", json!({ "input.event_type": { "$in": kinds } }));
+        let (created, updated, deleted) = ("state:created", "state:updated", "state:deleted");
+        let large = json!({ "input.new_value.total": { "$gt": 100 } });
+        for (observers, exact) in [
+            (json!([on(&[created]), on(&[updated, deleted])]), true),
+            (json!([on(&[created, updated]), on(&[updated])]), false),
+            // Whether it hears of the deleted depends on what was there.
+            (
+                json!([on(&[created, updated]), from("email", large)]),
+                false,
+            ),
+            // Two workers: each row is told of its own part only.
+            (
+                json!([
+                    on(&[created]),
+                    from("mail", json!({ "input.event_type": { "$ne": created } }))
+                ]),
+                false,
+            ),
+        ] {
+            let answer = resolved(observers.clone());
+            assert!(
+                answer.watchers.iter().all(|row| row.exact == exact),
+                "{observers} {answer:?}"
+            );
+        }
+    }
+
     /// An observer of a function that writes, and not of the changes.
     fn of_calls(function_id: &str, target: &str, filters: Value) -> Value {
         let mut row = observer(target, Some("shop"), filters);
@@ -683,7 +732,7 @@ mod tests {
     #[test]
     fn a_filter_on_a_call_is_read_as_one_on_its_own_input() {
         let reach = |filters: Value, scope: &str, key: Option<&str>| {
-            Writes::called(scope, key).reach(&normal(filters))
+            surely(Writes::called(scope, key).reach(&normal(filters)))
         };
         let key = Some("4821");
         for (filters, expected) in [

@@ -181,6 +181,11 @@ it('a typed number, as the language writes it', () => {
     'It can be read in two ways. Write 12500 or 12.500',
   ])
   expect(read('pt-BR', '1.234')).toEqual(['It can be read in two ways. Write 1234 or 1,234'])
+  // Both ways are of the number that was typed: its sign and its power too.
+  expect(read('en-US', '-1,234', '-1,234e5')).toEqual([
+    'It can be read in two ways. Write -1234 or -1.234',
+    'It can be read in two ways. Write -1234e5 or -1.234e5',
+  ])
   for (const locale of ['en-US', 'pt-BR']) {
     for (const text of [
       '0x10',

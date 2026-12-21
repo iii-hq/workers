@@ -23,7 +23,9 @@ export function readNumber(text: string, locale: string): { value: number } | { 
   // The other mark sets the thousands apart: 1,234 may be 1234, and 1.234 too where decimals have a comma.
   if (mark && mark !== (comma ? ',' : '.')) {
     if (decimals.length === 3 && whole.length <= 3 && !/^0/.test(whole))
-      return { why: `It can be read in two ways. Write ${whole}${decimals} or ${whole}${comma ? ',' : '.'}${decimals}` }
+      return {
+        why: `It can be read in two ways. Write ${sign}${whole}${decimals}${power} or ${sign}${whole}${comma ? ',' : '.'}${decimals}${power}`,
+      }
     if (!comma) return { why: 'Not a number: write its decimals after a point' }
   }
   const value = Number(`${sign}${whole}.${decimals || 0}${power}`)

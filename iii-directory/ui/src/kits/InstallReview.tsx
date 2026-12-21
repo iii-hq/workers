@@ -14,7 +14,7 @@ import { TokenIcon } from '../page/agent-fields'
 import type { PlanRecord } from './api'
 import {
   type Choices,
-  claudeSkillsFolder,
+  copyFolders,
   decisionsPayload,
   effectiveDecision,
   folderPrefix,
@@ -35,7 +35,7 @@ import {
   WorkerPreview,
 } from './parts'
 import { RunDone, RunProgress, useApplyRun } from './run'
-import type { Plan, PlanFile } from './types'
+import type { Plan, PlanFile, SkillTarget } from './types'
 
 export interface ReviewProps {
   host: Host
@@ -55,6 +55,11 @@ type Selection = { type: 'file'; path: string } | { type: 'worker'; name: string
 export function fileBody(record: PlanRecord, sha: string | undefined): string | undefined {
   if (!sha) return undefined
   return record.contents?.blobs[sha]
+}
+
+/** The agents found on this machine that a group's copies are for. */
+function readers(plan: Plan, target: SkillTarget | undefined): string {
+  return (target && plan[target]?.readers?.join(', ')) || ''
 }
 
 export function InstallReview({
@@ -79,8 +84,8 @@ export function InstallReview({
   const { phase, run, reset } = useApplyRun(host, plan, onReplanned)
   const blocked = plan.blocking.length > 0
   const agents = plan.files.filter((f) => f.kind === 'agent')
-  const claudeFolder = claudeSkillsFolder(plan)
-  const folders = useMemo(() => skillFolders(plan.files, claudeFolder), [plan.files, claudeFolder])
+  const copies = useMemo(() => copyFolders(plan), [plan])
+  const folders = useMemo(() => skillFolders(plan.files, copies), [plan.files, copies])
   const skillCount = plan.files.length - agents.length
   const workers = plan.workers.filter((w) => w.range)
 
@@ -167,10 +172,13 @@ export function InstallReview({
             </Eyebrow>
             <div className={uiClasses.list}>
               {folders.map((group) => (
-                <div key={group.folder || 'root'} className="dir-ui-kit-folder">
+                <div key={`${group.target ?? ''} ${group.folder}`} className="dir-ui-kit-folder">
                   {group.folder ? (
                     <div className="dir-ui-kit-folder-head">
                       {folderPrefix(group.folder)} <span className="dir-ui-kit-fine">({group.files.length})</span>
+                      {readers(plan, group.target) ? (
+                        <div className="dir-ui-kit-fine">for {readers(plan, group.target)}</div>
+                      ) : null}
                     </div>
                   ) : null}
                   {group.files.map((f) => (
@@ -181,8 +189,8 @@ export function InstallReview({
                       icon={<FileText />}
                       label={
                         group.folder
-                          ? skillLabel(f, claudeFolder).slice(folderPrefix(group.folder).length)
-                          : skillLabel(f, claudeFolder)
+                          ? skillLabel(f, copies).slice(folderPrefix(group.folder).length)
+                          : skillLabel(f, copies)
                       }
                       warn={!!f.collision}
                     />

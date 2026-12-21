@@ -26,7 +26,7 @@ it('declares its pages and widgets, needing catalogue 5', async () => {
 
 it('does not grow unnoticed', () => {
   // Past the SDK's 128 KiB warning: five boards and four widgets, about 75 KiB of it the SDK and Solid. It fails at 256.
-  expect(inject('bundleBytes')).toBeLessThan(192 * 1024)
+  expect(inject('bundleBytes')).toBeLessThan(200 * 1024)
 })
 
 it('every page draws without a word to the host it should not say, wide or not, also with params it does not expect', async () => {

@@ -25,6 +25,7 @@ import {
 } from '@iii-dev/native-ui'
 import { readable, state } from './api'
 import { isPinned, togglePin } from './device'
+import { inTurn } from './doubts'
 import type { Editor } from './editor'
 import { jsonText, writeNew } from './editor'
 import { count, plural, sizeText } from './format'
@@ -486,7 +487,7 @@ export async function keyMenu(anchor: NodeRef | null, editor: Editor, gone: () =
   const { scope, key } = editor
   const pinned = isPinned(scope, key)
   const actions = [
-    { label: pinned ? 'Unpin' : 'Pin', icon: pinned ? 'pin-off' : 'pin', run: () => togglePin(scope, key) },
+    { label: pinned ? 'Unpin' : 'Pin', icon: pinned ? 'pin-off' : 'pin', run: () => void togglePin(scope, key) },
     { label: 'Copy the value', icon: 'copy', run: () => copyValue(editor) },
     { label: 'Copy the key', icon: 'key', run: () => void iii.clipboard.writeText(key) },
     { label: 'Follow the scope live', icon: 'activity', run: () => go('live', { scope }) },
@@ -514,10 +515,14 @@ async function deleteKey(editor: Editor, gone: () => void): Promise<void> {
 /** Deletes the key, and offers to put back what it held when it went, whatever was on screen. */
 async function removeKey(editor: Editor, gone?: () => void): Promise<void> {
   const { scope, key } = editor
-  const held = editor.held()
+  let held = editor.held()
   let old: Json
   try {
-    old = await state.remove(scope, key)
+    old = await inTurn(scope, key, () => {
+      // A save may have been on its way until now.
+      held = editor.held()
+      return state.remove(scope, key)
+    })
   } catch (err) {
     iii.ui.toast(`It was not deleted. ${readable(err)}`, 'error')
     return

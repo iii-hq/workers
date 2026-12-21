@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Json } from '../src/json'
-import { choicesOf, hintsFor, isMomentText, momentOf, Neighbours, optionsOf } from '../src/kinds'
+import { arranged, choicesOf, hintsFor, isMomentText, momentOf, Neighbours, optionsOf } from '../src/kinds'
 
 const learn = (values: Json[]) => {
   const n = new Neighbours()
@@ -111,4 +111,10 @@ it('a field called __proto__ or constructor is a field', () => {
   const n = learn([value, value])
   expect(n.get(['__proto__'])?.textCount).toBe(2)
   expect(n.get(['constructor'])?.textCount).toBe(2)
+})
+
+it('a value put in order keeps every field, also one called __proto__', () => {
+  const value = JSON.parse('{"__proto__":{"x":1},"n":2}')
+  expect(JSON.parse(JSON.stringify(arranged(value, learn([]))))).toEqual(value)
+  expect(Object.keys(arranged(value, learn([])) as object).sort()).toEqual(['__proto__', 'n'])
 })
