@@ -1830,6 +1830,45 @@ async fn a_line_without_an_end_ends_who_says_it() {
     all_gone(&[pid]).await;
 }
 
+/// It may still write something it must not lose.
+#[tokio::test]
+async fn one_told_to_go_is_left_to_it() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("written");
+    let after = |what: &str| {
+        format!(
+            "echo $$; cat >/dev/null; {what}; touch '{}'",
+            file.display()
+        )
+    };
+    // However long a line it says meanwhile.
+    let says = after("head -c 5000000 /dev/zero | tr '\\0' x; echo; sleep 1");
+    script(&says).pipe().unwrap().stop(SOON).await;
+    assert!(file.exists(), "it was ended");
+    std::fs::remove_file(&file).unwrap();
+    // Also once nobody waits for it.
+    let mut cli = script(&after("sleep 1")).pipe().unwrap();
+    let pid: libc::pid_t = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    let mut stop = Box::pin(cli.stop(SOON));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut stop)
+            .await
+            .is_err()
+    );
+    drop(stop);
+    let until = Instant::now() + SOON;
+    while !file.exists() {
+        assert!(Instant::now() < until, "it was ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    all_gone(&[pid]).await;
+    // One that is still spoken to goes with it.
+    let mut cli = script("echo $$; exec sleep 600").pipe().unwrap();
+    let pid = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    drop(cli);
+    all_gone(&[pid]).await;
+}
+
 #[tokio::test]
 async fn who_takes_no_line_is_not_waited_for_without_end() {
     let mut cli = script("echo $$; exec sleep 600").pipe().unwrap();
