@@ -1,0 +1,169 @@
+//! The adapter of the Acme CLI (`acme.sh`): everything an owner writes.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use iii_harness_accounts::wire::{
+    AccountUsage, CredentialResponse, PinKind, Refusal, Shape, UsageWindow, WindowKind,
+};
+use iii_harness_accounts::{Command, Harness, Held, Identity, Page, Place, Printed, Said, Spec};
+
+pub struct Acme {
+    pub cli: PathBuf,
+    /// Where the accounts people add live.
+    pub accounts: Option<PathBuf>,
+    /// The CLI's own folder.
+    pub own: PathBuf,
+    /// How the stand-in behaves (`ACME_PLAY`).
+    pub play: Mutex<String>,
+}
+
+impl Harness for Acme {
+    fn spec(&self) -> Spec {
+        Spec {
+            id: "acme",
+            name: "Acme",
+            worker: "acme-demo",
+            runs: &["acme"],
+            shapes: &[Shape::DeviceCode, Shape::PasteCode],
+            pin: &[PinKind::Conversation],
+            usage_every: Some(Duration::from_secs(60)),
+            expires: Duration::from_secs(15 * 60),
+            sign_out: self.accounts.is_none(),
+            credential: true,
+        }
+    }
+
+    fn root(&self) -> Option<PathBuf> {
+        self.accounts.clone()
+    }
+
+    fn builtin_folder(&self) -> Option<PathBuf> {
+        Some(self.own.clone())
+    }
+
+    fn installed(&self) -> Result<(), String> {
+        match self.cli.is_file() {
+            true => Ok(()),
+            false => Err("Acme isn't on this computer.".into()),
+        }
+    }
+
+    async fn identity(&self, place: &Place) -> Identity {
+        let file = place.folder.as_ref().map(|folder| folder.join("auth.json"));
+        let text = file.and_then(|file| std::fs::read_to_string(file).ok());
+        let Some(auth) = text.and_then(|text| serde_json::from_str(&text).ok()) else {
+            return Identity::default();
+        };
+        let auth: serde_json::Value = auth;
+        let field = |name: &str| auth[name].as_str().map(str::to_string);
+        Identity {
+            held: match auth["refused"].as_bool() {
+                Some(true) => Held::Refused,
+                _ => Held::SignIn,
+            },
+            email: field("email"),
+            plan: field("plan"),
+            ..Identity::default()
+        }
+    }
+
+    async fn usage(&self, place: &Place) -> Option<AccountUsage> {
+        let text = std::fs::read_to_string(place.folder.as_ref()?.join("used")).ok()?;
+        Some(AccountUsage {
+            as_of_ms: 1_790_000_000_000,
+            windows: vec![UsageWindow {
+                kind: WindowKind::FiveHour,
+                model: None,
+                group: None,
+                used_percent: text.trim().parse().ok()?,
+                resets_at_ms: Some(4_102_444_800_000),
+                reset_since_read: None,
+            }],
+            plan: None,
+            extra: None,
+            credits: None,
+            error: None,
+        })
+    }
+
+    fn command(&self, place: &Place, shape: Shape) -> Result<Command, Refusal> {
+        let folder = place.folder.clone().unwrap_or_default();
+        let command = Command::new(&self.cli)
+            .args(["login"])
+            .env("ACME_HOME", folder)
+            .env("ACME_PLAY", self.play.lock().unwrap().clone());
+        Ok(match shape {
+            Shape::DeviceCode => command.args(["--device"]),
+            _ => command,
+        })
+    }
+
+    fn read(&self, shape: Shape, printed: &Printed) -> Said {
+        let answer = printed.answer();
+        let line = |words: &str| answer.lines().rfind(|line| line.contains(words));
+        if answer.contains("Successfully logged in") {
+            return Said::Done;
+        }
+        if answer.contains("device code login is turned off") {
+            return Said::ShapeOff {
+                message: "Signing in with a code is turned off for this account.".into(),
+                next: Some(Shape::PasteCode),
+            };
+        }
+        if let Some(line) = line("Login failed") {
+            return Said::Refused(line.into());
+        }
+        if let Some(line) = line("Invalid code") {
+            return Said::TryAgain(line.into());
+        }
+        if answer.trim_end().ends_with("Continue? [y/N]") {
+            return Said::Press("y\r".into());
+        }
+        let url = printed.link(|link| link.contains("acme.example/"));
+        let user_code = printed.user_code();
+        if url.is_none() || (shape == Shape::DeviceCode && user_code.is_none()) {
+            return Said::Nothing;
+        }
+        Said::Page(Page {
+            url,
+            user_code,
+            ..Page::default()
+        })
+    }
+
+    fn input(&self, _shape: Shape, value: &str) -> Result<String, String> {
+        match value.contains("code") {
+            true => Ok(value.into()),
+            false => Err("That isn't the code the page shows: copy it again.".into()),
+        }
+    }
+
+    async fn in_use(&self, place: &Place) -> Option<String> {
+        let busy = place.folder.as_ref()?.join("busy").exists();
+        busy.then(|| "Acme is running on this account: close it first.".into())
+    }
+
+    async fn sign_out(&self, place: &Place) -> Result<(), Refusal> {
+        let folder = place.folder.clone().unwrap_or_default();
+        std::fs::remove_file(folder.join("auth.json"))
+            .map_err(|_| Refusal::new("failed", "Acme could not be signed out."))
+    }
+
+    async fn credential(&self, place: &Place) -> Result<CredentialResponse, Refusal> {
+        match self.identity(place).await.held {
+            Held::SignIn => Ok(CredentialResponse {
+                account: place.account.clone(),
+                access_token: "demo-token".into(),
+                expires_at_ms: 4_102_444_800_000,
+                email: None,
+                plan: None,
+            }),
+            _ => Err(Refusal::new(
+                "not_signed_in",
+                "This account isn't signed in.",
+            )),
+        }
+    }
+}

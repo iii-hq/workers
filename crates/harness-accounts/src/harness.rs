@@ -1,0 +1,183 @@
+//! What a harness says about itself and its CLI: the only part an owner
+//! writes.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::printed::Printed;
+use crate::terminal::Command;
+use crate::wire::{AccountUsage, CredentialResponse, PinKind, Refusal, Shape};
+
+/// The fixed facts of an account family.
+#[derive(Debug, Clone, Copy)]
+pub struct Spec {
+    /// The family's id: `codex`.
+    pub id: &'static str,
+    /// Its name, and its built-in account's: `Codex`.
+    pub name: &'static str,
+    /// The worker that holds the accounts.
+    pub worker: &'static str,
+    /// The Chat harnesses that run on them.
+    pub runs: &'static [&'static str],
+    /// How a person signs in, the default first: `paste_code`,
+    /// `device_code` or `api_key`. (`page_address`, `terminal` and choosing a
+    /// method are not run here yet.)
+    pub shapes: &'static [Shape],
+    /// What can be pinned to an account of this family.
+    pub pin: &'static [PinKind],
+    /// How old a usage reading may be before `list` reads it again; `None`
+    /// when the harness tells no usage.
+    pub usage_every: Option<Duration>,
+    /// How long a sign-in's page works, unless the CLI says
+    /// ([`Page::expires_in`]).
+    pub expires: Duration,
+    /// Whether `remove` signs out where there is only one account
+    /// ([`Harness::sign_out`]).
+    pub sign_out: bool,
+    /// Whether to register `credential` ([`Harness::credential`]).
+    pub credential: bool,
+}
+
+/// An account and where its CLI keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub account: String,
+    /// The folder the CLI is pointed at; the built-in account's is
+    /// [`Harness::builtin_folder`].
+    pub folder: Option<PathBuf>,
+    /// The account the CLI has when nothing points it elsewhere.
+    pub builtin: bool,
+}
+
+/// Whether an account holds a sign-in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Held {
+    #[default]
+    Nothing,
+    SignIn,
+    /// One the provider refused to renew: only signing in again helps.
+    Refused,
+}
+
+/// Who an account is signed in as.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub held: Held,
+    pub email: Option<String>,
+    pub organization: Option<String>,
+    pub plan: Option<String>,
+    pub tier: Option<String>,
+    /// Its access token expired and is renewed on its next use.
+    pub token_expired: bool,
+}
+
+/// What a sign-in waits on. No `Debug`: it is the link and the code.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The page to open; `None` for `api_key`, where the CLI just waits for
+    /// the key.
+    pub url: Option<String>,
+    /// `device_code`: what the person types on it.
+    pub user_code: Option<String>,
+    /// `device_code`: how often the CLI asks whether they did.
+    pub interval_s: Option<u32>,
+    /// How long it works, from now, when the CLI says.
+    pub expires_in: Option<Duration>,
+}
+
+/// What a CLI said, in what it printed so far ([`Harness::read`]). The texts
+/// are for the person: plain words, or the CLI's own line, from which what
+/// they typed, the code and any link's query are taken out.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Said {
+    /// Nothing to act on (yet).
+    Nothing,
+    /// It asks something first (a menu, `Continue?`): type these keys as they
+    /// are, `\r` for Enter. Look for the question in [`Printed::answer`],
+    /// which starts anew after them.
+    Press(String),
+    /// The page is there. Said again with another link or code, the sign-in
+    /// moves to that one.
+    Page(Page),
+    /// The value typed is no good and the CLI asks for another.
+    TryAgain(String),
+    /// The provider refused the sign-in: a new page is needed.
+    Refused(String),
+    /// The page or its code ran out.
+    Expired,
+    /// This account can't sign in this way (device code is turned off);
+    /// `next` is the shape to offer instead, if there is one.
+    ShapeOff {
+        message: String,
+        next: Option<Shape>,
+    },
+    Failed(String),
+    /// Signed in. The CLI may go on running: it is stopped.
+    Done,
+}
+
+/// One harness's accounts, as [`Accounts`](crate::Accounts) drives them.
+/// The functions that read an account are asked often and from several tasks.
+pub trait Harness: Send + Sync + 'static {
+    fn spec(&self) -> Spec;
+
+    /// Where the accounts people add live (see
+    /// [`data_root`](crate::data_root)); `None` for a harness with only its
+    /// built-in account.
+    fn root(&self) -> Option<PathBuf>;
+
+    /// The CLI's own folder, which the built-in account keeps.
+    fn builtin_folder(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Whether the CLI is on this computer; `Err` tells the person what is
+    /// missing.
+    fn installed(&self) -> Result<(), String>;
+
+    /// Who `place` is signed in as, from what the CLI keeps. Read-only.
+    fn identity(&self, place: &Place) -> impl Future<Output = Identity> + Send;
+
+    /// How much of its usage is used, read now; `None` when nothing tells.
+    fn usage(&self, _place: &Place) -> impl Future<Output = Option<AccountUsage>> + Send {
+        async { None }
+    }
+
+    /// The command that signs `place` in with `shape`.
+    fn command(&self, place: &Place, shape: Shape) -> Result<Command, Refusal>;
+
+    /// What the CLI said. Asked whenever it printed more, and once after it
+    /// ended ([`Printed::exit`]). Look for how it ended before the page, which
+    /// stays in the text. After its end `Nothing` means what the exit status
+    /// means: `0` is `Done`, else it failed with its last line. `Done` is
+    /// checked against [`Harness::identity`].
+    fn read(&self, shape: Shape, printed: &Printed) -> Said;
+
+    /// What the person sent, as the CLI takes it; `Err` when it can't be the
+    /// code or the key, which then never reaches the CLI.
+    fn input(&self, _shape: Shape, value: &str) -> Result<String, String> {
+        Ok(value.to_string())
+    }
+
+    /// Why the account's folder can't be deleted now: what runs on it.
+    fn in_use(&self, _place: &Place) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
+    /// Sign the one account out ([`Spec::sign_out`]).
+    fn sign_out(&self, _place: &Place) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async {
+            Err(crate::not_supported(
+                "This account can't be signed out from here.",
+            ))
+        }
+    }
+
+    /// The account's access token, for another worker ([`Spec::credential`]).
+    fn credential(
+        &self,
+        _place: &Place,
+    ) -> impl Future<Output = Result<CredentialResponse, Refusal>> + Send {
+        async { Err(crate::not_supported("These accounts give out no token.")) }
+    }
+}
