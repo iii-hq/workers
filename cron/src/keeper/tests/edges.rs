@@ -862,6 +862,54 @@ async fn a_late_run_behind_another_is_not_made_after_a_change() {
     assert_eq!([times_skip, paused_skip], [(1, 5, 1); 2]);
 }
 
+/// What its times named after it ended was not missed, nor was a time skipped
+/// that somebody asked to skip of the times it had before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_while_a_late_run_waits_tells_only_what_was_missed() {
+    let world = World::new();
+    let hourly = |max| Wanted {
+        missed: Some(Missed::RunOnce),
+        max_fires: Some(max),
+        ..wanted(&hourly_away_from_now())
+    };
+    let ago = TimeDelta::hours(5);
+    let ended = Log {
+        fired: 2,
+        ..Log::of("ended")
+    };
+    let ended = left_behind(&world, hourly(Some(2)), ago, Some(ended));
+    let other_times = left_behind(&world, hourly(None), ago, None);
+    let keeper = start(&world).await;
+
+    let pause = async |id: &str, skip: bool| {
+        let entry = keeper.entry(id).unwrap();
+        let turn = entry.turn.lock().await;
+        keeper.make_up_to(&entry, Utc::now()).await;
+        *lock(&entry.late) = Some(Utc::now());
+        if skip {
+            let passed = gap(&entry.definition(), &entry.log(), Utc::now());
+            let outdated = Skip {
+                id: new_id(),
+                at: passed.unwrap().last,
+                times_revision: entry.definition().times_revision + 1,
+                by: skip_at(0).by,
+            };
+            let log = Log {
+                skip: Some(outdated),
+                ..Log::clone(&entry.log())
+            };
+            Entry::write(&entry.log, log, Value::Null);
+        }
+        keeper.pause(id).await.unwrap();
+        drop(turn);
+        let totals = log(&keeper, id).totals.clone();
+        (totals.missed, totals.skipped)
+    };
+    assert_eq!(pause(&ended, false).await, (0, 0));
+    assert_eq!(pause(&other_times, true).await, (5, 0));
+    keeper.shutdown();
+}
+
 /// The time that comes meanwhile is one somebody asked to skip.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_run_behind_another_leaves_a_skip_as_asked() {

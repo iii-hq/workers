@@ -1604,7 +1604,12 @@ impl Keeper {
             .write_log_under(no_claim, entry, on_disk, |_, _| {
                 // With the skip that was asked for of the times it had.
                 let log = entry.log();
-                let log = log.missed(gap(before, &log, until)?, &id)?;
+                let log = current(before, &log);
+                let gap = gap(before, &log, until)?;
+                if !expects(before, &log, gap.last) {
+                    return None;
+                }
+                let log = log.missed(gap, &id)?;
                 Some(past_skip(before, &log, until).unwrap_or(log))
             })
             .await;
