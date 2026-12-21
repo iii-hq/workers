@@ -1078,3 +1078,43 @@ async fn a_late_run_is_for_the_last_fire_that_passed() {
     drop((turn, waits));
     keeper.shutdown();
 }
+
+/// The late run has its turn, and a change comes before its claim is written:
+/// what it was for is told once, by the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_before_the_late_claim_is_written_tells_what_it_was_for() {
+    for change in ["paused", "other times"] {
+        let world = World::new();
+        let once = Wanted {
+            missed: Some(Missed::RunOnce),
+            ..wanted(&hourly_away_from_now())
+        };
+        let id = left_behind(&world, once, TimeDelta::hours(5), None);
+        let keeper = start(&world).await;
+        let entry = keeper.entry(&id).unwrap();
+        until("the late run waits", || lock(&entry.late).is_some()).await;
+        // As the late run does once it has its turn.
+        let turn = entry.turn.lock().await;
+        let due = entry.late_due().unwrap();
+        let yearly = Wanted {
+            expression: Some("0 0 0 1 1 *".to_string()),
+            ..Wanted::default()
+        };
+        match change {
+            "paused" => drop(keeper.pause(&id).await.unwrap()),
+            _ => drop(keeper.update(&id, None, yearly).await.unwrap()),
+        }
+        let give_up = Utc::now() + TimeDelta::seconds(4);
+        keeper.run(&entry, Cause::Late(due.at), give_up, due).await;
+        drop(turn);
+        let log = log(&keeper, &id);
+        let missed = with_status(&log, RunStatus::Missed);
+        assert_eq!(
+            (log.totals.missed, missed.len()),
+            (5, 1),
+            "{change}: {log:?}"
+        );
+        assert!(world.calls_of(SYNC).is_empty(), "{change}");
+        keeper.shutdown();
+    }
+}

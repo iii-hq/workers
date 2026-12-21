@@ -267,6 +267,9 @@ struct Entry {
     /// Up to when a run that waits for its turn makes up for what passed. One
     /// such run at a time: what passes meanwhile is made up for by it too.
     late: Mutex<Option<DateTime<Utc>>>,
+    /// Up to when the late run that has its turn makes up, until its claim is
+    /// written: a change before that writes off what it was for.
+    owed: Mutex<Option<DateTime<Utc>>>,
     /// Up to when the timer handed its fires on. The one that takes over from
     /// it goes on from there: a fire right now is neither lost nor run twice.
     handed: Mutex<Option<DateTime<Utc>>>,
@@ -295,6 +298,7 @@ impl Entry {
             due: Mutex::default(),
             claiming: Mutex::default(),
             late: Mutex::default(),
+            owed: Mutex::default(),
             handed: Mutex::default(),
             deleting: AtomicBool::new(false),
             deleted: AtomicBool::new(false),
@@ -378,7 +382,9 @@ impl Entry {
             // The ones that waited for their turn before go with the others.
             Overlap::Skip => gap(&definition, &log, until),
         };
-        Some(Due::new(self, passed?.last).with_its_turn())
+        let due = Due::new(self, passed?.last).with_its_turn();
+        *lock(&self.owed) = Some(until);
+        Some(due)
     }
 
     /// Whether a fire before `at` has its turn, and is about to be claimed.
@@ -1034,15 +1040,25 @@ impl Keeper {
     async fn on_time(self: &Arc<Self>, due: Due, give_up: DateTime<Utc>) {
         let (entry, at) = (due.entry.clone(), due.at);
         let (_turn, give_up) = match entry.definition().overlap {
-            Overlap::Skip => match entry.turn.try_lock() {
-                Ok(turn) => (turn, give_up),
-                Err(_) => {
-                    if let Some(_due) = entry.left_to_late(due) {
-                        self.pass_busy(&entry, at).await;
+            Overlap::Skip => {
+                // The turn and the claim on it are taken at once: a fire that
+                // finds the turn taken waits for this one to be written down.
+                let mut claiming = lock(&entry.claiming);
+                match entry.turn.try_lock() {
+                    Ok(turn) => {
+                        *claiming = Some(at);
+                        drop(claiming);
+                        (turn, give_up)
                     }
-                    return;
+                    Err(_) => {
+                        drop(claiming);
+                        if let Some(_due) = entry.left_to_late(due) {
+                            self.pass_busy(&entry, at).await;
+                        }
+                        return;
+                    }
                 }
-            },
+            }
             Overlap::Queue => {
                 if lock(&entry.due).len() > MAX_WAITING {
                     // It is found missing when the next one is claimed.
@@ -1314,8 +1330,14 @@ impl Keeper {
             let claimed = match held {
                 Ok(no_change) => {
                     tries.push((started_at, entry.definition()));
-                    self.write_log_under(&no_change, entry, claims_on_disk, decide)
-                        .await
+                    let written = self
+                        .write_log_under(&no_change, entry, claims_on_disk, decide)
+                        .await;
+                    // Whatever it decided is written: nothing is owed any more.
+                    if written.is_ok() && run.late {
+                        lock(&entry.owed).take();
+                    }
+                    written
                         .inspect_err(|error| perhaps_written |= error.perhaps_done)
                         .map(|written| {
                             let log = entry.log();
@@ -1607,7 +1629,10 @@ impl Keeper {
     /// after a change of what the schedule was `before`. The change is made
     /// whether or not this is written.
     async fn write_off_late(&self, no_claim: &NoChange<'_>, entry: &Entry, before: &Definition) {
-        let Some(until) = *lock(&entry.late) else {
+        // A late run that waits for its turn, or has it and is not written.
+        let waits = *lock(&entry.late);
+        let owed = *lock(&entry.owed);
+        let Some(until) = waits.into_iter().chain(owed).max() else {
             return;
         };
         let until = until.min(Utc::now());
