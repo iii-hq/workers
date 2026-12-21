@@ -25,8 +25,8 @@ open the ADE from).
    `agy install` sets up `PATH` and the shell afterwards. Installed elsewhere:
    set the agy path in **Settings > Antigravity**, or `AGY_BIN`.
    [Install docs](https://antigravity.google/docs/getting-started?tab=cli).
-2. **Sign in** with your Google account, in a terminal, or from a client of
-   `harness::accounts::*` (see [Account](#account)):
+2. **Sign in** with your Google account, in a terminal (from a client too, once
+   the harness lists [agy's account](#account)):
 
    ```sh
    agy login
@@ -171,12 +171,13 @@ and the reset time (none while the window is idle).
 
 ## Account
 
-The worker holds the account family `antigravity` for the harness worker's
-`harness::accounts::*`: the functions `provider::antigravity::accounts::*`,
-internal and denied to agents, built with
-[`crates/harness-accounts`](../crates/harness-accounts). agy has one sign-in
-per user of the computer, so there is one account, `default`: it can't be
-added, renamed or made the default, and removing it signs agy out.
+The worker holds the account family `antigravity`: the functions
+`provider::antigravity::accounts::*`, internal and denied to agents, built with
+[`crates/harness-accounts`](../crates/harness-accounts). They are for the
+harness worker, which lists the family under `harness::accounts::*` with its
+next version; until then clients can't reach it. agy has one sign-in per user of
+the computer, so there is one account, `default`: it can't be added, renamed or
+made the default, and removing it signs agy out.
 
 | Need | agy command (checked with 1.6.1) |
 |---|---|
@@ -201,8 +202,9 @@ added, renamed or made the default, and removing it signs agy out.
   known: it isn't told as signed out.
 - **Who is signed in** is asked whenever the last answer is over 5 seconds old
   (0.2 to 0.5 s each), so a sign-in made in a terminal shows. The quota goes
-  with its account: one read while somebody else signed in is dropped. After a
-  sign-in or a sign-out here the models are listed again.
+  with its account: one read while somebody else signed in, or before anyone was
+  found, is dropped. After a sign-in or a sign-out here the models are listed
+  again.
 - **Signing out** counts only once `agy login --status` says so.
 - **Another sign-in mode.** With a Gemini API key the account is `ready`, with
   no usage, and agy refuses to sign out.
