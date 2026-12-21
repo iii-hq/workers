@@ -32,7 +32,7 @@ pub struct SetHarnessResponse {
     pub meta: SessionMeta,
 }
 
-pub async fn handle(
+pub async fn handle_set_harness(
     deps: &Deps,
     req: SetHarnessRequest,
 ) -> Result<SetHarnessResponse, SessionError> {

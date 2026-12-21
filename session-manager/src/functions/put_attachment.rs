@@ -28,7 +28,7 @@ pub struct PutAttachmentResponse {
     pub block: ContentBlock,
 }
 
-pub async fn handle(
+pub async fn handle_put_attachment(
     deps: &Deps,
     req: PutAttachmentRequest,
 ) -> Result<PutAttachmentResponse, SessionError> {

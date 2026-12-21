@@ -36,8 +36,11 @@ pub struct ArchiveResponse {
     pub changed: bool,
 }
 
-pub async fn handle(deps: &Deps, req: ArchiveRequest) -> Result<ArchiveResponse, SessionError> {
-    let ((meta, changed), events) = deps.service.archive(&req.session_id, req.at).await?;
+pub async fn handle_archive(
+    deps: &Deps,
+    req: ArchiveRequest,
+) -> Result<ArchiveResponse, SessionError> {
+    let ((meta, changed), events) = deps.service.archive_root(&req.session_id, req.at).await?;
     deps.sink.publish_all(&events).await;
     Ok(ArchiveResponse { meta, changed })
 }

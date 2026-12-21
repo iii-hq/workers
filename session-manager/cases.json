@@ -1,0 +1,644 @@
+{
+  "config": {
+    "adapter": {
+      "name": "fs",
+      "config": {
+        "data_dir": "/tmp/session-manager"
+      }
+    }
+  },
+  "cases": [
+    {
+      "function": "session::ensure",
+      "payload": {
+        "session_id": "s_fx1",
+        "title": "fx session",
+        "description": "a session for the check"
+      }
+    },
+    {
+      "function": "session::create",
+      "payload": {
+        "title": "a second session"
+      }
+    },
+    {
+      "function": "session::get",
+      "payload": {
+        "session_id": "s_fx1"
+      }
+    },
+    {
+      "function": "session::get",
+      "name": "an unknown session",
+      "payload": {
+        "session_id": "s_fx_none"
+      }
+    },
+    {
+      "function": "session::list",
+      "payload": {}
+    },
+    {
+      "function": "session::set-meta",
+      "payload": {
+        "session_id": "s_fx1",
+        "title": "fx session renamed",
+        "metadata": {
+          "k": "v"
+        }
+      }
+    },
+    {
+      "function": "session::patch-meta",
+      "payload": {
+        "session_id": "s_fx1",
+        "set": {
+          "a": 1
+        },
+        "unset": [
+          "k"
+        ]
+      }
+    },
+    {
+      "function": "session::set-harness",
+      "payload": {
+        "session_id": "s_fx1",
+        "harness": "fx-harness"
+      }
+    },
+    {
+      "function": "session::set-draft",
+      "payload": {
+        "session_id": "s_fx1",
+        "draft": "typing"
+      }
+    },
+    {
+      "function": "session::set-status",
+      "payload": {
+        "session_id": "s_fx1",
+        "status": "working",
+        "reason": "fx"
+      }
+    },
+    {
+      "function": "session::append",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx1",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "first question"
+            }
+          ],
+          "timestamp": 1700000000000
+        }
+      }
+    },
+    {
+      "function": "session::append",
+      "name": "an assistant reply",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx2",
+        "parent_id": "e_fx1",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "hello"
+            }
+          ],
+          "stop_reason": "end",
+          "model": "fx-model",
+          "provider": "fx-provider",
+          "timestamp": 1700000000001
+        }
+      }
+    },
+    {
+      "function": "session::append",
+      "name": "a custom entry",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx3",
+        "custom": {
+          "custom_type": "fx_note",
+          "data": {
+            "n": 1
+          }
+        }
+      }
+    },
+    {
+      "function": "session::append-many",
+      "payload": {
+        "session_id": "s_fx1",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "second question"
+              }
+            ],
+            "timestamp": 1700000000000
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "third question"
+              }
+            ],
+            "timestamp": 1700000000000
+          }
+        ]
+      }
+    },
+    {
+      "function": "session::update-message",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx2",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello again"
+          }
+        ],
+        "stop_reason": "end"
+      }
+    },
+    {
+      "function": "session::messages",
+      "payload": {
+        "session_id": "s_fx1"
+      }
+    },
+    {
+      "function": "session::get-message",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx1"
+      }
+    },
+    {
+      "function": "session::messages-tail",
+      "payload": {
+        "session_id": "s_fx1",
+        "limit": 2
+      }
+    },
+    {
+      "function": "session::messages-range",
+      "payload": {
+        "session_id": "s_fx1",
+        "from_entry_id": "e_fx1",
+        "to_entry_id": "e_fx2"
+      }
+    },
+    {
+      "function": "session::fork",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx1",
+        "title": "a fork"
+      }
+    },
+    {
+      "function": "session::set-active-leaf",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx1"
+      }
+    },
+    {
+      "function": "session::put-attachment",
+      "payload": {
+        "session_id": "s_fx1",
+        "name": "note.txt",
+        "mime": "text/plain",
+        "data": "ZnggYXR0YWNobWVudCBieXRlcw=="
+      }
+    },
+    {
+      "function": "session::store::put-attachment",
+      "payload": {
+        "meta": {
+          "attachment_id": "a_fx1",
+          "session_id": "s_fx1",
+          "name": "stored.txt",
+          "mime": "text/plain",
+          "size": 19,
+          "sha256": "7d4ee3c5f5232414f564071af1127f4e6a9d1330393c01183b54ffde845c6587",
+          "created_at": 1700000000000
+        },
+        "data": "ZnggYXR0YWNobWVudCBieXRlcw=="
+      }
+    },
+    {
+      "function": "session::get-attachment",
+      "payload": {
+        "session_id": "s_fx1",
+        "attachment_id": "a_fx1",
+        "include_data": true
+      }
+    },
+    {
+      "function": "session::list-attachments",
+      "payload": {
+        "session_id": "s_fx1"
+      }
+    },
+    {
+      "function": "session::read-attachment",
+      "payload": {
+        "attachment_id": "a_fx1",
+        "session_id": "s_fx1"
+      }
+    },
+    {
+      "function": "session::attachments::mention::search",
+      "payload": {
+        "query": "stored",
+        "context": {
+          "session_id": "s_fx1"
+        }
+      }
+    },
+    {
+      "function": "session::attachments::mention::get",
+      "payload": {
+        "id": "a_fx1"
+      }
+    },
+    {
+      "function": "session::mention::search",
+      "payload": {
+        "query": "fx"
+      }
+    },
+    {
+      "function": "session::mention::get",
+      "payload": {
+        "id": "s_fx1"
+      }
+    },
+    {
+      "function": "session::search",
+      "payload": {
+        "query": "question"
+      }
+    },
+    {
+      "function": "session::sizes",
+      "payload": {
+        "session_ids": [
+          "s_fx1"
+        ]
+      }
+    },
+    {
+      "function": "session::archive",
+      "payload": {
+        "session_id": "s_fx1"
+      }
+    },
+    {
+      "function": "session::unarchive",
+      "payload": {
+        "session_id": "s_fx1"
+      }
+    },
+    {
+      "function": "session::delete-attachment",
+      "payload": {
+        "session_id": "s_fx1",
+        "attachment_id": "a_fx1"
+      }
+    },
+    {
+      "function": "session::store::put-meta",
+      "payload": {
+        "meta": {
+          "session_id": "s_fx2",
+          "title": "stored",
+          "description": "",
+          "status": "idle",
+          "kind": "user",
+          "created_at": 1700000000000,
+          "updated_at": 1700000000000,
+          "message_count": 0
+        }
+      }
+    },
+    {
+      "function": "session::store::get-meta",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::list-metas",
+      "payload": {}
+    },
+    {
+      "function": "session::store::put-entry",
+      "payload": {
+        "session_id": "s_fx2",
+        "entry": {
+          "kind": "message",
+          "id": "e_fx9",
+          "parent_id": null,
+          "timestamp": 1700000000000,
+          "revision": 0,
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "stored entry"
+              }
+            ],
+            "timestamp": 1700000000000
+          }
+        }
+      }
+    },
+    {
+      "function": "session::store::commit-append",
+      "payload": {
+        "session_id": "s_fx2",
+        "entry": {
+          "kind": "message",
+          "id": "e_fx10",
+          "parent_id": "e_fx9",
+          "timestamp": 1700000000000,
+          "revision": 0,
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "committed entry"
+              }
+            ],
+            "timestamp": 1700000000000
+          }
+        },
+        "parent_explicit": true
+      }
+    },
+    {
+      "function": "session::store::get-entry",
+      "payload": {
+        "session_id": "s_fx2",
+        "entry_id": "e_fx9"
+      }
+    },
+    {
+      "function": "session::store::list-entries",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::list-entry-summaries",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::get-entries",
+      "payload": {
+        "session_id": "s_fx2",
+        "entry_ids": [
+          "e_fx9",
+          "e_fx10"
+        ]
+      }
+    },
+    {
+      "function": "session::store::set-active-leaf",
+      "payload": {
+        "session_id": "s_fx2",
+        "entry_id": "e_fx9"
+      }
+    },
+    {
+      "function": "session::store::get-active-leaf",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::delete-active-leaf",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::put-attachment",
+      "name": "an attachment of the second session",
+      "payload": {
+        "meta": {
+          "attachment_id": "a_fx2",
+          "session_id": "s_fx2",
+          "name": "stored.txt",
+          "mime": "text/plain",
+          "size": 19,
+          "sha256": "7d4ee3c5f5232414f564071af1127f4e6a9d1330393c01183b54ffde845c6587",
+          "created_at": 1700000000000
+        },
+        "data": "ZnggYXR0YWNobWVudCBieXRlcw=="
+      }
+    },
+    {
+      "function": "session::store::get-attachment",
+      "payload": {
+        "session_id": "s_fx2",
+        "attachment_id": "a_fx2"
+      }
+    },
+    {
+      "function": "session::store::list-attachments",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::stored-sizes",
+      "payload": {
+        "session_ids": [
+          "s_fx2"
+        ]
+      }
+    },
+    {
+      "function": "session::store::delete-attachment",
+      "payload": {
+        "session_id": "s_fx2",
+        "attachment_id": "a_fx2"
+      }
+    },
+    {
+      "function": "session::store::put-attachment",
+      "name": "the attachment again",
+      "payload": {
+        "meta": {
+          "attachment_id": "a_fx2",
+          "session_id": "s_fx2",
+          "name": "stored.txt",
+          "mime": "text/plain",
+          "size": 19,
+          "sha256": "7d4ee3c5f5232414f564071af1127f4e6a9d1330393c01183b54ffde845c6587",
+          "created_at": 1700000000000
+        },
+        "data": "ZnggYXR0YWNobWVudCBieXRlcw=="
+      }
+    },
+    {
+      "function": "session::store::delete-attachments",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::delete-entries",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::delete-meta",
+      "payload": {
+        "session_id": "s_fx2"
+      }
+    },
+    {
+      "function": "session::store::publish-events",
+      "payload": {
+        "events": [
+          {
+            "function_id": "session::on-deleted",
+            "payload": {
+              "session_id": "s_fx2",
+              "timestamp": 1700000000000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "function": "session::store::on-events",
+      "payload": {
+        "function_id": "session::on-deleted",
+        "payload": {
+          "session_id": "s_fx2",
+          "timestamp": 1700000000000
+        }
+      }
+    },
+    {
+      "function": "session::on-created",
+      "payload": {
+        "session_id": "s_fx1",
+        "title": "t",
+        "description": "",
+        "status": "idle",
+        "created_at": 1700000000000
+      }
+    },
+    {
+      "function": "session::on-message-added",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx1",
+        "parent_id": null,
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ],
+          "timestamp": 1700000000000
+        },
+        "timestamp": 1700000000000
+      }
+    },
+    {
+      "function": "session::on-message-updated",
+      "payload": {
+        "session_id": "s_fx1",
+        "entry_id": "e_fx2",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "hello"
+            }
+          ],
+          "stop_reason": "end",
+          "model": "fx-model",
+          "provider": "fx-provider",
+          "timestamp": 1700000000001
+        },
+        "revision": 1,
+        "timestamp": 1700000000000
+      }
+    },
+    {
+      "function": "session::on-status-changed",
+      "payload": {
+        "session_id": "s_fx1",
+        "status": "idle",
+        "previous_status": "working",
+        "timestamp": 1700000000000
+      }
+    },
+    {
+      "function": "session::on-meta-updated",
+      "payload": {
+        "session_id": "s_fx1",
+        "title": "t",
+        "description": "",
+        "timestamp": 1700000000000
+      }
+    },
+    {
+      "function": "session::on-deleted",
+      "payload": {
+        "session_id": "s_fx1",
+        "timestamp": 1700000000000
+      }
+    },
+    {
+      "function": "session::on-config-change",
+      "payload": {
+        "id": "session-manager"
+      }
+    },
+    {
+      "function": "session::config-status",
+      "payload": {}
+    },
+    {
+      "function": "session::delete",
+      "payload": {
+        "session_id": "s_fx1"
+      }
+    }
+  ]
+}
