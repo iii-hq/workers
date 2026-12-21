@@ -738,9 +738,9 @@ dependencies = [
 
 [[package]]
 name = "iii-filter"
-version = "0.28.0-alpha.1"
+version = "0.28.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e05aecf25a9f1f9bffd99e27d53cb26cb9c6c3ce696a3264d5c359697037857"
+checksum = "17b0bb085604a27293c9719b4ce94a2cb1719acec144a46977587fb60f2c487a"
 dependencies = [
  "serde",
  "serde_json",
@@ -748,9 +748,9 @@ dependencies = [
 
 [[package]]
 name = "iii-helpers"
-version = "0.28.0-alpha.1"
+version = "0.28.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ced8c1b3016c904b7c940b90adac3cd3e94805c1ebdb44d409111bc0e37d278"
+checksum = "efb6c6b27699d8be7a407a26510ff7bc33fe9b8687cadb269de729c3e12e6e38"
 dependencies = [
  "futures-util",
  "opentelemetry",
@@ -769,9 +769,9 @@ dependencies = [
 
 [[package]]
 name = "iii-sdk"
-version = "0.28.0-alpha.1"
+version = "0.28.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e11a52e4e2010d94c6c93f350ac1ba2ddfe43974dd254e90a63dbf1f09f48c"
+checksum = "f7727ad4980eabceecdf2544ad916c5973d85f721add9e8f8d0043855f547bc8"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -796,9 +796,9 @@ dependencies = [
 
 [[package]]
 name = "iii-sdk-macros"
-version = "0.28.0-alpha.1"
+version = "0.28.0-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6184e877fcebc9f80753b22b4f0b0bda08f6611d0376201651ffae4dd2ed60a0"
+checksum = "90d8ff3b5fa668c2af4b87b6db84dd7844523bec24150d2b97319cbfd0aebc4b"
 dependencies = [
  "proc-macro2",
  "quote",

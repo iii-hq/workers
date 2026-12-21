@@ -153,7 +153,7 @@ def test_lock_readers(tmp_path: Path) -> None:
 
 # `feat/effects` only: the fx workers run the iii alpha of iii fx. Remove this when
 # they move back to the release pin.
-ALPHA = {"0.28.0-alpha.1": {"cron/Cargo.toml", "state/Cargo.toml"}}
+ALPHA = {"0.28.0-alpha.1": {"state/Cargo.toml"}, "0.28.0-alpha.2": {"cron/Cargo.toml"}}
 
 
 def test_repository_pins_one_sdk_version_in_supported_forms() -> None:
