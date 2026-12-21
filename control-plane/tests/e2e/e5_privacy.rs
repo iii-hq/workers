@@ -410,3 +410,115 @@ async fn a_refusal_keeps_the_input_it_names_on_the_machine() {
     );
     assert!(leaks.is_empty(), "E5 found:\n- {}", leaks.join("\n- "));
 }
+
+/// A message of a channel is a shared activity of the project it is about (kind `message.thread`),
+/// and iii cloud never gets its words: not the text, the sender's name or the channel's address.
+/// They stay in the thread on the machine, where the Console reads them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_in_the_view_as_a_kind_and_never_with_its_words() {
+    use iii_activity::channel::{
+        self, ChannelManifest, DeliverResponse, InboundFrom, InboundMessage, InboundWhere,
+        InboundWhereKind, InboundWhy, SendsAs, WithdrawResponse,
+    };
+    let Some(mut stack) = Stack::start("e5c", Parts::all()).await else {
+        return;
+    };
+    let caller = stack.start_control_plane().await;
+    let (text, name, address) = (sentinel("text"), sentinel("name"), sentinel("address"));
+    let folder = stack.root.join("data/work");
+    let created = ok(
+        &caller,
+        "harness::projects::create",
+        json!({ "name": "e2e-msgs", "color": "teal", "folders": [folder.display().to_string()] }),
+    )
+    .await;
+    let project = created["project"]["id"]
+        .as_str()
+        .or_else(|| created["id"].as_str())
+        .unwrap_or_else(|| panic!("no project id in {created}"))
+        .to_owned();
+    ok(
+        &caller,
+        "control-plane::federation::set",
+        json!({ "sharing": true, "history_sync": true, "projects": { project.clone(): true } }),
+    )
+    .await;
+    let slack = connect(&stack.url, "slack-fake").await;
+    let mut manifest = ChannelManifest::new("slack", "Slack", "dm");
+    manifest.inbound = Some(channel::InboundManifest::new("slack", SendsAs::Person));
+    channel::register(
+        &slack,
+        &manifest,
+        |_| async {
+            Ok::<_, iii_sdk::Error>(DeliverResponse {
+                delivered: true,
+                reason: None,
+            })
+        },
+        |_| async { Ok::<_, iii_sdk::Error>(WithdrawResponse {}) },
+    );
+    let answer = channel::received(
+        &slack,
+        &InboundMessage {
+            contract: 1,
+            channel: "slack".into(),
+            account: Some(address.clone()),
+            thread_ref: format!("T:{address}"),
+            message_ref: "m1".into(),
+            from: InboundFrom {
+                id: address.clone(),
+                label: name.clone(),
+                me: false,
+            },
+            why: Some(InboundWhy::Dm),
+            place: Some(InboundWhere {
+                kind: InboundWhereKind::Dm,
+                label: Some(name.clone()),
+            }),
+            text: format!("is e2e-msgs deploying? {text}"),
+            attachments: vec![],
+            at: now_ms(),
+            earlier: vec![],
+        },
+    )
+    .await
+    .expect("the message is accepted");
+    assert!(answer.accepted);
+    let thread = answer.thread_id.unwrap();
+    // The thread is the project's: it is in the shared view, as a kind and nothing more.
+    let view = until(30, || async {
+        let view = ok(&caller, "control-plane::federation::view", json!({})).await;
+        view.to_string().contains("message.thread").then_some(view)
+    })
+    .await
+    .expect("the view carries the thread's kind");
+    let history = ok(
+        &caller,
+        "control-plane::federation::history",
+        json!({ "after_seq": 0 }),
+    )
+    .await;
+    let mut leaks = Vec::new();
+    for (what, answer) in [("view", &view), ("history", &history)] {
+        for secret in [&text, &name, &address] {
+            if answer.to_string().contains(secret.as_str()) {
+                leaks.push(format!("the {what} has {secret}"));
+            }
+        }
+    }
+    let log = stack.log_text("control-plane");
+    for secret in [&text, &name, &address] {
+        if log.contains(secret.as_str()) {
+            leaks.push(format!("the log has {secret}"));
+        }
+    }
+    assert!(leaks.is_empty(), "E5 found:\n- {}", leaks.join("\n- "));
+    // On the machine the Console reads it all.
+    let read = ok(
+        &caller,
+        "control-plane::messages::thread",
+        json!({ "thread_id": thread }),
+    )
+    .await;
+    assert!(read.to_string().contains(&text), "{read}");
+}
