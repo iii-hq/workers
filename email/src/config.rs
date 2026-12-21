@@ -52,6 +52,11 @@ pub struct ImapConfig {
     pub tls: bool,
     #[serde(default = "default_folders")]
     pub folders: Vec<String>,
+    /// The folder the account's sent mail lands in. IDLE watches it too, so
+    /// an answer the person gave in another mail program is reported as theirs
+    /// (`from.me`) and closes the message item. Without it that answer is not seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +305,7 @@ accounts:
             port: 993,
             tls: true,
             folders: default_folders(),
+            sent_folder: None,
             username: Some("u".into()),
             password: Some("p".into()),
         };

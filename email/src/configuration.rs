@@ -92,7 +92,10 @@ pub fn spawn_idle(
             tracing::warn!(account = %name, "provider=imap but imap config missing, skipping");
             continue;
         };
-        for folder in imap.folders.iter().cloned() {
+        // The sent folder is watched like the others, once.
+        let watched = imap.folders.iter().chain(imap.sent_folder.as_ref());
+        let mut seen = std::collections::HashSet::new();
+        for folder in watched.filter(|f| seen.insert(*f)).cloned() {
             let name = name.clone();
             let cfg = cfg.clone();
             let dispatcher = dispatcher.clone();

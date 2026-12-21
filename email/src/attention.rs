@@ -30,7 +30,7 @@ use lettre::message::Mailbox;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::config::{Provider, WorkerConfig};
+use crate::config::{AccountConfig, Provider, WorkerConfig};
 use crate::configuration::ConfigCell;
 use crate::events::Event;
 use crate::events::auth::domain_of;
@@ -47,12 +47,15 @@ const QUESTION_CHARS: usize = 2000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutMail {
     pub to: String,
+    pub cc: Vec<String>,
     pub subject: String,
     pub text: String,
     /// The `Message-ID`, without brackets.
     pub message_id: Option<String>,
     /// The `Message-ID` this one answers, without brackets.
     pub in_reply_to: Option<String>,
+    /// The `Message-ID`s of the conversation, without brackets, oldest first.
+    pub references: Vec<String>,
 }
 
 /// What the channel needs from outside: a mail out, and the control plane.
@@ -82,12 +85,14 @@ impl Transport for EngineTransport {
         let mut req: SendReq = serde_json::from_value(serde_json::json!({
             "account": account,
             "to": [mail.to],
+            "cc": mail.cc,
             "subject": mail.subject,
             "text": mail.text,
         }))
         .map_err(|e| Error::Serde(e.to_string()))?;
         req.message_id = mail.message_id.map(|id| format!("<{id}>"));
         req.in_reply_to = mail.in_reply_to.map(|id| format!("<{id}>"));
+        req.references = mail.references.iter().map(|id| format!("<{id}>")).collect();
         send_mail(&self.iii, &cfg, &req).await.map(|_| ())
     }
 
@@ -112,16 +117,21 @@ pub struct ChannelAccount {
 }
 
 pub fn channel_account(cfg: &WorkerConfig) -> Option<ChannelAccount> {
-    cfg.accounts.iter().find_map(|(name, account)| {
-        if account.provider != Provider::Imap || account.imap.is_none() || account.smtp.is_none() {
-            return None;
-        }
-        let mailbox: Mailbox = account.from.parse().ok()?;
-        Some(ChannelAccount {
-            name: name.clone(),
-            domain: domain_of(mailbox.email.as_ref())?,
-            address: mailbox.email.to_string(),
-        })
+    cfg.accounts
+        .iter()
+        .find_map(|(name, account)| mail_account(name, account))
+}
+
+/// `account` as the channel sees it, when it reads over IMAP and sends over SMTP.
+pub fn mail_account(name: &str, account: &AccountConfig) -> Option<ChannelAccount> {
+    if account.provider != Provider::Imap || account.imap.is_none() || account.smtp.is_none() {
+        return None;
+    }
+    let mailbox: Mailbox = account.from.parse().ok()?;
+    Some(ChannelAccount {
+        name: name.to_owned(),
+        domain: domain_of(mailbox.email.as_ref())?,
+        address: mailbox.email.to_string(),
     })
 }
 
@@ -183,6 +193,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) -> Arc<Attention> {
         Arc::new(EngineTransport::new(iii.clone(), cell.clone())),
     ));
     let mut manifest = ChannelManifest::new(CHANNEL, "E-mail", "config");
+    manifest.inbound = Some(crate::inbound::inbound_manifest());
     manifest.status = Some("email::attention::status".into());
     let (for_deliver, for_withdraw) = (attention.clone(), attention.clone());
     channel::register(
@@ -255,10 +266,12 @@ impl Attention {
         );
         let mail = OutMail {
             to,
+            cc: Vec::new(),
             subject: subject_of(item),
             text: body_of(item),
             message_id: Some(message_id(&item.item_ref, &account.domain)),
             in_reply_to: None,
+            references: Vec::new(),
         };
         match self.transport.send(&account.name, mail).await {
             Ok(()) => Ok(DeliverResponse {
@@ -290,6 +303,15 @@ impl Attention {
             return;
         };
         if event.account != account.name {
+            return;
+        }
+        // What lands in the sent folder is the person's own mail: the inbound
+        // report reads it, not the answers to deliveries.
+        let sent = cfg.accounts[&account.name]
+            .imap
+            .as_ref()
+            .and_then(|imap| imap.sent_folder.as_deref());
+        if sent == Some(event.folder.as_str()) {
             return;
         }
         let Some(from) = event.from.as_deref().map(|f| f.trim().to_ascii_lowercase()) else {
@@ -402,6 +424,7 @@ impl Attention {
         };
         let mail = OutMail {
             to: to.to_owned(),
+            cc: Vec::new(),
             subject,
             text: text.to_owned(),
             message_id: None,
@@ -410,6 +433,7 @@ impl Attention {
                 .as_deref()
                 .map(|id| id.trim_matches(['<', '>']).to_owned())
                 .filter(|id| !id.is_empty()),
+            references: Vec::new(),
         };
         if let Err(error) = self.transport.send(&account.name, mail).await {
             tracing::warn!(error = %error, "email attention answer was not sent");
@@ -452,7 +476,7 @@ pub fn delivery_item_ref(id: &str, domain: &str) -> Option<String> {
     is_token(item_ref).then(|| item_ref.to_owned())
 }
 
-fn is_token(text: &str) -> bool {
+pub(crate) fn is_token(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 64
         && text
@@ -460,7 +484,7 @@ fn is_token(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn is_address(text: &str) -> bool {
+pub(crate) fn is_address(text: &str) -> bool {
     text.len() <= 254
         && text.matches('@').count() == 1
         && !text.starts_with('@')
@@ -470,7 +494,7 @@ fn is_address(text: &str) -> bool {
 }
 
 /// One line of printable text: control characters and line breaks become spaces.
-fn printable(text: &str, limit: usize) -> String {
+pub(crate) fn printable(text: &str, limit: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -712,6 +736,7 @@ mod tests {
                     port: 993,
                     tls: true,
                     folders: vec!["INBOX".into()],
+                    sent_folder: None,
                     username: None,
                     password: None,
                 }),
@@ -773,6 +798,7 @@ mod tests {
             authentication: dkim,
             in_reply_to: vec![in_reply_to.into()],
             body_head: body.into(),
+            envelope: Default::default(),
         }
     }
 

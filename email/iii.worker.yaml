@@ -17,3 +17,4 @@ scripts:
   start: ./target/release/email
 dependencies:
   configuration: "latest"
+  state: "latest"
