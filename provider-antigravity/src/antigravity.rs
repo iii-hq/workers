@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
@@ -63,6 +63,18 @@ pub const ENV_ALLOWLIST: [&str; 22] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
+    "GEMINI_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "AGY_ADC_AUTH",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+];
+
+/// Those of [`ENV_ALLOWLIST`] that say how agy signs in: its sign-in command
+/// needs them too, or it would sign in where a turn doesn't look.
+pub const SIGN_IN_ENV: [&str; 7] = [
     "GEMINI_API_KEY",
     "GOOGLE_GEMINI_BASE_URL",
     "AGY_ADC_AUTH",
@@ -270,7 +282,7 @@ pub fn login_command(bin: &str) -> String {
     format!("{} acp --login", shell_word(bin))
 }
 
-fn shell_word(word: &str) -> String {
+pub(crate) fn shell_word(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
@@ -760,6 +772,11 @@ impl Antigravity {
         }
     }
 
+    /// agy's own folder.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn binary(&self) -> AgyBinary {
         let configured = self
             .bin
@@ -941,7 +958,7 @@ async fn model_provider(data_dir: &Path) -> Option<Value> {
 }
 
 /// `agy --version`: the version, or why agy cannot run.
-async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
+pub(crate) async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
     let mut command = Command::new(bin);
     command
         .arg("--version")
@@ -973,10 +990,13 @@ async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-/// The stdout of `agy <args>` (`models`, `usage --json`), killed after
-/// `timeout`; the error carries the kind the settings screen needs to tell a
-/// signed-out agy from any other failure.
-async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, AgyError> {
+/// How `agy <args>` ended, whatever it said: killed after `timeout`, which is
+/// an error, as is an agy that doesn't start.
+pub(crate) async fn agy_output(
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, AgyError> {
     let what = format!("agy {}", args.join(" "));
     let mut command = Command::new(bin);
     command
@@ -1012,15 +1032,23 @@ async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, 
         message: format!("{what} failed: {error}"),
         kind: ErrorKind::Transient,
     })?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
     // Killed by the timer: a stall, not a verdict on the request.
-    if timed_out.load(Ordering::SeqCst) {
+    if !output.status.success() && timed_out.load(Ordering::SeqCst) {
         return Err(AgyError {
             message: format!("{what} timed out after {timeout:?}"),
             kind: ErrorKind::Transient,
         });
+    }
+    Ok(output)
+}
+
+/// The stdout of `agy <args>` (`models`, `usage --json`), killed after
+/// `timeout`; the error carries the kind the settings screen needs to tell a
+/// signed-out agy from any other failure.
+async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, AgyError> {
+    let output = agy_output(bin, args, timeout).await?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     // An agy that explains itself on stdout (a JSON answer) and not on stderr is still read.
     let said = if output.stderr.is_empty() {
@@ -1034,7 +1062,7 @@ async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, 
         .status
         .code()
         .map_or_else(|| "null".into(), |code| code.to_string());
-    let detail = format!("{what} exited with {code}: {}", said.trim());
+    let detail = format!("agy {} exited with {code}: {}", args.join(" "), said.trim());
     Err(agy_failure(bin, detail, &said))
 }
 
@@ -1049,7 +1077,7 @@ fn agy_failure(bin: &str, detail: String, said: &str) -> AgyError {
     AgyError { message, kind }
 }
 
-/// An agy run of [`run_agy`] (its own process group). Dropped before it ended
+/// An agy run of [`agy_output`] (its own process group). Dropped before it ended
 /// (a cancelled turn, the worker shutting down), the group is killed.
 struct Listing {
     pid: Option<u32>,
