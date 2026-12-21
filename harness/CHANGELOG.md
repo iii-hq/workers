@@ -4,6 +4,19 @@
 
 ### Added
 
+- **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
+  conversation }` (internal; the person approves) has the Chat harness that runs a conversation
+  on Claude Code's accounts stop what holds its move (its answer, its sub-agents, then its agent
+  with its background commands) and start it again, idle, on its account:
+  `{ state: moved | unchanged, account?, stopped: { answer, sub_agents, commands } }`.
+  `set_default` takes `now: true`: once tmux answers `waiting`, each Chat harness stops what
+  holds the switch in its conversations (`<namespace>::accounts::stop-holders`), and tmux is asked
+  again; what the Chat doesn't run is never stopped. Each of the Chat's conversations among
+  `waiting_for_sessions` (the answer, and `switch.pending` in `list`) has `conversation`,
+  `answering`, `sub_agents` and `commands`. Older Chat harnesses and clients go on as before.
+- A side chat's fork and a conversation moved to another harness (`harness::switch`) drop
+  `metadata.account_in_use` (P156): neither runs on the account it names.
+
 - One contract for the accounts of every harness, `harness::accounts::*` (harness-hub W1):
   `list`, `usage::read` and `pins` (public; agents may read them), `sign_in::start`, `status`,
   `input` and `cancel`, `set_default`, `pin`, `update`, `remove`, `rules`, `dismiss` and

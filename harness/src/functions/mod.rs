@@ -999,6 +999,7 @@ mod tests {
             "harness::accounts::sign_in::input",
             "harness::accounts::sign_in::cancel",
             "harness::accounts::set_default",
+            "harness::accounts::switch_now",
             "harness::accounts::pin",
             "harness::accounts::update",
             "harness::accounts::remove",

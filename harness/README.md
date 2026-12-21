@@ -1660,9 +1660,11 @@ can open while the conversation's turn runs). It calls
 entry, for the mark under it, and the messages the fork copied) and
 `side_chat_quotes` (`[quote]`, when given). It removes the spawn links a fork
 copies (`parent_session_id`, `parent_turn_id`, `function_call_id`,
-`parent_function_call_id`, `depth`, `spawned_by`, `root_session_id`) and who
+`parent_function_call_id`, `depth`, `spawned_by`, `root_session_id`), who
 named or described the conversation (`title_manual`, `title_by`,
-`description_*`; the description is emptied). `meta` is the side chat's
+`description_*`; the description is emptied), and the account the
+conversation's agent runs on (`account_in_use`: the side chat runs on none of
+it). `meta` is the side chat's
 session record after that write. The full lock goes to harness state
 `harness_side_chat/<side chat id>`: `{ session_id, parent_session_id,
 parent_entry_id, model, provider, thinking_level, provider_options (the
@@ -1916,7 +1918,8 @@ the worker they came from: it is `owner_unavailable`, and the client reads
 | `harness::accounts::sign_in::status` | `{ harness, login_id, version?, wait_ms? }` | a sign-in |
 | `harness::accounts::sign_in::input` | `{ harness, login_id, secret_value }` | a sign-in |
 | `harness::accounts::sign_in::cancel` | `{ harness, login_id }` | `{ state }` |
-| `harness::accounts::set_default` | `{ harness, account }` | `{ state, default, following, … }` |
+| `harness::accounts::set_default` | `{ harness, account, now? }` | `{ state, default, following, … }` |
+| `harness::accounts::switch_now` | `{ harness, conversation }` | `{ state, account?, stopped }` |
 | `harness::accounts::pin` | `{ harness, target, account }` | `{ target, account, effective, state? }` |
 | `harness::accounts::update` | `{ harness, account, name?, color?, shared? }` | the account |
 | `harness::accounts::remove` | `{ harness, account, delete_files? }` | `{ removed }` |
@@ -2039,7 +2042,40 @@ account already gone answers `{ removed: false }`.
 
 **The default account.** `set_default` answers `switched`, `unchanged` (it was
 already the default), or `waiting` when the switch waits for the agents on the new account's folder
-(`switch.pending` in `list` shows it, and the event tells of its end).
+(`switch.pending` in `list` shows it, and the event tells of its end). Of the
+sessions it waits for (`waiting_for_sessions`, in the answer and in
+`switch.pending`), each of the Chat's conversations also has `conversation`
+(its session id), `answering`, `sub_agents` and `commands`, as its Chat
+harness lists it (`<namespace>::sessions::list`, of the Chat harnesses on
+Claude Code's accounts): what the "Switch now" confirmation names (harness-hub
+D395). A session the Chat doesn't run (Claude Code in a terminal, a `claude
+--bg` started by hand) stays as tmux gave it. `now: true` (D394) asks tmux
+first; only when tmux answers `waiting` and one of the Chat's conversations is
+among what it waits for, each Chat harness stops what holds the switch in its
+conversations on that folder (`<namespace>::accounts::stop-holders
+{ account }`: the answer under way, the sub-agents; their agent goes on and
+moves with its next message), and tmux is asked again for the same account, a
+few times, so the switch goes through once nothing holds it. A refusal stops
+nothing, nor does a switch that doesn't wait. What the Chat doesn't run is never
+stopped: the switch still waits for it, and the answer says so. The other
+families' owners never wait, and get no `now`.
+
+**Switch now.** `switch_now { harness: "claude-code", conversation }` (D393)
+moves one conversation to the account it is to run on (its pin, its
+project's, else the default) at once: the Chat harness that runs it
+(`<namespace>::accounts::switch-now { session_id, account: { id, source } }`)
+stops its answer, its sub-agents and then its agent with its background
+commands, and starts it again, idle, on the account. It answers
+`{ state: "moved" | "unchanged", account?, stopped: { answer, sub_agents,
+commands } }`; `account` is the one its agent runs on now (an id, or `global`
+for the default account's own place), absent when that can't be told. iii's
+own conversations take their account at each turn: `unchanged`. Errors:
+`not_supported` (another family, a harness not on Claude Code's accounts, or a
+worker too old for it), `unknown_target` (no such conversation),
+`unknown_account`, `not_signed_in`, `busy` (retry: a sign-in or a switch under
+way, or its agent still at work where it was), `owner_unavailable`, `failed`.
+On an error the conversation stays where it was, and what was not stopped
+goes on.
 
 **Pins.** `target` is one of `{ conversation }`, `{ project }` and
 `{ window }` (a tmux pane id). `account` is an id, `"global"` (follow the
@@ -2522,7 +2558,8 @@ their text as is.
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a
 harness not listed whose worker registers no release), forget the turn
 record, `session::set-harness` with
-`unset: ["model","thinking_level","speed"]`, the `harness_switch { from, to }`
+`unset: ["model","thinking_level","speed","account_in_use"]` (the old
+harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 

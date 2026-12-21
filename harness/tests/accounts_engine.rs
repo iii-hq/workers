@@ -11,6 +11,8 @@ mod acme;
 mod engine;
 #[path = "accounts_engine/owners.rs"]
 mod owners;
+#[path = "accounts_engine/switch_now.rs"]
+mod switch_now;
 
 use engine::{Engine, isolated_engine_028, worker_options};
 
@@ -91,6 +93,11 @@ struct World {
     held: u32,
     /// A switch waits for a window on the new account's folder.
     busy: bool,
+    /// The sessions outside tmux a switch that waits names
+    /// (`waiting_for_sessions`).
+    waiting_sessions: Value,
+    /// The harness that runs a session, as session-manager stores it.
+    harness_of: BTreeMap<String, String>,
     /// How long a function takes before it answers.
     slow: BTreeMap<&'static str, Duration>,
     /// How long after what it did, and the feed's word of it.
@@ -149,6 +156,8 @@ impl Tmux {
             calls: Vec::new(),
             held: 0,
             busy: false,
+            waiting_sessions: json!([]),
+            harness_of: BTreeMap::new(),
             slow: BTreeMap::new(),
             late: BTreeMap::new(),
             holds: BTreeSet::new(),
@@ -398,7 +407,12 @@ impl Tmux {
                     .remove(key.as_str().unwrap());
             }
         }
-        json!({ "meta": { "session_id": session_id, "title": "Acme", "metadata": metadata } })
+        let metadata = metadata.clone();
+        let mut meta = json!({ "session_id": session_id, "title": "Acme", "metadata": metadata });
+        if let Some(harness) = world.harness_of.get(session_id) {
+            meta["harness"] = json!(harness);
+        }
+        json!({ "meta": meta })
     }
 
     fn calls(&self, id: &str) -> Vec<Value> {
@@ -580,10 +594,15 @@ impl World {
                     return Err(coded("not_signed_in", "Client is not signed in."));
                 }
                 let waiting = self.busy;
+                let sessions = if waiting {
+                    self.waiting_sessions.clone()
+                } else {
+                    json!([])
+                };
                 if self.deaf {
                 } else if waiting {
                     self.claude["pending_global"] = json!({ "account": account, "by": "person",
-                        "waiting_for": ["%7"], "waiting_for_sessions": [], "at_ms": now_ms() });
+                        "waiting_for": ["%7"], "waiting_for_sessions": sessions, "at_ms": now_ms() });
                 } else {
                     self.claude["global"] = json!(account);
                     self.claude["pending_global"] = Value::Null;
@@ -592,7 +611,7 @@ impl World {
                     "state": if waiting { "waiting" } else { "switched" }, "following": 2,
                     "restarted": [], "after_turn": [],
                     "waiting_for": if waiting { json!(["%7"]) } else { json!([]) },
-                    "waiting_for_sessions": [] }))
+                    "waiting_for_sessions": sessions }))
             }
             "tmux::accounts::rules" => {
                 for (field, value) in payload.as_object().unwrap() {
@@ -698,6 +717,7 @@ fn quick() -> Timings {
         check_grace: CHECKED,
         stop_grace: Duration::from_millis(400),
         describe_again: Duration::from_millis(300),
+        now_again: vec![Duration::from_millis(100), Duration::from_millis(200)],
     }
 }
 

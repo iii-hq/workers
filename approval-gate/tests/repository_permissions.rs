@@ -653,6 +653,10 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
         "harness::accounts::on-owner-changed",
         "acme::accounts::credential",
         "claude-code::accounts::credential",
+        // What a "Switch now" asks of the Chat harness: the harness's own
+        // call, never an agent's (D393, D394).
+        "claude-code::accounts::switch-now",
+        "claude-code::accounts::stop-holders",
         "provider::openai-codex::accounts::list",
         "provider::antigravity::accounts::list",
         "tmux::accounts::credential",
@@ -668,6 +672,7 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
         "harness::accounts::sign_in::input",
         "harness::accounts::sign_in::cancel",
         "harness::accounts::set_default",
+        "harness::accounts::switch_now",
         "harness::accounts::pin",
         "harness::accounts::update",
         "harness::accounts::remove",

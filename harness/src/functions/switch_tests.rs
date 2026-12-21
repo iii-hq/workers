@@ -500,7 +500,7 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(
         stack.calls("session::set-harness"),
         vec![json!({"session_id":"s1","harness":"acp-two",
-        "unset":["model","thinking_level","speed"]})]
+        "unset":["model","thinking_level","speed","account_in_use"]})]
     );
     let entry = stack
         .appended("s1")
