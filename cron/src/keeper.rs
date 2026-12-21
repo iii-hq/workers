@@ -447,8 +447,11 @@ enum Claim {
     /// Somebody dealt with that time already, or asked to skip it, or the
     /// schedule changed.
     NotOurs,
-    /// State did not answer in time: nothing ran.
-    Missed,
+    /// State did not answer in time: nothing ran. It may have the claim all
+    /// the same, of a run that is interrupted then.
+    Missed {
+        perhaps_written: bool,
+    },
 }
 
 /// Why a run starts.
@@ -1100,6 +1103,7 @@ impl Keeper {
         // meanwhile must not take it for a run nobody waits for.
         lock(&entry.alive).insert(run.id.clone());
         let mut retry = Retry::new();
+        let mut perhaps_written = false;
         loop {
             run.started_at = Some(now_ms());
             let looked = self.look_again(entry).await;
@@ -1126,7 +1130,9 @@ impl Keeper {
                 log.claimed(&run, missed, &gap_id)
             });
             let written = match looked {
-                Ok(()) => write.await,
+                Ok(()) => write
+                    .await
+                    .inspect_err(|error| perhaps_written |= error.perhaps_done),
                 Err(error) => Err(error),
             };
             match written {
@@ -1142,7 +1148,7 @@ impl Keeper {
                 Err(error) if Utc::now() >= give_up => {
                     tracing::warn!(id = %entry.id, ?at, %error, "a fire was not run: State did not answer");
                     lock(&entry.alive).remove(&run.id);
-                    return Claim::Missed;
+                    return Claim::Missed { perhaps_written };
                 }
                 Err(_) => retry.wait().await,
             }
@@ -1655,7 +1661,17 @@ impl Keeper {
                     let _ = told.send(Ok(Run::clone(&run)));
                     keeper.carry_out(&entry, cause, *run).await;
                 }
-                Claim::NotOurs | Claim::Missed => {
+                Claim::Missed {
+                    perhaps_written: true,
+                } => {
+                    let _ = told.send(refuse(
+                        codes::OUTCOME_UNKNOWN,
+                        "the state worker did not answer, so nothing was called. The run may be \
+                         written down all the same, and is interrupted then: look at the \
+                         schedule's runs before asking for it again",
+                    ));
+                }
+                Claim::NotOurs | Claim::Missed { .. } => {
                     let _ = told.send(match entry.is_deleted() {
                         true => not_found(&entry.id),
                         false => Err(keeper.unavailable()),
@@ -1752,9 +1768,10 @@ fn one_by_one(definition: &Definition) -> bool {
 
 /// Whether a claim waits for the disk. A schedule that fires many times a
 /// minute and skips what it missed does not need it: after a restart it only
-/// runs times still to come. State writes it within its save interval.
+/// runs times still to come. State writes it within its save interval. One
+/// that ends after so many does: a claim that is forgotten is one run more.
 fn claims_on_disk(definition: &Definition) -> bool {
-    one_by_one(definition) || definition.missed == Missed::RunOnce
+    one_by_one(definition) || definition.missed == Missed::RunOnce || definition.max_fires.is_some()
 }
 
 /// The log with the skip that `ask` asks for, or without it. `Ok(None)` when

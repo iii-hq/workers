@@ -184,7 +184,7 @@ iii call cron::schedules::create --json '{
 | Code | When |
 |---|---|
 | `STORE_UNAVAILABLE` | The state worker is not there, or the schedules are being read again. Nothing was changed. |
-| `OUTCOME_UNKNOWN` | The state worker did not answer: the change may have been made or not. Look at the schedule (`get`, or `list` for a `create`) before asking again; a `create` asked again with the same `id` is safe. |
+| `OUTCOME_UNKNOWN` | The state worker did not answer: the change may have been made or not. Look at the schedule (`get`, or `list` for a `create`) before asking again; a `create` asked again with the same `id` is safe. A `run` answered so called nothing, but may be in the history, as `interrupted`. |
 | `SCHEDULE_NOT_FOUND` | No saved schedule has that id. |
 | `ALREADY_EXISTS` | `create` with the `id` of another schedule, or of the same one changed since. Change it with `update`. |
 | `NO_FUTURE_FIRE` | `create`, a change of the times, or `resume`, of an expression that never fires again. |
@@ -223,8 +223,9 @@ status `sent`: an observer's target does not say how it went.
 
 **At most once.** A scheduled time never runs twice. Before the target is
 called, the fire is claimed in State with a compare-and-set that is on disk when
-it answers (a schedule of more than one fire a minute claims in memory, since
-after a restart it only runs times still to come). A crash after that leaves an
+it answers (a schedule of more than one fire a minute claims in memory, unless it has a
+`max_fires` or makes up for what it missed, since after a restart it only runs
+times still to come). A crash after that leaves an
 `interrupted` run, not a second one. A target whose work must be done at least
 once says so by its own means, or is run again by hand.
 

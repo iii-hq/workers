@@ -32,6 +32,11 @@ type Target = Arc<dyn Fn(usize) -> (Duration, Result<Value, Error>) + Send + Syn
 struct World {
     state: Mutex<StateIs>,
     stored: Mutex<HashMap<(String, String), Value>>,
+    /// What of it is on disk: a durable write puts its whole scope there.
+    disk: Mutex<HashMap<(String, String), Value>>,
+    /// Holds the changes of schedules, on their way to State, while it is
+    /// taken.
+    on_the_way: tokio::sync::Mutex<()>,
     /// What State adds to the answer of a durable write.
     says: Mutex<Value>,
     /// An older State: a deleted key stays, with a `null`.
@@ -55,6 +60,8 @@ impl World {
         Arc::new(Self {
             state: Mutex::new(StateIs::Up),
             stored: Mutex::default(),
+            disk: Mutex::default(),
+            on_the_way: tokio::sync::Mutex::default(),
             says: Mutex::new(json!({ "durable": true })),
             keeps_nulls: AtomicBool::new(false),
             connected: AtomicBool::new(true),
@@ -107,6 +114,11 @@ impl World {
             .unwrap_or(Value::Null)
     }
 
+    /// State is killed, and starts again from its disk.
+    fn state_crashes(&self) {
+        *lock(&self.stored) = lock(&self.disk).clone();
+    }
+
     fn answer_of_state(&self, function_id: &str, payload: &Value) -> Result<Value, Error> {
         let mut stored = lock(&self.stored);
         let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
@@ -125,7 +137,8 @@ impl World {
                 .cloned()
                 .unwrap_or(Value::Null)),
             "cron::state::compare-and-set" => {
-                let key = (text("scope"), text("key"));
+                let scope = text("scope");
+                let key = (scope.clone(), text("key"));
                 let current = stored.get(&key).cloned().unwrap_or(Value::Null);
                 let expected = payload.get("expected").cloned().unwrap_or(Value::Null);
                 let swapped = current == expected;
@@ -139,6 +152,14 @@ impl World {
                     answer["current"] = current;
                 }
                 if payload["durable"] == json!(true) {
+                    let mut disk = lock(&self.disk);
+                    disk.retain(|(of, _), _| *of != scope);
+                    disk.extend(
+                        stored
+                            .iter()
+                            .filter(|((of, _), _)| *of == scope)
+                            .map(|(key, value)| (key.clone(), value.clone())),
+                    );
                     for (name, value) in lock(&self.says).as_object().unwrap() {
                         answer[name] = value.clone();
                     }
@@ -779,9 +800,10 @@ async fn a_claim_nobody_waited_for_is_interrupted_when_state_is_back() {
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
     world.state_is(StateIs::MuteToWrites);
+    // It says so: the run is in the history, and nothing was called.
     assert_eq!(
         code(keeper.run_now(&id, None).await),
-        codes::STORE_UNAVAILABLE
+        codes::OUTCOME_UNKNOWN
     );
     assert_eq!(
         world.record(&runs_of(&id), &id)["active"][0]["status"],
@@ -793,6 +815,13 @@ async fn a_claim_nobody_waited_for_is_interrupted_when_state_is_back() {
     })
     .await;
     assert!(world.calls_of(SYNC).is_empty());
+    // One that State never heard of is nowhere.
+    world.state_is(StateIs::Deaf);
+    assert_eq!(
+        code(keeper.run_now(&id, None).await),
+        codes::STORE_UNAVAILABLE
+    );
+    assert_eq!(world.record(&runs_of(&id), &id)["active"], json!([]));
     keeper.shutdown();
 }
 
@@ -966,6 +995,26 @@ async fn a_schedule_ends_after_its_last_fire() {
     assert_eq!(log(&keeper, &twice).fired, 2);
     assert!(log(&keeper, &soon).fired <= 1, "the end is not in it");
     keeper.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_of_runs_holds_after_a_crash() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let worker = start(&world).await;
+    let twice = Wanted {
+        max_fires: Some(Some(2)),
+        ..wanted(EVERY_SECOND)
+    };
+    let id = create(&worker, twice).await;
+    until("both ran", || log(&worker, &id).totals.ok == 2).await;
+    worker.kill();
+    world.state_crashes();
+    let worker = start(&world).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert_eq!(world.calls_of(SYNC).len(), 2);
+    assert_eq!(log(&worker, &id).fired, 2);
+    worker.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
