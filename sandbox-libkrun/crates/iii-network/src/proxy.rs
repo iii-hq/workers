@@ -208,12 +208,20 @@ mod tests {
         let listener = listener.listen(0).unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut queued = Vec::new();
+        let mut probe_waited = false;
         for _ in 0..4 {
             let dial = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port));
-            if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_millis(200), dial).await {
-                queued.push(stream);
+            match tokio::time::timeout(Duration::from_millis(200), dial).await {
+                Ok(Ok(stream)) => queued.push(stream),
+                Ok(Err(e)) => panic!("probe dial failed: {e}"),
+                Err(_) => probe_waited = true,
             }
         }
+        // Else the proxy's dial would connect and the test would check the relay.
+        assert!(
+            probe_waited,
+            "no probe dial waited: the accept queue is not full"
+        );
         let shared = Arc::new(SharedState::new(4));
         let (_upload, from_smoltcp) = mpsc::channel(1);
         let (to_smoltcp, guest) = mpsc::channel(1);
