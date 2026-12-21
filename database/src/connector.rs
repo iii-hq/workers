@@ -20,11 +20,13 @@ use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
+use iii_sdk::fx::{Connect, Fx};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio_postgres::config::SslMode;
 
 use crate::config::{DatabaseConfig, DriverKind, TlsMode};
+use crate::fx::{Mysql, SshServer};
 use crate::pool::tls::{ResolvedTls, make_mysql_ssl_opts, make_pg_connector};
 use crate::secrets::{SecretError, SecretValue, parse_ref};
 use crate::ssh::{SshSettings, SshTunnel, TunnelErrorKind};
@@ -414,13 +416,23 @@ impl Connector {
             ));
         };
         match (tls, plain) {
-            (Some(tls), Some(plain)) => match mysql_async::Conn::new(tls.clone()).await {
+            (Some(tls), Some(plain)) => match mysql_async::Conn::new(tls.clone())
+                .await
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<SshServer>>()
+            {
                 Err(mysql_async::Error::Driver(
                     mysql_async::DriverError::NoClientSslFlagFromServer,
-                )) => mysql_async::Conn::new(plain.clone()).await,
+                )) => mysql_async::Conn::new(plain.clone())
+                    .await
+                    .fx::<Connect<Mysql>>()
+                    .fx::<Connect<SshServer>>(),
                 other => other,
             },
-            (Some(opts), None) | (None, Some(opts)) => mysql_async::Conn::new(opts.clone()).await,
+            (Some(opts), None) | (None, Some(opts)) => mysql_async::Conn::new(opts.clone())
+                .await
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<SshServer>>(),
             (None, None) => Err(mysql_async::Error::Driver(
                 mysql_async::DriverError::ConnectionClosed,
             )),

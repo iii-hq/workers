@@ -2,9 +2,11 @@
 //! the `database` configuration entry.
 
 use crate::config::WorkerConfig;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use crate::handlers::AppState;
 use crate::pool::{self, Pool};
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -55,10 +57,15 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
+    // `ensure`, or `get` then `register` on an engine without it.
     initialization::ensure_with(payload, |function, payload| {
         call_configuration_with_retry(iii, function, payload)
     })
-    .await
+    .fx::<Call<ConfigurationEnsure>>()
+    .fx::<Call<ConfigurationGet>>()
+    .fx::<Call<ConfigurationRegister>>()
+    .await?;
+    Ok(())
 }
 
 #[path = "../../crates/config-client/src/initialization.rs"]

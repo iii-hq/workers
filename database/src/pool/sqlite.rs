@@ -2,6 +2,8 @@
 
 use crate::config::PoolConfig;
 use crate::error::DbError;
+use crate::fx::SqliteFile;
+use iii_sdk::fx::{Fx, Read, Write};
 use r2d2::{Pool as R2Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 use std::sync::Arc;
@@ -91,12 +93,14 @@ impl SqlitePool {
             // `data/` dir). Create the parent dir up front so the default
             // config — and any relative/nested sqlite path — boots cleanly.
             if let Some(parent) = parent_dir_to_create(path) {
-                std::fs::create_dir_all(&parent).map_err(|e| DbError::ConfigError {
-                    message: format!(
-                        "sqlite: could not create parent directory {}: {e}",
-                        parent.display()
-                    ),
-                })?;
+                std::fs::create_dir_all(&parent)
+                    .fx::<Write<SqliteFile>>()
+                    .map_err(|e| DbError::ConfigError {
+                        message: format!(
+                            "sqlite: could not create parent directory {}: {e}",
+                            parent.display()
+                        ),
+                    })?;
             }
             SqliteConnectionManager::file(path)
         };
@@ -120,6 +124,7 @@ impl SqlitePool {
             .max_size(pool_cfg.max)
             .idle_timeout(Some(Duration::from_millis(pool_cfg.idle_timeout_ms)))
             .build(manager)
+            .fx::<Write<SqliteFile>>() // opens the file, and creates it
             .map_err(|e| DbError::ConfigError {
                 message: format!("sqlite pool init: {e}"),
             })?;
@@ -146,7 +151,10 @@ impl SqlitePool {
         let timeout = self.acquire_timeout;
         let db_name = self.db_name.to_string();
         let res = tokio::task::spawn_blocking(move || {
-            let conn = pool.get_timeout(timeout).map_err(AcquireFailure::Pool)?;
+            let conn = pool
+                .get_timeout(timeout)
+                .fx::<Read<SqliteFile>>()
+                .map_err(AcquireFailure::Pool)?;
             // Defense in depth against pool poisoning: if a previous holder
             // leaked an open transaction (the handler-boundary guard blocks
             // the known path, but drivers and future surfaces can regress),

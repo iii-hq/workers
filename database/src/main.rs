@@ -34,6 +34,7 @@ use database::handlers::{
 use database::row_changes::NativeCapture;
 use database::transaction::TxRegistry;
 use iii_helpers::observability::{Logger, OtelConfig};
+use iii_sdk::fx::{Fx, Idempotent};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -380,7 +381,8 @@ async fn main() -> Result<()> {
             )
             // Candidate credentials ride these payloads: nobody may observe
             // them.
-            .observable(false),
+            .observable(false)
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -401,7 +403,8 @@ async fn main() -> Result<()> {
             )
             // Candidate credentials ride these payloads: nobody may observe
             // them.
-            .observable(false),
+            .observable(false)
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -460,7 +463,8 @@ async fn main() -> Result<()> {
                 "List all configured databases with connection details (driver, \
                  credential-redacted URL, pool settings, TLS mode). Config only — \
                  no health checks or live pool statistics.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -484,7 +488,8 @@ async fn main() -> Result<()> {
                 "Get a table's column layout for reading: widths, hidden columns and \
                  column order. Stored in the state worker rather than a browser, so it \
                  survives a restart and any caller can set it up for someone else.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -554,7 +559,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("List the saved queries for a database, sorted by name."),
+            .description("List the saved queries for a database, sorted by name.")
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -600,7 +606,8 @@ async fn main() -> Result<()> {
                  an audit log. For an audit trail observe database::on-row-changed. Off by \
                  default: recorded only while history_max_entries > 0 in the database \
                  configuration; earlier entries stay readable.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -620,7 +627,8 @@ async fn main() -> Result<()> {
                  keys as routed edges. Also reports hub degree per table, isolated \
                  tables and remaining edge crossings. Reads the whole catalog in a \
                  handful of queries rather than one per table.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -640,7 +648,8 @@ async fn main() -> Result<()> {
                  default, which is free and approximate; `exact` runs real aggregates \
                  and scans the table. To profile rows you already hold, pipe a \
                  browseTable result through the fp worker instead.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -660,7 +669,8 @@ async fn main() -> Result<()> {
                  locks and cache hit ratio. Each section reports separately as \
                  available, unsupported or denied, so a driver gap or a restricted role \
                  never reads as an empty result.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -699,7 +709,8 @@ async fn main() -> Result<()> {
                  estimates and warnings. `analyze` collects real timings by RUNNING the \
                  statement, so it defaults to false and is refused for anything that is \
                  not a single read.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -720,7 +731,8 @@ async fn main() -> Result<()> {
                  compile to a parameterised WHERE for the driver in hand; the \
                  total honours the same filters. Use an equality filter at \
                  page_size 1 to follow a foreign key.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -739,7 +751,8 @@ async fn main() -> Result<()> {
                 "List every table and view in a database, with its kind and (on \
                  postgres) its schema. Reads the driver's own catalog, so no \
                  dialect-specific SQL is needed from the caller.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -759,7 +772,8 @@ async fn main() -> Result<()> {
                  default, primary-key membership and foreign-key target; plus \
                  indexes and a planner row estimate. Foreign keys are structured \
                  (schema, table, column), not a joined string.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -779,7 +793,8 @@ async fn main() -> Result<()> {
                  but one catalog query per aspect across the whole database \
                  instead of one call per table. Use this to reason about \
                  relationships; set include_indexes only when you need them.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
 
@@ -799,7 +814,8 @@ async fn main() -> Result<()> {
                 "List the distinct values of one column, most frequent first, with their row \
                  counts — for a filter's value picker. `search` narrows by a case-insensitive \
                  substring of the text form.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -836,7 +852,8 @@ async fn main() -> Result<()> {
             .description(
                 "Pretty-print SQL for a driver's dialect: keywords cased, clauses indented, \
                  statements and comments kept. Pure text; nothing runs.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
 
@@ -856,7 +873,8 @@ async fn main() -> Result<()> {
                 "Search the configured connections for the chat @database mention menu, by \
                  name, driver or host; best match first.",
             )
-            .metadata(database::handlers::mentions::search_metadata()),
+            .metadata(database::handlers::mentions::search_metadata())
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -875,7 +893,8 @@ async fn main() -> Result<()> {
                 "Resolve a @database(id=…) chat mention to its pill, preview card and agent \
                  summary; null for an unknown connection. Declares the database mention provider.",
             )
-            .metadata(database::handlers::mentions::provider().metadata()),
+            .metadata(database::handlers::mentions::provider().metadata())
+            .fx::<Idempotent>(),
         );
     }
 

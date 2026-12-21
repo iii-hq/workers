@@ -27,8 +27,10 @@ use std::time::{Duration, Instant};
 use super::AppState;
 use crate::config::{TlsConfig, detect_driver};
 use crate::connector::{self, ConnectError, Connector, Material, Stage};
+use crate::fx::{Postgres, SqliteFile, SshServer};
 use crate::ssh::HostKeyInfo;
 use crate::transaction::driver_system;
+use iii_sdk::fx::{Connect, Fx, Read};
 
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 30_000;
@@ -583,6 +585,8 @@ async fn probe_postgres(
             let (client, conn) = config
                 .connect(connector.clone())
                 .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<SshServer>>()
                 .map_err(|e| pg_error(&e))?;
             tokio::spawn(async move {
                 let _ = conn.await;
@@ -593,6 +597,8 @@ async fn probe_postgres(
             let (client, conn) = config
                 .connect(tokio_postgres::NoTls)
                 .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<SshServer>>()
                 .map_err(|e| pg_error(&e))?;
             tokio::spawn(async move {
                 let _ = conn.await;
@@ -696,6 +702,7 @@ async fn probe_sqlite(url: &str) -> Result<String, String> {
             &path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )
+        .fx::<Read<SqliteFile>>() // no create flag: the probe leaves no file
         .map_err(|e| e.to_string())?;
         version(&conn)
     })

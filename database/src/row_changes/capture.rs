@@ -35,7 +35,9 @@ use super::bus::{RowChangedArgs, RowChangedEvent};
 use super::native;
 use super::sql;
 use crate::config::{CaptureMode, WorkerConfig};
+use crate::fx::SqliteFile;
 use crate::pool::{Pool, PoolId};
+use iii_sdk::fx::{Fx, Write};
 
 /// The function this worker announces its writes through.
 pub const ROW_CHANGED_FN: &str = "database::on-row-changed";
@@ -645,11 +647,15 @@ impl NativeCapture {
                 let table_owned = table.to_string();
                 tokio::task::spawn_blocking(move || {
                     conn.with(|c| -> Result<(), String> {
-                        super::sqlite_watch::ensure_changelog(c).map_err(|e| e.to_string())?;
+                        super::sqlite_watch::ensure_changelog(c)
+                            .fx::<Write<SqliteFile>>()
+                            .map_err(|e| e.to_string())?;
                         let pk = super::sqlite_watch::pk_columns(c, &table_owned)
                             .map_err(|e| e.to_string())?;
                         let sql = super::sqlite_watch::install_sql(&table_owned, &pk)?;
-                        c.execute_batch(&sql).map_err(|e| e.to_string())
+                        c.execute_batch(&sql)
+                            .fx::<Write<SqliteFile>>()
+                            .map_err(|e| e.to_string())
                     })
                 })
                 .await
