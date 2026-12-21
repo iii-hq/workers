@@ -1412,6 +1412,143 @@ async fn what_the_adapter_does_is_never_cut_short() {
 }
 
 #[tokio::test]
+async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let odd = Odd {
+        notes: true,
+        ..Odd::from(acme_in(root.path()))
+    };
+    let accounts = Accounts::with_clocks(odd, clocks());
+    let noted = || std::fs::read_to_string(root.path().join("own/noted")).unwrap_or_default();
+    std::fs::create_dir(root.path().join("own")).unwrap();
+    // It has nobody until the adapter writes down that somebody signed in.
+    let status = |sign_in: &SignIn| {
+        accounts.status(SignInStatusRequest {
+            harness: "acme".into(),
+            login_id: sign_in.login_id.clone(),
+            version: Some(sign_in.version),
+            wait_ms: Some(20_000),
+        })
+    };
+    let sign_in = ok(accounts.start(on(DEFAULT, Shape::PasteCode)).await);
+    let input = accounts.input(value(&sign_in, "used-code")).await;
+    assert_eq!(refused(input).code, "rejected");
+    assert_eq!(noted(), "", "one that failed is none");
+    let sign_in = ok(accounts.start(on(DEFAULT, Shape::DeviceCode)).await);
+    std::fs::write(root.path().join("own/approved"), "").unwrap();
+    let done = ok(status(&sign_in).await);
+    assert_eq!(done.state, SignInState::Done);
+    let email = done.result.unwrap().email;
+    assert_eq!(email.as_deref(), Some("ana@studio.example"));
+    assert_eq!(noted(), "x");
+    // Also one the CLI didn't get to say.
+    let sign_in = ok(accounts.start(on(DEFAULT, Shape::DeviceCode)).await);
+    let auth = r#"{"email":"bia@studio.example"}"#;
+    std::fs::write(root.path().join("own/auth.json"), auth).unwrap();
+    let cancel = SignInCancelRequest {
+        harness: "acme".into(),
+        login_id: sign_in.login_id.clone(),
+    };
+    let ended = accounts.cancel(cancel).await.unwrap();
+    assert_eq!((ended.state, noted().as_str()), (SignInState::Done, "xx"));
+}
+
+#[tokio::test]
+async fn nothing_else_touches_an_account_meanwhile() {
+    let demo = demo();
+    demo.accounts.add(named("Client")).await.unwrap();
+    let (began, goes_on) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let act = {
+        let (began, goes_on) = (began.clone(), goes_on.clone());
+        async move {
+            began.notify_one();
+            goes_on.notified().await;
+            Ok(7)
+        }
+    };
+    let acting = {
+        let accounts = demo.accounts.clone();
+        tokio::spawn(async move { accounts.with_account("client", "thinking", act).await })
+    };
+    let soon = tokio::time::timeout(SOON, began.notified()).await;
+    assert!(soon.is_ok(), "it never began");
+    // Another engine's sign-in and removal are turned away, this one's wait.
+    let other = accounts_in(demo.root.path(), clocks());
+    let refusal = refused(other.start(on("client", Shape::DeviceCode)).await);
+    assert_eq!(refusal.code, "busy");
+    let refusal = other.remove(removal("client")).await.unwrap_err();
+    assert_eq!(refusal.code, "signing_in");
+    let start = {
+        let accounts = demo.accounts.clone();
+        tokio::spawn(async move { accounts.start(on("client", Shape::DeviceCode)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!start.is_finished());
+    goes_on.notify_one();
+    assert_eq!(acting.await.unwrap().unwrap(), 7);
+    let sign_in = ok(start.await.unwrap());
+    // Nor does it go on under a sign-in, or without the account.
+    let nothing = || async { Ok(()) };
+    let refusal = demo
+        .accounts
+        .with_account("client", "thinking", nothing())
+        .await;
+    assert_eq!(refusal.unwrap_err().code, "signing_in");
+    demo.cancel(&sign_in).await;
+    demo.accounts.remove(removal("client")).await.unwrap();
+    let refusal = demo
+        .accounts
+        .with_account("client", "thinking", nothing())
+        .await;
+    assert_eq!(refusal.unwrap_err().code, "unknown_account");
+}
+
+/// A shell's script as a CLI with no terminal.
+fn script(script: &str) -> Command {
+    Command::new("/bin/sh").args(["-c", script])
+}
+
+#[tokio::test]
+async fn a_cli_without_a_terminal_is_spoken_to_in_lines() {
+    let command = script(
+        "[ -t 0 ] || [ -t 1 ] && echo terminal; read -r line; echo \"$line $GREETS\"; \
+         xdg-open https://acme.example; echo \"$BROWSER $CARGO_MANIFEST_DIR\"; echo no >&2; \
+         cat >/dev/null; echo bye",
+    );
+    let mut cli = command.env("GREETS", "ana").pipe().unwrap();
+    assert!(cli.say("hello").await);
+    assert_eq!(cli.hear().await.as_deref(), Some("hello ana"));
+    // As a sign-in's: what opens a page opens none, and the worker's own
+    // environment stays here.
+    let browser = cli.hear().await.unwrap();
+    assert!(browser.ends_with("/open "), "{browser}");
+    // It goes once its input ends.
+    let began = Instant::now();
+    cli.stop(SOON).await;
+    assert!(began.elapsed() < SOON);
+    assert!(Command::new("/nowhere/acme").pipe().is_none());
+}
+
+#[tokio::test]
+async fn a_cli_without_a_terminal_goes_with_its_whole_group() {
+    let stubborn = || {
+        let mut cli = script("trap '' TERM HUP INT; sleep 600 & echo $$ $!; wait; wait").pipe();
+        async move {
+            let pids = cli.as_mut().unwrap().hear().await.unwrap();
+            let pids: Vec<i32> = pids.split(' ').map(|pid| pid.parse().unwrap()).collect();
+            assert!(pids.iter().all(|pid| alive(*pid)));
+            (cli.unwrap(), pids)
+        }
+    };
+    let (cli, pids) = stubborn().await;
+    cli.stop(Duration::from_millis(100)).await;
+    all_gone(&pids).await;
+    let (cli, pids) = stubborn().await;
+    drop(cli);
+    all_gone(&pids).await;
+}
+
+#[tokio::test]
 async fn a_folder_that_could_not_be_deleted_is_tried_again() {
     use std::os::unix::fs::PermissionsExt;
     // SAFETY: no pointer, and it can't fail.
@@ -1787,6 +1924,8 @@ struct Odd {
     page: Option<&'static str>,
     /// How often it was asked what the CLI said.
     read: AtomicUsize,
+    /// It writes down each sign-in it hears of, and knows nobody without.
+    notes: bool,
 }
 
 impl From<Acme> for Odd {
@@ -1804,6 +1943,7 @@ impl From<Acme> for Odd {
             keyring: false,
             page: None,
             read: AtomicUsize::new(0),
+            notes: false,
         }
     }
 }
@@ -1854,6 +1994,9 @@ impl Harness for Odd {
         if self.shared {
             place.folder = self.builtin_folder();
         }
+        if self.notes && !self.acme.own.join("noted").exists() {
+            return Identity::signed_out();
+        }
         self.acme.identity(&place).await
     }
 
@@ -1882,6 +2025,13 @@ impl Harness for Odd {
                 ..Page::default()
             }),
             (_, said) => said,
+        }
+    }
+
+    async fn signed_in(&self, place: &Place) {
+        if let (true, Some(folder)) = (self.notes, &place.folder) {
+            let noted = std::fs::read_to_string(folder.join("noted")).unwrap_or_default();
+            std::fs::write(folder.join("noted"), noted + "x").unwrap();
         }
     }
 

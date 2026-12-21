@@ -679,11 +679,19 @@ impl<H: Harness> Inner<H> {
         .await
         .ok();
         let end = self.ended(shape, end, &printed, &secrets, &live);
+        let says_so = matches!(end, End::Done);
+        if says_so {
+            self.signed_in(&place).await;
+        }
         let identity = self.identity(&place).await;
         let held = identity.held;
+        let gained = gained(&before, &identity);
+        if gained && !says_so {
+            self.signed_in(&place).await;
+        }
         let (state, problem) = match end {
             // Whatever it said last: the account has a sign-in it had not.
-            _ if gained(&before, &identity) => (SignInState::Done, None),
+            _ if gained => (SignInState::Done, None),
             End::Done if stopped && held != Held::SignIn => (SignInState::Cancelled, None),
             End::Done => self.done(held),
             End::Broken(state, problem) => (state, Some(problem)),
@@ -752,6 +760,14 @@ impl<H: Harness> Inner<H> {
             self.settle_left(&place.account, &token, until).await;
         }
         self.unlist(&live);
+    }
+
+    async fn signed_in(self: &Arc<Self>, place: &Place) {
+        let place = place.clone();
+        self.ask(self.clocks.answer, |inner| async move {
+            inner.harness.signed_in(&place).await
+        })
+        .await;
     }
 
     fn unlist(&self, live: &Arc<Live>) {

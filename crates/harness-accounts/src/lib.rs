@@ -31,6 +31,8 @@ mod group;
 #[cfg(feature = "owner")]
 mod harness;
 #[cfg(feature = "owner")]
+mod piped;
+#[cfg(feature = "owner")]
 mod printed;
 #[cfg(feature = "owner")]
 mod register;
@@ -45,6 +47,7 @@ mod terminal;
 pub use {
     accounts::{Accounts, Clocks},
     harness::{Harness, Held, Identity, Page, Place, Said, Spec},
+    piped::Piped,
     printed::{Exit, Printed, is_user_code, plain},
     register::{FunctionSpec, catalog, register},
     registry::{COLORS, DEFAULT, GLOBAL, data_root},
