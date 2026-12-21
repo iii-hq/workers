@@ -44,6 +44,8 @@ const SWEEP_EVERY: Duration = Duration::from_secs(30);
 /// How long a provider has to remove what an upload staged: one that never
 /// answers must not keep the session's slot, nor hold the sweep up.
 const ABORT_WITHIN: Duration = Duration::from_secs(60);
+/// How long the sweep goes on asking for what a provider did not remove.
+const LEFTOVER_KEPT: Duration = Duration::from_secs(60 * 60);
 
 /// The limits on relay upload sessions (`--relay-max-sessions`,
 /// `--relay-memory-mib`).
@@ -82,6 +84,15 @@ pub struct Sessions {
     /// in the table or its upload is given up: [`Sessions::shutdown`] waits
     /// for them.
     starts: tokio::sync::RwLock<()>,
+    /// Uploads that were given up while their provider refused, or did not
+    /// answer, to remove what they staged.
+    leftovers: Mutex<Vec<Leftover>>,
+}
+
+struct Leftover {
+    upload: Box<dyn RelayUpload>,
+    bucket: String,
+    since: Instant,
 }
 
 #[derive(Default)]
@@ -96,6 +107,27 @@ struct Table {
     /// What tells the open sessions, and the ones being started, that their
     /// bucket's configuration is no longer the one they began with.
     watches: Vec<Weak<Watch>>,
+}
+
+impl Table {
+    /// Drop the answers kept past [`SETTLED_KEPT`].
+    fn forget_settled(&mut self) {
+        self.settled
+            .retain(|_, (_, at)| at.elapsed() < SETTLED_KEPT);
+    }
+}
+
+impl Leftover {
+    /// Ask the provider to remove it, for at most [`ABORT_WITHIN`]; handed
+    /// back with the reason when it did not.
+    async fn remove(mut self) -> Result<(), (Self, String)> {
+        let why = match tokio::time::timeout(ABORT_WITHIN, self.upload.abort()).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "the provider did not answer".to_string(),
+        };
+        Err((self, why))
+    }
 }
 
 #[derive(Clone)]
@@ -352,6 +384,12 @@ impl Sessions {
         self.table().closed
     }
 
+    /// Not settled yet. Asked under the session's lock, the answer holds
+    /// until it is released.
+    fn is_open(&self, id: &str) -> bool {
+        self.table().open.contains_key(id)
+    }
+
     fn get(&self, id: &str) -> Option<Arc<Entry>> {
         self.table().open.get(id).cloned()
     }
@@ -369,9 +407,7 @@ impl Sessions {
     fn settle(&self, id: &str, how: Option<Settled>) {
         let mut table = self.table();
         table.open.remove(id);
-        table
-            .settled
-            .retain(|_, (_, at)| at.elapsed() < SETTLED_KEPT);
+        table.forget_settled();
         if let Some(how) = how {
             table.settled.insert(id.to_string(), (how, Instant::now()));
         }
@@ -395,6 +431,42 @@ impl Sessions {
         }
     }
 
+    /// Have the provider remove what `upload` staged. When it does not, the
+    /// upload is kept for [`Sessions::retry_leftovers`].
+    async fn discard(&self, bucket: &str, upload: Box<dyn RelayUpload>) {
+        let leftover = Leftover {
+            upload,
+            bucket: bucket.to_string(),
+            since: Instant::now(),
+        };
+        if let Err((leftover, why)) = leftover.remove().await {
+            tracing::warn!(bucket, error = %why, "a relay upload's staged bytes were not removed; trying again later");
+            self.leftovers().push(leftover);
+        }
+    }
+
+    fn leftovers(&self) -> MutexGuard<'_, Vec<Leftover>> {
+        self.leftovers.lock().expect("upload leftovers poisoned")
+    }
+
+    /// Ask again for what the providers did not remove, for
+    /// [`LEFTOVER_KEPT`]; returns how many are left.
+    pub async fn retry_leftovers(&self) -> usize {
+        let taken = std::mem::take(&mut *self.leftovers());
+        for (leftover, why) in join_all(taken.into_iter().map(Leftover::remove))
+            .await
+            .into_iter()
+            .filter_map(Result::err)
+        {
+            if leftover.since.elapsed() < LEFTOVER_KEPT {
+                self.leftovers().push(leftover);
+            } else {
+                tracing::warn!(bucket = %leftover.bucket, error = %why, "a relay upload's staged bytes stay at the provider, until it expires them");
+            }
+        }
+        self.leftovers().len()
+    }
+
     /// Give the upload up, then forget the session: until what it staged is
     /// removed it is found, still locked, by [`Sessions::shutdown`]. With a
     /// `reason`, later calls naming the session are told it.
@@ -405,12 +477,8 @@ impl Sessions {
         session: &mut Session,
         reason: Option<EndReason>,
     ) -> StorageError {
-        if let Some(mut upload) = session.upload.take()
-            && tokio::time::timeout(ABORT_WITHIN, upload.abort())
-                .await
-                .is_err()
-        {
-            tracing::warn!(bucket = %entry.bucket(), "the provider did not answer a relay upload's abort: what it staged stays there");
+        if let Some(upload) = session.upload.take() {
+            self.discard(entry.bucket(), upload).await;
         }
         self.settle(
             id,
@@ -434,6 +502,7 @@ impl Sessions {
     /// Abort every session that received no byte for its idle limit;
     /// returns how many.
     pub async fn abort_idle(&self) -> usize {
+        self.table().forget_settled();
         let idle = self
             .entries()
             .into_iter()
@@ -444,18 +513,14 @@ impl Sessions {
             let Ok(mut session) = entry.session.try_lock() else {
                 return false;
             };
-            // A chunk may have been acknowledged since the look above.
-            if !self.expired(&entry) {
+            // A chunk may have been acknowledged, or the session settled,
+            // since the look above.
+            if !self.expired(&entry) || !self.is_open(&id) {
                 return false;
             }
-            // No upload: settled since the look above, or left behind by a
-            // call dropped while it ended the session.
-            let open = session.upload.is_some();
             self.end(&id, &entry, &mut session, None).await;
-            if open {
-                tracing::info!(bucket = %entry.bucket(), "aborted an idle relay upload session");
-            }
-            open
+            tracing::info!(bucket = %entry.bucket(), "aborted an idle relay upload session");
+            true
         }))
         .await;
         ended.into_iter().filter(|ended| *ended).count()
@@ -469,7 +534,7 @@ impl Sessions {
             .filter(|(_, entry)| entry.watch.ended.get().is_some());
         join_all(ended.map(|(id, entry)| async move {
             let mut session = entry.session.lock().await;
-            if session.upload.is_some() {
+            if self.is_open(&id) {
                 let reason = entry.watch.ended.get().copied();
                 self.end(&id, &entry, &mut session, reason).await;
                 tracing::info!(bucket = %entry.bucket(), "aborted a relay upload session: its bucket's configuration changed");
@@ -489,22 +554,24 @@ impl Sessions {
                 async { drop(self.starts.write().await) },
                 join_all(self.entries().into_iter().map(|(id, entry)| async move {
                     let mut session = entry.session.lock().await;
-                    if session.upload.is_some() {
+                    if self.is_open(&id) {
                         self.end(&id, &entry, &mut session, Some(EndReason::Stopping))
                             .await;
                     }
                 })),
-            )
+            );
+            // Once more: nobody asks after this.
+            self.retry_leftovers().await
         };
-        if tokio::time::timeout(within, drain).await.is_err() {
+        if !matches!(tokio::time::timeout(within, drain).await, Ok(0)) {
             tracing::warn!(
-                sessions = self.len(),
-                "stopping before every relay upload was aborted: what they staged stays at the provider"
+                "stopping before every relay upload was removed: what they staged stays at the provider"
             );
         }
     }
 
-    /// Abort idle sessions every 30 seconds, for the life of the worker.
+    /// Abort idle sessions, and ask again for what was not removed, every 30
+    /// seconds for the life of the worker.
     pub fn spawn_sweeper(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(SWEEP_EVERY);
@@ -512,6 +579,7 @@ impl Sessions {
             loop {
                 tick.tick().await;
                 self.abort_idle().await;
+                self.retry_leftovers().await;
             }
         })
     }
@@ -555,7 +623,12 @@ async fn enter<'a>(
 ) -> Result<Option<tokio::sync::MutexGuard<'a, Session>>, StorageError> {
     let mut session = entry.session.lock().await;
     if session.upload.is_none() {
-        return Ok(None);
+        if !state.uploads.is_open(id) {
+            return Ok(None);
+        }
+        // Left behind by a call dropped while it ended the session.
+        let reason = state.uploads.over(entry);
+        return Err(state.uploads.end(id, entry, &mut session, reason).await);
     }
     if state.uploads.expired(entry) {
         // Past `expires_at`, whether or not the sweep has come by.
@@ -636,7 +709,7 @@ pub async fn start(state: &AppState, req: StartReq) -> Result<StartResp, String>
             .await
             .map_err(err_to_str)?;
     }
-    let mut upload = backend
+    let upload = backend
         .begin_relay_upload(RelayUploadReq {
             key: req.key.clone(),
             content_type,
@@ -657,7 +730,7 @@ pub async fn start(state: &AppState, req: StartReq) -> Result<StartResp, String>
     let memory = match state.uploads.reserve(needed) {
         Ok(memory) => memory,
         Err(error) => {
-            upload.abort().await;
+            state.uploads.discard(&req.bucket, upload).await;
             return Err(err_to_str(error));
         }
     };
@@ -684,8 +757,8 @@ pub async fn start(state: &AppState, req: StartReq) -> Result<StartResp, String>
                 NotAdded::Full(entry) => (entry, too_many()),
                 NotAdded::Closed(entry) => (entry, stopping(&req.bucket)),
             };
-            if let Some(mut upload) = entry.session.into_inner().upload {
-                upload.abort().await;
+            if let Some(upload) = entry.session.into_inner().upload {
+                state.uploads.discard(&req.bucket, upload).await;
             }
             return Err(error);
         }
@@ -943,14 +1016,14 @@ pub async fn abort(state: &AppState, req: AbortReq) -> Result<AbortResp, String>
     // Waits for a chunk or a finish under way: a finish that commits first
     // leaves nothing to abort.
     let mut session = entry.session.lock().await;
-    if session.upload.is_none() {
-        return Ok(AbortResp { aborted: false });
+    let aborted = session.upload.is_some();
+    if state.uploads.is_open(&req.upload_id) {
+        state
+            .uploads
+            .end(&req.upload_id, &entry, &mut session, None)
+            .await;
     }
-    state
-        .uploads
-        .end(&req.upload_id, &entry, &mut session, None)
-        .await;
-    Ok(AbortResp { aborted: true })
+    Ok(AbortResp { aborted })
 }
 
 #[cfg(test)]
@@ -1553,20 +1626,101 @@ mod tests {
         assert!(state.uploads.is_empty());
     }
 
-    #[tokio::test]
-    async fn the_sweep_removes_a_session_whose_abort_was_dropped() {
-        let (state, mock) = state();
-        let id = open(&state, 3).await;
+    /// A session whose `storage::uploadAbort` was dropped half way.
+    async fn half_aborted(state: &AppState, mock: &MockBackend) -> String {
+        let id = open(state, 3).await;
         let hold = Hold::default();
         mock.relay.lock().unwrap().hold_abort = Some(hold.clone());
         tokio::select! {
-            _ = abort(&state, AbortReq { upload_id: id.clone() }) => panic!("held"),
+            _ = abort(state, AbortReq { upload_id: id.clone() }) => panic!("held"),
             () = hold.reached() => {}
         }
         assert_eq!(state.uploads.len(), 1);
+        id
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_abort_was_dropped_still_ends() {
+        // By the sweep.
+        let (state, mock) = state();
+        let id = half_aborted(&state, &mock).await;
         age(&state, &id, state.uploads.limits().idle_empty);
         state.uploads.abort_idle().await;
         assert!(state.uploads.is_empty());
+        // By the next call naming it.
+        let id = half_aborted(&state, &mock).await;
+        let error = send(&state, &id, 0, b"abc").await.unwrap_err();
+        assert_eq!(code(&error)["code"], "UPLOAD_NOT_FOUND");
+        assert!(state.uploads.is_empty());
+        // By a configuration, which says why.
+        configure(&state, LOCAL).await;
+        let id = half_aborted(&state, &mock).await;
+        configure(&state, READ_ONLY).await;
+        state.uploads.abort_invalidated().await;
+        assert!(state.uploads.is_empty());
+        let error = send(&state, &id, 0, b"abc").await.unwrap_err();
+        assert_eq!(code(&error)["code"], "BUCKET_READ_ONLY");
+        // By the worker stopping.
+        configure(&state, LOCAL).await;
+        half_aborted(&state, &mock).await;
+        state.uploads.shutdown(SOON).await;
+        assert!(state.uploads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_a_provider_refuses_to_remove_is_asked_for_again() {
+        let (state, mock) = state();
+        configure(&state, LOCAL).await;
+        let id = open(&state, 3).await;
+        mock.relay.lock().unwrap().refuse_aborts = 2;
+        configure(&state, REMOVED).await;
+        state.uploads.abort_invalidated().await;
+        // The session is over and its slot free, whatever the provider said.
+        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.reserved.load(Ordering::SeqCst), 0);
+        let error = send(&state, &id, 0, b"abc").await.unwrap_err();
+        assert_eq!(code(&error)["code"], "UPLOAD_ABORTED");
+        assert_eq!(state.uploads.retry_leftovers().await, 1);
+        assert!(!mock.relay.lock().unwrap().aborted);
+        assert_eq!(state.uploads.retry_leftovers().await, 0);
+        assert!(mock.relay.lock().unwrap().aborted);
+    }
+
+    #[tokio::test]
+    async fn what_a_provider_keeps_refusing_to_remove_is_given_up() {
+        let (state, mock) = state();
+        let id = open(&state, 3).await;
+        mock.relay.lock().unwrap().refuse_aborts = usize::MAX;
+        abort(&state, AbortReq { upload_id: id }).await.unwrap();
+        assert_eq!(state.uploads.retry_leftovers().await, 1);
+        let long_ago = Instant::now().checked_sub(LEFTOVER_KEPT).unwrap();
+        state.uploads.leftovers()[0].since = long_ago;
+        assert_eq!(state.uploads.retry_leftovers().await, 0);
+    }
+
+    #[tokio::test]
+    async fn stopping_asks_once_more_for_what_was_not_removed() {
+        let (state, mock) = state();
+        let id = open(&state, 3).await;
+        mock.relay.lock().unwrap().refuse_aborts = 1;
+        abort(&state, AbortReq { upload_id: id }).await.unwrap();
+        assert!(!mock.relay.lock().unwrap().aborted);
+        state.uploads.shutdown(SOON).await;
+        assert!(mock.relay.lock().unwrap().aborted);
+    }
+
+    #[tokio::test]
+    async fn the_sweep_forgets_how_sessions_ended_without_any_open() {
+        let (state, _mock) = state();
+        let id = open(&state, 3).await;
+        send(&state, &id, 0, b"abc").await.unwrap();
+        finish(&state, finish_req(&id, None)).await.unwrap();
+        state.uploads.abort_idle().await;
+        assert_eq!(state.uploads.table().settled.len(), 1);
+        let long_ago = Instant::now().checked_sub(SETTLED_KEPT).unwrap();
+        state.uploads.table().settled.get_mut(&id).unwrap().1 = long_ago;
+        state.uploads.abort_idle().await;
+        assert!(state.uploads.table().settled.is_empty());
     }
 
     const SOON: Duration = Duration::from_secs(30);

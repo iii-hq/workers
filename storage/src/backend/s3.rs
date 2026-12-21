@@ -230,6 +230,10 @@ impl S3Backend {
             .clone()
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let etag = resp.e_tag.clone().unwrap_or_default();
+        let headers = Some(ObjectHeaders {
+            cache_control: resp.cache_control.clone(),
+            metadata: resp.metadata.clone().unwrap_or_default(),
+        });
         let bytes = resp
             .body
             .collect()
@@ -248,6 +252,7 @@ impl S3Backend {
             last_modified,
             size,
             offset: start,
+            headers,
         })
     }
 
@@ -273,6 +278,10 @@ impl S3Backend {
             last_modified: head.last_modified,
             size: head.size,
             offset: start,
+            headers: Some(ObjectHeaders {
+                cache_control: head.cache_control,
+                metadata: head.metadata.unwrap_or_default(),
+            }),
         })
     }
 }
@@ -472,6 +481,10 @@ impl Backend for S3Backend {
             .clone()
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let etag = resp.e_tag.clone().unwrap_or_default();
+        let headers = Some(ObjectHeaders {
+            cache_control: resp.cache_control.clone(),
+            metadata: resp.metadata.clone().unwrap_or_default(),
+        });
         // Reject BEFORE consuming the body stream — content_length comes back in
         // headers, so this avoids buffering an oversized object into worker memory.
         // When max_inline_bytes is set we MUST know the size up front; some
@@ -516,6 +529,7 @@ impl Backend for S3Backend {
             last_modified,
             size,
             offset: 0,
+            headers,
         })
     }
 
@@ -1376,20 +1390,31 @@ impl RelayUpload for S3RelayUpload {
         })
     }
 
-    async fn abort(&mut self) {
+    async fn abort(&mut self) -> Result<(), BackendError> {
         self.buffer = Vec::new();
-        if let Some(upload_id) = self.upload_id.take()
-            && let Err(error) = self
+        self.parts = Vec::new();
+        if let Some(upload_id) = &self.upload_id {
+            let answer = self
                 .client
                 .abort_multipart_upload()
                 .bucket(&self.bucket)
                 .key(&self.key)
                 .upload_id(upload_id)
                 .send()
-                .await
-        {
-            tracing::warn!(error = %describe_sdk_error(&error), "abort relay multipart upload");
+                .await;
+            match answer {
+                Ok(_) => {}
+                // Already gone: completed, aborted by a call whose answer was
+                // lost, or deleted with its bucket.
+                Err(error)
+                    if error
+                        .raw_response()
+                        .is_some_and(|r| r.status().as_u16() == 404) => {}
+                Err(error) => return Err(map_s3_error(error)),
+            }
+            self.upload_id = None;
         }
+        Ok(())
     }
 }
 
@@ -1940,6 +1965,49 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_relay_upload_s3_did_not_abort_can_be_aborted_again() {
+        const MIB: usize = 1024 * 1024;
+        const GONE: &str = "<Error><Code>NoSuchUpload</Code><Message>gone</Message></Error>";
+        for (status, body) in [(204, ""), (404, GONE)] {
+            let provider = FakeProvider::start(move |before, now| match now.method.as_str() {
+                "POST" => reply(
+                    200,
+                    &[],
+                    "<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>",
+                ),
+                "PUT" => reply(200, &[("etag", "\"part\"")], ""),
+                _ if before.iter().any(|seen| seen.method == "DELETE") => reply(status, &[], body),
+                _ => reply(403, &[], "<Error><Code>AccessDenied</Code></Error>"),
+            })
+            .await;
+            let mut upload = on(&provider)
+                .await
+                .begin_relay_upload(RelayUploadReq {
+                    key: "big.bin".into(),
+                    content_type: "application/octet-stream".into(),
+                    size: 9 * MIB as u64,
+                    if_none_match: false,
+                })
+                .await
+                .unwrap();
+            upload.write(&vec![0; 8 * MIB + 1]).await.unwrap();
+            let error = upload.abort().await.unwrap_err();
+            assert!(matches!(error, BackendError::AuthFailed(_)), "{error}");
+            upload.abort().await.unwrap();
+            // Done: nothing more is asked.
+            upload.abort().await.unwrap();
+            let seen = provider.seen();
+            let aborts = seen.iter().filter(|seen| seen.method == "DELETE");
+            assert_eq!(
+                aborts
+                    .map(|seen| seen.query["uploadId"].as_str())
+                    .collect::<Vec<_>>(),
+                ["u"; 2]
+            );
+        }
     }
 
     #[tokio::test]

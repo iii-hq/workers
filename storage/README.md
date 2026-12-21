@@ -1106,7 +1106,10 @@ const { etag, uri } = await iii.call({ function_id: 'storage::uploadFinish', pay
   `BUCKET_UNAVAILABLE`). A configuration ends its sessions as it is
   published: putting the old one back does not revive them. Sessions live in
   the worker process, which waits up to 10 seconds for them to be removed
-  before it stops. A bucket configured as before but unusable for now (a
+  before it stops. When the provider refuses to remove what a session staged,
+  or does not answer, the session is over all the same and the worker asks
+  again every 30 seconds for an hour; past that, or once the worker stops, it
+  stays until the provider expires it (below). A bucket configured as before but unusable for now (a
   secret that did not resolve: `BUCKET_UNAVAILABLE`) is answered as such and
   the session stays: retry the chunk or the finish.
 - At most 32 sessions are open at once (`--relay-max-sessions`,
@@ -1132,12 +1135,13 @@ Per backend:
   and every part but the last has the same size, as R2 requires. The upload
   is created with the first full part; a body under one part is one
   `PutObject` at the finish. An abort sends
-  `AbortMultipartUpload`; uploads left by a stopped worker need the bucket's
-  incomplete-multipart lifecycle rule.
+  `AbortMultipartUpload`; uploads left by a stopped worker, or that the
+  provider refused to abort, need the bucket's incomplete-multipart lifecycle
+  rule (R2 has one of 7 days by default).
 - `gcs`: a resumable upload session, sent in 8 MiB pieces (one buffered, and
   up to 256 KiB more at the finish); what GCS says it did not keep of a piece
   is sent again. A body of up to one piece is one upload at the finish. An
-  abort cancels the session.
+  abort cancels the session; GCS expires one left behind after a week.
 
 ### Guarantees by provider
 

@@ -1046,10 +1046,11 @@ impl RelayUpload for LocalRelayUpload {
         })
     }
 
-    async fn abort(&mut self) {
+    async fn abort(&mut self) -> Result<(), BackendError> {
         if let Some(pending) = self.pending.take() {
             LocalBackend::abort_upload(pending).await;
         }
+        Ok(())
     }
 }
 
@@ -1144,6 +1145,10 @@ impl Backend for LocalBackend {
             last_modified: metadata.last_modified,
             size: metadata.size,
             offset: start,
+            headers: Some(ObjectHeaders {
+                cache_control: metadata.cache_control,
+                metadata: metadata.metadata,
+            }),
         })
     }
 
@@ -2909,7 +2914,7 @@ mod tests {
             .unwrap();
         aborted.write(b"abc").await.unwrap();
         assert_eq!(files_ending(temp.path(), TMP_SUFFIX).len(), 1);
-        aborted.abort().await;
+        aborted.abort().await.unwrap();
         assert!(files_ending(temp.path(), TMP_SUFFIX).is_empty());
         assert_eq!(body_of(&backend, "big.bin").await.unwrap(), b"abcdef");
     }
@@ -3138,7 +3143,7 @@ mod tests {
         .unwrap();
         prepared.context.publish_read_only().await;
         assert!(matches!(upload.finish().await, Err(BackendError::ReadOnly)));
-        upload.abort().await;
+        upload.abort().await.unwrap();
         assert!(files_ending(_temp.path(), TMP_SUFFIX).is_empty());
     }
 

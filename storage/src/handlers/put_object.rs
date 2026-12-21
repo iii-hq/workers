@@ -177,6 +177,7 @@ mod tests {
                 last_modified: chrono::Utc::now(),
                 size: 4,
                 offset: 0,
+                headers: None,
             }));
         }
         let put = super::handle(

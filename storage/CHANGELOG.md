@@ -40,7 +40,11 @@
   not move; a finish sent again waits for the first one and checks its `sha256`; a bucket
   unavailable right before the commit keeps the session for a retry; and a worker that stops
   removes what unfinished finishes and starts staged.
-- A move that goes through the worker keeps the source's `Cache-Control`.
+- What a provider refused to remove when a relay session ended stayed there: the worker now asks
+  again for an hour.
+- A move that goes through the worker keeps the source's `Cache-Control`. A copy or move through
+  the worker takes the headers from the read that brought the bytes (S3, R2, GCS, local), so an
+  overwrite in between cannot mix the two.
 
 ## 0.3.0
 

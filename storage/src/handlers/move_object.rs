@@ -254,6 +254,7 @@ mod tests {
                 last_modified: Utc::now(),
                 size: 3,
                 offset: 0,
+                headers: None,
             }));
             responses.head = Some(Ok(HeadResp {
                 cache_control: Some("no-store".into()),
@@ -297,6 +298,7 @@ mod tests {
                 last_modified: Utc::now(),
                 size: 3,
                 offset: 0,
+                headers: None,
             }));
             // Its metadata read finds another object already.
             responses.head = Some(Ok(head("\"v2\"")));
@@ -360,6 +362,7 @@ mod tests {
                 last_modified: Utc::now(),
                 size: 3,
                 offset: 0,
+                headers: None,
             }));
             responses.head = Some(Ok(head("\"v1\"")));
             responses.delete = Some(Err(BackendError::AuthFailed("no delete".into())));

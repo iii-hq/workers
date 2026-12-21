@@ -471,6 +471,10 @@ impl Backend for GcsBackend {
             last_modified,
             size,
             offset: start,
+            headers: Some(ObjectHeaders {
+                cache_control: object.cache_control,
+                metadata: object.metadata.unwrap_or_default(),
+            }),
         })
     }
 
@@ -960,13 +964,18 @@ impl RelayUpload for GcsRelayUpload {
         })
     }
 
-    async fn abort(&mut self) {
+    async fn abort(&mut self) -> Result<(), BackendError> {
         self.buffer = Vec::new();
-        if let Some(session) = self.session.take()
-            && let Err(error) = session.cancel().await
-        {
-            tracing::warn!(error = %error, "cancel gcs relay upload session");
+        if let Some(session) = &self.session {
+            match session.clone().cancel().await {
+                Ok(()) => {}
+                // Already gone.
+                Err(error) if matches!(gcs_status(&error), Some(404 | 410)) => {}
+                Err(error) => return Err(self.map_error(error)),
+            }
+            self.session = None;
         }
+        Ok(())
     }
 }
 
@@ -1224,6 +1233,32 @@ mod tests {
             let error = upload.write(b"x").await.unwrap_err();
             assert!(error.to_string().contains("holds"), "{error}");
             assert_eq!(provider.seen().len(), 2, "not sent forever");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relay_session_gcs_did_not_cancel_can_be_cancelled_again() {
+        // 499 is how GCS confirms; 410, that the session was gone already.
+        for done in [499, 410] {
+            let provider = FakeProvider::start(move |before, now| match now.method.as_str() {
+                "POST" => session(now),
+                "PUT" => reply(308, &[("range", "bytes=0-8388607")], ""),
+                _ if before.iter().any(|seen| seen.method == "DELETE") => reply(done, &[], ""),
+                _ => reply(403, &[], ""),
+            })
+            .await;
+            let mut upload = relay(&provider, 9 * MIB).await;
+            upload.write(&vec![0; 8 * MIB + 1]).await.unwrap();
+            upload.abort().await.unwrap_err();
+            upload.abort().await.unwrap();
+            // Done: nothing more is asked.
+            upload.abort().await.unwrap();
+            let seen = provider.seen();
+            let cancels = seen.iter().filter(|seen| seen.method == "DELETE");
+            assert_eq!(
+                cancels.map(|seen| seen.path.as_str()).collect::<Vec<_>>(),
+                ["/session"; 2]
+            );
         }
     }
 

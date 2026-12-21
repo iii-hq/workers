@@ -316,6 +316,16 @@ pub struct GetResp {
     pub size: u64,
     /// Where `body` starts in the object (0 for a whole read).
     pub offset: u64,
+    /// The object's own headers, when the provider answers them with the
+    /// bytes. `None`: ask for them with [`Backend::head`].
+    pub headers: Option<ObjectHeaders>,
+}
+
+/// What a copy keeps of an object besides its bytes and content type.
+#[derive(Debug, Clone, Default)]
+pub struct ObjectHeaders {
+    pub cache_control: Option<String>,
+    pub metadata: HashMap<String, String>,
 }
 
 /// A copy into this bucket (`Backend::copy_from`). A `None` field keeps the
@@ -500,9 +510,10 @@ pub trait RelayUpload: Send {
     }
     /// Make everything written the object at the key.
     async fn finish(&mut self) -> Result<PutResp, BackendError>;
-    /// Give the upload up and remove what the provider staged for it
-    /// (best effort, never fails).
-    async fn abort(&mut self);
+    /// Give the upload up and remove what the provider staged for it. After
+    /// a failure (or a call dropped before its answer) it can be called
+    /// again; once it is done, it does nothing.
+    async fn abort(&mut self) -> Result<(), BackendError>;
 }
 
 /// Add `bytes` to a relay upload's buffer, which holds at most one `piece`:
@@ -798,6 +809,8 @@ pub mod mock {
         pub hold_prepare: Option<Hold>,
         pub hold_finish: Option<Hold>,
         pub hold_abort: Option<Hold>,
+        /// How many aborts the provider refuses first.
+        pub refuse_aborts: usize,
     }
 
     struct MockRelayUpload(std::sync::Arc<Mutex<MockRelay>>, u64);
@@ -837,10 +850,16 @@ pub mod mock {
             })
         }
 
-        async fn abort(&mut self) {
+        async fn abort(&mut self) -> Result<(), BackendError> {
             let hold = self.0.lock().unwrap().hold_abort.clone();
             Hold::pass(hold).await;
-            self.0.lock().unwrap().aborted = true;
+            let mut state = self.0.lock().unwrap();
+            if state.refuse_aborts > 0 {
+                state.refuse_aborts -= 1;
+                return Err(BackendError::AuthFailed("no abort for now".into()));
+            }
+            state.aborted = true;
+            Ok(())
         }
     }
 
