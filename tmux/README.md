@@ -600,10 +600,15 @@ snapshot). Pinned panes:
   job `blocked`, with an `idle` status and no `waitingFor`: the person's
   turn), nor an idle one whose job reads `working` with no sub-agent
   running (a session woken by `claude attach` that waits for the person, a
-  job whose summing up failed; a file that can't be read counts as none):
-  a shell or a monitor left running in the background does not hold it (a
-  monitor may run for good), and should one wake the session after the
-  swap, the Chat says the sign-in moved and the next message moves it. The Chat runs a conversation pinned to the global account on
+  job whose summing up failed; a file that can't be read counts as none).
+  Nor does one with only a command or a monitor left in the background (a
+  monitor may run for good). `claude agents` lists it as `busy`, as it does
+  one at work, so the worker reads the word Claude Code gave the session in
+  its own record, `sessions/<pid>.json`: `shell` for this one (checked on
+  2.1.348, 2.1.353 and 2.1.354). With no such record, one that can't be
+  read, or any other word, a `busy` session counts as at work. Should the
+  command wake the session after the swap, the Chat has it go on on
+  `~/.claude`. The Chat runs a conversation pinned to the global account on
   `~/.claude`, so each one moves there at its next message (one started by
   hand stops working there: resume it without `CLAUDE_CONFIG_DIR`). A
   conversation that keeps working, or starts again each time the last one

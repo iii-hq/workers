@@ -8,7 +8,9 @@
 //! in". They are listed with Claude Code's own `claude agents --json --all`,
 //! run with the folder as `CLAUDE_CONFIG_DIR`.
 //!
-//! What this relies on, checked on Claude Code 2.1.348:
+//! What this relies on, checked on Claude Code 2.1.348, and what tells a
+//! session at work from one with only a command left in the background
+//! ([`SHELL`]) on 2.1.348, 2.1.353 and 2.1.354:
 //!
 //! - A daemon of the folder's own hosts its background sessions. It runs on
 //!   demand and exits once no client is connected and no background session
@@ -25,7 +27,14 @@
 //!   `blocked`) and `waitingFor` says what a session waits on (a permission,
 //!   a dialog). An ended one (listed with `--all`) has neither pid nor
 //!   status. A session whose turn ended while its sub-agents still run reads
-//!   `busy`. A job reads `blocked` with an `idle` status and no `waitingFor`
+//!   `busy`. So does one whose turn ended with only a command or a monitor
+//!   left in the background, which does not hold a switch: its process's own
+//!   record, `sessions/<pid>.json`, tells the two apart, with a `status` of
+//!   [`SHELL`] for the second (`busy` for a turn, a sub-agent or a foreground
+//!   command, `waiting` for a permission or a dialog, else `idle`). Claude
+//!   Code in a terminal records the same. The job's `state.json` is not asked
+//!   for that: a model sums the job up there after each turn (`tempo`,
+//!   `state`), so its words follow the reply's text, not what runs. A job reads `blocked` with an `idle` status and no `waitingFor`
 //!   also when the model ended its reply with a question: the person's turn,
 //!   nothing at work.
 //! - A job reads `working` with an `idle` status also when nothing runs: a
@@ -62,6 +71,9 @@ use crate::model::{WaitingSession, WaitingSessionState};
 const DAEMON_LOCK: &str = "daemon.lock";
 /// Where Claude Code in a terminal records itself (`<pid>.json`).
 const SESSION_RECORDS: &str = "sessions";
+/// The status Claude Code gives, in its own record, to a session whose turn
+/// ended and that only has commands or monitors left in the background.
+const SHELL: &str = "shell";
 /// How long a listing may take. Claude Code answers in well under a
 /// second, also with no daemon running.
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -85,7 +97,8 @@ pub struct Row {
     pub session_id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
-    /// `busy` or `idle` (the process's).
+    /// `busy`, `waiting` or `idle` (the process's), or [`SHELL`]
+    /// ([`unflatten`]).
     #[serde(default)]
     pub status: Option<String>,
     /// The job's: `working`, `blocked`, `done`…
@@ -119,14 +132,15 @@ impl Row {
     /// What it does that a swap would break, `None` while it sits idle or
     /// its process is gone: waiting on a permission or a dialog
     /// (`waitingFor` set, or status `waiting`), or working (any status but
-    /// `idle`, an unknown one included, or idle while its job reads
-    /// `working` with a sub-agent running). Idle with its job `working` and
-    /// no sub-agent is idle: a woken session that waits for the person, or
-    /// a job whose summing up failed; a shell or a monitor in the
-    /// background does not count (a monitor may run for good, and one that
-    /// wakes the session after the swap gets "Not logged in", which the Chat
-    /// explains, and its next message moves it). A job `blocked` alone is a
-    /// reply that ended with a question, the person's turn.
+    /// `idle` and [`SHELL`], an unknown one included, or idle while its job
+    /// reads `working` with a sub-agent running). Idle with its job
+    /// `working` and no sub-agent is idle: a woken session that waits for
+    /// the person, or a job whose summing up failed. A command or a monitor
+    /// alone in the background does not count (harness-hub D392): a monitor
+    /// may run for good, and one that wakes the Chat's session after the
+    /// swap has it go on where its sign-in now is (harness-hub D396). A job
+    /// `blocked` alone is a reply that ended with a question, the person's
+    /// turn.
     pub fn busy(&self) -> Option<WaitingSessionState> {
         if self.pid.is_some_and(|pid| gone(pid, self.started_at)) {
             return None;
@@ -139,7 +153,7 @@ impl Row {
         if waiting {
             return Some(WaitingSessionState::Waiting);
         }
-        let idle = self.status.as_deref() == Some("idle")
+        let idle = matches!(self.status.as_deref(), Some("idle" | SHELL))
             && !(self.state.as_deref() == Some("working") && self.sub_agent);
         (!idle).then_some(WaitingSessionState::Working)
     }
@@ -331,10 +345,41 @@ pub async fn list(
     let rows: Vec<Value> = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("claude agents --json answered no JSON array ({error})."))?;
     let mut rows = running(&rows)?;
-    for row in rows.iter_mut().filter(|row| row.job_to_read()) {
-        row.sub_agent = sub_agent_runs(folder, &row.id);
+    for row in &mut rows {
+        unflatten(folder, row);
+        if row.job_to_read() {
+            row.sub_agent = sub_agent_runs(folder, &row.id);
+        }
     }
     Ok(rows)
+}
+
+/// Gives a `busy` row of `claude agents` the status its process recorded in
+/// `folder` when that is [`SHELL`], which the listing flattens into `busy`
+/// (harness-hub D397). The record must be the row's own: its pid's file,
+/// naming the same session. With no such record, one that cannot be read, or
+/// any other word in it, the row stays `busy`: at work.
+fn unflatten(folder: &Path, row: &mut Row) {
+    if row.status.as_deref() != Some("busy") {
+        return;
+    }
+    let (Some(pid), Some(session)) = (row.pid, row.session_id.as_deref()) else {
+        return;
+    };
+    let file = folder.join(SESSION_RECORDS).join(format!("{pid}.json"));
+    let record: Value = match std::fs::read(&file)
+        .map_err(|error| error.to_string())
+        .and_then(|raw| serde_json::from_slice(&raw).map_err(|error| error.to_string()))
+    {
+        Ok(record) => record,
+        Err(error) => {
+            tracing::debug!(file = %file.display(), %error, "a busy session's record could not be read: it counts as at work");
+            return;
+        }
+    };
+    if record["sessionId"] == session && record["status"] == SHELL {
+        row.status = Some(SHELL.into());
+    }
 }
 
 /// Whether the job `id` on `folder` has a sub-agent running: its
@@ -453,6 +498,72 @@ pub(crate) mod tests {
             value["pid"] = json!(live());
         }
         serde_json::from_value(value).unwrap()
+    }
+
+    /// The table of what makes a session at work, the same file as
+    /// provider-claude-code's (harness-hub D392, D397).
+    const AT_WORK: &str = include_str!("../../tests/fixtures/at-work.json");
+
+    /// A switch that waited for ever on a session with only a command left
+    /// in the background (`busy` in the listing), and, the other way, one
+    /// that moved the sign-in from under a session at work.
+    #[tokio::test]
+    async fn only_a_turn_a_sub_agent_or_the_person_makes_a_session_busy() {
+        let table: Value = serde_json::from_str(AT_WORK).unwrap();
+        let dir = scratch("at-work");
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(folder.join(SESSION_RECORDS)).unwrap();
+        let claude = fake_claude(&dir, &format!("cat '{}'", dir.join("rows").display()));
+        for case in table["cases"].as_array().unwrap() {
+            let (name, pid) = (case["name"].as_str().unwrap(), live());
+            let mut row = case["row"].clone();
+            row["pid"] = json!(pid);
+            row["sessionId"] = json!("5f0c2d1e-0000");
+            if row["kind"] == "background" {
+                row["id"] = json!("5f0c2d1e");
+            }
+            std::fs::write(dir.join("rows"), json!([row]).to_string()).unwrap();
+            let record = folder.join(SESSION_RECORDS).join(format!("{pid}.json"));
+            let _ = std::fs::remove_file(&record);
+            match &case["record"] {
+                Value::Null => {}
+                Value::String(raw) => std::fs::write(&record, raw).unwrap(),
+                value => {
+                    let mut value = value.clone();
+                    if value["sessionId"].is_null() {
+                        value["sessionId"] = json!("5f0c2d1e-0000");
+                    }
+                    std::fs::write(&record, value.to_string()).unwrap();
+                }
+            }
+            let job = folder.join("jobs/5f0c2d1e/state.json");
+            std::fs::create_dir_all(job.parent().unwrap()).unwrap();
+            std::fs::write(&job, case["job"].to_string()).unwrap();
+            let rows = list(Some(claude.clone()), &dir, &folder, LIST_TIMEOUT)
+                .await
+                .unwrap();
+            let state = match case["at_work"].as_str() {
+                None => None,
+                Some("working") => Some(WaitingSessionState::Working),
+                Some("waiting") => Some(WaitingSessionState::Waiting),
+                Some(other) => panic!("{name}: {other}"),
+            };
+            assert_eq!(rows.len(), 1, "{name}");
+            assert_eq!(rows[0].busy(), state, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The table drifting from provider-claude-code's: both workers decide
+    /// by one rule.
+    #[test]
+    fn the_table_is_provider_claude_codes_too() {
+        let other = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../provider-claude-code/tests/fixtures/at-work.json");
+        // Only this crate checked out: nothing to compare with.
+        if let Ok(other) = std::fs::read_to_string(other) {
+            assert!(other == AT_WORK, "tests/fixtures/at-work.json differs");
+        }
     }
 
     /// Rows as Claude Code 2.1.348 lists them.
