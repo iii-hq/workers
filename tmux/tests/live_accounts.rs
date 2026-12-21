@@ -419,17 +419,31 @@ async fn can_skip(w: &World) -> bool {
     false
 }
 
+/// As released clients ask: without `over_project`.
 async fn pane_account(w: &World, pane: &str, account: &str) -> panes::PaneAccountOutput {
     panes::account(
         &w.ctx,
         panes::PaneAccountInput {
             pane: pane.into(),
             account: account.into(),
-            over_project: false,
+            over_project: None,
         },
     )
     .await
     .unwrap()
+}
+
+/// `pane` given back to its folder's project.
+async fn to_project(w: &World, pane: &str) -> Result<panes::PaneAccountOutput, String> {
+    panes::account(
+        &w.ctx,
+        panes::PaneAccountInput {
+            pane: pane.into(),
+            account: "global".into(),
+            over_project: Some(false),
+        },
+    )
+    .await
 }
 
 fn now_ms() -> u64 {
@@ -2166,7 +2180,7 @@ async fn before_tmux_3_two_claude_panes_in_a_window_stay_put() {
             panes::PaneAccountInput {
                 pane: a.clone(),
                 account: "default".into(),
-                over_project: false,
+                over_project: None,
             },
         )
         .await
@@ -2219,7 +2233,7 @@ async fn claude_slow_to_stop_comes_back_on_its_account() {
             panes::PaneAccountInput {
                 pane,
                 account: "personal".into(),
-                over_project: false,
+                over_project: None,
             },
         )
     };
@@ -2600,7 +2614,7 @@ async fn moves_removals_and_starts_wait_for_a_running_switch() {
         panes::PaneAccountInput {
             pane: a.clone(),
             account: "global".into(),
-            over_project: false,
+            over_project: None,
         },
     );
     assert!(tokio::time::timeout(short, account).await.is_err());
@@ -2683,7 +2697,7 @@ async fn a_shell_beside_claude_leaves_its_move_alone() {
         panes::PaneAccountInput {
             pane: b.clone(),
             account: "global".into(),
-            over_project: false,
+            over_project: None,
         },
     )
     .await
@@ -2963,7 +2977,7 @@ async fn a_window_takes_the_account_its_folders_project_pins() {
     assert_eq!(harness.asked(), [api.to_string_lossy()]);
 
     // A session, and a window without a folder: the session's own. A link
-    // to the folder goes as it was given, as conversations match it.
+    // to the folder goes as it was given, then by its real path.
     let link = w.home().join("acme-link");
     std::os::unix::fs::symlink(&acme, &link).unwrap();
     let session = sessions::create(
@@ -2977,8 +2991,9 @@ async fn a_window_takes_the_account_its_folders_project_pins() {
     )
     .await
     .unwrap();
-    assert_eq!(harness.asked(), [link.to_string_lossy()]);
-    assert_eq!(w.claude(&session.pane_id).await.follow, Follow::Global);
+    let both = [link.to_string_lossy(), acme.to_string_lossy()];
+    assert_eq!(harness.asked(), both);
+    assert_eq!(pin_of(&w.claude(&session.pane_id).await), by_acme);
     let inside = windows::create(
         &w.ctx,
         windows::CreateWindowInput {
@@ -2992,7 +3007,7 @@ async fn a_window_takes_the_account_its_folders_project_pins() {
         // tmux before 3.2 can't tell: the window opens in the home folder.
         harness.asked();
     } else {
-        assert_eq!(harness.asked(), [link.to_string_lossy()]);
+        assert_eq!(harness.asked(), both);
         assert_eq!(
             w.option(&inside.pane_id, "@iii_folder"),
             link.to_string_lossy()
@@ -3194,7 +3209,7 @@ async fn who_pinned_a_window_stays_with_it() {
     assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_link);
 
     // Someone moves it: the window's own pin now, whatever the project
-    // says; "global" gives it back to the project, `over_project` doesn't.
+    // says.
     let moved = pane_account(&w, &pane, "team").await;
     assert_eq!(moved.account, "team");
     assert_eq!(moved.pinned_by, Some(PinnedBy::Window));
@@ -3202,42 +3217,42 @@ async fn who_pinned_a_window_stays_with_it() {
         pin_of(&w.settled_on(&pane, "team").await),
         (Some("team"), Follow::Pinned, Some(PinnedBy::Window), None)
     );
+    // Given back to the project.
     harness.asked();
-    let moved = pane_account(&w, &pane, "global").await;
+    let moved = to_project(&w, &pane).await.unwrap();
     assert_eq!(moved.account, "client");
     assert_eq!(moved.pinned_by, Some(PinnedBy::Project));
     assert_eq!(moved.project_id.as_deref(), Some("linked"));
     assert_eq!(harness.asked(), [link.to_string_lossy()]);
     assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_link);
+    // "Follow the default account", as released clients send it: that one,
+    // in a pinned project too, and nothing is asked.
+    let follows = pane_account(&w, &pane, "global").await;
+    assert_eq!(follows.account, "default");
+    assert_eq!((follows.pinned_by, follows.project_id), (None, None));
+    let settled = w.settled_on(&pane, "default").await;
+    assert_eq!(
+        pin_of(&settled),
+        (Some("default"), Follow::Global, None, None)
+    );
+    let pid = w.claude_pid(&pane).await;
     let over = panes::account(
         &w.ctx,
         panes::PaneAccountInput {
             pane: pane.clone(),
             account: "global".into(),
-            over_project: true,
+            over_project: Some(true),
         },
     )
     .await
     .unwrap();
+    assert_eq!(over.state, panes::PaneAccountState::Following);
     assert_eq!(over.account, "default");
-    assert_eq!((over.pinned_by, over.project_id), (None, None));
     assert!(harness.asked().is_empty());
-    assert_eq!(
-        pin_of(&w.settled_on(&pane, "default").await),
-        (Some("default"), Follow::Global, None, None)
-    );
+    assert_eq!(w.claude_pid(&pane).await, pid, "not restarted");
     // Without an answer nothing changes.
     harness.silence(2);
-    let error = panes::account(
-        &w.ctx,
-        panes::PaneAccountInput {
-            pane: pane.clone(),
-            account: "global".into(),
-            over_project: false,
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = to_project(&w, &pane).await.unwrap_err();
     assert_eq!(wire_code(&error)["code"], "accounts_unavailable");
     assert_eq!(w.mark(&pane), "global");
 
@@ -3258,7 +3273,7 @@ async fn who_pinned_a_window_stays_with_it() {
     w.tmux(&["send-keys", "-t", &shell, "Enter"]);
     assert_eq!(w.claude(&shell).await.follow, Follow::Global);
     harness.asked();
-    pane_account(&w, &shell, "global").await;
+    to_project(&w, &shell).await.unwrap();
     assert_eq!(harness.asked(), [acme.to_string_lossy()]);
     assert_eq!(
         w.settled_on(&shell, "client").await.project_id.as_deref(),

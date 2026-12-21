@@ -22,7 +22,7 @@ const SELECT_DESC: &str = "Make a pane the active pane of its window. zoom sets 
 const SPLIT_DESC: &str = "Split a pane in two: the new pane goes to its right or below it, starts in that pane's current directory (or cwd) and runs the default shell (or command). It becomes the window's active pane unless select is false. Like tmux, splitting a zoomed window unzooms it. With remain_on_exit, the new pane stays once its program ends, dead, for tmux::panes::respawn to restart it.";
 const KILL_DESC: &str = "Kill a pane and the program running in it. Killing a window's last pane closes the window, and its session's last window closes the session; the answer says which closed.";
 const RESPAWN_DESC: &str = "Start a pane's program again in the same pane: the command it was started with (or command), in its starting directory (or cwd). A pane whose program is still running is refused unless kill is true, which ends that program first.";
-const ACCOUNT_DESC: &str = "Choose the Claude Code account of a pane: `global` follows the global account (it runs on ~/.claude and switches with it, with no restart), an account id pins the pane there (on ~/.claude while that account is global, on its folder otherwise). In the folder of a project pinned to an account (the one the pane was opened for), `global` pins it to that account instead, unless `over_project`; when the harness, which keeps the projects, does not say, nothing changes and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`. When Claude Code has to run elsewhere for that (the account must be signed in), it moves: it stops and starts again there, resuming its conversation (copied there if the account doesn't share conversations). Pinning a pane on ~/.claude to the account that is global now restarts nothing. An idle pane moves now (looked at again right before it stops); one that is working or waiting moves once its turn ends (`after_turn`). Choosing what it already is changes no process, and cancels a move that waits (`cancelled`).";
+const ACCOUNT_DESC: &str = "Choose the Claude Code account of a pane: `global` follows the global account (it runs on ~/.claude and switches with it, with no restart), an account id pins the pane there (on ~/.claude while that account is global, on its folder otherwise). `global` with `over_project: false` gives the pane back to the project of its folder (the one the pane was opened for): pinned to the project's account, or following the global one when no project there pins one. When the harness, which keeps the projects, does not say, nothing changes and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`. When Claude Code has to run elsewhere for that (the account must be signed in), it moves: it stops and starts again there, resuming its conversation (copied there if the account doesn't share conversations). Pinning a pane on ~/.claude to the account that is global now restarts nothing. An idle pane moves now (looked at again right before it stops); one that is working or waiting moves once its turn ends (`after_turn`). Choosing what it already is changes no process, and cancels a move that waits (`cancelled`).";
 const CAPTURE_DESC: &str = "The visible screen of one pane as text with its colour and style escapes (capture-pane -e), plus the pane's size, cursor position and whether a full-screen program has the alternate screen. Read-only.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -444,11 +444,11 @@ pub async fn respawn(ctx: &Ctx, input: RespawnPaneInput) -> Result<RespawnedPane
 pub struct PaneAccountInput {
     /// Pane id, e.g. `%5`.
     pub pane: String,
-    /// `global` or an account id (pin to it). With `global`, a pane in the folder of a project pinned to an account is pinned to that account; any other follows the global account.
+    /// `global` (follow the global account) or an account id (pin to it).
     pub account: String,
-    /// With `account: global`: follow the global account even in the folder of a project pinned to another one (default false).
+    /// With `account: global`: `false` gives the pane back to its folder's project, whose account it is then pinned to (the global one when no project pins any). `true`, or nothing, follows the global account, whatever a project says.
     #[serde(default)]
-    pub over_project: bool,
+    pub over_project: Option<bool>,
 }
 
 /// What became of the pane.
@@ -472,7 +472,7 @@ pub struct PaneAccountOutput {
     pub state: PaneAccountState,
     /// The account it runs on now, or will after its turn.
     pub account: String,
-    /// Who pins it there: `window` (the account was chosen) or `project` (`global` in the folder of a pinned project). Absent when it follows the global account.
+    /// Who pins it there: `window` (the account was chosen) or `project` (given back to the project of its folder). Absent when it follows the global account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_by: Option<PinnedBy>,
     /// With `pinned_by: project`: the project's id.
@@ -510,8 +510,10 @@ pub async fn account(ctx: &Ctx, input: PaneAccountInput) -> Result<PaneAccountOu
     use crate::accounts::moves;
     let pane = pane_arg(&input.pane)?.to_string();
     ctx.tmux().await?;
-    let asks = input.account.trim() == crate::accounts::GLOBAL && !input.over_project;
-    let folder = if asks {
+    // Released clients send `global` alone for "follow the default account",
+    // which a person chose here: only `false` asks for the project's.
+    let over_project = input.over_project.unwrap_or(true);
+    let folder = if input.account.trim() == crate::accounts::GLOBAL && !over_project {
         folder_of(ctx, &pane).await?
     } else {
         String::new()
@@ -519,7 +521,7 @@ pub async fn account(ctx: &Ctx, input: PaneAccountInput) -> Result<PaneAccountOu
     let chosen = Chosen::of(
         ctx,
         &input.account,
-        input.over_project,
+        over_project,
         &folder,
         "nothing was changed",
     )

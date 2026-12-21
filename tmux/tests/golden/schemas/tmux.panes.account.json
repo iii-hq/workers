@@ -1,17 +1,20 @@
 {
-  "description": "Choose the Claude Code account of a pane: `global` follows the global account (it runs on ~/.claude and switches with it, with no restart), an account id pins the pane there (on ~/.claude while that account is global, on its folder otherwise). In the folder of a project pinned to an account (the one the pane was opened for), `global` pins it to that account instead, unless `over_project`; when the harness, which keeps the projects, does not say, nothing changes and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`. When Claude Code has to run elsewhere for that (the account must be signed in), it moves: it stops and starts again there, resuming its conversation (copied there if the account doesn't share conversations). Pinning a pane on ~/.claude to the account that is global now restarts nothing. An idle pane moves now (looked at again right before it stops); one that is working or waiting moves once its turn ends (`after_turn`). Choosing what it already is changes no process, and cancels a move that waits (`cancelled`).",
+  "description": "Choose the Claude Code account of a pane: `global` follows the global account (it runs on ~/.claude and switches with it, with no restart), an account id pins the pane there (on ~/.claude while that account is global, on its folder otherwise). `global` with `over_project: false` gives the pane back to the project of its folder (the one the pane was opened for): pinned to the project's account, or following the global one when no project there pins one. When the harness, which keeps the projects, does not say, nothing changes and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`. When Claude Code has to run elsewhere for that (the account must be signed in), it moves: it stops and starts again there, resuming its conversation (copied there if the account doesn't share conversations). Pinning a pane on ~/.claude to the account that is global now restarts nothing. An idle pane moves now (looked at again right before it stops); one that is working or waiting moves once its turn ends (`after_turn`). Choosing what it already is changes no process, and cancels a move that waits (`cancelled`).",
   "function_id": "tmux::panes::account",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "account": {
-        "description": "`global` or an account id (pin to it). With `global`, a pane in the folder of a project pinned to an account is pinned to that account; any other follows the global account.",
+        "description": "`global` (follow the global account) or an account id (pin to it).",
         "type": "string"
       },
       "over_project": {
-        "default": false,
-        "description": "With `account: global`: follow the global account even in the folder of a project pinned to another one (default false).",
-        "type": "boolean"
+        "default": null,
+        "description": "With `account: global`: `false` gives the pane back to its folder's project, whose account it is then pinned to (the global one when no project pins any). `true`, or nothing, follows the global account, whatever a project says.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "pane": {
         "description": "Pane id, e.g. `%5`.",
@@ -102,7 +105,7 @@
             "type": "null"
           }
         ],
-        "description": "Who pins it there: `window` (the account was chosen) or `project` (`global` in the folder of a pinned project). Absent when it follows the global account."
+        "description": "Who pins it there: `window` (the account was chosen) or `project` (given back to the project of its folder). Absent when it follows the global account."
       },
       "project_id": {
         "description": "With `pinned_by: project`: the project's id.",
