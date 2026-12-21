@@ -46,6 +46,9 @@ pub(crate) struct Root {
     pub started_from_ref: Option<String>,
     pub pane: Option<String>,
     pub cloud_chat: bool,
+    /// The schedule a fire of the cron names in `started_from_ref`, when it
+    /// is an activity of the cron that exists (A21 f).
+    pub schedule: Option<String>,
 }
 
 fn root(ctx: &Ctx, id: &str, scope: Option<&Scope>) -> Result<Option<Root>, Error> {
@@ -67,7 +70,8 @@ fn root(ctx: &Ctx, id: &str, scope: Option<&Scope>) -> Result<Option<Root>, Erro
             c.query_row(
                 "SELECT a.kind, a.external_id, a.started_from, a.started_from_ref,
                         json_extract(a.attributes, '$.pane'),
-                        EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = a.id AND s.created_by = 'cloud')
+                        EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = a.id AND s.created_by = 'cloud'),
+                        (SELECT c.id FROM activities c WHERE c.id = a.started_from_ref AND c.provider = 'cron')
                  FROM activities a WHERE a.id = ?1",
                 [&root_id],
                 |r| {
@@ -79,6 +83,7 @@ fn root(ctx: &Ctx, id: &str, scope: Option<&Scope>) -> Result<Option<Root>, Erro
                         started_from_ref: r.get(3)?,
                         pane: r.get::<_, Option<String>>(4).ok().flatten(),
                         cloud_chat: r.get(5)?,
+                        schedule: r.get(6)?,
                     })
                 },
             )
@@ -86,6 +91,9 @@ fn root(ctx: &Ctx, id: &str, scope: Option<&Scope>) -> Result<Option<Root>, Erro
         })
         .map_err(db)
 }
+
+/// The Console's page, where an activity of this machine opens.
+const CONSOLE_PAGE: &str = "control-plane";
 
 /// The link of a root, when its origin has one. `cloud_url` and `machine_id`
 /// come from the `iii-cloud` worker; `channel_link` asks a channel worker.
@@ -109,6 +117,11 @@ pub(crate) fn page_link(root: &Root) -> Option<OriginLink> {
             .pane
             .as_ref()
             .map(|pane| page("tmux", json!({ "pane": pane }))),
+        // The schedule's own row, in this Console (D-33).
+        "cron" => root
+            .schedule
+            .as_ref()
+            .map(|schedule| page(CONSOLE_PAGE, json!({ "activity_id": schedule }))),
         _ => None,
     }
 }
@@ -196,7 +209,24 @@ mod tests {
             started_from_ref: None,
             pane: None,
             cloud_chat: false,
+            schedule: None,
         }
+    }
+
+    /// D-33: an agent a schedule started links to that schedule's row; a ref
+    /// that is no schedule of the cron links nowhere.
+    #[test]
+    fn a_fire_of_the_cron_links_to_its_schedule() {
+        let mut fired = root("agent.session", "cron");
+        assert_eq!(page_link(&fired), None);
+        fired.schedule = Some("default:cron:schedule:sch_1".into());
+        assert_eq!(
+            page_link(&fired),
+            Some(OriginLink::Page {
+                page_id: "control-plane".into(),
+                context: json!({ "activity_id": "default:cron:schedule:sch_1" })
+            })
+        );
     }
 
     #[test]

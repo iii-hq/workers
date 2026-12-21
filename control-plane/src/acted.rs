@@ -161,7 +161,20 @@ pub fn responded(
         Some(id) => activity(&ctx.store, id),
         None => ("an activity".into(), json!({ "type": "machine" })),
     };
-    let (ok, text) = match out {
+    if let Some((ok, text)) = response_said(&name, action_id, out) {
+        record(ctx, by, "attention::respond", ok, text, target);
+    }
+}
+
+/// What a response did, in words; `None` for a preview, which only says what
+/// an action would do: nothing changed and nothing failed (D-28).
+fn response_said(
+    name: &str,
+    action_id: &str,
+    out: &Result<Value, Error>,
+) -> Option<(bool, String)> {
+    match out {
+        Ok(answer) if answer["status"] == "preview" => None,
         Ok(answer) if answer["status"] == "completed" => {
             let verb = match action_id {
                 "approve" => "Approved",
@@ -169,19 +182,18 @@ pub fn responded(
                 "dismiss" => "Dismissed",
                 _ => "Answered",
             };
-            (true, format!("{verb} what {name} asked."))
+            Some((true, format!("{verb} what {name} asked.")))
         }
-        Ok(answer) => (
+        Ok(answer) => Some((
             false,
             answer["message"]
                 .as_str()
                 .or(answer["reason"].as_str())
                 .unwrap_or("Nothing changed.")
                 .to_owned(),
-        ),
-        Err(error) => (false, said(error)),
-    };
-    record(ctx, by, "attention::respond", ok, text, target);
+        )),
+        Err(error) => Some((false, said(error))),
+    }
 }
 
 /// `work::start`: the activity it started, or the ticket's delegation.
@@ -446,6 +458,25 @@ mod tests {
         assert_eq!(messages[0]["results"].as_array().unwrap().len(), 1);
         assert_eq!(messages[1]["results"][0]["text"], "Stopped C.");
         assert!(messages[2].get("results").is_none());
+    }
+
+    /// D-28: a stop through `attention::respond` first answers with a preview;
+    /// it did nothing, so the chat shows no card for it, and certainly no failure.
+    #[test]
+    fn a_preview_is_no_result_and_an_answer_or_a_refusal_is() {
+        let preview =
+            Ok(json!({ "status": "preview", "preview": { "counts": { "will_apply": 1 } } }));
+        assert_eq!(response_said("Job (sh)", "stop", &preview), None);
+        let answered = Ok(json!({ "status": "completed" }));
+        assert_eq!(
+            response_said("B", "approve", &answered),
+            Some((true, "Approved what B asked.".to_owned()))
+        );
+        let refused = Ok(json!({ "status": "refused", "message": "It is no longer open." }));
+        assert_eq!(
+            response_said("B", "answer", &refused),
+            Some((false, "It is no longer open.".to_owned()))
+        );
     }
 
     #[test]
