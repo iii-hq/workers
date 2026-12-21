@@ -183,6 +183,14 @@ pub trait Harness: Send + Sync + 'static {
     /// must not block, no file and no network, as the sign-in waits for it.
     fn read(&self, shape: Shape, printed: &Printed) -> Said;
 
+    /// The CLI says it signed `place` in, or the account got a sign-in it had
+    /// not: for an adapter that writes something down about that. When the CLI
+    /// says so it comes before [`Harness::identity`] tells who it is now. One
+    /// that takes too long is dropped where it is.
+    fn signed_in(&self, _place: &Place) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     /// What the person sent, as the CLI takes it; `Err` when it can't be the
     /// code or the key, which then never reaches the CLI. Told to the person
     /// without the value.
@@ -209,10 +217,14 @@ pub trait Harness: Send + Sync + 'static {
     }
 
     /// The account's access token, for another worker ([`Spec::credential`]).
-    /// It may renew one, and is never dropped half way either.
+    /// Only with `renew` may it renew one: without it a sign-in may be writing
+    /// the same files, so it answers the token that is there while that works,
+    /// and else is `busy` ([`Refusal::busy`]). It is never dropped half way
+    /// either.
     fn credential(
         &self,
         _place: &Place,
+        _renew: bool,
     ) -> impl Future<Output = Result<CredentialResponse, Refusal>> + Send {
         async { Err(crate::not_supported("These accounts give out no token.")) }
     }

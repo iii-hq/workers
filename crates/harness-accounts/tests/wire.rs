@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use iii_harness_accounts::wire::{
-    AccountState, DescribeResponse, ListResponse, OwnerEvent, Refusal, Retry, RetryHint, SignIn,
-    SignInInputRequest, SignInStartRequest, SignInState, SignInStatusRequest, UsageReadResponse,
+    AccountState, ChangedEvent, DescribeResponse, ListResponse, OwnerEvent, Refusal, Retry,
+    RetryHint, SignIn, SignInInputRequest, SignInStartRequest, SignInState, SignInStatusRequest,
+    UsageReadResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -97,11 +98,57 @@ fn an_error_is_read_out_of_the_sdks_words() {
     assert_eq!(Refusal::read("} {"), None);
 }
 
+/// `name` as a later version might say it: more in every object of it.
+fn later(name: &str) -> Value {
+    fn more(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.values_mut().for_each(more);
+                fields.insert("later".into(), json!({"added": [1]}));
+            }
+            Value::Array(items) => items.iter_mut().for_each(more),
+            _ => {}
+        }
+    }
+    let mut value = fixture(name);
+    more(&mut value);
+    value
+}
+
+#[test]
+fn what_a_later_peer_adds_is_no_reason_not_to_hear_it() {
+    fn read<T: DeserializeOwned + Serialize>(name: &str) {
+        let read = serde_json::from_value::<T>(later(name));
+        assert!(read.is_ok(), "{name}: {}", read.err().unwrap());
+    }
+    read::<DescribeResponse>("describe");
+    read::<ListResponse>("list_codex");
+    read::<ListResponse>("list_antigravity");
+    read::<UsageReadResponse>("usage_read");
+    read::<SignIn>("sign_in_waiting_device");
+    read::<SignIn>("sign_in_done");
+    read::<SignIn>("sign_in_failed");
+    read::<Refusal>("error_shape_unavailable");
+    // News only means "read it again": one that isn't heard is a list that
+    // stays old.
+    for name in ["event_sign_in", "event_usage"] {
+        let event: OwnerEvent = serde_json::from_value(later(name)).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), fixture(name));
+    }
+    let changed = json!({"revision": 1, "harness": "codex", "change": "accounts", "later": 1});
+    assert!(serde_json::from_value::<ChangedEvent>(changed).is_ok());
+}
+
 #[test]
 fn an_event_has_no_room_for_a_link_or_a_code() {
     let mut event = fixture("event_sign_in");
     event["url"] = json!("https://a.example");
-    assert!(serde_json::from_value::<OwnerEvent>(event).is_err());
+    // Whoever passes it on leaves that out.
+    let event: OwnerEvent = serde_json::from_value(event).unwrap();
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        fixture("event_sign_in")
+    );
 }
 
 #[test]

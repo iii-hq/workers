@@ -11,6 +11,8 @@ const HEAD: usize = 64 * 1024;
 /// A line at least this wide that a link fills to its end may have been cut
 /// there by a CLI that wraps its own text (the terminal is far wider).
 const WRAPPED_FROM: usize = 60;
+/// More than any sign-in link has.
+const LINK_MAX: usize = 16 * 1024;
 /// The widths CLIs wrap at when they don't ask the terminal.
 const WRAP_WIDTHS: [usize; 10] = [64, 70, 72, 74, 76, 78, 79, 80, 100, 120];
 
@@ -352,15 +354,19 @@ fn links(text: &str, whole: bool) -> (Vec<String>, Option<usize>) {
     (found, arriving)
 }
 
+/// Where a link begins in `line`, from `from` on. In one pass: a CLI may print
+/// thousands on one line.
 fn next_link(line: &str, from: usize) -> Option<usize> {
-    let rest = line[from..].to_ascii_lowercase();
-    let secure = rest.find("https://");
-    let open = rest.find("http://");
-    [secure, open]
-        .into_iter()
-        .flatten()
-        .min()
-        .map(|at| at + from)
+    let line = line.as_bytes();
+    (from..line.len()).find(|at| is_link(&line[*at..]))
+}
+
+/// Whether a link begins right here, in any letters.
+fn is_link(text: &[u8]) -> bool {
+    ["https://", "http://"].iter().any(|scheme| {
+        let start = text.get(..scheme.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(scheme.as_bytes()))
+    })
 }
 
 enum Rest {
@@ -392,7 +398,7 @@ fn rest_of(link: &str, line: &str, after: &[&str], whole: bool) -> Rest {
         }
         let continues = bare
             && !word.is_empty()
-            && next_link(word, 0) != Some(0)
+            && !is_link(word.as_bytes())
             && !word.ends_with([':', '…'])
             && !word.ends_with("...")
             && !is_user_code(word)
@@ -401,6 +407,10 @@ fn rest_of(link: &str, line: &str, after: &[&str], whole: bool) -> Rest {
             break;
         }
         rest.push_str(word);
+        // Nor would every line be read again for each before it.
+        if rest.len() > LINK_MAX {
+            return Rest::None;
+        }
         last = word;
         if columns(next) < width {
             break;
@@ -489,6 +499,20 @@ mod tests {
         assert_eq!(any(&there).as_deref(), Some("https://a.example/dev"));
         let ended = Printed::of("https://a.example/dev").ended(0);
         assert_eq!(any(&ended).as_deref(), Some("https://a.example/dev"));
+    }
+
+    #[test]
+    fn many_links_are_found_in_one_pass() {
+        let began = std::time::Instant::now();
+        let one_line = "HTTP://a.example ".repeat(KEPT / 17);
+        let (found, _) = links(&one_line, true);
+        assert_eq!((found.len(), &*found[0]), (KEPT / 17, "HTTP://a.example"));
+        // Nor is every full line read again for each before it.
+        let line = format!("xhttp://{}\n", "a".repeat(72));
+        let lines = line.repeat(KEPT / line.len());
+        assert_eq!(links(&lines, true).0.len(), KEPT / line.len());
+        // Hundreds of times what it takes.
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

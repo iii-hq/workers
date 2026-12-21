@@ -30,13 +30,23 @@ async fn main() {
     });
     let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
     iii_harness_accounts::register(&iii, "provider::acme", &accounts);
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("a handler for SIGTERM");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
-    }
+    stopped().await;
     // First the sign-ins and their CLIs, then the connection.
     accounts.shutdown().await;
     iii.shutdown_async().await;
+}
+
+/// Once somebody stops it.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("a handler for SIGTERM");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }

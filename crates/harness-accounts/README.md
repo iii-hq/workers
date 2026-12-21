@@ -77,9 +77,10 @@ accounts.shutdown().await;
 
 How long `shutdown` takes: a moment as a rule. Added to it are 3 s for a CLI
 that ignores being asked to go (then it is killed, and the system may need 2 s
-more to let go of it), 5 s for each question the adapter leaves unanswered, and
-up to 20 s for a sign-out or a token under way. A worker that can't wait that
-long puts a limit of its own around it: the next one cleans up what is left.
+more to let go of it), 5 s for each question the adapter leaves unanswered and
+for a sign-in that is done and can't be written down, and up to 20 s for a
+sign-out or a token under way. A worker that can't wait that long puts a limit
+of its own around it: the next one cleans up what is left.
 
 `examples/demo-owner` is a whole owner over a stand-in CLI (`acme.sh`), and
 the tests' subject. `iii-permissions.yaml` must deny
@@ -156,6 +157,23 @@ any `https` link would hand that one out.
 `Printed::user_code` finds a code like `ABCD-EFGH`. `Printed::answer` is what
 came after the person's last value.
 
+### What else an adapter can use
+
+- `Harness::signed_in` tells it that a sign-in was done, before `identity` says
+  whose it is. Codex writes down there who signed in last. It does nothing
+  unless the adapter has it.
+- `Harness::credential` gives another worker the account's token
+  (`Spec::credential`). It is told whether it may renew one: not while a sign-in
+  may write the same files, on any engine. Then it answers the token that is
+  there while that works, and else `busy`.
+- `Accounts::with_account` does something to what the CLI keeps of an account
+  while no sign-in and no removal can, on any engine of this computer. It goes
+  on to its end like a sign-out: whoever asked is told `busy` after 20 s.
+- `Command::pipe` runs a CLI without a terminal, spoken to in lines, for one
+  with a protocol for programs (`codex app-server`). It has a sign-in's
+  environment and a process group that goes with it. It isn't written down: when
+  the worker is killed, its input ends, and that must be what makes it go.
+
 ## What it guarantees
 
 - **The CLI writes its own files.** The crate reads no token and writes none.
@@ -165,8 +183,8 @@ came after the person's last value.
   that the account is held, and is checked to be still the one that was made.
   `remove` with `delete_files` is a person's own request: it deletes a signed-in
   account's folder too, once nothing runs on it. The built-in account's folder
-  is never deleted; a CLI whose own folder is inside the accounts' gets no
-  accounts at all.
+  is never deleted; a CLI whose own folder is inside the accounts', also through
+  a link and also through one made later, gets no accounts at all.
 - **What couldn't be deleted is tried again.** The account is off the list,
   `remove` answers `failed` and says that its folder is still there and why, and
   every look at the accounts (at most one in 30 s) tries again. So it is while a
@@ -182,16 +200,26 @@ came after the person's last value.
   it is refused (where there is one account, naming it or not is the same). When
   the account of a start that failed had to stay, another start with its
   `client_ref` goes on with that account, also after the worker restarted: a
-  retry never makes a second one.
-- **No CLI is left behind.** A sign-in has ended only once its CLI's process
-  group is gone (SIGTERM, 3 s, SIGKILL). The CLI of a worker that was killed is
-  ended when its account is looked at next, told by its process number and when
-  it and the computer started. A group whose first process is gone is never
+  retry never makes a second one. On another engine it is `busy` until that
+  sign-in is over.
+- **No CLI is left behind.** It is written down that one starts before it does,
+  and then as what it runs; one that can't be written down doesn't run
+  (`failed`). A sign-in has ended only once its CLI's process group is gone
+  (SIGTERM, 3 s, SIGKILL). The CLI of a worker that was killed is ended when its
+  account is looked at next, told by its process number and when it and the
+  computer started. A group whose first process is gone is never
   signalled, as its number may be another's; until nothing of it runs nobody
-  signs in on its account or makes it the default (`busy`).
+  signs in on its account or makes it the default (`busy`). The same goes for
+  one whose worker was killed before it knew the group, until the sign-in would
+  have run out or the computer starts again.
 - **No account is left behind.** One made for a sign-in that ends without
   `done` goes at once when cancelled, after 60 s when it failed, and at the
-  next look after its worker was killed.
+  next look after its worker was killed. One that reached `done` stays: when that
+  can't be written down at first it is tried again, and `result.default` says
+  whether the account is the default, not whether that was asked.
+- **No change goes untold** while the accounts are watched. One made here may be
+  told twice: nobody can say that another process changed nothing in the same
+  moment.
 - **An adapter that hangs holds up its own account only**: a question is
   dropped after 5 s, then nobody knows. Signing out and fetching a token are
   not dropped half way: whoever asked is told `busy` after 20 s, and they go on,
@@ -214,6 +242,8 @@ came after the person's last value.
 - Shapes run here: `device_code`, `paste_code`, `api_key`. Not yet:
   `page_address`, `terminal` and choosing a method (`choosing`).
 - One family per prefix.
+- A sign-in that is done is known by its `client_ref` for 60 s and only to the
+  engine that ran it: on another one the same start makes a second account.
 - A family of one account keeps no files of its own, so two engines on one
   computer can each start its sign-in.
 - A process that leaves the CLI's group on purpose (`setsid`) outlives a
