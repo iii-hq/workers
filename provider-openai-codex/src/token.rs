@@ -59,7 +59,8 @@ pub async fn token(
     if let (Some(rejected), Some(current)) = (rejected, resolved.as_ref()) {
         let token = extract_access_token(&current.value).unwrap_or_default();
         // What the rejected one was for would go on as somebody else.
-        if !Person::of_token(rejected).goes_on_as(&Person::of_token(&token)) {
+        let same = || Person::of_token(rejected).goes_on_as(&Person::of_token(&token));
+        if token != rejected && !same() {
             return Err(SessionError::another_person());
         }
         // Vault and CLI credentials cannot be refreshed here; resolve(Some)
@@ -138,6 +139,7 @@ pub fn register(iii: &IIIClient, auth: CodexAuth) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::tests::jwt_with;
     use crate::credential_store::SessionRecord;
     use crate::session::tests::{credential, setup};
     use iii_sdk::errors::Error;
@@ -194,12 +196,19 @@ mod tests {
     #[tokio::test]
     async fn rejected_managed_token_forces_exactly_one_refresh() {
         let (manager, store, oauth, _) = setup();
-        *store.value.lock().await = Some(SessionRecord::connected(credential("account", 3600)));
-        let stale = token(&manager.clone().into(), JUDGE, Some("an-older-token"))
+        let of_account = |exp: i64| jwt_with(json!({ "account_id": "account", "exp": exp }));
+        let mut current = credential("account", 3600);
+        current.access_token = of_account(2);
+        *store.value.lock().await = Some(SessionRecord::connected(current));
+        let stale = token(&manager.clone().into(), JUDGE, Some(&of_account(1)))
             .await
             .unwrap();
-        assert_eq!(stale.access_token.as_deref(), Some("secret-account"));
+        assert_eq!(stale.access_token, Some(of_account(2)));
+        // One that says nothing may be anybody's.
+        let nobody = token(&manager.clone().into(), JUDGE, Some("an-older-token")).await;
+        assert_eq!(bus_code(nobody.err().unwrap()), "provider/account_changed");
         assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 0);
+        *store.value.lock().await = Some(SessionRecord::connected(credential("account", 3600)));
         let renewed = token(&manager.clone().into(), JUDGE, Some("secret-account"))
             .await
             .unwrap();

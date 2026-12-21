@@ -146,10 +146,10 @@ impl Person {
 
     /// Whether what began as `self` may go on as `now`: the same person, not
     /// just somebody of the same workspace. Where neither has a name, the
-    /// ChatGPT account is all there is to go by.
+    /// ChatGPT account is all there is to go by, and nothing without one.
     pub fn goes_on_as(&self, now: &Self) -> bool {
         match (&self.email, &now.email) {
-            (None, None) => self.account == now.account,
+            (None, None) => self.account.is_some() && self.account == now.account,
             _ => self.is(now),
         }
     }
@@ -431,6 +431,7 @@ pub(crate) mod tests {
         assert!(ana.goes_on_as(&ana) && !ana.goes_on_as(&bia));
         assert!(!ana.goes_on_as(&nobody) && !nobody.goes_on_as(&ana));
         assert!(nobody.goes_on_as(&nobody) && !nobody.goes_on_as(&person(Some("own"), None)));
+        assert!(!person(None, None).goes_on_as(&person(None, None)));
         assert!(!ana.mark().contains("ana"));
         // The same person, signed in again.
         let login = |at: i64| {

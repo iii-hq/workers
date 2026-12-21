@@ -54,9 +54,14 @@ impl Rollouts {
         let mut before = std::mem::take(&mut self.files);
         let mut budget = READ_BUDGET;
         let mut best: Option<AccountUsage> = None;
+        let mut tried = 0;
         for (written_ms, len, path) in files {
             let newer = |best: &AccountUsage| best.as_of_ms > written_ms;
-            if written_ms < since_ms || best.as_ref().is_some_and(newer) || budget == 0 {
+            if written_ms < since_ms
+                || best.as_ref().is_some_and(newer)
+                || budget == 0
+                || tried == ROLLOUTS_TRIED
+            {
                 break;
             }
             let known = before
@@ -69,6 +74,7 @@ impl Rollouts {
             if began_ms < since_ms {
                 continue;
             }
+            tried += 1;
             let (event, whole) = match known {
                 Some(known) => (known.event, true),
                 None => {
@@ -98,9 +104,8 @@ impl Rollouts {
         Some(usage)
     }
 
-    /// The rollouts written last, newest first, with when that was and how long
-    /// they are. In whatever day's folder: a session goes on in the one it
-    /// began in.
+    /// The rollouts, the one written last first, with when that was and how long
+    /// they are. Of every day's folder: a session goes on in the one it began in.
     fn newest(&mut self, sessions: &Path) -> Vec<(u64, u64, PathBuf)> {
         let within = |folders: Vec<PathBuf>| {
             let inner = folders.iter().filter_map(|folder| entries(folder).ok());
@@ -132,7 +137,6 @@ impl Rollouts {
         }
         self.days = days;
         found.sort_by(|one, other| (other.0, &other.2).cmp(&(one.0, &one.2)));
-        found.truncate(ROLLOUTS_TRIED);
         found
     }
 }
@@ -416,6 +420,14 @@ pub(crate) mod tests {
         assert!(since(at("2026-10-23T14:26:10Z")).is_none());
         let later = PRO.replace("2026-10-23T14:26", "2026-10-23T16:26");
         write(home.path(), day, "2026-10-23T16-26-00-b", &later);
+        assert!(since(at("2026-10-23T14:26:10Z")).is_some());
+        // However many of those there are, all written after this person's.
+        for file in 0..ROLLOUTS_TRIED {
+            let name = format!("2026-10-22T14-26-0{file}-c");
+            let file = write(home.path(), "2026/10/22", &name, PRO);
+            let later = SystemTime::now() + Duration::from_secs(60);
+            File::open(file).unwrap().set_modified(later).unwrap();
+        }
         assert!(since(at("2026-10-23T14:26:10Z")).is_some());
         // Nobody can tell when this one began.
         let (_, event) = later.split_once('\n').unwrap();

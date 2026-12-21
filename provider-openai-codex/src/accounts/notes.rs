@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -26,10 +27,13 @@ fn renewal_of(account: &str) -> String {
 pub struct Notes {
     /// `None` for a user with no home folder.
     root: Option<PathBuf>,
-    /// What didn't get to the disk yet: whoever reads it next tries again. A
-    /// worker that ends before that takes it along. Held while one is written.
-    unwritten: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    /// Held while one is written.
+    unwritten: Arc<Mutex<Unwritten>>,
 }
+
+/// What didn't get to the disk yet, and when it should have: whoever reads it
+/// next tries again. A worker that ends before that takes it along.
+type Unwritten = HashMap<String, (SystemTime, Vec<u8>)>;
 
 #[derive(Serialize, Deserialize)]
 struct At {
@@ -98,16 +102,8 @@ impl Notes {
     async fn read<T: DeserializeOwned + Send + 'static>(&self, name: String) -> Option<T> {
         let (root, unwritten) = (self.root.clone(), self.unwritten.clone());
         let read = move || {
-            let note = {
-                let mut unwritten = locked(&unwritten);
-                let note = unwritten.get(&name).cloned();
-                let written = |note| write(root.as_ref()?, &name, note).ok();
-                if note.as_deref().and_then(written).is_some() {
-                    unwritten.remove(&name);
-                }
-                note
-            };
-            let note = note.or_else(|| std::fs::read(root?.join(name)).ok())?;
+            let ours = try_again(root.as_deref(), &name, &mut locked(&unwritten));
+            let note = ours.or_else(|| std::fs::read(root?.join(name)).ok())?;
             serde_json::from_slice(&note).ok()
         };
         tokio::task::spawn_blocking(read).await.ok().flatten()
@@ -128,7 +124,7 @@ impl Notes {
                 }
                 None => {}
             }
-            unwritten.insert(name, note);
+            unwritten.insert(name, (SystemTime::now(), note));
         };
         let _ = tokio::task::spawn_blocking(write).await;
     }
@@ -138,6 +134,21 @@ fn just_now() -> At {
     At {
         at_ms: crate::now_ms() as u64,
     }
+}
+
+/// The note `name` that isn't on the disk yet, which it goes to now if it can.
+/// Not over one another engine's worker wrote since: that is the later.
+fn try_again(root: Option<&Path>, name: &str, unwritten: &mut Unwritten) -> Option<Vec<u8>> {
+    let (at, note) = unwritten.get(name)?.clone();
+    let Some(root) = root else {
+        return Some(note);
+    };
+    let theirs = std::fs::metadata(root.join(name)).and_then(|note| note.modified());
+    let theirs = theirs.is_ok_and(|written| written > at);
+    if theirs || write(root, name, &note).is_ok() {
+        unwritten.remove(name);
+    }
+    (!theirs).then_some(note)
 }
 
 /// Whole or not at all, and only for this user.
@@ -174,9 +185,18 @@ mod tests {
         // The next turn asks who the account is.
         assert_eq!(notes.signed_in().await, then);
         assert_eq!(again().signed_in().await, then);
-        // It is on the disk now, where another engine's may be later.
+        // Not over what another engine's worker wrote meanwhile.
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        notes.just_signed_in().await;
+        std::fs::remove_file(&folder).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         again().just_signed_in().await;
-        assert_eq!(notes.signed_in().await, again().signed_in().await);
+        let later = again().signed_in().await;
+        for _ in 0..2 {
+            assert_eq!(notes.signed_in().await, later);
+        }
+        assert_eq!(again().signed_in().await, later);
         // A user with no home folder.
         let notes = Notes::new(None);
         notes.just_signed_in().await;
