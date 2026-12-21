@@ -1,0 +1,85 @@
+{
+  "config": {
+    "adapter": {
+      "name": "builtin",
+      "config": { "store_method": "file_based", "file_path": "/tmp/queue", "save_interval_ms": 100 }
+    }
+  },
+  "cases": [
+    {
+      "function": "queue::define",
+      "payload": { "queue": "fxq", "config": { "max_retries": 0, "concurrency": 1, "backoff_ms": 100 } }
+    },
+    {
+      "function": "queue::define",
+      "name": "the same definition again",
+      "payload": { "queue": "fxq", "config": { "max_retries": 0, "concurrency": 1, "backoff_ms": 100 } }
+    },
+    {
+      "function": "queue::define",
+      "name": "a queue with no name",
+      "payload": { "queue": " " }
+    },
+    {
+      "function": "engine::queue::enqueue",
+      "name": "a job for a function that no worker registered",
+      "payload": { "queue": "fxq", "function_id": "fx::absent", "data": { "n": 1 }, "messageReceiptId": "fx-1" }
+    },
+    {
+      "function": "engine::queue::enqueue",
+      "name": "a queue that is not defined",
+      "payload": { "queue": "nope", "function_id": "fx::absent", "data": {}, "messageReceiptId": "fx-2" }
+    },
+    {
+      "function": "iii::durable::publish",
+      "payload": { "topic": "fx.t", "data": { "n": 1 } }
+    },
+    {
+      "function": "iii::durable::publish",
+      "name": "no topic",
+      "payload": { "topic": "", "data": {} }
+    },
+    {
+      "function": "engine::queue::list_topics",
+      "payload": {}
+    },
+    {
+      "function": "engine::queue::topic_stats",
+      "payload": { "topic": "fx.t" }
+    },
+    {
+      "function": "engine::queue::dlq_topics",
+      "payload": {}
+    },
+    {
+      "function": "engine::queue::dlq_messages",
+      "payload": { "topic": "fxq", "offset": 0, "limit": 10 }
+    },
+    {
+      "function": "iii::queue::redrive",
+      "payload": { "queue": "fxq" }
+    },
+    {
+      "function": "iii::queue::redrive_message",
+      "name": "a message that is not in the DLQ",
+      "payload": { "queue": "fxq", "message_id": "nope" }
+    },
+    {
+      "function": "iii::queue::discard_message",
+      "name": "a message that is not in the DLQ",
+      "payload": { "queue": "fxq", "message_id": "nope" }
+    },
+    {
+      "function": "queue::on-message",
+      "payload": { "n": 1 }
+    },
+    {
+      "function": "queue::on-config-change",
+      "payload": {}
+    },
+    {
+      "function": "queue::on-engine-change",
+      "payload": { "output": { "event": "fx" } }
+    }
+  ]
+}
