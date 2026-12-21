@@ -1114,10 +1114,14 @@ async fn at_edits_a_change_outside_the_chats_folder_gets_the_card() {
 async fn at_edits_the_folder_the_agent_runs_in_decides() {
     let top = json!({"auto_allow": "edits"});
     let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    // The second turn asks for a change in the agent's folder, then for one
+    // in the folder the row is about to name.
     let elsewhere = s.uploads.path().join("a.txt");
-    let asks = change("edit", &[&elsewhere], allow_reject());
+    let here = change("edit", &[&inside(&s)], allow_reject());
+    let mut there = change("edit", &[&elsewhere], allow_reject());
+    there["toolCall"]["toolCallId"] = json!("t2");
     s.agent
-        .rewrite(json!({"prompts": [{"updates": []}, {"permission": asks}]}));
+        .rewrite(json!({"prompts": [{"updates": []}, {"permission": [here, there]}]}));
     ask_open_echo(&s.host);
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
@@ -1131,10 +1135,11 @@ async fn at_edits_the_folder_the_agent_runs_in_decides() {
     s.host.set_state_value(SESSION_SCOPE, "s1", row);
 
     s.turn("s1", "t2", json!({})).await.unwrap();
-    eventually("the card is written", || async {
-        entry(&s, "e_t2_q_t2_1").is_some()
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t2_q_t2_2").is_some()
     })
     .await;
+    assert!(entry(&s, "e_t2_q_t2_1").is_none());
     assert_eq!(calls_to(&s, OPEN).len(), 1);
     // The same process and session served both turns: nothing set the row's folder again.
     let opened =
@@ -1145,6 +1150,44 @@ async fn at_edits_the_folder_the_agent_runs_in_decides() {
         "{:?}",
         s.methods()
     );
+}
+
+/// The folder is the one the agent was started in: a link that leads to
+/// another folder later does not move it.
+#[cfg(unix)]
+#[tokio::test]
+async fn at_edits_the_folder_stays_the_one_the_agent_started_in() {
+    use std::os::unix::fs::symlink;
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    // The chat is opened under a link to its folder.
+    let (alias, other) = (
+        s.uploads.path().join("chat"),
+        s.uploads.path().join("other"),
+    );
+    symlink(s.folder.path(), &alias).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    // The second turn asks for a change where the agent runs, then for one
+    // where the link leads by then.
+    let here = change("edit", &[&inside(&s)], allow_reject());
+    let mut there = change("edit", &[&alias.join("a.txt")], allow_reject());
+    there["toolCall"]["toolCallId"] = json!("t2");
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": []}, {"permission": [here, there]}]}));
+    ask_open_echo(&s.host);
+    let at = json!({"cwd": alias});
+    s.turn("s1", "t1", at.clone()).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    s.turn("s1", "t2", at).await.unwrap();
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t2_q_t2_2").is_some()
+    })
+    .await;
+    assert!(entry(&s, "e_t2_q_t2_1").is_none());
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
 }
 
 /// An edit tool call named `c1`, with `lists` as its `locations` and `content`.

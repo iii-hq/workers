@@ -459,7 +459,7 @@ impl Turn {
         let refused = self.manager.v2_refused(&self.entry.key);
         let mut offer = wire::offer(self.entry.protocol, refused);
         self.sign_ins = self.manager.sign_in_count(&self.entry.key);
-        let (process, inbound, opened) = loop {
+        let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             let spec = SpawnSpec {
                 command: &entry.command,
@@ -473,6 +473,8 @@ impl Turn {
                 cwd: Path::new(cwd),
                 also: &[],
             };
+            // Before the process starts: a link in `cwd` can lead elsewhere later.
+            let folder = std::fs::canonicalize(cwd).ok();
             let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
                 SpawnError::NotFound(_) => Failure::Other(format!(
                     "`{}` was not found on the worker's PATH.",
@@ -499,7 +501,7 @@ impl Turn {
                 offer = Wire::V1;
                 continue;
             }
-            break (process, inbound, opened);
+            break (process, inbound, opened, folder);
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
@@ -536,6 +538,7 @@ impl Turn {
                     builtin: self.entry.builtin,
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
+                    folder,
                     note_owed,
                     iii_note,
                     subagents,
@@ -1600,8 +1603,9 @@ impl Turn {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
-                        let (rpc, cwd) = (&live.process.rpc, &live.cwd);
-                        self.permission(rpc, cwd, &mut live.named, id, params).await
+                        let (rpc, folder) = (&live.process.rpc, live.folder.as_deref());
+                        self.permission(rpc, folder, &mut live.named, id, params)
+                            .await
                     }
                 }
                 return None;
@@ -1729,7 +1733,7 @@ impl Turn {
     async fn permission(
         &mut self,
         rpc: &RpcClient,
-        cwd: &str,
+        folder: Option<&Path>,
         named: &mut Named,
         mut id: Value,
         mut params: Value,
@@ -1750,8 +1754,8 @@ impl Turn {
             return;
         }
         let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
-        // The folder the agent runs in: the stored row's can be an older one.
-        let allow = allow::answer(level, &params, Some(Path::new(cwd)), named);
+        // The folder the agent was started in: the stored row's can be an older one.
+        let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
         if let Some(allow) = allow {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));

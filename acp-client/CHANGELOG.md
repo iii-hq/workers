@@ -15,8 +15,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   same call before, resolved on disk so that `..` and symbolic links count. A change of the folder itself, with a path
   outside it, with no path, or inside `.git` or a repository's own folder
   under another name gets a card, and so does a change of a file with a
-  second name (a hard link), and a request that offers no `allow_once`
-  option. A chat where a mode was picked still asks for every request.
+  second name (a hard link), of a link outside the folder that leads into
+  it, and a request that offers no `allow_once` option. The folder is the
+  one the agent's process started in, resolved then. A chat where a mode was picked still asks for every request.
   `true` and `false` keep their meaning, and any other value still reads as
   `false`. The options view has a new `auto_allow_level`: `true`, `"edits"`
   or `false`. Its `auto_allow` stays a boolean, true for `"edits"` too, so

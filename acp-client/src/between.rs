@@ -7,7 +7,6 @@
 //! stops the process once it has been idle for the idle timeout with no
 //! sub-agent working.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -414,7 +413,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
     let level = manager.allows_alone(&live.session_id, &live.key);
-    let folder = Some(Path::new(&live.cwd));
+    let folder = live.folder.as_deref();
     let allow = match permission {
         true => allow::answer(level, params, folder, &live.named),
         false => None,

@@ -58,9 +58,6 @@ impl Named {
         // An ACP v2 content chunk carries one item, not a list.
         let chunk = call["sessionUpdate"] == "tool_call_content_chunk";
         let chunk = chunk.then(|| json!({"content": [call["content"]]}));
-        // shortcut: an ACP v2 update comes here in its v1 form, with the new path of each change
-        // only; note the frame as the agent sent it if an agent leaves a move's old path out of
-        // its request.
         match declared(chunk.as_ref().unwrap_or(call)) {
             Some(paths) if paths.is_empty() => {}
             Some(paths) => {
@@ -92,7 +89,8 @@ fn key(session: Option<&str>, call: &Value) -> Option<(String, String)> {
 }
 
 /// Whether `level` allows this `session/request_permission` with no card.
-/// `folder`: where the chat's agent session runs.
+/// `folder`: where the chat's agent runs, as it resolved when the agent
+/// started.
 pub(crate) fn allows(
     level: AutoAllow,
     params: &Value,
@@ -104,11 +102,9 @@ pub(crate) fn allows(
         AutoAllow::Off => false,
         AutoAllow::Edits => match params.pointer("/toolCall/kind").and_then(Value::as_str) {
             Some("read" | "search") => true,
-            Some("edit" | "delete" | "move") => folder
-                .and_then(|folder| std::fs::canonicalize(folder).ok())
-                .is_some_and(|folder| {
-                    changes_stay_in(&params["toolCall"], &folder) && named.stay_in(params, &folder)
-                }),
+            Some("edit" | "delete" | "move") => folder.is_some_and(|folder| {
+                changes_stay_in(&params["toolCall"], folder) && named.stay_in(params, folder)
+            }),
             _ => false,
         },
     }
@@ -179,17 +175,30 @@ fn inside(folder: &Path, path: &Path) -> bool {
     if path.components().any(git) {
         return false;
     }
-    let Some(real) = resolved(path) else {
+    // What the path leads to, and its own name: a delete or a move acts on
+    // the name, and a link outside the folder can lead into it.
+    let (Some(real), Some(name)) = (resolved(path), named_at(path)) else {
         return false;
     };
-    let Ok(below) = real.strip_prefix(folder) else {
-        return false;
+    let kept = |at: &Path| {
+        // The folder itself is not in it: deleting or moving it takes everything.
+        let below = at.strip_prefix(folder).ok().map(Path::components);
+        below.is_some_and(|mut below| below.next().is_some())
+            && !at.components().any(git)
+            && !in_repository(folder, at)
     };
-    // The folder itself is not in it: deleting or moving it takes everything.
-    below.components().next().is_some()
-        && !real.components().any(git)
-        && !in_repository(folder, &real)
-        && !shared(&real)
+    kept(&real) && kept(&name) && !shared(&real)
+}
+
+/// Where the last name of `path` is: `path` resolved, but for a link at its
+/// end, which is not followed.
+fn named_at(path: &Path) -> Option<PathBuf> {
+    let path: PathBuf = path.components().collect();
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => Some(resolved(folder)?.join(name)),
+        // It ends in `..`, or is the root: no name of its own.
+        _ => resolved(&path),
+    }
 }
 
 /// True when `real`, or a folder above it up to `folder`, is a repository's
@@ -252,9 +261,11 @@ mod tests {
 
     const E: AutoAllow = AutoAllow::Edits;
 
-    /// As `super::allows`, for a call the agent gave no list for before.
+    /// As `super::allows`, for a call the agent gave no list for before, with
+    /// `folder` resolved as the worker does when the agent starts.
     fn allows(level: AutoAllow, params: &Value, folder: Option<&Path>) -> bool {
-        super::allows(level, params, folder, &Named::default())
+        let folder = folder.and_then(|folder| fs::canonicalize(folder).ok());
+        super::allows(level, params, folder.as_deref(), &Named::default())
     }
 
     /// The chat's folder `proj`, with `a.txt` and `sub`, and `proj-other` beside it.
@@ -266,7 +277,9 @@ mod tests {
 
     fn disk() -> Disk {
         let root = tempfile::tempdir().unwrap();
-        let (proj, other) = (root.path().join("proj"), root.path().join("proj-other"));
+        // Resolved, as the worker gives the folder: a temporary folder can be behind a link.
+        let at = fs::canonicalize(root.path()).unwrap();
+        let (proj, other) = (at.join("proj"), at.join("proj-other"));
         fs::create_dir_all(proj.join("sub")).unwrap();
         fs::create_dir(&other).unwrap();
         fs::write(proj.join("a.txt"), "").unwrap();
@@ -540,6 +553,61 @@ mod tests {
         symlink(d.proj.join("sub/.git/hooks"), &hooks).unwrap();
         let hook = hooks.join("pre-commit");
         assert!(!allows(E, &ask("edit", &[&hook]), Some(&hooks)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_outside_the_folder_gets_a_card_whatever_it_leads_to() {
+        use std::os::unix::fs::symlink;
+        let d = disk();
+        // A delete or a move acts on the name, not on what it leads to.
+        let link = d.other.join("link");
+        symlink(d.proj.join("a.txt"), &link).unwrap();
+        for kind in ["edit", "delete", "move"] {
+            assert!(!allows(E, &ask(kind, &[&link]), Some(&d.proj)), "{kind}");
+        }
+        // A folder link named itself, and a name reached out of the folder and back.
+        symlink(d.proj.join("sub"), d.other.join("sub")).unwrap();
+        symlink("../proj-other", d.proj.join("out")).unwrap();
+        // A name in a kept-back place, reached by a link and leading out of it.
+        fs::create_dir_all(d.proj.join(".git/hooks")).unwrap();
+        symlink(d.proj.join(".git/hooks"), d.proj.join("hooks")).unwrap();
+        symlink(d.proj.join("a.txt"), d.proj.join(".git/hooks/pre-commit")).unwrap();
+        git_dir(&d.proj.join("store"));
+        symlink(d.proj.join("a.txt"), d.proj.join("store/hooks/pre-commit")).unwrap();
+        for path in [
+            "proj-other/link/",
+            "proj-other/sub",
+            "proj/out/link",
+            "proj/hooks/pre-commit",
+            "proj/store/hooks/pre-commit",
+        ] {
+            assert!(!d.edits(path), "{path}");
+        }
+        // A name in the folder is in it, through a folder link from outside too.
+        symlink("a.txt", d.proj.join("b.txt")).unwrap();
+        symlink("sub", d.proj.join("in")).unwrap();
+        for path in [
+            "proj-other/sub/new.txt",
+            "proj/b.txt",
+            "proj/in",
+            "proj/sub/new/b.txt",
+        ] {
+            assert!(d.edits(path), "{path}");
+        }
+    }
+
+    /// The folder is taken as given: resolving it again at each request would
+    /// follow a link put in its place after the agent started.
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_is_not_resolved_again() {
+        use std::os::unix::fs::symlink;
+        let d = disk();
+        fs::rename(&d.proj, d.root.path().join("moved")).unwrap();
+        symlink(&d.other, &d.proj).unwrap();
+        let asks = ask("edit", &[&d.proj.join("a.txt")]);
+        assert!(!super::allows(E, &asks, Some(&d.proj), &Named::default()));
     }
 
     #[test]
