@@ -27,7 +27,7 @@ pub async fn handle_commit_transaction(
     state: &AppState,
     req: CommitTxReq,
 ) -> Result<CommitTxResp, String> {
-    let taken = match state.transactions.take(&req.transaction_id).await {
+    let taken = match state.transactions.take_tx(&req.transaction_id).await {
         Ok(t) => t,
         Err(e) => {
             state.log.warn(

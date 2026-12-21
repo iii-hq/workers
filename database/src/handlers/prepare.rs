@@ -121,7 +121,7 @@ mod tests {
         .unwrap();
         let id = &resp.handle.id;
         assert_eq!(id.len(), 36); // UUID
-        assert!(st.handles.contains(id).await);
+        assert!(st.handles.has_handle(id).await);
     }
 
     #[tokio::test(flavor = "multi_thread")]

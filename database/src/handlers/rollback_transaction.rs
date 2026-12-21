@@ -26,7 +26,7 @@ pub async fn handle_rollback_transaction(
     state: &AppState,
     req: RollbackTxReq,
 ) -> Result<RollbackTxResp, String> {
-    let taken = match state.transactions.take(&req.transaction_id).await {
+    let taken = match state.transactions.take_tx(&req.transaction_id).await {
         Ok(t) => t,
         Err(e) => {
             state.log.warn(

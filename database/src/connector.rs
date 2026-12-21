@@ -155,17 +155,17 @@ impl Material {
         Self::resolve(db, |_| None)
     }
 
-    fn get(&self, field: &str) -> Option<&Resolved> {
+    fn resolved(&self, field: &str) -> Option<&Resolved> {
         self.values.get(field)
     }
 
     fn value(&self, field: &str) -> Option<&str> {
-        self.get(field).map(|r| r.value.expose())
+        self.resolved(field).map(|r| r.value.expose())
     }
 
     /// PEM material from inline text, a resolved reference, or a file path.
     fn pem(&self, field: &str) -> Result<Option<Vec<u8>>, ConnectError> {
-        let Some(resolved) = self.get(field) else {
+        let Some(resolved) = self.resolved(field) else {
             return Ok(None);
         };
         let text = resolved.value.expose();
@@ -580,7 +580,7 @@ fn start_tunnel(
     let (target_host, target_port) = db.server_endpoint().ok_or_else(|| {
         ConnectError::new(Stage::Config, "`ssh` needs the database host and port")
     })?;
-    let private_key = match material.get("ssh.private_key") {
+    let private_key = match material.resolved("ssh.private_key") {
         None => None,
         Some(resolved) => {
             let text = resolved.value.expose();
