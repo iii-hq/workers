@@ -145,7 +145,8 @@ people may be signed in there, one to the Codex CLI and one to this provider
   person from then on; whoever signs in to the provider later, in the console,
   takes it back. `default.signed-in.json`, beside `accounts.json`, has when. If
   the disk doesn't take it, this worker knows it and writes it as soon as it
-  can; one that ends before that forgets who signed in last.
+  can, but not over a later one; one that ends before that forgets who signed in
+  last. The workers of every engine here write these notes under `notes.lock`.
 - Where that person has signed out, it is the other one. Signing out of the
   provider is the exception, as ever: while it is the provider's person,
   nobody is signed in then.
