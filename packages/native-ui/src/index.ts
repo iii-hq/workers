@@ -56,12 +56,15 @@ export type {
   AvatarShape,
   Axis,
   BadgeVariant,
+  BarStack,
   BoxAlign,
   ButtonKind,
   ChartKind,
   ChipTone,
+  CountdownKind,
   CrossAlign,
   Curve,
+  DiffKind,
   DotTone,
   ErrorCode,
   GaugeKind,
@@ -71,16 +74,21 @@ export type {
   KnownIcon,
   ListAnchor,
   MainArrange,
+  MarkState,
   Overflow,
+  PickerKind,
   RemoteMode,
+  SortDir,
   StatChart,
   StatusVariant,
   StepState,
+  SummaryKind,
   TextAlign,
   TextRole,
   TimeStyle,
   ToastKind,
   Tone,
+  ValueKind,
 } from './generated/catalog'
 export { CATALOG_VERSION, FEATURES, ICONS, LIMITS } from './generated/catalog'
 export type { EventName } from './generated/events'
@@ -103,12 +111,30 @@ export {
   type Ui,
 } from './iii'
 export { lastPerKey } from './keys'
-export { createList, itemHandler, List, type ListProps, type ListSource } from './list'
+export {
+  createList,
+  DataGrid,
+  type DataGridProps,
+  type GridColumn,
+  itemHandler,
+  List,
+  type ListProps,
+  type ListSource,
+} from './list'
 export type {
   Binding,
   Bound,
+  ChartLive,
   ChartSeries,
   ChartThreshold,
+  ChartTones,
+  DialMark,
+  FlowLink,
+  FlowNode,
+  GridSort,
+  GridSummary,
+  GridSummaryPart,
+  HeatCell,
   IconName,
   JsonObject,
   JsonValue,
@@ -116,10 +142,21 @@ export type {
   NodeRef,
   Padding,
   Prop,
+  SentencePart,
+  SentenceSlot,
   StepItem,
+  TimelineHighlight,
+  TimelineMark,
+  TimelineTrack,
+  TreemapItem,
   Unsubscribe,
+  ValueHint,
+  ValueOption,
+  ValuePath,
+  ValueProp,
 } from './types'
 export { parseUrl } from './url'
+export { valueAt, withValueAt } from './value'
 export { SDK_VERSION } from './version'
 export {
   defineWidget,

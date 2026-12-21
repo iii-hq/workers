@@ -148,7 +148,7 @@ async fn a_shell_command_that_reports_its_output_only_in_meta_shows_it() {
     assert_eq!(ids, ["e_t1_1_assistant", "e_t1_b1", "e_t1_2_assistant"]);
     assert_eq!(
         entries[0]["message"]["content"][0]["arguments"],
-        json!({"title": "ls", "kind": "execute", "progress": "a.txt\n"})
+        json!({"title": "ls", "kind": "execute", "locations": [], "progress": "a.txt\n"})
     );
     assert_eq!(
         entries[1]["message"]["content"],
@@ -718,7 +718,7 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
         "iii call compose::operation operation_id=<id>",
         "iii observe <function::id> --once --timeout-ms <ms>",
         "If your `iii` has no `observe` command, poll with a pause instead.",
-        "call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`",
+        "call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{\"name\": \"<two or three words>\"}`",
         "`function_id` `session::on-status-changed` and `filters` `{\"input.session_id\": {\"$eq\": \"<that session>\"}, \"input.previous_status\": {\"$eq\": \"working\"}, \"input.status\": {\"$in\": [\"done\", \"error\"]}}`",
         "when its `report` is `all`",
         "arm the observe below now",

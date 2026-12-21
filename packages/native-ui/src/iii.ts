@@ -29,6 +29,21 @@ export interface Env {
   locale: string
   /** The engine session is connected. */
   online: boolean
+  /**
+   * The device's time zone, an IANA name (`America/Sao_Paulo`): pass it to
+   * the worker to find what "today" or "Friday 09:00" is, never to write a
+   * time (the host does that). Catalogue 5: an older iii app does not send
+   * it, and this stays `UTC`.
+   */
+  timeZone: string
+  /**
+   * The box the app's pages are drawn in, in dp: the window less the host's
+   * own rail and bars. For a layout `windowClass` doesn't settle, as a third
+   * pane that only fits past some width. Catalogue 5: an older iii app does
+   * not send them, and they stay 0.
+   */
+  width: number
+  height: number
 }
 
 export interface CallOptions {
@@ -186,6 +201,9 @@ const ENV_DEFAULTS: Env = {
   theme: 'dark',
   locale: 'en-US',
   online: true,
+  timeZone: 'UTC',
+  width: 0,
+  height: 0,
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>

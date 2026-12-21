@@ -18,6 +18,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
+use crate::launch::TurnEnd;
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::options::{AgentOption, OptionValue};
@@ -92,7 +93,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation, such as `harness::observe`.
-- Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so arm the observe below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the wake.
+- Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{{"name": "<two or three words>"}}`, the name the person sees it by. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so arm the observe below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the wake.
 - To be woken when the turn of another session on iii's own harness ends (one you started with `harness::send`, say), call `harness::observe` before the send with `session_id` set to `$III_SESSION_ID`, `function_id` `session::on-status-changed` and `filters` `{{"input.session_id": {{"$eq": "<that session>"}}, "input.previous_status": {{"$eq": "working"}}, "input.status": {{"$in": ["done", "error"]}}}}`: that change is the end of its turn, success or error. Then read its reply with `iii call harness::status session_id=<that session> verbose=true`, field `result` (a failed turn's reason is in `result_error` and `failure`). It is final only when `status` there is `completed`, `failed` or `cancelled` and `expects_wake` is false; otherwise observe the same way again, then read it once more. When a read right after arming is final, remove that observer: `iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`.
 - Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
@@ -272,6 +273,20 @@ pub(crate) async fn run(
     // Nothing reads them from here: a steer or a card answer is turned down
     // at once, not once the report is out.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
+    if let Some(live) = live.as_mut() {
+        let end = match &result {
+            Ok(StopReason::Aborted) => TurnEnd::Stopped,
+            Ok(StopReason::Error) | Err(_) => TurnEnd::Failed,
+            Ok(_) => TurnEnd::Finished,
+        };
+        let mapper = &mut turn.mapper;
+        let writes = live
+            .subagents
+            .turn_over(end, &turn.req.turn_id, mapper)
+            .await;
+        turn.write(writes).await;
+        live.subagents.settled();
+    }
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
     // abort this one.
@@ -1607,6 +1622,20 @@ impl Turn {
                 .await;
             return None;
         }
+        let written = live.between.has_call(&update) || self.mapper.has_call_of(&update);
+        let mut writes = Vec::new();
+        let update = live.subagents.launched(
+            update,
+            (written, self.cancelling),
+            turn,
+            &mut self.mapper,
+            &mut writes,
+        );
+        let Some(update) = update.await else {
+            self.write(writes).await;
+            live.subagents.settled();
+            return None;
+        };
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("usage_update") => {
                 live.values.absorb_update(&update);

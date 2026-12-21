@@ -13,13 +13,16 @@ starts with, and **`iii-backend`**, a skill for building backends on iii. It ins
 
 ## How it installs
 
-- **`Default`** installs as `agents/default.md` in the project's agents folder. iii-directory has a built-in
-  `default` with the same iii agent text; a local file shadows the built-in one, so the kit's copy is the one every
-  session uses, and `iii-minimal` and every profile that `extends: default` build on it.
-- **`iii-backend`** is one Claude Code skill folder under [`skills/claude-code/`](skills/claude-code/) (`SKILL.md`,
-  frontmatter `name` equal to the folder). iii-directory installs it as an iii skill, and with its Claude Code
-  target also as a native Claude Code skill, `<Claude Code skills folder>/iii-backend/SKILL.md` (by default
-  `~/.claude/skills` on the engine's machine).
+iii-directory installs the kit by itself in every project that does not have it, and only writes files that are free:
+what is already there is kept. Removed, it stays removed until someone installs it again.
+
+- **`Default`** installs as `agents/default.md` in the project's agents folder. iii-directory builds its own built-in
+  `default` from this same file, for projects without the kit; the installed file shadows the built-in one, and
+  `iii-minimal` and every profile that `extends: default` build on it.
+- **`iii-backend`** is one skill folder under [`skills/claude-code/`](skills/claude-code/) (`SKILL.md`, frontmatter
+  `name` equal to the folder). iii-directory installs it as an iii skill, and copies it for the coding agents found on
+  the engine's machine: to `~/.claude/skills/iii-backend/` for Claude Code, and to `~/.agents/skills/iii-backend/` for
+  the others (Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi).
 
 ## Versions
 
