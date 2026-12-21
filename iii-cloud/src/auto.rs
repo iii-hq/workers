@@ -34,6 +34,8 @@ async fn own(ctx: &Arc<Ctx>, handoff_id: &str) -> Res<(Handoff, crate::check::Se
             "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page.",
         ));
     }
+    // The person paused it with a question: its powers wait until they say to go on.
+    crate::handoff::authorized(ctx, Some(&h.id))?;
     // Stopped by the person, or quiet for 30 minutes after it ended: its powers end with it.
     if h.agent.state == AgentPhase::Stopped || crate::handoff::retired(ctx, &h) {
         return Err(CloudError::new(
@@ -124,7 +126,7 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
             format!("{manifest} can't be read, so no name can be checked against it."),
         )
     })?;
-    let uses = m.variable_uses().0;
+    let uses = m.reads();
     // Unreadable cloud: nothing is known to be unset, so nothing is written.
     let stored = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
         .await
@@ -140,12 +142,17 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
         .into_iter()
         .map(|(k, _)| k)
         .collect();
+    // The env files the compose file names (an uncommitted one whose example gives its names): a value the
+    // person has there is theirs too.
+    let declared: Vec<String> = m.env_examples().into_iter().map(|e| e.file).collect();
+    local.extend(crate::values::names_in(&sel.workspace, &declared));
     if let Some(checkout) = checkout {
         local.extend(
             crate::values::fill_here(&checkout, &manifest, &sel.env, &names)
                 .into_iter()
                 .map(|(k, _, _)| k),
         );
+        local.extend(crate::values::names_in(&checkout, &declared));
     }
     for (i, item) in request.items.iter().enumerate() {
         let name = item.name.as_str();
@@ -195,21 +202,28 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
                 format!("{why} Filled before it: {}.", done.join(", ")),
             )
         };
-        // Read again right before the write: the person may have made the environment production,
-        // or set the name, since the checks above.
+        // Read again right before the write: the person may have stopped or paused the hand-off,
+        // made the environment production, or set the name, since the checks above.
         // ponytail: a change landing between these reads and the PUT still loses; iii cloud has no
         // conditional write, so the window is the one round trip.
-        let env_now = crate::status::refresh_environment(ctx, &sel)
-            .await
-            .ok_or_else(unreadable)?;
-        if env_now.production {
-            return Err(stop(
-                format!(
-                    "{} is production now: nothing more was filled.",
-                    sel.env.name
-                ),
-                &filled,
-            ));
+        match own(ctx, &request.handoff_id).await {
+            Ok(_) => {}
+            Err(e) if e.code == "PRODUCTION_IS_THE_PERSONS" => {
+                return Err(stop(
+                    format!(
+                        "{} is production now: nothing more was filled.",
+                        sel.env.name
+                    ),
+                    &filled,
+                ));
+            }
+            Err(e) if e.code == "CLOUD_UNREADABLE" => return Err(unreadable()),
+            Err(e) => {
+                return Err(stop(
+                    format!("{} Nothing more was filled.", e.message),
+                    &filled,
+                ));
+            }
         }
         let now = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
             .await

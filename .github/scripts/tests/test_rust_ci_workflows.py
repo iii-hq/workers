@@ -6,6 +6,8 @@ import tomllib
 
 import yaml
 
+import deployment_targets
+
 
 GITHUB = Path(__file__).parents[2]
 REPOSITORY = GITHUB.parent
@@ -184,6 +186,34 @@ def test_runner_pool_contract_is_documented() -> None:
     assert "the trusted `main` push build\nthe stack on `ubuntu-latest`" in runner_docs
     assert "Integration and Playwright jobs verify\nthat bundle and run in parallel" in runner_docs
     assert "17m42 p95 against the 10-minute target" in runner_docs
+
+
+def test_interface_smoke_builds_voice_in_the_release_glibc_image() -> None:
+    # Voice's smoke builds its release archive, whose glibc check refuses a
+    # binary built on a runner image newer than the release's build image.
+    job = workflow("ci.yml")["jobs"]["interface-smoke"]
+    assert job["container"] == (
+        f"${{{{ matrix.worker == 'voice' && '{deployment_targets.GLIBC_BUILD_IMAGE}' || '' }}}}"
+    )
+    # The container's default shell is sh; the steps are written for bash.
+    assert job["defaults"]["run"]["shell"] == "bash"
+    steps = job["steps"]
+    # The bare image gets git before the checkout, or the checkout is no repository.
+    prepare, checkout = steps[:2]
+    assert prepare["name"] == "Prepare the Voice build container"
+    assert prepare["if"] == "matrix.worker == 'voice'"
+    for tool in ("sudo", "git", "python3", "jq", "build-essential", "safe.directory"):
+        assert tool in prepare["run"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    # The runner's tool-cache Python does not run in the container: use the image's.
+    assert "python3-yaml" in prepare["run"]
+    setup_python = next(step for step in steps if step.get("uses", "").startswith("actions/setup-python@"))
+    assert setup_python["if"] == "matrix.worker != 'voice'"
+    # The rust job's cache holds build scripts linked against the runner's glibc.
+    cache = next(step for step in steps if step.get("uses") == RUST_CACHE_ACTION)
+    assert "matrix.worker != 'voice'" in cache["if"]
+    build = named_step(steps, "Build Voice release archive")["run"]
+    assert "sh voice/scripts/verify-linux-build.sh" in build
 
 
 def test_interface_smoke_bounds_each_engine_readiness_probe() -> None:

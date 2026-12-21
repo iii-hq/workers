@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker finds the agent's session by it and publishes what the agent is doing as status.agent.",
+  "description": "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. Agents never call it.",
   "function_id": "iii-cloud::handoff",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -21,6 +21,92 @@
             "type": "string"
           }
         ]
+      },
+      "ChatContext": {
+        "additionalProperties": false,
+        "description": "Where the person is when they talk to the agent: references the worker resolves from its own records, never a value (a secret is named, with whether it is set). Another environment's ids are dropped.",
+        "properties": {
+          "check_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deployment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "excerpt": {
+            "description": "Logs: the lines the person selected. At most 20 go into the message, cut and redacted; never stored.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Settings: the setting. Secrets & variables: the name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "place": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ChatPlace"
+              }
+            ],
+            "default": "overview"
+          },
+          "problem_id": {
+            "description": "A problem of that check (`Problem.id`), or `local_run`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "description": "A stage of the check's local run (`install` … `healthcheck`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker": {
+            "description": "Logs: the worker the lines are of, and the window.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ChatPlace": {
+        "description": "The place of the page the person talks from.",
+        "enum": [
+          "overview",
+          "check",
+          "deployment",
+          "logs",
+          "settings",
+          "secrets"
+        ],
+        "type": "string"
       },
       "HandoffKind": {
         "oneOf": [
@@ -45,6 +131,39 @@
               "auto"
             ],
             "type": "string"
+          },
+          {
+            "description": "The person asks about the environment (`intent` ask or investigate): the agent explains and changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Intent": {
+        "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
+        "oneOf": [
+          {
+            "description": "Explain from what is known: read nothing new, change nothing.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Read the code, the logs and the evidence; change nothing, run nothing with side effects.",
+            "enum": [
+              "investigate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.",
+            "enum": [
+              "fix"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -67,6 +186,18 @@
           "null"
         ]
       },
+      "context": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ChatContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Where the person is on the page: the worker resolves it into the agent's context line."
+      },
       "deployment_id": {
         "default": null,
         "description": "For `deploy_fix`: the deployment that failed.",
@@ -82,6 +213,18 @@
           "boolean",
           "null"
         ]
+      },
+      "intent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Intent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "For `ask`: `ask` (explain, the default) or `investigate` (read the code, logs and evidence). The worker classifies `text` when absent; any other kind is a fix."
       },
       "kind": {
         "$ref": "#/definitions/HandoffKind"

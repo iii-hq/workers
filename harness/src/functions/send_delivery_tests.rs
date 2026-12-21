@@ -1655,7 +1655,7 @@ async fn a_send_settles_its_reservation_by_how_it_ended() {
     use crate::clients::router::{ChatError, ChatOutcome};
     use crate::types::event::{ErrorKind, Usage};
     let stack = Stack::new().await;
-    let ledger = tokens_ledger("wf:r1", 100);
+    let ledger = tokens_ledger("wf:r1", 200);
     let turn = ledger_turn(&stack, "a", None, &ledger).await;
     let hold = || async {
         let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 50, 10).await.unwrap()
@@ -1672,26 +1672,27 @@ async fn a_send_settles_its_reservation_by_how_it_ended() {
             .tokens;
         (tokens.used, tokens.reserved)
     };
-    let outcome = |ok: bool, usage: Usage, retried_usage: Option<Usage>| {
-        let mut message = crate::types::message::empty_assistant("anthropic", "m");
-        message.usage = Some(usage);
-        ChatOutcome {
-            generation_id: None,
-            message,
-            ok,
-            stop_reason: None,
-            error: (!ok).then(|| ChatError {
-                code: None,
-                message: "signed out".into(),
-                detail: None,
-                kind: Some(ErrorKind::AuthExpired),
-                retryable: None,
-                error_details: None,
-            }),
-            streamed: false,
-            retried_usage,
-        }
-    };
+    let outcome =
+        |ok: bool, (kind, code): (ErrorKind, &str), usage: Usage, retried_usage: Option<Usage>| {
+            let mut message = crate::types::message::empty_assistant("anthropic", "m");
+            message.usage = Some(usage);
+            ChatOutcome {
+                generation_id: None,
+                message,
+                ok,
+                stop_reason: None,
+                error: (!ok).then(|| ChatError {
+                    code: Some(code.to_string()),
+                    message: "signed out".into(),
+                    detail: None,
+                    kind: Some(kind),
+                    retryable: None,
+                    error_details: None,
+                }),
+                streamed: false,
+                retried_usage,
+            }
+        };
     let counts = |input, output| Usage {
         input,
         output,
@@ -1699,22 +1700,54 @@ async fn a_send_settles_its_reservation_by_how_it_ended() {
     };
 
     // A lone sign-in refusal with Anthropic's empty usage spent nothing.
-    let refused = outcome(false, Usage::default(), None);
+    let refused = outcome(
+        false,
+        (ErrorKind::AuthExpired, "router/provider_auth_expired"),
+        Usage::default(),
+        None,
+    );
     settle_send(&stack.deps, &hold().await, &refused)
         .await
         .unwrap();
     assert_eq!(charged().await, (0, 0));
 
+    // So did a request refused as invalid before any frame (a native JSON
+    // schema the provider will not take), which the turn asks again.
+    let invalid = outcome(
+        false,
+        (ErrorKind::Permanent, "router/provider_rejected"),
+        Usage::default(),
+        None,
+    );
+    settle_send(&stack.deps, &hold().await, &invalid)
+        .await
+        .unwrap();
+    assert_eq!(charged().await, (0, 0));
+
+    // The router's stream time limit is permanent too, but the provider may
+    // have run the request: it is charged its reservation.
+    let timed_out = outcome(
+        false,
+        (ErrorKind::Permanent, "router/stream_timeout"),
+        Usage::default(),
+        None,
+    );
+    settle_send(&stack.deps, &hold().await, &timed_out)
+        .await
+        .unwrap();
+    assert_eq!(charged().await, (60, 0), "the whole reservation");
+
     // 25 for the final attempt, 20 for the one the router retried.
     let done = outcome(
         true,
+        (ErrorKind::Permanent, ""),
         counts(Some(20), Some(5)),
         Some(counts(Some(20), None)),
     );
     settle_send(&stack.deps, &hold().await, &done)
         .await
         .unwrap();
-    assert_eq!(charged().await, (45, 0));
+    assert_eq!(charged().await, (105, 0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

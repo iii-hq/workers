@@ -671,7 +671,7 @@ fn crawl_response() -> Value {
                 },
             },
             "robots_skipped": {"type": "array", "items": {"type": "string"}, "description": "URLs skipped because of robots.txt, never fetched (the first 100, each cut to 500 bytes); present when any was skipped"},
-            "warnings": {"type": "array", "items": {"type": "string"}, "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists"},
+            "warnings": {"type": "array", "items": {"type": "string"}, "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists, or when a page's links could not be read because its HTML was not parsed"},
         },
     })
 }

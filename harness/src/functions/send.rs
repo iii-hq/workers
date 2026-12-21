@@ -1454,23 +1454,42 @@ pub struct UnqueueResponse {
     pub removed: bool,
 }
 
+/// A drain can append a row and fail to delete it. Hold its guard while
+/// checking the transcript and through the edit or withdrawal. If the
+/// session worker cannot answer, leave the row and its receipt untouched.
+async fn claim_parked(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>, HarnessError> {
+    let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+    let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
+        return Ok(None);
+    };
+    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? else {
+        return Ok(None);
+    };
+    let session = deps.session().await;
+    if session.entry(session_id, entry_id).await?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some((row, guard)))
+}
+
 /// Remove a still-parked message from a session's mid-turn queue so a client
 /// can pull it back (the console's "press ↑ to edit"). Best-effort: a row that
 /// already drained into the turn is simply `removed: false`. The queue is
 /// keyed by an internal row id, so match on the client-visible `entry_id` and
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(row) = rows.into_iter().find(|r| r.entry_id == req.entry_id) else {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+    else {
         return Ok(UnqueueResponse { removed: false });
     };
-    // Claimed, not blindly deleted: a drain that listed this row may be
-    // delivering it right now, and then the console must hear `false` (it
-    // went to the agent) rather than `true` while the original goes out.
-    let removed = crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await?;
-    Ok(UnqueueResponse { removed })
+    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    Ok(UnqueueResponse { removed: true })
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1505,32 +1524,23 @@ pub async fn edit_queued(
             "/compact cannot replace a queued message; send it on its own".into(),
         ));
     }
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(mut row) = rows
-        .into_iter()
-        .find(|r| r.session_id == req.session_id && r.entry_id == req.entry_id)
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((mut row, guard)) =
+        claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(EditQueuedResponse { updated: false });
     };
-    let message = normalize_message(req.message)?;
-    let original = row.clone();
-    row.message = message;
-    // Same `id` → same state key → overwrite in place (position preserved),
-    // and only while the row is still parked as read: a row a drain already
-    // delivered is never written back to go out a second time.
-    if !crate::state::swap_queued(&deps.iii, &original, Some(&row), cfg.session_timeout_ms).await? {
-        return Ok(EditQueuedResponse { updated: false });
-    }
+    let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,
         &req.session_id,
         &row.entry_id,
-        &original.message,
+        &original,
         &row.message,
     )
     .await;
+    drop(guard);
     deps.events
         .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
         .await;
@@ -2989,6 +2999,9 @@ pub(crate) async fn seed_new(
         exchange_finished: false,
         continues: false,
         owes_completion: false,
+        reseed_queue_id: prior
+            .filter(|r| r.continues)
+            .and_then(|r| r.reseed_queue_id.clone()),
         took_wakes: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
@@ -3021,6 +3034,7 @@ pub(crate) async fn seed_new(
         transient_resumes: 0,
         transient_resumes_total: 0,
         length_cuts: 0,
+        native_json_refused: false,
         ask_step: None,
         ask_seen_step: None,
         kept_reply: None,
@@ -4024,6 +4038,7 @@ mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -4056,6 +4071,7 @@ mod tests {
             transient_resumes: 0,
             transient_resumes_total: 0,
             length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

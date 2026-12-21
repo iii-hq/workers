@@ -15,7 +15,8 @@ use llm_router::types::router::{
 
 pub const STREAM_ID: &str = "provider::anthropic::stream";
 pub const STREAM_DESC: &str = "Stream an Anthropic chat completion: resolve credentials, call the \
-     upstream Messages API, and relay AssistantMessageEvent frames to writer_ref.";
+     upstream Messages API (a response_format schema as structured outputs), and relay \
+     AssistantMessageEvent frames to writer_ref.";
 
 pub const ABORT_ID: &str = "provider::anthropic::abort";
 pub const ABORT_DESC: &str = "Cancel the in-flight upstream stream for a request_id \
@@ -29,7 +30,7 @@ pub const ON_ROUTER_READY_ID: &str = "provider::anthropic::on_router_ready";
 pub const ON_ROUTER_READY_DESC: &str = "Internal: re-declares this provider and refreshes its catalog on every router::on-ready event.";
 
 pub const COUNT_TOKENS_ID: &str = "provider::anthropic::count_tokens";
-pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, system_prompt?, tools?, messages} via the upstream \
+pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} via the upstream \
      count_tokens metering endpoint; never runs the model and costs nothing.";
 
 /// One function's complete agent-facing wire surface: id, registration

@@ -10,12 +10,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Sign in to an agent, and out of it, from the app.** The rows of
   `acp-client::agents::list` carry `can_sign_in` and `can_sign_out`, and the
   internal functions `acp-client::sign_in::start`, `::choose`, `::status`,
-  `::cancel` and `acp-client::sign_out` run the agent's own sign-in, through
-  a link with its code or the agent's browser page, and its sign-out. Both
-  end in a probe. A chat's kept agent process from before a sign-in or
-  sign-out is replaced at the next message. What a signed-out agent's row and
-  chat say points to Settings › Harnesses when the sign-in can run there. See
-  "Signing in and out from the app" in the README.
+  `::input`, `::cancel` and `acp-client::sign_out` run the agent's own
+  sign-in, through a link with its code, the agent's browser page, or on
+  Linux and macOS the agent's own sign-in command in a terminal that the app
+  shows, and its sign-out. Both end in a probe. A chat's kept agent process
+  from before a sign-in or sign-out is replaced at the next message. What a
+  signed-out agent's row and chat say points to Settings › Harnesses when the
+  sign-in can run there. See "Signing in and out from the app" in the README.
 - **ACP version 2 for the built-in Codex.** The worker offers version 2 to
   the `codex` built-in and speaks version 1 with every other agent and with
   your own entries. An adapter that refuses version 2 is started again on
@@ -56,6 +57,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A
   failed or slow delete does not change the probe's result.
+- **A mode and options per chat.** Each agent registers the internal
+  functions `acp-<key>::harness::options::get`, `::set`, `::reset` and
+  `::on-changed`, which keep the agent's mode and its other options for one
+  chat, in state scope `acp_client_options`. A turn sets the chat's values,
+  else the entry's `mode`. A mode picked in a chat wins over `auto_allow`
+  there: its permission requests show as cards, and between turns they are
+  answered `cancelled` with a notice line. `harness::release` empties the
+  chat's options and tells the windows, and a message sent into a running
+  Codex turn after a change of them waits for the next turn. See "Options in
+  a chat" in the README.
 
 ### Removed
 
@@ -74,6 +85,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **A mode the agent left by itself stays left.** When an agent changes its
+  mode on its own, the next message no longer sets the entry's `mode` again.
+  One chat's mode no longer becomes the mode every other chat of the agent
+  shows. A permission request between turns that is answered `cancelled`
+  gets a notice line in the chat. The notice of a declined request in a turn
+  no longer points to the acp-client settings for the mode.
 - **Effort from a `thinking` option.** An agent with no option of category
   `thought_level` gets its effort from a select of category `thinking`, as
   Mistral Vibe sends it, when that select offers an effort level other than

@@ -14,6 +14,7 @@
       "active_sessions",
       "allow_cookie_import",
       "allow_history_access",
+      "allowed_proxy_count",
       "allowed_schemes",
       "attach_enabled",
       "browser_running",
@@ -40,6 +41,12 @@
       },
       "allow_history_access": {
         "type": "boolean"
+      },
+      "allowed_proxy_count": {
+        "description": "How many proxies an incognito tab may be opened through (`allowed_proxies`); 0 = per-tab proxies are off.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
       },
       "allowed_schemes": {
         "type": "array",

@@ -42,14 +42,22 @@ fn supported_efforts(model: &str) -> &'static [&'static str] {
     if id.contains("chat") {
         return &[];
     }
-    // gpt-5-pro / gpt-5.x-pro: high only.
+    // gpt-5.2-pro documents medium, high and xhigh (api/docs/models/gpt-5.2-pro).
+    if id.starts_with("gpt-5.2-pro") {
+        return &["medium", "high", "xhigh"];
+    }
+    // Other gpt-5-pro / gpt-5.x-pro: high only.
     if id.contains("pro") {
         return &["high"];
     }
-    // gpt-6 family (api/docs/models/gpt-6-*): 6 Sol and 6 Luna take `none`;
-    // 6.1 Sol, 6.2 Sol and Astra 400 on it. Unknown gpt-6 ids stay on the safe side.
+    // gpt-6 family (api/docs/models/gpt-6-*): 6 Sol, 6 Luna and 6.1 Terra take
+    // `none`; 6.1 Sol, 6.2 Sol and Astra 400 on it. Unknown gpt-6 ids stay on
+    // the safe side.
     if id.starts_with("gpt-6") {
-        return if id.starts_with("gpt-6-sol") || id.starts_with("gpt-6-luna") {
+        return if id.starts_with("gpt-6-sol")
+            || id.starts_with("gpt-6-luna")
+            || id.starts_with("gpt-6.1-terra")
+        {
             &["none", "low", "medium", "high", "xhigh"]
         } else {
             &["low", "medium", "high", "xhigh"]
@@ -163,6 +171,9 @@ mod tests {
             Some("xhigh")
         );
         assert!(can_disable("gpt-6-sol"));
+        // GPT-6.1 Terra lists `none` among its efforts on its model page.
+        assert!(can_disable("gpt-6.1-terra"));
+        assert!(!can_disable("gpt-6.3-astra"));
         assert!(!can_disable("gpt-6.1-sol"));
         // GPT-6.2 Sol rejects `none`; its migration guide moves `minimal` to `low`.
         assert!(!can_disable("gpt-6.2-sol"));
@@ -175,6 +186,20 @@ mod tests {
             Some("low")
         );
         assert!(!can_disable("o3"));
+        // GPT-5.2 Pro takes medium, high and xhigh; other pro ids high only.
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Xhigh), "gpt-5.2-pro"),
+            Some("xhigh")
+        );
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Low), "gpt-5.2-pro"),
+            Some("medium")
+        );
+        assert!(!can_disable("gpt-5.2-pro"));
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Xhigh), "gpt-5.4-pro"),
+            Some("high")
+        );
     }
 
     #[test]

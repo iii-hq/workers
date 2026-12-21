@@ -83,6 +83,7 @@ pub enum BucketConfig {
     Gcs(GcsBucketConfig),
     R2(R2BucketConfig),
     Local(LocalBucketConfig),
+    Worker(WorkerBucketConfig),
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -262,6 +263,45 @@ pub struct LocalBucketConfig {
     pub read_only: bool,
 }
 
+/// A bucket served by another worker: every object call is forwarded to its
+/// `<worker>::storage::*` functions (see `crate::backend::worker`). It holds
+/// no credentials; the serving worker keeps its own.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct WorkerBucketConfig {
+    /// The worker that serves the bucket: storage calls
+    /// `<worker>::storage::putObject` and the rest of the provider contract.
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"))]
+    pub worker: String,
+    /// The provider-side bucket, sent as `bucket` in every call (default:
+    /// the worker-facing name). What it means is up to the serving worker.
+    pub bucket: Option<String>,
+    /// How long one forwarded call may take, in milliseconds (default
+    /// 25000, 1000 to 600000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1000, max = 600000))]
+    pub timeout_ms: Option<u64>,
+    /// How clients draw the bucket (UI only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<BucketDisplay>,
+    /// Refuse every write through storage (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+/// Bounds of a worker bucket's `timeout_ms`.
+pub const WORKER_TIMEOUT_MS_RANGE: std::ops::RangeInclusive<u64> = 1_000..=600_000;
+
+/// A worker name a function id can start with: letters, digits, `-`, `_`
+/// and `.`, at most 128, starting with a letter or digit.
+pub fn valid_worker_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// How clients draw a bucket. Never read by the worker itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct BucketDisplay {
@@ -353,6 +393,14 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "read_only",
         ],
         "local" => &["provider", "bucket", "display", "read_only"],
+        "worker" => &[
+            "provider",
+            "worker",
+            "bucket",
+            "timeout_ms",
+            "display",
+            "read_only",
+        ],
         _ => return None,
     })
 }
@@ -406,13 +454,14 @@ pub fn unknown_entry_keys(entry: &Value) -> Vec<String> {
 }
 
 impl BucketConfig {
-    /// `s3` | `r2` | `gcs` | `local`.
+    /// `s3` | `r2` | `gcs` | `local` | `worker`.
     pub fn provider(&self) -> &'static str {
         match self {
             Self::S3(_) => "s3",
             Self::Gcs(_) => "gcs",
             Self::R2(_) => "r2",
             Self::Local(_) => "local",
+            Self::Worker(_) => "worker",
         }
     }
 
@@ -423,6 +472,7 @@ impl BucketConfig {
             Self::Gcs(v) => v.bucket.as_deref(),
             Self::R2(v) => v.bucket.as_deref(),
             Self::Local(v) => v.bucket.as_deref(),
+            Self::Worker(v) => v.bucket.as_deref(),
         };
         explicit
             .filter(|value| !value.is_empty())
@@ -437,6 +487,7 @@ impl BucketConfig {
             Self::Gcs(v) => v.read_only,
             Self::R2(v) => v.read_only,
             Self::Local(v) => v.read_only,
+            Self::Worker(v) => v.read_only,
         }
     }
 
@@ -446,6 +497,7 @@ impl BucketConfig {
             Self::Gcs(v) => v.display.as_ref(),
             Self::R2(v) => v.display.as_ref(),
             Self::Local(v) => v.display.as_ref(),
+            Self::Worker(v) => v.display.as_ref(),
         }
     }
 
@@ -454,7 +506,7 @@ impl BucketConfig {
             Self::S3(v) => v.endpoint_url.as_deref(),
             Self::Gcs(v) => v.endpoint_url.as_deref(),
             Self::R2(v) => v.endpoint_url.as_deref(),
-            Self::Local(_) => None,
+            Self::Local(_) | Self::Worker(_) => None,
         }
     }
 
@@ -478,7 +530,7 @@ impl BucketConfig {
                 ),
             ],
             Self::Gcs(v) => vec![("credentials_json", v.credentials_json.as_deref())],
-            Self::Local(_) => Vec::new(),
+            Self::Local(_) | Self::Worker(_) => Vec::new(),
         };
         fields
             .into_iter()
@@ -502,6 +554,22 @@ impl BucketConfig {
         {
             validate_bucket_name(underlying)
                 .map_err(|e| format!("bucket `{name}` local bucket `{underlying}`: {e}"))?;
+        }
+        if let Self::Worker(worker) = self {
+            if !valid_worker_name(&worker.worker) {
+                return Err(format!(
+                    "bucket `{name}`: `worker` must be a worker name (letters, digits, `-`, `_`, `.`; at most 128)"
+                ));
+            }
+            if let Some(timeout) = worker.timeout_ms
+                && !WORKER_TIMEOUT_MS_RANGE.contains(&timeout)
+            {
+                return Err(format!(
+                    "bucket `{name}`: `timeout_ms` must be between {} and {}",
+                    WORKER_TIMEOUT_MS_RANGE.start(),
+                    WORKER_TIMEOUT_MS_RANGE.end()
+                ));
+            }
         }
         for (field, value) in self.credential_fields() {
             if value.trim() == REDACTED {

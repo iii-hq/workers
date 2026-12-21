@@ -18,7 +18,7 @@ import {
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Bot, ChevronDown, ChevronRight, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
 import { agentNudge, checkBar, isFloating } from './agentView'
@@ -33,9 +33,10 @@ import {
   useFolderNote,
   useLaunch,
 } from './asked'
-import { CheckFound, type FoundFilter, filterFound } from './CheckFound'
+import { CheckFound, type FoundFilter, filterFound, filtering } from './CheckFound'
 import { CheckHead, PipeLine } from './CheckHead'
 import { ConfigImportDialog } from './ConfigImport'
+import { useChatPick } from './chatContext'
 import * as cl from './cloud'
 import { sameCommit } from './commits'
 import { servingOf } from './EnvOverview'
@@ -51,11 +52,11 @@ import {
   needsYou,
   valuesLine,
 } from './findings'
-import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
+import { askAgent, canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
 import { canOpenIde, inWorkspace, OpenInIde, workspaceDir } from './ide'
 import { type Mark, MarkIcon } from './marks'
-import { useNext } from './miniState'
+import { MiniState, useNext } from './miniState'
 import {
   activeSameKind,
   agentAsks,
@@ -113,13 +114,14 @@ import {
   typicalDeployMs,
   unsent,
   usablePr,
+  valueMessage,
   waitsFor,
   wayOf,
   workingOnIds,
 } from './model'
 import { Dot, ErrorPanel, Mono, Notice, PageAction, Spinner, useNow } from './parts'
 import type { Route } from './route'
-import type { AgentRun, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
+import type { AgentRun, ChatContext, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
 import { useValues, ValuesDialog } from './ValuesEditor'
 
@@ -203,7 +205,10 @@ export function fixedDeploy(s: Status, envId: string): Deploy | undefined {
     : s.deploys.find((d) => d.environment_id === envId && (isFailedDeploy(d) || planHeld(d)))
 }
 /** The agent is on the check's fixes (a ready or deploy-fix hand-off); stalled stays here. */
-const fixing = (s: Status) => agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'pull_request'
+const fixing = (s: Status) =>
+  agentOn(s) &&
+  (!s.agent?.intent || s.agent.intent === 'fix') &&
+  !['pull_request', 'ask'].includes(s.agent?.kind ?? s.handoff_brief?.kind ?? 'ready')
 const github = (s: Status, path: string) => `https://github.com/${s.project?.repository ?? ''}/${path}`
 
 /**
@@ -254,7 +259,7 @@ export const heldElsewhere = (d: Deploy) =>
 export function checkPayload(s: Status, manifest = appFile(s).path): CheckRequest {
   // Always named: a check with none stays on the newest check's file, so going back to the environment's own is an ask too.
   // `from_page`: the person asked for it here (the worker wakes a waiting agent only for such a check).
-  return { run: true, from_page: true, manifest }
+  return { expected_environment_id: s.project?.environment?.id, run: true, from_page: true, manifest }
 }
 
 /**
@@ -272,6 +277,28 @@ export function retryPayload(host: Host, s: Status): CheckRequest {
 /* ── Where the page is: the header ─────────────────────────────────── */
 
 /** The one polite live region of the check, mounted for the whole check: its outcome and the hand-off are said here. */
+/** The page publishes what is picked in it for the mini chat; a component, so it can sit after the early returns. */
+function ChatPick({ pick }: { pick: ChatContext }) {
+  useChatPick(pick)
+  return null
+}
+
+/**
+ * The failed local run's error when it is the agent's to fix: the worker says whose it is (`owner`, and `withheld`
+ * when the person's own open thing comes first). An older shape without it is told the way the run's stop is: the
+ * agent's unless it is Docker, a replaced run, or something the person's values explain.
+ */
+function agentRunError(s: Status, valuesMissing: boolean) {
+  const e = s.check?.run?.status === 'failed' ? s.check.run.error : null
+  const theirs =
+    !!e &&
+    e.code !== 'RUN_CANCELLED' &&
+    (e.owner
+      ? e.owner === 'agent' && !e.withheld
+      : !(e.code in DOCKER_HEAD) && !openProblems(s, true).some((x) => x.source === 'check_here') && !valuesMissing)
+  return theirs ? e : null
+}
+
 function Announcer() {
   return <LiveRegion announcement={useAnnouncement()} />
 }
@@ -1300,6 +1327,9 @@ export function CheckStage(props: CheckStageProps) {
   const seenRun = useRef<{ id: string; running: boolean; endedAt: number } | null>(null)
   const launching = launch?.kind === 'launching'
   const doneNext = useNext()
+  const { show: showMini } = useContext(MiniState)
+  // A value saved in iii cloud that the local run's .env did not get: said under the values, with the check's own words.
+  const [notSavedHere, setNotSavedHere] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [confirmFailed, setConfirmFailed] = useState(false)
   // The check the production name dialog was opened for: it deploys that one, only while it is still the ready one.
@@ -1344,7 +1374,7 @@ export function CheckStage(props: CheckStageProps) {
     // A check whose plan could not be read is partial: the agent starts on the next one that has a plan.
     if (c.plan.status === 'unavailable') return
     if (!auto || c.ready || c.handoff_id || agentOn(s) || askedAt(c.id) || hubOf(host).stopped(envId)) return
-    if (openProblems(s).some((x) => x.owner === 'agent'))
+    if (openProblems(s).some((x) => x.owner === 'agent') || agentRunError(s, !!needsYou(s, values.data).values.length))
       void handOff(host, s, 'ready', undefined, undefined, undefined, { auto: true })
   })
 
@@ -1473,18 +1503,9 @@ export function CheckStage(props: CheckStageProps) {
         id: null,
       })),
   ]
-  // A failed local run: the worker says whose it is (`owner`, and `withheld` when the person's own open thing comes
-  // first). An older shape without it is told the way the run's stop is: the agent's unless it is Docker, a replaced
-  // run, or something the person's values explain. The agent's is one more row for it.
+  // A failed local run that is the agent's is one more row for it.
   const runError = run?.status === 'failed' && !running ? run.error : null
-  const agentRun =
-    !!runError &&
-    runError.code !== 'RUN_CANCELLED' &&
-    (runError.owner
-      ? runError.owner === 'agent' && !runError.withheld
-      : !(runError.code in DOCKER_HEAD) &&
-        !openProblems(s, true).some((x) => x.source === 'check_here') &&
-        !missing.length)
+  const agentRun = !running && !!agentRunError(s, !!missing.length)
   // What the person owes first, said for a withheld failure.
   // (a blocking problem of the person's that the page hides, such as a database variable, is named by its own title)
   const hiddenOwn = s.check?.problems.find((p) => p.owner === 'person' && p.severity === 'block')
@@ -1522,10 +1543,13 @@ export function CheckStage(props: CheckStageProps) {
   // The check is of a source the person replaced: none of its lists, parts or numbers is the current state, so they
   // are folded under Details (closed) and the screen asks for a new check.
   const replaced = staleSource && !running
-  const ready = !!c?.ready && !running && !ofFailed && !staleSource
+  // A value reached iii cloud after this check (the values row, Secrets & variables): iii cloud's plan reads another
+  // set of names now, so Deploy waits for a new check (`check_values_changed`; the worker refuses `VALUES_CHANGED`).
+  const valuesChanged = !!c && !!s.check_values_changed && !running && !staleSource
+  const ready = !!c?.ready && !running && !ofFailed && !staleSource && !valuesChanged
   // Deploy needs only iii cloud's plan to accept the commit: the local run and what is checked here inform, and iii
   // cloud runs its own stages, keeping what is live when a deployment fails them.
-  const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource)
+  const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource && !valuesChanged)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
   // A deploy-fix agent stays engaged on its fix's passed check: its bar (working, asks, Stop) is still the truth.
   const engaged = fixing(s) && (!ready || !!failedDeploy || (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix')
@@ -1657,6 +1681,16 @@ export function CheckStage(props: CheckStageProps) {
         ],
       })
     }
+    if (valuesChanged) {
+      stops.push({
+        key: 'values',
+        variant: 'info',
+        headline: 'Values changed after this check',
+        detail: `${sha7(c.commit)} was checked before the values saved since, and iii cloud's plan reads them. Check again to deploy with them.`,
+        acts: [{ label: 'Check again', onClick: checkAgain }],
+        lock: 'Check again first.',
+      })
+    }
     if (staleSource && !running) {
       stops.push({
         key: 'source',
@@ -1752,6 +1786,7 @@ export function CheckStage(props: CheckStageProps) {
                     void handOff(host, s, 'ready', undefined, undefined, undefined, {
                       call: true,
                       problems: ['local_run'],
+                      ...(c ? { context: { place: 'check' as const, check_id: c.id, problem_id: 'local_run' } } : {}),
                     }),
                   // The worker continues the agent by itself within seconds of a page check's end: wait for that.
                   disabled: !canAsk || settling,
@@ -2471,7 +2506,7 @@ export function CheckStage(props: CheckStageProps) {
   // (The sign-in, the plan and the run have their own line; a replaced source has no lines, so its sign-in is here.)
   const notices = replaced
     ? stops.filter((x) => x.key === 'source' || x.key === 'signin')
-    : stops.filter((x) => ['source', 'held', 'busy', 'changed', 'moved', 'prblocked'].includes(x.key))
+    : stops.filter((x) => ['source', 'values', 'held', 'busy', 'changed', 'moved', 'prblocked'].includes(x.key))
 
   const configItem = warnings.find(configAction)
   // A warning's own actions: copy the config, skip it, undo the skip, open iii cloud.
@@ -2507,6 +2542,15 @@ export function CheckStage(props: CheckStageProps) {
     const at = i ? location(i.file, i.line, i.target) : null
     return at ? { where: at, mono: true } : { where: fallback }
   }
+  const resolved = f.agent.filter((i) => i.fixed)
+  const verified = ready && run?.status === 'passed' && run.commit === c?.commit
+  const passedBefore = s.checks?.some(
+    (x) =>
+      x.ready &&
+      x.environment_id === envId &&
+      x.manifest === c?.manifest &&
+      x.handoff_id === s.handoff_brief?.handoff_id,
+  )
   const found: Found[] = []
   if (!replaced) {
     for (const g of groupSame(needItems))
@@ -2558,6 +2602,7 @@ export function CheckStage(props: CheckStageProps) {
       const stage = run1 ? 'run' : it ? stageOf(it) : l.key.startsWith('override:') ? 'plan' : null
       const blocks = lineLocks(l)
       const mine = covered(l)
+      const reopened = passedBefore && s.check_baseline?.some((p) => p.id === l.id)
       found.push({
         id: `line:${l.key}`,
         group: blocks ? 'lock' : 'nolock',
@@ -2567,7 +2612,7 @@ export function CheckStage(props: CheckStageProps) {
         ...whereOf(it, stageName(stage) || 'Deployment'),
         code: it?.code,
         owner: 'agent',
-        tag: `${blocks ? 'Locks Deploy' : "Doesn't lock Deploy"} · ${stage === 'run' ? 'local run' : stage === 'plan' ? "iii cloud's plan" : 'deployment'}`,
+        tag: `${reopened ? 'Reopened · ' : ''}${blocks ? 'Locks Deploy' : "Doesn't lock Deploy"} · ${stage === 'run' ? 'local run' : stage === 'plan' ? "iii cloud's plan" : 'deployment'}`,
         kind: run1 ? 'run' : 'line',
         explain: l.detail,
         item: it,
@@ -2594,7 +2639,8 @@ export function CheckStage(props: CheckStageProps) {
   }
   // The default: the first thing that locks Deploy, else the first that does not, else the stage in trouble.
   // (What the filter and the find box leave of them is what the list shows, and what can be in evidence.)
-  const listed = filterFound(found, kind, word)
+  // The controls show from six findings: below that a leftover filter must not hide the one that blocks.
+  const listed = filtering(found.length) ? filterFound(found, kind, word) : found
   const first = listed.find((x) => x.group === 'lock') ?? listed.find((x) => x.group === 'nolock') ?? listed[0]
   const trouble = checkLines.find((l) => l.mark === 'bad') ?? checkLines.find((l) => l.mark === 'work') ?? planLine
   const fallback = first ? `row:${first.id}` : `stage:${trouble.key}`
@@ -2605,6 +2651,7 @@ export function CheckStage(props: CheckStageProps) {
       : fallback
   const selRow = found.find((x) => `row:${x.id}` === sel) ?? null
   const selStage = sel.startsWith('stage:') ? sel.slice('stage:'.length) : (selRow?.stage ?? null)
+  const pidOf = (r: Found) => r.item?.problem?.id ?? (r.kind === 'run' ? 'local_run' : undefined)
 
   // Deploy's own card: open, or locked with the reason the header gives.
   const deployWords = canDeployNow
@@ -2687,16 +2734,20 @@ export function CheckStage(props: CheckStageProps) {
                 disabled={!canAsk || (r.kind === 'run' && settling)}
                 onClick={() =>
                   id
-                    ? void handOff(host, s, 'ready', undefined, undefined, undefined, { problems: [id], call: true })
+                    ? void handOff(host, s, 'ready', undefined, undefined, undefined, {
+                        problems: [id],
+                        call: true,
+                        ...(c ? { context: { place: 'check' as const, check_id: c.id, problem_id: id } } : {}),
+                      })
                     : ask()
                 }
               >
                 <Bot aria-hidden />
-                {sendLabel(s, 'ready', 'Ask your agent to fix it')}
+                {s.agent?.kind === 'ask' ? 'Fix this issue' : sendLabel(s, 'ready', 'Ask your agent to fix it')}
               </Button>
               {acts}
               <span className="iii-cloud-desc">
-                {`fix in ${p?.workspace?.mode === 'checkout' ? 'your folder' : 'the repo'} · deploying doesn't wait for it`}
+                {`fix in ${p?.workspace?.mode === 'checkout' ? 'your folder' : 'the repo'} · ${r.group === 'lock' ? 'Deploy waits for it' : "deploying doesn't wait for it"}`}
               </span>
             </div>
           ) : null}
@@ -2730,6 +2781,7 @@ export function CheckStage(props: CheckStageProps) {
     )
     const placed = { in: false }
     const fix = fixOf(r, acts, placed)
+    const pid = pidOf(r)
     return (
       <>
         {/* The code first, as the board draws it: the row above says what it is; the words under it say more. */}
@@ -2764,6 +2816,37 @@ export function CheckStage(props: CheckStageProps) {
         </header>
         {r.extra}
         {fix}
+        {pid ? (
+          <div className="iii-cloud-cs-fixask">
+            {(
+              [
+                [
+                  'Explain',
+                  'ask',
+                  `Explain this finding: ${r.title}. What does it mean for my deploy, and what would fix it?`,
+                ],
+                [
+                  'Investigate',
+                  'investigate',
+                  `Investigate this finding: ${r.title}. Find the cause in the code, the run's log and the evidence; change nothing.`,
+                ],
+              ] as const
+            ).map(([label, intent, words]) => (
+              <Button
+                key={label}
+                variant="secondary"
+                disabled={!canAsk}
+                onClick={() =>
+                  void askAgent(host, s, words, intent, { place: 'check', check_id: c?.id, problem_id: pid }).then(
+                    (ok) => ok && showMini(),
+                  )
+                }
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
         {placed.in || !(href || it) ? null : <cl.PeekActions>{acts}</cl.PeekActions>}
         {prob && prob.source === 'cloud_plan' && r.line ? (
           <details className="iii-cloud-cs-raw">
@@ -2855,6 +2938,16 @@ export function CheckStage(props: CheckStageProps) {
   return (
     <div className="iii-cloud-cs" data-place="" data-narrow={narrow ? '' : undefined}>
       <Announcer />
+      {c ? (
+        <ChatPick
+          pick={{
+            place: 'check',
+            check_id: c.id,
+            problem_id: selRow ? pidOf(selRow) : undefined,
+            stage: sel.startsWith('stage:') ? (selStage ?? undefined) : undefined,
+          }}
+        />
+      ) : null}
       <CheckHead
         eyebrow={eyebrow}
         verdict={title}
@@ -2870,6 +2963,7 @@ export function CheckStage(props: CheckStageProps) {
       />
       {panel}
       {shownError ? <ActionError host={host} status={s} error={shownError} checkAgain={checkAgain} go={go} /> : null}
+      {notSavedHere ? <Notice variant="warn" headline={notSavedHere} /> : null}
       {notices.map((x) => (
         <Notice
           key={x.key}
@@ -2910,6 +3004,18 @@ export function CheckStage(props: CheckStageProps) {
             onQuery={setWord}
             picked={selRow ? selRow.id : null}
             onPick={(id) => setPicked(selRow?.id === id ? 'closed' : `row:${id}`)}
+            progress={
+              resolved.length
+                ? resolved.map((i) => (
+                    <p key={i.key} className="iii-cloud-cs-foot iii-cloud-cs-none iii-cloud-cs-verify">
+                      {i.title}
+                      <cl.StatePill tone={verified ? 'ok' : 'warn'}>
+                        {verified ? 'Verified' : 'Awaiting verification'}
+                      </cl.StatePill>
+                    </p>
+                  ))
+                : null
+            }
             empty={running ? 'Nothing found so far; the local run may add some.' : 'Nothing found.'}
             peek={(id) => {
               const r = found.find((x) => x.id === id)
@@ -2941,6 +3047,8 @@ export function CheckStage(props: CheckStageProps) {
                 })
                 const failed = out?.results?.find((x) => !x.ok)
                 if (!out || failed) return failed?.error ? plainMessage(failed.error) : 'It was not saved.'
+                const note = out.results.find((x) => x.error)?.error
+                setNotSavedHere(note ? valueMessage(note, { env, name: item.name }) : null)
                 values.refetch()
                 checkAgain()
                 return null

@@ -48,6 +48,7 @@ async fn s3_round_trip() {
         &cfg,
         &ProvidersConfig::default(),
         None,
+        None,
         &material,
         factory::Purpose::Live,
     )
@@ -123,6 +124,7 @@ async fn s3_copy_between_buckets_server_side() {
                 "e2e",
                 &cfg,
                 &ProvidersConfig::default(),
+                None,
                 None,
                 &material,
                 factory::Purpose::Live,

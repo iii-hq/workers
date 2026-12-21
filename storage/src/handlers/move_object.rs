@@ -130,7 +130,7 @@ pub async fn handle(state: &AppState, req: MoveReq) -> Result<MoveResp, String> 
     };
     let (written, source_etag) = copy_through_worker(backend.as_ref(), backend.as_ref(), &copy)
         .await
-        .map_err(|(error, provider)| fail(error, provider))?;
+        .map_err(|failure| fail(failure.error, failure.provider))?;
     let source = remove_if_unchanged(backend.as_ref(), &req.source_key, &source_etag).await;
     Ok(answer(
         &req,

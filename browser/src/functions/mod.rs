@@ -66,7 +66,8 @@ pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
      unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
-     it does is saved, and inactivity closes it for good.";
+     it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
+     allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str =
     "List every browser tab, live or asleep, with its current URL, title, and activity.";
@@ -645,18 +646,29 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StartInput| {
             let sx = sx.clone();
             async move {
-                if let Some(url) = &req.url {
+                let incognito = req.incognito.unwrap_or(false);
+                let proxy = {
                     let config = sx.config.load();
-                    sessions::check_scheme(&config, url).map_err(handler_err)?;
-                    ensure_origin_permission(&config, url, OriginPermission::Access)?;
-                }
+                    if let Some(url) = &req.url {
+                        sessions::check_scheme(&config, url).map_err(handler_err)?;
+                        ensure_origin_permission(&config, url, OriginPermission::Access)?;
+                    }
+                    sessions::check_proxy(
+                        &config,
+                        incognito,
+                        req.proxy.as_deref(),
+                        req.proxy_bypass.as_deref(),
+                    )
+                    .map_err(handler_err)?
+                };
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
                         headful: req.headful,
                         read_only: req.read_only.unwrap_or(false),
-                        incognito: req.incognito.unwrap_or(false),
+                        incognito,
                         ttl_ms: req.ttl_ms,
+                        proxy,
                     })
                     .await
                     .map_err(handler_err)?;
@@ -890,7 +902,6 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let outcome = navigation.map_err(handler_err)?;
                 let (error, timed_out) = (outcome.error, outcome.timed_out);
 
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 // A url that was a file left the tab on its page: nothing to
                 // commit, and no title to read (the page is reloading, see
                 // `release_after_download`).
@@ -902,6 +913,9 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     session.page.get_title().await.ok().flatten()
                 };
+                // After the title: a page busy past its load answers it only
+                // once done, and may have left (pushState) by then.
+                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 if !downloaded {
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
@@ -1537,8 +1551,6 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
 }
 
 async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
-    // The agent's cursor marks an agent's action; a person's own tap from a
-    // viewer asks for none.
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
@@ -2421,6 +2433,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     allow_history_access: cfg.allow_history_access,
                     allow_cookie_import: cfg.allow_cookie_import,
                     attach_enabled: cfg.allow_attach,
+                    allowed_proxy_count: cfg.allowed_proxies.len() as u64,
                     recording_available,
                     issues,
                 })
@@ -3448,9 +3461,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                     (false, _) => {}
                 }
+                // The url after the title, as in `browser::navigate`.
+                let title = if moved {
+                    session.page.get_title().await.ok().flatten()
+                } else {
+                    None
+                };
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 if moved {
-                    let title = session.page.get_title().await.ok().flatten();
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
                         sx.persist();

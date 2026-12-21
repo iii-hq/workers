@@ -492,6 +492,11 @@ pub struct TurnRecord {
     /// reseeded turn replaces this record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continues: bool,
+    /// One delivered queue row whose cleanup failed. The promised next
+    /// turn inherits its id so failing on that same row at startup cannot
+    /// start another turn indefinitely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reseed_queue_id: Option<String>,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
@@ -617,6 +622,12 @@ pub struct TurnRecord {
     /// is no reply and leaves it, so a retried error gives no more cuts.
     #[serde(default)]
     pub length_cuts: u32,
+    /// The provider refused this turn's provider-native JSON schema before
+    /// producing anything (a `oneOf` Anthropic does not take, say): the
+    /// turn's later steps use `submit_result`. Set once, so a refused schema
+    /// is retried that way at most once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_json_refused: bool,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -764,6 +775,7 @@ pub(crate) mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -818,6 +830,7 @@ pub(crate) mod tests {
             transient_resumes: 0,
             transient_resumes_total: 0,
             length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

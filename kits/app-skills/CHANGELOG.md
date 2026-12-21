@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.3.1
+
+- **`iii-native-ui`** knows the catalogues past 2: what each one added up to catalogue 5 (time and data: `Countdown`,
+  `Timeline`, `Dial`, `HeatGrid`, `Slider`, `TimePicker`, `Sentence`, `DataGrid`, `ValueView`, `Diff`, `Treemap`,
+  `Flow`), that an app declares the lowest it needs and the worker serves the same number, and that times go to the
+  iii app as instants, which it writes in the person's zone (a day's start comes from the worker, given
+  `iii.env.timeZone`). It said only catalogue 2, so an agent had no word for the newer pieces.
+
+## 0.3.0
+
+- **`iii-cloud-deploy`**, a new skill: the first deploy of an iii backend to iii cloud, done by the agent with the
+  person acting at five moments only (the account at cloud.iii.dev with **Continue with GitHub**, the worker's
+  sign-in code, **Create** on the iii cloud page, the keys, **Deploy**). It suggests iii cloud once, when the backend
+  works or the person asks where to host it; installs the `iii-cloud` worker on the person's own engine (never in
+  the project's compose file, and always with `--engine`, since `iii call` in the project's folder reaches the
+  project's engine); checks iii cloud's plan on the copy the page prepares and fixes the agent's problems there;
+  lists the keys by name with where to get each, for the person to type on the page; follows the deployment (and,
+  when a newer one replaces it, the one that replaced it) and calls the health path before it says the app works. It
+  never sees a secret and never calls the page's own functions.
+  - **A project already in iii cloud** gets its copy before the check, which refuses to run without one
+    (`NO_PROJECT`): the person picks the environment on the page ("<project> is already on iii cloud") and presses
+    **Open <environment>**; with no console, the agent asks which environment and prepares a separate copy of it
+    (`iii-cloud::project::use`, `mode: worktree`), never the person's own folder.
+  - **The engine for the worker** is never chosen for being the compose project of the folder the agent works in:
+    when several engines answer, the agent asks which is the iii app's. The engine discovery of every skill now
+    starts with a `HERE=` line; `iii-storage`, `iii-database` and `iii-native-ui` keep preferring the folder's own
+    engine, as before.
+  - A missing lock is written with `iii compose build`: iii has no `iii compose lock`.
+  - **The project it works on is the folder's:** when the worker still has another project open, the status says
+    so and the person presses **Open** on this project's row of the page, so the check never runs on the other one.
+    The environment and the address it calls at the end come from a status read after the copy is ready.
+  - **The deployment it follows is the one of the checked commit** (or the commit given, for production), never the
+    newest one listed: a status whose refresh failed keeps an older list. A status that fails is said as such, and
+    production is selected in the worker before its deployment is followed and its health called at its own address.
+  - **Keys read through `secrets`** (`secret://NAME`) are in the list of values the person sets; with an `iii-cloud`
+    worker that lists only `${NAME}` uses, the agent reads them from the compose file iii cloud uses.
+  - **A second login to a database an environment already has** is attached in the console's plan (**Attach
+    database** on the connection's row of Resources); the page's row then reads **Attached**.
+  - The `warning:` line iii 0.27 can print before an answer is left out of what the blocks read.
+- **`iii-backend`**: a new section 10, "Ready for iii cloud", so a backend it builds deploys with no change: the
+  `cloud:` block from the start (`rbac-proxy` at `/`, the `http` routes under `/api` with `strip: false`, a health
+  route), the locks committed, every key a `secret://NAME` named in the config of the container that reads it (iii
+  cloud reads the compose file, not the code, to fill its own `secrets` vault), invariants in constraints and triggers
+  rather than in a narrower database role (on iii cloud every connection of a database logs in as its owner),
+  migrations when the worker starts (iii cloud runs no `scripts.pre_run`) after waiting for the `database` worker (on
+  iii cloud it starts in another pod), a compiled worker's binary path with no `${VAR}`, and nothing kept on the
+  worker's disk. The layout, the compose example, the anti-patterns and the checklist follow. A project built with
+  0.2.4 stopped on each of these at its first deploy: its two database roles became two databases, the code's defaults
+  held its key references, and it had no lockfile.
+- **`iii base`**: the skills index lists `iii-cloud-deploy`.
+
 ## 0.2.4
 
 - **`iii base`**: Claude Code's own sign-in is managed by iii (tmux's Claude Code accounts, signed in from the iii

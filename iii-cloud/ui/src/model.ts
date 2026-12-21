@@ -78,6 +78,17 @@ export const isConnected = (c: Connection) => c.status === 'connected'
 export const needsConnect = (s: Status) => !isConnected(s.connection)
 export const needsProject = (s: Status) => !s.project?.workspace
 
+/** The selected cloud project is safe to talk about here: every local and cloud record names the same environment. */
+export function hasAgentContext(s: Status, environmentId?: string): boolean {
+  const p = s.project
+  const env = p?.environment
+  if (!isConnected(s.connection) || !p?.workspace || !p.cloud_project || !env) return false
+  if (environmentId && environmentId !== env.id) return false
+  if (s.check && s.check.environment_id !== env.id) return false
+  if (s.agent?.environment_id && s.agent.environment_id !== env.id) return false
+  return !s.agent?.cloud_project_id || s.agent.cloud_project_id === p.cloud_project.id
+}
+
 export function envName(s: Status): string {
   const p = s.project
   if (!p?.environment) return ''
@@ -203,6 +214,7 @@ const PLAIN: Record<string, string> = {
   MAIN_MOVED: 'The base branch moved after the check. Check again before you deploy.',
   PLAN_CHANGED: 'The plan changed after the check. Check again before you deploy.',
   SOURCE_CHANGED: 'The source or the compose file changed after the check. Check again before you deploy.',
+  VALUES_CHANGED: 'Values were saved after the check, and iii cloud reads them. Check again before you deploy.',
   NOT_READY: 'The check no longer holds for this deploy. Check again before you deploy.',
   MERGE_CONFLICT: "Your commits conflict with the environment's branch, so they can't come in without resolving them.",
   MERGE_IN_PROGRESS:
@@ -263,6 +275,9 @@ const PLAIN: Record<string, string> = {
   NO_AGENT: 'No agent has a chat for this environment.',
   NOT_SENT: "Your agent's chat didn't take the message. Try again, or open the full chat.",
   NOT_OPEN: 'Your agent is not waiting for that answer any more.',
+  NOT_AUTHORIZED: 'You asked a question, so your agent changes nothing. Let it fix, or continue the fix, to go on.',
+  WRONG_CHAT: 'This chat is for another environment now. Look at the page again before you send.',
+  ALREADY_BOUND: 'This hand-off already has its chat.',
 }
 const PLAIN_DETAIL: Record<string, string> = {
   WORKTREE_PATH_TAKEN: 'Remove or rename that folder, then try again.',
@@ -1524,7 +1539,14 @@ export function postgresNote(s: Status): string | null {
 }
 
 /** Deploy refusals that mean the check no longer holds: the only way on is to check again. */
-export const CHECK_AGAIN = new Set(['NOT_READY', 'MAIN_MOVED', 'PLAN_CHANGED', 'PR_HEAD_CHANGED', 'SOURCE_CHANGED'])
+export const CHECK_AGAIN = new Set([
+  'NOT_READY',
+  'MAIN_MOVED',
+  'PLAN_CHANGED',
+  'PR_HEAD_CHANGED',
+  'SOURCE_CHANGED',
+  'VALUES_CHANGED',
+])
 
 /** How a plan's resource kinds read. */
 export const RESOURCE_KIND: Record<string, string> = { postgres: 'Postgres', redis: 'Redis', rabbitmq: 'RabbitMQ' }
@@ -1605,7 +1627,7 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
   }
   const taken = new Map<string, number>()
   const rows: CheckRow[] = [
-    ...brief.agent_problems.map((b) => ({ b, owner: 'agent' })),
+    ...(s.check_baseline ?? brief.agent_problems).map((b) => ({ b, owner: 'agent' })),
     ...brief.person_problems.map((b) => ({ b, owner: 'person' })),
   ]
     // The person's values are the values card's, whatever became of them since: not rows to match, never "fixed".

@@ -539,6 +539,78 @@ async fn a_regeneration_over_a_finished_reply_marks_it_streaming_again() {
 
 /// The reply's writes that carry content, split into the streamed revisions
 /// and the final write.
+/// The fake engine's active path: the base user message, then `stored`.
+fn base_path(stored: &Value) -> Vec<Value> {
+    let mut path = vec![json!({"entry_id": "e_user", "message": {
+        "role": "user", "timestamp": 1,
+        "content": [{"type": "text", "text": "hold"}]}})];
+    path.extend(stored.as_array().unwrap().iter().cloned());
+    path
+}
+
+/// `session::messages` over `path` as a session-manager serving `start_at`:
+/// `roles`, `include_custom`, `custom_types`, `limit`, `cursor` and
+/// `after_entry_id` too. As there, a cursor wins over a watermark, and
+/// `start_at` places only a first page that has neither.
+fn serve_path(path: &[Value], data: &Value) -> Value {
+    let roles = data["roles"].as_array();
+    let types = data["custom_types"].as_array();
+    let filtered: Vec<(usize, &Value)> = path
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| match e.get("custom") {
+            None => roles.is_none_or(|r| r.contains(&e["message"]["role"])),
+            Some(c) => {
+                roles.is_none()
+                    && data["include_custom"] == true
+                    && types.is_none_or(|t| t.contains(&c["custom_type"]))
+            }
+        })
+        .collect();
+    let of_type = |e: &Value, t: &Value| e["custom"]["custom_type"] == *t;
+    let offset = data
+        .get("start_at")
+        .filter(|s| s.is_object() && data["cursor"].is_null() && data["after_entry_id"].is_null())
+        .map(|s| {
+            if let Some(t) = s.get("latest_custom_type") {
+                path.iter().rposition(|e| of_type(e, t)).unwrap_or(0)
+            } else if let Some(t) = s.get("first_custom_type") {
+                path.iter().position(|e| of_type(e, t)).unwrap_or(0)
+            } else {
+                path.iter()
+                    .position(|e| e["entry_id"] == s["entry_id"])
+                    .unwrap_or(0)
+            }
+        });
+    // Just after `id` among the entries the filters keep; a test that asks
+    // past an entry the path lacks fails here.
+    let after = |id: &Value| {
+        filtered
+            .iter()
+            .position(|(_, e)| e["entry_id"] == *id)
+            .unwrap()
+            + 1
+    };
+    let start = match data["cursor"].as_str() {
+        Some(cursor) => after(&json!(cursor)),
+        None if !data["after_entry_id"].is_null() => after(&data["after_entry_id"]),
+        None => offset.map_or(0, |o| filtered.partition_point(|(i, _)| *i < o)),
+    };
+    let end = (start + data["limit"].as_u64().unwrap_or(50) as usize).min(filtered.len());
+    let page: Vec<Value> = filtered[start..end]
+        .iter()
+        .map(|(_, e)| (*e).clone())
+        .collect();
+    let mut response = json!({ "messages": page });
+    if end < filtered.len() {
+        response["next_cursor"] = page.last().unwrap()["entry_id"].clone();
+    }
+    if let Some(offset) = offset {
+        response["start_offset"] = json!(offset);
+    }
+    response
+}
+
 fn reply_writes(calls: &[(String, Value)]) -> (Vec<&Value>, &Value) {
     let mut writes: Vec<&Value> = calls
         .iter()
@@ -901,9 +973,49 @@ async fn a_compacted_window_with_an_open_list_gets_it_back_once() {
     assert_eq!(todo_notices(&calls), 0, "{calls:?}");
 
     // (d) Every item completed: one read, no notice.
-    let (result, calls, _) = run(compacted, stored_list("completed")).await;
+    let (result, calls, _) = run(compacted.clone(), stored_list("completed")).await;
     result.unwrap();
     assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+
+    // A session-manager serving `start_at`: the step reads from the record,
+    // which leaves the todo result out; the log is checked once the open
+    // list would be told back.
+    let result_lookups = |calls: &[(String, Value)]| {
+        calls
+            .iter()
+            .filter(|(f, data)| {
+                f == "session::messages" && data["roles"] == json!(["function_result"])
+            })
+            .count()
+    };
+    let mut serving = open.clone();
+    serving["serves_start_at"] = json!(true);
+    // (e) The result before the record: the same read and notice.
+    let (result, calls, _) = run(compacted.clone(), serving.clone()).await;
+    // Nothing follows the watermark, so the step completes the turn.
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert!(
+        calls.iter().any(|(f, data)| f == "session::messages"
+            && data["start_at"]["latest_custom_type"] == "compaction"),
+        "{calls:?}"
+    );
+    assert_eq!(result_lookups(&calls), 1, "{calls:?}");
+    // On the path the step read, not whatever branch is active by now.
+    assert!(
+        calls.iter().any(|(f, data)| f == "session::messages"
+            && data["roles"] == json!(["function_result"])
+            && data["from_entry_id"] == "e_u2"),
+        "{calls:?}"
+    );
+    assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 1, "{calls:?}");
+    // (f) No todo result on the path at all: no notice, as on the whole path.
+    let mut no_result = compacted.as_array().unwrap().clone();
+    no_result.remove(1);
+    let (result, calls, _) = run(json!(no_result), serving).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(result_lookups(&calls), 1, "{calls:?}");
     assert_eq!(todo_notices(&calls), 0, "{calls:?}");
 }
 
@@ -1805,6 +1917,112 @@ async fn a_terminal_child_end_emits_a_stamped_report_event() {
     assert_eq!(stamps, [&json!({"__harness_session": "p"})]);
 }
 
+/// Stop the drain while its append is in flight. A fresh drain has only
+/// the rows in state to recover from, just as after a worker restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_drain_keeps_the_unappended_message() {
+    let (interrupt, interrupted) = oneshot::channel();
+    let ((remaining, delivered, left), _, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |_, _| false,
+        store_busy(),
+        Some(interrupt),
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let session = deps.session().await;
+            tokio::select! {
+                signal = interrupted => signal.unwrap(),
+                result = drain_queued(&deps, &session, "s") => panic!("drain finished: {result:?}"),
+            }
+            let remaining = queued_entries(&deps).await;
+            let mut delivered = Vec::new();
+            drain_rows(&deps, &deps.session().await, "s", &mut delivered)
+                .await
+                .unwrap();
+            let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
+            (remaining, ids, queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert_eq!(remaining, ["e_1", "e_2", "e_3"]);
+    assert_eq!(delivered, remaining);
+    assert!(left.is_empty());
+}
+
+/// The console lists the row while its append is outstanding. It cannot
+/// pull back the original once that append succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unqueue_during_a_drain_cannot_retract_the_appended_message() {
+    let (signal, started) = oneshot::channel();
+    let ((count, removed), _, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        None,
+        json!({"append_after_list": true}),
+        |_, _| false,
+        |_, _| false,
+        store_busy(),
+        Some(signal),
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let session = deps.session().await;
+            let unqueue = async {
+                started.await.unwrap();
+                crate::functions::send::unqueue(
+                    &deps,
+                    crate::functions::send::UnqueueRequest {
+                        session_id: "s".into(),
+                        entry_id: "e_1".into(),
+                    },
+                )
+                .await
+                .unwrap()
+                .removed
+            };
+            let (count, removed) = tokio::join!(drain_queued(&deps, &session, "s"), unqueue);
+            (count.unwrap(), removed)
+        },
+    )
+    .await;
+    assert_eq!(count, 3);
+    assert!(!removed);
+}
+
+/// A failed delete leaves the row for an idempotent retry and stops the
+/// drain, but the caller must still account for the successful append.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drain_reports_the_append_even_when_deletion_fails() {
+    let ((failed, delivered, remaining), calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |function, data| function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE,
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let mut delivered = Vec::new();
+            let result = drain_rows(&deps, &deps.session().await, "s", &mut delivered).await;
+            let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
+            (result.is_err(), ids, queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert!(failed);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(f, data)| f == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE)
+            .count(),
+        2
+    );
+    assert_eq!(delivered, ["e_1"]);
+    assert_eq!(remaining, ["e_1", "e_2", "e_3"]);
+}
+
 /// A step whose drain fails after it delivered a wake still notes the wake:
 /// the re-drain on a retry no longer lists that row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1830,18 +2048,109 @@ async fn a_step_drain_failing_after_a_wake_still_notes_it() {
     assert_eq!(queued, ["e_user_2"]);
 }
 
-/// The finalize drain notes a delivered wake even when a later row fails.
+/// A stuck delete must wake a turn for the delivered message, but must
+/// not keep starting new turns if the woken step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finalize_drain_failing_after_a_wake_still_notes_it() {
-    let refuse = |function: &str, data: &Value| {
-        function == "session::append" && data["entry_id"] == "e_user_2"
-    };
+async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
+    assert_stuck_delete_reseeds_once(None).await;
+    assert_stuck_delete_reseeds_once(Some(INTERNAL_FAILURE)).await;
+    assert_stuck_delete_reseeds_once(Some(ENQUEUE_FAILURE)).await;
+}
+
+async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>) {
+    let (woken_id, _, turn) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |function, data| function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE,
+        |deps| async move {
+            let cfg = deps.cfg().await;
+            if let Some(failure) = failure {
+                let mut record =
+                    crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                record.step = 0;
+                record.turn_count = 0;
+                queue_wake_then_message(&deps).await;
+                Box::pin(finalize_failed(
+                    &deps,
+                    &deps.session().await,
+                    &mut record,
+                    "startup failed",
+                    failure,
+                ))
+                .await
+                .unwrap();
+            } else {
+                finalize_t1_with_a_queued_wake(&deps, false).await;
+            }
+            let woken = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(woken.turn_id, "t1");
+            assert_eq!(woken.status, TurnStatus::Running);
+            let payload = serde_json::from_value(json!({
+                "session_id": "s", "turn_id": woken.turn_id, "step": 0
+            }))
+            .unwrap();
+            let error = Box::pin(run_step(&deps, payload)).await.unwrap_err();
+            Box::pin(fail_turn(&deps, "s", &woken.turn_id, &error.to_string()))
+                .await
+                .unwrap();
+            let queued = queued_entries(&deps).await;
+            if failure.is_some() {
+                assert_eq!(queued, ["e_fire_sub_1", "e_user_2"]);
+            } else {
+                assert_eq!(queued, ["e_fire_sub_1"]);
+            }
+            woken.turn_id
+        },
+    )
+    .await;
+    assert_eq!(turn["turn_id"], woken_id);
+    assert_eq!(turn["status"], "failed");
+}
+
+/// The enqueue failure path finalizes inline. A stuck row must not
+/// recursively start another turn when scheduling its retry fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_delete_and_failed_enqueue_do_not_recurse() {
+    let (status, calls, turn) = finalize_with_a_queued_wake(
+        |function, data| {
+            (function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE)
+                || (function == "harness::turn" && reseeds(data))
+        },
+        false,
+    )
+    .await;
+    let starts: Vec<_> = calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "state::set"
+                && data["scope"] == crate::state::TURN_SCOPE
+                && reseeds(data)
+                && data["value"]["status"] == "running"
+        })
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(turn["turn_id"], starts[0].1["value"]["turn_id"]);
+    assert_eq!(turn["status"], "failed");
+    assert!(!status.expects_wake);
+}
+
+/// A later append failure must not strand an already delivered wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finalize_drain_failing_after_a_wake_still_reseeds() {
     let ((took_wakes, reseeds, queued), _, _) = run_on_faulty_engine(
         json!({}),
         json!([]),
         None,
         json!({}),
-        refuse,
+        |function, data| function == "session::append" && data["entry_id"] == "e_user_2",
         |deps| async move {
             queue_wake_then_message(&deps).await;
             let cfg = deps.cfg().await;
@@ -1851,13 +2160,13 @@ async fn a_finalize_drain_failing_after_a_wake_still_notes_it() {
                     .unwrap()
                     .unwrap();
             let session = deps.session().await;
-            let reseeds = drain_queued_best_effort(&deps, &session, &mut record).await;
+            let reseeds = drain_queued_best_effort(&deps, &session, &mut record, None).await;
             (record.took_wakes, reseeds, queued_entries(&deps).await)
         },
     )
     .await;
     assert_eq!(took_wakes, ["sub"]);
-    assert!(!reseeds, "a failed drain does not reseed");
+    assert!(reseeds, "the delivered wake needs a turn");
     assert_eq!(queued, ["e_user_2"]);
 }
 
@@ -2940,6 +3249,7 @@ async fn finalize_failed_with_its_write_refused(
         writes_t1_failed,
         landing,
         refused_with,
+        None,
         |deps| async move { finalize_t1_after_queueing_a_wake(&deps, true).await },
     )
     .await
@@ -3667,6 +3977,7 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
         refuse,
         lands,
         store_busy(),
+        None,
         drive,
     )
     .await
@@ -3683,6 +3994,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     refuse: fn(&str, &Value) -> bool,
     lands: fn(&str, &Value) -> bool,
     refused_with: Value,
+    mut interrupt_append: Option<oneshot::Sender<()>>,
     drive: impl FnOnce(Deps) -> F,
 ) -> (T, Vec<(String, Value)>, Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3714,6 +4026,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         let mut queue = serde_json::Map::new();
         let mut prompts = serde_json::Map::new();
         let mut bindings = serde_json::Map::new();
+        let mut pending_append = None;
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
         // The hook functions only register on an engine advertising observe.v2.
@@ -3878,6 +4191,18 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 "state::list_keys" if data["scope"] == "harness_turn" => json!({"keys": ["s"]}),
                 "state::list_keys" => json!({"keys": []}),
                 "session::get" => json!({"meta": {"session_id": "s", "metadata": {}}}),
+                // A session-manager that serves `start_at` (opt-in).
+                "session::messages" if hooks["serves_start_at"] == true => {
+                    serve_path(&base_path(&stored), &data)
+                }
+                "session::get-message"
+                    if hooks["serves_start_at"] == true
+                        && !base_path(&stored)
+                            .iter()
+                            .any(|e| e["entry_id"] == data["entry_id"]) =>
+                {
+                    json!({ "entry": null })
+                }
                 // The stored entries come after the base user message.
                 "session::messages" if data["after_entry_id"] == "e_user" => {
                     json!({ "messages": stored.clone() })
@@ -3918,8 +4243,25 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     "function_id": function, "result": result
                 });
                 let frame = tokio_tungstenite::tungstenite::Message::Text(reply.to_string().into());
+                // Either drop the first append before it lands, or let it
+                // finish only after the console has listed the queued row.
+                if function == "session::append"
+                    && let Some(interrupt) = interrupt_append.take()
+                {
+                    interrupt.send(()).unwrap();
+                    if hooks["append_after_list"] == true {
+                        pending_append = Some(frame);
+                    }
+                    continue;
+                }
                 if socket.send(frame).await.is_err() {
                     break;
+                }
+                if function == "state::list"
+                    && data["scope"] == crate::state::QUEUE_SCOPE
+                    && let Some(append) = pending_append.take()
+                {
+                    socket.send(append).await.unwrap();
                 }
             }
         }
@@ -4393,12 +4735,209 @@ async fn step_one_under_json(deps: Deps) -> Result<TurnStepResult, HarnessError>
         .await
         .unwrap()
         .unwrap();
+    // Native JSON needs a schema; a schema-less contract always goes through submit_result.
+    record.options.output = crate::types::OutputContract::Json {
+        schema: Some(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+        })),
+    };
+    record.options.provider = Some("fake".into());
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+async fn step_one_under_schema_less_json(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
     record.options.output = crate::types::OutputContract::Json { schema: None };
     record.options.provider = Some("fake".into());
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
         .await
         .unwrap();
     step_one(deps).await
+}
+
+/// What a JSON turn's generation asked `router::chat` for: its
+/// `response_format`, and whether `submit_result` was among its tools.
+fn json_mechanisms(calls: &[(String, Value)]) -> (Value, bool) {
+    let chat = calls
+        .iter()
+        .find(|(function, _)| function == "router::chat")
+        .map(|(_, data)| data.clone())
+        .expect("a generation");
+    let submit = chat["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|tool| tool["name"] == crate::policy::SUBMIT_RESULT_NAME);
+    (chat["response_format"].clone(), submit)
+}
+
+/// On a model that supports structured output, a JSON turn reaches the
+/// router with exactly one way to return JSON: native output only with a
+/// schema, `submit_result` without one. A schema-less `response_format`
+/// would reach a provider with no schema-less JSON mode (Anthropic) and come
+/// back as plain text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_json_turn_reaches_the_router_with_exactly_one_json_mechanism() {
+    let native_model = json!({"router::models::supports": {"supported": true}});
+
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        native_model.clone(),
+        step_one_under_schema_less_json,
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert!(format.is_null(), "no schema-less response_format: {format}");
+    assert!(submit, "submit_result offered");
+
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        native_model,
+        step_one_under_json,
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert_eq!(
+        format,
+        json!({"type": "json", "schema": {
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+        }})
+    );
+    assert!(!submit, "no submit_result beside native output");
+}
+
+/// A contract Anthropic's structured outputs refuse: `oneOf` is not in its
+/// subset, and closing every object does not change that.
+fn one_of_contract() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "answer": { "oneOf": [{ "type": "integer" }, { "type": "string" }] }
+        },
+        "required": ["answer"],
+    })
+}
+
+/// Step 1 of a JSON turn under [`one_of_contract`]; `refused` says whether
+/// its provider already refused the native schema.
+async fn step_one_under_one_of(deps: Deps, refused: bool) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.options.output = crate::types::OutputContract::Json {
+        schema: Some(one_of_contract()),
+    };
+    record.options.provider = Some("fake".into());
+    record.native_json_refused = refused;
+    // One step allowed: the refused attempt must not use it up.
+    record.options.max_turns = 1;
+    record.turn_count = 0;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// A provider that refuses the native schema before producing anything (as
+/// Anthropic refuses `oneOf` with a 400) gets the step again, once, under
+/// `submit_result`; a refusal under `submit_result` fails the turn as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_native_schema_is_asked_again_once_with_submit_result() {
+    let native_model = json!({"router::models::supports": {"supported": true}});
+    // The router answers a provider's own permanent error with this code.
+    let rejected = json!({
+        "router::models::supports": {"supported": true},
+        "router::chat": {"ok": false, "model": "fake", "provider": "fake",
+            "error": {"code": "router/provider_rejected", "kind": "permanent",
+                "message": "Provider \"fake\" rejected this request."}},
+    });
+    let refused = json!({"role": "assistant", "stop_reason": "error",
+        "error_kind": "permanent",
+        "error_message": "output_config.format.schema: Schema type 'oneOf' is not supported",
+        "model": "fake", "provider": "fake", "timestamp": 2, "content": []});
+
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(refused.clone()),
+        rejected.clone(),
+        |deps: Deps| step_one_under_one_of(deps, false),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["native_json_refused"], true, "{turn}");
+    assert_eq!(
+        turn["turn_count"], 0,
+        "the refused attempt is not a step: {turn}"
+    );
+    assert!(turn["failure"].is_null(), "{turn}");
+    let (format, submit) = json_mechanisms(&calls);
+    assert_eq!(
+        format,
+        json!({"type": "json", "schema": one_of_contract()}),
+        "the first ask was native"
+    );
+    assert!(!submit, "no submit_result beside native output");
+
+    let submitted = json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 3,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": [{"type": "function_call", "id": "call_submit",
+            "function_id": "submit_result", "arguments": {"answer": 42}}]});
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(submitted),
+        native_model,
+        |deps: Deps| step_one_under_one_of(deps, true),
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert!(
+        format.is_null(),
+        "no response_format after the refusal: {format}"
+    );
+    assert!(submit, "submit_result offered instead");
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], json!({"answer": 42}), "{turn}");
+
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(refused.clone()),
+        rejected.clone(),
+        |deps: Deps| step_one_under_one_of(deps, true),
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Failed, "{turn}");
+
+    // Only a native JSON step is asked again: a turn that never used native
+    // output fails on the same refusal, as before.
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(refused),
+        rejected,
+        step_one_under_schema_less_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Failed, "{turn}");
+    assert!(turn["native_json_refused"].is_null(), "{turn}");
 }
 
 /// Provider-native JSON parses this step's text; under the submit_result

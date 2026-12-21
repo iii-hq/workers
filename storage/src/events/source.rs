@@ -129,7 +129,7 @@ async fn admit(
         return Err(ObserveRejection::new(
             "CONFIG_ERROR",
             format!(
-                "bucket `{}` has no notifications source configured; add `notifications:` under the bucket in worker config",
+                "bucket `{}` has no notifications source configured: an s3, gcs or r2 bucket takes `notifications:` in worker config; a worker bucket has no object events",
                 args.bucket
             ),
         ));

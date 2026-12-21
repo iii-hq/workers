@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::check::selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now, short};
-use crate::error::{CloudError, Res};
+use crate::error::{CloudError, Res, diagnostic_lines};
 use crate::types::*;
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -600,7 +600,7 @@ async fn release_command(ctx: &Ctx, team: &str, env: &str) -> Option<String> {
     manifest.cloud_release().map(|r| r.command)
 }
 
-/// The failing stage's last lines, oldest first, cut and redacted.
+/// The failing stage's diagnostic lines, oldest first, cut and redacted.
 async fn stage_log(
     ctx: &Ctx,
     team: &str,
@@ -608,25 +608,52 @@ async fn stage_log(
     id: &str,
     source: Option<&str>,
 ) -> Vec<String> {
-    let mut req =
-        Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
-    if let Some(source) = source {
-        req = req.query("source", source);
-    }
-    let body = ctx.call(&req).await.unwrap_or(Value::Null);
     let secrets = crate::handoff::env_values(ctx);
-    let mut lines: Vec<String> = body
-        .get("lines")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .take(40)
-        .filter_map(|l| s(l, "message"))
-        .map(|l| crate::run::redact(&crate::run::redact_urls(&l), &secrets))
-        .map(|l| crate::error::cut(&l, 300))
-        .collect();
-    lines.reverse();
-    lines
+    let mut lines = vec![];
+    let mut cursor = None;
+    // Four API pages cover 4,000 newest-first lines while bounding a failure read.
+    for _ in 0..4 {
+        let mut req =
+            Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
+        if let Some(source) = source {
+            req = req.query("source", source);
+        }
+        if let Some(cursor) = &cursor {
+            req = req.query("cursor", cursor);
+        }
+        let body = ctx.call(&req).await.unwrap_or(Value::Null);
+        lines.extend(
+            body.get("lines")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|line| {
+                    let worker = s(line, "worker");
+                    let line_source = s(line, "source");
+                    let origin = worker.clone().or_else(|| line_source.clone());
+                    let message = s(line, "message")?;
+                    let label = worker.as_deref().or_else(|| {
+                        if source.is_none() {
+                            line_source.as_deref()
+                        } else {
+                            None
+                        }
+                    });
+                    let shown =
+                        label.map_or_else(|| message.clone(), |name| format!("[{name}] {message}"));
+                    let redacted = crate::run::redact(&crate::run::redact_urls(&shown), &secrets);
+                    Some((origin, crate::error::cut(&redacted, 300)))
+                }),
+        );
+        cursor = body
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    diagnostic_lines(&lines, 40)
 }
 
 /// What failed, in plain words, with the failing stage's log.

@@ -89,6 +89,28 @@ visited pages, back/forward stack) and come back after a worker restart.
   logins, nothing written under `data_dir`, no history kept, not restored
   after a restart, and inactivity closes it for good instead of putting it
   to sleep. The console shows it in Chrome's dark private-window palette.
+- **A private tab through a proxy.** An incognito tab can send its traffic
+  through its own proxy while every other tab keeps the browser's network
+  path: `browser::sessions::start` with `incognito: true` and
+  `proxy: "socks5://127.0.0.1:1080"` (scheme `http`, `https`, `socks4` or
+  `socks5`), plus an optional `proxy_bypass` in Chromium's bypass-list
+  syntax. Use it to see a site from another network or region, or to keep
+  one identity's traffic apart from the rest. The proxy is set on the tab's
+  own browser context, so popups it opens use it too, and it goes away with
+  the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
+  UDP, which Chromium sends direct (a page can learn the host's own address
+  that way); with `socks4` Chromium also resolves hostnames itself, so use
+  `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
+  also sends loopback and link-local addresses direct, past the proxy, unless
+  `proxy_bypass` has `<-loopback>`. A regular tab refuses `proxy` (regular
+  tabs share one profile and one network path).
+  Where a tab's traffic leaves from is the operator's call: only proxies
+  listed in `allowed_proxies` are accepted, and the list is empty by
+  default. Proxies that need a login are not supported (the worker does not
+  answer a proxy's login), and a `proxy` with a user or password in it is
+  refused; never put one there anyway, since iii traces record a call's
+  input. Point the tab at a proxy that needs none, such as a local
+  forwarder. Chromium engine only.
 - **Clearing data.** `browser::clear-data` clears the *site* a tab is on
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
   and site data". `browser::clear-browser-data` (Settings → Clear browser
@@ -411,6 +433,22 @@ Non-adaptive parsing has no operator-tunable defaults. The fixed limit,
 at 100 items per call (`limit` clamps to `[0, 100]`), mirrors the python
 worker's hardcoded cap.
 
+Every function that parses HTML stops at 2,000,000 nodes and attributes. The
+HTML standard as one 16 MB page has 1.0 million. Past that limit the call fails
+with `HTML not parsed: more than 2000000 nodes and attributes`. In a bulk fetch
+only that URL's entry in `results` fails, and in a crawl only that item. A crawl
+that reads such a page only for its links goes on and says so once in
+`warnings`. `browser::map` fails when its start page is past the limit.
+
+Rendering `markdown`, `text` or `html` stops at 64 MiB, the largest message the
+engine connection takes. A page that repeats its text, such as deeply nested
+quotes, can pass that limit while it is small itself. The call, the URL's entry
+in a bulk fetch or the item of the crawl then fails with
+`HTML not rendered: the markdown needs more than 64 MiB` (or `the text`, `the
+html`), and text that reads as more than 2,000,000 tags with
+`HTML not rendered: more than 2000000 nodes`. A crawl still follows the links
+of that page.
+
 ### Fetching, sessions and crawl
 
 Eleven more functions go out to the network (plus `browser::crawl::items`,
@@ -504,8 +542,15 @@ does not use a `max_pages` slot and is listed in `robots_skipped` (first 100).
 The read follows redirects, and the last answer applies to the origin the crawl
 asked: 4xx imposes no rules, while 5xx, a failed DNS lookup or no answer skips
 the whole origin, with a `warnings` entry. A URL whose path and query pass
-8 KiB is skipped when its origin has a `Disallow` rule. Only the URL the crawl
-queued is checked: a page that redirects to a disallowed URL is still fetched.
+8 KiB is skipped when its origin has a `Disallow` rule. A redirect target is
+checked before it is requested. A disallowed target is listed in
+`robots_skipped`, and the page that redirected gives no item and uses no
+`max_pages` slot. A target on an origin not read yet waits until that origin's
+`robots.txt` is read, then the page is fetched again from the start. That read
+counts toward the 50 origins, so a start URL that redirects to another origin
+(`example.com` to `www.example.com`) uses two. With the `dynamic` and
+`stealthy` fetchers, every navigation of the page itself is checked,
+JavaScript and meta refresh included. Iframes and other resources are not.
 `Crawl-delay` raises the delay between rounds (at most 300 s) and runs one page
 per round, with a `warnings` entry. `ignore_robots: true` turns this off.
 Items carry `metadata` and `links`
@@ -680,6 +725,7 @@ browser:
   allow_history_access: true
   allow_cookie_import: true
   allow_attach: false       # true = allow sessions::attach into a running browser's real profile
+  allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
 
   scrapling:
     security_mode: safe        # safe | compat; compat is Tier-1 certified builds only
@@ -887,8 +933,7 @@ Chromium's major version with matching client hints
 events, then the click the page makes of them). `mobile: false` (or
 omitting it) restores the desktop page exactly as the tab opened it. The
 response carries `mobile` (the mode in force) and `mode_changed`: the user
-agent reaches the page on its next load, so reload once when it is true. A
-pane fit that is only grown because several viewers watch keeps the mode.
+agent reaches the page on its next load, so reload once when it is true.
 The emulation lives with the page: a tab that slept wakes as a desktop at
 the configured viewport, so a viewer resizes again when it reattaches.
 

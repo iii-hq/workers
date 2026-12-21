@@ -242,8 +242,6 @@ pub struct BeganDownload {
 /// What `Session::navigate_like_a_browser` ended with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavigationOutcome {
-    /// The url that ended up loading (an `http://` fallback, say).
-    pub loaded: String,
     /// Chromium's error text, when the tab shows its error page.
     pub error: Option<String>,
     /// The load did not finish inside the budget.
@@ -550,6 +548,23 @@ pub struct Tab {
     /// shared `data_dir/downloads` for regular tabs, a private temp dir for
     /// incognito ones, None for attached tabs.
     pub downloads_dir: Option<PathBuf>,
+    /// The proxy an incognito tab's browser context sends its traffic
+    /// through; None for every other tab (they use the browser's own
+    /// network path).
+    pub proxy: Option<TabProxy>,
+}
+
+/// A per-tab proxy: set on the tab's own browser context when its page
+/// opens, so it covers that tab (and popups it opens) and nothing else.
+/// `server` is already checked against `allowed_proxies` and holds no
+/// credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabProxy {
+    /// `scheme://host:port`, as `config::normalize_proxy` writes it.
+    pub server: String,
+    /// Chromium's bypass list (hosts and patterns, separated by `;` or
+    /// `,`, that skip the proxy), when the caller gave one.
+    pub bypass: Option<String>,
 }
 
 /// What `tabs.json` holds per regular tab.
@@ -658,6 +673,16 @@ impl Tab {
     pub fn commit_location(&self, url: &str, title: Option<&str>) {
         self.set_location(url, title);
         self.record_visit(url, title.unwrap_or_default());
+        self.nav
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .commit(url);
+    }
+
+    /// A top-document navigation arrived: address and back/forward stack move
+    /// together, so a tab saved or put to sleep now reopens where it was.
+    fn arrive(&self, url: &str) {
+        self.set_location(url, None);
         self.nav
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1132,19 +1157,17 @@ impl Session {
         let mut began = self.download_began.subscribe();
         let generation = self.generation();
         let navigation = async {
-            let mut loaded = url.to_string();
             let mut error = self.navigate_page(url).await?;
             if let (true, Some(err)) = (allow_http, error.as_deref())
                 && let Some(plain) = http_fallback_url(url, err)
             {
                 error = self.navigate_page(&plain).await?;
-                loaded = plain;
             }
             // An error page is committed already; only a real load waits.
             if error.is_none() {
                 let _ = self.page.wait_for_navigation().await;
             }
-            Ok((loaded, error))
+            Ok(error)
         };
         let download = async {
             loop {
@@ -1161,14 +1184,12 @@ impl Session {
         };
         tokio::select! {
             result = tokio::time::timeout(budget, navigation) => match result {
-                Ok(Ok((loaded, error))) => Ok(NavigationOutcome {
-                    loaded,
+                Ok(Ok(error)) => Ok(NavigationOutcome {
                     error,
                     timed_out: false,
                     download: None,
                 }),
                 Err(_) | Ok(Err(CdpError::Timeout)) => Ok(NavigationOutcome {
-                    loaded: url.to_string(),
                     error: None,
                     timed_out: true,
                     download: None,
@@ -1178,7 +1199,6 @@ impl Session {
             download = download => {
                 self.release_after_download().await;
                 Ok(NavigationOutcome {
-                    loaded: url.to_string(),
                     error: download
                         .refused
                         .then(|| "downloads from this site are blocked by the origin policy".to_string()),
@@ -1766,6 +1786,18 @@ pub struct PendingHandoff {
     pub confirm: tokio::sync::oneshot::Sender<()>,
 }
 
+/// A per-tab proxy is set on a CDP browser context, which only Chromium
+/// takes; refuse it on any other engine.
+pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
+    if engine != BrowserEngine::Chromium {
+        return Err(format!(
+            "a per-tab proxy needs the chromium engine; this browser runs {}",
+            engine.as_str()
+        ));
+    }
+    Ok(())
+}
+
 /// What `Sessions::open` takes to make a tab.
 #[derive(Debug, Default, Clone)]
 pub struct OpenRequest {
@@ -1776,6 +1808,8 @@ pub struct OpenRequest {
     pub read_only: bool,
     pub incognito: bool,
     pub ttl_ms: Option<u64>,
+    /// Incognito tabs only; checked by `sessions::check_proxy`.
+    pub proxy: Option<TabProxy>,
 }
 
 /// The browser: the tab list, the live pages, the shared Chromium process,
@@ -1951,6 +1985,7 @@ impl Sessions {
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
                 downloads_dir: Some(downloads_dir.clone()),
+                proxy: None,
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2076,6 +2111,7 @@ impl Sessions {
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
             downloads_dir,
+            proxy: request.proxy,
         });
         self.tabs
             .lock()
@@ -2095,6 +2131,8 @@ impl Sessions {
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
             session.clear_navigation_error();
+            // Before the navigation: the page that opens reports its own address.
+            tab.set_location(url, None);
             let cfg = self.config.load_full();
             let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
             let budget = std::time::Duration::from_millis(cfg.default_timeout_ms);
@@ -2109,7 +2147,6 @@ impl Sessions {
                 Ok(outcome) => {
                     open_error = outcome.error;
                     timed_out = outcome.timed_out;
-                    tab.set_location(&outcome.loaded, None);
                 }
                 Err(error) => {
                     self.stop(&id, "stopped").await;
@@ -2135,8 +2172,9 @@ impl Sessions {
                 "session '{id}' was attached to an external browser and has closed"
             ));
         }
-        let session = self.wake(&tab, None).await?;
+        // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
+        let session = self.wake(&tab, None).await?;
         if url != "about:blank" && !url.is_empty() {
             session.clear_navigation_error();
             let navigation = session.navigate(&url).await;
@@ -2163,15 +2201,33 @@ impl Sessions {
         if let Some(session) = self.get(&tab.id) {
             return Ok(session);
         }
+        // Refuse a proxy the engine cannot honour before making room puts
+        // another tab to sleep (or closes an idle incognito one): the engine
+        // that runs, or the configured one that would launch.
+        if tab.proxy.is_some() {
+            let running = self.browser.lock().await.as_ref().map(|b| b.engine);
+            proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
+        }
         self.make_room(&tab.id).await?;
         let shared = self.ensure_browser(headful).await?;
+        // Again for the browser that actually launched (the config may have
+        // changed in between).
+        if tab.proxy.is_some() {
+            proxy_engine_check(shared.engine)?;
+        }
         let cfg = self.config.load_full();
         let origin_gate_enabled = origin_gate_configured(&cfg);
 
         let context_id = if tab.incognito {
-            let params = cdp_target::CreateBrowserContextParams::builder()
+            // A proxy is a property of the browser context, so it covers
+            // this tab and the popups it opens, and no other tab.
+            let mut params = cdp_target::CreateBrowserContextParams::builder()
                 .dispose_on_detach(true)
                 .build();
+            if let Some(proxy) = &tab.proxy {
+                params.proxy_server = Some(proxy.server.clone());
+                params.proxy_bypass_list = proxy.bypass.clone();
+            }
             Some(
                 shared
                     .browser
@@ -2670,6 +2726,7 @@ impl Sessions {
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
+            proxy: None,
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -4391,9 +4448,10 @@ fn origin_access_denial(config: &WorkerConfig, url: &str) -> Option<String> {
     ))
 }
 
-/// A top-document navigation committed: the tab remembers where it is, the
-/// history panel and the back/forward stack learn about it, observers of
-/// `browser::on-navigated` hear it, and regular tabs are saved.
+/// A top-document navigation committed: the tab gets its title, the history
+/// panel learns about it, observers of `browser::on-navigated` hear it, and
+/// regular tabs are saved. The tab already has the address (`Tab::arrive`):
+/// set here, after the awaits, it could land behind a later move.
 async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: &str) {
     // A wedged renderer must not stall the navigation pump on a title read;
     // after a short wait the visit records untitled.
@@ -4403,7 +4461,8 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
         .and_then(|r| r.ok())
         .flatten()
         .unwrap_or_default();
-    session.tab.commit_location(url, Some(&title));
+    session.tab.set_location("", Some(&title)); // the title alone
+    session.tab.record_visit(url, &title);
     if session.tab.persists() {
         sessions.persist();
     }
@@ -4951,20 +5010,53 @@ async fn spawn_event_pumps(
         }));
     }
 
-    // committed navigations: emit + drop stale element refs
+    // Committed navigations reach the tab as they arrive: the title read of
+    // `note_navigation` is slow, and a back/forward stack fed after it lets a
+    // later `browser::history` move land first. The slow part runs on its own
+    // task, in arrival order; a page that outruns it by 256 navigations loses
+    // visits and `on-navigated` events, never its place.
+    let (noted, mut to_note) = tokio::sync::mpsc::channel::<String>(256);
+
+    // committed navigations: drop stale element refs
     if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
         let s = session.clone();
-        let sx = sessions.clone();
+        let noted = noted.clone();
+        // One waiting restart is enough, it serves every navigation before it.
+        let (recast, mut to_recast) = tokio::sync::mpsc::channel::<()>(1);
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if event.frame.parent_id.is_some() {
                     continue; // subframes don't invalidate top-document refs
                 }
                 s.clear_refs();
-                // A cross-process navigation kills a running screencast with
-                // the old renderer; restart it so the stream never blanks.
+                // Chromium reports the `#fragment` apart from the url.
+                let fragment = event.frame.url_fragment.as_deref().unwrap_or_default();
+                let url = format!("{}{fragment}", event.frame.url);
+                s.tab.arrive(&url);
+                let _ = recast.try_send(());
+                let _ = noted.try_send(url);
+            }
+        }));
+        let s = session.clone();
+        let sx = sessions.clone();
+        tasks.push(tokio::spawn(async move {
+            // A cross-process navigation kills a running screencast with the
+            // old renderer; restart it so the stream never blanks.
+            while to_recast.recv().await.is_some() {
                 sx.nudge_screencast(&s).await;
-                note_navigation(&sx, &s, &event.frame.url).await;
+                // A commit can drop the view size of the tab's device-metrics
+                // override while the page still lays out at it (Chrome 159
+                // does, under its automation infobar): the cast then streams
+                // the window, and a capped cast drops every such frame as
+                // stale, until the override is sent again. Only a Chromium
+                // of the worker's own has an override to lose. After the
+                // nudge: on a loading page this waits on the renderer, and
+                // the nudge must not.
+                if matches!(s.backing, Backing::Shared(_)) && s.engine() == BrowserEngine::Chromium
+                {
+                    let _emulation = s.emulation.lock().await;
+                    let _ = s.page.execute(s.device_metrics()).await;
+                }
             }
         }));
     }
@@ -4976,14 +5068,24 @@ async fn spawn_event_pumps(
         .await
     {
         let s = session.clone();
-        let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 let main_frame = s.page.mainframe().await.ok().flatten();
                 if main_frame.is_some_and(|id| id != event.frame_id) {
                     continue;
                 }
-                note_navigation(&sx, &s, &event.url).await;
+                s.tab.arrive(&event.url);
+                let _ = noted.try_send(event.url.clone());
+            }
+        }));
+    }
+
+    {
+        let s = session.clone();
+        let sx = sessions.clone();
+        tasks.push(tokio::spawn(async move {
+            while let Some(url) = to_note.recv().await {
+                note_navigation(&sx, &s, &url).await;
             }
         }));
     }
@@ -5640,6 +5742,7 @@ mod tests {
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
+            proxy: None,
         }
     }
 

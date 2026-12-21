@@ -111,6 +111,8 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const c = ev.record as Check
       const env = s.project?.environment?.id
       const current = !s.check || s.check.id === c.id || Date.parse(c.checked_at) >= Date.parse(s.check.checked_at)
+      // `check_values_changed` stays as it is: whether another check is after the saved values is the worker's to say
+      // (the hub reads the status again for it).
       return (!env || c.environment_id === env) && current ? { ...s, check: c } : s
     }
     case 'run': {
@@ -234,7 +236,12 @@ export function hubOf(host: Host): Hub {
       const c = records.get(`check:${r.check_id}`) as Check | undefined
       if (c) remember('check', c.id, { ...c, run: r })
     }
-    set({ status: state.status ? applyChange(state.status, ev) : state.status })
+    const before = state.status
+    const after = before ? applyChange(before, ev) : before
+    set({ status: after })
+    // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
+    // says whether the new check is after them.
+    if (before?.check_values_changed && after?.check && after.check.id !== before.check?.id) void hub.refresh(false)
   }
   // One fresh read answers every coalescing `refresh(true, true)` that comes while it goes.
   let inflight: Promise<void> | null = null

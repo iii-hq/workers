@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
+use crate::options::{OptionsGet, OptionsReset, OptionsSet};
 use crate::permission::AnswerRequest;
 use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
@@ -27,6 +28,7 @@ pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
 pub const SIGN_IN_START: &str = "acp-client::sign_in::start";
 pub const SIGN_IN_CHOOSE: &str = "acp-client::sign_in::choose";
 pub const SIGN_IN_STATUS: &str = "acp-client::sign_in::status";
+pub const SIGN_IN_INPUT: &str = "acp-client::sign_in::input";
 pub const SIGN_IN_CANCEL: &str = "acp-client::sign_in::cancel";
 pub const SIGN_OUT: &str = "acp-client::sign_out";
 
@@ -37,6 +39,14 @@ pub struct EmptyRequest {}
 pub struct ProbeRequest {
     /// The key of the agent's entry.
     pub agent: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StartRequest {
+    /// The key of the agent's entry.
+    pub agent: String,
+    /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -51,6 +61,8 @@ pub struct ChooseRequest {
     pub id: String,
     /// The id of one of the methods its state lists.
     pub method: String,
+    /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -59,6 +71,21 @@ pub struct StatusRequest {
     pub id: String,
     /// The version of the state the caller holds.
     pub version: u64,
+    /// The position after the last byte of output the caller holds; asks for what comes after it.
+    pub output_offset: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InputRequest {
+    /// The sign-in's id.
+    pub id: String,
+    /// What the person typed, at most 65 536 bytes of UTF-8.
+    pub secret_data: Option<String>,
+    /// The terminal's size: columns and rows, only both together.
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    /// The id of the window that asks, 1 to 64 bytes: it owns the terminal from now on, sets its size and answers its program's queries. Not a permission.
+    pub owner: Option<String>,
 }
 
 /// The harness finds these in its registry snapshot's internal ids, so they
@@ -180,10 +207,10 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             // Names no agent, so a rename keeps it registered.
             "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs.".to_string(),
             serde_json::to_value(schemars::schema_for!(ReleaseRequest)).expect("a schema serializes"),
-            handler(manager, &entry.key, |m, _, input| async move {
+            handler(manager, &entry.key, |m, key, input| async move {
                 let request: ReleaseRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not a release request: {e}"))?;
-                Ok(json!(m.release(request).await?))
+                Ok(json!(m.release(&key, request).await?))
             }),
         ),
         wanted(
@@ -212,6 +239,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         ),
         task(manager, entry),
     ]);
+    functions.extend(options_functions(manager, entry));
     // Only ACP v2 lets a message reach the agent while it works.
     if entry.protocol == 2 {
         functions.extend([wanted(
@@ -227,6 +255,57 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         )]);
     }
     functions
+}
+
+/// The view the options functions answer.
+const VIEW: &str = "{rev, options: [{id, name, description?, type: select | boolean, permission, value, values?: [{value, name, description?}]}], chosen, asks, auto_allow}";
+
+/// The mode and other options a person picks for one chat.
+fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
+    // Name no agent, so a rename keeps them registered.
+    WantedSet::from([
+        wanted(
+            entry,
+            "options::get",
+            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says."),
+            serde_json::to_value(schemars::schema_for!(OptionsGet)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: OptionsGet = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an options request: {e}"))?;
+                m.options_get(&key, request).await
+            }),
+        ),
+        wanted(
+            entry,
+            "options::set",
+            "Pick a value of one of this ACP agent's options for one chat; picking a mode makes the chat ask before each permission request. Answers the view once stored; the agent takes it with the next message.".to_string(),
+            serde_json::to_value(schemars::schema_for!(OptionsSet)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: OptionsSet = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an options request: {e}"))?;
+                m.options_set(&key, request).await
+            }),
+        ),
+        wanted(
+            entry,
+            "options::reset",
+            "Put one chat's options back to the settings' defaults: auto_allow decides again. Answers the view.".to_string(),
+            serde_json::to_value(schemars::schema_for!(OptionsReset)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: OptionsReset = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an options request: {e}"))?;
+                m.options_reset(&key, request).await
+            }),
+        ),
+        wanted(
+            entry,
+            "options::on-changed",
+            "Called by acp-client, for windows to observe, when a chat's options changed: {session_id, ...view}. Does nothing.".to_string(),
+            // Windows filter on it.
+            json!({"type": "object", "required": ["session_id"], "properties": {"session_id": {"type": "string"}}}),
+            handler(manager, &entry.key, |_, _, _| async move { Ok(json!({})) }),
+        ),
+    ])
 }
 
 /// `<ns>::task`, for agents to list and call: not internal.
@@ -302,12 +381,15 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
     let m = manager.clone();
     iii.register_function(
         SIGN_IN_START,
-        RegisterFunction::new_async(move |request: ProbeRequest| {
+        RegisterFunction::new_async(move |request: StartRequest| {
             let m = m.clone();
-            async move { m.sign_in_start(&request.agent).await.map_err(Error::Handler) }
+            async move {
+                let state = m.sign_in_start(&request.agent, request.owner).await;
+                state.map_err(Error::Handler)
+            }
         })
         .description(
-            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, secret?: {url?, message?, code?}}. It ends after 15 minutes.",
+            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, owner?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows, whose size and queries the window owner handles (the last one that start, choose or input named); its output (base64, from position output_start) comes only from status. It ends after 15 minutes.",
         )
         .metadata(internal())
         .observable(false),
@@ -318,8 +400,8 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
         RegisterFunction::new_async(move |request: ChooseRequest| {
             let m = m.clone();
             async move {
-                let state = m.sign_in_choose(&request.id, &request.method).await;
-                state.map_err(Error::Handler)
+                let state = m.sign_in_choose(&request.id, &request.method, request.owner);
+                state.await.map_err(Error::Handler)
             }
         })
         .description("Pick the method of a sign-in in state choose; answers its state after that.")
@@ -332,12 +414,31 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
         RegisterFunction::new_async(move |request: StatusRequest| {
             let m = m.clone();
             async move {
-                let state = m.sign_in_status(&request.id, request.version).await;
+                let (id, version) = (&request.id, request.version);
+                let state = m.sign_in_status(id, version, request.output_offset).await;
                 state.map_err(Error::Handler)
             }
         })
         .description(
-            "A sign-in's state once its version is newer than the one given, or after 25 s.",
+            "A sign-in's state once its version is newer than the one given, or there is output after output_offset, or after 25 s. With output_offset, the output after it (from the oldest kept, the last 256 KiB, when it is older) is in secret.output, base64, starting at secret.output_start.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_INPUT,
+        RegisterFunction::new_async(move |request: InputRequest| {
+            let m = m.clone();
+            async move {
+                let size = request.cols.zip(request.rows);
+                let (data, owner) = (request.secret_data, request.owner);
+                let state = m.sign_in_input(&request.id, data, size, owner);
+                state.await.map_err(Error::Handler)
+            }
+        })
+        .description(
+            "Type secret_data (UTF-8, at most 65 536 bytes; at most 1 MiB waits for the program to read it) into the terminal of a sign-in in state terminal, set its size with cols (2 to 500) and rows (2 to 300) together, and with owner (1 to 64 bytes) make that window the terminal's owner; the same size again makes the program repaint. Answers its state at once.",
         )
         .metadata(internal())
         .observable(false),
@@ -382,6 +483,7 @@ mod tests {
             SIGN_IN_START,
             SIGN_IN_CHOOSE,
             SIGN_IN_STATUS,
+            SIGN_IN_INPUT,
             SIGN_IN_CANCEL,
             SIGN_OUT,
         ] {

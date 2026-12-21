@@ -55,7 +55,7 @@ pub struct TestBucketReq {
 pub struct TestBucketResp {
     /// Whether the bucket was reached and listed.
     pub ok: bool,
-    /// `s3` | `r2` | `gcs` | `local` | `unknown`.
+    /// `s3` | `r2` | `gcs` | `local` | `worker` | `unknown`.
     pub provider: String,
     /// Wall time of the whole attempt.
     pub latency_ms: u64,
@@ -277,6 +277,7 @@ async fn probe(
         bucket,
         &snapshot.providers,
         None,
+        state.caller.as_ref(),
         &material,
         Purpose::Probe,
     )

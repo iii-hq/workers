@@ -73,7 +73,8 @@ pub fn sign_in_params(wire: Wire) -> Value {
     params
 }
 
-/// `option_type` is the option's own `type`: v2 names the value's type.
+/// `option_type` is the option's own `type`: both versions name a boolean
+/// value's type, v2 a select's too.
 pub fn set_config_option(
     wire: Wire,
     session_id: &str,
@@ -82,13 +83,11 @@ pub fn set_config_option(
     value: &str,
 ) -> Value {
     let mut params = json!({"sessionId": session_id, "configId": config_id, "value": value});
-    if wire == Wire::V2 {
-        if option_type == Some("boolean") {
-            params["type"] = json!("boolean");
-            params["value"] = json!(value == "true");
-        } else {
-            params["type"] = json!("id");
-        }
+    if option_type == Some("boolean") {
+        params["type"] = json!("boolean");
+        params["value"] = json!(value == "true");
+    } else if wire == Wire::V2 {
+        params["type"] = json!("id");
     }
     params
 }
@@ -965,6 +964,16 @@ mod tests {
             set_config_option(Wire::V2, "s", "fast-mode", Some("boolean"), "true"),
             json!({"sessionId": "s", "configId": "fast-mode", "type": "boolean", "value": true})
         );
+    }
+
+    #[test]
+    fn a_boolean_option_is_set_as_a_boolean_on_both_versions() {
+        for wire in [Wire::V1, Wire::V2] {
+            assert_eq!(
+                set_config_option(wire, "s", "fast-mode", Some("boolean"), "true"),
+                json!({"sessionId": "s", "configId": "fast-mode", "type": "boolean", "value": true})
+            );
+        }
     }
 
     #[test]

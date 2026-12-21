@@ -1,11 +1,157 @@
 {
-  "description": "The page's own: the person's text into the selected environment's agent chat. Agents never call it.",
+  "description": "The page's own: the person's text into the selected environment's agent chat, as one turn of an intent: a button's (`intent`), else read from the words (a question asks, \"fix it\" fixes, anything else keeps what the journey had). ask and investigate turns run under a read-only function policy and pause the worker's own checks and continues; fix authorizes the fix of the item the person is on (`context`). handoff_id: the hand-off the page shows (WRONG_CHAT when the selection moved). Answers the session and the intent. Agents never call it.",
   "function_id": "iii-cloud::agent::send",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
+    "definitions": {
+      "ChatContext": {
+        "additionalProperties": false,
+        "description": "Where the person is when they talk to the agent: references the worker resolves from its own records, never a value (a secret is named, with whether it is set). Another environment's ids are dropped.",
+        "properties": {
+          "check_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deployment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "excerpt": {
+            "description": "Logs: the lines the person selected. At most 20 go into the message, cut and redacted; never stored.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Settings: the setting. Secrets & variables: the name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "place": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ChatPlace"
+              }
+            ],
+            "default": "overview"
+          },
+          "problem_id": {
+            "description": "A problem of that check (`Problem.id`), or `local_run`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "description": "A stage of the check's local run (`install` … `healthcheck`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker": {
+            "description": "Logs: the worker the lines are of, and the window.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ChatPlace": {
+        "description": "The place of the page the person talks from.",
+        "enum": [
+          "overview",
+          "check",
+          "deployment",
+          "logs",
+          "settings",
+          "secrets"
+        ],
+        "type": "string"
+      },
+      "Intent": {
+        "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
+        "oneOf": [
+          {
+            "description": "Explain from what is known: read nothing new, change nothing.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Read the code, the logs and the evidence; change nothing, run nothing with side effects.",
+            "enum": [
+              "investigate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.",
+            "enum": [
+              "fix"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "description": "`iii-cloud::agent::send` input.",
     "properties": {
+      "context": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ChatContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Where the person is on the page now."
+      },
+      "handoff_id": {
+        "default": null,
+        "description": "The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "intent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Intent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "A button's explicit intent. Absent: the worker reads it from the text, and a doubt never widens it."
+      },
       "text": {
         "description": "What the person says to the agent, in its chat.",
         "type": "string"
@@ -19,8 +165,47 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Intent": {
+        "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
+        "oneOf": [
+          {
+            "description": "Explain from what is known: read nothing new, change nothing.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Read the code, the logs and the evidence; change nothing, run nothing with side effects.",
+            "enum": [
+              "investigate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.",
+            "enum": [
+              "fix"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "description": "`iii-cloud::agent::send` and `::answer` output.",
     "properties": {
+      "intent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Intent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`send`: what the turn may do, as the worker decided it."
+      },
       "session_id": {
         "type": "string"
       }

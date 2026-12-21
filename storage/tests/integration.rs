@@ -8,7 +8,12 @@
 //! confirm the bytes round-trip, an observer of
 //! `storage::on-object-created` for the bucket receiving the next write, the
 //! credential functions refusing observers, and removing the bucket rejecting
-//! its observer.
+//! its observer. Then a `provider: worker` bucket: unavailable until its
+//! provider worker registers, then served by it.
+
+#[path = "support/memory_provider.rs"]
+#[allow(dead_code)]
+mod memory_provider;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -335,6 +340,204 @@ async fn put_then_get_round_trips_via_native_local_storage() {
     .expect("the observer of the removed bucket is rejected");
     let reason = observer.reason().expect("a rejection carries its reason");
     assert_eq!(reason.code, "CONFIG_ERROR", "{reason:?}");
+
+    client.shutdown_async().await;
+}
+
+/// One call of a storage function with a short deadline.
+async fn call(
+    client: &iii_sdk::IIIClient,
+    function_id: &str,
+    payload: Value,
+) -> Result<Value, String> {
+    timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .map_err(|_| format!("{function_id} timed out"))?
+    .map_err(|error| error.to_string())
+}
+
+#[tokio::test]
+async fn a_worker_bucket_is_served_by_its_provider_worker() {
+    use memory_provider::{MemoryProvider, OPERATIONS};
+    use std::sync::Arc;
+
+    let Some(harness) = boot().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let client = register_worker(&harness.url, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    put_when_ready(
+        &client,
+        json!({ "bucket": "scratch", "key": "ready", "body_base64": B64.encode(b"r") }),
+    )
+    .await;
+
+    let saved = call(
+        &client,
+        "storage::saveBucket",
+        json!({ "name": "drive", "bucket": { "provider": "worker", "worker": "stub-drive", "bucket": "Files" } }),
+    )
+    .await
+    .expect("saveBucket");
+    assert_eq!(saved["saved"], true, "{saved}");
+
+    // No worker serves stub-drive::storage::* yet: once the saved bucket is
+    // live, its calls are BUCKET_UNAVAILABLE.
+    let put = json!({
+        "bucket": "drive", "key": "docs/hello.txt",
+        "body_base64": B64.encode(b"hello, drive"), "content_type": "text/plain"
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let unavailable = loop {
+        let error = call(&client, "storage::putObject", put.clone())
+            .await
+            .expect_err("no provider is registered yet");
+        if !error.contains("UNKNOWN_BUCKET") || std::time::Instant::now() > deadline {
+            break error;
+        }
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        unavailable.contains("BUCKET_UNAVAILABLE")
+            && unavailable.contains("stub-drive::storage::putObject"),
+        "{unavailable}"
+    );
+
+    let provider = Arc::new(MemoryProvider::default());
+    for operation in OPERATIONS {
+        let provider = provider.clone();
+        client.register_function(
+            format!("stub-drive::storage::{operation}"),
+            RegisterFunction::new_async(move |payload: Value| {
+                let provider = provider.clone();
+                async move { Ok::<Value, iii_sdk::Error>(provider.serve(operation, payload)) }
+            }),
+        );
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let written = loop {
+        match call(&client, "storage::putObject", put.clone()).await {
+            Ok(written) => break written,
+            Err(error)
+                if error.contains("BUCKET_UNAVAILABLE") && std::time::Instant::now() < deadline =>
+            {
+                sleep(Duration::from_millis(100)).await
+            }
+            Err(error) => panic!("putObject through the provider: {error}"),
+        }
+    };
+    assert_eq!(written["size"], 12);
+
+    let got = call(
+        &client,
+        "storage::getObject",
+        json!({ "bucket": "drive", "key": "docs/hello.txt" }),
+    )
+    .await
+    .expect("getObject");
+    assert_eq!(
+        B64.decode(got["body_base64"].as_str().unwrap()).unwrap(),
+        b"hello, drive"
+    );
+    let head = call(
+        &client,
+        "storage::headObject",
+        json!({ "bucket": "drive", "key": "docs/hello.txt" }),
+    )
+    .await
+    .expect("headObject");
+    assert_eq!(head["content_type"], "text/plain");
+    let listed = call(
+        &client,
+        "storage::listObjects",
+        json!({ "bucket": "drive", "delimiter": "/" }),
+    )
+    .await
+    .expect("listObjects");
+    assert_eq!(listed["common_prefixes"], json!(["docs/"]), "{listed}");
+    let copied = call(
+        &client,
+        "storage::copyObject",
+        json!({ "source_bucket": "drive", "source_key": "docs/hello.txt",
+                "bucket": "drive", "key": "docs/copy.txt" }),
+    )
+    .await
+    .expect("copyObject");
+    assert_eq!(copied["server_side"], true, "{copied}");
+    // Across providers the bytes go through storage: worker → local.
+    let across = call(
+        &client,
+        "storage::copyObject",
+        json!({ "source_bucket": "drive", "source_key": "docs/copy.txt",
+                "bucket": "scratch", "key": "from-drive.txt" }),
+    )
+    .await
+    .expect("copyObject to local");
+    assert_eq!(across["server_side"], false, "{across}");
+    let local = call(
+        &client,
+        "storage::getObject",
+        json!({ "bucket": "scratch", "key": "from-drive.txt" }),
+    )
+    .await
+    .expect("getObject of the local copy");
+    assert_eq!(
+        B64.decode(local["body_base64"].as_str().unwrap()).unwrap(),
+        b"hello, drive"
+    );
+    let deleted = call(
+        &client,
+        "storage::deleteObject",
+        json!({ "bucket": "drive", "key": "docs/hello.txt" }),
+    )
+    .await
+    .expect("deleteObject");
+    assert_eq!(deleted["deleted"], true);
+    let gone = call(
+        &client,
+        "storage::getObject",
+        json!({ "bucket": "drive", "key": "docs/hello.txt" }),
+    )
+    .await
+    .expect_err("deleted");
+    assert!(gone.contains("OBJECT_NOT_FOUND"), "{gone}");
+    // A worker bucket has no object events: an observer is refused, and
+    // the refusal says why.
+    client.register_function(
+        "integration::worker-bucket-event",
+        RegisterFunction::new_async(|_: Value| async { Ok::<Value, iii_sdk::Error>(Value::Null) }),
+    );
+    let refused = client.observe(
+        Source::function("storage::on-object-created").args(json!({ "bucket": "drive" })),
+        "integration::worker-bucket-event",
+    );
+    let error = timeout(Duration::from_secs(10), refused.ready())
+        .await
+        .expect("the observe is answered")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("CONFIG_ERROR") && error.contains("a worker bucket has no object events"),
+        "{error}"
+    );
+    // The provider saw the underlying bucket name in every call.
+    assert!(
+        provider
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, payload)| payload["bucket"] == "Files"),
+    );
 
     client.shutdown_async().await;
 }

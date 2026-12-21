@@ -456,7 +456,8 @@ rules:
   # default, like the coder write paths.
   - '!worktree::on-config-change'
   - '!worktree::land-step'
-  # slack: deny operator-only ingress, internal bindings, and config reload.
+  # slack: deny operator-only ingress, internal bindings, config reload and
+  # secret change.
   - '!slack::events'
   - '!slack::interactions'
   - '!slack::on-config-change'
@@ -465,6 +466,7 @@ rules:
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
+  - '!slack::on-secret-change'
   # github: internal hooks — the targets of its observers of
   # configuration::on-updated (reload) and secrets::on-changed (a rotated
   # token secret), never agent-callable.
@@ -530,6 +532,10 @@ rules:
   - configuration::schema
   - state::get
   - state::list
+  - state::entries
+  - state::scopes
+  # Who observes a key: part of what engine::observers::list tells (below).
+  - state::watchers
   - router::models::list
   - router::models::get
   - router::models::budget
@@ -683,6 +689,10 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
+  # tailscale::devices::* has no rule on purpose, reads included: with an admin
+  # API credential they read owners, hostnames and subnet routes across the
+  # credential's whole inventory, so they fall through to needs_approval
+  # unless an operator grants that inventory access.
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has
@@ -877,6 +887,8 @@ rules:
   - '!iii-cloud::handoff::stop'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
+  # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
+  - '!iii-cloud::handoff::bind'
   # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'

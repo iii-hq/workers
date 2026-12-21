@@ -24,6 +24,7 @@ functions (`<ns>::…`).
 | The crate: defaults, overrides, what `register` does | `crates/native-ui/README.md`, `crates/native-ui/src/lib.rs` |
 | A small complete app | `packages/native-ui/examples/hello` |
 | Catalogue 2 (Markdown, Lanes, drag and drop, `listFill`, hues), one page each | `packages/native-ui/examples/catalog2` |
+| Catalogue 5 (time and data: `Countdown`, `Timeline`, `ValueView`, `DataGrid`, …), a page per piece | `packages/native-ui/examples/catalog5`; the rules they share: `catalog.json` › `timeAndData` |
 | Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
 | Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
@@ -124,7 +125,13 @@ first line:
   `defineApp({ catalog: 2, … })`, and `.catalog(2)` on the crate's builder
   (§4). Both say the same number; the SDK warns when an app uses a newer
   piece than it declared. An app that needs none of it stays on 1 (the
-  browser) and keeps running on older iii apps.
+  browser) and keeps running on older iii apps. The later catalogues work
+  the same way (the SDK's README, "The catalogue an app needs", lists what
+  each one added).
+- The script sends moments (epoch ms) and the host writes them, in the
+  person's locale and zone. The VM has no time zones: a day's start, the
+  next run of a schedule or a schedule in words come from the worker, which
+  takes the zone as an argument (`iii.env.timeZone` is the device's).
 - The script decides **what** appears; the host decides **how**: no layout
   per device. The only adaptive input is `iii.env.windowClass`
   (`compact`/`wide`), for choices like where a toolbar sits. `Lanes` and
@@ -278,7 +285,8 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
 - `.catalog(n)` is the lowest catalogue the bundle needs (default 1), the
   same number as the app's `defineApp({ catalog })`, which goes in its
   `ready`. Raise both only when the bundle uses what that version added
-  (catalogue 2: `Markdown`, `Lanes`, `hue`, `dragGroup`, `listFill`); an iii
+  (catalogue 2: `Markdown`, `Lanes`, `hue`, `dragGroup`, `listFill`;
+  catalogue 5: the time and data pieces); an iii
   app with an older catalogue then shows "Needs a newer iii app" in the hub
   (from the descriptor) and on opening (from `ready`).
 
@@ -422,7 +430,8 @@ and send at most one update a second.
   `pnpm-workspace.yaml`.
 - The app's tests run in the harness with `calls` for every function it uses.
 - `defineApp({ catalog })` and the builder's `.catalog(n)` say the same
-  version (both 1 unless the app uses catalogue 2).
+  version: the lowest that has every piece the app uses (1 when it uses
+  nothing a later one added).
 - `Cargo.toml` links `iii-native-ui` by path; `build.rs` builds
   `native-ui/` with `ui_build::ensure_built`, `packages/native-ui` among
   its packages.

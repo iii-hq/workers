@@ -77,6 +77,8 @@ on navigation; re-snapshot before acting after any page change.
   gives the tab a lifetime. `incognito: true` opens a PRIVATE tab: its own
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
+  Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
+  traffic through a proxy the operator listed in `allowed_proxies`.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
   current URL and whether it is incognito.
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
@@ -204,9 +206,10 @@ all but `browser::auto-fetch` also take a bulk `urls` list.
   events (`seq` gaps, `dropped_events`) are read back with
   `browser::crawl::items`.
   `stream_name` is deprecated and ignored (a `warnings` entry says so).
-  It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`): skipped
-  URLs come back in `robots_skipped`, and an unreachable robots.txt skips its
-  whole origin. Pass `ignore_robots: true` only when the user asks for it.
+  It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`), redirect
+  targets included: skipped URLs come back in `robots_skipped`, and an
+  unreachable robots.txt skips its whole origin. Pass `ignore_robots: true`
+  only when the user asks for it.
 - `browser::map` — a site's URLs without fetching each page: the start
   page's links, then robots.txt `Sitemap:` lines and `/sitemap.xml` (index
   files followed; `.xml.gz` read, in compat mode only when sent with

@@ -43,7 +43,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 }
 
 async fn handle(deps: &Arc<Deps>, input: Value) {
-    let secret = deps.cfg().await.signing_secret.clone();
+    let secret = httpio::signing_secret(deps).await;
     let Verified::Ok(incoming, writer) =
         httpio::read_verified(&deps.iii, &input, secret.as_deref()).await
     else {

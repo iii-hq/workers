@@ -31,6 +31,10 @@
   `BUCKET_READ_ONLY {bucket}`; `listBuckets` reports `read_only`. On a local bucket a PUT/POST
   URL signed before the flag is refused too; S3, R2 and GCS signed URLs stay valid until they
   expire (600 seconds unless the caller asks for longer).
+- **Worker buckets** (`provider: worker`) take `read_only`, `moveObject` (through the worker,
+  up to 10 MiB) and `deleteObjects`. Their provider contract has no conditional write, so
+  `if_none_match` on a write into one is refused before anything is written (`PROVIDER_ERROR`,
+  `inner_code: IF_NONE_MATCH_UNSUPPORTED`), and `uploadStart` is unsupported.
 - New error codes: `OBJECT_EXISTS`, `BUCKET_READ_ONLY`, `SOURCE_CHANGED`, `UPLOAD_NOT_FOUND`,
   `UPLOAD_OFFSET_MISMATCH`, `UPLOAD_INCOMPLETE`, `UPLOAD_ABORTED`, `CHECKSUM_MISMATCH`,
   `TOO_MANY_UPLOADS`, `UPLOAD_BUSY`.

@@ -30,6 +30,7 @@ async fn gcs_round_trip() {
         &cfg,
         &ProvidersConfig::default(),
         None,
+        None,
         &material,
         factory::Purpose::Live,
     )

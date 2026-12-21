@@ -2,7 +2,8 @@
  * The Dictate section: a large mic control on the shared dictation
  * controller, the transcript as it forms (committed utterances as rows, the
  * in-progress words in accent), and what to do with it: send to the chat
- * composer, copy, clear.
+ * composer, copy, clear. It is also where the person picks the key that
+ * dictates from anywhere in the console (kept in this browser).
  */
 
 import { type Host, IconButton, ShadcnButton, StatusDot } from '@iii-dev/console-ui'
@@ -11,11 +12,32 @@ import { Copy, Mic, Send, Square, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
+import { type DictationKeyId, dictationKeyLabel, parseDictationKey } from '../lib/dictation-key'
+import { dictationKeyUnsaved, useDictationKey } from '../lib/dictation-key-setting'
 import { setDictationStartedByTouch } from '../lib/focus-target'
+import { isApplePlatform } from '../lib/mic'
+import { IosMicPromptHint } from '../lib/mic-help'
 import { StatusBadge } from '../ui/status'
-import { PanelBody, PanelEmpty, SectionCard } from './shared'
+import { OptionSelect } from '../ui/option-select'
+import { Fact, Facts, PanelBody, PanelEmpty, SectionCard } from './shared'
 
 const COPIED_MS = 2000
+
+const KEY_CHOICES: readonly DictationKeyId[] = ['right_alt', 'right_ctrl', 'right_shift', 'right_meta', 'off']
+
+function keyOptions(mac: boolean) {
+  return KEY_CHOICES.map((id) => ({
+    value: id,
+    label: dictationKeyLabel(id, mac),
+    description: id === 'right_alt'
+      ? 'Default'
+      : id === 'right_meta' && !mac
+        ? 'Windows may also open the Start menu'
+        : id === 'off'
+          ? 'No key here; the mic, the Dictate command and fn on a Mac still dictate'
+          : undefined,
+  }))
+}
 
 export function DictateSection({
   host,
@@ -30,6 +52,8 @@ export function DictateSection({
   const [draft, setDraft] = useState<string[]>([])
   const [cleared, setCleared] = useState(false)
   const appliedSignalRef = useRef(0)
+  const [dictationKey, setDictationKey] = useDictationKey()
+  const mac = isApplePlatform()
 
   useEffect(() => {
     if (autoStartSignal > appliedSignalRef.current) {
@@ -119,8 +143,26 @@ export function DictateSection({
               Start dictation
             </ShadcnButton>
           )}
-          <p className="voice-row-hint">In chat, hold the mic beside attach to talk and release to insert.</p>
+          <p className="voice-row-hint">In chat, tap the mic beside attach to start and again to insert, or hold it to talk and release to insert.</p>
+          <IosMicPromptHint className="voice-row-hint" />
         </div>
+        <Facts>
+          <Fact
+            label="Dictation key"
+            hint={dictationKeyUnsaved()
+              ? 'This browser would not save the choice: it applies to this tab only, and other tabs and a reload keep the saved key.'
+              : 'Anywhere in the console: tap it to start and again to insert, or hold it and talk. Saved in this browser.'}
+          >
+            <span className="voice-choice">
+              <OptionSelect
+                aria-label="Dictation key"
+                value={dictationKey}
+                onChange={(next) => setDictationKey(parseDictationKey(next))}
+                options={keyOptions(mac)}
+              />
+            </span>
+          </Fact>
+        </Facts>
         {state.status === 'error' && state.error ? <p className="voice-panel-note voice-alert">{state.error}</p> : null}
       </SectionCard>
 
