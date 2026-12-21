@@ -5,13 +5,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::sync::{OwnedMutexGuard, RwLock, broadcast, oneshot, watch};
-use tokio::time::timeout;
+use tokio::sync::{OwnedMutexGuard, RwLock, Semaphore, broadcast, oneshot, watch};
+use tokio::time::{timeout, timeout_at};
 
 use crate::harness::{Harness, Held, Identity, Place, Spec};
 use crate::registry::{
@@ -33,10 +33,16 @@ use crate::{not_supported, now_ms};
 const WATCHED_FOR: Duration = Duration::from_secs(10 * 60);
 /// How often a watched family is looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
-/// How often a person may have an account's usage read (contract §2.2).
+/// How often a person may have an account's usage read (contract §2.2), where
+/// it isn't read more often anyway.
 const REFRESH_EVERY: Duration = Duration::from_secs(60);
 /// The longest one reading may take (contract §1.3: 25 s for a `refresh`).
 const READING: Duration = Duration::from_secs(20);
+/// The longest `usage::read` waits for all of them without a `refresh`, which
+/// waits as long as an act (contract §1.3).
+const READ_WAIT: Duration = Duration::from_secs(10);
+/// How many accounts it reads at once: each may start a CLI.
+const READ_AT_ONCE: usize = 4;
 /// How long `list` waits for it before it answers the one before.
 const LIST_WAIT: Duration = Duration::from_secs(3);
 
@@ -57,8 +63,8 @@ pub struct Clocks {
     pub stop: Duration,
     /// The adapter's, to say something about an account.
     pub answer: Duration,
-    /// How long a caller waits for the adapter to sign one out or to fetch its
-    /// token, which goes on after that.
+    /// How long a caller waits for the adapter to sign one out, to fetch its
+    /// token or to read their usage, which goes on after that.
     pub act: Duration,
     /// How long that may go on at all: then it is dropped where it is, and
     /// the account let go.
@@ -93,8 +99,6 @@ pub(crate) struct Inner<H> {
     pub spec: Spec,
     pub registry: Registry,
     pub clocks: Clocks,
-    /// The CLI's own folder is among the added accounts': nothing works.
-    misplaced: Option<Refusal>,
     /// The sign-ins under way and those that ended a moment ago, in order.
     pub sign_ins: Mutex<Vec<Arc<Live>>>,
     /// Read by each start while it goes on, and to begin an act; the shutdown
@@ -111,8 +115,11 @@ pub(crate) struct Inner<H> {
     readings: Mutex<HashMap<String, Arc<Reading>>>,
     changes: broadcast::Sender<OwnerEvent>,
     revision: AtomicU64,
-    /// A change of the accounts was told: the next look is no news.
-    told: AtomicBool,
+    /// The accounts as somebody saw them last, while they are watched.
+    seen: Mutex<Option<Seen>>,
+    /// The accounts a sign-in is done on that couldn't be written down as
+    /// such, and what tells each from another with its id: they stay.
+    pub keeps: Mutex<HashMap<String, String>>,
     watched: Mutex<Option<Instant>>,
 }
 
@@ -137,13 +144,12 @@ impl<H: Harness> Accounts<H> {
     pub fn with_clocks(harness: H, clocks: Clocks) -> Self {
         let spec = harness.spec();
         let root = harness.root().filter(|_| !spec.one_store);
-        let misplaced = misplaced(&spec, root.as_deref(), harness.builtin_folder().as_deref());
-        if let Some(refusal) = &misplaced {
+        let registry = Registry::new(root, spec.name, harness.builtin_folder());
+        if let Err(refusal) = registry.apart() {
             tracing::error!(family = spec.id, error = refusal.message, "no accounts");
         }
         Self(Arc::new(Inner {
-            registry: Registry::new(root, spec.name),
-            misplaced,
+            registry,
             harness,
             spec,
             clocks,
@@ -159,7 +165,8 @@ impl<H: Harness> Accounts<H> {
             changes: broadcast::Sender::new(64),
             // From the clock, so a restarted owner never answers an old one.
             revision: AtomicU64::new(now_ms()),
-            told: AtomicBool::new(false),
+            seen: Mutex::default(),
+            keeps: Mutex::default(),
             watched: Mutex::default(),
         }))
     }
@@ -169,7 +176,8 @@ impl<H: Harness> Accounts<H> {
     }
 
     /// What changes from now on, for the owner itself (the models an account
-    /// has, a token it keeps).
+    /// has, a token it keeps). While the accounts are watched, one of this
+    /// process may be told twice.
     pub fn changes(&self) -> broadcast::Receiver<OwnerEvent> {
         self.0.changes.subscribe()
     }
@@ -201,9 +209,14 @@ impl<H: Harness> Accounts<H> {
     pub async fn list(&self, request: ListRequest) -> Result<ListResponse, Refusal> {
         self.0.check(request.harness.as_deref())?;
         self.0.watch();
+        let family = self.0.family().await;
+        // What changes from here on is told ([`Self::follow`]).
+        if family.state != FamilyState::Unavailable {
+            locked(&self.0.seen).get_or_insert_with(|| Seen::of(&family));
+        }
         Ok(ListResponse {
             contract: CONTRACT,
-            harnesses: vec![self.0.family().await],
+            harnesses: vec![family],
         })
     }
 
@@ -213,6 +226,12 @@ impl<H: Harness> Accounts<H> {
     ) -> Result<UsageReadResponse, Refusal> {
         let inner = &self.0;
         inner.check(request.harness.as_deref())?;
+        let refresh = request.refresh.unwrap_or(false);
+        let wait = match refresh {
+            true => inner.clocks.act,
+            false => inner.clocks.act.min(READ_WAIT),
+        };
+        let until = tokio::time::Instant::now() + wait;
         inner.watch();
         inner.sweep().await;
         let book = inner.read_book().await?;
@@ -223,18 +242,32 @@ impl<H: Harness> Accounts<H> {
                 return Err(unknown_account(wanted));
             }
         }
-        let refresh = request.refresh.unwrap_or(false);
-        let mut rows = Vec::with_capacity(accounts.len());
-        for entry in accounts {
-            let place = inner.place_of(&entry.id);
-            let usage = match inner.identity(&place).await.held {
-                Held::Nothing => None,
-                _ => inner.usage(&place, refresh).await,
-            };
-            rows.push(AccountUsageRow {
-                id: entry.id,
-                usage,
+        let turns = Arc::new(Semaphore::new(READ_AT_ONCE));
+        let read = |entry: Entry| {
+            let (inner, turns, id) = (inner.clone(), turns.clone(), entry.id.clone());
+            let reading = tokio::spawn(async move {
+                let _turn = turns.acquire().await;
+                let place = inner.place_of(&id);
+                match inner.identity(&place).await.held {
+                    Held::Nothing => None,
+                    _ => inner.usage(&place, refresh).await,
+                }
             });
+            (entry.id, reading)
+        };
+        let reading: Vec<_> = accounts.into_iter().map(read).collect();
+        let mut rows = Vec::with_capacity(reading.len());
+        for (id, mut reading) in reading {
+            let usage = match timeout_at(until, &mut reading).await {
+                Ok(usage) => usage.unwrap_or_default(),
+                // What it asked the adapter goes on; one whose turn hasn't
+                // come asks nothing.
+                Err(_) => {
+                    reading.abort();
+                    inner.last_usage(&id)
+                }
+            };
+            rows.push(AccountUsageRow { id, usage });
         }
         Ok(UsageReadResponse {
             harnesses: vec![FamilyUsage {
@@ -251,13 +284,14 @@ impl<H: Harness> Accounts<H> {
         let inner = &self.0;
         inner.check(Some(&request.harness))?;
         inner.for_many("change its default account")?;
-        let place = inner.place(Some(&request.account)).await?;
+        let (place, since) = inner.named(Some(&request.account)).await?;
         let _one = inner.alone(&place.account).await?;
         // Its sign-in may still end without one, and take the account away.
         let hold = match inner.live_on(&place.account) {
             Some(_) => return Err(signing_in()),
             None => inner.hold(&place.account).await.map_err(held_elsewhere)?,
         };
+        inner.still(&place.account, since).await?;
         // The built-in one always can: it is how things were with no accounts,
         // and the way to remove the only other one.
         if !place.builtin {
@@ -334,9 +368,11 @@ impl<H: Harness> Accounts<H> {
         let inner = &self.0;
         inner.check(Some(&request.harness))?;
         let id = request.account.trim().to_string();
+        let since = |book: &Book| book.get(&id).map(|entry| entry.created_at_ms);
+        let asked = since(&inner.read_book().await?);
         // No sign-in of it starts meanwhile.
         let one = inner.alone(&id).await?;
-        if inner.read_book().await?.get(&id).is_none() {
+        if asked.is_none() {
             return Ok(RemoveResponse { removed: false });
         }
         if inner.live_on(&id).is_some() {
@@ -360,8 +396,13 @@ impl<H: Harness> Accounts<H> {
         }
         inner.for_many("be removed")?;
         let hold = inner.hold(&id).await.map_err(held_elsewhere)?;
-        // Under the hold: another process may have changed the default.
-        let default = inner.read_book().await?.default() == id;
+        // Under the hold: another process may have changed the default, or
+        // removed it and given its id to another.
+        let book = inner.read_book().await?;
+        if since(&book) != asked {
+            return Ok(RemoveResponse { removed: false });
+        }
+        let default = book.default() == id;
         let delete = request.delete_files.unwrap_or(false);
         if delete && !place.builtin && !default {
             let in_use = inner.ask(inner.clocks.answer, |inner| async move {
@@ -404,16 +445,31 @@ impl<H: Harness> Accounts<H> {
         }
     }
 
+    /// Renewed by one at a time, and not while a sign-in's CLI may write the
+    /// same files, here or on another engine. That one may be open for
+    /// minutes: a token that still works is answered all the same.
     pub async fn credential(
         &self,
         request: CredentialRequest,
     ) -> Result<CredentialResponse, Refusal> {
         let inner = &self.0;
-        let place = inner.place(Some(&request.account)).await?;
-        // One at a time: it may renew the token, and only once.
+        let (place, since) = inner.named(Some(&request.account)).await?;
         let one = inner.alone(&place.account).await?;
+        let hold = match inner.live_on(&place.account) {
+            Some(_) => None,
+            None => inner.hold(&place.account).await.ok(),
+        };
+        let hold = hold.filter(|hold| !hold.may_run());
+        inner.still(&place.account, since).await?;
         let acting = inner.clone();
-        let credential = async move { acting.harness.credential(&place).await };
+        let credential = async move {
+            let credential = acting.harness.credential(&place, hold.is_some()).await?;
+            if hold.is_none() {
+                // Nothing kept it that one's.
+                acting.still(&place.account, since).await?;
+            }
+            Ok(credential)
+        };
         inner.act(one, "fetching its token", credential).await
     }
 
@@ -428,7 +484,7 @@ impl<H: Harness> Accounts<H> {
         act: impl Future<Output = Result<T, Refusal>> + Send + 'static,
     ) -> Result<T, Refusal> {
         let inner = &self.0;
-        let id = inner.place(Some(account)).await?.account;
+        let (Place { account: id, .. }, since) = inner.named(Some(account)).await?;
         let one = inner.alone(&id).await?;
         if inner.live_on(&id).is_some() {
             return Err(signing_in());
@@ -437,8 +493,7 @@ impl<H: Harness> Accounts<H> {
         if hold.may_run() {
             return Err(still_running());
         }
-        // It may have been taken away until it was held.
-        inner.place(Some(&id)).await?;
+        inner.still(&id, since).await?;
         let act = async move {
             let _hold = hold;
             act.await
@@ -456,31 +511,27 @@ impl<H: Harness> Accounts<H> {
             .usage_every
             .unwrap_or(LOOK_EVERY)
             .min(LOOK_EVERY);
-        let mut seen: Option<Seen> = None;
         loop {
             if timeout(every, self.0.closed()).await.is_ok() {
                 return;
             }
             let watched = locked(&self.0.watched).is_some_and(|at| at.elapsed() < WATCHED_FOR);
             if !watched && !observed() {
-                seen = None;
+                *locked(&self.0.seen) = None;
                 continue;
             }
-            let told = self.0.told.swap(false, Ordering::SeqCst);
             let family = self.0.family().await;
             if family.state == FamilyState::Unavailable {
                 continue;
             }
             let now = Seen::of(&family);
-            let changes = seen
-                .replace(now.clone())
-                .map(|before| before.changes(&now, told))
-                .unwrap_or_default();
-            for (kind, account) in changes {
+            // What this process changed and told is told again: nobody can say
+            // that somebody else changed nothing in the same moment.
+            let before = locked(&self.0.seen).replace(now.clone());
+            let changes = before.map(|before| before.changes(&now));
+            for (kind, account) in changes.unwrap_or_default() {
                 self.0.tell(kind, account.as_deref());
             }
-            // Its own news is none next time.
-            self.0.told.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -513,16 +564,14 @@ impl Seen {
         }
     }
 
-    /// What `now` has that this has not; the accounts' changes were `told`.
-    fn changes(&self, now: &Self, told: bool) -> Vec<(ChangeKind, Option<String>)> {
+    /// What `now` has that this has not.
+    fn changes(&self, now: &Self) -> Vec<(ChangeKind, Option<String>)> {
         let mut changes = Vec::new();
-        if !told {
-            if let Some(account) = differing(&self.accounts, &now.accounts) {
-                changes.push((ChangeKind::Accounts, account));
-            }
-            if self.default != now.default {
-                changes.push((ChangeKind::Default, now.default.clone()));
-            }
+        if let Some(account) = differing(&self.accounts, &now.accounts) {
+            changes.push((ChangeKind::Accounts, account));
+        }
+        if self.default != now.default {
+            changes.push((ChangeKind::Default, now.default.clone()));
         }
         if let Some(account) = differing(&self.usage, &now.usage) {
             changes.push((ChangeKind::Usage, account));
@@ -570,26 +619,6 @@ fn held_elsewhere(refusal: Refusal) -> Refusal {
         true => signing_in(),
         false => refusal,
     }
-}
-
-/// Why no account can be kept: the CLI's own folder is among the added
-/// accounts', so one of them would be the built-in one too, and removing it
-/// would delete the CLI's own.
-fn misplaced(spec: &Spec, root: Option<&Path>, builtin: Option<&Path>) -> Option<Refusal> {
-    let (root, builtin) = (root?, builtin?);
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let inside = builtin.starts_with(root) || real(builtin).starts_with(real(root));
-    inside.then(|| {
-        let message = format!(
-            "{}'s own folder ({}) is inside the folder of its other accounts ({}): start {} \
-             without the variable that points there.",
-            spec.name,
-            builtin.display(),
-            root.display(),
-            spec.worker,
-        );
-        Refusal::new("failed", message)
-    })
 }
 
 impl<H: Harness> Inner<H> {
@@ -762,11 +791,9 @@ impl<H: Harness> Inner<H> {
         &self,
         run: impl FnOnce(&Registry) -> Result<T, Refusal> + Send + 'static,
     ) -> Result<T, Refusal> {
-        if let Some(refusal) = &self.misplaced {
-            return Err(refusal.clone());
-        }
         let registry = self.registry.clone();
-        tokio::task::spawn_blocking(move || run(&registry))
+        let run = move || registry.apart().and_then(|()| run(&registry));
+        tokio::task::spawn_blocking(run)
             .await
             .unwrap_or_else(|_| Err(Refusal::new("failed", "The accounts could not be read.")))
     }
@@ -789,13 +816,29 @@ impl<H: Harness> Inner<H> {
     }
 
     pub async fn place(&self, account: Option<&str>) -> Result<Place, Refusal> {
+        Ok(self.named(account).await?.0)
+    }
+
+    /// The account a request names, and when it was added: what tells it from
+    /// another that gets its id while the request waits ([`Self::still`]).
+    pub async fn named(&self, account: Option<&str>) -> Result<(Place, u64), Refusal> {
         let book = self.read_book().await?;
         let id = match account.map(str::trim) {
             None | Some("" | GLOBAL) => book.default(),
-            Some(id) if book.get(id).is_some() => id,
-            Some(id) => return Err(unknown_account(id)),
+            Some(id) => id,
         };
-        Ok(self.place_of(id))
+        let entry = book.get(id).ok_or_else(|| unknown_account(id))?;
+        Ok((self.place_of(id), entry.created_at_ms))
+    }
+
+    /// Whether the account is still the one of `since`. To ask once it is
+    /// held.
+    pub async fn still(&self, id: &str, since: u64) -> Result<(), Refusal> {
+        let book = self.read_book().await?;
+        match book.get(id) {
+            Some(entry) if entry.created_at_ms == since => Ok(()),
+            _ => Err(unknown_account(id)),
+        }
     }
 
     /// Hold `id` over every process, this one too.
@@ -886,18 +929,19 @@ impl<H: Harness> Inner<H> {
             // would be nobody's.
             return self.discard(&hold, id, token, Delete::Everything).await;
         }
-        match self.identity(&self.place_of(id)).await.held {
+        let done = locked(&self.keeps).get(id).is_some_and(|it| it == token);
+        let held = match done {
+            true => Held::SignIn,
+            false => self.identity(&self.place_of(id)).await.held,
+        };
+        match held {
             Held::Nothing => self.discard(&hold, id, token, Delete::Everything).await,
             Held::SignIn | Held::Refused => {
                 let account = id.to_string();
-                let kept = self.registry(move |registry| registry.keep(&account)).await;
-                if let Err(error) = kept {
-                    tracing::warn!(
-                        family = self.spec.id,
-                        account = id,
-                        error = error.message,
-                        "a sign-in could not be written down"
-                    );
+                match self.registry(move |registry| registry.keep(&account)).await {
+                    Ok(_) if done => drop(locked(&self.keeps).remove(id)),
+                    Ok(_) => {}
+                    Err(error) => self.not_written(id, &error),
                 }
             }
             Held::Unknown => tracing::warn!(
@@ -1102,6 +1146,11 @@ impl<H: Harness> Inner<H> {
         locked(&reading.usage).clone()
     }
 
+    fn last_usage(&self, id: &str) -> Option<AccountUsage> {
+        let reading = locked(&self.readings).get(id).cloned()?;
+        locked(&reading.usage).clone()
+    }
+
     /// The account is another now, or gone.
     pub fn forget(&self, id: &str) {
         locked(&self.readings).remove(id);
@@ -1116,9 +1165,6 @@ impl<H: Harness> Inner<H> {
 
     /// Something about the family changed.
     pub fn tell(&self, change: ChangeKind, account: Option<&str>) {
-        if matches!(change, ChangeKind::Accounts | ChangeKind::Default) {
-            self.told.store(true, Ordering::SeqCst);
-        }
         self.send(OwnerEvent {
             family: self.spec.id.into(),
             change,
@@ -1250,6 +1296,93 @@ mod tests {
         assert_eq!(state(vec![gemini, other(100.0)]), AccountState::AtLimit);
     }
 
+    /// A harness whose sign-ins are what `who` says.
+    struct Told {
+        root: PathBuf,
+        who: Mutex<String>,
+    }
+
+    impl Harness for Told {
+        fn spec(&self) -> Spec {
+            Spec {
+                id: "acme",
+                name: "Acme",
+                worker: "acme-demo",
+                runs: &["acme"],
+                shapes: &[],
+                pin: &[],
+                one_store: false,
+                // How often it is looked at.
+                usage_every: Some(Duration::from_millis(300)),
+                expires: Duration::from_secs(900),
+                sign_out: false,
+                credential: false,
+            }
+        }
+
+        fn root(&self) -> Option<PathBuf> {
+            Some(self.root.clone())
+        }
+
+        fn installed(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn identity(&self, place: &Place) -> Identity {
+            Identity {
+                held: Held::SignIn,
+                email: place.builtin.then(|| locked(&self.who).clone()),
+                ..Identity::default()
+            }
+        }
+
+        fn command(&self, _: &Place, _: Shape, _: Option<&str>) -> Result<crate::Command, Refusal> {
+            Err(not_supported("No sign-in here."))
+        }
+
+        fn read(&self, _: Shape, _: &crate::Printed) -> crate::Said {
+            crate::Said::Nothing
+        }
+    }
+
+    #[tokio::test]
+    async fn what_somebody_else_changes_is_always_told() {
+        let folder = tempfile::tempdir().unwrap();
+        let accounts = Accounts::new(Told {
+            root: folder.path().join("accounts"),
+            who: Mutex::new("ana@studio.example".into()),
+        });
+        let mut changes = accounts.changes();
+        // Its own sign-in or both accounts, in time.
+        let mut told = async || {
+            let told = async {
+                loop {
+                    let event = changes.recv().await.unwrap();
+                    let whose = event.account.as_deref().unwrap_or(DEFAULT);
+                    if (event.change, whose) == (ChangeKind::Accounts, DEFAULT) {
+                        return;
+                    }
+                }
+            };
+            timeout(Duration::from_secs(20), told).await.is_ok()
+        };
+        accounts.list(ListRequest::default()).await.unwrap();
+        tokio::spawn(accounts.clone().follow(|| false));
+        // After the list was read and before the first look.
+        *locked(&accounts.harness().who) = "bia@studio.example".into();
+        assert!(told().await);
+        // In the same moment as a change of this process.
+        *locked(&accounts.harness().who) = "eva@studio.example".into();
+        let client = AddRequest {
+            harness: "acme".into(),
+            name: Some("Client".into()),
+            color: None,
+        };
+        accounts.add(client).await.unwrap();
+        assert!(told().await);
+        accounts.shutdown().await;
+    }
+
     #[test]
     fn a_look_tells_what_changed_and_whose_it_is() {
         let seen = |email: &str, used: u64| Seen {
@@ -1261,18 +1394,14 @@ mod tests {
             usage: BTreeMap::from([("studio".into(), used.into())]),
         };
         let before = seen("", 1);
-        assert_eq!(before.changes(&seen("", 1), false), []);
+        assert_eq!(before.changes(&seen("", 1)), []);
         let studio = Some("studio".to_string());
         assert_eq!(
-            before.changes(&seen("ana@studio.example", 2), false),
+            before.changes(&seen("ana@studio.example", 2)),
             [
                 (ChangeKind::Accounts, studio.clone()),
-                (ChangeKind::Usage, studio.clone())
+                (ChangeKind::Usage, studio)
             ]
-        );
-        assert_eq!(
-            before.changes(&seen("ana@studio.example", 2), true),
-            [(ChangeKind::Usage, studio)]
         );
     }
 }

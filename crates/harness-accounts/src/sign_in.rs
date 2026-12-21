@@ -44,6 +44,8 @@ const READ_EVERY: Duration = Duration::from_millis(300);
 const QUIET: Duration = Duration::from_millis(700);
 /// What may still come from the terminal once the CLI is gone.
 const LAST_WORDS: Duration = Duration::from_secs(2);
+/// How often it is tried to write down a sign-in that is done.
+const TRY_EVERY: Duration = Duration::from_millis(200);
 /// More than any CLI asks before its page: an adapter that always finds a
 /// question ends as one with no page.
 const PRESSES: usize = 20;
@@ -231,6 +233,10 @@ fn refused_value(shape: Shape, message: String) -> Problem {
     }
 }
 
+fn did_not_start(name: &str) -> Refusal {
+    Refusal::new("failed", format!("{name}'s sign-in could not start."))
+}
+
 fn gone() -> Refusal {
     Refusal::new("gone", "This sign-in is over: start it again.")
 }
@@ -241,28 +247,14 @@ impl<H: Harness> Accounts<H> {
     /// the `client_ref` of one that is listed, also one that ended a moment
     /// ago, answers it.
     pub async fn start(&self, request: SignInStartRequest) -> Result<SignIn, Refusal> {
-        let inner = &self.0;
+        let inner = self.0.clone();
         inner.check(Some(&request.harness))?;
         let shape = inner.shape(&request)?;
-        let live = {
-            let _start = inner.starts.read().await;
-            inner.going()?;
-            let client_ref = given(&request.client_ref);
-            // A retry waits here for what the first try makes.
-            let _one = match client_ref {
-                Some(client_ref) => Some(inner.alone(&format!("client_ref {client_ref}")).await?),
-                None => None,
-            };
-            let earlier = client_ref
-                .and_then(|wanted| inner.find(|live| live.client_ref.as_deref() == Some(wanted)));
-            match earlier {
-                Some(live) => {
-                    same_start(&live, inner.asked(&request), shape)?;
-                    live
-                }
-                None => inner.begin(&request, shape).await?,
-            }
-        };
+        // On a task of its own: whoever asked may leave while the CLI starts,
+        // and the shutdown waits for it to be a sign-in all the same.
+        let name = inner.spec.name;
+        let live = tokio::spawn(async move { inner.started(&request, shape).await });
+        let live = live.await.unwrap_or_else(|_| Err(did_not_start(name)))?;
         let sign_in = live.when(|s| s.state != SignInState::Starting).await;
         live.answer(sign_in)
     }
@@ -423,6 +415,31 @@ impl<H: Harness> Inner<H> {
         Ok(shape)
     }
 
+    /// The sign-in a start asks for: the one its `client_ref` has, or a new one.
+    async fn started(
+        self: &Arc<Self>,
+        request: &SignInStartRequest,
+        shape: Shape,
+    ) -> Result<Arc<Live>, Refusal> {
+        let _start = self.starts.read().await;
+        self.going()?;
+        let client_ref = given(&request.client_ref);
+        // A retry waits here for what the first try makes.
+        let _one = match client_ref {
+            Some(client_ref) => Some(self.alone(&format!("client_ref {client_ref}")).await?),
+            None => None,
+        };
+        let earlier = client_ref
+            .and_then(|wanted| self.find(|live| live.client_ref.as_deref() == Some(wanted)));
+        match earlier {
+            Some(live) => {
+                same_start(&live, self.asked(request), shape)?;
+                Ok(live)
+            }
+            None => self.begin(request, shape).await,
+        }
+    }
+
     /// The account a start names: where there is only one, that one also when
     /// it names none.
     fn asked<'a>(&self, request: &'a SignInStartRequest) -> Option<&'a str> {
@@ -437,8 +454,12 @@ impl<H: Harness> Inner<H> {
         self.installed()
             .await
             .map_err(|missing| Refusal::new("not_installed", missing))?;
+        let asked = match self.asked(request) {
+            Some(account) => Some(self.named(Some(account)).await?),
+            None => None,
+        };
         // What an earlier try of this start left goes on: no second account.
-        let again = match (self.asked(request), given(&request.client_ref)) {
+        let again = match (&asked, given(&request.client_ref)) {
             (None, Some(client_ref)) => {
                 let client_ref = client_ref.to_string();
                 self.registry(move |registry| registry.made_for(&client_ref))
@@ -449,15 +470,14 @@ impl<H: Harness> Inner<H> {
         self.sweep().await;
         self.going()?;
         let again = match again {
-            Some(id) => self.place(Some(&id)).await.ok(),
+            Some(id) => self.named(Some(&id)).await.ok(),
             None => None,
         };
         let tried = again.is_some();
-        let id = match (self.asked(request), again) {
-            (Some(account), _) => self.place(Some(account)).await?.account,
-            (None, Some(place)) => place.account,
-            (None, None) => return self.begin_new(request, shape).await,
+        let Some((place, since)) = asked.or(again) else {
+            return self.begin_new(request, shape).await;
         };
+        let id = place.account.clone();
         let _one = self.alone(&id).await?;
         if let Some(earlier) = self.live_on(&id) {
             earlier.stop(true);
@@ -469,11 +489,10 @@ impl<H: Harness> Inner<H> {
             return Err(still_running());
         }
         // It may have been taken away until it was held.
-        let place = self.place(Some(&id)).await?;
+        self.still(&id, since).await?;
         let made = {
             let id = id.clone();
-            self.registry(move |registry| Ok(registry.token(&id)))
-                .await?
+            self.registry(move |registry| registry.token(&id)).await?
         };
         let before = self.identity(&place).await;
         if has_one(&before) && !place.builtin {
@@ -530,8 +549,8 @@ impl<H: Harness> Inner<H> {
         self.tell(ChangeKind::Accounts, Some(&entry.id));
         let place = self.place_of(&entry.id);
         let before = self.identity(&place).await;
-        // No CLI ran in it: only what the adapter prepared can be there, and a
-        // sign-in it seems to have is another's.
+        // No CLI got anywhere in it: only what the adapter prepared can be
+        // there, and a sign-in it seems to have is another's.
         let delete = match before.held {
             Held::Unknown => Delete::IfEmpty,
             _ => Delete::Everything,
@@ -563,20 +582,15 @@ impl<H: Harness> Inner<H> {
     ) -> Result<Arc<Live>, Refusal> {
         let command = self.command(&place, shape, before.email.clone()).await?;
         self.going()?;
+        let (name, expires) = (self.spec.name, self.spec.expires);
         let opened = tokio::task::spawn_blocking(move || {
-            let opened = Terminal::open(command)?;
-            if let Some(group) = opened.0.group() {
-                hold.runs(&group);
-            }
-            Ok::<_, DidNotStart>((opened, hold))
+            let open = || Terminal::open(command).map_err(|DidNotStart| did_not_start(name));
+            let opened = hold.start(expires, open, |(terminal, _)| terminal.group())?;
+            Ok((opened, hold))
         })
         .await;
-        let Ok(Ok(((terminal, output), hold))) = opened else {
-            return Err(Refusal::new(
-                "failed",
-                format!("{}'s sign-in could not start.", self.spec.name),
-            ));
-        };
+        let ((terminal, output), hold) =
+            opened.unwrap_or_else(|_| Err(did_not_start(self.spec.name)))?;
         let sign_in = SignIn {
             login_id: uuid::Uuid::new_v4().to_string(),
             harness: self.spec.id.into(),
@@ -707,6 +721,9 @@ impl<H: Harness> Inner<H> {
             // nobody can tell that one that can't be read works.
             let make_default = make_default && !stopped && held == Held::SignIn;
             let created = made.is_some();
+            if let Err(token) = self.keep(&place.account, made).await {
+                left = Some(token);
+            }
             result = Some(self.settle(&place, created, make_default, identity).await);
         } else if let Some(token) = made {
             if replaced || (seen && !stopped) {
@@ -999,8 +1016,50 @@ impl<H: Harness> Inner<H> {
         }
     }
 
-    /// The account has its sign-in: keep it, and make it the default when
-    /// asked.
+    /// The account has its sign-in: it stays. One that can't be written down
+    /// as such is told by its mark, and remembered: it stays whatever it holds
+    /// when it is looked at again ([`Inner::settle_left`]).
+    async fn keep(&self, id: &str, made: Option<String>) -> Result<(), String> {
+        let kept = self.insist(|| {
+            let id = id.to_string();
+            self.registry(move |registry| registry.keep(&id))
+        });
+        if let Err(error) = kept.await {
+            self.not_written(id, &error);
+            if let Some(token) = made {
+                locked(&self.keeps).insert(id.into(), token.clone());
+                return Err(token);
+            }
+        }
+        Ok(())
+    }
+
+    /// Try to write something down for a moment: another process may have the
+    /// accounts, or the disk be full.
+    async fn insist<T, F>(&self, write: impl Fn() -> F) -> Result<T, Refusal>
+    where
+        F: Future<Output = Result<T, Refusal>>,
+    {
+        let until = Instant::now() + self.clocks.answer;
+        loop {
+            match write().await {
+                Err(_) if Instant::now() < until => tokio::time::sleep(TRY_EVERY).await,
+                written => return written,
+            }
+        }
+    }
+
+    pub fn not_written(&self, id: &str, error: &Refusal) {
+        tracing::warn!(
+            family = self.spec.id,
+            account = id,
+            error = error.message,
+            "a new sign-in could not be written down"
+        );
+    }
+
+    /// What a sign-in that is done tells, once its account is the default when
+    /// that was asked: `default` is how it is, also when that failed.
     async fn settle(
         &self,
         place: &Place,
@@ -1008,21 +1067,9 @@ impl<H: Harness> Inner<H> {
         make_default: bool,
         identity: Identity,
     ) -> SignInResult {
-        let id = place.account.clone();
-        let kept = self.registry(move |registry| registry.keep(&id)).await;
-        let defaulted = match make_default {
-            true => self.make_default(&place.account).await.map(|_| ()),
-            false => Ok(()),
-        };
-        for failed in [kept.map(|_| ()), defaulted] {
-            if let Err(error) = failed {
-                tracing::warn!(
-                    family = self.spec.id,
-                    account = place.account,
-                    error = error.message,
-                    "a new sign-in could not be written down"
-                );
-            }
+        if make_default && let Err(error) = self.insist(|| self.make_default(&place.account)).await
+        {
+            self.not_written(&place.account, &error);
         }
         let book = self.registry(|registry| registry.read()).await.ok();
         let entry = book.as_ref().and_then(|book| book.get(&place.account));

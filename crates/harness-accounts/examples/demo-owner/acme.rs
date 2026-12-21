@@ -184,7 +184,15 @@ impl Harness for Acme {
             .map_err(|_| Refusal::new("failed", "Acme could not be signed out."))
     }
 
-    async fn credential(&self, place: &Place) -> Result<CredentialResponse, Refusal> {
+    async fn credential(&self, place: &Place, renew: bool) -> Result<CredentialResponse, Refusal> {
+        // One that ran out is renewed by taking its file away.
+        let ran_out = folder(place)?.join("ran-out");
+        if ran_out.exists() {
+            if !renew {
+                return Err(Refusal::busy("This account is signing in: try again."));
+            }
+            let _ = std::fs::remove_file(ran_out);
+        }
         match self.identity(place).await.held {
             Held::SignIn => Ok(CredentialResponse {
                 account: place.account.clone(),

@@ -435,8 +435,9 @@ pub struct UsageReadRequest {
     pub harness: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// Read now: at most once a minute per account, never inside a
-    /// rate-limit back-off.
+    /// Read now: at most once a minute per account (or as often as this family
+    /// is read anyway, where that is more), never inside a rate-limit
+    /// back-off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<bool>,
 }
