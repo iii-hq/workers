@@ -30,6 +30,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
+| Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
 | Company view | `summary::get`, `summary::seen`, `work::start`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::unpair`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
@@ -217,6 +218,8 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 | `resource_warning` | the system reports `warning` or `critical` memory pressure | the level changes | Pause background work (a preview), Dismiss |
 | `conflict` | two independent root agent sessions are active in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path) | one of them ends or moves | Dismiss |
 | `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
+| `message` | a channel's worker reports a message addressed to the person (below); one item per thread while a message is unanswered, a burst updates it | answered (in the Console, in iii cloud or in the channel itself), dismissed | Reply, Draft a reply, Let the agent reply, Dismiss, Move |
+
 
 A shell job that fails inside an agent's work raises nothing: the agent handles it. Only a person
 answers (`local` origin, the person's conversations included); any other agent is refused. `on-attention-required` carries every set and clear.
@@ -308,3 +311,32 @@ as soon as iii cloud hands it over; the machine raises an item to review or bloc
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
 with where it shows: an activity, or the machine. The chat from iii cloud reads it with the transcript, as the
 `results` of the agent's message that called it, sealed like the rest. A read keeps nothing.
+
+## Messages (stage 4)
+
+A channel's worker whose manifest names `inbound` reports each message addressed to the person with
+`messages::received` (only the worker that registered the channel's `deliver` may call it) and takes the
+answer back with `<c>::inbound::reply` (only the control plane may call it). A conversation is a thread: an
+activity of the internal provider `messages`, kind `message.thread`, with `started_from` the channel. The
+text, the sender's name and the channel's address stay in the thread on the machine (`schema_7`:
+`message_threads`, `messages`, `message_routes`); the shared view carries the kind and the state only. Text
+is deleted 30 days after the thread ends (no message for 24 hours and no open item).
+
+**The project** is the first that answers: the thread's own, a conversation the person moved
+(`message_routes`), a ticket key in the text (`kanban::ticket::lookup`), a repository the text names, exactly
+one project name as a whole word, and last the agent's guess in the brief. A message nothing placed raises
+its item all the same, but Needs you and the bell do not count it (`UNLINKED_NEEDS_YOU`).
+
+**The brief.** The context (what runs, the tickets, the recent changes) is built at once with no agent and
+stored. The brief is a session of the harness (`automation`, a child of the thread) that may call reads only:
+`control-plane::summary::get`, `activities::list`/`get`, `messages::thread`, `kanban::ticket::list`/`get`/
+`lookup`, `kanban::project::list`, `github::pr::list`/`view`, `github::repo::view`, `worktree::list`/`status`.
+The result comes by `harness::on-turn-completed`; after a restart `harness::status` says how it ended. A new
+message redoes it, one at a time.
+
+**Answering** goes through `attention::respond` on the item: `reply {text}`, `draft`, `agent_reply` (the
+agent writes and the control plane sends it, with a last line "— sent by your agent", `SIGN_AGENT_REPLIES`),
+`dismiss` and `move {project_id}`. A refusal of the channel (`window_closed`, `no_user_token`, `not_allowed`,
+`channel_failed`) keeps the item open. Each message in a thread has an `id` (its sequence) and a `by`:
+`console`, `cloud` or `channel`. iii cloud's chat reads and answers the same items; the open
+`attention.respond` of the work protocol stays for approvals.

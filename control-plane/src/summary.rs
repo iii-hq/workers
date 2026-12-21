@@ -16,8 +16,7 @@ use crate::resources::usage;
 use crate::store::rows::TERMINAL;
 
 /// Kinds that are parts of other work, not work of their own.
-const NOT_WORK: &str =
-    "('workflow.node','worker.instance','process.listener','process.outside','container')";
+const NOT_WORK: &str = "('workflow.node','worker.instance','process.listener','process.outside','container','message.thread')";
 const DAY_MS: i64 = 86_400_000;
 
 /// The setting where the person's last look at the briefing is kept.
@@ -66,11 +65,13 @@ pub struct WaitingOnYou {
     pub question: u64,
     pub action_required: u64,
     pub conflict: u64,
+    /// Messages addressed to the person that wait for an answer.
+    pub message: u64,
 }
 
 impl WaitingOnYou {
     pub fn total(&self) -> u64 {
-        self.approval + self.question + self.action_required + self.conflict
+        self.approval + self.question + self.action_required + self.conflict + self.message
     }
 }
 
@@ -279,12 +280,20 @@ pub fn counts(
         }
     }
     // Open items, by their kind; an orphan item counts as stuck.
-    let mut statement = conn.prepare(
+    // A message no project could be found for waits in the Console's "Other messages"
+    // and is not counted (Q13), unless the person's answer to Q13 says it is.
+    let unlinked = if crate::messages::UNLINKED_NEEDS_YOU {
+        ""
+    } else {
+        "AND (t.kind != 'message' OR a.project_id IS NOT NULL)"
+    };
+    let mut statement = conn.prepare(&format!(
         "SELECT a.project_id, COALESCE(a.kind, ''), t.kind FROM attention t
          LEFT JOIN activities a ON a.id = t.activity_id
          WHERE t.state = 'open'
-           AND t.kind IN ('orphan','approval','question','action_required','conflict')",
-    )?;
+           AND t.kind IN ('orphan','approval','question','action_required','conflict','message')
+           {unlinked}"
+    ))?;
     let items = statement
         .query_map([], |r| {
             Ok((
@@ -301,6 +310,7 @@ pub fn counts(
                 "approval" => c.waiting_on_you.approval += 1,
                 "question" => c.waiting_on_you.question += 1,
                 "action_required" => c.waiting_on_you.action_required += 1,
+                "message" => c.waiting_on_you.message += 1,
                 _ => c.waiting_on_you.conflict += 1,
             }
         }

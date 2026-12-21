@@ -761,6 +761,7 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         ".projects[].summary.waiting_on_you.question",
         ".projects[].summary.waiting_on_you.action_required",
         ".projects[].summary.waiting_on_you.conflict",
+        ".projects[].summary.waiting_on_you.message",
         ".projects[].summary.running",
         ".projects[].summary.spend",
         ".projects[].summary.spend.cost_usd",

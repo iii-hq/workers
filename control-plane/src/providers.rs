@@ -33,7 +33,7 @@ const OPTIONAL_SOURCES: [(&str, &str); 2] = [
     ("harness::projects::on-changed", PROJECTS_CHANGED_FN),
 ];
 /// Internal providers live inside this worker (no functions of their own).
-pub const INTERNAL_PROVIDERS: [&str; 2] = ["engine", "ports"];
+pub const INTERNAL_PROVIDERS: [&str; 3] = ["engine", "ports", "messages"];
 
 const SNAPSHOT_TIMEOUT_MS: u64 = 30_000;
 const PAGE_LIMIT: u32 = 500;

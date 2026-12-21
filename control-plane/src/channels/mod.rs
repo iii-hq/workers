@@ -141,7 +141,7 @@ async fn discover(iii: &IIIClient) -> Vec<Found> {
     }
 }
 
-async fn find(ctx: &Ctx, channel: &str) -> Option<Found> {
+pub(crate) async fn find(ctx: &Ctx, channel: &str) -> Option<Found> {
     discover(&ctx.iii)
         .await
         .into_iter()
@@ -478,7 +478,7 @@ async fn unpair(ctx: &Ctx, request: ChannelRequest) -> Result<UnpairResponse, Er
 
 // --- the worker's functions -------------------------------------------------------
 
-async fn the_channel(ctx: &Ctx, name: &str) -> Result<Found, Error> {
+pub(crate) async fn the_channel(ctx: &Ctx, name: &str) -> Result<Found, Error> {
     let found = find(ctx, name)
         .await
         .ok_or_else(|| remote("forbidden", "No such channel is connected."))?;
@@ -837,7 +837,7 @@ fn mark(ctx: &Ctx, item_id: &str, channel: &str, state: &str, error: Option<&str
     });
 }
 
-async fn call_channel<T: Serialize>(
+pub(crate) async fn call_channel<T: Serialize>(
     ctx: &Ctx,
     found: &Found,
     function_id: &str,

@@ -75,6 +75,8 @@ pub fn pass(conn: &Connection, now: i64, policy: &Retention) -> rusqlite::Result
         &format!("DELETE FROM activities WHERE id IN ({old})"),
         [cutoff],
     )?;
+    // The text of a message thread, 30 days after it ended (D87).
+    removed.audit += crate::messages::thread::purge(conn, now, crate::messages::KEEP_DAYS)?;
     // Audit rows.
     let audit = now - i64::from(policy.audit_days) * DAY_MS;
     removed.audit += conn.execute("DELETE FROM commands WHERE created_at < ?1 AND status NOT IN ('pending','awaiting_approval','accepted')", [audit])?;

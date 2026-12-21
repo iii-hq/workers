@@ -1,0 +1,837 @@
+//! Messages addressed to the person, against a live engine (stage 4, D80 to
+//! D88): a stand-in channel worker reports them, a stand-in harness and kanban
+//! answer what the control plane asks, and the person answers through
+//! `attention::respond`. The text of a message is the sentinel's neighbour:
+//! none of it may be in a summary or a log.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use iii_activity::channel::{
+    self, ChannelManifest, DeliverResponse, InboundFrom, InboundMessage, InboundRefusalReason,
+    InboundReplyRequest, InboundReplyResponse, InboundWhere, InboundWhereKind, InboundWhy, SendsAs,
+    WithdrawResponse,
+};
+use iii_sdk::{Error, IIIClient, RegisterFunction};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct Slack {
+    replies: Vec<InboundReplyRequest>,
+    /// `sent` or the refusal code (`window_closed`, `no_user_token`).
+    mode: String,
+}
+
+#[derive(Default)]
+struct Harness {
+    sends: Vec<Value>,
+    /// What `harness::status` answers.
+    status: Value,
+    model: Option<String>,
+}
+
+struct World {
+    _engine: Engine,
+    plane: ControlPlane,
+    data: tempfile::TempDir,
+    person: Arc<IIIClient>,
+    intruder: Arc<IIIClient>,
+    slack: Arc<IIIClient>,
+    slack_seen: Arc<Mutex<Slack>>,
+    harness_seen: Arc<Mutex<Harness>>,
+    _harness: Arc<IIIClient>,
+    _kanban: Arc<IIIClient>,
+}
+
+async fn world() -> Option<World> {
+    let engine = Engine::start_configured()?;
+    let harness = connect(&engine.url, "harness-fake").await;
+    harness.register_function(
+        "harness::projects::list",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "projects": [
+                { "id": "p1", "name": "My-App", "folders": ["/work/app"] },
+                { "id": "p2", "name": "Other", "folders": ["/work/other"] },
+            ]}))
+        }),
+    );
+    let seen: Arc<Mutex<Harness>> = Arc::new(Mutex::new(Harness {
+        model: Some("anthropic::claude-test".into()),
+        status: json!({ "status": "running" }),
+        ..Harness::default()
+    }));
+    let on_send = seen.clone();
+    harness.register_function(
+        "harness::send",
+        RegisterFunction::new(move |request: Value| {
+            let mut seen = on_send.lock().unwrap();
+            seen.sends.push(request.clone());
+            let n = seen.sends.len();
+            Ok::<_, Error>(json!({
+                "session_id": request["session_id"], "turn_id": format!("turn-{n}"),
+            }))
+        }),
+    );
+    let on_status = seen.clone();
+    harness.register_function(
+        "harness::status",
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, Error>(on_status.lock().unwrap().status.clone())
+        }),
+    );
+    let on_settings = seen.clone();
+    harness.register_function(
+        "harness::chat-settings::get",
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, Error>(match &on_settings.lock().unwrap().model {
+                Some(model) => json!({ "settings": { "default_model": { "model": model } } }),
+                None => json!({ "settings": {} }),
+            })
+        }),
+    );
+    // What the harness's own event function is: it returns the event it is called with.
+    harness.register_function(
+        "harness::on-turn-completed",
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
+    );
+    let kanban = connect(&engine.url, "kanban-fake").await;
+    kanban.register_function(
+        "kanban::ticket::lookup",
+        RegisterFunction::new(|request: Value| {
+            let tickets: Vec<Value> = request["keys"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|k| k.as_str() == Some("KAN-1"))
+                .map(|k| json!({ "key": k, "id": "t1", "title": "Fix login", "status": "in_progress" }))
+                .collect();
+            Ok::<_, Error>(json!({ "tickets": tickets, "missing": [] }))
+        }),
+    );
+    kanban.register_function(
+        "kanban::ticket::get",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "key": "KAN-1", "project_id": "k1", "title": "Fix login" }))
+        }),
+    );
+    kanban.register_function(
+        "kanban::ticket::list",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "tickets": [] }))),
+    );
+    kanban.register_function(
+        "kanban::project::list",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "projects": [
+                { "id": "k1", "name": "My-App" },
+                { "id": "k2", "name": "Other", "repos": ["acme/other"] },
+            ]}))
+        }),
+    );
+    let slack = connect(&engine.url, "slack-fake").await;
+    let slack_seen: Arc<Mutex<Slack>> = Arc::new(Mutex::new(Slack {
+        mode: "sent".into(),
+        ..Slack::default()
+    }));
+    let mut manifest = ChannelManifest::new("slack", "Slack", "dm");
+    manifest.inbound = Some(channel::InboundManifest::new("slack", SendsAs::Person));
+    channel::register(
+        &slack,
+        &manifest,
+        |_| async {
+            Ok::<_, Error>(DeliverResponse {
+                delivered: true,
+                reason: None,
+            })
+        },
+        |_| async { Ok::<_, Error>(WithdrawResponse {}) },
+    );
+    let on_reply = slack_seen.clone();
+    channel::register_inbound_reply(&slack, &manifest, move |request: InboundReplyRequest| {
+        let mode = {
+            let mut seen = on_reply.lock().unwrap();
+            seen.replies.push(request);
+            seen.mode.clone()
+        };
+        async move {
+            Ok::<_, Error>(match mode.as_str() {
+                "window_closed" => {
+                    InboundReplyResponse::refused(InboundRefusalReason::WindowClosed)
+                }
+                "no_user_token" => InboundReplyResponse::refused(InboundRefusalReason::NoUserToken),
+                _ => InboundReplyResponse::Sent {
+                    message_ref: "m-out".into(),
+                    at: 5_000,
+                },
+            })
+        }
+    });
+    let data = tempfile::tempdir().unwrap();
+    let plane = ControlPlane::start(&engine.url, data.path());
+    let person = connect(&engine.url, "person").await;
+    let intruder = connect(&engine.url, "intruder").await;
+    wait_ready(&person).await;
+    Some(World {
+        _engine: engine,
+        plane,
+        data,
+        person,
+        intruder,
+        slack,
+        slack_seen,
+        harness_seen: seen,
+        _harness: harness,
+        _kanban: kanban,
+    })
+}
+
+fn inbound(thread_ref: &str, message_ref: &str, text: &str) -> InboundMessage {
+    InboundMessage {
+        contract: 1,
+        channel: "slack".into(),
+        account: Some("Acme".into()),
+        thread_ref: thread_ref.into(),
+        message_ref: message_ref.into(),
+        from: InboundFrom {
+            id: "U9".into(),
+            label: "Bob".into(),
+            me: false,
+        },
+        why: Some(InboundWhy::Dm),
+        place: Some(InboundWhere {
+            kind: InboundWhereKind::Dm,
+            label: None,
+        }),
+        text: text.into(),
+        attachments: vec![],
+        at: iii_activity::now_ms(),
+        earlier: vec![],
+    }
+}
+
+impl World {
+    async fn receive(&self, message: InboundMessage) -> String {
+        let answer = channel::received(&self.slack, &message).await.unwrap();
+        assert!(answer.accepted);
+        answer.thread_id.unwrap()
+    }
+
+    async fn thread(&self, id: &str) -> Value {
+        call(
+            &self.person,
+            "control-plane::messages::thread",
+            json!({ "thread_id": id }),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn items(&self, state: &str) -> Vec<Value> {
+        let all = call(
+            &self.person,
+            "control-plane::attention::list",
+            json!({ "state": state }),
+        )
+        .await
+        .unwrap();
+        all["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| i["kind"] == "message")
+            .collect()
+    }
+
+    async fn respond(&self, item: &str, action: &str, input: Value) -> Value {
+        let mut request = json!({ "item_id": item, "action_id": action });
+        if !input.is_null() {
+            request["input"] = input;
+        }
+        call(&self.person, "control-plane::attention::respond", request)
+            .await
+            .unwrap()
+    }
+
+    /// The harness reports a turn of a brief session as done, with `result`.
+    async fn turn_done(&self, session: &str, turn: &str, result: Value) {
+        call(
+            &self.person,
+            "harness::on-turn-completed",
+            json!({ "session_id": session, "turn_id": turn, "status": "completed",
+                    "terminal": true, "result": result }),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn sends(&self, count: usize) -> Vec<Value> {
+        until(10, || async {
+            let sends = self.harness_seen.lock().unwrap().sends.clone();
+            (sends.len() >= count).then_some(sends)
+        })
+        .await
+        .unwrap_or_else(|| panic!("fewer than {count} harness::send"))
+    }
+
+    /// Waits until the control plane knows the turn it started (an event before that is read back by the recovery).
+    async fn briefing(&self, id: &str) {
+        self.brief_state(id, "preparing").await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    async fn brief_state(&self, id: &str, state: &str) -> Value {
+        until(10, || async {
+            let thread = self.thread(id).await;
+            (thread["brief_state"] == state).then_some(thread)
+        })
+        .await
+        .unwrap_or_else(|| panic!("the brief of {id} did not reach {state}"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_makes_a_thread_and_one_item_that_a_burst_updates() {
+    let Some(w) = world().await else { return };
+    // Only the worker that registered the channel's functions may report for it.
+    let refused = channel::received(&w.intruder, &inbound("T1:D1", "m1", "hi")).await;
+    assert!(refused.is_err(), "an intruder reported a message");
+    let id = w.receive(inbound("T1:D1", "m1", "Is the deploy ok?")).await;
+    let open = w.items("open").await;
+    assert_eq!(open.len(), 1, "{open:?}");
+    let item = open[0]["id"].as_str().unwrap().to_owned();
+    assert!(
+        item.starts_with(&format!("control-plane:message:{id}:")),
+        "{item}"
+    );
+    assert_eq!(open[0]["activity_id"], id.as_str());
+    assert_eq!(open[0]["severity"], "info");
+    assert!(open[0]["title"].as_str().unwrap().contains("Bob"));
+    let actions: Vec<&str> = open[0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        ["reply", "draft", "agent_reply", "dismiss", "move"]
+    );
+    // The same message again is the same message; a second one updates the item.
+    w.receive(inbound("T1:D1", "m1", "Is the deploy ok?")).await;
+    w.receive(inbound("T1:D1", "m2", "Hello?")).await;
+    let open = w.items("open").await;
+    assert_eq!(open.len(), 1, "a burst is one item: {open:?}");
+    assert_eq!(open[0]["id"], item.as_str());
+    let thread = w.thread(&id).await;
+    assert_eq!(thread["messages"].as_array().unwrap().len(), 2);
+    // The thread is an activity of its own provider, and Needs you counts it once it has a project.
+    let activity = call(
+        &w.person,
+        "control-plane::activities::get",
+        json!({ "activity_id": id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(activity["activity"]["kind"], "message.thread");
+    assert_eq!(activity["activity"]["observed_state"], "waiting");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_project_is_found_by_the_route_then_a_ticket_then_a_repo_then_a_name() {
+    let Some(w) = world().await else { return };
+    let project = |thread: &Value| thread["project"]["id"].as_str().map(str::to_owned);
+    let how = |thread: &Value| thread["project"]["how"]["by"].as_str().map(str::to_owned);
+    // Nothing says what it is about.
+    let none = w.receive(inbound("T:C5:1", "a1", "hi there")).await;
+    let thread = w.thread(&none).await;
+    assert_eq!(project(&thread), None, "{thread}");
+    // A name as a whole word: one project.
+    let by_name = w.receive(inbound("T:C4:1", "b1", "is my-app ok?")).await;
+    let thread = w.thread(&by_name).await;
+    assert_eq!(
+        (project(&thread).as_deref(), how(&thread).as_deref()),
+        (Some("p1"), Some("name"))
+    );
+    // A repository beats a name: the kanban project that lists it is Other.
+    let by_repo = w
+        .receive(inbound("T:C3:1", "c1", "acme/other broke, my-app is fine"))
+        .await;
+    let thread = w.thread(&by_repo).await;
+    assert_eq!(
+        (project(&thread).as_deref(), how(&thread).as_deref()),
+        (Some("p2"), Some("repo"))
+    );
+    // A ticket beats a repository: KAN-1 is a My-App ticket.
+    let by_ticket = w
+        .receive(inbound("T:C2:1", "d1", "KAN-1 and acme/other"))
+        .await;
+    let thread = w.thread(&by_ticket).await;
+    assert_eq!(
+        (project(&thread).as_deref(), how(&thread).as_deref()),
+        (Some("p1"), Some("ticket"))
+    );
+    // A conversation the person moved beats all: the next one in that channel is placed by the route.
+    let item = w.items("open").await;
+    let moved = item
+        .iter()
+        .find(|i| i["activity_id"] == by_name.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = w
+        .respond(&moved, "move", json!({ "project_id": "p2" }))
+        .await;
+    assert_eq!(done["status"], "completed", "{done}");
+    let again = w.receive(inbound("T:C4:2", "b2", "KAN-1 is my-app")).await;
+    let thread = w.thread(&again).await;
+    assert_eq!(
+        (project(&thread).as_deref(), how(&thread).as_deref()),
+        (Some("p2"), Some("route"))
+    );
+    // A project that does not exist is refused.
+    let error = call(
+        &w.person,
+        "control-plane::attention::respond",
+        json!({ "item_id": moved, "action_id": "move", "input": { "project_id": "nope" } }),
+    )
+    .await;
+    assert!(error.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_brief_comes_from_a_session_that_can_only_read_and_a_new_message_redoes_it() {
+    let Some(w) = world().await else { return };
+    let id = w
+        .receive(inbound("T:C1:1", "m1", "Is my-app deploying?"))
+        .await;
+    let sends = w.sends(1).await;
+    let first = &sends[0];
+    assert_eq!(first["session"]["kind"], "automation");
+    assert_eq!(first["options"]["output"]["type"], "json");
+    let allow: Vec<String> = first["options"]["functions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap().to_owned())
+        .collect();
+    assert!(!allow.is_empty());
+    for function in &allow {
+        let verb = function.rsplit("::").next().unwrap();
+        assert!(
+            matches!(
+                verb,
+                "get" | "list" | "thread" | "lookup" | "view" | "status"
+            ),
+            "{function} is not a read"
+        );
+    }
+    for needed in [
+        "control-plane::messages::thread",
+        "kanban::ticket::lookup",
+        "worktree::status",
+    ] {
+        assert!(allow.iter().any(|f| f == needed), "{needed}");
+    }
+    assert!(
+        first["message"].as_str().unwrap().contains("<message"),
+        "the text is framed as data"
+    );
+    // The context was built at once, with no agent.
+    let thread = w.thread(&id).await;
+    assert_eq!(thread["brief_state"], "preparing");
+    assert!(thread["context"].is_object(), "{thread}");
+    let session = first["session_id"].as_str().unwrap().to_owned();
+    let turn = "turn-1";
+    w.briefing(&id).await;
+    w.turn_done(
+        &session,
+        turn,
+        json!({ "project_id": "p1", "brief": "Bob asks about the deploy.",
+                "facts": [{ "kind": "ticket", "ref": "KAN-1", "label": "Fix login" }] }),
+    )
+    .await;
+    let ready = w.brief_state(&id, "ready").await;
+    assert_eq!(ready["brief"]["text"], "Bob asks about the deploy.");
+    assert_eq!(ready["brief"]["facts"][0]["ref"], "KAN-1");
+    // The thread already had a project by name; the agent does not take it over.
+    assert_eq!(ready["project"]["how"]["by"], "name");
+    // A second message redoes the brief, in the same session.
+    w.receive(inbound("T:C1:1", "m2", "And now?")).await;
+    let sends = w.sends(2).await;
+    assert_eq!(sends[1]["session_id"], sends[0]["session_id"]);
+    assert_ne!(sends[1]["idempotency_key"], sends[0]["idempotency_key"]);
+    // A turn that did not end well leaves the message readable without a brief.
+    w.briefing(&id).await;
+    call(
+        &w.person,
+        "harness::on-turn-completed",
+        json!({ "session_id": session, "turn_id": "turn-2", "status": "failed", "terminal": true }),
+    )
+    .await
+    .unwrap();
+    let failed = w.brief_state(&id, "failed").await;
+    assert!(failed["messages"].as_array().unwrap().len() == 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_places_a_message_nothing_else_placed_and_no_model_means_no_brief() {
+    let Some(w) = world().await else { return };
+    let id = w
+        .receive(inbound("T:C7:1", "m1", "can you look at this?"))
+        .await;
+    let sends = w.sends(1).await;
+    let session = sends[0]["session_id"].as_str().unwrap().to_owned();
+    w.turn_done(
+        &session,
+        "turn-1",
+        json!({ "project_id": "p2", "brief": "A request.", "facts": [] }),
+    )
+    .await;
+    let ready = w.brief_state(&id, "ready").await;
+    assert_eq!(ready["project"]["id"], "p2");
+    assert_eq!(ready["project"]["how"]["by"], "agent");
+    w.harness_seen.lock().unwrap().model = None;
+    let skipped = w.receive(inbound("T:C8:1", "m1", "another one")).await;
+    w.brief_state(&skipped, "skipped").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_goes_through_the_channel_and_closes_the_item_and_a_refusal_keeps_it_open() {
+    let Some(w) = world().await else { return };
+    let id = w.receive(inbound("T:D2", "m1", "Can you review?")).await;
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    // The channel says no: the item stays open and the reason comes back.
+    w.slack_seen.lock().unwrap().mode = "no_user_token".into();
+    let refused = w.respond(&item, "reply", json!({ "text": "On it" })).await;
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert_eq!(refused["reason"], "no_user_token");
+    assert_eq!(w.items("open").await.len(), 1);
+    w.slack_seen.lock().unwrap().mode = "sent".into();
+    let sent = w.respond(&item, "reply", json!("On it")).await;
+    assert_eq!(sent["status"], "completed", "{sent}");
+    {
+        let seen = w.slack_seen.lock().unwrap();
+        let last = seen.replies.last().unwrap();
+        assert_eq!(last.thread_ref, "T:D2");
+        assert_eq!(last.text, "On it");
+        assert_eq!(last.in_reply_to.as_deref(), Some("m1"));
+    }
+    assert!(w.items("open").await.is_empty());
+    let thread = w.thread(&id).await;
+    let messages = thread["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["role"], "person");
+    // From the Console: by "console", with exactly the words sent.
+    assert_eq!(messages[1]["by"], "console");
+    assert_eq!(messages[1]["text"], "On it");
+    assert_eq!(thread["reply_as"], "person");
+    let activity = call(
+        &w.person,
+        "control-plane::activities::get",
+        json!({ "activity_id": id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(activity["activity"]["observed_state"], "running");
+    assert_eq!(activity["activity"]["reason"], "answered");
+    // A new message after the answer is a new item of the same thread.
+    w.receive(inbound("T:D2", "m3", "Thanks!")).await;
+    let open = w.items("open").await;
+    assert_eq!(open.len(), 1);
+    assert_ne!(open[0]["id"], item.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_answering_in_the_channel_closes_the_item_as_answered_there() {
+    let Some(w) = world().await else { return };
+    let id = w.receive(inbound("T:D3", "m1", "Ping")).await;
+    let mut mine = inbound("T:D3", "m2", "Pong");
+    mine.from = InboundFrom {
+        id: "U1".into(),
+        label: "Me".into(),
+        me: true,
+    };
+    mine.why = None;
+    w.receive(mine).await;
+    assert!(w.items("open").await.is_empty());
+    let closed = w.items("resolved").await;
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    let thread = w.thread(&id).await;
+    assert_eq!(thread["messages"][1]["role"], "person");
+    assert_eq!(thread["messages"][1]["by"], "channel");
+    // The channel answered for the person: the item says where it was closed.
+    assert_eq!(closed[0]["resolved_by"]["channel"], "slack", "{closed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_sent() {
+    let Some(w) = world().await else { return };
+    let id = w.receive(inbound("T:D4", "m1", "Status?")).await;
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    let sends = w.sends(1).await;
+    let session = sends[0]["session_id"].as_str().unwrap().to_owned();
+    w.turn_done(
+        &session,
+        "turn-1",
+        json!({ "project_id": null, "brief": "b", "facts": [] }),
+    )
+    .await;
+    w.brief_state(&id, "ready").await;
+    // A draft is shown to the person, not sent.
+    let asked = w.respond(&item, "draft", Value::Null).await;
+    assert_eq!(asked["status"], "accepted", "{asked}");
+    let sends = w.sends(2).await;
+    assert_eq!(
+        sends[1]["options"]["output"]["schema"]["required"],
+        json!(["text"])
+    );
+    w.turn_done(&session, "turn-2", json!({ "text": "All green." }))
+        .await;
+    let thread = until(10, || async {
+        let thread = w.thread(&id).await;
+        (thread["draft_state"] == "ready").then_some(thread)
+    })
+    .await
+    .expect("the draft is ready");
+    assert_eq!(thread["draft"], "All green.");
+    assert!(
+        w.slack_seen.lock().unwrap().replies.is_empty(),
+        "a draft sends nothing"
+    );
+    // The agent answers: it sends, with the mark, and the message has the role agent.
+    let asked = w.respond(&item, "agent_reply", Value::Null).await;
+    assert_eq!(asked["status"], "accepted", "{asked}");
+    let sends = w.sends(3).await;
+    assert_eq!(sends.len(), 3);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    w.turn_done(&session, "turn-3", json!({ "text": "Deploy is fine." }))
+        .await;
+    let sent = until(10, || async {
+        let seen = w.slack_seen.lock().unwrap();
+        seen.replies.last().cloned()
+    })
+    .await
+    .expect("the agent's reply went out");
+    assert!(sent.text.starts_with("Deploy is fine."), "{}", sent.text);
+    assert!(sent.text.ends_with("sent by your agent"), "{}", sent.text);
+    let thread = until(10, || async {
+        let thread = w.thread(&id).await;
+        (thread["messages"].as_array().unwrap().len() == 2).then_some(thread)
+    })
+    .await
+    .unwrap();
+    assert_eq!(thread["messages"][1]["role"], "agent");
+    assert!(w.items("open").await.is_empty());
+    // The person's own edited text has no mark.
+    let id2 = w.receive(inbound("T:D5", "m1", "Again?")).await;
+    let item2 = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item2, "reply", json!({ "text": "Yes." })).await;
+    assert_eq!(
+        w.slack_seen.lock().unwrap().replies.last().unwrap().text,
+        "Yes."
+    );
+    let _ = id2;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dismissing_closes_the_item_and_the_next_message_raises_a_new_one() {
+    let Some(w) = world().await else { return };
+    w.receive(inbound("T:D6", "m1", "fyi")).await;
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    let done = w.respond(&item, "dismiss", Value::Null).await;
+    assert_eq!(done["status"], "completed", "{done}");
+    assert!(w.items("open").await.is_empty());
+    w.receive(inbound("T:D6", "m2", "one more thing")).await;
+    let open = w.items("open").await;
+    assert_eq!(open.len(), 1);
+    assert_ne!(open[0]["id"], item.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_thread_answers_what_the_console_panel_needs() {
+    let Some(w) = world().await else { return };
+    let id = w.receive(inbound("T:C9:1", "m1", "my-app is down?")).await;
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    let thread = w.thread(&id).await;
+    for key in [
+        "thread_id",
+        "channel",
+        "why",
+        "from",
+        "where",
+        "project",
+        "context",
+        "brief_state",
+        "draft_state",
+        "reply_as",
+        "item_id",
+        "messages",
+    ] {
+        assert!(thread.get(key).is_some(), "missing {key}: {thread}");
+    }
+    assert_eq!(thread["thread_id"], id.as_str());
+    assert_eq!(thread["channel"], "slack");
+    assert_eq!(thread["why"], "dm");
+    assert_eq!(thread["from"]["label"], "Bob");
+    assert_eq!(thread["project"]["id"], "p1");
+    assert_eq!(thread["reply_as"], "person");
+    assert_eq!(thread["item_id"], item.as_str());
+    assert_eq!(thread["messages"][0]["text"], "my-app is down?");
+    // Page by cursor: after the last message there is nothing more.
+    let cursor = thread["cursor"].as_str().unwrap().to_owned();
+    let page = call(
+        &w.person,
+        "control-plane::messages::thread",
+        json!({ "thread_id": id, "after": cursor }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page["messages"], json!([]));
+    // Once it is answered the item is gone from the thread.
+    w.respond(&item, "dismiss", Value::Null).await;
+    assert!(w.thread(&id).await["item_id"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_being_made_when_the_control_plane_stopped_is_read_back_from_the_harness() {
+    let Some(mut w) = world().await else { return };
+    let id = w
+        .receive(inbound("T:C10:1", "m1", "status of my-app?"))
+        .await;
+    let sends = w.sends(1).await;
+    let session = sends[0]["session_id"].as_str().unwrap().to_owned();
+    // The turn ends while the control plane is down: its event is lost.
+    w.plane.kill();
+    w.harness_seen.lock().unwrap().status = json!({
+        "status": "completed", "turn_id": "turn-1",
+        "result": { "project_id": null, "brief": "Recovered brief.", "facts": [] },
+    });
+    let _ = session;
+    w.plane.restart();
+    wait_ready(&w.person).await;
+    let ready = w.brief_state(&id, "ready").await;
+    assert_eq!(ready["brief"]["text"], "Recovered brief.");
+    let _ = &w.data;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_but_the_control_plane_sends_or_reads_for_an_agent_outside_its_project() {
+    let Some(w) = world().await else { return };
+    let id = w.receive(inbound("T:C11:1", "m1", "hello my-app")).await;
+    // An agent of another project cannot read this project's thread.
+    let other = iii_activity::ExecutionContext {
+        session_id: Some("agent-x".into()),
+        project_id: Some("p2".into()),
+        ..iii_activity::ExecutionContext::default()
+    };
+    let read = iii_activity::with_context(
+        &other,
+        call(
+            &w.person,
+            "control-plane::messages::thread",
+            json!({ "thread_id": id }),
+        ),
+    )
+    .await;
+    assert!(read.is_err(), "an agent of another project read the thread");
+    // No agent sends through the thread.
+    let agent = iii_activity::ExecutionContext {
+        session_id: Some("agent-y".into()),
+        project_id: Some("p1".into()),
+        ..iii_activity::ExecutionContext::default()
+    };
+    let sent = iii_activity::with_context(
+        &agent,
+        call(
+            &w.person,
+            "control-plane::messages::send",
+            json!({ "thread_id": id, "text": "hi" }),
+        ),
+    )
+    .await;
+    assert!(
+        sent.is_err() || sent.as_ref().unwrap()["status"] == "refused",
+        "an agent sent a message: {sent:?}"
+    );
+    assert!(w.slack_seen.lock().unwrap().replies.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() {
+    let Some(w) = world().await else { return };
+    let id = w.receive(inbound("T:C12:1", "m1", "is my-app ok?")).await;
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    let sends = w.sends(1).await;
+    let session = sends[0]["session_id"].as_str().unwrap().to_owned();
+    w.briefing(&id).await;
+    w.turn_done(
+        &session,
+        "turn-1",
+        json!({ "project_id": null, "brief": "old", "facts": [] }),
+    )
+    .await;
+    w.brief_state(&id, "ready").await;
+    let done = w
+        .respond(&item, "move", json!({ "project_id": "p2" }))
+        .await;
+    assert_eq!(done["status"], "completed", "{done}");
+    // At once: the item is open, the project is the new one, the brief is being redone.
+    let thread = w.thread(&id).await;
+    assert_eq!(thread["item_id"], item.as_str());
+    assert_eq!(thread["project"]["id"], "p2");
+    assert_eq!(thread["brief_state"], "preparing");
+    assert_eq!(w.items("open").await.len(), 1);
+    w.sends(2).await;
+    w.briefing(&id).await;
+    w.turn_done(
+        &session,
+        "turn-2",
+        json!({ "project_id": null, "brief": "new", "facts": [] }),
+    )
+    .await;
+    let ready = w.brief_state(&id, "ready").await;
+    assert_eq!(ready["brief"]["text"], "new");
+    // "Not about a project" is a move too.
+    let none = w
+        .respond(&item, "move", json!({ "project_id": null }))
+        .await;
+    assert_eq!(none["status"], "completed", "{none}");
+    assert!(w.thread(&id).await["project"].is_null());
+    // Once answered, the same conversation takes `messages::send` (the activity's `message`).
+    let sent = call(
+        &w.person,
+        "control-plane::messages::send",
+        json!({ "thread_id": id, "text": "later" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent["status"], "completed", "{sent}");
+    assert_eq!(
+        w.slack_seen.lock().unwrap().replies.last().unwrap().text,
+        "later"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_of_a_project_needs_the_person_and_one_of_none_does_not_count() {
+    let Some(w) = world().await else { return };
+    w.receive(inbound("T:C13:1", "m1", "my-app is slow")).await;
+    w.receive(inbound("T:C14:1", "m1", "hello, anyone?")).await;
+    // Both raise an item: the person can read the one nothing placed.
+    assert_eq!(w.items("open").await.len(), 2);
+    let summary = call(&w.person, "control-plane::summary::get", json!({}))
+        .await
+        .unwrap();
+    let waiting = |counts: &Value| counts["waiting_on_you"]["message"].as_u64().unwrap_or(0);
+    let project = summary["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["project_id"] == "p1")
+        .unwrap_or_else(|| panic!("p1 is not in {summary}"));
+    assert_eq!(waiting(project), 1, "{summary}");
+    assert_eq!(waiting(&summary["other_work"]), 0, "{summary}");
+}

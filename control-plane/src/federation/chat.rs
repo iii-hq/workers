@@ -74,7 +74,7 @@ pub struct State {
 }
 
 impl State {
-    fn wake(&self) {
+    pub(crate) fn wake(&self) {
         self.wake.notify_one();
     }
 
@@ -718,7 +718,7 @@ fn allowed(ctx: &Ctx, conversation: &str) -> Result<Allowed, &'static str> {
         .with_conn(|c| crate::commands::info(c, conversation))
         .ok()
         .flatten()
-        .filter(|i| i.kind == SESSION_KIND)
+        .filter(|i| i.kind == SESSION_KIND || i.kind == crate::messages::KIND)
         .ok_or("not_allowed")?;
     let by_cloud: Option<(String, Option<String>)> = ctx
         .store
@@ -1158,7 +1158,7 @@ async fn item_op(asked: &Asked<'_>) -> Done {
     else {
         return Done::refused(item, "item_closed");
     };
-    if !matches!(kind.as_str(), "approval" | "question") {
+    if !matches!(kind.as_str(), "approval" | "question" | "message") {
         return Done::refused(item, "action_not_allowed");
     }
     let in_shared = match &project {
@@ -1193,7 +1193,9 @@ async fn item_op(asked: &Asked<'_>) -> Done {
         }
     } else {
         let mut body = json!({ "item_id": item, "kind": kind, "state": "done" });
-        if let Some(words) = resolved_in(resolved_by.as_deref()) {
+        if kind == crate::messages::ITEM_KIND {
+            body["resolved_in"] = json!(crate::messages::thread::resolved_in(ctx, &item, &state));
+        } else if let Some(words) = resolved_in(resolved_by.as_deref()) {
             body["resolved_in"] = json!(words);
         }
         body
@@ -1237,6 +1239,10 @@ async fn respond(asked: &Asked<'_>) -> Done {
     let permitted = match kind.as_str() {
         "approval" => matches!(action_id, "approve" | "deny"),
         "question" => matches!(action_id, "answer" | "dismiss"),
+        "message" => matches!(
+            action_id,
+            "reply" | "draft" | "agent_reply" | "dismiss" | "move"
+        ),
         _ => false,
     };
     if !permitted {
@@ -1254,6 +1260,11 @@ async fn respond(asked: &Asked<'_>) -> Done {
             return Done::refused(item, "invalid_input");
         };
         Some(input)
+    } else if kind == crate::messages::ITEM_KIND {
+        let Some(input) = message_input(action_id, &asked.request["input"]) else {
+            return Done::refused(item, "invalid_input");
+        };
+        input
     } else {
         None
     };
@@ -1275,6 +1286,25 @@ async fn respond(asked: &Asked<'_>) -> Done {
             Done::refused(item, "item_closed")
         }
         Err(_) => Done::new(item, failed("failed")),
+    }
+}
+
+/// What a message's action carries (A26): `reply` needs `{text}`, `agent_reply` may carry it, `move`
+/// names `{project_id}` (null is none); the rest take nothing. `None` is an input that does not fit.
+fn message_input(action_id: &str, input: &Value) -> Option<Option<Value>> {
+    let text = input["text"].as_str().filter(|t| !t.trim().is_empty());
+    match action_id {
+        "reply" => text.map(|t| Some(json!({ "text": t }))),
+        "agent_reply" => Some(text.map(|t| json!({ "text": t }))),
+        "move" => match input {
+            Value::Null => Some(Some(json!({ "project_id": null }))),
+            Value::String(id) => Some(Some(json!({ "project_id": id }))),
+            _ if input["project_id"].is_string() || input["project_id"].is_null() => {
+                Some(Some(json!({ "project_id": input["project_id"] })))
+            }
+            _ => None,
+        },
+        _ => Some(None),
     }
 }
 
@@ -1498,7 +1528,7 @@ fn open_items_of(
                         EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = COALESCE(a.root_id, a.id)
                                 AND s.created_by = 'cloud' AND s.scope = 'shared')
                  FROM attention t JOIN activities a ON a.id = t.activity_id
-                 WHERE t.state = 'open' AND t.kind IN ('approval', 'question')
+                 WHERE t.state = 'open' AND t.kind IN ('approval', 'question', 'message')
                    AND (a.id = ?1 OR a.root_id = ?1) ORDER BY t.created_at, t.id",
             )?;
             statement
@@ -1561,6 +1591,9 @@ async fn item_body(
     subject: Option<&str>,
     actions: &str,
 ) -> Option<Value> {
+    if kind == crate::messages::ITEM_KIND {
+        return crate::messages::thread::item_frame(ctx, id, actions, FRAME_BUDGET);
+    }
     if kind == "approval" {
         let function_id = subject
             .and_then(|s| serde_json::from_str::<Value>(s).ok())

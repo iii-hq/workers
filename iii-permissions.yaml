@@ -20,6 +20,12 @@ rules:
   - '!control-plane::remote::execute'
   - '!control-plane::resources::request'
   - '!control-plane::resources::release'
+  # Messages for the person: only a channel's worker reports one, only the
+  # control plane sends an answer out (at the person's request), and the
+  # channel's own reply function only takes the control plane's call.
+  - '!control-plane::messages::received'
+  - '!control-plane::messages::send'
+  - '!*::inbound::reply'
   - '!*::activities::command'
   - '!*::activities::respond'
   - '!*::activities::inspect'
