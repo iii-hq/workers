@@ -366,6 +366,11 @@ impl Process {
             .map_err(|_| closed())
     }
 
+    /// The run's typed end, such as the memory watchdog's, for `worker::status`.
+    pub(crate) fn end_reason(&self) -> Option<crate::wire::WorkerEndReason> {
+        self.ending.get().and_then(Ending::reason)
+    }
+
     /// A stop the manager asked for (`stop`), not the run's own end.
     fn stop_requested(&self) -> bool {
         *self.external_stop.borrow()
@@ -494,6 +499,7 @@ pub(super) fn supervise_child(
         let exited = exited.or_else(|| child.try_wait().ok().flatten().map(Ok));
         // The manager's stop came before the run's own end.
         let stopped = exited.is_none() && process.stop_requested();
+        let own_end = exited.is_some();
         let provider_failed = !process.provider_live();
         if provider_failed {
             process.lost_end.send_replace(true);
@@ -591,6 +597,15 @@ pub(super) fn supervise_child(
             process.lost_end.send_replace(true);
         }
         let _ = reaped.send(end_order(lost, stopped, escalated, status));
+        // A run that ended by itself with the code of a typed end (the memory
+        // watchdog's): its end record is read before the exit is published,
+        // so the first `worker::status` that reads it ended holds its reason.
+        if own_end
+            && status.code() == Some(crate::sealed::control::MEMORY_OVER_EXIT.into())
+            && let Some(ending) = process.ending.get()
+        {
+            ending.settled(FINAL_PAGE_WAIT).await;
+        }
         vm.publish_exit(Some(status));
         finished.send_replace(Some(if provider_failed {
             Err("sealed-stop/provider-lost")
