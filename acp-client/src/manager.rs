@@ -726,6 +726,14 @@ impl Manager {
         self.probe_row(key).await
     }
 
+    /// As `probe`, for a probe no person asked for: what a turn found while
+    /// it ran stands, as in the timed recheck.
+    pub(crate) async fn probe_unasked(&self, key: &str) -> Result<AgentRow, String> {
+        self.run_probe(key, false).await;
+        let (entry, cache) = self.snapshot(key)?;
+        Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
+    }
+
     /// The probe of `key` and its row after it; the caller holds its probe lock.
     pub(crate) async fn probe_row(&self, key: &str) -> Result<AgentRow, String> {
         self.probe_held(key, true).await;

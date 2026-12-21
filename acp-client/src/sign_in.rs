@@ -715,7 +715,10 @@ async fn work(
 
     // From here the task below counts and probes.
     held.unanswered = false;
-    to(tx, Phase::Checking, |_| {});
+    // A command stopped for its ready agent is checking already.
+    if tx.borrow().state != Phase::Checking {
+        to(tx, Phase::Checking, |_| {});
+    }
     // On a task of its own: an end from outside here must not lose the count or what the probe finds.
     let (done, folder) = (held.agent.take(), held.tmp.take());
     let (manager, key) = (manager.clone(), key.clone());
@@ -902,7 +905,8 @@ async fn by_command(
                     let (manager, key) = (manager.clone(), entry.key.clone());
                     // A task: the terminal goes on taking what is typed.
                     probe = Some(tokio::spawn(async move {
-                        manager.probe(&key).await.is_ok_and(|row| row.state == "ready")
+                        let row = manager.probe_unasked(&key).await;
+                        row.is_ok_and(|row| row.state == "ready")
                     }));
                 }
             }
@@ -945,6 +949,9 @@ async fn by_command(
     pty.typed.close();
     let Some(code) = exit else {
         tracing::info!(agent = %entry.key, "the agent is signed in: the sign-in stops its command");
+        // Before the stop: neither a cancel nor the time limit ends a check,
+        // so the command gets its grace and all it printed is published.
+        to(tx, Phase::Checking, |_| {});
         if let Some((terminal, mut printer)) = held.terminal.take() {
             terminal.stop(manager.options.probe.stop_grace).await;
             drain(&mut printer).await;
