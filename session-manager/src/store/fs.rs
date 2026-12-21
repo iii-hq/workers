@@ -610,8 +610,9 @@ struct FileStamp {
     identity: (u64, u64, i64, i64),
 }
 
+/// Not named `read`: the fx scan joins by name, and a lock `.read()` would reach it.
 impl FileStamp {
-    fn read(path: &Path) -> Option<Self> {
+    fn of_file(path: &Path) -> Option<Self> {
         let stat = std::fs::metadata(path).ok()?;
         Some(Self {
             len: stat.len(),
@@ -656,7 +657,7 @@ impl MetaIndex {
         path: &Path,
         read: impl FnOnce(&Path) -> Result<Option<SessionMeta>, StoreError>,
     ) -> Result<Option<SessionMeta>, StoreError> {
-        let before = FileStamp::read(path);
+        let before = FileStamp::of_file(path);
         if let Some(meta) = self.cached(path, before.as_ref()) {
             return Ok(meta);
         }
@@ -668,7 +669,8 @@ impl MetaIndex {
         }
         let meta = read(path)?;
         // A concurrent append or replacement may have overtaken the scan.
-        if let Some(stamp) = before.filter(|stamp| Some(stamp) == FileStamp::read(path).as_ref()) {
+        if let Some(stamp) = before.filter(|stamp| Some(stamp) == FileStamp::of_file(path).as_ref())
+        {
             let bytes = json_len(&meta)
                 + path.as_os_str().len() as u64
                 + std::mem::size_of::<ListedMeta>() as u64;
@@ -1429,7 +1431,7 @@ impl SessionStore for FsStore {
         let path = self.file_path(session_id);
         let index = self.meta_index.clone();
         let (hit, path) = tokio::task::spawn_blocking(move || {
-            let hit = index.cached(&path, FileStamp::read(&path).as_ref());
+            let hit = index.cached(&path, FileStamp::of_file(&path).as_ref());
             (hit, path)
         })
         .await
