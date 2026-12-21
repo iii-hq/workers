@@ -6,6 +6,9 @@
 //! Types that carry a sign-in link, a code, a key or a token derive no
 //! `Debug` and are never logged (D105). `fixtures/` holds an example of each
 //! message; both sides test against them.
+//!
+//! What a peer answers or tells may have fields a later version added: they are
+//! left out, never a reason to drop the message.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -647,7 +650,6 @@ pub enum ChangeKind {
 /// `harness::accounts::on-changed`: a hint to read `list` again. Never a
 /// link, a code or a key: every observer gets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ChangedEvent {
     pub revision: u64,
     pub harness: String,
@@ -728,7 +730,6 @@ pub struct CredentialResponse {
 /// `<prefix>::accounts::on-changed`: the facade reads `list` again and
 /// tells its own observers. Never a link, a code or a key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct OwnerEvent {
     pub family: String,
     pub change: ChangeKind,
