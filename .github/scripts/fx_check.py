@@ -265,6 +265,15 @@ def stub_console_ui(folder: Path) -> list[Path]:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
             made.append(path)
+    # A native app (`ensure_built(&Frontend { dir: "native-ui", assets: ..})`): its
+    # bundle must not be empty, or the worker stops at start.
+    for frontend in re.finditer(r'dir:\s*"([^"]+)",\s*assets:\s*&\[([^\]]*)\]', text):
+        for asset in re.findall(r'"([^"]+)"', frontend.group(2)):
+            path = folder / frontend.group(1) / asset
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("[]\n" if path.suffix == ".json" else "/* stub for fx::check */\n")
+                made.append(path)
     return made
 
 

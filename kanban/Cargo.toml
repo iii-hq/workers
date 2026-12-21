@@ -18,7 +18,7 @@ name = "kanban"
 path = "src/main.rs"
 
 [dependencies]
-iii-sdk = "=0.27.0"
+iii-sdk = "=0.28.0-alpha.1" # iii fx: the alpha of `feat/effects`
 # Configuration-worker client (seeding, NOT_FOUND-aware reads, serialized
 # reload) and the injectable console UI helper — both path-linked, never
 # published.
@@ -26,7 +26,7 @@ iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
-iii-native-ui = { path = "../crates/native-ui" }
+iii-native-ui = { path = "../crates/native-ui", features = ["sdk-0-28"] }
 # Chat mention provider descriptor + search/get wire types (`@kanban(id=…)`).
 mention-contract = { path = "../crates/mention-contract" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "fs"] }

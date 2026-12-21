@@ -434,6 +434,23 @@ def test_the_console_ui_assets_get_empty_stand_ins(tmp_path: Path) -> None:
     assert fx_check.stub_console_ui(tmp_path / "ui") == []  # no build.rs
 
 
+def test_a_native_app_bundle_gets_a_stand_in_that_is_not_empty(tmp_path: Path) -> None:
+    (tmp_path / "build.rs").write_text(
+        'fn main() {\n    ui_build::ensure_built(&ui_build::Frontend {\n        dir: "native-ui",\n'
+        '        assets: &["dist/native.js"],\n        packages: &[],\n    });\n}\n'
+    )
+    bundle = tmp_path / "native-ui" / "dist" / "native.js"
+    assert fx_check.stub_console_ui(tmp_path) == [bundle]
+    assert bundle.read_text().strip()
+    (tmp_path / "build.rs").write_text(
+        'fn main() { ui_build::ensure_built(&ui_build::Frontend { dir: "native-ui",'
+        ' assets: &["dist/native.widgets.json"], packages: &[] }); }'
+    )
+    assert fx_check.stub_console_ui(tmp_path) == [tmp_path / "native-ui" / "dist" / "native.widgets.json"]
+    assert (tmp_path / "native-ui" / "dist" / "native.widgets.json").read_text() == "[]\n"
+    assert fx_check.stub_console_ui(tmp_path) == []  # already there
+
+
 def test_run_with_nothing_to_check_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert fx_check.main(["--work", str(tmp_path)]) == 0

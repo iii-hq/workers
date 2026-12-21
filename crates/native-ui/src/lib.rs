@@ -375,6 +375,9 @@ impl Served {
                     self.path
                 ),
                 stacktrace: None,
+                // iii-sdk 0.28 adds the field; the feature says which SDK this build has.
+                #[cfg(feature = "sdk-0-28")]
+                details: None,
             });
         }
         let state = self.state.read().await;

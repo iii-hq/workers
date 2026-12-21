@@ -17,7 +17,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use iii_sdk::fx::{Fx, Read, Write};
+
 use crate::config::KanbanConfig;
+use crate::fx::BoardFolder;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Change {
@@ -235,6 +238,39 @@ impl Board {
     }
 }
 
+// Each operation on the board folder is one line, with its fx type.
+type Io<T> = std::io::Result<T>;
+
+#[rustfmt::skip]
+async fn read_file(file: &Path) -> Io<String> {
+    tokio::fs::read_to_string(file).await.fx::<Read<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn exists(file: &Path) -> bool {
+    tokio::fs::try_exists(file).await.fx::<Read<BoardFolder>>().unwrap_or(false)
+}
+
+#[rustfmt::skip]
+async fn copy_file(from: &Path, to: &Path) -> Io<u64> {
+    tokio::fs::copy(from, to).await.fx::<Read<BoardFolder>>().fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn make_dir(dir: &Path) -> Io<()> {
+    tokio::fs::create_dir_all(dir).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn write_file(file: &Path, body: String) -> Io<()> {
+    tokio::fs::write(file, body).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn rename_file(from: &Path, to: &Path) -> Io<()> {
+    tokio::fs::rename(from, to).await.fx::<Write<BoardFolder>>()
+}
+
 /// A missing file is an empty board; anything else that fails is an error
 /// the caller surfaces instead of silently starting a new board over a
 /// corrupt one.
@@ -245,7 +281,7 @@ pub async fn read_board(file: &Path) -> Result<Board, String> {
 /// [`read_board`] plus the version the file was stored with (the current one
 /// for a missing file).
 async fn read_stored(file: &Path) -> Result<(Board, u32), String> {
-    let raw = match tokio::fs::read_to_string(file).await {
+    let raw = match read_file(file).await {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok((Board::empty(), BOARD_VERSION));
@@ -285,7 +321,7 @@ async fn read_stored(file: &Path) -> Result<(Board, u32), String> {
 /// before the first write that upgrades it. An existing copy is never replaced.
 async fn keep_old_version(file: &Path, stored: u32) -> Result<(), String> {
     let copy = file.with_file_name(format!("board.v{stored}.json"));
-    if tokio::fs::try_exists(&copy).await.unwrap_or(false) {
+    if exists(&copy).await {
         return Ok(());
     }
     // Through a temp file, so a crash never leaves a truncated copy that the next write would trust.
@@ -297,15 +333,15 @@ async fn keep_old_version(file: &Path, stored: u32) -> Result<(), String> {
             copy.display()
         )
     };
-    tokio::fs::copy(file, &temp).await.map_err(failed)?;
-    tokio::fs::rename(&temp, &copy).await.map_err(failed)
+    copy_file(file, &temp).await.map_err(failed)?;
+    rename_file(&temp, &copy).await.map_err(failed)
 }
 
 /// Write to a sibling temp file, then rename: a crash mid-write never leaves
 /// a truncated board behind.
 pub async fn write_board(file: &Path, board: &Board) -> Result<(), String> {
     if let Some(parent) = file.parent() {
-        tokio::fs::create_dir_all(parent)
+        make_dir(parent)
             .await
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     }
@@ -317,10 +353,10 @@ pub async fn write_board(file: &Path, board: &Board) -> Result<(), String> {
         std::process::id(),
         chrono::Utc::now().timestamp_millis()
     ));
-    tokio::fs::write(&temp, body)
+    write_file(&temp, body)
         .await
         .map_err(|error| format!("cannot write {}: {error}", temp.display()))?;
-    tokio::fs::rename(&temp, file)
+    rename_file(&temp, file)
         .await
         .map_err(|error| format!("cannot replace {}: {error}", file.display()))
 }
