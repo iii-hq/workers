@@ -213,7 +213,7 @@ fn build(shape: Shape) -> Built {
             Descendant {
                 by: files::FileBy {
                     session_id: id.clone(),
-                    name: subagent_name(&child),
+                    name: child.subagent_name(),
                 },
                 link_entry_id: spawn_entry_id(&child),
                 summary: child,

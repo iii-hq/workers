@@ -19,11 +19,14 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::elicitation;
 use crate::manager::Manager;
 use crate::permission;
-use crate::rpc::{Inbound, RpcClient};
+use crate::rpc::Inbound;
 use crate::runtime::{CLOSE_TIMEOUT, Conversation, Live, lock};
 use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason};
 use crate::writer::TranscriptWriter;
+
+/// How many cancelled permission requests one stretch between turns tells.
+const MAX_DECLINED_NOTICES: u32 = 3;
 
 /// The process with no turn, read by its task, which hands it to the turn
 /// that wakes it and stops it otherwise. It stays in `conv.live` until the
@@ -110,6 +113,8 @@ pub(crate) struct Between {
     message_id: Option<String>,
     /// When the agent last said something here.
     last: Instant,
+    /// Cancelled permission requests told in the chat here; past the cap none is.
+    declined: u32,
 }
 
 impl Between {
@@ -122,6 +127,7 @@ impl Between {
             writer: subagents.writer(id),
             message_id: None,
             last: Instant::now(),
+            declined: 0,
         }
     }
 
@@ -158,8 +164,7 @@ impl Between {
     /// The update is about a call written here: a turn that started meanwhile
     /// hands it back, so its card is not written twice.
     pub(crate) fn has_call(&self, update: &Value) -> bool {
-        let id = update.get("toolCallId").and_then(Value::as_str);
-        id.is_some_and(|id| self.mapper.has_call(id))
+        self.mapper.has_call_of(update)
     }
 
     pub(crate) async fn update_call(&mut self, update: &Value) {
@@ -292,7 +297,7 @@ async fn read(
                 if !matches!(message, Inbound::State { .. }) {
                     last = Instant::now();
                 }
-                handle(&manager, &conv.key, &mut live, message).await;
+                handle(&manager, &conv.key, &mut live, message, true).await;
                 working.store(live.subagents.working(), Ordering::Relaxed);
                 live.tick().await;
             }
@@ -323,11 +328,18 @@ async fn read(
 }
 
 /// One message from the agent while no turn reads it: the task's, and what
-/// a turn reads before its prompt goes out.
-pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, message: Inbound) {
+/// a turn reads before its prompt goes out. An option change goes to the
+/// chat's record only when it is `agents_own`, not the effect of a turn's sets.
+pub(crate) async fn handle(
+    manager: &Manager,
+    key: &str,
+    live: &mut Live,
+    message: Inbound,
+    agents_own: bool,
+) {
     let (session, update) = match message {
         Inbound::Request { id, method, params } => {
-            return answer(manager, &live.process.rpc, id, &method, &params);
+            return answer(manager, live, id, &method, &params).await;
         }
         Inbound::Notification { method, mut params } if method == "session/update" => (
             params
@@ -351,13 +363,35 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
             .await;
         return;
     }
+    let written = live.between.has_call(&update);
+    let mut writes = Vec::new();
+    let mapper = &mut live.between.mapper;
+    let update = live
+        .subagents
+        .launched(update, (written, false), None, mapper, &mut writes)
+        .await;
+    let Some(update) = update else {
+        live.between.writer.apply(writes).await;
+        live.subagents.settled();
+        return;
+    };
     match update.get("sessionUpdate").and_then(Value::as_str) {
         Some("usage_update") => live.values.absorb_update(&update),
         Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
+            let before = live.values.chat_options();
             live.values.absorb_update(&update);
+            let after = live.values.chat_options();
+            // First, so the windows are told the list the new value is in.
             manager
-                .update_cache(key, live.sign_ins, |c| c.absorb_update(&update))
+                .update_cache(key, live.sign_ins, |c| {
+                    c.keeping_currents(|c| c.absorb_update(&update));
+                })
                 .await;
+            if agents_own {
+                manager
+                    .options_reported(&live.session_id, key, &before, &after)
+                    .await;
+            }
         }
         Some("subagent_update" | "session_message" | "session_message_chunk") => {
             let mapper = &mut live.between.mapper;
@@ -370,11 +404,14 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
 }
 
 /// A request while no turn runs, a background sub-agent's say: `auto_allow`
-/// allows a permission request as in a turn; anything that needs the person
-/// is answered as unseen, as during a replay, since no card can open.
-fn answer(manager: &Manager, rpc: &RpcClient, id: Value, method: &str, params: &Value) {
-    if method != elicitation::METHOD
-        && manager.auto_allow()
+/// allows a permission request as in a turn, unless the chat asks; anything
+/// that needs the person is answered as unseen, as during a replay, since no
+/// card can open. A permission request answered so is told in the chat.
+async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, params: &Value) {
+    let rpc = &live.process.rpc;
+    let permission = method != elicitation::METHOD;
+    if permission
+        && manager.allows_alone(&live.session_id, &live.key)
         && let Some(allow) = permission::allow_option(params)
     {
         let _ = rpc.respond(id, Ok(permission::selected(&allow)));
@@ -383,4 +420,19 @@ fn answer(manager: &Manager, rpc: &RpcClient, id: Value, method: &str, params: &
     let session = params.get("sessionId").and_then(Value::as_str);
     tracing::debug!(%method, ?session, "a request came while no turn runs, so nobody can answer it; it is answered as unseen");
     let _ = rpc.respond(id, Ok(elicitation::unshown(method)));
+    if !permission || live.between.declined == MAX_DECLINED_NOTICES {
+        return;
+    }
+    live.between.declined += 1;
+    let name = manager.snapshot(&live.key).map(|(entry, _)| entry.name);
+    let name = name.unwrap_or_else(|_| live.key.clone());
+    let what = permission::title(params)
+        .map(|title| format!(" to “{title}”"))
+        .unwrap_or_default();
+    let message =
+        format!("{name} asked for permission{what} while no turn ran, so it was cancelled.");
+    let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
+    let suffix = format!("declined_{}", live.between.declined);
+    let writes = live.between.mapper.notice(&suffix, data);
+    live.between.writer.apply(writes).await;
 }

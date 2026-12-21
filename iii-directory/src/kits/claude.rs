@@ -1,19 +1,31 @@
-//! The Claude Code install target.
+//! The coding agents' install targets: Claude Code's skills folder and the
+//! one other agents share.
 //!
-//! A kit opts a skill into Claude Code by folder: every directory directly
-//! under `skills/claude-code/` is one Claude Code skill (`SKILL.md` plus the
-//! skill's other `.md` files). Those files install twice: as iii skills, like
-//! every kit skill (`skills/<handle>/<kit>/claude-code/<name>/…`), and as a
-//! native Claude Code skill under `claude_skills_folder` (default
-//! `~/.claude/skills`), whose logical install paths are
-//! `claude-skills/<name>/<rest>`.
+//! A kit opts a skill in by folder: every directory directly under
+//! `skills/claude-code/` is one skill in the Agent Skills format (`SKILL.md`
+//! plus the skill's other `.md` files). Those files install as iii skills,
+//! like every kit skill (`skills/<handle>/<kit>/claude-code/<name>/…`), and
+//! once more per target that is on ([`FileTarget`]):
 //!
-//! A Claude Code skills folder is shared by every project on the machine, so
-//! each installed skill folder carries a small ownership marker,
-//! `<claude_skills_folder>/<name>/.iii-kit.json`, listing the `kits.lock` of
+//! * Claude Code: `claude_skills_folder` (default `~/.claude/skills`), with
+//!   the logical install paths `claude-skills/<name>/<rest>`;
+//! * every agent that reads the `~/.agents/skills` convention (Codex,
+//!   OpenCode, Gemini CLI, …): `kit_agents_skills_folder` (default
+//!   `~/.agents/skills`), as `agents-skills/<name>/<rest>`.
+//!
+//! A default folder is a target only when an agent that reads it was found
+//! on this machine ([`claude_code_found`], [`agents_found`]): an agent that is
+//! not here gets no copies and is never listed.
+//!
+//! These folders are shared by every project on the machine, so each
+//! installed skill folder carries a small ownership marker,
+//! `<skills folder>/<name>/.iii-kit.json`, listing the `kits.lock` of
 //! every project that installed it through a kit. A removal then keeps files
 //! another project still records, and a folder the kit does not own is a
 //! plan decision rather than an overwrite.
+//!
+//! Names in this module say "Claude Code" where they predate the second
+//! target; what they do is the same for both.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,13 +34,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::lock::KitsLock;
-use super::plan::{Issue, KitsEnv};
+use super::plan::{FileTarget, Issue, KitsEnv};
 
 /// Kit source folder whose sub-folders are Claude Code skills.
 pub const SOURCE_PREFIX: &str = "skills/claude-code/";
-/// Logical install-path prefix of the Claude Code copies.
-pub const PATH_PREFIX: &str = "claude-skills/";
-/// Ownership marker inside an installed Claude Code skill folder.
+/// Ownership marker inside an installed skill folder.
 pub const MARKER_FILE: &str = ".iii-kit.json";
 /// A skill's entry file.
 pub const SKILL_FILE: &str = "SKILL.md";
@@ -49,38 +59,185 @@ pub const MARKER_RETRY: std::time::Duration = std::time::Duration::from_millis(2
 pub const PENDING_GRACE_SECS: u64 = 60 * 60;
 const DESCRIPTION_MAX_LEN: usize = 1024;
 
-/// Where Claude Code skills go on this host, as listings and plans show it.
+impl FileTarget {
+    /// Every target, in review order.
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::AgentsSkills];
+
+    /// Logical install-path prefix of the target's copies.
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-skills/",
+            Self::AgentsSkills => "agents-skills/",
+        }
+    }
+
+    /// The target an install path belongs to; `None` for the project's own
+    /// files.
+    pub fn of(path: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| path.starts_with(t.prefix()))
+    }
+
+    /// Who reads the folder, for messages ("installed for …").
+    pub const fn readers(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::AgentsSkills => "other coding agents",
+        }
+    }
+
+    /// The folder in messages when its path is unknown.
+    const fn unnamed_folder(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "the Claude Code skills folder",
+            Self::AgentsSkills => "the shared agent skills folder",
+        }
+    }
+}
+
+/// One installed skill folder: `<the target's folder>/<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SkillFolder {
+    pub target: FileTarget,
+    pub name: String,
+}
+
+impl SkillFolder {
+    /// The skill folder of an install path; `None` for the project's own
+    /// files and for a path that is not a valid skill file.
+    pub fn of(path: &str) -> Option<Self> {
+        let (target, name, _) = split_path(path)?;
+        Some(Self {
+            target,
+            name: name.to_string(),
+        })
+    }
+
+    /// The install paths of its files start with this:
+    /// `claude-skills/<name>/`. Also the folder's key in decisions, issues
+    /// and stored plans.
+    pub fn prefix(&self) -> String {
+        format!("{}{}/", self.target.prefix(), self.name)
+    }
+}
+
+/// Where a target's skills go on this host, as listings and plans show it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ClaudeTarget {
-    /// `claude_skills_folder` is set.
+pub struct TargetFolder {
+    /// Kits copy skills here: its folder is configured, and for the default
+    /// folder an agent that reads it was found on this machine.
     pub enabled: bool,
     /// Absolute folder, `null` when disabled.
     pub folder: Option<String>,
     /// `folder` with the home directory written as `~`.
     pub display: Option<String>,
-    /// The folder, or its parent (`~/.claude`), exists: Claude Code has run here.
+    /// The folder, or its parent (`~/.claude`), exists: the agent has run here.
     pub detected: bool,
+    /// The agents found on this machine that read the folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readers: Vec<String>,
 }
 
-impl ClaudeTarget {
+/// Every target on this host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Targets {
+    pub claude_code: TargetFolder,
+    pub agents_skills: TargetFolder,
+}
+
+impl Targets {
     pub fn of(env: &KitsEnv) -> Self {
-        match &env.claude_skills_folder {
-            None => Self::default(),
-            Some(folder) => Self {
+        let folder = |target: FileTarget| match env.target_root(target) {
+            None => TargetFolder::default(),
+            Some(root) => TargetFolder {
                 enabled: true,
-                folder: Some(folder.display().to_string()),
-                display: Some(display_path(folder)),
-                detected: folder.is_dir() || folder.parent().is_some_and(Path::is_dir),
+                folder: Some(root.display().to_string()),
+                display: Some(display_path(root)),
+                detected: root.is_dir() || root.parent().is_some_and(Path::is_dir),
+                readers: match target {
+                    FileTarget::ClaudeCode => vec!["Claude Code".to_string()],
+                    FileTarget::AgentsSkills => env.agents_readers.clone(),
+                },
             },
+        };
+        Self {
+            claude_code: folder(FileTarget::ClaudeCode),
+            agents_skills: folder(FileTarget::AgentsSkills),
         }
     }
 
-    /// The folder for messages: `~/.claude/skills`, never a home path.
-    pub fn display_or_default(&self) -> &str {
-        self.display
-            .as_deref()
-            .unwrap_or("the Claude Code skills folder")
+    pub fn get(&self, target: FileTarget) -> &TargetFolder {
+        match target {
+            FileTarget::ClaudeCode => &self.claude_code,
+            FileTarget::AgentsSkills => &self.agents_skills,
+        }
     }
+
+    /// The targets that are on.
+    pub fn on(&self) -> impl Iterator<Item = FileTarget> + '_ {
+        FileTarget::ALL.into_iter().filter(|t| self.get(*t).enabled)
+    }
+
+    /// Is this the project's own file, or a copy in a target that is on?
+    pub fn covers(&self, path: &str) -> bool {
+        FileTarget::of(path).is_none_or(|t| self.get(t).enabled)
+    }
+
+    /// The target's folder for messages: `~/.claude/skills`, never a home path.
+    pub fn display(&self, target: FileTarget) -> &str {
+        self.get(target)
+            .display
+            .as_deref()
+            .unwrap_or(target.unnamed_folder())
+    }
+
+    /// `~/.claude/skills/<name>` for notes and messages.
+    pub fn display_folder(&self, folder: &SkillFolder) -> String {
+        format!("{}/{}", self.display(folder.target), folder.name)
+    }
+}
+
+// ───────────────────────── agents on this machine ───────────────────
+
+/// Is Claude Code on this machine? It makes `~/.claude` on its first run.
+pub fn claude_code_found(home: &Path) -> bool {
+    home.join(".claude").is_dir()
+}
+
+/// The agents on this machine that load `~/.agents/skills` for the user, by
+/// the folder each one keeps under the home. Their documentation says so:
+/// Codex, OpenCode, Gemini CLI, GitHub Copilot CLI and pi. `~/.agents` itself
+/// counts too (`Some` of an empty list): whoever made it uses the convention.
+pub fn agents_found(home: &Path) -> Option<Vec<String>> {
+    const READERS: [(&str, &str); 5] = [
+        ("Codex", ".codex"),
+        ("OpenCode", ".config/opencode"),
+        ("Gemini CLI", ".gemini"),
+        ("GitHub Copilot CLI", ".copilot"),
+        ("pi", ".pi"),
+    ];
+    let found: Vec<String> = READERS
+        .iter()
+        .filter(|(_, folder)| home.join(folder).is_dir())
+        .map(|(name, _)| name.to_string())
+        .collect();
+    (!found.is_empty() || home.join(".agents").is_dir()).then_some(found)
+}
+
+/// Do two paths name one folder (`~/.claude/skills` linked to
+/// `~/.agents/skills`, a common setup)? The parts that do not exist yet are
+/// compared as written.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    fn resolved(path: &Path) -> PathBuf {
+        for base in path.ancestors() {
+            if let Ok(real) = std::fs::canonicalize(base)
+                && let Ok(rest) = path.strip_prefix(base)
+            {
+                return real.join(rest);
+            }
+        }
+        path.to_path_buf()
+    }
+    a == b || resolved(a) == resolved(b)
 }
 
 /// `path` with the home directory written as `~`.
@@ -159,46 +316,42 @@ pub fn split_source(source: &str) -> Option<(&str, &str)> {
     (!name.is_empty() && !rest.is_empty()).then_some((name, rest))
 }
 
-/// `claude-skills/<name>/<rest>` → `(name, rest)`, only for a valid skill
-/// name and a plain relative `rest` (no `.`, `..` or empty segments): an
-/// install path read back from a hand-edited `kits.lock` can never name a
-/// folder outside the Claude Code skills folder.
-pub fn split_path(path: &str) -> Option<(&str, &str)> {
-    let tail = path.strip_prefix(PATH_PREFIX)?;
+/// `claude-skills/<name>/<rest>` → `(target, name, rest)`, only for a valid
+/// skill name and a plain relative `rest` (no `.`, `..` or empty segments):
+/// an install path read back from a hand-edited `kits.lock` can never name a
+/// folder outside the target's.
+pub fn split_path(path: &str) -> Option<(FileTarget, &str, &str)> {
+    let target = FileTarget::of(path)?;
+    let tail = path.strip_prefix(target.prefix())?;
     let (name, rest) = tail.split_once('/')?;
     let plain = rest
         .split('/')
         .all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains('\\'));
-    (validate_skill_name(name).is_ok() && plain).then_some((name, rest))
+    (validate_skill_name(name).is_ok() && plain).then_some((target, name, rest))
 }
 
-/// Is this a Claude Code install path?
-pub fn is_claude_path(path: &str) -> bool {
-    path.starts_with(PATH_PREFIX)
+/// Is this a file in one of the agents' folders (not the project's own)?
+pub fn is_native_path(path: &str) -> bool {
+    FileTarget::of(path).is_some()
 }
 
-/// The skill folder name of a Claude Code install path.
-pub fn skill_of(path: &str) -> Option<&str> {
-    split_path(path).map(|(name, _)| name)
-}
-
-/// The Claude Code install path for a kit source, when the source sits in a
+/// The target's install path for a kit source, when the source sits in a
 /// skill folder under `skills/claude-code/`.
-pub fn path_for_source(source: &str) -> Option<String> {
+pub fn path_for_source(target: FileTarget, source: &str) -> Option<String> {
     let (name, rest) = split_source(source)?;
-    Some(format!("{PATH_PREFIX}{name}/{rest}"))
+    Some(format!("{}{name}/{rest}", target.prefix()))
 }
 
 /// Inverse of [`path_for_source`].
 pub fn source_for_path(path: &str) -> Option<String> {
-    let (name, rest) = split_path(path)?;
+    let (_, name, rest) = split_path(path)?;
     Some(format!("{SOURCE_PREFIX}{name}/{rest}"))
 }
 
-/// Id of a Claude Code file: the skill name for its `SKILL.md`, else
+/// Id of a target's file: the skill name for its `SKILL.md`, else
 /// `<name>/<rest without .md>`.
 pub fn id_for_path(path: &str) -> Option<String> {
-    let (name, rest) = split_path(path)?;
+    let (_, name, rest) = split_path(path)?;
     if rest == SKILL_FILE {
         return Some(name.to_string());
     }
@@ -208,13 +361,21 @@ pub fn id_for_path(path: &str) -> Option<String> {
     ))
 }
 
-/// The Claude Code skill folders a kit version ships: valid folder names,
-/// plus one `claude_skill_invalid` warning per folder (or stray file) that
-/// cannot be installed for Claude Code. `files` are `(source, content)`.
+/// The skill folders a kit version ships for coding agents: valid folder
+/// names, plus one `claude_skill_invalid` warning per folder (or stray file)
+/// that cannot be installed for them (one for every target together, filed
+/// under the first that is on). `files` are `(source, content)`.
 pub fn skill_groups<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
-    target: &ClaudeTarget,
+    targets: &Targets,
 ) -> (BTreeSet<String>, Vec<Issue>) {
+    let on: Vec<FileTarget> = targets.on().collect();
+    let prefix = on
+        .first()
+        .map_or(FileTarget::ClaudeCode.prefix(), |t| t.prefix());
+    let join = |parts: Vec<&str>| parts.join(" or ");
+    let readers = join(on.iter().map(|t| t.readers()).collect());
+    let folders_disp = join(on.iter().map(|t| targets.display(*t)).collect());
     let mut folders: BTreeMap<String, Option<&'a str>> = BTreeMap::new();
     let mut issues = Vec::new();
     for (source, content) in files {
@@ -230,9 +391,9 @@ pub fn skill_groups<'a>(
             }
             None => issues.push(Issue {
                 code: "claude_skill_invalid".into(),
-                path: Some(format!("{PATH_PREFIX}{tail}")),
+                path: Some(format!("{prefix}{tail}")),
                 message: format!(
-                    "{source} is not inside a skill folder, so it is not installed for Claude Code \
+                    "{source} is not inside a skill folder, so it is not installed for {readers} \
                      (it is still installed as an iii skill)."
                 ),
             }),
@@ -250,11 +411,10 @@ pub fn skill_groups<'a>(
             }
             Err(reason) => issues.push(Issue {
                 code: "claude_skill_invalid".into(),
-                path: Some(format!("{PATH_PREFIX}{name}/")),
+                path: Some(format!("{prefix}{name}/")),
                 message: format!(
                     "{SOURCE_PREFIX}{name}/ is not a valid Claude Code skill ({reason}); it is not \
-                     installed in {} (it is still installed as an iii skill).",
-                    target.display_or_default()
+                     installed in {folders_disp} (it is still installed as an iii skill)."
                 ),
             }),
         }
@@ -264,8 +424,8 @@ pub fn skill_groups<'a>(
 
 // ───────────────────────── safe disk access ─────────────────────────
 //
-// The Claude Code folder is the user's, shared by every project on the
-// machine. Its root may itself be a link (tmux account folders link
+// These folders are the user's, shared by every project on the
+// machine. Their root may itself be a link (tmux account folders link
 // `skills` → `~/.claude/skills`), but nothing below it is ever followed:
 // a linked skill folder or file is never read as ours, written, removed or
 // given a marker. A file that exists but cannot be read is never "absent".
@@ -359,12 +519,7 @@ pub fn replace_file(
         let _ = std::fs::remove_file(tmp);
     };
     match expected {
-        None => publish_new(
-            &tmp,
-            dest,
-            |from, to| std::fs::hard_link(from, to),
-            rename_no_replace,
-        ),
+        None => publish(&tmp, dest),
         Some(sha) => match read_sha(root, dest) {
             Ok(Some(now)) if now == sha => rename_staged(&tmp, dest).map(|()| true),
             Ok(_) => {
@@ -377,6 +532,17 @@ pub fn replace_file(
             }
         },
     }
+}
+
+/// Move the staged `tmp` to `dest` only if nothing is there; `Ok(false)`: a
+/// file is there now (see [`publish_new`]).
+pub(crate) fn publish(tmp: &Path, dest: &Path) -> Result<bool, String> {
+    publish_new(
+        tmp,
+        dest,
+        |from, to| std::fs::hard_link(from, to),
+        rename_no_replace,
+    )
 }
 
 /// Move the staged `tmp` to `dest` only if nothing is there: through `link`
@@ -492,13 +658,14 @@ pub fn remove_file(root: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-/// Unit tests must never touch the real `~/.claude`: every write and delete
-/// goes through here, and `KitsEnv::from_config` drops such a folder.
+/// Unit tests must never touch the real `~/.claude` or `~/.agents`: every
+/// write and delete goes through here, and `KitsEnv::from_config` drops such
+/// a folder.
 #[cfg(test)]
 pub fn guard_test_path(path: &Path) {
     assert!(
-        !is_in_real_claude_home(path),
-        "a test tried to touch the real Claude Code folder: {}",
+        !is_in_real_agent_home(path),
+        "a test tried to touch a real agent folder: {}",
         path.display()
     );
 }
@@ -506,14 +673,17 @@ pub fn guard_test_path(path: &Path) {
 #[cfg(not(test))]
 pub fn guard_test_path(_path: &Path) {}
 
-/// Is `path` inside the real `~/.claude` of the user running this process?
-pub fn is_in_real_claude_home(path: &Path) -> bool {
-    dirs::home_dir().is_some_and(|home| path.starts_with(home.join(".claude")))
+/// Is `path` inside the real `~/.claude` or `~/.agents` of the user running
+/// this process?
+pub fn is_in_real_agent_home(path: &Path) -> bool {
+    dirs::home_dir().is_some_and(|home| {
+        path.starts_with(home.join(".claude")) || path.starts_with(home.join(".agents"))
+    })
 }
 
 // ───────────────────────── ownership marker ─────────────────────────
 
-/// `<claude_skills_folder>/<name>/.iii-kit.json`.
+/// `<the target's folder>/<name>/.iii-kit.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marker {
     pub kit: String,
@@ -742,7 +912,7 @@ pub enum OwnerOp {
 /// What [`register`] changed, so a failed apply can put it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
-    pub name: String,
+    pub skill: SkillFolder,
     /// The marker before (`None`: there was none).
     before: Option<Marker>,
     /// The marker this registration wrote.
@@ -753,12 +923,12 @@ pub struct Registration {
 
 /// The marker with this project's ownership brought in line with `op`, owners
 /// that are gone dropped on the way. `None`: no owner is left.
-fn next_marker(m: &Marker, name: &str, me: &str, op: OwnerOp) -> Option<Marker> {
+fn next_marker(m: &Marker, skill: &SkillFolder, me: &str, op: OwnerOp) -> Option<Marker> {
     let mut next = m.clone();
     next.owners.retain(|o| {
         o != me
             && matches!(
-                owner_state(o, &m.kit, name, m.pending.get(o).copied()),
+                owner_state(o, &m.kit, skill, m.pending.get(o).copied()),
                 OwnerState::Live(_)
             )
     });
@@ -796,13 +966,13 @@ pub enum Takeover<'a> {
 /// review chose overwrite) makes the marker this kit's.
 pub fn register(
     root: &Path,
-    name: &str,
+    skill: &SkillFolder,
     kit: &str,
     lock_path: &Path,
     take: bool,
 ) -> Result<Registration, MarkerFail> {
     let takeover = if take { Takeover::Any } else { Takeover::No };
-    register_taking(root, name, kit, lock_path, takeover)
+    register_taking(root, skill, kit, lock_path, takeover)
 }
 
 /// [`register`] with the owner a reviewed overwrite was decided against:
@@ -810,13 +980,13 @@ pub fn register(
 /// that owner (or its marker went away).
 pub fn register_taking(
     root: &Path,
-    name: &str,
+    skill: &SkillFolder,
     kit: &str,
     lock_path: &Path,
     takeover: Takeover<'_>,
 ) -> Result<Registration, MarkerFail> {
     let take = takeover != Takeover::No;
-    let folder = root.join(name);
+    let folder = root.join(&skill.name);
     let marker = marker_path(&folder);
     guard_test_path(&folder);
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
@@ -840,7 +1010,7 @@ pub fn register_taking(
                 )));
             }
             MarkerRead::Found(m) if m.kit == kit => {
-                let next = next_marker(&m, name, &me, op).unwrap_or_else(fresh);
+                let next = next_marker(&m, skill, &me, op).unwrap_or_else(fresh);
                 (Some(m), next)
             }
             MarkerRead::Found(m)
@@ -864,7 +1034,7 @@ pub fn register_taking(
         };
         write_marker(root, &marker, &after).map_err(MarkerFail::Io)?;
         Ok(Registration {
-            name: name.to_string(),
+            skill: skill.clone(),
             before,
             after,
             created_folder,
@@ -886,7 +1056,7 @@ pub fn undo_registration(
     lock_path: &Path,
     reg: &Registration,
 ) -> Result<(), MarkerFail> {
-    let folder = root.join(&reg.name);
+    let folder = root.join(&reg.skill.name);
     let marker = marker_path(&folder);
     guard_test_path(&folder);
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
@@ -928,15 +1098,15 @@ pub fn undo_registration(
 /// marker that cannot be read is never rewritten.
 pub fn update_owners(
     root: &Path,
-    name: &str,
+    skill: &SkillFolder,
     kit: &str,
     lock_path: &Path,
     op: OwnerOp,
 ) -> Result<(), MarkerFail> {
     if let OwnerOp::Register { take } = op {
-        return register(root, name, kit, lock_path, take).map(|_| ());
+        return register(root, skill, kit, lock_path, take).map(|_| ());
     }
-    let folder = root.join(name);
+    let folder = root.join(&skill.name);
     let marker = marker_path(&folder);
     guard_test_path(&folder);
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
@@ -959,7 +1129,7 @@ pub fn update_owners(
         {
             Ok(())
         }
-        (MarkerRead::Found(m), op) if m.kit == kit => match next_marker(&m, name, &me, op) {
+        (MarkerRead::Found(m), op) if m.kit == kit => match next_marker(&m, skill, &me, op) {
             None => remove_file(root, &marker).map_err(MarkerFail::Io),
             Some(next) if next != m => write_marker(root, &marker, &next).map_err(MarkerFail::Io),
             Some(_) => Ok(()),
@@ -1041,7 +1211,7 @@ impl FolderView {
 /// writes), unless the review told that this owner uses that file.
 fn removal_blocker(
     folder: &Path,
-    name: &str,
+    skill: &SkillFolder,
     kit: &str,
     lock_path: &Path,
     seen: Option<&FolderView>,
@@ -1065,7 +1235,7 @@ fn removal_blocker(
             let known = seen
                 .filter(|v| v.kit.as_deref() == Some(kit))
                 .map(|v| &v.others);
-            live_owners(&m, name, lock_path)
+            live_owners(&m, skill, lock_path)
                 .into_iter()
                 .find(|o| {
                     !known.is_some_and(|k| k.contains(&o.key))
@@ -1083,20 +1253,20 @@ fn removal_blocker(
 /// the plan did not know about uses it now (see [`removal_blocker`]).
 pub fn check_removal(
     root: &Path,
-    name: &str,
+    skill: &SkillFolder,
     kit: &str,
     lock_path: &Path,
     seen: Option<&FolderView>,
     deleted: &KnownUse,
 ) -> Result<Option<String>, MarkerFail> {
-    let folder = root.join(name);
+    let folder = root.join(&skill.name);
     check_below_root(root, &marker_path(&folder)).map_err(MarkerFail::Changed)?;
     if !folder.is_dir() {
         return Ok(None);
     }
     with_marker_lock(root, &folder, || {
         Ok(removal_blocker(
-            &folder, name, kit, lock_path, seen, deleted,
+            &folder, skill, kit, lock_path, seen, deleted,
         ))
     })
 }
@@ -1123,7 +1293,7 @@ pub struct Removal {
 #[allow(clippy::too_many_arguments)]
 pub fn remove_files_if_unused(
     root: &Path,
-    name: &str,
+    skill: &SkillFolder,
     kit: &str,
     lock_path: &Path,
     seen: Option<&FolderView>,
@@ -1131,14 +1301,14 @@ pub fn remove_files_if_unused(
     deleted: &KnownUse,
     done: &mut Removal,
 ) -> Result<Option<String>, MarkerFail> {
-    let folder = root.join(name);
+    let folder = root.join(&skill.name);
     check_below_root(root, &marker_path(&folder)).map_err(MarkerFail::Changed)?;
     if !folder.is_dir() {
         done.removed.extend(files.iter().map(|(f, _)| f.clone()));
         return Ok(None);
     }
     with_marker_lock(root, &folder, || {
-        if let Some(why) = removal_blocker(&folder, name, kit, lock_path, seen, deleted) {
+        if let Some(why) = removal_blocker(&folder, skill, kit, lock_path, seen, deleted) {
             return Ok(Some(why));
         }
         for (file, reviewed) in files {
@@ -1185,9 +1355,10 @@ pub struct OtherOwner {
     pub project: PathBuf,
     /// Its installed version; `None` when unknown (see `why_unknown`).
     pub version: Option<String>,
-    /// Its recorded sha256 per Claude install path of this folder (empty
-    /// when unknown).
-    pub files: BTreeMap<String, String>,
+    /// The sha256 it recorded per install path of this folder, as this
+    /// project names the paths (empty when unknown). More than one where its
+    /// own targets record different versions of the file.
+    pub files: BTreeMap<String, BTreeSet<String>>,
     pub why_unknown: Option<UnknownOwner>,
     /// An apply of it registered and has not confirmed yet (within the
     /// grace period): its `kits.lock`, if any, may not list yet what it is
@@ -1199,6 +1370,11 @@ impl OtherOwner {
     /// Its version and files are unknown.
     pub fn unknown(&self) -> bool {
         self.version.is_none()
+    }
+
+    /// It installed `path` with these bytes.
+    pub fn wrote(&self, path: &str, sha: &str) -> bool {
+        self.files.get(path).is_some_and(|shas| shas.contains(sha))
     }
 
     /// Any file of the folder may be its: its files are unknown, or its
@@ -1242,14 +1418,14 @@ pub enum FolderOwner {
 }
 
 /// Who owns `<root>/<name>`, as far as this project can tell.
-pub fn folder_owner(root: &Path, name: &str, kit: &str, lock_path: &Path) -> FolderOwner {
-    match read_marker_settled(&root.join(name)) {
+pub fn folder_owner(root: &Path, skill: &SkillFolder, kit: &str, lock_path: &Path) -> FolderOwner {
+    match read_marker_settled(&root.join(&skill.name)) {
         MarkerRead::Missing => FolderOwner::Unknown,
         MarkerRead::Unreadable(reason) => FolderOwner::Unreadable(reason),
         MarkerRead::Busy(reason) => FolderOwner::Busy(reason),
         MarkerRead::Found(marker) if marker.kit != kit => FolderOwner::OtherKit(marker.kit),
         MarkerRead::Found(marker) => FolderOwner::ThisKit {
-            others: live_owners(&marker, name, lock_path),
+            others: live_owners(&marker, skill, lock_path),
         },
     }
 }
@@ -1267,7 +1443,7 @@ enum OwnerState {
 /// Is `owner` using the folder? Anything uncertain (an unreadable lock, a
 /// project folder that cannot be reached, a registration still pending)
 /// counts as live with an unknown version: only a sure answer lets files go.
-fn owner_state(owner: &str, kit: &str, name: &str, pending: Option<u64>) -> OwnerState {
+fn owner_state(owner: &str, kit: &str, skill: &SkillFolder, pending: Option<u64>) -> OwnerState {
     let path = Path::new(owner);
     let project = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let unknown = |why: UnknownOwner| {
@@ -1305,13 +1481,22 @@ fn owner_state(owner: &str, kit: &str, name: &str, pending: Option<u64>) -> Owne
     let Some(locked) = lock.kits.get(kit) else {
         return gone();
     };
-    let prefix = format!("{PATH_PREFIX}{name}/");
-    let files: BTreeMap<String, String> = locked
-        .files
-        .iter()
-        .filter(|(p, f)| p.starts_with(&prefix) && !f.skipped)
-        .map(|(p, f)| (p.clone(), f.sha256.clone()))
-        .collect();
+    // Its settings may reach this folder as another target (its
+    // `claude_skills_folder` is this project's `kit_agents_skills_folder`),
+    // and the marker does not say which: whatever it records of this skill,
+    // for any target, counts. That keeps a file too many, never too few.
+    let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (path, file) in &locked.files {
+        if let Some((_, name, rest)) = split_path(path)
+            && name == skill.name
+            && !file.skipped
+        {
+            files
+                .entry(format!("{}{rest}", skill.prefix()))
+                .or_default()
+                .insert(file.sha256.clone());
+        }
+    }
     if files.is_empty() {
         return gone();
     }
@@ -1327,14 +1512,14 @@ fn owner_state(owner: &str, kit: &str, name: &str, pending: Option<u64>) -> Owne
 
 /// The marker's owners other than this project that are still live (see
 /// [`owner_state`]).
-fn live_owners(marker: &Marker, name: &str, lock_path: &Path) -> Vec<OtherOwner> {
+fn live_owners(marker: &Marker, skill: &SkillFolder, lock_path: &Path) -> Vec<OtherOwner> {
     let me = owner_key(lock_path);
     marker
         .owners
         .iter()
         .filter(|o| **o != me)
         .filter_map(
-            |o| match owner_state(o, &marker.kit, name, marker.pending.get(o).copied()) {
+            |o| match owner_state(o, &marker.kit, skill, marker.pending.get(o).copied()) {
                 OwnerState::Live(owner) => Some(owner),
                 OwnerState::Gone => None,
             },
@@ -1361,11 +1546,11 @@ pub fn prune_empty(dir: &Path, root: &Path) {
 }
 
 /// Copy a file the apply is about to replace to
-/// `<backup_root>/<name>/<rest>` (outside the Claude Code folder, so Claude
-/// Code never loads the copy as a skill). Returns the copy's path.
+/// `<backup_root>/<name>/<rest>` (outside the agents' folders, so no agent
+/// ever loads the copy as a skill). Returns the copy's path.
 pub fn back_up(backup_root: &Path, install_path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let mut dest = backup_path(backup_root, install_path)
-        .ok_or_else(|| format!("{install_path} is not a Claude Code path"))?;
+        .ok_or_else(|| format!("{install_path} is not a skill file of a coding agent"))?;
     // A second copy for the same plan (the file changed again while it was
     // being replaced) never overwrites the first.
     if std::fs::read(&dest).is_ok_and(|old| old != bytes) {
@@ -1382,10 +1567,16 @@ pub fn back_up(backup_root: &Path, install_path: &str, bytes: &[u8]) -> Result<P
     Ok(dest)
 }
 
-/// Where [`back_up`] first copies a Claude Code file for a plan.
+/// Where [`back_up`] first copies a file for a plan: a folder per target, so
+/// the copies of one skill never meet (Claude Code's has no folder of its
+/// own, as before there was a second target).
 fn backup_path(backup_root: &Path, install_path: &str) -> Option<PathBuf> {
-    let (name, rest) = split_path(install_path)?;
-    Some(backup_root.join(name).join(rest))
+    let (target, name, rest) = split_path(install_path)?;
+    let root = match target {
+        FileTarget::ClaudeCode => backup_root.to_path_buf(),
+        FileTarget::AgentsSkills => backup_root.join("agents-skills"),
+    };
+    Some(root.join(name).join(rest))
 }
 
 #[cfg(test)]
@@ -1445,15 +1636,29 @@ mod tests {
     #[test]
     fn paths_map_between_source_and_install() {
         assert_eq!(
-            path_for_source("skills/claude-code/iii-storage/SKILL.md").as_deref(),
+            path_for_source(
+                FileTarget::ClaudeCode,
+                "skills/claude-code/iii-storage/SKILL.md"
+            )
+            .as_deref(),
             Some("claude-skills/iii-storage/SKILL.md")
         );
         assert_eq!(
-            path_for_source("skills/claude-code/iii-storage/examples/upload.md").as_deref(),
+            path_for_source(
+                FileTarget::ClaudeCode,
+                "skills/claude-code/iii-storage/examples/upload.md"
+            )
+            .as_deref(),
             Some("claude-skills/iii-storage/examples/upload.md")
         );
-        assert_eq!(path_for_source("skills/claude-code/stray.md"), None);
-        assert_eq!(path_for_source("skills/tickets/flow.md"), None);
+        assert_eq!(
+            path_for_source(FileTarget::ClaudeCode, "skills/claude-code/stray.md"),
+            None
+        );
+        assert_eq!(
+            path_for_source(FileTarget::ClaudeCode, "skills/tickets/flow.md"),
+            None
+        );
         assert_eq!(
             source_for_path("claude-skills/iii-storage/reference.md").as_deref(),
             Some("skills/claude-code/iii-storage/reference.md")
@@ -1470,11 +1675,15 @@ mod tests {
 
     #[test]
     fn groups_keep_valid_folders_and_warn_about_the_rest() {
-        let target = ClaudeTarget {
-            enabled: true,
-            folder: Some("/home/demo/.claude/skills".into()),
-            display: Some("~/.claude/skills".into()),
-            detected: true,
+        let targets = Targets {
+            claude_code: TargetFolder {
+                enabled: true,
+                folder: Some("/home/demo/.claude/skills".into()),
+                display: Some("~/.claude/skills".into()),
+                detected: true,
+                readers: vec!["Claude Code".into()],
+            },
+            ..Default::default()
         };
         let files = [
             ("skills/claude-code/iii-storage/SKILL.md", OK_MD),
@@ -1485,7 +1694,7 @@ mod tests {
             ("skills/claude-code/stray.md", "# stray\n"),
             ("skills/tickets/flow.md", "# flow\n"),
         ];
-        let (valid, issues) = skill_groups(files, &target);
+        let (valid, issues) = skill_groups(files, &targets);
         assert_eq!(valid.into_iter().collect::<Vec<_>>(), vec!["iii-storage"]);
         let paths: Vec<&str> = issues.iter().filter_map(|i| i.path.as_deref()).collect();
         assert_eq!(
@@ -1506,6 +1715,14 @@ mod tests {
 
     const KIT: &str = "iii/app-skills";
 
+    /// A Claude Code skill folder.
+    fn skill(name: impl Into<String>) -> SkillFolder {
+        SkillFolder {
+            target: FileTarget::ClaudeCode,
+            name: name.into(),
+        }
+    }
+
     /// A project's `kits.lock` that records `claude-skills/<folder>/SKILL.md`.
     fn owner_lock(path: &Path, folder: &str) -> PathBuf {
         use super::super::lock::{LockedFile, LockedKit};
@@ -1518,7 +1735,7 @@ mod tests {
                 installed_at: "2026-11-27T00:00:00Z".into(),
                 workers: BTreeMap::new(),
                 files: [(
-                    format!("{PATH_PREFIX}{folder}/SKILL.md"),
+                    format!("claude-skills/{folder}/SKILL.md"),
                     LockedFile {
                         sha256: "0".repeat(64),
                         skipped: false,
@@ -1545,8 +1762,15 @@ mod tests {
     /// A finished apply: registered before its files, confirmed after its
     /// `kits.lock`.
     fn install(root: &Path, name: &str, lock: &Path) {
-        update_owners(root, name, KIT, lock, REGISTER).unwrap();
-        update_owners(root, name, KIT, lock, OwnerOp::Confirm { registered: true }).unwrap();
+        update_owners(root, &skill(name), KIT, lock, REGISTER).unwrap();
+        update_owners(
+            root,
+            &skill(name),
+            KIT,
+            lock,
+            OwnerOp::Confirm { registered: true },
+        )
+        .unwrap();
     }
 
     /// Each file with the sha256 it holds now, as a review sees it.
@@ -1573,7 +1797,7 @@ mod tests {
         let mut done = Removal::default();
         remove_files_if_unused(
             root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             lock,
             seen,
@@ -1590,7 +1814,7 @@ mod tests {
             .iter()
             .map(|(path, owners)| {
                 (
-                    format!("{PATH_PREFIX}iii-storage/{path}"),
+                    format!("claude-skills/iii-storage/{path}"),
                     owners.iter().map(|o| owner_key(o)).collect(),
                 )
             })
@@ -1604,11 +1828,11 @@ mod tests {
         let folder = root.join("iii-storage");
         let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
         let b = owner_lock(&tmp.path().join("b/kits.lock"), "iii-storage");
-        update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap();
-        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &b, REGISTER).unwrap();
         update_owners(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &b,
             OwnerOp::Confirm { registered: false },
@@ -1624,9 +1848,9 @@ mod tests {
             !marker_lock_path(&folder).exists(),
             "the lock file goes away"
         );
-        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(found(&folder).owners, vec![owner_key(&b)]);
-        update_owners(&root, "iii-storage", KIT, &b, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &b, OwnerOp::Release).unwrap();
         assert_eq!(read_marker(&folder), MarkerRead::Missing);
         #[cfg(unix)]
         assert!(!marker_lock_path(&folder).exists());
@@ -1652,16 +1876,16 @@ mod tests {
         std::fs::remove_file(&moved).unwrap();
         std::fs::write(&broken, "version: [not a lock").unwrap();
         assert!(matches!(
-            folder_owner(&root, "iii-storage", KIT, &a),
+            folder_owner(&root, &skill("iii-storage"), KIT, &a),
             FolderOwner::ThisKit { others } if others.len() == 1 && others[0].unknown()
         ));
-        update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, REGISTER).unwrap();
         assert_eq!(
             found(&folder).owners,
             vec![owner_key(&a), owner_key(&broken)]
         );
         // Releasing keeps the marker while an owner of unknown state is left.
-        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(found(&folder).owners, vec![owner_key(&broken)]);
     }
 
@@ -1677,18 +1901,18 @@ mod tests {
             r#"{"kit":"acme/other","owners":["/nowhere/kits.lock"]}"#,
         )
         .unwrap();
-        let err = update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap_err();
+        let err = update_owners(&root, &skill("iii-storage"), KIT, &a, REGISTER).unwrap_err();
         assert!(
             matches!(&err, MarkerFail::Changed(m) if m.contains("acme/other")),
             "{err:?}"
         );
         // Another kit's marker is not this kit's to confirm or release…
-        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(found(&folder).kit, "acme/other");
         assert!(
             update_owners(
                 &root,
-                "iii-storage",
+                &skill("iii-storage"),
                 KIT,
                 &a,
                 OwnerOp::Confirm { registered: true }
@@ -1698,7 +1922,7 @@ mod tests {
         // …until an overwrite was chosen.
         update_owners(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &a,
             OwnerOp::Register { take: true },
@@ -1711,13 +1935,13 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("SKILL.md"), "mine").unwrap();
         assert!(matches!(
-            update_owners(&root, "iii-database", KIT, &a, REGISTER),
+            update_owners(&root, &skill("iii-database"), KIT, &a, REGISTER),
             Err(MarkerFail::Changed(_))
         ));
         assert_eq!(read_marker(&other), MarkerRead::Missing);
         update_owners(
             &root,
-            "iii-database",
+            &skill("iii-database"),
             KIT,
             &a,
             OwnerOp::Register { take: true },
@@ -1739,17 +1963,17 @@ mod tests {
             OwnerOp::Confirm { registered: true },
         ] {
             assert!(matches!(
-                update_owners(&root, "iii-storage", KIT, &a, op),
+                update_owners(&root, &skill("iii-storage"), KIT, &a, op),
                 Err(MarkerFail::Changed(_))
             ));
         }
-        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(
             std::fs::read_to_string(marker_path(&folder)).unwrap(),
             "{not json"
         );
         assert!(matches!(
-            folder_owner(&root, "iii-storage", KIT, &a),
+            folder_owner(&root, &skill("iii-storage"), KIT, &a),
             FolderOwner::Unreadable(_)
         ));
     }
@@ -1760,7 +1984,7 @@ mod tests {
         let root = tmp.path().join("claude");
         let folder = root.join("iii-storage");
         let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
-        update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, REGISTER).unwrap();
         let held = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1770,21 +1994,21 @@ mod tests {
             .unwrap();
         held.lock().unwrap();
         assert!(matches!(
-            update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release),
+            update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release),
             Err(MarkerFail::Busy(_))
         ));
         assert!(matches!(
-            folder_owner(&root, "iii-storage", KIT, &a),
+            folder_owner(&root, &skill("iii-storage"), KIT, &a),
             FolderOwner::Busy(r) if r.contains("another apply")
         ));
         assert_eq!(
-            FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT),
+            FolderView::of(&folder_owner(&root, &skill("iii-storage"), KIT, &a), KIT),
             None,
             "a busy folder is never planned for deletion"
         );
         held.unlock().unwrap();
         drop(held);
-        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(read_marker(&folder), MarkerRead::Missing);
     }
 
@@ -1798,9 +2022,9 @@ mod tests {
         // `b` registered, but its apply has not written a kits.lock yet.
         let b = tmp.path().join("b/kits.lock");
         std::fs::create_dir_all(b.parent().unwrap()).unwrap();
-        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &b, REGISTER).unwrap();
         assert!(found(&folder).pending.contains_key(&owner_key(&b)));
-        let others = match folder_owner(&root, "iii-storage", KIT, &a) {
+        let others = match folder_owner(&root, &skill("iii-storage"), KIT, &a) {
             FolderOwner::ThisKit { others } => others,
             other => panic!("{other:?}"),
         };
@@ -1808,7 +2032,7 @@ mod tests {
         assert_eq!(others[0].why_unknown, Some(UnknownOwner::Installing));
         assert!(others[0].describe().contains("installing it right now"));
         // `a` releasing keeps `b`, and the marker.
-        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(found(&folder).owners, vec![owner_key(&b)]);
         // A registration older than the grace period is judged by its lock.
         let mut m = found(&folder);
@@ -1817,11 +2041,11 @@ mod tests {
         install(&root, "iii-storage", &a);
         assert_eq!(found(&folder).owners, vec![owner_key(&a)]);
         // Confirming settles the registration.
-        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &b, REGISTER).unwrap();
         owner_lock(&b, "iii-storage");
         update_owners(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &b,
             OwnerOp::Confirm { registered: true },
@@ -1845,7 +2069,7 @@ mod tests {
         m.owners.push(owner_key(&unmounted));
         m.owners.push("relative/kits.lock".into());
         std::fs::write(marker_path(&folder), serde_json::to_vec(&m).unwrap()).unwrap();
-        let others = match folder_owner(&root, "iii-storage", KIT, &a) {
+        let others = match folder_owner(&root, &skill("iii-storage"), KIT, &a) {
             FolderOwner::ThisKit { others } => others,
             other => panic!("{other:?}"),
         };
@@ -1855,7 +2079,7 @@ mod tests {
                 .iter()
                 .all(|o| o.why_unknown == Some(UnknownOwner::Unreachable))
         );
-        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(found(&folder).owners.len(), 2, "never dropped as gone");
     }
 
@@ -1870,7 +2094,7 @@ mod tests {
         std::fs::create_dir_all(&taken).unwrap();
         let theirs = r#"{"kit":"acme/other","owners":["/elsewhere/kits.lock"]}"#;
         std::fs::write(marker_path(&taken), theirs).unwrap();
-        let reg = register(&root, "iii-storage", KIT, &a, true).unwrap();
+        let reg = register(&root, &skill("iii-storage"), KIT, &a, true).unwrap();
         assert_eq!(found(&taken).kit, KIT);
         undo_registration(&root, KIT, &a, &reg).unwrap();
         assert_eq!(found(&taken).kit, "acme/other");
@@ -1880,7 +2104,7 @@ mod tests {
         );
 
         // A folder the registration created goes away again.
-        let reg = register(&root, "iii-database", KIT, &a, false).unwrap();
+        let reg = register(&root, &skill("iii-database"), KIT, &a, false).unwrap();
         assert!(root.join("iii-database").is_dir());
         undo_registration(&root, KIT, &a, &reg).unwrap();
         assert!(!root.join("iii-database").exists());
@@ -1890,10 +2114,10 @@ mod tests {
         let a = owner_lock(&tmp.path().join("a2/kits.lock"), "iii-native-ui");
         let b = owner_lock(&tmp.path().join("b2/kits.lock"), "iii-native-ui");
         install(&root, "iii-native-ui", &b);
-        let reg = register(&root, "iii-native-ui", KIT, &a, false).unwrap();
+        let reg = register(&root, &skill("iii-native-ui"), KIT, &a, false).unwrap();
         let c = tmp.path().join("c/kits.lock");
         std::fs::create_dir_all(c.parent().unwrap()).unwrap();
-        update_owners(&root, "iii-native-ui", KIT, &c, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-native-ui"), KIT, &c, REGISTER).unwrap();
         undo_registration(&root, KIT, &a, &reg).unwrap();
         let m = found(&shared);
         assert_eq!(m.owners, vec![owner_key(&b), owner_key(&c)]);
@@ -1901,8 +2125,8 @@ mod tests {
 
         // An owner already listed before stays listed.
         install(&root, "iii-native-ui", &a);
-        let reg = register(&root, "iii-native-ui", KIT, &a, false).unwrap();
-        update_owners(&root, "iii-native-ui", KIT, &c, OwnerOp::Release).unwrap();
+        let reg = register(&root, &skill("iii-native-ui"), KIT, &a, false).unwrap();
+        update_owners(&root, &skill("iii-native-ui"), KIT, &c, OwnerOp::Release).unwrap();
         undo_registration(&root, KIT, &a, &reg).unwrap();
         let m = found(&shared);
         assert!(m.owners.contains(&owner_key(&a)), "{m:?}");
@@ -1920,7 +2144,7 @@ mod tests {
         std::fs::write(folder.join("SKILL.md"), "kit").unwrap();
         std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
         let files = [folder.join("SKILL.md"), folder.join("examples/upload.md")];
-        let seen = match folder_owner(&root, "iii-storage", KIT, &a) {
+        let seen = match folder_owner(&root, &skill("iii-storage"), KIT, &a) {
             owner @ FolderOwner::ThisKit { .. } => FolderView::of(&owner, KIT).unwrap(),
             other => panic!("{other:?}"),
         };
@@ -1929,9 +2153,10 @@ mod tests {
         // `b` registers after the plan: nothing is deleted.
         let b = tmp.path().join("b/kits.lock");
         std::fs::create_dir_all(b.parent().unwrap()).unwrap();
-        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &b, REGISTER).unwrap();
         let nothing = told(&[("SKILL.md", &[]), ("examples/upload.md", &[])]);
-        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &nothing).unwrap();
+        let why =
+            check_removal(&root, &skill("iii-storage"), KIT, &a, Some(&seen), &nothing).unwrap();
         assert!(why.is_some_and(|w| w.contains("installing it right now")));
         let why = remove_now(&root, &a, Some(&seen), &files, &nothing)
             .unwrap()
@@ -1941,7 +2166,8 @@ mod tests {
 
         // An owner the review told about (the user chose remove anyway) does
         // not stop it.
-        let seen_b = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        let seen_b =
+            FolderView::of(&folder_owner(&root, &skill("iii-storage"), KIT, &a), KIT).unwrap();
         let told_b = told(&[("SKILL.md", &[&b]), ("examples/upload.md", &[&b])]);
         assert_eq!(
             remove_now(&root, &a, Some(&seen_b), &files, &told_b).unwrap(),
@@ -1954,12 +2180,12 @@ mod tests {
         // No record of the plan: only a folder nobody else uses.
         std::fs::write(folder.join("SKILL.md"), "kit").unwrap();
         assert!(
-            check_removal(&root, "iii-storage", KIT, &a, None, &nothing)
+            check_removal(&root, &skill("iii-storage"), KIT, &a, None, &nothing)
                 .unwrap()
                 .is_some()
         );
         // A marker gone since the plan keeps the files.
-        update_owners(&root, "iii-storage", KIT, &b, OwnerOp::Release).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &b, OwnerOp::Release).unwrap();
         std::fs::remove_file(marker_path(&folder)).unwrap();
         assert!(
             remove_now(&root, &a, Some(&seen), &files[..1], &nothing)
@@ -1986,22 +2212,30 @@ mod tests {
         std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
         let files = [folder.join("examples/upload.md")];
         let unshared = told(&[("examples/upload.md", &[])]);
-        let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        let seen =
+            FolderView::of(&folder_owner(&root, &skill("iii-storage"), KIT, &a), KIT).unwrap();
         assert!(seen.others.contains(&owner_key(&b)));
 
         // b records upload.md now.
         let mut lock = KitsLock::read(&b).unwrap();
         lock.kits.get_mut(KIT).unwrap().files.insert(
-            format!("{PATH_PREFIX}iii-storage/examples/upload.md"),
+            "claude-skills/iii-storage/examples/upload.md".to_string(),
             LockedFile {
                 sha256: "1".repeat(64),
                 skipped: false,
             },
         );
         lock.write(&b).unwrap();
-        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &unshared)
-            .unwrap()
-            .unwrap();
+        let why = check_removal(
+            &root,
+            &skill("iii-storage"),
+            KIT,
+            &a,
+            Some(&seen),
+            &unshared,
+        )
+        .unwrap()
+        .unwrap();
         assert!(why.contains("also installed by"), "{why}");
         let why = remove_now(&root, &a, Some(&seen), &files, &unshared)
             .unwrap()
@@ -2035,7 +2269,7 @@ mod tests {
         for owner in [&a, &b, &c] {
             install(&root, "iii-storage", owner);
         }
-        let upload = format!("{PATH_PREFIX}iii-storage/examples/upload.md");
+        let upload = "claude-skills/iii-storage/examples/upload.md".to_string();
         let records_upload = |lock: &Path| {
             let mut kits = KitsLock::read(lock).unwrap();
             kits.kits.get_mut(KIT).unwrap().files.insert(
@@ -2051,13 +2285,14 @@ mod tests {
         std::fs::create_dir_all(folder.join("examples")).unwrap();
         std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
         let files = [folder.join("examples/upload.md")];
-        let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        let seen =
+            FolderView::of(&folder_owner(&root, &skill("iii-storage"), KIT, &a), KIT).unwrap();
         assert!(seen.others.contains(&owner_key(&c)));
         let told_b = told(&[("examples/upload.md", &[&b])]);
 
         // c records it too now.
         records_upload(&c);
-        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &told_b)
+        let why = check_removal(&root, &skill("iii-storage"), KIT, &a, Some(&seen), &told_b)
             .unwrap()
             .unwrap();
         assert!(why.contains("also installed by"), "{why}");
@@ -2095,21 +2330,29 @@ mod tests {
         std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
         let files = [folder.join("examples/upload.md")];
         let unshared = told(&[("examples/upload.md", &[])]);
-        let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        let seen =
+            FolderView::of(&folder_owner(&root, &skill("iii-storage"), KIT, &a), KIT).unwrap();
         assert!(seen.others.contains(&owner_key(&b)));
 
         // b's update: registered, then upload.md written; its kits.lock
         // still has only SKILL.md.
-        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        update_owners(&root, &skill("iii-storage"), KIT, &b, REGISTER).unwrap();
         write_file(&root, &files[0], b"kit").unwrap();
-        let others = match folder_owner(&root, "iii-storage", KIT, &a) {
+        let others = match folder_owner(&root, &skill("iii-storage"), KIT, &a) {
             FolderOwner::ThisKit { others } => others,
             other => panic!("{other:?}"),
         };
         assert!(others[0].installing && !others[0].unknown(), "{others:?}");
-        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &unshared)
-            .unwrap()
-            .unwrap();
+        let why = check_removal(
+            &root,
+            &skill("iii-storage"),
+            KIT,
+            &a,
+            Some(&seen),
+            &unshared,
+        )
+        .unwrap()
+        .unwrap();
         assert!(why.contains("installing it right now"), "{why}");
         let why = remove_now(&root, &a, Some(&seen), &files, &unshared)
             .unwrap()
@@ -2120,7 +2363,7 @@ mod tests {
         // b confirms with a lock that does not record upload.md: it goes.
         update_owners(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &b,
             OwnerOp::Confirm { registered: true },
@@ -2146,12 +2389,13 @@ mod tests {
         std::fs::write(folder.join("reference.md"), "kit").unwrap();
         let files = [folder.join("SKILL.md"), folder.join("reference.md")];
         let review = reviewed(&files);
-        let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        let seen =
+            FolderView::of(&folder_owner(&root, &skill("iii-storage"), KIT, &a), KIT).unwrap();
         std::fs::write(folder.join("reference.md"), "edited after the review").unwrap();
         let mut done = Removal::default();
         let why = remove_files_if_unused(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &a,
             Some(&seen),
@@ -2194,14 +2438,15 @@ mod tests {
         std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
         let files = [folder.join("SKILL.md"), folder.join("examples/upload.md")];
         let review = reviewed(&files);
-        let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        let seen =
+            FolderView::of(&folder_owner(&root, &skill("iii-storage"), KIT, &a), KIT).unwrap();
         let examples = folder.join("examples");
         std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o555)).unwrap();
         let writable = std::fs::write(examples.join("probe"), "").is_ok();
         let mut done = Removal::default();
         let out = remove_files_if_unused(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &a,
             Some(&seen),
@@ -2344,7 +2589,7 @@ mod tests {
         .unwrap();
         let err = register_taking(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &a,
             Takeover::Reviewed(Some("acme/other")),
@@ -2355,12 +2600,18 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(found(&folder).kit, "acme/third");
-        let err =
-            register_taking(&root, "iii-storage", KIT, &a, Takeover::Reviewed(None)).unwrap_err();
+        let err = register_taking(
+            &root,
+            &skill("iii-storage"),
+            KIT,
+            &a,
+            Takeover::Reviewed(None),
+        )
+        .unwrap_err();
         assert!(matches!(err, MarkerFail::Changed(_)));
         register_taking(
             &root,
-            "iii-storage",
+            &skill("iii-storage"),
             KIT,
             &a,
             Takeover::Reviewed(Some("acme/third")),
@@ -2373,7 +2624,7 @@ mod tests {
         std::fs::write(folder.join("SKILL.md"), "theirs").unwrap();
         register_taking(
             &root,
-            "iii-database",
+            &skill("iii-database"),
             KIT,
             &a,
             Takeover::Reviewed(Some("acme/other")),
@@ -2419,7 +2670,7 @@ mod tests {
             "claude-skills/iii-storage",
         ] {
             assert_eq!(split_path(bad), None, "{bad}");
-            assert_eq!(skill_of(bad), None, "{bad}");
+            assert_eq!(SkillFolder::of(bad), None, "{bad}");
         }
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("claude");
@@ -2429,7 +2680,16 @@ mod tests {
             "`.` is dropped by join"
         );
         assert!(check_below_root(&root, &root.join("a/../../b.md")).is_err());
-        assert!(update_owners(&root, "..", KIT, &tmp.path().join("kits.lock"), REGISTER).is_err());
+        assert!(
+            update_owners(
+                &root,
+                &skill(".."),
+                KIT,
+                &tmp.path().join("kits.lock"),
+                REGISTER
+            )
+            .is_err()
+        );
         assert!(!tmp.path().join(MARKER_FILE).exists());
     }
 
@@ -2491,7 +2751,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "real Claude Code folder")]
+    #[should_panic(expected = "a real agent folder")]
     fn tests_cannot_write_the_real_claude_folder() {
         let home = dirs::home_dir().expect("a home directory");
         let root = home.join(".claude/skills");

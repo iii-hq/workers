@@ -640,11 +640,12 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// `harness::turn` has no namespace before it, so it never matches. Also
 /// `<ns>::background::list|read|stop|on-changed` (H26): the person's tray
 /// reads and stops another harness's background shells and monitors; an
-/// agent must not.
+/// agent must not. And `<ns>::harness::options::get|set|reset|on-changed`:
+/// the person picks a chat's agent options; an agent must not.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, RELEASE_SUFFIX,
-        SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, OPTIONS_SUFFIXES,
+        RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
@@ -657,6 +658,7 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
     ]
     .iter()
     .chain(BACKGROUND_SUFFIXES.iter())
+    .chain(OPTIONS_SUFFIXES.iter())
     .any(|suffix| function_id.ends_with(suffix))
 }
 
@@ -3516,6 +3518,19 @@ pub(crate) mod tests {
         assert!(is_foreign_harness_control("acp-x::harness::steer"));
         assert!(is_foreign_harness_control("acp-x::background::stop"));
         assert!(is_foreign_harness_control("acp-x::background::on-changed"));
+        for id in [
+            "acp-x::harness::options::get",
+            "acp-x::harness::options::set",
+            "acp-x::harness::options::reset",
+            "acp-x::harness::options::on-changed",
+        ] {
+            assert!(
+                is_foreign_harness_control(id),
+                "{id} must be a foreign control"
+            );
+            assert!(agent_call_forbidden(id), "{id} must be forbidden");
+        }
+        assert!(!is_foreign_harness_control("my::options::get"));
         // This harness's own turn step is not another harness's control.
         assert!(!is_foreign_harness_control("harness::turn"));
         assert!(!agent_call_forbidden("harness::turn"));

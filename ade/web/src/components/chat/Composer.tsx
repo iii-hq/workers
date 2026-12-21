@@ -91,6 +91,8 @@ import type {
 } from '@/types/injectable-ui'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
+import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
+import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
@@ -328,6 +330,8 @@ interface ComposerProps {
   /** This chat's memory bank; null = the worker's default bank. */
   memoryBank?: string | null
   onMemoryBankChange?: (next: string | null) => void
+  /** An ACP agent's mode and other options for this chat; null hides them. */
+  agentOptions?: AgentOptionsHandle | null
   /**
    * When true, the picker renders read-only. NOT set after the first send —
    * the working dir stays re-scopable mid-conversation (ChatView always
@@ -607,6 +611,7 @@ export function Composer({
   showMemoryBank,
   memoryBank,
   onMemoryBankChange,
+  agentOptions,
   workingDirLocked,
   workingDirError,
   defaultWorkingDir,
@@ -1693,6 +1698,20 @@ export function Composer({
                   />
                 </span>
               ) : null}
+              {agentOptions ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="agent-options"
+                >
+                  {/* A change made mid-turn waits for the next message, so
+                      unlike the turn options it stays open while one runs. */}
+                  <AgentOptionsMenu
+                    options={agentOptions}
+                    running={!!isStreaming}
+                    disabled={blocked}
+                  />
+                </span>
+              ) : null}
               {showPermissionMode ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
@@ -1800,6 +1819,9 @@ export function Composer({
         onPermissionModeChange={onPermissionModeChange}
         attachDisabled={inputDisabled}
         controls={composerControls}
+        agentOptions={agentOptions}
+        running={!!isStreaming}
+        agentOptionsDisabled={blocked}
         onAttachFiles={
           mobileLayout && harnessControls.attachments
             ? () => {

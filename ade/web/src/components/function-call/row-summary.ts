@@ -150,6 +150,18 @@ export function errorSubtitle(output: unknown): string | null {
 }
 
 /**
+ * The output of a settled call whose result was left out of the page, for a
+ * renderer's `rowSummary`: over, failed or not, with no words. With no output
+ * at all it would read as a call that still runs.
+ */
+export function unreadOutput(failed: boolean | undefined): unknown {
+  const content: unknown[] = []
+  return failed
+    ? { error: { kind: 'function_error', message: '', details: null, content } }
+    : { content, details: null }
+}
+
+/**
  * A renderer's `rowSummary` as the row may show it: a title that is text and
  * not blank, and a subtitle only when it is text and not blank, each made
  * one line and clipped, and `failed` only when it is `true`. Null for

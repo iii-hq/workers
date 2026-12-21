@@ -17,7 +17,11 @@
 //!         sha256: 77c0…
 //!         skipped: true
 //!     ignored_versions: [1.4.0]
+//! removed: [iii/base]
 //! ```
+//!
+//! `removed` lists the kits the user removed that iii-directory would
+//! otherwise install by itself (see [`super::auto`]).
 //!
 //! Each file's `sha256` is the kit's content for that path at `version` —
 //! the base of a three-way merge on the next update, fetched back from the
@@ -45,6 +49,10 @@ pub struct KitsLock {
     pub version: u32,
     #[serde(default)]
     pub kits: BTreeMap<String, LockedKit>,
+    /// Kits the user removed that iii-directory must not install again by
+    /// itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
 }
 
 impl Default for KitsLock {
@@ -52,6 +60,7 @@ impl Default for KitsLock {
         Self {
             version: LOCK_VERSION,
             kits: BTreeMap::new(),
+            removed: Vec::new(),
         }
     }
 }
@@ -121,9 +130,10 @@ impl KitsLock {
         Ok(format!("{HEADER}{body}"))
     }
 
-    /// Write atomically. An empty lock (no kits) removes the file.
+    /// Write atomically. An empty lock (no kits, none removed) removes the
+    /// file.
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        if self.kits.is_empty() {
+        if self.kits.is_empty() && self.removed.is_empty() {
             return match std::fs::remove_file(path) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -241,7 +251,11 @@ mod tests {
                 ignored_versions: vec!["1.4.0".into()],
             },
         );
-        KitsLock { version: 1, kits }
+        KitsLock {
+            version: 1,
+            kits,
+            removed: Vec::new(),
+        }
     }
 
     #[test]
@@ -308,5 +322,27 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    /// What the user removed outlives the last kit, and an older lock that
+    /// does not have the list reads as before.
+    #[test]
+    fn a_lock_with_only_removed_kits_is_kept_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kits.lock");
+        let mut lock = KitsLock {
+            removed: vec!["iii/base".into()],
+            ..Default::default()
+        };
+        lock.write(&path).unwrap();
+        assert_eq!(KitsLock::read(&path).unwrap(), lock);
+        lock.removed.clear();
+        lock.write(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            KitsLock::parse("version: 1\nkits: {}\n").unwrap(),
+            KitsLock::default()
+        );
+        assert!(!sample().render().unwrap().contains("removed"));
     }
 }
