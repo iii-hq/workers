@@ -54,11 +54,13 @@ async fn register_request_body_echo_backend(
                     code: "REQUEST_BODY_READ_TIMEOUT".to_string(),
                     message: "timed out reading request_body stream".to_string(),
                     stacktrace: None,
+                    details: None,
                 })?
                 .map_err(|e| Error::Remote {
                     code: "REQUEST_BODY_READ_ERROR".to_string(),
                     message: e.to_string(),
                     stacktrace: None,
+                    details: None,
                 })?;
             let received = String::from_utf8_lossy(&bytes).into_owned();
             Ok::<Value, Error>(json!({
