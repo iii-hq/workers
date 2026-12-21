@@ -92,7 +92,9 @@ jobs:
           set -euo pipefail
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             base_ref="${PR_BASE_REF:-main}"
-            git fetch --no-tags --depth=1 origin "$base_ref"
+            # No --depth: the checkout is complete, and a depth-1 fetch would cut the
+            # base history at its tip, so the merge-base of `base...head` is lost.
+            git fetch --no-tags origin "$base_ref"
             echo "ref=origin/$base_ref" >> "$GITHUB_OUTPUT"
           elif [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
             echo "ref=$PUSH_BEFORE" >> "$GITHUB_OUTPUT"
@@ -153,7 +155,7 @@ jobs:
       - name: Fetch base
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch || 'main' }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_REF"
+        run: git fetch --no-tags origin "$BASE_REF"
 
       - name: Validate worker
         env:
