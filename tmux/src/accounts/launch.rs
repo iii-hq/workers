@@ -103,6 +103,12 @@ pub struct Launch {
     pub resume: Option<String>,
 }
 
+/// `folder` as [`MARK_FOLDER`]'s value, a tmux command argument. tmux lists
+/// options a line each: one that would break the line is not kept.
+pub fn folder_mark(folder: &str) -> Option<String> {
+    (!folder.chars().any(char::is_control)).then(|| arg_literal(folder))
+}
+
 impl Launch {
     /// The pane options to set: the account mark, who pinned the pane, its
     /// folder, and the skip mark when skipping. The values are tmux command
@@ -112,12 +118,8 @@ impl Launch {
         if let Some(from) = &self.from {
             marks.push((MARK_FROM, arg_literal(&from.mark())));
         }
-        // tmux lists options a line each: one that would break the line is
-        // not kept.
-        if let Some(folder) = &self.folder
-            && !folder.chars().any(char::is_control)
-        {
-            marks.push((MARK_FOLDER, arg_literal(folder)));
+        if let Some(folder) = self.folder.as_deref().and_then(folder_mark) {
+            marks.push((MARK_FOLDER, folder));
         }
         if self.skip_permissions {
             marks.push((MARK_SKIP, "1".to_string()));

@@ -3292,6 +3292,72 @@ async fn who_pinned_a_window_stays_with_it() {
     );
 }
 
+/// The folder a project pins a window by is the one it runs in now.
+#[tokio::test]
+async fn a_window_started_again_elsewhere_goes_by_that_folder() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("elsewhere");
+    w.with_accounts(&["Client", "Team"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    harness.pin(&web, "team", "web");
+    let pane = windows::create(&w.ctx, window_in("elsewhere", &acme))
+        .await
+        .unwrap()
+        .pane_id;
+    w.claude(&pane).await;
+    harness.asked();
+    let respawn = |cwd: Option<&Path>| {
+        panes::respawn(
+            &w.ctx,
+            panes::RespawnPaneInput {
+                pane: pane.clone(),
+                cwd: cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
+                command: None,
+                kill: Some(true),
+            },
+        )
+    };
+    respawn(Some(&web)).await.unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), web.to_string_lossy());
+    // It is where it was until someone asks.
+    w.settled_on(&pane, "client").await;
+    assert!(harness.asked().is_empty());
+    assert_eq!(to_project(&w, &pane).await.unwrap().account, "team");
+    assert_eq!(harness.asked(), [web.to_string_lossy()]);
+    assert_eq!(
+        w.settled_on(&pane, "team").await.project_id.as_deref(),
+        Some("web")
+    );
+    // In the same folder again, it stays; one tmux can't list isn't kept.
+    respawn(None).await.unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), web.to_string_lossy());
+    respawn(Some(&w.folder("a\tb"))).await.unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), "");
+    // A pane that isn't Claude Code's gets no mark.
+    let shell = windows::create(&w.ctx, window("shell", None))
+        .await
+        .unwrap()
+        .pane_id;
+    panes::respawn(
+        &w.ctx,
+        panes::RespawnPaneInput {
+            pane: shell.clone(),
+            cwd: Some(acme.to_string_lossy().into_owned()),
+            command: None,
+            kill: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.option(&shell, "@iii_folder"), "");
+}
+
 #[tokio::test]
 async fn a_pinned_window_whose_claude_ended_names_its_account() {
     if !available() {

@@ -401,6 +401,7 @@ pub async fn kill(ctx: &Ctx, input: PaneInput) -> Result<KilledPane, String> {
 }
 
 pub async fn respawn(ctx: &Ctx, input: RespawnPaneInput) -> Result<RespawnedPane, String> {
+    use crate::accounts::launch::{MARK_FOLDER, folder_mark};
     let pane = pane_arg(&input.pane)?;
     let cwd = input.cwd.as_deref().map(resolve_cwd).transpose()?;
     if let Some(command) = input.command.as_deref() {
@@ -412,8 +413,10 @@ pub async fn respawn(ctx: &Ctx, input: RespawnPaneInput) -> Result<RespawnedPane
     }
     let kill = input.kill.unwrap_or(false);
     let tmux = ctx.tmux().await?;
-    let dead = tmux.pane_fields(pane, &["#{pane_dead}"]).await?;
-    if !kill && dead[0].trim() != "1" {
+    let now = tmux
+        .pane_fields(pane, &["#{pane_dead}", "#{@iii_folder}"])
+        .await?;
+    if !kill && now[0].trim() != "1" {
         return Err(STILL_RUNNING.to_string());
     }
     let mut args: Vec<String> = vec!["respawn-pane".into()];
@@ -421,11 +424,21 @@ pub async fn respawn(ctx: &Ctx, input: RespawnPaneInput) -> Result<RespawnedPane
         args.push("-k".into());
     }
     args.extend(["-t".into(), pane.into()]);
-    if let Some(cwd) = cwd {
-        args.extend(["-c".into(), format_literal(&cwd)]);
+    if let Some(cwd) = &cwd {
+        args.extend(["-c".into(), format_literal(cwd)]);
     }
     if let Some(command) = input.command.as_deref() {
         args.extend(["--".into(), command.to_string()]);
+    }
+    // The folder a project may pin the pane by goes with it ([`folder_of`]).
+    if let Some(cwd) = cwd.filter(|_| !now[1].is_empty()) {
+        args.extend([";", "set-option", tmux.pane_scope()].map(String::from));
+        let folder = folder_mark(&cwd);
+        if folder.is_none() {
+            args.push("-u".into());
+        }
+        args.extend(["-t", pane, MARK_FOLDER].map(String::from));
+        args.extend(folder);
     }
     tmux.run(&args).await.map_err(|error| {
         if error.to_string().contains("still active") {
@@ -480,8 +493,8 @@ pub struct PaneAccountOutput {
     pub project_id: Option<String>,
 }
 
-/// The folder a project may pin `pane` by: the one it was opened for
-/// ([`crate::accounts::launch::MARK_FOLDER`]), else (Claude Code was started
+/// The folder a project may pin `pane` by: the one it was opened for, or
+/// started again in ([`crate::accounts::launch::MARK_FOLDER`]), else (Claude Code was started
 /// by hand, or by an older worker) the one its Claude Code runs in.
 async fn folder_of(ctx: &Ctx, pane: &str) -> Result<String, String> {
     let tmux = ctx.tmux().await?;
