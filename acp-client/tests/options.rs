@@ -85,6 +85,10 @@ async fn get_shows_the_settings_default() {
     let view = get(&s, "s1").await;
     assert_eq!(view["options"], json!([mode("default")]));
     assert_eq!(view["auto_allow"], false);
+
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    assert_eq!(get(&s, "s1").await["auto_allow"], "edits");
 }
 
 #[tokio::test]

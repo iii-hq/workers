@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::config::AgentEntry;
+use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -1735,7 +1735,7 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        if (self.manager).allows_alone(&self.req.session_id, &self.entry.key)
+        if (self.manager).allows_alone(&self.req.session_id, &self.entry.key) == AutoAllow::All
             && let Some(allow) = permission::allow_option(&params)
         {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));

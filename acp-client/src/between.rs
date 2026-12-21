@@ -16,6 +16,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use crate::config::AutoAllow;
 use crate::elicitation;
 use crate::manager::Manager;
 use crate::permission;
@@ -411,7 +412,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
     if permission
-        && manager.allows_alone(&live.session_id, &live.key)
+        && manager.allows_alone(&live.session_id, &live.key) == AutoAllow::All
         && let Some(allow) = permission::allow_option(params)
     {
         let _ = rpc.respond(id, Ok(permission::selected(&allow)));
