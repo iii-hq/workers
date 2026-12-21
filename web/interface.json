@@ -22,8 +22,8 @@
     "src/convert.rs": "sha256:88c7f42e9bad61b131b9a736c7c3bb537b6af9b8cbf3d53875d3eacd1deaa2a8",
     "src/fetch.rs": "sha256:54aef376f526bbc1662ff57ef58d97538a960b5c16dafe57f94f1f56db65f3c4",
     "src/functions/fetch.rs": "sha256:6863bcbd6a54fa4dbaf832805ec0d9fb65bf34746dc4027a967d3d684449c49d",
-    "src/functions/inject_guidance.rs": "sha256:cae2cd32a936281802cee164385493c840188e3c35d0d36f8aa786416e86c2f0",
-    "src/functions/mod.rs": "sha256:19500b15c594c7570a69f77b00b08cfe469cff88800788ec193c08371de63e5f",
+    "src/functions/inject_guidance.rs": "sha256:8874a7a4dcb5ec207ea2bfeca784211a96a31121291e95794208c0172e670c68",
+    "src/functions/mod.rs": "sha256:ff0457d4777eb37f9132f78efdfb4127654407fd682acdbd1b6a248ed516f40b",
     "src/fx.rs": "sha256:bc5ce4ba7f9ca3a46bb6170f884f7011d531c92250f5e5ad8937c0e34f4932a8",
     "src/lib.rs": "sha256:c352c591d96da0a7a5fb59e4e3c72458ce8ec065c2104aab8b90d0e83013761b",
     "src/main.rs": "sha256:c5366832cda53dc3aec2ceba5ae6e609e822bb6c28aeec1bf4df4e7ca0c1f0fb",
@@ -326,10 +326,7 @@
         "title": "PreGenerateResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "web::inject-guidance: src/content/filter.rs:70 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
