@@ -44,6 +44,10 @@ import { Activity, ArrowUpDown, Ellipsis, ListFilter, LoaderCircle, Pause, Plus,
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkSnapshot } from './api'
 import { countSentence, STARTED_BY_FILTER } from './company'
+import { type MessageHandlers, MessagesView, OtherMessages } from './messages'
+import { type GroupBy, GROUP_BY, isMessageItem, type MessageRowModel, splitMessages } from './model-messages'
+import { outsideCount, outsideParts } from './model-outside'
+import { OutsideGlyph } from './outside'
 import { useWidth } from './media'
 import { toneOf, type Tone } from './model'
 import {
@@ -68,11 +72,14 @@ import {
 } from './model-work'
 import { NeedsYouPanel } from './needsyou'
 import type { ResourcesSummary, ActivitySummary } from './types'
-import { type BlastEffect, FlatPanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
+import { type BlastEffect, FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
 export type { Filters, BlastEffect }
 export { NO_FILTERS }
 export type WorkPageHandlers = Omit<WorkHandlers, 'onShow' | 'projectName'>
+
+/** What the message rows and the message screen ask of the page, beyond what the tree asks. */
+export type MessagePageHandlers = Omit<MessageHandlers, 'host' | 'projects' | 'onChanged'>
 
 const TONE_DOT = { run: 'accent', wait: 'warn', fail: 'alert', queued: 'ink', unknown: 'ghost', done: 'ok', paused: 'warn' } as const
 
@@ -97,6 +104,17 @@ export interface WorkViewProps {
   blast?: ReadonlyMap<string, { effect: BlastEffect; text: string }> | null
   dim?: boolean
   catchingUp?: boolean
+  /** The messages: opening one, its channel, and which channels are disconnected. */
+  messageHandlers: MessagePageHandlers
+  /** The open message items as rows, read once by the page. */
+  messageRows: MessageRowModel[]
+  /** Held by the page so it survives the drill-in. */
+  groupBy: GroupBy
+  onGroupBy: (by: GroupBy) => void
+  /** The Outside iii part cannot list processes (the sample failed). */
+  outsideProblem?: 'cant_list' | null
+  /** Docker is installed and not answering. */
+  dockerDown?: boolean
 }
 
 // --- the keyboard: one treegrid widget, no document listeners ------------------------------
@@ -189,6 +207,7 @@ function Sentence({ parts, onPart, catchingUp }: { parts: ReturnType<typeof coun
         const text = (
           <>
             {p.tone && <StatusDot tone={p.tone === 'warn' ? 'warn' : 'ok'} />}
+            {p.id === 'outside' && <OutsideGlyph />}
             <span>{p.text}</span>
           </>
         )
@@ -221,20 +240,26 @@ function FilterRow({
   onFilters,
   projects,
   needs,
+  messages,
   narrow,
+  groupBy,
+  onGroupBy,
 }: {
   filters: Filters
   onFilters: (f: Filters) => void
   projects: { id: string; name: string; needs: number }[]
   needs: number
+  messages: number
   narrow: boolean
+  groupBy: GroupBy
+  onGroupBy: (by: GroupBy) => void
 }) {
   const [searching, setSearching] = useState(false)
   const set = (patch: Partial<Filters>) => onFilters({ ...filters, ...patch })
   const projectOptions = [{ value: 'all', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name, description: p.needs > 0 ? `${p.needs} needs you` : undefined }))]
-  const startedOptions = STARTED_BY_FILTER.map((o) => ({ value: o.value as string, label: o.label }))
+  const startedOptions = STARTED_BY_FILTER.map((o) => ({ value: o.value as string, label: o.label, description: o.value === 'outside' ? "Programs iii didn't start" : undefined }))
   const show = (
-    <SegmentedControl<'all' | 'needs'>
+    <SegmentedControl<Filters['show']>
       aria-label="Show"
       variant="radio"
       value={filters.show}
@@ -242,6 +267,7 @@ function FilterRow({
       options={[
         { value: 'all', label: 'All', icon: false },
         { value: 'needs', label: needs > 0 ? `Needs you ${needs}` : 'Needs you', icon: false },
+        { value: 'messages', label: messages > 0 ? `Messages ${messages}` : 'Messages', icon: false },
       ]}
     />
   )
@@ -285,6 +311,20 @@ function FilterRow({
                 </DropdownMenuRadioGroup>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+            {filters.show === 'messages' && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Group by</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuRadioGroup value={groupBy} onValueChange={(v) => onGroupBy(v as GroupBy)}>
+                    {GROUP_BY.map((o) => (
+                      <DropdownMenuRadioItem key={o.value} value={o.value}>
+                        {o.label}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>Started by</DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
@@ -388,7 +428,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, columns = 'full', briefing, result, blast = null, dim, catchingUp }: WorkViewProps) {
+export function WorkView({ snapshot, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, columns = 'full', briefing, result, blast = null, dim, catchingUp, messageHandlers, messageRows, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -409,7 +449,11 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const projectName = useCallback((id: string | null) => (id ? (names.get(id) ?? id) : null), [names])
   const groups = useMemo(() => workGroups(active, completed, projects, attention), [active, completed, projects, attention])
   const needItems = useMemo(() => attention.filter((i) => i.kind !== 'resource_warning'), [attention])
-  const needTotal = snapshot.openAttention || needItems.length
+  const { needs: needMessages, other: otherMessages } = useMemo(() => splitMessages(messageRows), [messageRows])
+  const messageItems = needItems.filter(isMessageItem).length
+  const agentNeed = snapshot.openAttention ? Math.max(0, snapshot.openAttention - messageItems) : needItems.length - messageItems
+  // A message no project holds is not waiting (Q13 a): it is out of the counts.
+  const needTotal = agentNeed + needMessages.length
   const filtering = isFiltered(filters)
   const matched = useMemo(() => filterWork(active, completed, filters, { byId, flags, projectName }), [active, completed, filters, byId, flags, projectName])
   const filtered = matched.active
@@ -448,6 +492,8 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const projectCount = new Set(runningRows.filter((a) => a.project_id).map((a) => a.project_id)).size
   const parts = countSentence({
     needYou: needTotal,
+    people: needMessages.length,
+    outside: outsideCount(active),
     running,
     projects: projectCount,
     other: runningRows.filter((a) => !a.project_id).length,
@@ -509,6 +555,11 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
     </div>
   )
 
+  const outside = useMemo(() => outsideParts(active), [active])
+  const msg: MessageHandlers = useMemo(
+    () => ({ ...messageHandlers, host: handlers.host, projects, onChanged: handlers.onChanged }),
+    [messageHandlers, handlers.host, handlers.onChanged, projects],
+  )
   const heavy = heavyPanel(heavyRows, projectName, machine?.machine?.cpu_percent ?? null)
   const idle = active.length === 0
   const sorted = filters.sort !== 'tree'
@@ -523,6 +574,8 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const projectOptions = groups.projects.filter((g) => g.projectId).map((g) => ({ id: g.projectId as string, name: g.title, needs: g.needYou }))
   const sortChip = SORTS.find((s) => s.value === filters.sort)?.chip ?? ''
   const startOnly = filters.show === 'needs'
+  const messagesOnly = filters.show === 'messages'
+  const outsideOnly = filters.startedBy === 'outside'
 
   return (
     <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''} ${dim ? 'is-dim' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
@@ -530,13 +583,38 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
         <Sentence parts={parts} onPart={onPart} catchingUp={catchingUp} />
         {narrow ? bulkNarrow : bulkWide}
       </div>
-      <FilterRow filters={filters} onFilters={onFilters} projects={projectOptions} needs={needTotal} narrow={narrow} />
+      <FilterRow filters={filters} onFilters={onFilters} projects={projectOptions} needs={needTotal} messages={needMessages.length} narrow={narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
       {result}
       {briefing}
-      {(!filtering || startOnly || needTotal > 0) && (
-        <NeedsYouPanel items={needItems} activities={active} total={needTotal} handlers={full} narrow={narrow} now={now} onOpenAttention={onOpenAttention} dim={catchingUp} />
+      {messagesOnly ? (
+        <MessagesView
+          rows={needMessages}
+          by={groupBy}
+          onBy={onGroupBy}
+          handlers={msg}
+          narrow={narrow}
+          now={now}
+          other={<OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />}
+        />
+      ) : (
+        <>
+          {(!filtering || startOnly || needTotal > 0) && (
+            <NeedsYouPanel
+              items={needItems}
+              activities={active}
+              total={needTotal}
+              handlers={full}
+              narrow={narrow}
+              now={now}
+              onOpenAttention={onOpenAttention}
+              dim={catchingUp}
+              messages={{ rows: needMessages, handlers: msg, onShowAll: () => onFilters({ ...filters, show: 'messages' }) }}
+            />
+          )}
+          {!filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />}
+        </>
       )}
-      {heavy && (
+      {!messagesOnly && heavy && (
         <StatusPanel
           variant="warn"
           headline={heavy.headline}
@@ -559,7 +637,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
           }
         />
       )}
-      {idle && !filtering ? (
+      {messagesOnly ? null : idle && !filtering ? (
         <>
           <section className="cp-wk-panel">
             <EmptyState
@@ -569,6 +647,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
               compact
             />
           </section>
+          <OutsidePanel parts={outside} ctx={ctx} problem={outsideProblem} dockerDown={dockerDown} />
           <WorkersPanel rows={groups.workers} ctx={ctx} />
         </>
       ) : none ? (
@@ -589,6 +668,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
             <ProjectPanel key={g.id} group={g} ctx={ctx} index={i} total={shownGroups.length} forceOpen={filtering} visibleIds={visibleIds} />
           ))}
           {showOther && groups.other && <ProjectPanel key="other" group={groups.other} ctx={ctx} index={shownGroups.length} total={shownGroups.length + 1} forceOpen={filtering} visibleIds={visibleIds} />}
+          {(!filtering || outsideOnly) && <OutsidePanel parts={outside} ctx={ctx} problem={outsideProblem} dockerDown={dockerDown} />}
           {!filtering && <WorkersPanel rows={groups.workers} ctx={ctx} />}
         </>
       )}

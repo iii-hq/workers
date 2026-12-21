@@ -100,6 +100,7 @@ async fn main() -> Result<()> {
     let attention = email::attention::register(&iii, &state.cell);
     dispatcher.attach(attention.clone());
     let _ = state.attention.set(attention.clone());
+    dispatcher.attach_inbound(email::inbound::register(&iii, &state.cell));
     tokio::spawn(async move {
         // The control plane may start after this worker: try again for a while.
         for _ in 0..20 {

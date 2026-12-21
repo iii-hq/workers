@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use super::Event;
 use super::new_mail::{NewMailEvent, ON_NEW_MAIL_FN};
 use crate::attention::Attention;
+use crate::inbound::Inbound;
 
 #[async_trait]
 pub trait EventDispatcher: Send + Sync {
@@ -18,6 +19,7 @@ pub trait EventDispatcher: Send + Sync {
 pub struct EngineDispatcher {
     iii: Arc<IIIClient>,
     attention: OnceLock<Arc<Attention>>,
+    inbound: OnceLock<Arc<Inbound>>,
 }
 
 impl EngineDispatcher {
@@ -25,12 +27,18 @@ impl EngineDispatcher {
         Self {
             iii,
             attention: OnceLock::new(),
+            inbound: OnceLock::new(),
         }
     }
 
     /// Feeds every new message to the attention channel as well.
     pub fn attach(&self, attention: Arc<Attention>) {
         let _ = self.attention.set(attention);
+    }
+
+    /// Feeds every new message to the inbound report as well.
+    pub fn attach_inbound(&self, inbound: Arc<Inbound>) {
+        let _ = self.inbound.set(inbound);
     }
 }
 
@@ -41,6 +49,10 @@ impl EventDispatcher for EngineDispatcher {
             // Answering takes network calls: the IDLE loop does not wait.
             let (attention, event) = (attention.clone(), event.clone());
             tokio::spawn(async move { attention.on_mail(&event).await });
+        }
+        if let Some(inbound) = self.inbound.get() {
+            let (inbound, event) = (inbound.clone(), event.clone());
+            tokio::spawn(async move { inbound.on_mail(&event).await });
         }
         if !self.iii.is_observed(ON_NEW_MAIL_FN) {
             return;

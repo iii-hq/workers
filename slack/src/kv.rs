@@ -27,7 +27,7 @@ pub struct PendingMsg {
     pub text: String,
 }
 
-fn thread_key(team: Option<&str>, channel: &str, thread_ts: &str) -> String {
+pub fn thread_key(team: Option<&str>, channel: &str, thread_ts: &str) -> String {
     format!("{}:{}:{}", team.unwrap_or("-"), channel, thread_ts)
 }
 

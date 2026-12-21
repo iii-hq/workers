@@ -13,6 +13,7 @@
 //!
 //! The control plane's resource functions (`system::processes::usage`,
 //! `system::ports::list`, `system::capabilities`, `system::processes::stop`)
+//! and the container functions (`system::containers::*`, [`crate::containers`])
 //! are in [`crate::resources`]; `system::native-ui` (the System page) is registered by
 //! [`crate::native_ui`].
 
@@ -254,6 +255,7 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> 
         );
     }
     functions.extend(crate::resources::register(iii, shared));
+    functions.extend(crate::containers::register(iii));
     functions
 }
 

@@ -156,6 +156,17 @@ fn docker_is_probed_before_the_install_and_a_slow_postgres_is_not_the_apps_failu
         let e = run.error.unwrap();
         assert_eq!((e.stage, e.code.as_str()), (StageName::Release, "POSTGRES_NOT_READY"));
         assert_eq!(e.owner, Some(iii_cloud::handoff::RunOwner::Interrupted), "{e:?}");
+        // The test Postgres carries the label that says it is iii's, not a stranger's.
+        let started: Vec<String> = calls()
+            .lines()
+            .filter(|l| l.starts_with("run -d"))
+            .map(str::to_owned)
+            .collect();
+        assert!(!started.is_empty(), "{}", calls());
+        assert!(
+            started.iter().all(|l| l.contains("--label dev.iii.worker=iii-cloud ")),
+            "{started:?}"
+        );
 
         // A cold install that eats the whole budget is the machine's, not the app's.
         std::fs::remove_file(fake_dir.path().join("unready")).unwrap();

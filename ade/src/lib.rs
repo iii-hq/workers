@@ -11,6 +11,7 @@ pub mod for_observer;
 pub mod functions;
 pub mod manifest;
 pub mod onboarding;
+pub mod origin;
 pub mod probe;
 pub mod proxy;
 pub mod server;

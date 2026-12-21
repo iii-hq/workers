@@ -7,6 +7,7 @@
 import { isTerminalAgent, isTicket, ORIGIN_WORD, originKey, type OriginKey, terminalAgentWord, terminalStatus, ticketKey, ticketTitle } from './company'
 import { kindWord, managedByIii, pathOf, stateWord } from './model'
 import { isScheduled, nextRun } from './model-work'
+import { isOutside, outsideKind, outsideTitle } from './model-outside'
 import type { ActivityDetail, Explain, GraphResponse, OriginLink, Preview, PreviewItem } from './types'
 
 // --- message and the footer ------------------------------------------------
@@ -21,7 +22,9 @@ export function hasChat(activity: Pick<ActivityDetail, 'kind'>): boolean {
   return activity.kind.startsWith('agent')
 }
 
-export function managementChip(activity: Pick<ActivityDetail, 'management'> & { kind?: string }): string {
+export function managementChip(activity: Pick<ActivityDetail, 'management'> & { kind?: string; attributes?: Record<string, unknown> | null }): string {
+  if (activity.kind === 'container') return 'Docker'
+  if (activity.kind && isOutside(activity as never)) return 'Outside iii'
   if (activity.management === 'adopted') return 'Adopted'
   if (activity.kind && isTerminalAgent(activity.kind)) return 'In a terminal'
   return managedByIii(activity) ? 'Managed' : 'Watched'
@@ -230,9 +233,10 @@ export function pillText(p: LensPill): { head: string; tail: string | null } {
 
 // --- detail states (§6.2) --------------------------------------------------------------
 
-export type DetailMood = 'loading' | 'finished' | 'disconnected' | 'observed' | 'live'
+export type DetailMood = 'loading' | 'finished' | 'disconnected' | 'observed' | 'live' | 'outside' | 'outside_ended'
 
-export function detailMood(activity: Pick<ActivityDetail, 'kind' | 'management' | 'observed_state'>): DetailMood {
+export function detailMood(activity: Pick<ActivityDetail, 'kind' | 'management' | 'observed_state'> & { attributes?: Record<string, unknown> | null }): DetailMood {
+  if (isOutside(activity)) return ['completed', 'stopped', 'failed'].includes(activity.observed_state) && activity.kind !== 'container' ? 'outside_ended' : 'outside'
   if (!managedByIii(activity)) return 'observed'
   if (activity.observed_state === 'unknown') return 'disconnected'
   if (['completed', 'stopped', 'failed'].includes(activity.observed_state)) return 'finished'
@@ -400,4 +404,37 @@ export function refusalCopy(
   if (code === 'preview_expired') return { headline: 'This preview expired', detail: `Work changed since it was made. Nothing was ${did}.`, next: 'again' }
   if (code === 'not_found') return { headline: 'It is no longer there', detail: `The ${title} ended before you confirmed. Nothing else was ${did}.`, next: 'close' }
   return { headline: 'Refused', detail: message || 'The control plane did not allow this.', next: code === 'forbidden' ? 'policies' : 'close' }
+}
+
+// --- what runs outside iii (mensagens.md §5.2 to §5.4, §6) ----------------------------------------
+
+/** The StatusPanel of an outside row's detail: what it is and what iii can do about it. */
+export function outsideDetailPanel(activity: Pick<ActivityDetail, 'kind' | 'attributes' | 'observed_state' | 'capabilities'> & { process?: { pid?: number } | null }): { headline: string; detail: string } {
+  const kind = outsideKind(activity as never)
+  const cwd = typeof activity.attributes?.cwd === 'string' ? activity.attributes.cwd : null
+  if (activity.observed_state === 'completed' || activity.observed_state === 'stopped' || activity.observed_state === 'failed') {
+    if (kind !== 'container') return { headline: 'It ended outside iii', detail: 'Its process is gone. This stays in History; nothing was running for iii to clean up.' }
+  }
+  switch (kind) {
+    case 'agent':
+      return activity.capabilities.includes('open')
+        ? { headline: 'Running in another terminal', detail: "It runs in a background session you can open. iii can't type into it: answering happens there. You can stop it from here." }
+        : { headline: 'Answer it in the terminal where it runs', detail: `It runs in another terminal${cwd ? `, in ${cwd}` : ''}, not in tmux, so iii can't type into it: answering and approving happen there. You can stop it from here.` }
+    case 'container':
+      return { headline: 'Not from iii compose', detail: "Started by Docker itself or another tool. iii can stop and restart it; its settings stay with Docker." }
+    case 'process':
+      return { headline: "iii didn't start this", detail: 'Found by how much of this machine it uses. iii can stop it, not restart it.' }
+    default:
+      return { headline: "iii didn't start this", detail: 'Found by the port it holds. iii can stop it, not restart it.' }
+  }
+}
+
+/** The sentence under the lens for something outside iii. `ago` is how long it ran ("20 min"), or "" when unknown. */
+export function outsideSentence(activity: Pick<ActivityDetail, 'kind' | 'attributes' | 'started_at'> & { name: string }, ago: string): string {
+  const kind = outsideKind(activity as never)
+  const cwd = typeof activity.attributes?.cwd === 'string' ? activity.attributes.cwd : null
+  const since = ago ? `, started ${ago} ago` : ''
+  if (kind === 'agent') return `Found by its process: ${outsideTitle(activity as never).title}${cwd ? ` in ${cwd}` : ''}. iii didn't start it.`
+  if (kind === 'container') return `Container ${activity.name}${since}. Docker started it, not iii.`
+  return `${outsideTitle(activity as never).title}${since}. iii didn't start it.`
 }

@@ -323,7 +323,10 @@ pub fn plan(
                     } else {
                         candidates.push(found);
                     }
-                } else if found.terminal() && !(action == "message" && found.state != "stopped") {
+                } else if found.terminal()
+                    && !(action == "message" && found.state != "stopped")
+                    && !container_action(&action, &found)
+                {
                     // An agent between turns (`completed`, or `failed` on its
                     // last turn) takes the next message; its provider says
                     // whether it can. Only a stopped one is over.
@@ -908,18 +911,47 @@ async fn start(ctx: &Arc<Ctx>, plan: &Plan) -> Value {
     }
 }
 
-/// A stop that goes through `system::processes::stop` (§4.7).
-fn via_system(action: &str, item: &Info) -> bool {
-    action == "stop" && stop_through_system(item).is_some()
+/// The one rule for what is outside iii (ARCHITECTURE-empresa D75): an
+/// `observed` activity with the capability `stop` is stopped by the control
+/// plane itself, through `system`: by its process, or, for a container, by
+/// `system::containers::stop`. `explain` asks the same question.
+pub fn stops_outside(
+    management: &str,
+    provider: &str,
+    capabilities: &[String],
+    has_process: bool,
+) -> bool {
+    management == "observed"
+        && capabilities.iter().any(|c| c == "stop")
+        && (has_process || provider == crate::resources::containers::PROVIDER)
 }
 
-/// The process of an activity whose provider cannot be asked (lost or gone).
+/// A stop or restart that goes through `system` (§4.7, D75, D79).
+fn via_system(action: &str, item: &Info) -> bool {
+    (action == "stop" && stop_through_system(item).is_some()) || container_action(action, item)
+}
+
+/// `stop` and `restart` of a container outside iii; `restart` also starts a
+/// stopped one, so it is allowed on a row that is over.
+fn container_action(action: &str, item: &Info) -> bool {
+    item.provider == crate::resources::containers::PROVIDER
+        && matches!(action, "stop" | "restart")
+        && item.capabilities.iter().any(|c| c == action)
+}
+
+/// The process of an activity that is stopped through the `system` worker:
+/// one whose provider cannot be asked (lost or gone), or anything outside iii.
 fn stop_through_system(item: &Info) -> Option<ProcessIdentity> {
     (item.reason.as_deref() == Some("provider_lost")
         || item.reason.as_deref() == Some("provider_disconnected")
-        || item.provider == crate::resources::ports::PROVIDER)
-        .then(|| item.process.clone())
-        .flatten()
+        || stops_outside(
+            &item.management,
+            &item.provider,
+            &item.capabilities,
+            item.process.is_some(),
+        ))
+    .then(|| item.process.clone())
+    .flatten()
 }
 
 /// Checks the identity of every process involved, when the `system` worker
@@ -1005,6 +1037,9 @@ async fn dispatch_one(
             ),
         };
     }
+    if container_action(&plan.action, item) {
+        return container(ctx, item, &plan.action).await;
+    }
     if plan.action == "message" {
         return message(ctx, command_id, item, plan, authority).await;
     }
@@ -1056,6 +1091,32 @@ async fn dispatch_one(
             item,
             "failed",
             Some("call_failed"),
+            Some(&error.to_string()),
+        ),
+    }
+}
+
+/// `stop` and `restart` of a container: `system::containers::*`, by the id
+/// the list gave. The list is read again at once, so the row says what Docker
+/// now says.
+async fn container(ctx: &Ctx, item: &Info, action: &str) -> Value {
+    let function = if action == "stop" {
+        crate::resources::containers::STOP_FN
+    } else {
+        crate::resources::containers::RESTART_FN
+    };
+    match call(ctx, function, json!({ "id": item.external_id }), 70_000).await {
+        Ok(_) => {
+            ctx.resources.containers.refresh(ctx).await;
+            result(item, "completed", None, None)
+        }
+        Err(Error::Remote { code, message, .. }) => {
+            result(item, "failed", Some(&code), Some(&message))
+        }
+        Err(error) => result(
+            item,
+            "failed",
+            Some("system_unavailable"),
             Some(&error.to_string()),
         ),
     }

@@ -1,6 +1,6 @@
 //! A local stand-in for the Telegram Bot API bound to 127.0.0.1: a minimal
 //! HTTP/1.1 server that records every request and answers with whatever the
-//! test's handler returns. Point the worker at it with `Deps::with_api_base`.
+//! test's handler returns. Point the worker at it with `api_base_url`.
 
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +23,7 @@ impl Request {
 }
 
 pub struct StandIn {
-    /// `http://127.0.0.1:<port>/bot`: the root the token is appended to.
+    /// `http://127.0.0.1:<port>`: the `api_base_url` to give the worker.
     pub api_base: String,
     pub requests: Arc<Mutex<Vec<Request>>>,
 }
@@ -45,7 +45,9 @@ where
     F: Fn(&Request) -> Value + Send + Sync + 'static,
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_base = format!("http://{}/bot", listener.local_addr().unwrap());
+    // A stand-in lives on loopback, which only the process may allow as an API root.
+    telegram_bot::config::allow_loopback_api_base(true);
+    let api_base = format!("http://{}", listener.local_addr().unwrap());
     let requests: Arc<Mutex<Vec<Request>>> = Arc::default();
     let log = requests.clone();
     let handler = Arc::new(handler);

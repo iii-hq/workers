@@ -143,6 +143,7 @@ containers:
             port: 993
             tls: true
             folders: ["INBOX"]
+            sent_folder: "Sent"        # optional, see "Mail addressed to the person"
             username: ${SMTP_USERNAME}
             password: ${SMTP_PASSWORD}
       limits:
@@ -308,6 +309,43 @@ The worker sends a short answer to whoever replied: applied, already resolved,
 "That answer does not fit this item. Nothing was changed." or "That could not
 be applied. Try again." A refusal never names the item.
 
+## Mail addressed to the person
+
+The same account that serves the attention channel (and any other account with
+both `smtp` and `imap`) also reports the mail people send the person, so the
+control plane can show it and the person can answer it. The manifest carries
+`inbound: {reply: "email::inbound::reply", sends_as: "person"}`.
+
+- **What is reported.** A new message in `INBOX` is sent to
+  `control-plane::messages::received` with `why: to` when the account's address
+  is in `To` or `Cc`; it did not come from the account itself; it has no
+  `List-Id` or `List-Unsubscribe`, `Auto-Submitted` is absent or `no`, and
+  `Precedence` is not `bulk`, `list` or `junk`; and it is not an answer to a
+  delivery of the attention channel (those stay with `channels::reply`).
+- **The conversation.** `thread_ref` is the first id of `References`, else the
+  `In-Reply-To`, else the message's own `Message-ID`. `where` is
+  `{kind: email, label: subject}`; `text` is the text part up to 24 KiB;
+  `from.label` is the display name, else the address. Attachments go by name only.
+- **The answer.** `email::inbound::reply {thread_ref, text, in_reply_to?}`
+  (only the control plane may call it) sends from the same account: To the
+  sender, Cc the others of `To` and `Cc` without the account, `Re: <subject>`
+  (never `Re: Re:`), `In-Reply-To` and `References`. It answers
+  `{message_ref, at}` or `{refused: {reason: "failed"}}`. What it needs
+  (sender, Cc, subject, last message id) is kept per `thread_ref` in the
+  engine's `state` worker, scope `email`, key `inbound:thread:<thread_ref>`. A
+  conversation whose mail is not known to the worker (it was reported by
+  another instance, or the state was cleared) cannot be answered.
+- **`imap.sent_folder`.** Optional, per account: the folder sent mail lands in
+  (`Sent`, `[Gmail]/Sent Mail`). IDLE watches it as well, and a mail there that
+  belongs to a conversation already reported is reported as the person's own
+  (`from.me`, no `why`), which closes the item. Without it, an answer given in
+  another mail program is not seen. Mail the worker sent itself is not reported
+  twice. The folder is not one `email::list` and the other reads accept: it is
+  only watched.
+- **Local mail servers.** `imap.tls: false` is accepted only for a password
+  login on a loopback host (`localhost`, `127.0.0.1`, `::1`), for a local test
+  server such as GreenMail; anywhere else plain IMAP is refused (`E615`).
+
 ## Local development & testing
 
 ```bash
@@ -318,7 +356,7 @@ iii
 cargo run --release -- --url ws://127.0.0.1:49134 --config ./docs/examples/config.yaml
 ```
 
-The worker registers 8 functions, the two `email::attention::*` functions and `email::on-new-mail`, then spawns one
+The worker registers 8 functions, the two `email::attention::*` functions, `email::inbound::reply` and `email::on-new-mail`, then spawns one
 persistent IMAP+IDLE supervisor per `(account, folder)` configured with
 `provider: imap`. Reads (`list`/`get`/`search`/`flag`/`move`/`attachment::get`)
 borrow an on-demand session from a separate pool so the half-duplex IMAP

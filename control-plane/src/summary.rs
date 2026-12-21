@@ -16,7 +16,7 @@ use crate::resources::usage;
 use crate::store::rows::TERMINAL;
 
 /// Kinds that are parts of other work, not work of their own.
-const NOT_WORK: &str = "('workflow.node','worker.instance','process.listener','message.thread')";
+const NOT_WORK: &str = "('workflow.node','worker.instance','process.listener','process.outside','container','message.thread')";
 const DAY_MS: i64 = 86_400_000;
 
 /// The setting where the person's last look at the briefing is kept.

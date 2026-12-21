@@ -84,6 +84,8 @@ All fields hot-reload through the `configuration` worker — no restart required
 | `system_prompt` | Optional system prompt on every send |
 | `system_prompt_mode` | `override` (default, replaces the harness prompt) or `enrich` (appends `system_prompt` to it) |
 | `channel_context` | `auto` (default, injects the built-in Telegram channel-context prompt) or `off` |
+| `bridge_users` | Chat or user ids besides the linked chat that may talk to the agent; `["*"]` for everybody. Empty (default): only the linked chat, and what other chats write to the bot is reported as a message for the person (see "Messages for the person") |
+| `api_base_url` | Root of the Bot API (default `https://api.telegram.org`). Nothing else is accepted, so the token cannot be sent to another host; a loopback `http://127.0.0.1:<port>` stand-in is accepted only when the worker's process has `TELEGRAM_ALLOW_LOOPBACK_API=1` |
 | `timeout_ms` | Timeout for harness, approval, state, and configuration RPCs (default `10000`) |
 
 ### Telegram channel awareness
@@ -195,6 +197,23 @@ while the functions keep this worker's `telegram-bot::` prefix.
 - **Where sessions come from.** The `harness::send` that opens a session carries
   `iii.started_from=telegram` and `iii.started_from.ref`, the first 16 bytes of
   the SHA-256 of `chat:{id}` as 32 hex characters.
+
+## Messages for the person
+
+A bot cannot read what other people send to the person, but it hears what they
+send to the bot. Once a chat is linked (see "Where it sends"), a message from
+any other chat that is not a command nor an answer to an item is reported with
+`control-plane::messages::received` (`why: bot`, thread = the chat id, `dm` for a
+private chat, `group` with its title otherwise) and does not start the agent. The
+linked chat keeps talking to the agent. List chat or user ids in `bridge_users`
+(or `"*"`) to let others use the bridge. With no chat linked nothing changes.
+
+`telegram-bot::inbound::reply {thread_ref, text, in_reply_to?}` (callable only by
+the control plane) sends the answer from the bot with `sendMessage` and
+`reply_to_message_id`; the manifest says `sends_as: bot`. A 403 from Telegram (the
+bot was blocked or removed) comes back as `not_allowed`, anything else as
+`failed`. Telegram keeps no history for a bot, so the first report carries no
+earlier messages; the thread's history is the control plane's.
 
 ## Trace correlation
 

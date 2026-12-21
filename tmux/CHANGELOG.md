@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Claude Code and Codex outside tmux are `terminal.agent` activities.** Found
+  by process in the slow loop (`where: "outside"`, `observed`, `inspect` and
+  `stop`), left out when under a pane or started by iii; Claude Code's state
+  comes from its `sessions/<pid>.json`, the project from the folder. A Claude
+  Code background session also has `open`, which answers with the argv of
+  `claude::terminal::describe`. The `cwd` and `where` attributes are declared by
+  the kind.
+
 ## 0.6.1
 
 ### Fixed

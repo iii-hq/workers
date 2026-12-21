@@ -1806,6 +1806,10 @@ impl Exec {
                 "--rm",
                 "--name",
                 &name,
+                // Marks the container as iii's own: the control plane lists every
+                // container without this label as running outside iii.
+                "--label",
+                "dev.iii.worker=iii-cloud",
                 "-e",
                 &pw,
                 "-p",

@@ -63,6 +63,20 @@ pub struct MessageEvent {
     /// Present when the message was posted by a bot (including ourselves).
     #[serde(default)]
     pub bot_id: Option<String>,
+    /// The files of a `file_share` message.
+    #[serde(default)]
+    pub files: Vec<SlackFile>,
+}
+
+/// A file shared in a message: only what names it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SlackFile {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub mimetype: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

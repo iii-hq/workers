@@ -17,6 +17,8 @@
 //!     push calls, and its dispatcher.
 //!   * [`attention`] — `email::attention::deliver` and `withdraw`: e-mail as a
 //!     channel for what needs the person; it sends to the configured address.
+//!   * [`inbound`] — mail addressed to the person, reported to the control plane,
+//!     and `email::inbound::reply`, their answer.
 //!   * [`manifest`] — `--manifest` payload exposed to the iii registry.
 
 pub mod attention;
@@ -24,6 +26,7 @@ pub mod config;
 pub mod configuration;
 pub mod events;
 pub mod handlers;
+pub mod inbound;
 pub mod manifest;
 pub mod provider;
 

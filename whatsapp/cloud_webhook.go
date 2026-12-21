@@ -198,6 +198,11 @@ func receiveCloudWebhook(parent context.Context, manager *Manager, client *iii.C
 			attentionCtx, cancel := attentionContext()
 			defer cancel()
 			manager.attention.onCloudDelivery(attentionCtx, config, raw)
+			// After attention: the first message may pick the chat items go to,
+			// and that chat is not reported.
+			if manager.inbound != nil {
+				manager.inbound.onCloudDelivery(attentionCtx, config, raw)
+			}
 		}(config.Cloud)
 	}
 	return cloudHTTPText(200, "Accepted")

@@ -7,5 +7,6 @@ rules:
   - '!whatsapp::attention::deliver'
   - '!whatsapp::attention::withdraw'
   - '!whatsapp::attention::status'
+  - '!whatsapp::inbound::reply'
   - whatsapp::sessions::list
   - whatsapp::sessions::get

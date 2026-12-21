@@ -8,6 +8,7 @@ compile_error!("the system worker reads Linux's /proc and /sys or macOS's IOKit:
 
 pub mod boot;
 pub mod config;
+pub mod containers;
 pub mod functions;
 pub mod manifest;
 pub mod model;

@@ -72,7 +72,7 @@ describe('a configuration stored by an older release', () => {
   });
 
   it('gets the new setting from its default when the worker reads it', () => {
-    expect(RuntimeConfigSchema.parse(BEFORE_EXTERNAL_SESSIONS).external_sessions).toBe(false);
+    expect(RuntimeConfigSchema.parse(BEFORE_EXTERNAL_SESSIONS).external_sessions).toBe(true);
   });
 
   it('still validates with only some settings stored, at every level', () => {
@@ -87,7 +87,7 @@ describe('the published schema', () => {
   it('lists external_sessions as optional, with its default', () => {
     const schema = runtimeJsonSchema() as Node;
     expect(schema.required ?? []).not.toContain('external_sessions');
-    expect(schema.properties?.external_sessions?.default).toBe(false);
+    expect(schema.properties?.external_sessions?.default).toBe(true);
   });
 
   it('requires no setting that has a default, anywhere: a future setting cannot break old configurations', () => {

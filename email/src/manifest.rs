@@ -30,6 +30,11 @@ pub fn build_manifest() -> Value {
                 "description": "Says whether the e-mail channel can deliver now and from which address; only the control plane may call it."
             },
             {
+                "id": "email::inbound::reply",
+                "stability": "beta",
+                "description": "Sends the person's answer to a message this worker reported, from the same account; only the control plane may call it."
+            },
+            {
                 "id": "email::on-new-mail",
                 "stability": "beta",
                 "private": true,

@@ -12,6 +12,7 @@ pub mod install;
 pub mod keys;
 pub mod manifest;
 pub mod model;
+pub mod outside;
 pub mod procs;
 pub mod provider;
 pub mod terminal;

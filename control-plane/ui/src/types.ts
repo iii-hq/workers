@@ -46,6 +46,11 @@ export interface ActivitySummary {
   next_run_at?: number | null
   last_seen_at?: number | null
   queue_position?: number | null
+  /**
+   * What the provider published about the row (ARCHITECTURE-empresa A29): `where: "outside"` on a terminal agent,
+   * `port`, `name`, `cwd`, `image`, `compose_project`, `ports`. Absent when the list does not carry it.
+   */
+  attributes?: Record<string, unknown> | null
 }
 
 export interface ListResponse {
@@ -456,7 +461,7 @@ export interface CloudConnection {
 export interface SummaryCounts {
   advanced: { total: number; by_kind: Record<string, number> }
   stuck: { failed: number; unknown: number; orphan: number; queued: number }
-  waiting_on_you: { approval: number; question: number; action_required: number; conflict: number }
+  waiting_on_you: { approval: number; question: number; action_required: number; conflict: number; message?: number }
   running: number
   spend: { cost_usd: number | null; input_tokens: number; output_tokens: number; budget_usd?: number | null }
   scheduled?: number
@@ -539,3 +544,74 @@ export interface ChannelRow {
   window?: { open: boolean; until?: number | null } | null
 }
 
+
+// --- received messages (ARCHITECTURE-empresa 4.2, A24 to A27, A30) -------------------------
+
+/** Where a message came from, as `started_from` of its thread says. */
+export type MessageChannel = 'slack' | 'email' | 'whatsapp' | 'telegram'
+
+/** Who writes the reply on the other side (`ChannelManifest.inbound.sends_as`). */
+export type SendsAs = 'person' | 'bot' | 'number'
+
+export interface MessageWhere {
+  /** dm | group | channel | email */
+  kind: string
+  label?: string
+}
+
+export interface ThreadMessage {
+  id: string
+  /** contact | person | agent */
+  role: string
+  from?: { label?: string } | null
+  text: string
+  at: number | string | null
+  attachments?: { name: string; kind?: string }[]
+  /** Where the person answered: channel | console | cloud. */
+  by?: string | null
+}
+
+export interface MessageProject {
+  id: string
+  name: string
+  /** How it was linked: { by: thread | route | ticket | repo | name | agent, ref? }. */
+  how?: { by: string; ref?: string | null } | null
+}
+
+export interface MessageContext {
+  running?: { id: string; label: string; state: string }[]
+  tickets?: { key: string; title: string; status: string; cited?: boolean }[]
+  changes?: { kind: string; ref: string; label: string; at?: number | string | null }[]
+  /** What could not be read: kanban | github | worktree. */
+  unread?: string[]
+}
+
+export interface MessageBrief {
+  text: string
+  facts?: { kind: string; ref: string; label: string }[]
+}
+
+/** The answer of `control-plane::messages::thread` (A24 + A30). Every field but `messages` may be absent. */
+export interface ThreadAnswer {
+  thread_id?: string
+  channel?: string
+  why?: string | null
+  from?: { label?: string } | null
+  where?: MessageWhere | null
+  project?: MessageProject | null
+  /** null while it is built. */
+  context?: MessageContext | null
+  brief?: MessageBrief | null
+  /** preparing | ready | failed | skipped */
+  brief_state?: string | null
+  draft?: string | null
+  /** preparing | ready | failed */
+  draft_state?: string | null
+  reply_as?: SendsAs | null
+  item_id?: string | null
+  messages: ThreadMessage[]
+  cursor?: string | null
+}
+
+/** One refusal of the channel, as `respond` and `messages::send` return it. */
+export type RefusalCode = 'window_closed' | 'no_user_token' | 'not_allowed' | 'channel_failed'

@@ -130,6 +130,7 @@ fn config() -> email::configuration::ConfigCell {
                 port: 1,
                 tls: false,
                 folders: vec!["INBOX".into()],
+                sent_folder: None,
                 username: Some("u".into()),
                 password: Some("p".into()),
             }),
@@ -176,6 +177,7 @@ fn mail(in_reply_to: &[&str], body: &str, authentication: Authentication) -> Eve
         authentication,
         in_reply_to: in_reply_to.iter().map(|s| s.to_string()).collect(),
         body_head: body.into(),
+        envelope: Default::default(),
     }
 }
 

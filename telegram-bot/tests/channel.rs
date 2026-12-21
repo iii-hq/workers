@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use iii_activity::channel::{
     CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, DeliverRequest, DeliverTo,
-    LinkRequest, WithdrawRequest,
+    InboundReplyRequest, InboundReplyResponse, LinkRequest, WithdrawRequest,
 };
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -129,6 +129,9 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
             }
+            "control-plane::messages::received" => {
+                Ok(json!({ "accepted": true, "thread_id": "th_1" }))
+            }
             "approval::resolve" => Ok(json!({ "resolved": true })),
             other => Err(other.to_string()),
         };
@@ -149,6 +152,7 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
     let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
     let cfg = WorkerConfig {
         bot_token: "TOKEN".into(),
+        api_base_url: telegram.api_base.clone(),
         updates,
         timeout_ms: 5_000,
         ..WorkerConfig::default()
@@ -156,10 +160,7 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
     let gate = Arc::new(ApprovalGateStatus::new());
     gate.set_present(true);
     gate.finish_loading();
-    let deps = Arc::new(
-        Deps::new(iii, Arc::new(RwLock::new(Arc::new(cfg))), gate)
-            .with_api_base(&telegram.api_base),
-    );
+    let deps = Arc::new(Deps::new(iii, Arc::new(RwLock::new(Arc::new(cfg))), gate));
     Rig {
         deps,
         telegram,
@@ -547,7 +548,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     ));
     channel::register(&iii, &deps);
     let mut seen = HashMap::new();
-    while seen.len() < 4 {
+    while seen.len() < 5 {
         let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("registered")
@@ -565,6 +566,11 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     assert_eq!(manifest["link"], "telegram-bot::origin::link");
     assert!(seen.contains_key("telegram-bot::attention::status"));
     assert!(seen.contains_key("telegram-bot::origin::link"));
+    assert_eq!(
+        manifest["inbound"],
+        json!({ "reply": "telegram-bot::inbound::reply", "sends_as": "bot" })
+    );
+    assert!(seen.contains_key("telegram-bot::inbound::reply"));
     iii.shutdown_async().await;
 }
 
@@ -711,4 +717,207 @@ async fn status_names_the_bot_and_link_gives_the_conversation() {
     )
     .await;
     assert_eq!(unknown.url, None);
+}
+
+/// A rig whose bot is linked to the person's chat and has a model there.
+async fn linked_rig(bridge_users: &[&str]) -> Rig {
+    let rig = rig(true, polling()).await;
+    rig.store("channel:sender", json!(PAIRED.to_string()));
+    for chat in [PAIRED, 300] {
+        rig.store(
+            &format!("chat:{chat}:model"),
+            json!({ "provider": "p", "id": "m" }),
+        );
+    }
+    let mut cfg = (*rig.deps.cfg().await).clone();
+    cfg.bridge_users = bridge_users.iter().map(|id| id.to_string()).collect();
+    *rig.deps.config.write().await = Arc::new(cfg);
+    rig
+}
+
+fn from_chat(chat: i64, kind: &str, user: i64, text: &str) -> TelegramUpdate {
+    update(json!({ "update_id": 5, "message": {
+        "message_id": 41, "date": 1_700_000_000, "chat": { "id": chat, "type": kind, "title": "Team" },
+        "from": { "id": user, "username": "bob", "first_name": "Bob" }, "text": text } }))
+}
+
+#[tokio::test]
+async fn another_chat_is_reported_to_the_control_plane_and_starts_no_turn() {
+    let rig = linked_rig(&[]).await;
+    webhook::process_update(
+        &rig.deps,
+        from_chat(300, "private", 300, "can you review this?"),
+    )
+    .await
+    .unwrap();
+    assert!(rig.calls_of("harness::send").is_empty());
+    assert!(
+        rig.telegram.calls("sendMessage").is_empty(),
+        "the bot says nothing"
+    );
+    let received = rig.calls_of("control-plane::messages::received");
+    assert_eq!(received.len(), 1);
+    assert_eq!(
+        received[0].data,
+        json!({
+            "contract": 1, "channel": "telegram", "thread_ref": "300", "message_ref": "41",
+            "from": { "id": "300", "label": "@bob" }, "why": "bot",
+            "where": { "kind": "dm" },
+            "text": "can you review this?", "at": 1_700_000_000_000_i64
+        })
+    );
+
+    // A group is a group, with its title.
+    webhook::process_update(&rig.deps, from_chat(-100, "group", 300, "hello all"))
+        .await
+        .unwrap();
+    let group = &rig.calls_of("control-plane::messages::received")[1].data;
+    assert_eq!(group["where"], json!({ "kind": "group", "label": "Team" }));
+    assert_eq!(group["thread_ref"], "-100");
+}
+
+#[tokio::test]
+async fn the_linked_chat_keeps_talking_to_the_agent() {
+    let rig = linked_rig(&[]).await;
+    webhook::process_update(
+        &rig.deps,
+        from_chat(PAIRED, "private", PAIRED, "fix the build"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rig.calls_of("harness::send").len(), 1);
+    assert!(rig.calls_of("control-plane::messages::received").is_empty());
+}
+
+#[tokio::test]
+async fn bridge_users_let_other_chats_and_users_talk_to_the_agent() {
+    for listed in [&["*"][..], &["300"][..], &["301"][..]] {
+        let rig = linked_rig(listed).await;
+        // The chat 300 is listed by chat id; 301 is the user writing from it.
+        webhook::process_update(&rig.deps, from_chat(300, "private", 301, "hello"))
+            .await
+            .unwrap();
+        assert_eq!(rig.calls_of("harness::send").len(), 1, "{listed:?}");
+        assert!(rig.calls_of("control-plane::messages::received").is_empty());
+    }
+    let rig = linked_rig(&["302"]).await;
+    webhook::process_update(&rig.deps, from_chat(300, "private", 301, "hello"))
+        .await
+        .unwrap();
+    assert!(rig.calls_of("harness::send").is_empty());
+    assert_eq!(rig.calls_of("control-plane::messages::received").len(), 1);
+}
+
+#[tokio::test]
+async fn with_no_chat_linked_nothing_changes() {
+    let rig = rig(true, polling()).await;
+    rig.store("chat:300:model", json!({ "provider": "p", "id": "m" }));
+    webhook::process_update(&rig.deps, from_chat(300, "private", 300, "hello"))
+        .await
+        .unwrap();
+    // The first private message links the chat, and the agent answers it.
+    assert_eq!(rig.calls_of("harness::send").len(), 1);
+    assert!(rig.calls_of("control-plane::messages::received").is_empty());
+}
+
+#[tokio::test]
+async fn a_command_from_another_chat_is_not_a_message_for_the_person() {
+    let rig = linked_rig(&[]).await;
+    webhook::process_update(&rig.deps, from_chat(300, "private", 300, "/help"))
+        .await
+        .unwrap();
+    assert!(rig.calls_of("control-plane::messages::received").is_empty());
+    assert!(
+        rig.telegram.calls("sendMessage")[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("/start")
+    );
+}
+
+#[tokio::test]
+async fn the_answer_quotes_the_message_it_answers() {
+    let rig = rig(true, polling()).await;
+    let sent = telegram_bot::inbound::reply(
+        &rig.deps,
+        InboundReplyRequest {
+            thread_ref: "300".into(),
+            text: "on it".into(),
+            in_reply_to: Some("41".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(sent, InboundReplyResponse::Sent { ref message_ref, .. } if message_ref == "500")
+    );
+    assert_eq!(
+        rig.telegram.calls("sendMessage")[0],
+        json!({ "chat_id": 300, "text": "on it", "reply_to_message_id": 41 })
+    );
+    let refused = telegram_bot::inbound::reply(
+        &rig.deps,
+        InboundReplyRequest {
+            thread_ref: "not a chat".into(),
+            text: "x".into(),
+            in_reply_to: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(refused).unwrap(),
+        json!({ "refused": { "reason": "failed" } })
+    );
+}
+
+#[test]
+fn the_api_root_is_telegrams_or_a_loopback_stand_in_the_process_allows() {
+    use telegram_bot::config::api_base_with;
+    assert_eq!(
+        api_base_with("https://api.telegram.org/", false).as_deref(),
+        Ok("https://api.telegram.org")
+    );
+    for ok in [
+        "http://127.0.0.1:8080",
+        "http://localhost:9",
+        "http://[::1]:9/",
+    ] {
+        assert!(api_base_with(ok, false).is_err(), "{ok}");
+        assert!(api_base_with(ok, true).is_ok(), "{ok}");
+    }
+    for bad in [
+        "http://api.telegram.org",
+        "https://evil.example",
+        "https://api.telegram.org.evil.example",
+        "https://api.telegram.org/other",
+        "https://127.0.0.1",
+        "http://10.0.0.1",
+        "https://user:pw@api.telegram.org",
+        "https://api.telegram.org?x=1",
+        "api.telegram.org",
+        "",
+    ] {
+        assert!(api_base_with(bad, true).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_configuration_naming_another_host_is_refused_and_ids_may_be_numbers() {
+    let cfg = WorkerConfig::from_json(&json!({
+        "bot_token": "t", "api_base_url": "https://evil.example", "bridge_users": [301, "*"]
+    }))
+    .unwrap();
+    assert_eq!(cfg.bridge_users, ["301", "*"]);
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .starts_with("api_base_url: must be")
+    );
+    assert!(
+        WorkerConfig::from_json(&json!({ "bot_token": "t" }))
+            .unwrap()
+            .validate()
+            .is_ok()
+    );
 }
