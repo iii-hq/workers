@@ -46,6 +46,9 @@ struct Delivered {
     /// The machine's name, for what the person is told to do there.
     #[serde(default)]
     machine: String,
+    /// What was asked, as the message said it: it stays once answered (D-29).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question: Option<String>,
 }
 
 /// What a session's `started_from_ref` stands for: the thread to link to.
@@ -334,6 +337,11 @@ pub async fn deliver(deps: &Deps, req: DeliverRequest) -> DeliverResponse {
         ts: ts.to_string(),
         title,
         machine: req.item.machine.clone(),
+        question: req
+            .item
+            .question
+            .as_ref()
+            .map(|question| cut(&escape(&question.text), TEXT_LIMIT)),
     };
     let timeout = deps.cfg().await.timeout_ms;
     let stored = state::set(
@@ -405,6 +413,22 @@ fn place_text(place: &str) -> String {
     }
 }
 
+/// The message once its item closed: its first line, what was asked, and how
+/// it ended; no buttons. The question stays, so the channel's history says
+/// what was answered (D-29).
+fn closed(record: &Delivered, resolved: &str) -> Value {
+    let mut blocks =
+        vec![json!({ "type": "section", "text": { "type": "mrkdwn", "text": record.title } })];
+    if let Some(question) = &record.question {
+        blocks.push(json!({ "type": "section", "text": { "type": "mrkdwn", "text": question } }));
+    }
+    blocks.push(json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": resolved }] }));
+    json!({
+        "text": format!("{} {resolved}", record.title.replace('*', "")),
+        "blocks": blocks,
+    })
+}
+
 /// `slack::attention::withdraw`: the buttons go away and the message says where
 /// and how the item was resolved.
 pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawResponse, Error> {
@@ -417,20 +441,10 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespo
         return Ok(WithdrawResponse {});
     };
     let resolved = format!("{}.", resolved_line(&req));
-    let updated = slack::call(
-        deps,
-        "chat.update",
-        json!({
-            "channel": record.channel,
-            "ts": record.ts,
-            "text": format!("{} {resolved}", record.title.replace('*', "")),
-            "blocks": [
-                { "type": "section", "text": { "type": "mrkdwn", "text": record.title } },
-                { "type": "context", "elements": [{ "type": "mrkdwn", "text": resolved }] },
-            ],
-        }),
-    )
-    .await;
+    let mut update = closed(&record, &resolved);
+    update["channel"] = json!(record.channel);
+    update["ts"] = json!(record.ts);
+    let updated = slack::call(deps, "chat.update", update).await;
     // Whatever Slack said, the item is closed: nothing may answer it again.
     let _ = state::delete(&deps.iii, STATE_SCOPE, &key, timeout).await;
     let _ = state::delete(
@@ -907,6 +921,64 @@ mod tests {
         assert_eq!(line("answered", "console", None), "Answered on the Console");
         assert_eq!(line("approved", "iii_cloud", None), "Approved on iii cloud");
         assert_eq!(line("answered", "whatsapp", None), "Answered on Whatsapp");
+    }
+
+    /// D-29: once answered, the message kept only "Agent session has a
+    /// question" and "You answered Hoje.": the question was gone.
+    #[test]
+    fn a_closed_question_keeps_what_was_asked() {
+        let record = Delivered {
+            channel: "D1".into(),
+            ts: "1.2".into(),
+            title: "*Agent session has a question*".into(),
+            machine: "Work laptop".into(),
+            question: Some("Which day goes in the report?".into()),
+        };
+        let message = closed(&record, "You answered Hoje.");
+        let texts: Vec<&str> = message["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                b["text"]["text"]
+                    .as_str()
+                    .or(b["elements"][0]["text"].as_str())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "*Agent session has a question*",
+                "Which day goes in the report?",
+                "You answered Hoje."
+            ]
+        );
+        assert!(
+            message["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|b| b["type"] != "actions")
+        );
+        // An approval has no question: its title and how it ended.
+        let approval = Delivered {
+            question: None,
+            ..record
+        };
+        assert_eq!(
+            closed(&approval, "Approved by you.")["blocks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        // A record kept before this change still reads.
+        let old: Delivered = serde_json::from_value(
+            json!({ "channel": "D1", "ts": "1.2", "title": "t", "machine": "m" }),
+        )
+        .unwrap();
+        assert_eq!(old.question, None);
     }
 
     #[test]
