@@ -325,6 +325,8 @@ pub enum RetryHint {
     None,
 }
 
+/// `unreadable` comes with a sign-in that is `done`: the CLI says so, and
+/// this computer can't tell who it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Problem {
     pub code: String,
@@ -475,10 +477,11 @@ pub struct SignInStartRequest {
     /// Make the account the default once signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub make_default: Option<bool>,
-    /// Required for a new account: a start with the `client_ref` of a live
-    /// sign-in answers that sign-in. Once that one is over it starts another
-    /// (and, with no `account`, makes another account): to try again on the
-    /// same account, name it.
+    /// Required for a new account, and new for each sign-in a person asks
+    /// for: a start with the `client_ref` of a sign-in still told (under way,
+    /// or ended a moment ago) answers that one, so a call sent twice makes one
+    /// account. With another account or shape it is refused. To try again on
+    /// the same account, name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_ref: Option<String>,
 }

@@ -19,13 +19,15 @@
 //!   hidden terminal, so the CLI writes its own files.
 //! - [`register`]: `<prefix>::accounts::*` and its event.
 //!
-//! `README.md` says how to write an adapter; `examples/demo-owner.rs` is one
+//! `README.md` says how to write an adapter; `examples/demo-owner` is one
 //! over a stand-in CLI.
 
 pub mod wire;
 
 #[cfg(feature = "owner")]
 mod accounts;
+#[cfg(feature = "owner")]
+mod group;
 #[cfg(feature = "owner")]
 mod harness;
 #[cfg(feature = "owner")]
