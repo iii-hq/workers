@@ -3,12 +3,14 @@
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Commutative, Delete, Fx, Idempotent, Read, Write};
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::adapter::{QueueAdapter, SwappableAdapter};
+use crate::fx::Jobs;
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
 use crate::store::Job;
 
@@ -178,7 +180,8 @@ pub fn register_all(
             let adapter = redrive_adapter.clone();
             async move { redrive(adapter, input).await }
         })
-        .description("Redrive all DLQ messages back to the main queue"),
+        .description("Redrive all DLQ messages back to the main queue")
+        .fx::<Idempotent>(),
     );
 
     let redrive_message_adapter = adapter.clone();
@@ -188,7 +191,8 @@ pub fn register_all(
             let adapter = redrive_message_adapter.clone();
             async move { redrive_message(adapter, input).await }
         })
-        .description("Redrive a single DLQ message by ID back to the main queue"),
+        .description("Redrive a single DLQ message by ID back to the main queue")
+        .fx::<Idempotent>(),
     );
 
     let discard_adapter = adapter.clone();
@@ -198,7 +202,9 @@ pub fn register_all(
             let adapter = discard_adapter.clone();
             async move { discard_message(adapter, input).await }
         })
-        .description("Discard (purge) a single DLQ message by ID"),
+        .description("Discard (purge) a single DLQ message by ID")
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
 
     let list_adapter = adapter.clone();
@@ -208,7 +214,9 @@ pub fn register_all(
             let adapter = list_adapter.clone();
             async move { list_topics(adapter).await }
         })
-        .description("List all queue topics with their broker type"),
+        .description("List all queue topics with their broker type")
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
 
     let stats_adapter = adapter.clone();
@@ -218,7 +226,9 @@ pub fn register_all(
             let adapter = stats_adapter.clone();
             async move { topic_stats(adapter, input).await }
         })
-        .description("Get queue depth, delivered and failed counts for a topic"),
+        .description("Get queue depth, delivered and failed counts for a topic")
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
 
     let dlq_topics_adapter = adapter.clone();
@@ -228,7 +238,9 @@ pub fn register_all(
             let adapter = dlq_topics_adapter.clone();
             async move { dlq_topics(adapter).await }
         })
-        .description("List dead-letter (DLQ) topics with their message counts"),
+        .description("List dead-letter (DLQ) topics with their message counts")
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
 
     let dlq_messages_adapter = adapter;
@@ -238,7 +250,9 @@ pub fn register_all(
             let adapter = dlq_messages_adapter.clone();
             async move { dlq_messages(adapter, input).await }
         })
-        .description("Browse the dead-lettered (DLQ) messages of a queue"),
+        .description("Browse the dead-lettered (DLQ) messages of a queue")
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
 }
 
@@ -249,7 +263,10 @@ pub async fn publish(
     if input.topic.is_empty() {
         return Err(Error::Handler("Topic is not set".to_string()));
     }
-    adapter.enqueue(&input.topic, input.data, None, None).await;
+    adapter
+        .enqueue(&input.topic, input.data, None, None)
+        .fx::<Write<Jobs>>()
+        .await;
     // Always `None` → `null` on the wire, matching the engine builtin's
     // `Success(None)`. The `PublishAck` type only exists to keep the
     // registered response schema typed.
@@ -266,6 +283,8 @@ pub async fn redrive(
     let redriven = adapter
         .redrive_dlq(&input.queue)
         .await
+        .fx::<Read<Jobs>>()
+        .fx::<Write<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(RedriveResult {
         queue: input.queue,
@@ -281,6 +300,8 @@ pub async fn redrive_message(
     let found = adapter
         .redrive_dlq_message(&input.queue, &input.message_id)
         .await
+        .fx::<Read<Jobs>>()
+        .fx::<Write<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(RedriveSingleResult {
         queue: input.queue,
@@ -297,6 +318,9 @@ pub async fn discard_message(
     let found = adapter
         .discard_dlq_message(&input.queue, &input.message_id)
         .await
+        .fx::<Read<Jobs>>()
+        .fx::<Delete<Jobs>>()
+        .fx::<Write<Jobs>>() // the builtin store journals the discard
         .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(RedriveSingleResult {
         queue: input.queue,
@@ -310,6 +334,7 @@ pub async fn list_topics(adapter: Arc<SwappableAdapter>) -> Result<Vec<TopicInfo
     let topics = adapter
         .list_topics()
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(topics
         .into_iter()
@@ -331,6 +356,7 @@ pub async fn topic_stats(
     let stats = adapter
         .topic_stats(&input.topic)
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(TopicStatsOutput {
         depth: stats.depth,
@@ -353,11 +379,16 @@ pub async fn dlq_topics(adapter: Arc<SwappableAdapter>) -> Result<Vec<DlqTopicIn
     let topics = adapter
         .list_topics()
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
 
     let mut dlq_topics = Vec::new();
     for topic in topics {
-        let dlq_count = adapter.dlq_count(&topic.name).await.unwrap_or(0);
+        let dlq_count = adapter
+            .dlq_count(&topic.name)
+            .await
+            .fx::<Read<Jobs>>()
+            .unwrap_or(0);
         if dlq_count > 0 {
             dlq_topics.push(DlqTopicInfo {
                 topic: topic.name,
@@ -380,6 +411,7 @@ pub async fn dlq_messages(
     let values = adapter
         .dlq_messages(&input.topic, count)
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     let messages = values
         .into_iter()

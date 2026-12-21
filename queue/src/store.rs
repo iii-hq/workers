@@ -28,17 +28,20 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
+
+use crate::fx::Jobs;
 
 const STORE_FILE_NAME: &str = "queue_store.json";
 const JOURNAL_FILE_NAME: &str = "queue_store.journal";
@@ -247,7 +250,7 @@ impl Default for InMemoryStore {
 impl FileStore {
     pub async fn open(path: impl AsRef<Path>, save_interval_ms: u64) -> anyhow::Result<Self> {
         let dir = path.as_ref().to_path_buf();
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(&dir).fx::<Write<Jobs>>()?;
         let data = {
             let _directory = DIRECTORY_CHANGES.lock().await;
             load_store(&dir)?
@@ -742,14 +745,14 @@ fn append_journal(shared: &SharedStore, revision: u64, mutation: &Mutation) -> a
     options.create(true).append(true);
     // Opened per append: a held handle would keep writing into a directory that
     // has been replaced instead of failing.
-    let mut file = match options.open(&path) {
+    let mut file = match options.open(&path).fx::<Write<Jobs>>() {
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            std::fs::create_dir_all(dir)?;
-            options.open(&path)?
+            std::fs::create_dir_all(dir).fx::<Write<Jobs>>()?;
+            options.open(&path).fx::<Write<Jobs>>()?
         }
         file => file?,
     };
-    file.write_all(&line)?;
+    file.write_all(&line).fx::<Write<Jobs>>()?;
     Ok(())
 }
 
@@ -757,7 +760,7 @@ fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
     let snapshot = dir.join(STORE_FILE_NAME);
     let has_snapshot = snapshot.exists();
     let mut data: StoreData = if has_snapshot {
-        serde_json::from_slice(&std::fs::read(snapshot)?)?
+        serde_json::from_slice(&std::fs::read(snapshot).fx::<Read<Jobs>>()?)?
     } else {
         StoreData::default()
     };
@@ -789,14 +792,14 @@ fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
     if !has_snapshot || !journals.is_empty() || restores_jobs {
         write_snapshot(dir, &data)?;
         for journal in &journals {
-            std::fs::remove_file(journal)?;
+            std::fs::remove_file(journal).fx::<Delete<Jobs>>()?;
         }
     }
     Ok(data)
 }
 
 fn replay_journal(data: &mut StoreData, path: &Path) -> anyhow::Result<()> {
-    let bytes = std::fs::read(path)?;
+    let bytes = std::fs::read(path).fx::<Read<Jobs>>()?;
     for line in bytes.split(|byte| *byte == b'\n') {
         if line.is_empty() {
             continue;
@@ -824,7 +827,7 @@ fn replay_journal(data: &mut StoreData, path: &Path) -> anyhow::Result<()> {
 fn journal_segments(dir: &Path) -> std::io::Result<Vec<(u64, PathBuf)>> {
     let prefix = format!("{JOURNAL_FILE_NAME}.");
     let mut segments = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in std::fs::read_dir(dir).fx::<Read<Jobs>>()? {
         let entry = entry?;
         let revision = entry
             .file_name()
@@ -846,17 +849,18 @@ fn rotate_journal(dir: &Path, revision: u64) -> std::io::Result<()> {
     if segment.exists() {
         return Ok(());
     }
-    match std::fs::rename(dir.join(JOURNAL_FILE_NAME), segment) {
+    let renamed = std::fs::rename(dir.join(JOURNAL_FILE_NAME), segment).fx::<Write<Jobs>>();
+    match renamed {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
 }
 
 fn write_snapshot(dir: &Path, data: &StoreData) -> anyhow::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).fx::<Write<Jobs>>()?;
     let tmp = dir.join(format!("{STORE_FILE_NAME}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec(data)?)?;
-    std::fs::rename(tmp, dir.join(STORE_FILE_NAME))?;
+    std::fs::write(&tmp, serde_json::to_vec(data)?).fx::<Write<Jobs>>()?;
+    std::fs::rename(tmp, dir.join(STORE_FILE_NAME)).fx::<Write<Jobs>>()?;
     Ok(())
 }
 
@@ -906,7 +910,7 @@ async fn compact(shared: &SharedStore, dir: &Path, snapshot_revision: u64) -> an
         write_snapshot(&dir, &data)?;
         for (revision, path) in journal_segments(&dir)? {
             if revision <= data.revision {
-                std::fs::remove_file(path)?;
+                std::fs::remove_file(path).fx::<Delete<Jobs>>()?;
             }
         }
         Ok(data.revision)

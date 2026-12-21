@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Fx, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +16,7 @@ use tracing::Instrument;
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, SwappableAdapter};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
+use crate::fx::Jobs;
 use crate::subscribers::{Invoker, Subscribers};
 
 const MAX_RESTART_REDELIVERIES: u32 = 3;
@@ -372,6 +374,7 @@ impl FunctionQueueRuntime {
                 priority,
             )
             .await
+            .fx::<Write<Jobs>>()
             .map_err(|err| Error::Handler(format!("enqueue to '{queue}' failed: {err}")))?;
 
         Ok(EnqueueOutput {
