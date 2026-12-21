@@ -6,8 +6,9 @@
 //! worker owns the service behind the bucket (a drive, a document store) and
 //! its credentials; this backend holds none. Bodies travel as base64 in the
 //! call, the way `storage::putObject` / `getObject` carry them, capped at
-//! [`INLINE_BODY_CAP`] per call. The README's "Worker buckets" section is the
-//! contract.
+//! [`INLINE_BODY_CAP`] per call. The contract has no conditional write, so a
+//! create-only one is refused here instead of forwarded. The README's "Worker
+//! buckets" section is the contract.
 
 use super::{
     Backend, BackendError, ByteRange, CopyReq, CopyResp, DeleteReq, DeleteResp, GetReq, GetResp,
@@ -32,6 +33,17 @@ const NO_SIGNED_URLS: &str = "a worker bucket has no signed URLs; read and write
 /// the SDKs' default 30 s call timeout, so a caller of a single-call
 /// `storage::*` function hears the provider's timeout rather than its own.
 pub const DEFAULT_TIMEOUT_MS: u64 = 25_000;
+
+/// A create-only write (`if_none_match`) to a worker bucket. The provider
+/// contract has no conditional write, and a provider that ignored the
+/// condition would replace the object: refused here, before any call.
+fn create_only_unsupported() -> BackendError {
+    BackendError::Provider {
+        inner_code: Some("IF_NONE_MATCH_UNSUPPORTED".into()),
+        message: "a worker bucket has no create-only writes (`if_none_match`); nothing was written"
+            .into(),
+    }
+}
 
 /// The engine's code for a call to a function no worker serves.
 const FUNCTION_NOT_FOUND: &str = "function_not_found";
@@ -341,6 +353,9 @@ struct ObjectReply {
 #[async_trait]
 impl Backend for WorkerBackend {
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
+        if req.if_none_match {
+            return Err(create_only_unsupported());
+        }
         let size = req.body.len() as u64;
         // One call carries the whole body; past the inline cap the engine
         // message would not hold it.
@@ -589,6 +604,10 @@ impl Backend for WorkerBackend {
         source: &dyn Backend,
         req: &CopyReq,
     ) -> Result<Option<CopyResp>, BackendError> {
+        // Whatever the source: a copy through storage ends in a `put`.
+        if req.if_none_match {
+            return Err(create_only_unsupported());
+        }
         let Some(source) = source.as_any().downcast_ref::<WorkerBackend>() else {
             return Ok(None);
         };
@@ -1156,6 +1175,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap_err();
@@ -1182,6 +1202,7 @@ mod tests {
                 content_type: "application/octet-stream".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap_err();
@@ -1242,6 +1263,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap_err();
@@ -1262,6 +1284,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap_err();
@@ -1293,6 +1316,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap_err();
@@ -1452,6 +1476,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap_err();
@@ -1471,6 +1496,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap_err();
@@ -1497,6 +1523,7 @@ mod tests {
                 expires_in_seconds: 60,
                 response_content_disposition: None,
                 response_content_type: None,
+                if_none_match: false,
             })
             .await
             .unwrap_err();
