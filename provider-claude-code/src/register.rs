@@ -28,7 +28,7 @@ pub fn declaration() -> ProviderDeclaration {
         // "Claude", not "Claude Code": in the Chat, Claude Code is a harness
         // (the agent loop that runs a conversation), and this provider only
         // serves Claude models on the subscription's sign-in.
-        display_name: Some("Claude (subscription)".into()),
+        display_name: Some("Claude Code".into()),
         // OAuth-only: credentials come from the auth-credentials vault (or the
         // ~/.claude/.credentials.json dev fallback), never from a router-config
         // api_key or an env var. API keys belong on provider-anthropic.
@@ -286,6 +286,14 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     }
     // The observer outlives router restarts: it waits `pending` while
     // llm-router is down, and every router start's ready event reaches it.
+    iii.register_function(
+        surface::AUTH_STATUS_ID,
+        RegisterFunction::new_async(|_: crate::profile::AuthStatusRequest| async move {
+            Ok::<_, Error>(crate::profile::read_status())
+        })
+        .description(surface::AUTH_STATUS_DESC)
+        .metadata(json!({ "internal": true })),
+    );
     observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
     // Boot declare, off the boot path (a missing router must not block boot).

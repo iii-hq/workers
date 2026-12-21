@@ -1,5 +1,5 @@
 import type { Host, ProviderConfigFormProps } from '@iii-dev/console-ui'
-import { act, type ButtonHTMLAttributes, type ComponentType } from 'react'
+import { act, type ButtonHTMLAttributes, type ComponentType, type HTMLAttributes } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import setup from './page'
@@ -8,11 +8,14 @@ vi.mock('@iii-dev/console-ui', () => ({
   Button: ({
     variant,
     size,
+    asChild,
     ...props
   }: ButtonHTMLAttributes<HTMLButtonElement> & {
     variant?: string
     size?: string
-  }) => <button {...props} />,
+    asChild?: boolean
+  }) => (asChild ? props.children : <button {...props} />),
+  Chip: ({ tone, ...props }: HTMLAttributes<HTMLSpanElement> & { tone?: string }) => <span {...props} />,
 }))
 
 const prefix = 'provider::openai-codex::'
@@ -327,26 +330,27 @@ describe('Codex console login', () => {
     expect(container.textContent).toContain('Signed out')
   })
 
-  it.each(['expired', 'canceled', 'error'])(
-    'handles terminal %s polls without hiding an existing session',
-    async (status) => {
-      rpc.mockResolvedValueOnce(authenticated)
-      await mount()
-      await click('Switch account')
-      rpc.mockResolvedValueOnce({
-        status,
-        error: { code: 'authorization_failed', message: 'sensitive server details' },
-      })
-      await advance(5000)
-      expect(container.textContent).toContain('Signed in')
-      expect(container.textContent).toContain('account-1')
-      expect(container.textContent).not.toContain('sensitive server details')
-      expect(container.textContent).not.toContain(attempt.user_code)
-      expect(button('New attempt').disabled).toBe(false)
-      await advance(5000)
-      expect(calls('login::poll')).toHaveLength(1)
-    },
-  )
+  it.each([
+    'expired',
+    'canceled',
+    'error',
+  ])('handles terminal %s polls without hiding an existing session', async (status) => {
+    rpc.mockResolvedValueOnce(authenticated)
+    await mount()
+    await click('Switch account')
+    rpc.mockResolvedValueOnce({
+      status,
+      error: { code: 'authorization_failed', message: 'sensitive server details' },
+    })
+    await advance(5000)
+    expect(container.textContent).toContain('Signed in')
+    expect(container.textContent).toContain('account-1')
+    expect(container.textContent).not.toContain('sensitive server details')
+    expect(container.textContent).not.toContain(attempt.user_code)
+    expect(button('New attempt').disabled).toBe(false)
+    await advance(5000)
+    expect(calls('login::poll')).toHaveLength(1)
+  })
 
   it('never overlaps slow polls or accepts responses from an expired attempt', async () => {
     await mount()
@@ -373,16 +377,18 @@ describe('Codex console login', () => {
     expect(container.textContent).not.toContain('account-1')
   })
 
-  it.each(['javascript:alert(1)', 'http://example.com/login', verificationLinkWithUserInfo.href, 'invalid'])(
-    'rejects unsafe verification link %s',
-    async (verification_uri) => {
-      rpc.mockResolvedValueOnce({ ...signedOut, login: { ...attempt, verification_uri } })
-      await mount()
-      expect(container.querySelector('a')).toBeNull()
-      expect(container.textContent).toContain('sign-in link is unavailable')
-      expect(button('Cancel sign-in').disabled).toBe(false)
-    },
-  )
+  it.each([
+    'javascript:alert(1)',
+    'http://example.com/login',
+    verificationLinkWithUserInfo.href,
+    'invalid',
+  ])('rejects unsafe verification link %s', async (verification_uri) => {
+    rpc.mockResolvedValueOnce({ ...signedOut, login: { ...attempt, verification_uri } })
+    await mount()
+    expect(container.querySelector('a')).toBeNull()
+    expect(container.textContent).toContain('sign-in link is unavailable')
+    expect(button('Cancel sign-in').disabled).toBe(false)
+  })
 
   it('refreshes status when the window regains focus', async () => {
     await mount()

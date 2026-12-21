@@ -20,6 +20,7 @@ pub mod errors;
 pub mod exchange;
 pub mod login;
 pub mod manifest;
+pub mod profile;
 pub mod register;
 pub mod request;
 pub mod router_client;
