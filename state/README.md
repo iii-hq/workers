@@ -357,8 +357,9 @@ The target receives the `Observed` envelope; its `output` is the event:
 | `save_interval_ms` | `5000` | Persistence flush cadence (ms) for the file-backed `kv` adapter: a rest of this long between two saves. `100`–`3600000`. Applied live by respawning the adapter's save loop (hot-retune; no-op for in-memory/redis). |
 
 A save writes each changed scope to a temporary file, syncs it to the disk and
-only then renames it over the old one: a power cut leaves the old file or the
-new one, whole, never an empty or torn scope. What was written since the last
+only then renames it over the old one, and at the end syncs the directory: a
+power cut leaves the old file or the new one, whole, never an empty or torn
+scope, and undoes no save that was over. What was written since the last
 save is lost then; a `durable` write is not. The changed scopes are synced side
 by side, up to 64 at once, off the request path: on an NVMe SSD a save of 150
 takes about 30 ms and one of 3,000 about half a second, and a durable write
