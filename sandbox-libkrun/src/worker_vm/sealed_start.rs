@@ -60,6 +60,43 @@ use crate::sealed::control::EXACT_FILES_NEED_VM;
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
+/// `exact_file::lock_databases`, off the executor (it reads every file). A
+/// database that cannot be locked refuses the start.
+#[cfg(any(target_os = "linux", sealed_hvf))]
+async fn lock_databases(
+    files: Vec<(File, iii_filesystem::GrantMode)>,
+    slots: &[crate::sealed::boot_plan::ExactSlot],
+    mounts: &[crate::wire::SealMount],
+) -> Result<
+    (
+        Vec<(File, iii_filesystem::GrantMode)>,
+        Vec<crate::sealed::exact_file::HostLock>,
+    ),
+    SandboxError,
+> {
+    use crate::sealed::exact_file::{in_use, lock_databases};
+    let guests: Vec<_> = slots.iter().map(|s| s.guest_path.clone()).collect();
+    let (files, guests, locks) = tokio::task::spawn_blocking(move || {
+        let locks = lock_databases(&files, &guests);
+        (files, guests, locks)
+    })
+    .await
+    .map_err(boot_error)?;
+    let locks = locks.map_err(|(i, e)| {
+        let guest = &guests[i];
+        let host = mounts.iter().find(|m| m.guest_path == *guest);
+        let path = host.map_or(guest, |m| &m.host_path);
+        SandboxError::SourceRejected(if in_use(&e) {
+            format!(
+                "exact file {path} is an SQLite database in use on the host, by another program \
+                 or another sealed worker: close it there, then start this worker again"
+            )
+        } else {
+            format!("exact file {path}: cannot read it or take SQLite's lock on it: {e}")
+        })
+    })?;
+    Ok((files, locks))
+}
 /// The jail's own refusal of a raw file grant keeps the manager's S305; a
 /// failed group drop gets the preflight's S300 text; every other backend
 /// failure is a boot failure. Any failure drops the signed door's cached
@@ -981,8 +1018,11 @@ impl WorkerVms {
                     .map(|(_, mode, fd)| Ok((fd.try_clone()?, mode)))
                     .collect::<io::Result<Vec<_>>>()
                     .map_err(boot_error)?;
+                let (files, locks) = lock_databases(files, &plan.mediated_files, mounts).await?;
+                process.check_start()?;
                 let (owner, channels) =
                     crate::sealed::exact_file::Owner::new(generation, files).map_err(boot_error)?;
+                owner.hold(locks);
                 let ordered = waiter.order_exact(&owner, &plan.workload.scratch, &run)?;
                 grants.exact = Some(Arc::new(owner));
                 process.watch_exact(grants.exact.as_ref().unwrap(), ordered)?;

@@ -218,6 +218,8 @@ pub(crate) struct Owner {
     channels: Arc<Channels>,
     worker: Mutex<Vec<JoinHandle<()>>>,
     panicked: AtomicBool,
+    /// Until the service has ended: no write of the guest comes after.
+    locks: Mutex<Vec<super::sqlite::HostLock>>,
 }
 impl Owner {
     pub(crate) fn new(g: [u8; 32], files: Slots) -> io::Result<(Self, (UnixStream, UnixStream))> {
@@ -275,6 +277,7 @@ impl Owner {
             channels,
             worker: Mutex::new(vec![worker]),
             panicked: AtomicBool::new(false),
+            locks: Mutex::default(),
         };
         // If spawn fails, Owner::drop shuts down and joins the service.
         let monitor = spawn_service(owner.channels.clone(), |channels| {
@@ -285,6 +288,10 @@ impl Owner {
         })?;
         owner.worker.get_mut().unwrap().push(monitor);
         Ok((owner, (peer, data)))
+    }
+    /// Keeps the host locks of its files until `drain` has joined its service.
+    pub(crate) fn hold(&self, locks: Vec<super::sqlite::HostLock>) {
+        *self.locks.lock().unwrap_or_else(|p| p.into_inner()) = locks;
     }
     /// Per-generation operational loss, not a cleanup or operation receipt.
     pub(crate) fn failure_signal(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -330,6 +337,7 @@ impl Owner {
                 self.panicked.store(true, Ordering::Relaxed);
             }
         }
+        self.hold(Vec::new());
         if self.panicked.load(Ordering::Relaxed) {
             Err(ERR(libc::EIO))
         } else {
@@ -669,6 +677,7 @@ async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
         channels,
         worker: Mutex::new(vec![worker]),
         panicked: AtomicBool::new(false),
+        locks: Mutex::default(),
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), loss.changed())
         .await
