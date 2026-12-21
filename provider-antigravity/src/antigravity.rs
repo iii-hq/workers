@@ -924,6 +924,7 @@ impl Antigravity {
         let model = agy_model_id(&turn.model, turn.effort.as_deref(), &known);
         // Fresh empty workspace per turn: nothing for agy to read, and the deny hook lives here.
         let cwd = make_workspace().await.map_err(|error| error.to_string())?;
+        let mut cancel = turn.cancel.clone();
         let acp = turn_in(&cwd, bin, model, turn, on_event).await;
         // run_acp_turn has waited for agy to exit, so nothing writes these files any more.
         remove_path(&cwd).await;
@@ -939,9 +940,9 @@ impl Antigravity {
             TurnResult::Failed {
                 message,
                 kind: kind @ ErrorKind::AuthExpired,
-            } => TurnResult::Failed {
-                message: signed_out_error(bin, &message).await,
-                kind,
+            } => tokio::select! {
+                message = signed_out_error(bin, &message) => TurnResult::Failed { message, kind },
+                () = fired(&mut cancel) => TurnResult::Aborted,
             },
             result => result,
         })

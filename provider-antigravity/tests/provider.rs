@@ -811,6 +811,31 @@ async fn an_abort_during_the_first_turns_model_listing_ends_the_turn_and_the_lis
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_abort_while_a_signed_out_agy_is_asked_its_version_ends_the_turn_aborted() {
+    let bin = script(&format!(
+        r#"case "$1" in
+--version) echo $$ > "$0.pid"; exec sleep 30;;
+models) printf 'fake-pro\tFake Pro\n';;
+*) exec node '{}' "$@";;
+esac"#,
+        fake_agy_signed_out()
+    ));
+    let agent = support::agent(&shared(&bin));
+    let (abort, cancel) = watch::channel(false);
+    let mut ignore = |_| {};
+    let (result, pid) = tokio::join!(
+        agent.run(&bin, turn_options("default", cancel), &mut ignore),
+        async {
+            let pid = stalled_pid(&bin).await;
+            abort.send_replace(true);
+            pid
+        }
+    );
+    assert_eq!(result, Ok(TurnResult::Aborted));
+    assert!(gone(pid).await, "agy --version outlived the aborted turn");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn shutdown_stops_an_agy_models_in_flight() {
     let bin = stalled("models");
     let provider = offline_provider(&bin);
