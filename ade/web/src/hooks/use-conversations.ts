@@ -1558,11 +1558,14 @@ export function applyCatalogModelFallback(
     // the send path can surface the real resolution error; silently swapping
     // in the first catalog model would run the profile on the wrong model.
     if (c.agentProfile?.model) return c
-    // A discovered session (sub-agent, other-surface) with no model choice
-    // must stay null — inventing one here would misreport the model the
-    // session actually runs; the chat view derives it from the transcript.
-    // Only console drafts get the catalog default.
-    if (!c.model && !c.draft) return c
+    // A sent chat keeps its model even while the catalog lacks it: a
+    // provider that is restarting (or whose key is being re-entered) drops
+    // out of the list for a moment, and moving the chat to the fallback then
+    // switched its next turn to another provider and account without a word.
+    // A model that is really gone fails on send, where the person picks one.
+    // A discovered session with no model stays null too: the chat view reads
+    // it from the transcript. Only console drafts get the catalog default.
+    if (!c.draft) return c
     changed = true
     return { ...c, model: fallbackModel }
   })

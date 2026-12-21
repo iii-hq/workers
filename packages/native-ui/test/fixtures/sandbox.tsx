@@ -45,6 +45,21 @@ function Root() {
         <Text testTag="report">{JSON.stringify(report)}</Text>
         <Text testTag="ticks">{ticks().join(',')}</Text>
         <Button
+          testTag="date"
+          text="Date"
+          onPress={() =>
+            setTicks([
+              `${Date.now()}`,
+              new Date().toISOString(),
+              new Date(2020, 0, 2).getDate().toString(),
+              new Date(0).toISOString(),
+              String(new Date() instanceof Date && new Date().constructor === Date),
+              typeof Date(),
+              String(Date.parse('1970-01-01T00:00:01Z') + Date.UTC(1970, 0, 1)),
+            ])
+          }
+        />
+        <Button
           testTag="timers"
           text="Timers"
           onPress={() => {

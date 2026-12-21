@@ -224,11 +224,7 @@ impl Mapper {
     /// Replaces the arguments of the call `id`, while its message is open or
     /// held; `None` when this mapper holds neither.
     pub fn arguments(&mut self, id: &str, arguments: Value) -> Option<Vec<Write>> {
-        self.rewrite_call(id, |current| {
-            let changed = *current != arguments;
-            *current = arguments;
-            changed
-        })
+        self.rewrite_call(id, |block| set(&mut block["arguments"], arguments))
     }
 
     /// The entry the result of the call `id` has, or will have.
@@ -239,6 +235,12 @@ impl Mapper {
     /// This mapper wrote the call `id`.
     pub fn has_call(&self, id: &str) -> bool {
         self.calls.iter().any(|c| c.id == id)
+    }
+
+    /// This mapper wrote the call `update` is about.
+    pub fn has_call_of(&self, update: &Value) -> bool {
+        let id = update.get("toolCallId").and_then(Value::as_str);
+        id.is_some_and(|id| self.has_call(id))
     }
 
     /// A call still runs that `finish` would end with an error.
@@ -570,17 +572,38 @@ impl Mapper {
                 arguments["input"] = input.clone();
             }
             out.push(self.add_call(id, format!("agent::{kind}"), arguments));
-        } else if let Some(m) = &mut self.open
-            && let Some(block) = m.blocks.iter_mut().find(|b| b["id"] == id)
-            && (present(update, "title").is_some() || present(update, "rawInput").is_some())
-        {
-            if let Some(title) = present(update, "title") {
-                block["arguments"]["title"] = title.clone();
+        } else {
+            // An agent may announce a call before it knows what it is for:
+            // its kind and the files it touches come later too. Its result
+            // names its kind, so one that ended keeps the kind it has.
+            let running = self.calls.iter_mut().find(|c| c.id == id && !c.done);
+            let kind = present(update, "kind").filter(|_| running.is_some());
+            let function_id = kind
+                .and_then(Value::as_str)
+                .map(|kind| format!("agent::{kind}"));
+            if let Some(function_id) = &function_id
+                && let Some(call) = running
+            {
+                call.function_id = function_id.clone();
             }
-            if let Some(input) = present(update, "rawInput") {
-                block["arguments"]["input"] = input.clone();
-            }
-            out.push(self.stream());
+            let writes = self.rewrite_call(id, |block| {
+                let mut changed = false;
+                if let Some(function_id) = function_id {
+                    changed |= set(&mut block["function_id"], json!(function_id));
+                }
+                for (value, argument) in [
+                    (present(update, "title"), "title"),
+                    (kind, "kind"),
+                    (present(update, "locations"), "locations"),
+                    (present(update, "rawInput"), "input"),
+                ] {
+                    if let Some(value) = value {
+                        changed |= set(&mut block["arguments"][argument], value.clone());
+                    }
+                }
+                changed
+            });
+            out.extend(writes.into_iter().flatten());
         }
         let Some(at) = self.calls.iter().position(|c| c.id == id) else {
             return out;
@@ -623,10 +646,8 @@ impl Mapper {
             _ if !call.done => {
                 if let Some(content) = present(update, "content") {
                     let progress = json!(cap(content_lines(content).join("\n")));
-                    let writes = self.rewrite_call(id, |arguments| {
-                        let changed = arguments["progress"] != progress;
-                        arguments["progress"] = progress;
-                        changed
+                    let writes = self.rewrite_call(id, |block| {
+                        set(&mut block["arguments"]["progress"], progress)
                     });
                     out.extend(writes.into_iter().flatten());
                 }
@@ -675,9 +696,9 @@ impl Mapper {
         content
     }
 
-    /// Changes the arguments of the call `id` where its block is: in the
-    /// open message, streamed; in a held one, rewritten whole. `change` says
-    /// whether it changed anything. `None` when neither holds the call.
+    /// Changes the block of the call `id` where it is: in the open message,
+    /// streamed; in a held one, rewritten whole. `change` says whether it
+    /// changed anything. `None` when neither holds the call.
     fn rewrite_call(
         &mut self,
         id: &str,
@@ -687,14 +708,14 @@ impl Mapper {
         if let Some(m) = &mut self.open
             && let Some(block) = m.blocks.iter_mut().find(|b| is_call(b))
         {
-            return Some(match change(&mut block["arguments"]) {
+            return Some(match change(block) {
                 true => vec![self.stream()],
                 false => vec![],
             });
         }
         for (m, stop_reason) in &mut self.held {
             if let Some(block) = m.blocks.iter_mut().find(|b| is_call(b)) {
-                if !change(&mut block["arguments"]) {
+                if !change(block) {
                     return Some(vec![]);
                 }
                 let (entry_id, blocks, stop_reason) =
@@ -1018,6 +1039,13 @@ pub(crate) fn cap(mut text: String) -> String {
     text
 }
 
+/// Whether `slot` changed as it took `value`.
+fn set(slot: &mut Value, value: Value) -> bool {
+    let changed = *slot != value;
+    *slot = value;
+    changed
+}
+
 /// The entry of the result for the call `id` in the turn `turn_id`.
 fn result_id(turn_id: &str, id: &str) -> String {
     format!("e_{turn_id}_{}", sanitize(id))
@@ -1143,6 +1171,33 @@ mod tests {
                 entry_id: "e_t1_1_assistant".into(),
                 content: vec![json!({"type": "thinking", "text": "Th"}), text("Hello")],
             }]
+        );
+    }
+
+    /// An agent may announce a call bare, and tell what it is and which
+    /// files it touches only later: OpenCode's input comes so.
+    #[test]
+    fn what_a_call_is_for_may_come_after_it() {
+        let mut m = Mapper::new("t1");
+        m.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "edit"}));
+        let known = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress",
+            "title": "a.rs", "kind": "edit", "locations": [{"path": "/w/a.rs"}], "rawInput": {"filePath": "/w/a.rs"}});
+        let arguments = json!({"title": "a.rs", "kind": "edit", "locations": [{"path": "/w/a.rs"}],
+            "input": {"filePath": "/w/a.rs"}});
+        let writes = m.update(&known);
+        assert!(
+            matches!(&writes[..], [Write::Stream { content, .. }]
+                if content[0]["function_id"] == "agent::edit" && content[0]["arguments"] == arguments),
+            "{writes:?}"
+        );
+        // The same again changes nothing.
+        assert!(m.update(&known).is_empty());
+        let done =
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"});
+        let writes = m.update(&done);
+        assert!(
+            matches!(writes.last(), Some(Write::AppendResult { function_id, .. }) if function_id == "agent::edit"),
+            "{writes:?}"
         );
     }
 
@@ -1636,6 +1691,41 @@ mod tests {
             panic!("{writes:?}")
         };
         assert_eq!(content[0]["arguments"]["progress"], "a.txt");
+    }
+
+    /// Two calls of one message: it is held while the second runs.
+    #[test]
+    fn a_kind_that_comes_after_the_result_changes_nothing() {
+        let mut m = Mapper::new("t1");
+        for id in ["c1", "c2"] {
+            m.update(
+                &json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "x",
+                             "kind": "other", "status": "in_progress"}),
+            );
+        }
+        let writes = m.update(&completed("c1", "a.txt"));
+        let result = writes.iter().find_map(|w| match w {
+            Write::AppendResult { function_id, .. } => Some(function_id.as_str()),
+            _ => None,
+        });
+        assert_eq!(result, Some("agent::other"));
+        let late = |id: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "read"});
+        assert!(m.update(&late("c1")).is_empty());
+        // The one that still runs takes it.
+        let writes = m.update(&late("c2"));
+        let [Write::Rewrite { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        let kinds = content
+            .iter()
+            .map(|b| (&b["function_id"], &b["arguments"]["kind"]));
+        assert_eq!(
+            kinds.collect::<Vec<_>>(),
+            [
+                (&json!("agent::other"), &json!("other")),
+                (&json!("agent::read"), &json!("read"))
+            ]
+        );
     }
 
     #[test]

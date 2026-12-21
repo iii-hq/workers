@@ -116,7 +116,7 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`. |
 | \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
-| \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network. |
+| \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box. |
 | \`iii.clipboard.writeText\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard, browser, share sheet and files. |
 | \`iii.reportError(err, { fatal? })\` | The log, or the app's failure screen. |
 
@@ -186,7 +186,7 @@ api-storage
 
 ## The environment
 
-\`iii.env\` is reactive in Solid scopes, and \`iii.onEnv(handler)\` hears each change; \`useEnv()\` is the hook. \`windowClass\` is \`compact\` or \`wide\` (the cut is 720 dp), \`posture\` is \`flat\`, \`tabletop\` or \`book\`, \`platform\` is \`android\`, \`ios\`, \`ipados\`, \`macos\` or \`web\` (these previews), then \`visible\`, \`theme\`, \`locale\` and \`online\`. Use \`visible\` to stop work nobody sees. Don't lay [Lanes](/lanes) out from the window class: the host decides from its own width.
+\`iii.env\` is reactive in Solid scopes, and \`iii.onEnv(handler)\` hears each change; \`useEnv()\` is the hook. \`windowClass\` is \`compact\` or \`wide\` (the cut is 720 dp), \`posture\` is \`flat\`, \`tabletop\` or \`book\`, \`platform\` is \`android\`, \`ios\`, \`ipados\`, \`macos\` or \`web\` (these previews), then \`visible\`, \`theme\`, \`locale\` and \`online\`. Catalogue 5 adds \`timeZone\`, the device's IANA zone (\`UTC\` from an older host), for the worker to work out days and schedules in, and \`width\` and \`height\`, the box the app's pages are drawn in, in dp (0 from an older host), for a layout the window class doesn't settle. Use \`visible\` to stop work nobody sees. Don't lay [Lanes](/lanes) out from the window class: the host decides from its own width.
 
 \`\`\`example
 api-env

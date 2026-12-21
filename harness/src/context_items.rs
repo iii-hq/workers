@@ -127,8 +127,9 @@ pub struct LinkItem {
     /// Mentions in the conversation.
     pub count: u64,
     /// `text` (named in what was said) or `fetched` (a successful
-    /// `web::fetch` of this conversation or one of its subagents; a URL both
-    /// named and fetched is `fetched`). chat-ux W3.4.
+    /// `web::fetch`, or fetch tool of an ACP agent, of this conversation or
+    /// one of its subagents; a URL both named and fetched is `fetched`).
+    /// chat-ux W3.4.
     #[serde(default = "text_source")]
     pub source: String,
     /// The subagent conversation that fetched it, when only a subagent did:
@@ -146,6 +147,11 @@ pub const LINK_TEXT: &str = "text";
 /// [`LinkItem::source`] of a page the agent fetched.
 pub const LINK_FETCHED: &str = "fetched";
 const WEB_FETCH: &str = "web::fetch";
+/// The fetch tool of an ACP agent (acp-client), whose result is only text.
+const AGENT_FETCH: &str = "agent::fetch";
+/// The calls of an ACP agent. acp-client completes one where it is while it
+/// runs: its kind and its arguments can come after its message was scanned.
+const AGENT_CALLS: &str = "agent::";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachmentItem {
@@ -346,6 +352,19 @@ fn fetched_page(request_url: &str, markdown: bool, details: &Value) -> Option<Li
     })
 }
 
+/// The page an ACP agent's fetch call names: in its input, else in its title
+/// ("Fetch https://…"). A search, which has the same kind, names none.
+fn agent_fetch_url(arguments: &Value) -> Option<String> {
+    let input = arguments.get("input").and_then(Value::as_object);
+    let url = input.into_iter().flatten().find_map(|(key, value)| {
+        let named = key.eq_ignore_ascii_case("url");
+        value.as_str().filter(|_| named).map(str::to_string)
+    });
+    let title = arguments.get("title").and_then(Value::as_str);
+    url.or_else(|| urls_in(title.unwrap_or_default()).into_iter().next())
+        .filter(|url| host_of(url).is_some())
+}
+
 /// The text of the first ATX heading (`# Title`) of a Markdown body.
 fn first_heading(markdown: &str) -> Option<String> {
     markdown.lines().find_map(|line| {
@@ -381,10 +400,13 @@ struct WrittenFile {
 /// attachments) and the files its arguments name.
 #[derive(Debug, Clone, PartialEq)]
 struct PendingCall {
+    /// The entry that holds an [`AGENT_CALLS`] call.
+    held_by: Option<String>,
     written: Vec<WrittenFile>,
     function: Option<files::FileFunction>,
     touches: Vec<files::Touch>,
-    /// A `web::fetch`: its request URL and whether it asked for Markdown.
+    /// A `web::fetch` or an `agent::fetch`: its request URL and whether it
+    /// asked for Markdown.
     fetch: Option<(String, bool)>,
 }
 
@@ -622,18 +644,24 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 let touches = function
                     .map(|function| files::arg_touches(function, &payload))
                     .unwrap_or_default();
-                let fetch = (target == WEB_FETCH)
-                    .then(|| payload.get("url").and_then(Value::as_str))
-                    .flatten()
-                    .map(|url| {
+                let fetch = match target.as_str() {
+                    WEB_FETCH => payload.get("url").and_then(Value::as_str).map(|url| {
                         let markdown =
                             payload.get("format").and_then(Value::as_str) == Some("markdown");
                         (url.to_string(), markdown)
-                    });
-                if !written.is_empty() || function.is_some() || fetch.is_some() {
+                    }),
+                    AGENT_FETCH => agent_fetch_url(&payload).map(|url| (url, false)),
+                    _ => None,
+                };
+                let held_by = function_id
+                    .starts_with(AGENT_CALLS)
+                    .then(|| entry_id.clone());
+                if !written.is_empty() || function.is_some() || fetch.is_some() || held_by.is_some()
+                {
                     pending.insert(
                         id.to_string(),
                         PendingCall {
+                            held_by,
                             written,
                             function,
                             touches,
@@ -678,17 +706,29 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
             {
                 let details = message.get("details").unwrap_or(&Value::Null);
                 out.files = files::touches(function, &call.touches, details, is_error);
+                if call.touches.is_empty()
+                    && function == files::FileFunction::Agent(files::Action::Edited)
+                    && !is_error
+                {
+                    out.files = files::edited_in(&text);
+                }
             }
             if let Some(call) = &call
                 && let Some((url, markdown)) = &call.fetch
                 && !is_error
-                && let Some(page) = fetched_page(
-                    url,
-                    *markdown,
-                    message.get("details").unwrap_or(&Value::Null),
-                )
             {
-                out.links.push(page);
+                out.links.extend(match function_id {
+                    AGENT_FETCH => Some(LinkHit {
+                        url: url.clone(),
+                        title: None,
+                        fetched: true,
+                    }),
+                    _ => fetched_page(
+                        url,
+                        *markdown,
+                        message.get("details").unwrap_or(&Value::Null),
+                    ),
+                });
             }
             if let Some(call) = call
                 && !is_error
@@ -767,6 +807,40 @@ impl SessionIndex {
                 }),
             ))
         })
+    }
+
+    /// The entries scanned before `items` that hold an [`AGENT_CALLS`] call
+    /// one of `items` is the result of.
+    fn holders(&self, items: &[Value]) -> Vec<String> {
+        let mut holders: Vec<String> = Vec::new();
+        for item in items {
+            let message = &item["message"];
+            let call = message["function_call_id"]
+                .as_str()
+                .filter(|_| message["role"] == "function_result")
+                .and_then(|id| self.pending.get(id));
+            let Some(holder) = call.and_then(|call| call.held_by.as_ref()) else {
+                continue;
+            };
+            let here = items.iter().any(|item| item["entry_id"] == holder.as_str());
+            if !here && !holders.contains(holder) {
+                holders.push(holder.clone());
+            }
+        }
+        holders
+    }
+
+    /// The calls of `entry`, one of [`Self::holders`], as they are now.
+    fn read_calls_again(&mut self, entry: &Value) {
+        let mut calls = HashMap::new();
+        scan_entry(entry, &mut calls);
+        for (id, call) in calls {
+            for pending in [&mut self.pending, &mut self.pending_before_last] {
+                if let Some(held) = pending.get_mut(&id) {
+                    *held = call.clone();
+                }
+            }
+        }
     }
 
     /// Scan `items` (path order). With `rescan_last`, the first item is
@@ -1267,7 +1341,13 @@ async fn scan_range(
             payload["cursor"] = json!(cursor);
         }
         let response = session.call_raw("session::messages-range", payload).await?;
-        index.apply(&messages_of(&response), rescan_last && first_page);
+        let items = messages_of(&response);
+        for holder in index.holders(&items) {
+            if let Some(entry) = session.entry(session_id, &holder).await? {
+                index.read_calls_again(&entry);
+            }
+        }
+        index.apply(&items, rescan_last && first_page);
         first_page = false;
         match response.get("next_cursor").and_then(Value::as_str) {
             Some(next) if !next.is_empty() && cursor.as_deref() != Some(next) => {
@@ -1398,18 +1478,6 @@ struct Descendant {
     link_entry_id: Option<String>,
 }
 
-/// A subagent's name for `by`: its display name, else its title.
-fn subagent_name(child: &SessionSummary) -> Option<String> {
-    child
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get("subagent_display"))
-        .and_then(|d| d.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| (!child.title.trim().is_empty()).then(|| child.title.clone()))
-}
-
 /// The entry the spawn of `child` returned in its parent.
 fn spawn_entry_id(child: &SessionSummary) -> Option<String> {
     Some(crate::ids::function_result_entry_id(
@@ -1461,7 +1529,7 @@ async fn subagents(
                 below[top].push(Descendant {
                     by: files::FileBy {
                         session_id: grandchild.session_id.clone(),
-                        name: subagent_name(&grandchild),
+                        name: grandchild.subagent_name(),
                     },
                     summary: grandchild,
                     link_entry_id: links[top].clone(),
@@ -1477,7 +1545,7 @@ async fn subagents(
             summary: child.clone(),
             by: files::FileBy {
                 session_id: child.session_id.clone(),
-                name: subagent_name(child),
+                name: child.subagent_name(),
             },
             link_entry_id,
         });
