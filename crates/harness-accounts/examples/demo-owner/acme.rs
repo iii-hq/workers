@@ -1,7 +1,7 @@
 //! The adapter of the Acme CLI (`acme.sh`): everything an owner writes.
 
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -18,6 +18,15 @@ pub struct Acme {
     pub own: PathBuf,
     /// How the stand-in behaves (`ACME_PLAY`).
     pub play: Mutex<String>,
+}
+
+/// The account's folder. One without any (no home) is never the folder the
+/// worker happens to run in.
+fn folder(place: &Place) -> Result<&Path, Refusal> {
+    place
+        .folder
+        .as_deref()
+        .ok_or_else(|| Refusal::new("failed", "This account has no folder on this computer."))
 }
 
 impl Harness for Acme {
@@ -53,22 +62,24 @@ impl Harness for Acme {
     }
 
     async fn identity(&self, place: &Place) -> Identity {
-        let folder = place.folder.clone().unwrap_or_default();
+        let Ok(folder) = folder(place) else {
+            return Identity::default();
+        };
         let auth: serde_json::Value = match std::fs::read_to_string(folder.join("auth.json")) {
-            Ok(text) => match serde_json::from_str(&text) {
-                Ok(auth) => auth,
-                // Half written, or another version's.
-                Err(_) => return Identity::default(),
-            },
+            // One half written is `Null`, which has none of the fields.
+            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            // The only proof that there is none.
             Err(error) if error.kind() == ErrorKind::NotFound => return Identity::signed_out(),
             // There may be one that can't be read.
             Err(_) => return Identity::default(),
         };
         let field = |name: &str| auth[name].as_str().map(str::to_string);
         Identity {
-            held: match auth["refused"].as_bool() {
-                Some(true) => Held::Refused,
-                _ => Held::SignIn,
+            held: match (auth["refused"].as_bool(), field("email")) {
+                (Some(true), _) => Held::Refused,
+                (_, Some(_)) => Held::SignIn,
+                // Another version's, or no sign-in at all: nobody can tell.
+                _ => Held::Unknown,
             },
             email: field("email"),
             plan: field("plan"),
@@ -101,10 +112,9 @@ impl Harness for Acme {
         shape: Shape,
         email: Option<&str>,
     ) -> Result<Command, Refusal> {
-        let folder = place.folder.clone().unwrap_or_default();
         let command = Command::new(&self.cli)
             .args(["login"])
-            .env("ACME_HOME", folder)
+            .env("ACME_HOME", folder(place)?)
             .env("ACME_PLAY", self.play.lock().unwrap().clone())
             .env("ACME_EMAIL", email.unwrap_or_default());
         Ok(match shape {
@@ -115,7 +125,11 @@ impl Harness for Acme {
 
     fn read(&self, shape: Shape, printed: &Printed) -> Said {
         let answer = printed.answer();
-        let line = |words: &str| answer.lines().rfind(|line| line.contains(words));
+        // From those words on: a question it asks on the same line is no part.
+        let line = |words: &str| {
+            let at = answer.rfind(words)?;
+            answer[at..].lines().next()
+        };
         if answer.contains("Successfully logged in") {
             return Said::Done;
         }
@@ -134,7 +148,12 @@ impl Harness for Acme {
         if answer.trim_end().ends_with("Continue? [y/N]") {
             return Said::Press("y\r".into());
         }
-        let url = printed.link(|link| link.contains("acme.example/"));
+        // A page that isn't whole signs nobody in: the last thing it needs is
+        // there.
+        let url = printed.link(|link| match shape {
+            Shape::DeviceCode => link == "https://acme.example/device",
+            _ => link.starts_with("https://accounts.acme.example/") && link.contains("&state="),
+        });
         let user_code = printed.user_code();
         if url.is_none() || (shape == Shape::DeviceCode && user_code.is_none()) {
             return Said::Nothing;
@@ -161,8 +180,7 @@ impl Harness for Acme {
     }
 
     async fn sign_out(&self, place: &Place) -> Result<(), Refusal> {
-        let folder = place.folder.clone().unwrap_or_default();
-        std::fs::remove_file(folder.join("auth.json"))
+        std::fs::remove_file(folder(place)?.join("auth.json"))
             .map_err(|_| Refusal::new("failed", "Acme could not be signed out."))
     }
 

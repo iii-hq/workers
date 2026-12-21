@@ -155,7 +155,9 @@ pub trait Harness: Send + Sync + 'static {
     }
 
     /// Whether the CLI is on this computer; `Err` tells the person what is
-    /// missing.
+    /// missing. This, `identity`, `usage` and `in_use` only ask: one that
+    /// takes too long is dropped where it is, so none of them may change
+    /// anything.
     fn installed(&self) -> Result<(), String>;
 
     /// Who `place` is signed in as, from what the CLI keeps. Read-only.
@@ -177,7 +179,8 @@ pub trait Harness: Send + Sync + 'static {
     /// stays in the text. After its end `Nothing` means what the exit status
     /// means: `0` is `Done`, else it failed with its last line. `Done` is
     /// checked against [`Harness::identity`]. Under endless output it is
-    /// asked a few times a second.
+    /// asked a few times a second. It looks at `printed` and nothing else: it
+    /// must not block, no file and no network, as the sign-in waits for it.
     fn read(&self, shape: Shape, printed: &Printed) -> Said;
 
     /// What the person sent, as the CLI takes it; `Err` when it can't be the
@@ -193,7 +196,9 @@ pub trait Harness: Send + Sync + 'static {
         async { None }
     }
 
-    /// Sign the one account out ([`Spec::sign_out`]).
+    /// Sign the one account out ([`Spec::sign_out`]). It is never dropped
+    /// half way: whoever asked is told `busy` after 20 s, and it goes on alone
+    /// with the account. Give what it waits for limits of its own.
     fn sign_out(&self, _place: &Place) -> impl Future<Output = Result<(), Refusal>> + Send {
         async {
             Err(crate::not_supported(
@@ -203,6 +208,7 @@ pub trait Harness: Send + Sync + 'static {
     }
 
     /// The account's access token, for another worker ([`Spec::credential`]).
+    /// It may renew one, and is never dropped half way either.
     fn credential(
         &self,
         _place: &Place,
