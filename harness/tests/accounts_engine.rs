@@ -797,6 +797,26 @@ impl Stack {
         }
     }
 
+    /// The engine let go of the function of a worker that left: registered by
+    /// another one before that, it goes with the first.
+    async fn once_nobody_s(&self, function_id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let nobody_s = format!("Function {function_id} not found in namespace");
+        loop {
+            let request = CallRequest {
+                function_id: function_id.into(),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(1_000),
+            };
+            match self.client.call(request).await {
+                Err(error) if error.to_string().contains(&nobody_s) => return,
+                other => assert!(Instant::now() < deadline, "{function_id}: {other:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn family(&self) -> Value {
         let list = self
             .ok(facade::LIST_ID, json!({ "harness": "claude-code" }))
@@ -2574,6 +2594,7 @@ async fn an_account_is_held_until_tmux_is_through_with_its_folder() {
     });
     assert_eq!(error["code"], "owner_unavailable", "{error}");
     assert_eq!(held(), Some(Removal::Unanswered));
+    stack.once_nobody_s(remove).await;
     // No tmux to say it is over: asked a second time, it wasn't let go at the
     // first.
     let nobody = Arc::new(Mutex::new(0));
@@ -2596,6 +2617,7 @@ async fn an_account_is_held_until_tmux_is_through_with_its_folder() {
         .await;
     assert_eq!(held(), Some(Removal::Unanswered));
     away.shutdown_async().await;
+    stack.once_nobody_s(remove).await;
     // Then one that is still at it: asked, it hasn't answered, and nothing
     // else lets the account go.
     register(&stack.tmux.iii);
