@@ -3358,6 +3358,49 @@ async fn a_window_started_again_elsewhere_goes_by_that_folder() {
     assert_eq!(w.option(&shell, "@iii_folder"), "");
 }
 
+/// A create whose answer the worker can't read leaves no pane that waits
+/// for a Claude Code nobody starts.
+#[tokio::test]
+async fn an_answer_that_cant_be_read_leaves_no_window() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let w = world("garbled");
+    w.with_accounts(&[], None).await;
+    // tmux that prints a new window's line without its separators.
+    let (program, plain) = (w.sandbox.dir.join("tmux"), w.sandbox.dir.join("tmux-plain"));
+    std::fs::copy(&program, &plain).unwrap();
+    let plain = sh_quote(&plain.to_string_lossy());
+    let garbling = format!(
+        r#"#!/bin/sh
+case "$*" in
+*new-window* | *new-session*) {plain} "$@" | tr '\037' ' ' | sed 's/\\037/ /g' ;;
+*) exec {plain} "$@" ;;
+esac
+"#
+    );
+    std::fs::write(&program, garbling).unwrap();
+    let before = w.windows();
+    let window = windows::create(&w.ctx, window("garbled", claude("global", false)))
+        .await
+        .unwrap_err();
+    let session = sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some("garbled".into()),
+            claude: claude("global", false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    for error in [window, session] {
+        assert!(error.contains("unexpected tmux output"), "{error}");
+    }
+    assert_eq!(w.windows(), before);
+}
+
 #[tokio::test]
 async fn a_pinned_window_whose_claude_ended_names_its_account() {
     if !available() {

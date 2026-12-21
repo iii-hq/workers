@@ -288,7 +288,13 @@ pub(super) async fn create_with_claude(
     tokio::spawn(async move {
         let _gate = gate;
         let output = tmux.run(&args).await.map_err(|error| error.sentence())?;
-        let pane = pane_of(&output)?;
+        let pane = match pane_of(&output) {
+            Ok(pane) => pane,
+            Err(error) => {
+                tmux.drop_held(&output).await;
+                return Err(error);
+            }
+        };
         let runs = start_claude(&tmux, &pane, &launch, remain_on_exit).await?;
         Ok((output, runs))
     })

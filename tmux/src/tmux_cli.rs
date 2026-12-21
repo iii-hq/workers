@@ -349,6 +349,18 @@ impl Tmux {
         started.map_err(|error| error.sentence())
     }
 
+    /// Kill the new pane `output` ends with, when what tmux printed could
+    /// not be read as a whole: only one that still runs [`HOLD`].
+    pub async fn drop_held(&self, output: &str) {
+        let Some(pane) = last_pane_id(output) else {
+            return;
+        };
+        let runs = self.pane_fields(pane, &["#{pane_start_command}"]).await;
+        if runs.is_ok_and(|runs| runs[0].trim_matches('"') == HOLD) {
+            let _ = self.run(["kill-pane", "-t", pane]).await;
+        }
+    }
+
     /// `(id, name)` of every session; empty when no server runs.
     pub async fn session_names(&self) -> Result<Vec<(String, String)>, TmuxError> {
         let format = format!("#{{session_id}}{SEP}#{{session_name}}");
@@ -837,6 +849,14 @@ pub fn arg_literal(text: &str) -> String {
         Some(text) => format!("{text}\\;"),
         None => text.to_string(),
     }
+}
+
+/// The pane id at the end of `output`'s first line.
+fn last_pane_id(output: &str) -> Option<&str> {
+    let line = output.lines().next()?.trim_end();
+    line.rfind('%')
+        .map(|at| &line[at..])
+        .filter(|id| is_pane_id(id))
 }
 
 /// Expand `~/`, require an absolute existing directory.
