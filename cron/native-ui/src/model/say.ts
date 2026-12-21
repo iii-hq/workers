@@ -6,7 +6,7 @@
  */
 
 import { expressionOf, type Form, weekdayField } from './sentence'
-import { type Clock, fields, HOUR, MINUTE, parts, SECOND, two, WEEKDAY_NAMES, wall } from './time'
+import { type Clock, DAY, fields, HOUR, instant, MINUTE, parts, SECOND, two, WEEKDAY_NAMES, wall } from './time'
 
 export interface Understood {
   form: Form
@@ -24,8 +24,11 @@ interface Token {
   to: number
 }
 
+/** Words and what they stand for: only these, not what every object has (`constructor`). */
+const table = <T>(words: Record<string, T> = {}): Record<string, T> => Object.assign(Object.create(null), words)
+
 /** The accents of city names and of the languages people mix in. Not `normalize`: a VM built without the Unicode tables has none. */
-const ACCENTS: Record<string, string> = {}
+const ACCENTS = table<string>()
 for (const [to, of] of ['aáàâãäå', 'cçč', 'eéèêë', 'iíìîï', 'nñ', 'oóòôõöø', 'sš', 'uúùûü', 'yý', 'zž'].map(
   (w) => [w[0], w.slice(1)] as const,
 )) {
@@ -44,7 +47,7 @@ function tokensOf(line: string): Token[] {
   return out
 }
 
-const NUMBERS: Record<string, number> = {
+const NUMBERS = table({
   one: 1,
   two: 2,
   three: 3,
@@ -60,8 +63,8 @@ const NUMBERS: Record<string, number> = {
   fifteen: 15,
   twenty: 20,
   thirty: 30,
-}
-const UNITS: Record<string, number> = {}
+})
+const UNITS = table<number>()
 for (const [ms, names] of [
   [SECOND, 's sec secs second seconds'],
   [MINUTE, 'm min mins minute minutes'],
@@ -70,7 +73,7 @@ for (const [ms, names] of [
   for (const name of names.split(' ')) UNITS[name] = ms
 }
 
-const DAYS: Record<string, number> = {}
+const DAYS = table<number>()
 for (const [i, names] of [
   'mon monday',
   'tue tues tuesday',
@@ -82,8 +85,8 @@ for (const [i, names] of [
 ].entries()) {
   for (const name of names.split(' ')) DAYS[name] = i
 }
-const PLURAL_DAYS: Record<string, number> = Object.fromEntries(WEEKDAY_NAMES.map((d, i) => [`${d.toLowerCase()}s`, i]))
-const MONTH: Record<string, number> = {}
+const PLURAL_DAYS = table(Object.fromEntries(WEEKDAY_NAMES.map((d, i) => [`${d.toLowerCase()}s`, i])))
+const MONTH = table<number>()
 for (const [i, names] of [
   'jan january',
   'feb february',
@@ -349,8 +352,10 @@ class Reader {
       const j = this.word(i + 2) === 'an' ? i + 3 : i + 2
       return this.word(j) === 'hour' ? { value: 30 * MINUTE, next: j + 1 } : null
     }
+    const some = (n: number, unit: string, next: number) =>
+      n > 0 ? { value: n * UNITS[unit], next } : { why: `Every ${this.raw(i + 1, next)} is never. Count from 1` }
     const stuck = /^(\d+)([a-z]+)$/.exec(w)
-    if (stuck && stuck[2] in UNITS) return { value: Number(stuck[1]) * UNITS[stuck[2]], next: i + 2 }
+    if (stuck && stuck[2] in UNITS) return some(Number(stuck[1]), stuck[2], i + 2)
     if (w === 'second' && (this.word(i + 2) in DAYS || this.word(i + 2) === 'day')) {
       return { why: `A schedule can’t skip every other ${this.word(i + 2)}: it has no memory of the one before` }
     }
@@ -359,7 +364,7 @@ class Reader {
     const n = this.number(i + 1)
     if (n === null) return null
     const unit = this.word(i + 2)
-    if (unit in UNITS) return { value: n * UNITS[unit], next: i + 3 }
+    if (unit in UNITS) return some(n, unit, i + 3)
     if (/^(day|week)s?$/.test(unit)) {
       return { why: `A schedule can’t count ${unit.replace(/s?$/, 's')}: it knows days of the week and dates` }
     }
@@ -426,6 +431,22 @@ class Reader {
     return { why: `I don’t know the time zone of “${this.raw(at, at + 1)}”. Write it like Europe/Lisbon` }
   }
 
+  /**
+   * The minute that comes `ms` from now, on the person's clock. In UTC when
+   * that clock would not say which instant it is: it shows it twice, or it is
+   * past the changes the clock knows.
+   */
+  wait(ms: number): { form: Form; timezone: string } {
+    const at = Math.ceil((this.now + ms) / MINUTE) * MINUTE
+    const shown = wall(this.clock, at)
+    const local = ms < 365 * DAY && instant(this.clock, shown) === at
+    const p = fields(local ? shown : at)
+    return {
+      form: { kind: 'once', date: `${p.year}-${two(p.month)}-${two(p.day)}`, time: `${two(p.hour)}:${two(p.minute)}` },
+      timezone: local ? this.clock.timezone : 'UTC',
+    }
+  }
+
   /** The time a line says, from word `i` on. */
   when(i: number): (Read<Form> & { timezone?: string; relative?: boolean }) | { why: string } | null {
     const step = this.interval(i)
@@ -444,14 +465,8 @@ class Reader {
       const n = this.number(i + 1)
       const unit = UNITS[this.word(i + 2)]
       if (n !== null && unit) {
-        const at = Math.ceil((this.now + n * unit) / MINUTE) * MINUTE
-        const p = fields(wall(this.clock, at))
-        const form: Form = {
-          kind: 'once',
-          date: `${p.year}-${two(p.month)}-${two(p.day)}`,
-          time: `${two(p.hour)}:${two(p.minute)}`,
-        }
-        return { value: form, next: i + 3, relative: true }
+        const { form, timezone } = this.wait(n * unit)
+        return { value: form, next: i + 3, timezone, relative: true }
       }
     }
 
@@ -470,7 +485,8 @@ class Reader {
     at = (date ?? days)?.next ?? at
     // "weekdays every 3 hours from 9 to 18"
     const often = days && !times && days.one === undefined ? this.interval(this.word(at) === ',' ? at + 1 : at) : null
-    if (often && !('why' in often)) {
+    if (often && 'why' in often) return often
+    if (often) {
       const within = this.intervalWithin(often.value, often.next, days?.value ?? null)
       if (within) return within
     }
@@ -492,7 +508,7 @@ class Reader {
     const read = this.when(i)
     if (!read || 'why' in read) return read
     let { next } = read
-    const said: Understood = { form: read.value }
+    const said: Understood = { form: read.value, ...(read.timezone ? { timezone: read.timezone } : {}) }
     const zone = this.zone(this.word(next) === ',' && this.word(next + 1) === 'in' ? next + 1 : next)
     if (zone) {
       if ('why' in zone) return zone

@@ -47,6 +47,14 @@ describe('the typed line', () => {
     ])
   })
 
+  it('a wait is from now, whatever time zone the form was on', async () => {
+    await page({ line: 'weekdays at 9 in UTC' })
+    expect(asked()).toMatchObject({ timezone: 'UTC' })
+    await host.type('line', 'in 30 minutes, check the deploy')
+    await rest()
+    expect(asked()).toMatchObject({ expression: '0 57 14 18 12 * 2026', timezone: 'America/Sao_Paulo' })
+  })
+
   it('a function’s id calls it instead', async () => {
     await page({ line: 'every 15 minutes, billing::run' })
     expect(host.prop('does', 'selected')).toBe(1)

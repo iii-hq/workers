@@ -67,8 +67,9 @@ describe('understands', () => {
     ['on Dec 24th at 16:00', '0 0 16 24 12 * 2026'],
     ['1 March at 9', '0 0 9 1 3 * 2027'],
     ['2027-02-03 at 9', '0 0 9 3 2 * 2027'],
-    ['in 30 minutes, check the deploy', '0 57 14 18 12 * 2026 | check the deploy'],
-    ['in 2 hours', '0 27 16 18 12 * 2026'],
+    // A wait says whose clock its time is on: the form may be on another.
+    ['in 30 minutes, check the deploy', '0 57 14 18 12 * 2026 | America/Sao_Paulo | check the deploy'],
+    ['in 2 hours', '0 27 16 18 12 * 2026 | America/Sao_Paulo'],
     ['weekdays at 9 in UTC', '0 0 9 * * Mon-Fri | UTC'],
     ['weekdays at 9 in Lisbon, open the shop', '0 0 9 * * Mon-Fri | Europe/Lisbon | open the shop'],
     ['weekdays at 9 in new york', '0 0 9 * * Mon-Fri | America/New_York'],
@@ -78,7 +79,7 @@ describe('understands', () => {
     ['Send the weekly report every Friday at 17:30', '0 30 17 * * Fri | Send the weekly report'],
     ['send the Monday report, every Friday at 9', '0 0 9 * * Fri | send the Monday report'],
     ['back up Postgres daily at 3', '0 0 3 * * * | back up Postgres'],
-    ['check the deploy in 30 minutes', '0 57 14 18 12 * 2026 | check the deploy'],
+    ['check the deploy in 30 minutes', '0 57 14 18 12 * 2026 | America/Sao_Paulo | check the deploy'],
     ['weekdays at 9, prepare the 10:30 meeting', '0 0 9 * * Mon-Fri | prepare the 10:30 meeting'],
     ['turn the lights on every day at 18:00', '0 0 18 * * * | turn the lights on'],
     ['every day at 9 then water the plants', '0 0 9 * * * | water the plants'],
@@ -87,6 +88,33 @@ describe('understands', () => {
     ['30 9 * * Mon-Fri', '0 30 9 * * Mon-Fri'],
   ]
   for (const [line, want] of lines) it(line, () => expect(expr(line)).toBe(want))
+})
+
+describe('a wait is an instant', () => {
+  // New York on 1 November 2026: 01:00 to 02:00 comes twice, at 05:00 and at 06:00 UTC.
+  const back = Date.UTC(2026, 10, 1, 6)
+  const newYork: Clock = {
+    timezone: 'America/New_York',
+    now: back,
+    offsets: [
+      { from: 0, seconds: -4 * 3600 },
+      { from: back, seconds: -5 * 3600 },
+    ],
+  }
+  const said = (line: string, now: number) => {
+    const s = say(line, newYork, now)
+    return 'why' in s || s.form.kind !== 'once' ? s : [s.form.date, s.form.time, s.timezone]
+  }
+
+  it('on the person’s clock, whatever the form was on', () => {
+    expect(said('in 30 minutes', back - 5 * 3_600_000)).toEqual(['2026-10-31', '21:30', 'America/New_York'])
+  })
+
+  it('in UTC when that clock shows it twice, or does not know that far', () => {
+    expect(said('in 20 minutes', back - 60 * 60_000)).toEqual(['2026-11-01', '01:20', 'America/New_York'])
+    expect(said('in 20 minutes', back)).toEqual(['2026-11-01', '06:20', 'UTC'])
+    expect(said('in 9000 hours', back)).toEqual(['2027-11-11', '06:00', 'UTC'])
+  })
 })
 
 describe('never guesses', () => {
@@ -104,6 +132,17 @@ describe('never guesses', () => {
     ['every 2 hours from 18 to 8', /crosses midnight/],
     ['every 15 minutes from 9:30 to 17', /whole hours/],
     ['every 45 minutes from 9 to 17', /does not come out even in an hour/],
+    ['every 0 hours from 9 to 17', /Every 0 hours is never/],
+    ['weekdays every 0 hours from 9 to 17', /Every 0 hours is never/],
+    ['every 0h from 9 to 17', /Every 0h is never/],
+    ['every 0 minutes', /Every 0 minutes is never/],
+    // Words that every object has a member of.
+    ['mon-constructor at 9', /On which days/],
+    ['every mon-constructor at 9', /did not understand/],
+    ['monday to constructor at 9', /did not understand|Once, or every/],
+    ['every constructor hours', /did not understand/],
+    ['in 30 constructor', /did not understand/],
+    ['3 constructor at 9', /On which days/],
     ['every 10 seconds from 9 to 17', /by the minute or by the hour/],
     ['every day at 9 for two weeks', /“for two weeks” is more than/],
     ['every day at 9 until Friday', /more than/],
