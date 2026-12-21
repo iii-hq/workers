@@ -642,7 +642,7 @@ async fn each_check_of_the_chat_refuses_in_its_order_and_says_why_only_in_a_code
         ),
         "sharing_off"
     );
-    // 3. Sharing on without the grant of agent sessions, or with other kinds only.
+    // 3. Sharing on with the chat off, whatever Accept work says.
     w.share(json!({})).await;
     assert_eq!(
         reason(
@@ -1680,8 +1680,7 @@ async fn a_conversation_opens_reads_sends_watches_and_answers_what_waits_on_the_
     assert_eq!(machine_read["status"], "completed", "{machine_read}");
     w.share(json!({ "projects": { "p1": true } })).await;
     // Turning the chat off ends every watch and closes the door.
-    w.share(json!({ "accept_work": { "enabled": false } }))
-        .await;
+    w.share(json!({ "chat": false })).await;
     let (_, off) = w.chat("read", json!({ "conversation": project })).await;
     assert_eq!(reason(&off), "grant_off");
     let _ = &w.runtime;
@@ -1834,7 +1833,7 @@ async fn what_the_person_and_the_agent_say_is_in_no_database_file_no_log_and_no_
 // --- the grant of the chat ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_chat_has_its_own_grant_that_rides_on_agent_sessions_and_leaves_with_them() {
+async fn the_chat_has_its_own_grant_apart_from_accept_work() {
     let Some(w) = rig().await else { return };
     let shown = call(&w.person, "control-plane::federation::get", json!({}))
         .await
@@ -1848,37 +1847,26 @@ async fn the_chat_has_its_own_grant_that_rides_on_agent_sessions_and_leaves_with
     .await
     .unwrap_err();
     assert!(err.to_string().contains("sharing_off"), "{err}");
-    w.share(json!({ "accept_work": { "enabled": true, "kinds": [] } }))
+    // With sharing on, the chat turns on by itself, whatever Accept work says.
+    w.share(json!({ "accept_work": { "enabled": false, "kinds": [] } }))
         .await;
-    let err = call(
-        &w.person,
-        "control-plane::federation::set",
-        json!({ "chat": true }),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("Accept work to include agent sessions"),
-        "{err}"
-    );
-    let on = w
-        .share(
-            json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": true }),
-        )
-        .await;
-    assert_eq!(on["chat"], true);
+    let on = w.share(json!({ "chat": true })).await;
+    assert_eq!(on["chat"], true, "{on}");
+    assert_eq!(on["accept_work"]["enabled"], false);
     let view = call(&w.person, "control-plane::federation::view", json!({}))
         .await
         .unwrap();
     assert_eq!(view["machine"]["chat"], true, "{view}");
-    let off = w.share(json!({ "accept_work": { "kinds": [] } })).await;
-    assert_eq!(off["chat"], false);
-    w.share(json!({ "accept_work": { "kinds": ["agent.session"] }, "chat": true }))
+    // Accept work coming and going leaves it as it is.
+    let still = w
+        .share(json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] } }))
         .await;
-    let off = w
+    assert_eq!(still["chat"], true);
+    let still = w
         .share(json!({ "accept_work": { "enabled": false } }))
         .await;
+    assert_eq!(still["chat"], true);
+    let off = w.share(json!({ "chat": false })).await;
     assert_eq!(off["chat"], false);
     let again = w.share(json!({ "accept_work": { "enabled": true } })).await;
     assert_eq!(again["chat"], false, "it does not come back by itself");

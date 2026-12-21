@@ -275,7 +275,8 @@ off and chooses the kinds it receives; `channels::test` sends a test notice.
 
 **Sharing defaults.** Turning sharing on (`federation::set {sharing: true}`) also turns on, unless the same
 request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
-the chat from iii cloud, and every project. Each one is switched off in Sharing. A browser's chat key is valid
+the chat from iii cloud, and every project. Each one is switched off in Sharing; the chat has its own switch,
+apart from Accept work. A browser's chat key is valid
 as soon as iii cloud hands it over; the machine raises an item to review or block it.
 
 **What the chat did.** Each action a conversation of the person takes through the control plane

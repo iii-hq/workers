@@ -107,15 +107,14 @@ export function keyLine(key: ChatKey, fingerprint: string, now: number): string 
   return parts.join(' · ')
 }
 
-export type ChatPanelState = 'blocked_by_accept' | 'off' | 'on'
+export type ChatPanelState = 'off' | 'on'
 
-/** The switch needs Accept work with Agent sessions (D69). */
-export function chatPanelState(f: Pick<Federation, 'chat' | 'accept_work'>): ChatPanelState {
-  if (!(f.accept_work.enabled && f.accept_work.kinds.includes('agent.session'))) return 'blocked_by_accept'
+/** The chat has its own switch, whatever Accept work says. */
+export function chatPanelState(f: Pick<Federation, 'chat'>): ChatPanelState {
   return f.chat ? 'on' : 'off'
 }
 
 export const CHAT_FOOT =
-  "Each browser has its own key. Messages are sealed for this machine's key, so iii cloud passes them on without reading them. Needs Accept work on."
+  "Each browser has its own key. Messages are sealed for this machine's key, so iii cloud passes them on without reading them."
 
 export { channelWord }

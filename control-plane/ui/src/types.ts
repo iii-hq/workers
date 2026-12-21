@@ -373,7 +373,7 @@ export interface Federation {
   history_sync: boolean
   fleet_allowance: FleetAllowance | null
   link: CloudLink
-  /** Chat from iii cloud (grant `chat`, D69); absent before the control plane has it. */
+  /** Chat from iii cloud (grant `chat`); absent before the control plane has it. */
   chat?: boolean
   chat_keys?: ChatKey[]
 }

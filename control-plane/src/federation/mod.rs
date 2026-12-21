@@ -125,13 +125,7 @@ pub fn grants(config: &PolicyConfig) -> Grants {
         } else {
             vec![]
         },
-        chat: on
-            && f.chat
-            && f.accept_work.enabled
-            && f.accept_work
-                .kinds
-                .iter()
-                .any(|k| k == crate::chat::SESSION_KIND),
+        chat: on && f.chat,
         fleet_budgets: on && f.fleet_budgets,
         history_sync: on && f.history_sync,
     }
@@ -518,22 +512,6 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
     }
     if let Some(value) = req.chat {
         f.chat = value;
-    }
-    // The chat reads the conversations of the shared projects: it never outlives the work of
-    // agent sessions it rides on.
-    let works = f.accept_work.enabled
-        && f.accept_work
-            .kinds
-            .iter()
-            .any(|k| k == crate::chat::SESSION_KIND);
-    if req.chat == Some(true) && !works && !first_on {
-        return Err(remote(
-            "chat_needs_agent_sessions",
-            "Chat from iii cloud needs Accept work to include agent sessions: turn that on first.",
-        ));
-    }
-    if !works {
-        f.chat = false;
     }
     if let Some(value) = req.fleet_budgets {
         f.fleet_budgets = value;

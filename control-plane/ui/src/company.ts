@@ -698,11 +698,6 @@ export function fingerprintText(fingerprint: string | null | undefined): string 
   return fingerprintGroups(fingerprint).join(' ')
 }
 
-/** Chat from iii cloud needs Accept work with Agent sessions. */
-export function chatNeedsAcceptWork(accept: { enabled: boolean; kinds: string[] }): boolean {
-  return !(accept.enabled && accept.kinds.includes('agent.session'))
-}
-
 // --- the message box (§1.8) ---------------------------------------------------------------------
 
 /** A refused message: what happened and that nothing was sent. `provider_unavailable` is a disconnected harness. */
