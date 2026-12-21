@@ -610,8 +610,8 @@ struct FileStamp {
     identity: (u64, u64, i64, i64),
 }
 
-/// Not named `read`: the fx scan joins by name, and a lock `.read()` would reach it.
 impl FileStamp {
+    // Not named `read`: the fx scan joins by name, and a lock `.read()` would reach it.
     fn of_file(path: &Path) -> Option<Self> {
         let stat = std::fs::metadata(path).ok()?;
         Some(Self {
