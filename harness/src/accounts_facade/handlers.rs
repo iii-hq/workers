@@ -4,7 +4,7 @@
 //! is denied: `iii-permissions.yaml`).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iii_sdk::IIIClient;
 use serde_json::{Map, Value, json};
@@ -341,16 +341,46 @@ pub(super) async fn remove(
         return Ok(RemoveResponse { removed: false });
     }
     let delete_files = request.delete_files.unwrap_or(false);
-    // Held until tmux answers: a turn that starts there meanwhile is
-    // refused.
-    let _reserved = if delete_files {
+    // A turn that starts there meanwhile is refused.
+    let reserved = if delete_files {
         Some(reserved(deps, account).await?)
     } else {
         None
     };
     let payload = json!({ "account": account, "delete_files": delete_files });
-    ask(deps, tmux::REMOVE_ID, payload, SWITCH_MS).await?;
-    Ok(RemoveResponse { removed: true })
+    let answer = tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await;
+    if let Some(reserved) = reserved {
+        match &answer {
+            Ok(_) => reserved.outlast(std::future::ready(())),
+            // tmux goes on deleting with nobody waiting for it.
+            Err(CallError::Timeout | CallError::Bus(_)) => {
+                reserved.outlast(gone(deps.clone(), account.to_string()));
+            }
+            Err(_) => drop(reserved),
+        }
+    }
+    match answer {
+        Ok(_) => {
+            sign_in::forget_made(deps, account);
+            Ok(RemoveResponse { removed: true })
+        }
+        Err(error) => Err(owner_failed(deps, tmux::REMOVE_ID, error).await),
+    }
+}
+
+/// Wait until tmux no longer lists `account`. One still there after a while
+/// was never being deleted, or its tmux is gone.
+async fn gone(deps: Deps, account: String) {
+    let given_up = Instant::now() + Duration::from_secs(600);
+    while Instant::now() < given_up {
+        tokio::time::sleep(deps.accounts_facade.timings().watch_poll).await;
+        if read_snapshot(&deps)
+            .await
+            .is_ok_and(|snapshot| snapshot.account(&account).is_none())
+        {
+            return;
+        }
+    }
 }
 
 /// `account` held for the deletion of its folder; `in_use` while a Chat

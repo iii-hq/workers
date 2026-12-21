@@ -233,8 +233,8 @@ impl Drop for Marked {
 }
 
 /// An account made for a sign-in that isn't done.
-#[derive(Default)]
 struct Provisional {
+    made: Instant,
     /// Its latest removal: an earlier one stands down.
     removal: u64,
     /// Until then a Claude Code being stopped may still save a sign-in
@@ -590,8 +590,12 @@ async fn make_account(
         Ok(value) => match value["account"]["id"].as_str() {
             Some(id) => {
                 let mut book = deps.accounts_facade.book();
-                book.provisional
-                    .insert(id.to_string(), Provisional::default());
+                let provisional = Provisional {
+                    made: Instant::now(),
+                    removal: 0,
+                    settles: None,
+                };
+                book.provisional.insert(id.to_string(), provisional);
                 Ok(id.to_string())
             }
             None => Err(refused(
@@ -675,6 +679,10 @@ pub(super) fn follow_tmux(deps: &Deps, snapshot: &Snapshot, asked: Option<Instan
     {
         let mut book = deps.accounts_facade.book();
         book.purge(deps.accounts_facade.timings().ended_kept);
+        // Removed by someone else: another account may get its id.
+        book.provisional.retain(|id, provisional| {
+            asked.is_none_or(|asked| asked < provisional.made) || snapshot.account(id).is_some()
+        });
         for login in &snapshot.logins {
             if !book.sign_ins.contains_key(&login.login_id)
                 && !tmux::sign_in_state(&login.state).ended()
@@ -989,6 +997,11 @@ fn ended_without_account(deps: &Deps, account: &str) {
     {
         remove_later(deps, account, deps.accounts_facade.timings().ended_kept);
     }
+}
+
+/// The person removed `account`: what comes to have its id isn't ours.
+pub(super) fn forget_made(deps: &Deps, account: &str) {
+    deps.accounts_facade.book().provisional.remove(account);
 }
 
 /// What one try at removing a provisional account came to.

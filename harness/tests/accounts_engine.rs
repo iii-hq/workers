@@ -1638,7 +1638,7 @@ async fn a_sign_in_finished_in_the_browser_is_completed_with_nobody_asking() {
             !tmux.calls("tmux::accounts::global").is_empty()
         })
         .await;
-    let done = stack.status(&login).await.unwrap();
+    let done = stack.ended(&login).await;
     assert_eq!(done["result"]["account"], "client");
     assert_eq!(stack.tmux.calls("tmux::accounts::global").len(), 1);
     stack.finish();
@@ -1766,9 +1766,42 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
         }
         tokio::time::sleep(Duration::from_millis(1_400)).await;
         assert!(stack.tmux.has(&account));
-        stack.tmux.world().failing.clear();
+        let mut world = stack.tmux.world();
+        world.failing.clear();
+        let index = world.index("personal").unwrap();
+        world.claude["accounts"][index]["usage"]["error"] = Value::Null;
     }
     assert_eq!(removals().len(), 1);
+
+    // Removed by hand or elsewhere, and added again before its minute is
+    // over: that one is somebody else's.
+    for by_hand in [true, false] {
+        let login = stack.start("phone-8").await;
+        assert!(stack.input(&login, "nope#x").await.is_err());
+        let account = login["account"].as_str().unwrap().to_string();
+        let payload = json!({ "harness": "claude-code", "account": account, "delete_files": true });
+        if by_hand {
+            stack.ok(facade::REMOVE_ID, payload).await;
+        } else {
+            let payload = json!({ "account": account, "delete_files": true });
+            stack.ok("tmux::accounts::remove", payload).await;
+            // Whoever asks next sees it gone.
+            let status = json!({ "harness": "claude-code", "account": "client" });
+            let other = stack.ok(facade::SIGN_IN_START_ID, status).await;
+            stack.cancel(&other).await;
+        }
+        let name = account.replace("account-", "Account ");
+        stack
+            .ok(
+                "tmux::accounts::add",
+                json!({ "name": name, "color": "blue" }),
+            )
+            .await;
+        tokio::time::sleep(LINGER + Duration::from_millis(700)).await;
+        assert!(stack.tmux.has(&account), "removed again, by hand {by_hand}");
+        let payload = json!({ "account": account, "delete_files": true });
+        stack.ok("tmux::accounts::remove", payload).await;
+    }
     stack.finish();
 }
 

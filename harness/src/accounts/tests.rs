@@ -5,6 +5,7 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::types::turn::ParentLink;
@@ -894,7 +895,7 @@ async fn a_turn_runs_on_the_global_account_and_overwrites_an_inherited_one() {
 // folder that goes under a turn that just started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_and_the_removal_of_its_account_see_each_other() {
-    use crate::accounts_facade::conversations::{Taken, reserve};
+    use crate::accounts_facade::conversations::{Taken, being_removed, reserve};
     let fake = Fake::with_accounts(json!({ "claude_account": "personal" })).await;
     let start = async |record: &mut TurnRecord| {
         let resolution = fake.resolve(record).await;
@@ -912,7 +913,20 @@ async fn a_turn_and_the_removal_of_its_account_see_each_other() {
     );
     assert_eq!(record.account, None, "to be resolved again");
 
-    drop(removing);
+    // Removed: a turn given the account just before still sees it go.
+    let (through, answered) = tokio::sync::oneshot::channel::<()>();
+    removing.outlast(async move { drop(answered.await) });
+    assert!(start(&mut record).await.is_some());
+    through.send(()).unwrap();
+    tokio::task::yield_now().await;
+    assert!(start(&mut record).await.is_some());
+    let free = async {
+        while being_removed(&fake.deps.iii, "personal") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let free = tokio::time::timeout(Duration::from_secs(10), free).await;
+    free.expect("held for good");
     assert_eq!(start(&mut record).await, None);
     assert_eq!(record.account.as_ref().unwrap().id, "personal");
     let taken = reserve(&fake.deps, "personal").await.unwrap_err();

@@ -13,7 +13,7 @@ use iii_sdk::protocol::Capture;
 use iii_sdk::{IIIClient, Observer, Source};
 use serde_json::{Value, json};
 
-use super::tmux::{self, Snapshot, UsageSnapshot};
+use super::tmux::{self, Snapshot, UsageSnapshot, WindowPin};
 use super::wire::{Ack, ChangeKind, ChangedEvent, SignInState, TmuxOverview};
 use super::{ON_CHANGED_ID, ON_TMUX_CHANGED_ID, now_ms};
 use crate::deps::Deps;
@@ -94,7 +94,8 @@ struct Seen {
     usage: BTreeMap<String, Value>,
     rules: Value,
     codex: Option<Value>,
-    windows: BTreeMap<String, String>,
+    /// By pane, as `pins` shows them.
+    windows: BTreeMap<String, WindowPin>,
 }
 
 #[derive(Default)]
@@ -317,7 +318,7 @@ pub(super) async fn on_tmux_changed(
         if let Some(sessions) = &overview.sessions {
             now.windows = tmux::window_pins(sessions)
                 .into_iter()
-                .map(|pin| (pin.pane, pin.account))
+                .map(|pin| (pin.pane.clone(), pin))
                 .collect();
         }
         let changes = before
@@ -337,10 +338,10 @@ pub(super) async fn on_tmux_changed(
             }
         });
     }
-    drop(in_order);
     for (family, kind, subject) in changes {
         changed(deps, family, kind, subject);
     }
+    drop(in_order);
     Ok(Ack { ok: true })
 }
 
@@ -407,10 +408,11 @@ impl Seen {
             }
         }
         for pane in differing(&self.windows, &now.windows) {
-            let account = now.windows.get(&pane);
+            let pin = now.windows.get(&pane);
             claude(
                 ChangeKind::Pins,
-                account.map(Subject::account).unwrap_or_default(),
+                pin.map(|pin| Subject::account(&pin.account))
+                    .unwrap_or_default(),
             );
         }
         if self.rules != now.rules {

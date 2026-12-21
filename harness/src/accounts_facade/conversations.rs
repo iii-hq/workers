@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use iii_sdk::IIIClient;
 
@@ -226,6 +227,22 @@ pub(crate) enum Taken {
 pub(crate) struct Reserved {
     engine: String,
     account: String,
+}
+
+impl Reserved {
+    /// How long a turn may take from being given its account to asking
+    /// whether that one is being removed.
+    const GIVEN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+
+    /// Hold it until tmux is through with it, and a little longer: a turn
+    /// given the account just before finds it gone, not free.
+    pub fn outlast(self, through: impl Future<Output = ()> + Send + 'static) {
+        tokio::spawn(async move {
+            through.await;
+            tokio::time::sleep(Self::GIVEN).await;
+            drop(self);
+        });
+    }
 }
 
 impl Drop for Reserved {
