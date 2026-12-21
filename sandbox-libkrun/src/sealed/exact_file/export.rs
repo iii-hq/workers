@@ -201,6 +201,12 @@ impl DynFileSystem for ExportSet {
             .write_from(handle, offset, size.into(), source)
             .map_err(linux)? as usize)
     }
+    fn fsync(&self, _: Context, ino: u64, data_only: bool, handle: u64) -> io::Result<()> {
+        self.entry(ino)
+            .ok_or_else(|| errno(libc::EBADF))?
+            .sync(handle, data_only)
+            .map_err(linux)
+    }
     fn release(
         &self,
         _: Context,

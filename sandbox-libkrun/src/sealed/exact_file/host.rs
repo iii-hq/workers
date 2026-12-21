@@ -629,7 +629,18 @@ async fn serve(
                     .and_then(|()| file.set_len(offset))
                     .map(|()| 0)
             }
-            1..=5 => Err(ERR(libc::EINVAL)),
+            // Sync the host file: all, or (`flags` 1) its data. No admission
+            // gate: a revoke must not wait for the disk.
+            7 if access.is_none() => Err(ERR(libc::EBADF)),
+            7 if (offset, size) == (0, 0) && flags <= 1 => {
+                let synced = if flags == 0 {
+                    file.sync_all()
+                } else {
+                    file.sync_data()
+                };
+                synced.map(|()| 0)
+            }
+            1..=5 | 7 => Err(ERR(libc::EINVAL)),
             _ => Err(ERR(libc::EOPNOTSUPP)),
         };
         reply(&mut ctrl, &g, seq, result)?;

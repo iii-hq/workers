@@ -367,10 +367,15 @@ fn confined_process() {
         }
         // The view as `serve_files` runs it: fd 0 the control lane, fd 3 the
         // one device, fd 4 the byte lane (fd 1 is the report). `files-rw`:
-        // slot 1 is read-write; `files-1024`: every 64th slot is.
-        "files" | "files-rw" | "files-1024" => {
+        // slot 1 is read-write (`files-rw-3`: slots 1 and 2); `files-1024`:
+        // every 64th slot is.
+        "files" | "files-rw" | "files-rw-3" | "files-1024" => {
             // The owner's hello states each slot's mode.
-            let count = if mode == "files-1024" { 1024 } else { 2 };
+            let count = match mode {
+                "files-1024" => 1024,
+                "files-rw-3" => 3,
+                _ => 2,
+            };
             // SAFETY: the parent set these descriptors for this process only.
             let (control, device, data) = unsafe {
                 (
@@ -957,6 +962,10 @@ fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
     }
     setattr[..4].copy_from_slice(&(1u32 << 3).to_le_bytes());
     assert_eq!(kernel.call(4, 2, &setattr).0, -EROFS);
+    for flags in [0u32, 1] {
+        let fsync = [&fh.to_le_bytes()[..], &flags.to_le_bytes(), &[0; 4]].concat();
+        kernel.ok(20, 3, &fsync); // FSYNC, all and data only
+    }
     // Mode or times, and FALLOCATE: not offered.
     setattr[..4].copy_from_slice(&1u32.to_le_bytes()); // FATTR_MODE
     assert_eq!(kernel.call(4, 3, &setattr).0, -ENOSYS);
@@ -1082,8 +1091,8 @@ fn the_confined_view_serves_exact_files_on_kernel_mounts() {
 /// mount: the read-only entry is never opened for writing; a held handle
 /// writes the owner's held object; the kernel refuses what the
 /// export does not offer (mode, times, allocation, shared
-/// writable mapping, append or truncate open), and `fsync` makes nothing
-/// durable. Needs /dev/fuse and fusermount3: run with `--ignored`.
+/// writable mapping, append or truncate open). `fsync` returns the host
+/// file's own answer. Needs /dev/fuse and fusermount3: run with `--ignored`.
 #[test]
 #[ignore]
 fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
@@ -1098,11 +1107,18 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
     files[1]
         .set_permissions(std::fs::Permissions::from_mode(0o6755))
         .unwrap();
-    let slots = [ReadOnly, ReadWrite]
+    let mut slots: Vec<_> = [ReadOnly, ReadWrite]
         .into_iter()
         .zip(&files)
         .map(|(mode, f)| (f.try_clone().unwrap(), mode))
         .collect();
+    // A regular file that the host cannot sync (EINVAL).
+    let cannot_sync = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/proc/self/coredump_filter")
+        .unwrap();
+    slots.push((cannot_sync, ReadWrite));
     let (owner, (control, data)) = Owner::new(FILES_GENERATION, slots).unwrap();
     let dir = tempfile::tempdir().unwrap();
     // After `dir`: a failed assertion stops the view and unmounts first.
@@ -1111,7 +1127,7 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
         "nosuid,nodev,noexec,default_permissions",
     );
     stage.serve(spawn_with(
-        "files-rw",
+        "files-rw-3",
         Some(control),
         vec![device.into(), data.into()],
     ));
@@ -1248,8 +1264,17 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
         let n = database.read_at(&mut bytes, 0).unwrap();
         assert_eq!(&bytes[..n], b"first b-written", "{flags:#x}");
     }
-    // fsync succeeds, and the owner never syncs the host file.
+    // First the error: a kernel that got ENOSYS once sends no more FSYNC.
+    let failing = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("2"))
+        .unwrap();
+    for synced in [failing.sync_all(), failing.sync_data()] {
+        assert_eq!(synced.unwrap_err().raw_os_error(), Some(EINVAL));
+    }
     held.sync_all().unwrap();
+    held.sync_data().unwrap();
+    drop(failing);
     assert_eq!(host(), ("first b-written".into(), 0o755));
     drop((held, root));
 

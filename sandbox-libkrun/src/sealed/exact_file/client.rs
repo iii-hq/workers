@@ -382,6 +382,10 @@ impl Slot {
         }
         self.request(6, handle.unwrap_or(0), size, 0, 0, Self::done)
     }
+    /// Returns once the host file is on its disk, or with the host's error.
+    pub(crate) fn sync(&self, handle: u64, data_only: bool) -> io::Result<()> {
+        self.request(7, handle, 0, 0, data_only.into(), Self::done)
+    }
     fn done(_: &mut Wire, value: u64) -> io::Result<()> {
         if value == 0 { Ok(()) } else { Err(invalid()) }
     }

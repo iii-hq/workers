@@ -267,6 +267,59 @@ fn the_owner_truncates_only_the_file_of_a_read_write_slot() -> io::Result<()> {
     owner.drain()
 }
 
+/// Op 7 syncs the file of an open handle: all (`flags` 0) or the data only
+/// (1). The error of the host file comes back: Linux cannot sync a `/proc`
+/// file (EINVAL).
+#[test]
+fn a_sync_reaches_the_host_file_and_returns_its_error() -> io::Result<()> {
+    let (owner, _files, mut call) = raw_owner()?;
+    let (_, writer) = call([2, 1, 0, 0, 0, 2]);
+    let (_, reader) = call([2, 0, 0, 0, 0, 0]);
+    for flags in [0, 1] {
+        assert_eq!(call([7, 1, writer, 0, 0, flags]), (0, 0));
+        assert_eq!(call([7, 0, reader, 0, 0, flags]), (0, 0));
+    }
+    for (request, errno) in [
+        ([7, 1, 0, 0, 0, 0], libc::EBADF),
+        ([7, 1, reader, 0, 0, 0], libc::EBADF), // of another slot
+        ([7, 1, writer, 1, 0, 0], libc::EINVAL),
+        ([7, 1, writer, 0, 1, 0], libc::EINVAL),
+        ([7, 1, writer, 0, 0, 2], libc::EINVAL),
+    ] {
+        assert_eq!(call(request), (errno as u64, 0), "{request:?}");
+    }
+    owner.revoke()?;
+    owner.drain()?;
+    #[cfg(target_os = "linux")]
+    {
+        let mode = GrantMode::ReadWrite;
+        let (owner, channels) = Owner::new(G, vec![(cannot_sync()?, mode)])?;
+        let fs = Client::new(G, channels, vec![mode])?.export_set()?;
+        let ctx = iii_filesystem::Context {
+            uid: 1000,
+            gid: 1000,
+            pid: 1,
+        };
+        let h = fs.open(ctx, 2, false, 2)?.0.unwrap();
+        for data_only in [false, true] {
+            let e = fs.fsync(ctx, 2, data_only, h).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EINVAL));
+        }
+        owner.revoke()?;
+        owner.drain()?;
+    }
+    Ok(())
+}
+
+/// A regular file whose `fsync` fails (EINVAL).
+#[cfg(target_os = "linux")]
+fn cannot_sync() -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .open("/proc/self/coredump_filter")
+}
+
 /// A truncate clears the host's set-ID bits, as a write does.
 #[test]
 fn a_truncate_clears_set_id_bits() -> io::Result<()> {

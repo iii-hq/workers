@@ -292,9 +292,9 @@ process starts.
   `fallocate` system call is refused (EOPNOTSUPP in the VM, EPERM
   in the jail). After EOPNOTSUPP, glibc's `posix_fallocate` falls back to
   positional writes, which the grant allows, so in the VM it can succeed and
-  grow the file. **`fsync` on an exact file is not durable on the host, on
-  either boundary:** it succeeds, but the mediator never syncs the host
-  file.
+  grow the file. `fsync` and `fdatasync` sync the host file and return its
+  error. One mediator serves all exact files of a worker, one request at a
+  time: during a sync, its other exact-file calls wait.
 - **A live database as an exact file.** File locks do not cross between the
   guest and the host. **Do not grant a live database read-write:** when a
   guest and a host process write it at the same time, they corrupt it.
