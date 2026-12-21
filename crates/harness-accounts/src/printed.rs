@@ -138,15 +138,22 @@ impl Printed {
     /// The first whole link `wanted` takes: from the terminal's own links
     /// (OSC 8), then from the text. Only one a person may be sent to is
     /// offered: `https`, or `http` on this computer, with no user name in
-    /// it; that it is the provider's own is for `wanted` to say. One still
-    /// arriving is not taken half, and one the CLI cut at the end of a line
-    /// is offered joined.
+    /// it; that it is the provider's own, and has all it needs, is for
+    /// `wanted` to say. One still arriving is not taken half, and one the CLI
+    /// cut at the end of a line is offered joined. Its scheme comes in small
+    /// letters.
     pub fn link(&self, wanted: impl Fn(&str) -> bool) -> Option<String> {
         osc8(&self.raw)
             .into_iter()
             .map(str::to_string)
-            .chain(links(&self.text, self.whole))
+            .chain(links(&self.text, self.whole).0)
+            .map(lower_scheme)
             .find(|link| is_page(link) && wanted(link))
+    }
+
+    /// Where a link begins that may still go on.
+    pub(crate) fn arriving(&self) -> Option<usize> {
+        links(&self.text, self.whole).1
     }
 
     /// The first code to type on a page, as services write them: groups of
@@ -264,11 +271,13 @@ fn osc8(raw: &str) -> Vec<&str> {
 /// on this computer, to a plain host and with no user name in it. Never
 /// `file:`, `javascript:` or a CLI's own scheme.
 pub(crate) fn is_page(link: &str) -> bool {
-    let (rest, secure) = match link.split_once("://") {
-        Some(("https", rest)) => (rest, true),
-        Some(("http", rest)) => (rest, false),
-        _ => return false,
+    let Some((scheme, rest)) = link.split_once("://") else {
+        return false;
     };
+    let secure = scheme.eq_ignore_ascii_case("https");
+    if !secure && !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     let (host, port) = match authority.strip_prefix("[::1]") {
         Some(port) => ("[::1]", port),
@@ -297,12 +306,24 @@ fn in_link(c: char) -> bool {
         )
 }
 
-/// The links in `text`, in order; `whole` when nothing more comes. One that
-/// looks cut at the end of its line comes joined with the lines after it.
-fn links(text: &str, whole: bool) -> Vec<String> {
+/// A link's scheme is the same in any letters: an adapter compares one.
+fn lower_scheme(mut link: String) -> String {
+    let scheme = link.find("://").unwrap_or(0);
+    link[..scheme].make_ascii_lowercase();
+    link
+}
+
+/// The links in `text`, in order, and where one begins that may still go on;
+/// `whole` when nothing more comes. One that looks cut at the end of its line
+/// comes joined with the lines after it.
+fn links(text: &str, whole: bool) -> (Vec<String>, Option<usize>) {
     let mut found = Vec::new();
+    let mut arriving = None;
     let lines: Vec<&str> = text.split('\n').collect();
+    let mut line_at = 0;
     for (at, line) in lines.iter().enumerate() {
+        let here = line_at;
+        line_at += line.len() + 1;
         let mut from = 0;
         while let Some(start) = next_link(line, from) {
             let length = line[start..]
@@ -315,23 +336,24 @@ fn links(text: &str, whole: bool) -> Vec<String> {
             let last = at + 1 == lines.len();
             if end == line.trim_end().len() {
                 if last && end == line.len() && !whole {
+                    arriving = arriving.or(Some(here + start));
                     continue;
                 }
                 match rest_of(link, line, &lines[at + 1..], whole) {
                     Rest::None => found.push(tidy(link)),
                     Rest::More(rest) => found.push(tidy(&format!("{link}{rest}"))),
-                    Rest::Arriving => {}
+                    Rest::Arriving => arriving = arriving.or(Some(here + start)),
                 }
             } else {
                 found.push(tidy(link));
             }
         }
     }
-    found
+    (found, arriving)
 }
 
 fn next_link(line: &str, from: usize) -> Option<usize> {
-    let rest = &line[from..];
+    let rest = line[from..].to_ascii_lowercase();
     let secure = rest.find("https://");
     let open = rest.find("http://");
     [secure, open]
@@ -370,7 +392,7 @@ fn rest_of(link: &str, line: &str, after: &[&str], whole: bool) -> Rest {
         }
         let continues = bare
             && !word.is_empty()
-            && !word.starts_with("http")
+            && next_link(word, 0) != Some(0)
             && !word.ends_with([':', '…'])
             && !word.ends_with("...")
             && !is_user_code(word)
@@ -561,6 +583,27 @@ mod tests {
             let linked = format!("\u{1b}]8;;{other}\u{7}Sign in\u{1b}]8;;\u{7}\n");
             assert_eq!(any(&Printed::of(&linked)), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_scheme_is_the_same_in_any_letters() {
+        let link = any(&Printed::of("Open HTTPS://A.example/Dev now\n"));
+        assert_eq!(link.as_deref(), Some("https://A.example/Dev"));
+        let linked = "\u{1b}]8;;Https://a.example/dev\u{7}Sign in\u{1b}]8;;\u{7}\n";
+        let link = Printed::of(linked).link(|link| link == "https://a.example/dev");
+        assert!(link.is_some());
+        assert!(is_page("HTTP://127.0.0.1:1455/") && !is_page("FILE:///etc/passwd"));
+    }
+
+    #[test]
+    fn where_a_link_may_go_on_is_told() {
+        let arriving = |raw: &str| Printed::of(raw).arriving();
+        assert_eq!(arriving("Open:\nhttps://a.example/dev"), Some(6));
+        assert_eq!(arriving("Open:\nhttps://a.example/dev\n"), None);
+        // A bare word in the next line may be its rest, until the line ends.
+        assert_eq!(arriving(&format!("é {LONG}\n....")), Some(3));
+        assert_eq!(arriving(&format!("é {LONG}\n....\n")), None);
+        assert_eq!(Printed::of("https://a.example").ended(0).arriving(), None);
     }
 
     #[test]
