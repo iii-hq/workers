@@ -1,10 +1,13 @@
 //! Runtime resolution of libkrunfw shared library and iii-init binary locations.
 //!
-//! libkrunfw is looked up in order at:
+//! macOS looks up no libkrunfw: every VM boots the kernel linked into the
+//! binary ([`super::static_kernel`]), and the lookups below find nothing.
+//!
+//! On Linux, libkrunfw is looked up in order at:
 //! 1. `III_LIBKRUNFW_PATH` (a file, loaded as named, or a directory)
 //! 2. `~/.iii/lib/` (where the embedded copy is extracted), only when it and
 //!    every entry in it are this user's alone to write (Rev 3.6f)
-//! 3. System paths (`/usr/lib`, `/usr/local/lib`, Homebrew on macOS)
+//! 3. System paths (`/usr/lib`, `/usr/local/lib`)
 //!
 //! An on-disk iii-init is only taken from `III_INIT_PATH`.
 
@@ -145,7 +148,8 @@ fn entry_strict(uid: u32, mode: u32, link: bool) -> bool {
     crate::cli::rootfs_cache::strict(uid, if link { 0 } else { mode })
 }
 
-/// Resolve the libkrunfw file to load: [`libkrunfw_choice`], or `None`.
+/// Resolve the libkrunfw file to load: [`libkrunfw_choice`], or `None`
+/// (always on macOS).
 pub fn resolve_libkrunfw_file() -> Option<PathBuf> {
     libkrunfw_choice().ok()
 }
@@ -154,23 +158,18 @@ pub fn resolve_libkrunfw_file() -> Option<PathBuf> {
 /// text that names no path). Checks (in order): the `III_LIBKRUNFW_PATH`
 /// override, which must be absolute; `~/.iii/lib/`, only when
 /// [`lib_dir_fault`] finds none (its reason goes to the log and the text);
-/// the system paths.
+/// the system paths. macOS: never a file ([`STATIC_KERNEL`]).
 pub(crate) fn libkrunfw_choice() -> Result<PathBuf, String> {
+    if cfg!(target_os = "macos") {
+        return Err(STATIC_KERNEL.into());
+    }
     let filename = libkrunfw_filename();
 
     // Build list of paths to check
     let env_path = std::env::var("III_LIBKRUNFW_PATH").ok();
     let lib_dir = dirs::home_dir().map(|h| h.join(".iii").join("lib"));
 
-    let system_paths: Vec<&Path> = if cfg!(target_os = "macos") {
-        vec![
-            Path::new("/usr/lib"),
-            Path::new("/usr/local/lib"),
-            Path::new("/opt/homebrew/opt/libkrun/lib"),
-        ]
-    } else {
-        vec![Path::new("/usr/lib"), Path::new("/usr/local/lib")]
-    };
+    let system_paths = [Path::new("/usr/lib"), Path::new("/usr/local/lib")];
 
     resolve_file_with_paths(
         env_path.as_deref(),
@@ -179,6 +178,10 @@ pub(crate) fn libkrunfw_choice() -> Result<PathBuf, String> {
         &filename,
     )
 }
+
+/// macOS: why no libkrunfw file is chosen.
+pub(crate) const STATIC_KERNEL: &str = "macOS boots the guest kernel linked into the adapter; \
+     no libkrunfw file is looked up or loaded";
 
 /// No libkrunfw, and no reason against `~/.iii/lib`.
 pub(crate) const NO_LIBKRUNFW: &str = "libkrunfw is not available: no copy in `~/.iii/lib` that \

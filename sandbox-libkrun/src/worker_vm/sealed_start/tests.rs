@@ -55,6 +55,7 @@ async fn trusted_child() {
         let withhold = plan.workload.env.contains_key(WITHHOLD)
             || std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_some();
         let refused = plan.workload.env.contains_key(REFUSAL);
+        let slow = plan.workload.env.contains_key(SLOW_RETIRE);
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
         let mounted = crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
@@ -68,6 +69,9 @@ async fn trusted_child() {
             () = inert_boot(plan, ends, peer.into(), None) => true,
             () = stopped => false,
         };
+        if slow {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         leaf.finish(Ok(())).unwrap();
         // A refusal drains by the boot owner's rule: withheld stands for a
         // helper that ran; the inert launcher is reaped and retired.
@@ -104,6 +108,9 @@ const REFUSAL: &str = "INERT_GUEST_COMMAND_LINE";
 /// In the request's env: a jail boot with folders never writes its drain
 /// witness, so the manager's stop stays unconfirmed.
 const WITHHOLD: &str = "INERT_WITHHOLD_DRAIN";
+/// In the request's env: a jail boot with folders takes 500 ms from its end
+/// to its leaf's retire, as a jail's ordered end can.
+const SLOW_RETIRE: &str = "INERT_SLOW_RETIRE";
 
 async fn inert_boot(
     plan: BootPlan,
@@ -1501,6 +1508,57 @@ async fn a_project_token_sealed_run_is_leased() {
     })
     .await
     .unwrap();
+}
+
+/// A jail in place of the VM keeps the VM's first failed check, and one
+/// readiness gives both `adapter::info` fields from it: `seal_vm_unavailable`
+/// beside a selected jail, nothing beside a VM, and only `seal_unavailable`
+/// when neither runs. The jail and the cgroup are checked only when needed.
+#[test]
+fn a_jail_backend_keeps_why_the_vm_is_not_used() {
+    const DOOR: &str = "root step needed again: the door does not trust this adapter's key";
+    let jail = backend_from(
+        Some(DOOR.into()),
+        || None,
+        || unreachable!("no cgroup check"),
+    )
+    .unwrap();
+    assert_eq!(
+        jail,
+        Backend {
+            selected: SealBoundary::Jail,
+            vm: Some(DOOR.into()),
+        }
+    );
+    assert_eq!(split(Ok(jail)), (None, Some(DOOR.into())));
+
+    let vm = backend_from(None, || unreachable!("no jail check"), || unreachable!()).unwrap();
+    assert_eq!(
+        vm,
+        Backend {
+            selected: SealBoundary::Vm,
+            vm: None,
+        }
+    );
+    assert_eq!(split(Ok(vm)), (None, None));
+
+    let neither = backend_from(
+        Some("missing KVM device".into()),
+        || Some("refuses to run as root".into()),
+        || None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (neither.vm.as_str(), neither.jail.as_str(), neither.cgroup),
+        ("missing KVM device", "refuses to run as root", None)
+    );
+    let why = vec!["vm: missing KVM device".to_string()];
+    assert_eq!(split(Err(why.clone())), (Some(why), None));
+    // This host: the VM's reason only beside a selected jail.
+    let (unavailable, vm) = unavailable_and_vm();
+    if vm.is_some() {
+        assert_eq!(unavailable, None);
+    }
 }
 
 /// The reasons are pure: the mode lines first, then one line per backend

@@ -1,0 +1,15 @@
+(version 1)
+; The folder proxy on macOS (R8, agent C2). A template: confine_macos.rs
+; appends one rule per pinned root. The root's path is a parameter (ROOT_<j>)
+; from F_GETPATH of the pinned root, taken before sandbox_init:
+;   (allow file-read* (subpath (param "ROOT_<j>")))                ; read-only
+;   (allow file-read* file-write* file-write-setugid (subpath (param "ROOT_<j>")))  ; writable
+; Then a deny of `.iii` data (and set-ID changes) at any depth (the second
+; layer of P10).
+; Nothing else: no other path, no network, no fork, no exec, no IPC. The held
+; descriptors (control, stream, stderr) need no rule. A host rename of a root
+; makes its rule miss: the operation fails (EPERM), fail closed.
+(deny default)
+; Same-user process-info stays open under deny default (S0, P33).
+(deny process-info*)
+(deny process-info-codesignature)

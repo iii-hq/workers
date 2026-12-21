@@ -400,10 +400,12 @@ pub fn adapter_info() -> AdapterInfo {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| tracing::warn!(note, "signed door host note"));
     }
+    let (seal_unavailable, seal_vm_unavailable) = crate::worker_vm::sealed_backend_reasons();
     adapter_info_for(
         crate::cli::overlay::overlay_active(),
         boundary::host_boundaries(),
-        crate::worker_vm::sealed_backend_unavailable(),
+        seal_unavailable,
+        seal_vm_unavailable,
     )
 }
 
@@ -412,11 +414,13 @@ pub fn adapter_info() -> AdapterInfo {
 /// `boundaries`: what `sandbox::create` makes on this host now.
 /// `seal_unavailable`: why a sealed start refuses here (the rootfs mode
 /// first, then the backends), as the start reads it; `None` = it selects a
-/// backend.
+/// backend. `seal_vm_unavailable`: why that backend is the jail and not a
+/// VM; sent only with `worker.seal`.
 fn adapter_info_for(
     overlay: bool,
     boundaries: Vec<&'static str>,
     seal_unavailable: Option<Vec<String>>,
+    seal_vm_unavailable: Option<String>,
 ) -> AdapterInfo {
     // The start refuses outside the overlay mode; its reasons say so.
     let seal_unavailable = seal_unavailable.or_else(|| {
@@ -446,6 +450,7 @@ fn adapter_info_for(
         seal_limits: (seal && !boundaries.is_empty()).then_some(crate::sealed::caps::LIMITS),
         boundaries: Some(boundaries.into_iter().map(String::from).collect()),
         seal_unavailable,
+        seal_vm_unavailable: seal_vm_unavailable.filter(|_| seal),
     }
 }
 
@@ -947,7 +952,7 @@ mod registration_tests {
         assert_eq!((i.contract.major, i.contract.minor), (1, 8));
         // What `iii sandbox run` and `iii sandbox build` refuse an adapter without.
         assert_eq!(
-            adapter_info_for(true, vec![], backend(false)).features,
+            adapter_info_for(true, vec![], backend(false), None).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",
@@ -966,7 +971,7 @@ mod registration_tests {
     #[test]
     fn worker_seal_is_advertised_only_with_a_sealed_backend() {
         let seal = |overlay, sealed| {
-            adapter_info_for(overlay, vec![], backend(sealed))
+            adapter_info_for(overlay, vec![], backend(sealed), None)
                 .features
                 .iter()
                 .any(|f| f == FEATURE_WORKER_SEAL)
@@ -976,7 +981,7 @@ mod registration_tests {
         assert!(!seal(false, true));
         assert!(!seal(false, false));
         assert_eq!(
-            adapter_info_for(true, vec![], backend(true))
+            adapter_info_for(true, vec![], backend(true), None)
                 .features
                 .last()
                 .unwrap(),
@@ -989,7 +994,7 @@ mod registration_tests {
     #[test]
     fn adapter_info_lists_the_boundaries_the_host_makes() {
         let wire = |b: Vec<&'static str>| {
-            serde_json::to_value(adapter_info_for(true, b, backend(false))).unwrap()["boundaries"]
+            serde_json::to_value(adapter_info_for(true, b, backend(false), None)).unwrap()["boundaries"]
                 .clone()
         };
         assert_eq!(wire(vec!["vm", "jail"]), serde_json::json!(["vm", "jail"]));
@@ -997,16 +1002,18 @@ mod registration_tests {
     }
 
     /// R7 rev 3: no fixed cap, mixed and writable folders, only with
-    /// `worker.seal` and a boundary.
+    /// `worker.seal` and a boundary. A Mac (the VM alone) gets every limit
+    /// too: no cut.
     #[test]
     fn adapter_info_states_the_seal_limits_with_worker_seal() {
         let limits = |overlay, b: Vec<&'static str>, sealed| {
-            serde_json::to_value(adapter_info_for(overlay, b, backend(sealed))).unwrap()["seal_limits"]
+            serde_json::to_value(adapter_info_for(overlay, b, backend(sealed), None)).unwrap()["seal_limits"]
                 .clone()
         };
         let all = serde_json::json!({"files": null, "folders": null, "mixed": true, "writable_folders": true});
         assert_eq!(limits(true, vec!["vm", "jail"], true), all);
         assert_eq!(limits(true, vec!["jail"], true), all);
+        assert_eq!(limits(true, vec!["vm"], true), all);
         assert_eq!(limits(true, vec!["vm"], false), serde_json::Value::Null);
         assert_eq!(limits(false, vec!["vm"], true), serde_json::Value::Null);
         assert_eq!(limits(true, vec![], true), serde_json::Value::Null);
@@ -1017,7 +1024,7 @@ mod registration_tests {
     #[test]
     fn adapter_info_says_why_worker_seal_is_missing() {
         let why = |overlay, reasons| {
-            let info = adapter_info_for(overlay, vec!["vm"], reasons);
+            let info = adapter_info_for(overlay, vec!["vm"], reasons, None);
             let seal = info.features.iter().any(|f| f == FEATURE_WORKER_SEAL);
             assert_eq!(seal, info.seal_unavailable.is_none());
             serde_json::to_value(info).unwrap()["seal_unavailable"].clone()
@@ -1050,7 +1057,7 @@ mod registration_tests {
 
     /// G4: on a host that needs the signed door and has none, `adapter::info`
     /// does not offer `worker.seal` and names the root step, the same line
-    /// for `vm` and `jail`, each within Compose's 200 characters.
+    /// for `vm` and `jail`, each within `door::REASON_MAX` characters.
     #[cfg(target_os = "linux")]
     #[test]
     fn without_the_door_info_has_no_worker_seal_and_names_the_root_step() {
@@ -1070,7 +1077,7 @@ mod registration_tests {
         for role in [Role::Vmm, Role::Jail] {
             door::set_test_readiness(role, None);
         }
-        let info = adapter_info_for(true, vec![], Some(lines));
+        let info = adapter_info_for(true, vec![], Some(lines), None);
         assert!(!info.features.iter().any(|f| f == FEATURE_WORKER_SEAL));
         let reasons = info.seal_unavailable.unwrap();
         assert_eq!(reasons.len(), 2);
@@ -1084,6 +1091,46 @@ mod registration_tests {
         }
     }
 
+    /// The fallback is visible: when a sealed start takes the jail because
+    /// the signed door cannot run the VMM (here: the door does not trust the
+    /// key of role `vmm`), `adapter::info` still offers `worker.seal` and says
+    /// why not a VM in `seal_vm_unavailable`, within `door::REASON_MAX`
+    /// characters. Never without `worker.seal`, and never for a VM.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_jail_in_place_of_the_vm_says_why_not_the_vm() {
+        use crate::sealed::door::{self, DoorReadiness, DoorUnready, REASON_MAX};
+        use iii_door::Role;
+        door::set_test_readiness(
+            Role::Vmm,
+            Some(DoorReadiness::Unready(DoorUnready::KeyNotTrusted)),
+        );
+        let why = door::unavailable(Role::Vmm, REASON_MAX - "vm: ".len()).unwrap();
+        door::set_test_readiness(Role::Vmm, None);
+        assert!(
+            why.starts_with("root step needed again: the door does not trust this adapter's key"),
+            "{why}"
+        );
+        let info = adapter_info_for(true, vec!["vm", "jail"], None, Some(why.clone()));
+        assert!(info.features.iter().any(|f| f == FEATURE_WORKER_SEAL));
+        assert_eq!(info.seal_unavailable, None);
+        let wire = serde_json::to_value(&info).unwrap();
+        assert_eq!(wire["seal_vm_unavailable"], serde_json::json!(why));
+        assert!(format!("vm: {why}").chars().count() <= REASON_MAX, "{why}");
+        // A VM run, or no sealed start at all: not sent.
+        let vm = adapter_info_for(true, vec!["vm", "jail"], None, None);
+        assert!(
+            serde_json::to_value(vm)
+                .unwrap()
+                .get("seal_vm_unavailable")
+                .is_none()
+        );
+        let refused = adapter_info_for(true, vec!["vm"], backend(false), Some(why.clone()));
+        assert_eq!(refused.seal_vm_unavailable, None);
+        let legacy = adapter_info_for(false, vec!["vm"], None, Some(why));
+        assert_eq!(legacy.seal_vm_unavailable, None);
+    }
+
     /// Only the overlay mode boots a build, a binary package's included, and
     /// only a start with build boots on the data a destroy kept: the legacy
     /// mode advertises neither `worker.build`, `worker.binary` nor `worker.prune`,
@@ -1091,7 +1138,7 @@ mod registration_tests {
     #[test]
     fn the_legacy_mode_does_not_advertise_worker_build() {
         assert_eq!(
-            adapter_info_for(false, vec![], backend(true)).features,
+            adapter_info_for(false, vec![], backend(true), None).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",

@@ -55,6 +55,8 @@ use crate::cli::vm_boot::{
 use crate::cli::worker_manager::oci;
 use crate::daemon_exit::Lifeline;
 use crate::sandbox_daemon::SandboxError;
+#[cfg(any(sealed_hvf, test))]
+use crate::sandbox_daemon::errors::SandboxErrorCode;
 use crate::wire::{
     BaseImageRef, LogRecord, LogStream, State, WorkerBuildRef, WorkerBuildRequest,
     WorkerBuildResponse, WorkerDestroyRequest, WorkerDestroyResponse, WorkerLogsRequest,
@@ -151,7 +153,7 @@ pub struct WorkerVmState {
     /// private with it (`state_dir`).
     state_root: PathBuf,
     /// Files the adapter loads from outside its state: `III_LIBKRUNFW_PATH`
-    /// and `III_INIT_PATH`, when set.
+    /// (not on macOS) and `III_INIT_PATH`, when set.
     own_files: Vec<PathBuf>,
     token: Option<String>,
     roots: Vec<PathBuf>,
@@ -224,9 +226,90 @@ struct Vm {
 
 struct SpawnedVm {
     vm: Arc<Vm>,
-    child: Child,
+    child: VmChild,
     lifeline: Lifeline,
     pumps: [tokio::task::JoinHandle<()>; 2],
+}
+
+/// How a VM's process starts: a `Command`, or on macOS the sealed boot
+/// owner's clean spawn (`sealed_start::BootLaunch`).
+enum Launch {
+    Command(Command),
+    #[cfg(sealed_hvf)]
+    Clean(sealed_start::CleanLaunch),
+}
+impl From<Command> for Launch {
+    fn from(cmd: Command) -> Self {
+        Self::Command(cmd)
+    }
+}
+#[cfg(sealed_hvf)]
+impl From<sealed_start::CleanLaunch> for Launch {
+    fn from(clean: sealed_start::CleanLaunch) -> Self {
+        Self::Clean(clean)
+    }
+}
+
+/// The writer of a VM process's stdin (the env frame).
+type VmStdin = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
+/// One output stream of a VM process.
+type VmOutput = Box<dyn AsyncRead + Send + Unpin>;
+
+/// A VM's process, a child of this one until its reap.
+enum VmChild {
+    Plain(Child),
+    #[cfg(sealed_hvf)]
+    Clean(sealed_start::BootChild),
+}
+impl VmChild {
+    fn id(&self) -> Option<u32> {
+        match self {
+            Self::Plain(child) => child.id(),
+            #[cfg(sealed_hvf)]
+            Self::Clean(child) => Some(child.id()),
+        }
+    }
+    fn take_stdin(&mut self) -> Option<VmStdin> {
+        match self {
+            Self::Plain(child) => child.stdin.take().map(|w| Box::new(w) as VmStdin),
+            #[cfg(sealed_hvf)]
+            Self::Clean(child) => child.stdin.take().map(|w| Box::new(w) as VmStdin),
+        }
+    }
+    fn take_output(&mut self) -> Option<(VmOutput, VmOutput)> {
+        match self {
+            Self::Plain(child) => Some((
+                Box::new(child.stdout.take()?),
+                Box::new(child.stderr.take()?),
+            )),
+            #[cfg(sealed_hvf)]
+            Self::Clean(child) => Some((
+                Box::new(child.stdout.take()?),
+                Box::new(child.stderr.take()?),
+            )),
+        }
+    }
+    async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        match self {
+            Self::Plain(child) => child.wait().await,
+            #[cfg(sealed_hvf)]
+            Self::Clean(child) => child.wait().await,
+        }
+    }
+    fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        match self {
+            Self::Plain(child) => child.try_wait(),
+            #[cfg(sealed_hvf)]
+            Self::Clean(child) => child.try_wait(),
+        }
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(child) => child.start_kill(),
+            #[cfg(sealed_hvf)]
+            Self::Clean(child) => child.start_kill(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -290,9 +373,11 @@ impl WorkerVms {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         let mut vms = Self::in_home(&home, token, roots).with_project_root(project);
-        // The firmware and init it loads, and its own binary.
+        // The firmware and init it loads, and its own binary. macOS loads no
+        // firmware file (the kernel is linked in), so III_LIBKRUNFW_PATH names none.
         let named = ["III_LIBKRUNFW_PATH", "III_INIT_PATH"]
             .into_iter()
+            .filter(|var| !(cfg!(target_os = "macos") && *var == "III_LIBKRUNFW_PATH"))
             .filter_map(std::env::var_os)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
@@ -966,9 +1051,16 @@ impl WorkerVms {
             mut child,
             lifeline,
             pumps,
-        } = self.spawn_instance(state_key, cmd, start, writable.as_ref(), None, root_disk)?;
+        } = self.spawn_instance(
+            state_key,
+            cmd.into(),
+            start,
+            writable.as_ref(),
+            None,
+            root_disk,
+        )?;
         let writable = writable.map(Marker::spawned);
-        let stdin = child.stdin.take();
+        let stdin = child.take_stdin();
         tokio::spawn(async move {
             if let Err(e) =
                 crate::cli::worker_manager::libkrun::feed_env_stdin(stdin, &env_stdin).await
@@ -996,7 +1088,7 @@ impl WorkerVms {
     fn spawn_instance(
         &self,
         state_key: &str,
-        cmd: Command,
+        cmd: Launch,
         start: Option<u64>,
         writable: Option<&Marker>,
         sealed: Option<Arc<sealed_start::Process>>,
@@ -1113,17 +1205,10 @@ impl WorkerVms {
             leased: AtomicBool::new(false),
             sealed,
         });
+        let (stdout, stderr) = child.take_output().expect("output is piped");
         let pumps = [
-            tokio::spawn(pump(
-                child.stdout.take().expect("stdout is piped"),
-                LogStream::Stdout,
-                console.clone(),
-            )),
-            tokio::spawn(pump(
-                child.stderr.take().expect("stderr is piped"),
-                LogStream::Stderr,
-                console,
-            )),
+            tokio::spawn(pump(stdout, LogStream::Stdout, console.clone())),
+            tokio::spawn(pump(stderr, LogStream::Stderr, console)),
         ];
         self.preparations
             .lock()
@@ -2433,8 +2518,13 @@ async fn run_build_vm(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let spawned = crate::daemon_exit::attach_lifeline(&mut cmd)
-        .and_then(|lifeline| Ok((lifeline, cmd.spawn()?)));
+    // Recorded beside the writer's record (R7 soak S1).
+    let spawned = crate::daemon_exit::attach_lifeline(&mut cmd).and_then(|lifeline| {
+        Ok((
+            lifeline,
+            mount_claims::spawn_build_child(&mut cmd, writer_claim)?,
+        ))
+    });
     let (_lifeline, mut child) = spawned
         .map_err(|e| SandboxError::BuildFailed(format!("cannot launch the build VM: {e}")))?;
     let stdin = child.stdin.take();
@@ -3013,6 +3103,45 @@ fn with_notes(error: String, notes: &[String]) -> String {
     format!("{error} ({})", notes.join("; "))
 }
 
+/// macOS, design 3.5 check 6: why the adapter state folders of this user
+/// (`~/.iii/sandbox/workers`, as [`WorkerVms::from_env`] places them) fail
+/// the owner, mode and ACL rules that each start applies
+/// (`state_dir::ensure`, the same walk, so the same refusal), then the
+/// group rule of `$HOME` and `~/.iii` that sealed staging applies
+/// ([`home_folders`]); `None` when they pass. Like a start, it makes the
+/// adapter's own folders when they are missing. A unit test reaches a real home only through
+/// [`TEST_STATE_HOME`] (else `None`).
+#[cfg(sealed_hvf)]
+pub(crate) fn home_state_refusal() -> Option<String> {
+    #[cfg(not(test))]
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    #[cfg(test)]
+    let home = TEST_STATE_HOME.with(|home| home.borrow().clone())?;
+    let root = home.join(".iii/sandbox");
+    if let Err(e) = state_dir::ensure(&root, &root.join("workers")) {
+        return Some(with_docs(&e, e.code()));
+    }
+    // `$HOME` and `~/.iii` also take the group rule of sealed staging.
+    // S300, as a start gives any `home_folders` error (`sandbox::create`).
+    home_folders(&home.join(".iii"))
+        .err()
+        .map(|e| with_docs(&e, SandboxErrorCode::S300))
+}
+
+/// A refusal as a reason of `adapter::info`: its text, then the docs link of
+/// its S-code, as the same refusal on a start shows it.
+#[cfg(any(sealed_hvf, test))]
+fn with_docs(text: &dyn std::fmt::Display, code: SandboxErrorCode) -> String {
+    format!("{text} ({})", code.docs_url())
+}
+
+#[cfg(all(test, sealed_hvf))]
+thread_local! {
+    /// The home of [`home_state_refusal`] in this test thread.
+    pub(crate) static TEST_STATE_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Whether a sealed start finds a backend on this host: a sealed VM, else a jail.
 pub fn sealed_backend_supported() -> bool {
     sealed_start::supported()
@@ -3022,6 +3151,13 @@ pub fn sealed_backend_supported() -> bool {
 /// (`vm: `, `jail: `, `cgroup: `); `None` when it finds one.
 pub fn sealed_backend_unavailable() -> Option<Vec<String>> {
     sealed_start::unavailable()
+}
+
+/// From one check of the host: [`sealed_backend_unavailable`], and when a
+/// sealed start runs in the jail, why not in a VM (the VM's first failed
+/// check, as its `vm: ` line would give it).
+pub fn sealed_backend_reasons() -> (Option<Vec<String>>, Option<String>) {
+    sealed_start::unavailable_and_vm()
 }
 
 /// Stable per `state_key`: the first 32 hex chars of its SHA-256.
@@ -3584,17 +3720,34 @@ fn spawn(
     vm: &File,
     state_key: &str,
     instance: u64,
-    mut cmd: Command,
-) -> io::Result<(File, Lifeline, Child)> {
+    launch: Launch,
+) -> io::Result<(File, Lifeline, VmChild)> {
     // New files (review M1): no descriptor from before writes them.
     let console = at::fresh_file(vm, CONSOLE_LOG, 0o600)?;
     store_state_key(vm, state_key)?;
     store_instance(vm, instance)?;
+    #[cfg_attr(not(sealed_hvf), allow(clippy::infallible_destructuring_match))]
+    let mut cmd = match launch {
+        Launch::Command(cmd) => cmd,
+        // Pipes, lifeline and descriptor lock are the clean spawn's own.
+        #[cfg(sealed_hvf)]
+        Launch::Clean(clean) => {
+            let (lifeline, child) = sealed_start::spawn_boot(clean)?;
+            return Ok((console, lifeline, VmChild::Clean(child)));
+        }
+    };
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let lifeline = crate::daemon_exit::attach_lifeline(&mut cmd)?;
-    Ok((console, lifeline, cmd.spawn()?))
+    let spawned = {
+        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // creation and its FD_CLOEXEC.
+        #[cfg(target_os = "macos")]
+        let _fds = crate::sealed::platform::fd_lock();
+        cmd.spawn()
+    };
+    Ok((console, lifeline, VmChild::Plain(spawned?)))
 }
 
 /// A VM's `console.log`, rotated to `console.log.1` past `CONSOLE_LOG_CAP`.
@@ -3767,6 +3920,26 @@ mod tests {
 
     fn vms(t: &Path, token: Option<&str>, roots: Vec<PathBuf>) -> WorkerVms {
         WorkerVms::new(t.join("workers"), token.map(str::to_string), roots)
+    }
+
+    /// Smoke case a69: a folder refusal that `adapter::info` gives keeps the
+    /// docs link of its S-code after the remedy, the link of the start's own
+    /// refusal.
+    #[test]
+    fn an_info_refusal_ends_with_its_docs_link() {
+        let refusal = SandboxError::StateFolderRefused("x".into());
+        let text = "`~/.iii` is writable by a group that other users share; run `chmod g-w ~/.iii`";
+        assert_eq!(
+            with_docs(&text, refusal.code()),
+            format!(
+                "{text} ({})",
+                refusal.to_payload()["docs_url"].as_str().unwrap()
+            )
+        );
+        assert_eq!(
+            with_docs(&text, SandboxErrorCode::S300),
+            format!("{text} (https://iii.dev/docs/creating-workers/sandboxes#S300)")
+        );
     }
 
     fn local(host_path: &Path) -> WorkerSource {

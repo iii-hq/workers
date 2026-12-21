@@ -33,6 +33,9 @@ struct Channels {
     failure: tokio::sync::watch::Sender<bool>,
     // The peer's own proof of an orderly end, read when the lanes end.
     ended: std::sync::OnceLock<Ended>,
+    // macOS: the boot owner's END frame came (`end.rs`).
+    #[cfg(target_os = "macos")]
+    proved: Arc<AtomicBool>,
 }
 impl Channels {
     // Subscribe only to terminal events: SDK payload never wakes this waiter.
@@ -40,6 +43,7 @@ impl Channels {
         self.hangups(timeout).map(|r| r != [0, 0])
     }
     /// The terminal poll events of the control and byte lanes.
+    #[cfg(target_os = "linux")]
     fn hangups(&self, timeout: i32) -> io::Result<[i16; 2]> {
         let mut fds = [&self.ctrl, &self.bytes].map(|s| libc::pollfd {
             fd: s.as_raw_fd(),
@@ -55,6 +59,85 @@ impl Channels {
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::Interrupted {
                 return Err(e);
+            }
+        }
+    }
+    /// macOS has no `POLLRDHUP`: a kqueue read filter whose low-water mark
+    /// no payload reaches (capped at the buffer size, so a full lane may
+    /// fire once; `EV_CLEAR`) reports the end of each lane (`EV_EOF`, as
+    /// `POLLHUP`) or its error (`POLLERR`). Payload alone is `[0, 0]`.
+    #[cfg(target_os = "macos")]
+    fn hangups(&self, timeout: i32) -> io::Result<[i16; 2]> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: kqueue takes no arguments; the descriptor is ours.
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new descriptor that nothing else owns.
+        let kq = unsafe { OwnedFd::from_raw_fd(kq) };
+        let watch = |i: usize, fd: i32| libc::kevent {
+            ident: fd as libc::uintptr_t,
+            filter: libc::EVFILT_READ,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: libc::NOTE_LOWAT,
+            data: libc::intptr_t::MAX,
+            udata: i as *mut libc::c_void,
+        };
+        let changes = [
+            watch(0, self.ctrl.as_raw_fd()),
+            watch(1, self.bytes.as_raw_fd()),
+        ];
+        let deadline = (timeout >= 0)
+            .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout as u64));
+        let mut registered = false;
+        loop {
+            let left = deadline.map(|d| {
+                let left = d.saturating_duration_since(std::time::Instant::now());
+                libc::timespec {
+                    tv_sec: left.as_secs() as libc::time_t,
+                    tv_nsec: left.subsec_nanos() as libc::c_long,
+                }
+            });
+            // SAFETY: an all-zero kevent array is a valid output buffer.
+            let mut events: [libc::kevent; 2] = unsafe { std::mem::zeroed() };
+            let (list, count) = if registered {
+                (std::ptr::null(), 0)
+            } else {
+                (changes.as_ptr(), 2)
+            };
+            // SAFETY: a live kqueue, live change and event arrays of their
+            // lengths, and a timeout that outlives the call.
+            let n = unsafe {
+                libc::kevent(
+                    kq.as_raw_fd(),
+                    list,
+                    count,
+                    events.as_mut_ptr(),
+                    2,
+                    left.as_ref().map_or(std::ptr::null(), |t| t),
+                )
+            };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            registered = true;
+            let mut out = [0i16; 2];
+            for ev in &events[..n as usize] {
+                let i = ev.udata as usize;
+                // EV_ERROR: the watch failed; fflags: the socket's error.
+                if ev.flags & libc::EV_ERROR != 0 || ev.fflags & !libc::NOTE_LOWAT != 0 {
+                    out[i] |= libc::POLLERR;
+                } else if ev.flags & libc::EV_EOF != 0 {
+                    out[i] |= libc::POLLHUP;
+                }
+            }
+            if out != [0, 0] || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return Ok(out);
             }
         }
     }
@@ -85,6 +168,11 @@ impl Channels {
     fn stop(&self, unexpected: bool) -> io::Result<()> {
         {
             let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
+            // macOS: a revoke that finds the lanes already ended without
+            // the END (the boot owner crashed) must not hide that loss
+            // before the hangup watch reports it.
+            #[cfg(target_os = "macos")]
+            let unexpected = unexpected || self.disconnected(0).unwrap_or(true);
             if !self.closed.swap(true, Ordering::SeqCst)
                 && unexpected
                 && !self.ended.get().is_some_and(|ended| ended())
@@ -92,9 +180,17 @@ impl Channels {
                 self.failure.send_replace(true);
             }
         }
-        let stop = |s: &UnixStream| match s.shutdown(Shutdown::Both) {
-            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
-            result => result,
+        let stop = |s: &UnixStream| {
+            let both = s.shutdown(Shutdown::Both);
+            // macOS: after the peer's SHUT_WR (our read side is shut),
+            // SHUT_RDWR fails (ENOTCONN) and shuts nothing: the peer would
+            // see no EOF. SHUT_WR alone still works.
+            #[cfg(target_os = "macos")]
+            let _ = s.shutdown(Shutdown::Write);
+            match both {
+                Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+                result => result,
+            }
         };
         stop(&self.ctrl).and(stop(&self.bytes))
     }
@@ -146,8 +242,15 @@ impl Owner {
                 return Err(ERR(libc::EBADF));
             }
         }
-        let (ctrl, peer) = UnixStream::pair()?;
-        let (bytes, data) = UnixStream::pair()?;
+        // P40: made under the descriptor lock on macOS, so no spawn of the
+        // daemon inherits a lane end. Linux: `SOCK_CLOEXEC` (atomic).
+        #[cfg(target_os = "macos")]
+        let ((ctrl, peer), (bytes, data)) = (
+            crate::sealed::platform::stream_pair()?,
+            crate::sealed::platform::stream_pair()?,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let ((ctrl, peer), (bytes, data)) = (UnixStream::pair()?, UnixStream::pair()?);
         bytes.set_nonblocking(true)?;
         let channels = Arc::new(Channels {
             ctrl: ctrl.try_clone()?,
@@ -156,6 +259,8 @@ impl Owner {
             admission: Mutex::new(()),
             failure: tokio::sync::watch::channel(false).0,
             ended: Default::default(),
+            #[cfg(target_os = "macos")]
+            proved: Default::default(),
         });
         let session = channels.clone();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -200,6 +305,14 @@ impl Owner {
             .ended
             .set(Box::new(ended))
             .map_err(|_| ERR(libc::EBUSY))
+    }
+    /// macOS: the lanes end in order only after the boot owner's END frame
+    /// (`end.rs`); any other end is a loss. Set before the peer gets the
+    /// lanes.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn end_on_frame(&self) -> io::Result<()> {
+        let proved = self.channels.proved.clone();
+        self.end_when(move || proved.load(Ordering::SeqCst))
     }
     /// Both service threads ended without a revoke or drain from here.
     #[cfg(test)]
@@ -328,6 +441,32 @@ async fn serve(
     for expected in 1..=u64::MAX {
         let mut frame = [0; 88];
         ctrl.read_exact(&mut frame)?;
+        // macOS: the boot owner's END (only between frames). The proof,
+        // then the ACK, then nothing more may come.
+        #[cfg(target_os = "macos")]
+        if frame == super::end::end_frame(&g) {
+            // As any frame: not on a lane that already ended, nor after a
+            // revoke.
+            if channels.disconnected(0)? || channels.closed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "END after a hangup",
+                ));
+            }
+            channels.proved.store(true, Ordering::SeqCst);
+            ctrl.write_all(&super::end::ack_frame(&g))?;
+            return match ctrl.read(&mut [0]) {
+                Ok(0) => Ok(()),
+                Ok(_) => {
+                    channels.violated();
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "a frame after END",
+                    ))
+                }
+                Err(e) => Err(e),
+            };
+        }
         let [seq, op, slot, handle, offset, size, flags]: [u64; 7] = std::array::from_fn(|i| {
             u64::from_le_bytes(frame[32 + i * 8..40 + i * 8].try_into().unwrap())
         });
@@ -500,6 +639,8 @@ async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
         admission: Mutex::new(()),
         failure: tx,
         ended: Default::default(),
+        #[cfg(target_os = "macos")]
+        proved: Default::default(),
     });
     let worker = spawn_service(channels.clone(), |_| panic!("synthetic service unwind"))?;
     let owner = Owner {
@@ -536,5 +677,28 @@ mod tests {
             // kernel clears the bits on the write itself.
             assert_eq!(set_id_to_clear(mode, 0, 1000), 0, "{mode:o}");
         }
+    }
+
+    /// P40 (macOS): the lanes are made under the descriptor lock, so a
+    /// spawn of the daemon that holds it cannot inherit a lane end. While
+    /// another thread holds the lock, `Owner::new` waits.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_lanes_are_made_under_the_descriptor_lock() {
+        use std::time::Duration;
+        let lock = crate::sealed::platform::fd_lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let maker = std::thread::spawn(move || {
+            let made = super::Owner::new([0; 32], vec![]).map(drop);
+            tx.send(()).unwrap();
+            made
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "lanes made while a spawn holds the descriptor lock"
+        );
+        drop(lock);
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        maker.join().unwrap().unwrap();
     }
 }

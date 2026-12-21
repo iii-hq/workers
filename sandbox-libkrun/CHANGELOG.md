@@ -12,7 +12,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   boundary of each sandbox. A boundary the host cannot make now is S305
   (`BoundaryUnavailable`, type `platform`, not retryable).
 - **`adapter::info.boundaries`.** The boundaries this host can make now, the
-  default first: `vm` when `/dev/kvm` opens read-write (always on macOS), and
+  default first: `vm` when `/dev/kvm` opens read-write (on macOS: Apple
+  Silicon, when `kern.hv_support` is 1), and
   `jail` on Linux when a probe of the launcher can make the namespaces, the
   overlay and the TAP device. A failed probe is tried again after 10 s.
 - **The jail.** `iii-jail` (a second binary of `iii-init`, embedded with
@@ -136,9 +137,57 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   build, and a sealed run of a local worker, copy the code with a plain `tar`
   (the host's private copy already left the excluded names out), so a base
   image with busybox `tar` works.
+- **`adapter::info.seal_vm_unavailable`.** When a sealed start selects the
+  jail because the sealed VM does not run here (no KVM, `aarch64`, or a
+  signed door that runs the jail but not the VMM), `adapter::info` gives the
+  VM's first failed check beside `worker.seal`, from the same readiness as
+  `seal_unavailable`. Before, that fallback had no reason anywhere. Compose
+  shows it as `vm_unavailable` in `compose::status`, and warns with it on a
+  host that runs VMs. An optional field of contract 1.8: an older Compose
+  ignores it.
+
+- **Sealed workers on macOS (Apple Silicon).** A sealed start on a Mac runs
+  in a VM on Hypervisor.framework, the one sealed boundary there (no jail, no
+  cgroup, no root step). `adapter::info` offers `worker.seal` with
+  `boundaries: ["vm"]` and the same `seal_limits` as on Linux (folders, exact
+  files, both together, writable folders) when `kern.hv_support` is 1 and the
+  adapter has the hypervisor entitlement; else `seal_unavailable` gives
+  `vm: <check>` (the first failed check) and `jail: needs Linux` (a build for
+  an Intel Mac: `vm: needs Apple Silicon`). The guest, the grants and the
+  network policy are the Linux ones.
+- **macOS: the sealed VMM.** It runs under a deny-default Seatbelt profile,
+  with `PT_DENY_ATTACH`, a kqueue watch of its parent and an exact descriptor
+  check; the adapter checks the cdhash of each sealed child before it sends
+  any grant. The daemon's spawns hold one descriptor lock, so no child of the
+  adapter inherits a sealed descriptor before its close-on-exec. The guest's
+  workspace is a snapshot read when the VM starts.
+- **macOS: grants.** Folder grants (read-only and writable) and exact files
+  are served by the folder proxy, confined by Seatbelt; `.iii` stays hidden
+  under any spelling APFS maps to it. A grant must be on a local APFS volume;
+  other file systems are refused with S305 (a folder grant names the type).
+  A grant in a folder that macOS privacy (TCC) protects is refused with S305
+  that says which app needs Full Disk Access; the adapter waits at most 2 s
+  for a privacy prompt, then refuses. An access control list that lets another user write a grant, a
+  folder above a writable grant, or an adapter state folder is refused.
+- **macOS: resources and reclaim.** A memory watchdog samples the VMM every
+  0.5 s and ends a run whose VMM passed `resources.memory` plus 256 MiB, with
+  the reason in the run log. A `resources.cpus` that is not a whole number is
+  rounded up to whole vCPUs, with a warning (macOS has no CPU quota). A write
+  claim is released only when the run's VMM, boot owner and folder proxy are
+  gone (by pid and start time; no cgroup on macOS). What holds less strongly
+  than on Linux is in the README's Known limits.
 
 ### Changed
 
+- **macOS: every VM boots the kernel linked into the adapter.** With
+  `embed-libkrunfw`, `build.rs` reads the guest kernel out of the pinned
+  `libkrunfw-darwin-aarch64.dylib` (it does not run it; the length, the
+  addresses and the image's sha256 are pinned) and the adapter links it
+  (msb_krun `static-krunfw`). Sealed and unsealed VMs use it. The adapter no
+  longer writes `~/.iii/lib/libkrunfw.5.dylib` and loads no libkrunfw dylib.
+  `III_LIBKRUNFW_PATH` has no effect on macOS, and neither has a copy in
+  `~/.iii/lib`, `/usr/lib`, `/usr/local/lib` or Homebrew's libkrun folder.
+  Linux is unchanged. A macOS build without `embed-libkrunfw` boots no VM.
 - **A sealed jail start accepts an image that the adapter owns.** The image's
   files can be owned by root or by the adapter's own uid and gid (a jail build
   makes them as the adapter's user). Any other owner is S305, as before.
@@ -213,6 +262,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Security
 
+- **macOS: hardened runtime, no library-validation waiver.** The release and
+  the dev self-sign sign the adapter ad hoc with `codesign --options runtime`
+  and only `com.apple.security.hypervisor`;
+  `com.apple.security.cs.disable-library-validation` is gone from
+  `entitlements.plist`. So macOS ignores `DYLD_INSERT_LIBRARIES` and the
+  other `DYLD_*` variables for the adapter and its VM processes, and loads
+  only system code and the adapter's own. A dev build signed otherwise (an
+  older adapter's signature with the waiver, or a linker signature) signs
+  itself again on its first VM start.
 - The plain jail starts a new session, and the plain jail and the jail build
   refuse the TIOCSTI and TIOCLINUX ioctls (EPERM). A command can no longer
   inject input into the adapter's terminal (the bubblewrap CVE-2017-5226
@@ -357,6 +415,66 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   keeps the claim, with the refusal's remedy. The adapter's own stop still
   needs the unmount receipt. The `iii-jail` launcher is unchanged: no root
   step to run again.
+- **A killed build no longer locks its key.** A `kill -9` of the adapter or
+  of Compose during a worker's first sealed build left the build's writer
+  record (`~/.iii/sandbox/workers/.active-build-writer-<generation>`): only
+  the build's own end removed it, so every later sealed start of the key got
+  S501 "state key already has a write generation", which named no file. On
+  Linux the adapter (machine, boot, pid namespace, pid and start time) is
+  now recorded beside it (`.active-build-owner-<generation>`) before it
+  appears, and the process the build spawns (its build VM or jail) too
+  (`.active-build-child-<generation>`: empty before the spawn, its identity
+  after it, removed at its reap). The writer's record keeps its format, so
+  an adapter of an earlier release still reads it. Write records (a sealed
+  run's write claim too) and the adapter's record are written and synced as
+  unnamed files, then linked at their names, so a kill never leaves one
+  empty or half written; where the file system has no unnamed files, or
+  `/proc` is missing, they are made, then written, as before. A later sealed
+  start releases a writer's record, and the records beside it, when the
+  adapter and that process are gone, or this machine booted again; the
+  image writer is a thread of the adapter. A record of a live adapter or
+  build process stays, and the refusal names that process and the record. A
+  record whose end cannot be proved stays, and the refusal names the file to
+  delete once no build of the worker runs: one with no adapter recorded (of
+  an earlier release, or made on macOS), an adapter in another pid namespace
+  or on another machine, a build process whose identity was not recorded
+  (its adapter killed around the spawn). A sealed start with writes next to
+  a record of another key with no proved footprint now names that record
+  and why it is kept too ("unproved writer footprint: ..."). The record
+  limit (128) now counts the records kept, after the release.
+- **A killed adapter during a jail start no longer locks the key.** A
+  `kill -9` of the adapter alone during a sealed jail start, after the boot
+  owner started the stage helpers, left the drain witness taken (255): the
+  boot owner stopped the start, killed and reaped the helpers and retired
+  the run's leaf, but wrote no witness. The next start of the key was
+  refused with S501 "its jail stages were not confirmed unmounted" until
+  the operator deleted the claim. A later sealed start now releases that
+  claim too when the leaf of the same run is retired and the adapter, the
+  folder proxy and the boot owner are gone: the boot owner retires the leaf
+  only after the helpers, and every process of the jail's namespaces ran in
+  that leaf. For this case and for a failure written at the run's end, the
+  claim also stays while a mount point of the adapter's own mount namespace
+  is in the run's staging folder (an extra check: the stages are only in
+  the jail's namespaces). A
+  boot owner killed before it retired the leaf (a kill of the whole unit, or
+  of the adapter and the boot owner at once) still keeps the claim, with
+  the refusal's remedy. The `iii-jail` launcher is unchanged: no root step
+  to run again.
+- **A graceful stop of the adapter no longer locks a sealed key when the
+  run stops within Compose's stop timeout.** A `compose::restart` of the
+  adapter (SIGTERM, no kill) while a sealed worker ran locked its key about
+  once in 150 restarts, and a `kill -9` of the Compose process alone (its
+  reaper sends SIGTERM to each group) about 4 times in 100: the leaf witness
+  stayed allocating, and every later start was S501 "its cgroup leaf was not
+  confirmed retired". At its exit the adapter's SDK runtime dropped the
+  run's waiter, and the waiter's drop killed the boot owner (`kill_on_drop`)
+  while it was still stopping the run, before it retired the leaf. The
+  adapter no longer kills a boot owner when it lets go of it: the boot
+  owner's lifeline ends with the waiter, and the boot owner stops the run
+  and retires the leaf itself (typically about 30 ms). The stop's escalation
+  after its grace still kills. Compose's SIGKILL after its stop timeout
+  (`stop_timeout`, 10 s by default) still reaches a boot owner that takes
+  longer than that, as before.
 - **A VM worker with exact files that ends by itself no longer holds its
   key.** The boot owner wrote the exact files' end proof only for the VMM's
   exit 0. A workload that exited with another code (before or after it

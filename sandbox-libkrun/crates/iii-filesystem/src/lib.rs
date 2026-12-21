@@ -36,5 +36,5 @@ pub enum GrantMode {
 
 pub use backends::exact_file::ExactFileFs;
 
-#[cfg(target_os = "linux")]
-pub use backends::tree_view::TreeViewFs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use backends::tree_view::{TreeViewFs, linux_errno};

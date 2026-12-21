@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::linux::{Result, check, directory, io_error, limit, rejected, unsupported};
-use super::snapshot::{pin, private_file, proc_fd, readable, transfer};
+#[cfg(target_os = "linux")]
+use super::snapshot::proc_fd;
+use super::snapshot::{pin, private_file, readable, transfer};
 use super::{SandboxError, SealBoundary};
 use crate::cli::project::WORKER_MANIFEST;
 use crate::cli::{
@@ -68,7 +70,12 @@ pub(super) fn cache_entry(f: &File, entry: &'static str, private: u32) -> bool {
         return false;
     }
     if m.mode() & 0o020 != 0 {
-        if fs::set_permissions(proc_fd(f), fs::Permissions::from_mode(private)).is_err() {
+        #[cfg(target_os = "linux")]
+        let set = fs::set_permissions(proc_fd(f), fs::Permissions::from_mode(private));
+        // macOS: the pin is a real open, so `fchmod` takes it.
+        #[cfg(target_os = "macos")]
+        let set = f.set_permissions(fs::Permissions::from_mode(private));
+        if set.is_err() {
             return false;
         }
         tracing::warn!(entry, "set a group-writable image cache entry private");
@@ -205,21 +212,9 @@ pub(super) fn lower(
         return Err(limit());
     }
     let path = stage.join("lower.erofs");
-    let mut output = private_file(&path).map_err(io_error)?;
     let mut hash = Sha256::new();
-    struct Tee<'a>(&'a mut File, &'a mut Sha256);
-    impl Write for Tee<'_> {
-        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            let n = self.0.write(b)?;
-            self.1.update(&b[..n]);
-            Ok(n)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            self.0.flush()
-        }
-    }
     let selected_version = version(&input)?;
-    transfer(&input, Tee(&mut output, &mut hash), len, stop)?;
+    let output = stage_lower(&input, &path, len, &mut hash, stop)?;
     if selected_version != version(&input)? {
         return Err(mismatch());
     }
@@ -255,6 +250,111 @@ pub(super) fn lower(
         Lower::Erofs(path)
     };
     Ok((lower, env))
+}
+
+/// The private copy of the lower at `path`, with its SHA-256 in `hash`.
+/// macOS: an APFS clone (`fclonefileat`, one point in time), hashed from the
+/// clone; a copy where the volume cannot clone.
+fn stage_lower(
+    input: &File,
+    path: &Path,
+    len: u64,
+    hash: &mut Sha256,
+    stop: &AtomicBool,
+) -> Result<File> {
+    #[cfg(target_os = "macos")]
+    if let Some(clone) = clone_file(input, path).map_err(io_error)? {
+        struct Hashing<'a>(&'a mut Sha256);
+        impl Write for Hashing<'_> {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.update(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        transfer(&clone, Hashing(hash), len, stop)?;
+        return Ok(clone);
+    }
+    let mut output = private_file(path).map_err(io_error)?;
+    struct Tee<'a>(&'a mut File, &'a mut Sha256);
+    impl Write for Tee<'_> {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            let n = self.0.write(b)?;
+            self.1.update(&b[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+    transfer(input, Tee(&mut output, hash), len, stop)?;
+    Ok(output)
+}
+
+/// `input` cloned to the new file `path` and opened to read; `None` where
+/// the volume cannot clone (not APFS, or another volume).
+#[cfg(target_os = "macos")]
+fn clone_file(input: &File, path: &Path) -> io::Result<Option<File>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::other("not a file path"));
+    };
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(parent)?;
+    let name = std::ffi::CString::new(name.as_bytes())?;
+    // SAFETY: two live descriptors and a NUL-terminated name; no flags.
+    if unsafe { libc::fclonefileat(input.as_raw_fd(), dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOTSUP | libc::EXDEV) => Ok(None),
+            _ => Err(e),
+        };
+    }
+    let clone = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    // The clone is this user's, like a copy, private before its hash: the
+    // clone took the source's mode and access control list.
+    if clone.metadata()?.uid() != super::linux::effective_uid() {
+        return Err(io::Error::other("the clone is not this user's"));
+    }
+    clone.set_permissions(fs::Permissions::from_mode(0o600))?;
+    no_acl(&clone)?;
+    Ok(Some(clone))
+}
+
+/// Replaces the extended access control list of `file` with an empty one.
+#[cfg(target_os = "macos")]
+fn no_acl(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // <sys/acl.h>; the libc crate has no Apple ACL calls.
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+    unsafe extern "C" {
+        fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+        fn acl_set_fd_np(fd: libc::c_int, acl: *mut libc::c_void, kind: libc::c_int)
+        -> libc::c_int;
+        fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+    }
+    // SAFETY: a new empty ACL, set on a live descriptor, then freed once.
+    unsafe {
+        let acl = acl_init(0);
+        if acl.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let set = acl_set_fd_np(file.as_raw_fd(), acl, ACL_TYPE_EXTENDED);
+        let e = io::Error::last_os_error();
+        acl_free(acl);
+        if set != 0 {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 struct ImageError(SandboxError);

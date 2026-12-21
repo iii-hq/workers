@@ -29,6 +29,18 @@ const BOOT_STOP_GRACE: Duration = DRAIN_GRACE;
 /// the boot owner's whole stop budget.
 const REAP_WAIT: Duration = Duration::from_secs(30);
 
+/// A dropped waiter never kills the boot owner. The waiter holds the boot
+/// owner's lifeline with its `Child`, so its drop (at the adapter's exit, the
+/// SDK's runtime drops its tasks) ends the lifeline, and the boot owner stops
+/// the run and retires its leaf itself. A kill there can come before the
+/// retire and leave the leaf allocating: no later adapter can prove that
+/// run's end. The stop's escalation (`reap_boot`) still kills. Once the
+/// adapter has let go, only the boot owner's own bounds (`RETIRE_DEADLINE`)
+/// and the supervisor's group kill (Compose's) end it; while it lives, a later
+/// start of its key is refused and names it. macOS has no leaf: at the
+/// lifeline's end the boot owner kills its VMM and leaves.
+pub(super) const BOOT_KILL_ON_DROP: bool = false;
+
 enum Phase {
     Starting,
     Ready(Arc<Supervisor>),
@@ -40,12 +52,12 @@ enum Phase {
 pub(super) type Completion = Option<Result<(), &'static str>>;
 
 /// The loss signal of one folder lease, as the process watches it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 trait Liveness: Send + Sync {
     fn live(&self) -> bool;
     fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 impl Liveness for proxy::Lease {
     fn live(&self) -> bool {
         proxy::Lease::live(self)
@@ -61,13 +73,13 @@ pub(crate) struct Process {
     /// Every folder lease of the run, in plan order. Weak: a lease and its
     /// end proof live with the proxy's owner and do not outlive its drain;
     /// a dropped lease reads as lost.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     folders: std::sync::OnceLock<Vec<std::sync::Weak<dyn Liveness>>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     exact_owner: std::sync::OnceLock<std::sync::Weak<crate::sealed::exact_file::Owner>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     exact_ordered: std::sync::atomic::AtomicBool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     exact_failure: std::sync::OnceLock<watch::Receiver<bool>>,
     #[cfg(test)]
     pub(super) staging_gate: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -141,6 +153,24 @@ impl Waiter {
     }
 }
 
+/// macOS (R8, C2): no jail and no drain witness. The lanes end in order
+/// only after the boot owner's END frame (`exact_file::end`): it writes it
+/// after the VMM's reap, or for a refusal before any VMM, and only when
+/// the VMM did not shut the lanes. Any other end is a provider loss, as on
+/// Linux. A stop revokes at once (`false`), as the VM on Linux.
+#[cfg(sealed_hvf)]
+impl Waiter {
+    pub(super) fn order_exact(
+        &self,
+        owner: &crate::sealed::exact_file::Owner,
+        _scratch: &Path,
+        _run: &SealRun,
+    ) -> Result<bool, SandboxError> {
+        owner.end_on_frame().map_err(boot_error)?;
+        Ok(false)
+    }
+}
+
 impl Process {
     pub(super) fn new() -> (Arc<Self>, Waiter) {
         let (stop, receiver) = watch::channel(false);
@@ -151,11 +181,11 @@ impl Process {
                 start_hint: std::sync::atomic::AtomicU8::new(
                     crate::sealed::start_failure::StartCode::Unclassified as u8,
                 ),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 exact_owner: Default::default(),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 exact_ordered: Default::default(),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 exact_failure: Default::default(),
                 #[cfg(test)]
                 staging_gate: Mutex::new(None),
@@ -163,7 +193,7 @@ impl Process {
                 ended_at: Default::default(),
                 phase: Mutex::new(Phase::Starting),
                 ending: Default::default(),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 folders: Default::default(),
                 external_stop: watch::channel(false).0,
                 lost_end: watch::channel(false).0,
@@ -183,7 +213,7 @@ impl Process {
 
     /// Every folder lease of the run: live while all are live (an orderly
     /// end included); lost at the first loss.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn watch_folders(&self, healths: &[Arc<proxy::Lease>]) -> Result<(), SandboxError> {
         let healths: Vec<Arc<dyn Liveness>> = healths
             .iter()
@@ -191,7 +221,7 @@ impl Process {
             .collect();
         self.watch_live(&healths)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     fn watch_live(&self, healths: &[Arc<dyn Liveness>]) -> Result<(), SandboxError> {
         if healths.is_empty() || !healths.iter().all(|h| h.live()) {
             return Err(closed());
@@ -215,7 +245,7 @@ impl Process {
         }
         Ok(())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     /// `ordered` (`Waiter::order_exact`): a jail run, whose stop revokes the
     /// owner only after the boot owner is reaped (the launcher's unmount
     /// receipt), never in `teardown`. Owner failure still revokes at once.
@@ -238,7 +268,7 @@ impl Process {
     /// (a revoke or the boot owner's drain proof never sets it). A folder
     /// proxy's health is not: it ends with the run.
     fn exact_failed(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if let Some(s) = self.exact_failure.get() {
             return *s.borrow();
         }
@@ -246,11 +276,11 @@ impl Process {
     }
     /// The exact owner has not failed and every folder lease is live.
     pub(super) fn provider_live(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if self.exact_failure.get().is_some_and(|s| *s.borrow()) {
             return false;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if let Some(folders) = self.folders.get() {
             return folders
                 .iter()
@@ -260,7 +290,7 @@ impl Process {
     }
     /// The first loss of any provider: the exact owner or one folder lease.
     pub(super) async fn provider_lost(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         {
             let exact = async {
                 match self.exact_failure.get() {
@@ -283,7 +313,7 @@ impl Process {
             };
             tokio::select! { () = exact => (), () = folders => () }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
         std::future::pending().await
     }
     #[cfg(target_os = "linux")]
@@ -405,7 +435,7 @@ impl Process {
     // not cancel the waiter about to receive the trusted, redacted reason.
     fn teardown(&self) {
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Closed;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", sealed_hvf))]
         if let Some(owner) = self.exact_owner.get().and_then(std::sync::Weak::upgrade)
             && (!self
                 .exact_ordered
@@ -426,7 +456,7 @@ pub(super) fn supervise_child(
     waiter: Waiter,
     mut grants: LaunchGrants,
     mut scratch: RemoveOnDrop,
-) -> (Option<tokio::process::ChildStdin>, StopAndReap) {
+) -> (Option<VmStdin>, StopAndReap) {
     let SpawnedVm {
         vm,
         mut child,
@@ -438,7 +468,7 @@ pub(super) fn supervise_child(
         .as_ref()
         .expect("sealed spawn owns a process controller");
     let shutdown = Arc::downgrade(process);
-    let stdin = child.stdin.take();
+    let stdin = child.take_stdin();
     let marker = marker.spawned();
     // On runtime shutdown or an ambiguous wait, retain on-disk state for reconciliation.
     // No live descriptors, leaked allocations or detached cleanup futures are needed.
@@ -486,7 +516,7 @@ pub(super) fn supervise_child(
             BOOT_STOP_GRACE,
             ordered,
             || {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 grants.invalidate();
             },
         )
@@ -534,8 +564,17 @@ pub(super) fn supervise_child(
                 return;
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (escalated, issuer_failed); // No Linux issuer or resource witness on this target.
+        // P48/P49 (macOS, no cgroup): drained only when the recorded proxy,
+        // boot owner and VMM are gone. A proxy that did not drain or a boot
+        // owner that was killed is no proof alone.
+        #[cfg(sealed_hvf)]
+        if let Some(code) = undrained(&staging, issuer_failed, escalated, HELPERS_GONE).await {
+            process.retain(grants);
+            finished.send_replace(Some(Err(code)));
+            return;
+        }
+        #[cfg(not(any(target_os = "linux", sealed_hvf)))]
+        let _ = (escalated, issuer_failed); // No sealed run on this target.
         drop(grants);
         if remove_entry(&staging).is_err() {
             finished.send_replace(Some(Err("sealed-stop/staging-retire")));
@@ -590,6 +629,7 @@ fn then_stopped(first: SandboxError, stage: &str) -> SandboxError {
         E::StateFolderRefused(s) => E::StateFolderRefused(t(s)),
         E::BoundaryUnavailable(s) => E::BoundaryUnavailable(t(s)),
         E::UnsupportedFilesystem(s) => E::UnsupportedFilesystem(t(s)),
+        E::PrivacyProtected(s) => E::PrivacyProtected(t(s)),
         E::ResourceLimit(s) => E::ResourceLimit(t(s)),
         E::SourceRejected(s) => E::SourceRejected(t(s)),
         E::BuildDirRefused(s) => E::BuildDirRefused(t(s)),
@@ -657,10 +697,75 @@ fn end_order(
         .map_or(Reaped::Lost, Reaped::Exited)
 }
 
+/// How long the macOS stop waits for the run's recorded helpers to be gone
+/// (a killed proxy's reap, an orphaned VMM's parent watch) before it keeps
+/// the claim.
+#[cfg(sealed_hvf)]
+const HELPERS_GONE: Duration = Duration::from_secs(5);
+
+/// macOS (P48, P49): `None` when the issuer drained and the folder proxy,
+/// boot owner and VMM recorded in `staging` are gone within `limit`,
+/// whatever the reap said; else the stop's code, and the claim stays. As on
+/// Linux, an issuer that did not drain keeps the claim even when the
+/// helpers are gone.
+#[cfg(sealed_hvf)]
+async fn undrained(
+    staging: &Path,
+    issuer_failed: bool,
+    escalated: bool,
+    limit: Duration,
+) -> Option<&'static str> {
+    if issuer_failed {
+        return Some("sealed-stop/issuer-drain");
+    }
+    let deadline = Instant::now() + limit;
+    loop {
+        let stage = staging.to_owned();
+        let gone = tokio::task::spawn_blocking(move || {
+            crate::worker_vm::mount_claims::ended::helpers_gone(&stage)
+        })
+        .await
+        .unwrap_or(false);
+        if gone {
+            return None;
+        }
+        if Instant::now() >= deadline {
+            return Some(if escalated {
+                "sealed-stop/vmm-witness-after-escalation"
+            } else {
+                "sealed-stop/vmm-witness"
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A boot owner's process, as the stop reaps it.
+pub(super) trait BootProcess {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send;
+    fn start_kill(&mut self) -> io::Result<()>;
+}
+impl BootProcess for tokio::process::Child {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send {
+        tokio::process::Child::wait(self)
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        tokio::process::Child::start_kill(self)
+    }
+}
+impl BootProcess for VmChild {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send {
+        VmChild::wait(self)
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        VmChild::start_kill(self)
+    }
+}
+
 /// `ordered`: `invalidate` runs only on escalation, after the kill; the
 /// caller's drain then ends each grant in order. Otherwise it runs at once.
 async fn reap_boot(
-    child: &mut tokio::process::Child,
+    child: &mut impl BootProcess,
     lifeline: Lifeline,
     exited: Option<io::Result<std::process::ExitStatus>>,
     grace: Duration,
@@ -690,6 +795,100 @@ async fn reap_boot(
         invalidate();
     }
     result
+}
+
+#[cfg(all(test, sealed_hvf))]
+mod mac_tests {
+    use super::*;
+    use crate::worker_vm::mount_claims::ended;
+    use std::os::unix::fs::DirBuilderExt;
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    fn new_stage() -> (tempfile::TempDir, PathBuf) {
+        let base = tempfile::tempdir().unwrap();
+        let stage = base.path().canonicalize().unwrap().join("stage");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stage)
+            .unwrap();
+        (base, stage)
+    }
+
+    /// H1 (P48, P49): a recorded VMM that still runs keeps the claim,
+    /// whatever the drain and the reap said; once it is gone the stop
+    /// releases it. One that ends within the bound is waited for.
+    #[tokio::test]
+    async fn a_recorded_vmm_that_runs_keeps_the_claim() {
+        let (_base, stage) = new_stage();
+        assert_eq!(undrained(&stage, false, false, SHORT).await, None);
+        let mut vmm = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        ended::Helper::expect(&stage, ended::VMM)
+            .unwrap()
+            .spawned(vmm.id());
+        for (issuer_failed, escalated, code) in [
+            (true, false, "sealed-stop/issuer-drain"),
+            (true, true, "sealed-stop/issuer-drain"),
+            (false, true, "sealed-stop/vmm-witness-after-escalation"),
+            (false, false, "sealed-stop/vmm-witness"),
+        ] {
+            assert_eq!(
+                undrained(&stage, issuer_failed, escalated, SHORT).await,
+                Some(code)
+            );
+        }
+        vmm.kill().unwrap();
+        vmm.wait().unwrap();
+        assert_eq!(undrained(&stage, false, true, SHORT).await, None);
+
+        let (_base, stage) = new_stage();
+        let mut vmm = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
+        ended::Helper::expect(&stage, ended::VMM)
+            .unwrap()
+            .spawned(vmm.id());
+        assert_eq!(
+            undrained(&stage, false, false, Duration::from_secs(20)).await,
+            None
+        );
+        vmm.wait().unwrap();
+    }
+
+    /// A live proxy keeps the claim; an issuer that did not drain keeps it
+    /// even when its proxy is gone (as on Linux); a helper recorded before
+    /// its spawn and never written proves nothing.
+    #[tokio::test]
+    async fn a_live_or_unrecorded_proxy_keeps_the_claim() {
+        let (_base, stage) = new_stage();
+        let mut proxy = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        ended::Helper::expect(&stage, ended::PROXY)
+            .unwrap()
+            .spawned(proxy.id());
+        assert_eq!(
+            undrained(&stage, false, false, SHORT).await,
+            Some("sealed-stop/vmm-witness")
+        );
+        proxy.kill().unwrap();
+        proxy.wait().unwrap();
+        assert_eq!(
+            undrained(&stage, true, false, SHORT).await,
+            Some("sealed-stop/issuer-drain")
+        );
+        assert_eq!(undrained(&stage, false, false, SHORT).await, None);
+        let _boot = ended::Helper::expect(&stage, ended::BOOT).unwrap();
+        assert_eq!(
+            undrained(&stage, false, false, SHORT).await,
+            Some("sealed-stop/vmm-witness")
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -739,6 +938,11 @@ mod tests {
     /// with its lifeline, `lane` on fd 0. Returns once the fake runs (its
     /// ready byte on fd 2), so no timed part counts its start.
     async fn boot(mode: &str, lane: Option<OwnedFd>) -> Fake {
+        boot_killed_on_drop(mode, lane, true).await
+    }
+
+    /// [`boot`] with the kill-on-drop setting of its `Child`.
+    async fn boot_killed_on_drop(mode: &str, lane: Option<OwnedFd>, kill: bool) -> Fake {
         use tokio::io::AsyncReadExt;
         let path = module_path!().split_once("::").unwrap().1;
         let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
@@ -755,7 +959,7 @@ mod tests {
             .stdin(lane.map_or_else(Stdio::null, Stdio::from))
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .kill_on_drop(kill);
         let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
         let mut child = cmd.spawn().unwrap();
         let mut stderr = child.stderr.take().unwrap();
@@ -810,8 +1014,9 @@ mod tests {
     /// The boot owner stand-in that `boot` starts. It writes its ready
     /// byte, then by mode: `ignores` the stop (exit 3 after a long time);
     /// `obeys` it (exit 0 at lifeline EOF); `retires <ms>` (exit 0 that long
-    /// after the EOF); `receipt` (after the EOF, one byte on fd 0: exit 0,
-    /// or 1 when the lane is gone).
+    /// after the EOF); `retired <ms>` (the same, and `D` on fd 2 before the
+    /// exit); `receipt` (after the EOF, one byte on fd 0: exit 0, or 1 when
+    /// the lane is gone).
     #[test]
     #[ignore = "child helper for boot()"]
     fn fake_boot() {
@@ -842,6 +1047,12 @@ mod tests {
                 eof();
                 std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
                 0
+            }
+            ("retired", ms) => {
+                eof();
+                std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                // SAFETY: fd 2 is this fake's stderr pipe; one byte.
+                i32::from(unsafe { libc::write(2, b"D".as_ptr().cast(), 1) } != 1)
             }
             ("receipt", _) => {
                 eof();
@@ -1025,6 +1236,41 @@ mod tests {
         }
     }
 
+    /// The adapter's exit (soak S4): its SDK's runtime drops the waiter
+    /// while the run is live. The boot owner sees its lifeline end and
+    /// retires its leaf; the drop never kills it before that.
+    #[test]
+    fn a_dropped_waiter_lets_the_boot_owner_retire_its_leaf() {
+        use std::io::Read;
+        for _ in 0..3 {
+            let waiters = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let Fake {
+                mut child,
+                life,
+                stderr,
+            } = waiters.block_on(boot_killed_on_drop("retired 300", None, BOOT_KILL_ON_DROP));
+            let mut said = std::fs::File::from(stderr.into_owned_fd().unwrap());
+            // The waiter of a live run, as `supervise_child` holds it.
+            waiters.spawn(async move {
+                let _life = life;
+                let _ = child.wait().await;
+            });
+            waiters.block_on(tokio::task::yield_now());
+            drop(waiters);
+            // Bounded: the fake's end closes the pipe.
+            let (text, read) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut all = Vec::new();
+                let _ = text.send(said.read_to_end(&mut all).map(|_| all));
+            });
+            let said = read.recv_timeout(HANG).expect("the fake hung").unwrap();
+            assert_eq!(said, b"D", "killed before its retire: {said:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_boot_owner_still_retiring_its_leaf_is_not_killed() {
         // The owner's exit path after a stop: lifeline EOF, then a retire that
@@ -1094,6 +1340,7 @@ mod tests {
             E::StateFolderRefused(x()),
             E::BoundaryUnavailable(x()),
             E::UnsupportedFilesystem(x()),
+            E::PrivacyProtected(x()),
             E::ResourceLimit(x()),
             E::SourceRejected(x()),
             E::BuildDirRefused(x()),

@@ -1,6 +1,9 @@
 //! Private endpoint for msb_krun 0.1.42 `net.unixstream(OwnedFd)`. The wire
 //! payload is Ethernet, not a virtio header. Only this connected fd crosses
 //! into the VMM; host sockets, admission decisions and the journal do not.
+//! On macOS the pair gets close-on-exec after `socketpair` (no `SOCK_CLOEXEC`
+//! there): the boot owner that makes it spawns only the VMM, with
+//! `POSIX_SPAWN_CLOEXEC_DEFAULT`, so no other program gets either end.
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -17,6 +20,7 @@ use crate::SharedState;
 const ETH_HEADER: usize = 14;
 const MAX_MTU: usize = 1500;
 const FRAME_TIME: Duration = Duration::from_secs(5);
+const FULL_QUEUE_RETRY: Duration = Duration::from_millis(1);
 
 struct Wake(Arc<SharedState>);
 impl AsRawFd for Wake {
@@ -27,7 +31,8 @@ impl AsRawFd for Wake {
 
 /// One owned relay future; dropping it closes its endpoint and both I/O
 /// directions. The caller must supervise it alongside the VM. EOF (including
-/// between frames), a partial frame timeout and loss of the queue are terminal.
+/// between frames) and a partial frame timeout are terminal; a full queue
+/// only delays the next read.
 #[must_use]
 pub struct PacketStream {
     stream: AsyncStream,
@@ -45,6 +50,8 @@ impl PacketStream {
             ));
         }
         let (parent, child) = UnixStream::pair()?;
+        #[cfg(target_os = "macos")]
+        widen_buffers(&parent);
         // Only the owner is async. The pinned VMM expects a blocking descriptor.
         parent.set_nonblocking(true)?;
         Ok((
@@ -109,7 +116,7 @@ impl PacketStream {
             loop {
                 // An idle NIC is healthy. Start the single deadline on its first byte.
                 rx.read_exact(&mut header[..1]).await?;
-                let frame = timeout(FRAME_TIME, async {
+                let mut frame = timeout(FRAME_TIME, async {
                     rx.read_exact(&mut header[1..]).await?;
                     let len = u32::from_be_bytes(header) as usize;
                     validate_len(len, max)?;
@@ -118,12 +125,15 @@ impl PacketStream {
                     Ok::<_, io::Error>(frame)
                 })
                 .await??;
-                let n = frame.len();
-                shared
-                    .tx_ring
-                    .push(frame)
-                    .map_err(|_| io::Error::other("sealed packet queue full"))?;
-                shared.add_tx_bytes(n);
+                shared.add_tx_bytes(frame.len());
+                // A full queue waits for the stack (backpressure to the
+                // guest), as `tap.rs` and the virtio backend do. The driver
+                // in `serve` drains it on its next tick.
+                while let Err(back) = shared.tx_ring.push(frame) {
+                    frame = back;
+                    shared.tx_wake.wake();
+                    tokio::time::sleep(FULL_QUEUE_RETRY).await;
+                }
                 shared.tx_wake.wake();
             }
         };
@@ -143,6 +153,35 @@ impl PacketStream {
             }
         };
         tokio::select! { result = receive => result, result = send => result }
+    }
+}
+
+/// macOS gives a unix stream 8 KiB buffers (Linux about 208 KiB): about five
+/// frames. Ask for 1 MiB each way on the owner's end, below the default
+/// `kern.ipc.maxsockbuf`, so a short stall of the VMM does not reach the
+/// frame deadline sooner than on Linux. Best effort, as msb_krun's own end.
+#[cfg(target_os = "macos")]
+fn widen_buffers(stream: &UnixStream) {
+    let size: libc::c_int = 1 << 20;
+    for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+        // SAFETY: a valid socket for the call; the value is one c_int and its
+        // size.
+        let rc = unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                (&raw const size).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            tracing::debug!(
+                option,
+                error = %io::Error::last_os_error(),
+                "sealed packet stream: buffer size not raised"
+            );
+        }
     }
 }
 
@@ -197,6 +236,93 @@ mod tests {
             io::ErrorKind::UnexpectedEof
         );
         assert_eq!(shared.tx_ring.pop(), Some(frame));
+    }
+
+    /// More frames than `tx_ring` holds, before the stack drains it: the
+    /// relay waits for space, as `tap.rs` and the virtio backend do.
+    #[tokio::test]
+    async fn full_queue_waits_instead_of_ending_the_relay() {
+        let (shared, mut peer, relay) = pair();
+        let task = tokio::spawn(relay.run());
+        let frames: Vec<Vec<u8>> = (0u8..5).map(|i| vec![i; 60]).collect();
+        for frame in &frames {
+            peer.write_all(&(frame.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            peer.write_all(frame).await.unwrap();
+        }
+        // The third frame is counted before its push: the relay holds it.
+        timeout(FRAME_TIME, async {
+            while shared.tx_bytes() < 3 * 60 && !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!task.is_finished(), "relay ended on a full queue");
+        assert_eq!(shared.tx_ring.len(), 2);
+        let mut got = Vec::new();
+        timeout(FRAME_TIME, async {
+            while got.len() < frames.len() {
+                match shared.tx_ring.pop() {
+                    Some(frame) => got.push(frame),
+                    None => tokio::time::sleep(Duration::from_millis(1)).await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, frames);
+        drop(peer);
+        assert_eq!(
+            timeout(FRAME_TIME, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    /// A guest burst past the queue size, through the whole sealed service
+    /// (stack driver included), keeps the relay alive.
+    #[tokio::test]
+    async fn sealed_service_survives_a_burst_past_the_queue() {
+        use crate::{NetworkConfig, SmoltcpNetwork};
+        let (seal, _journal) = crate::shared::test_seal();
+        let mut network = SmoltcpNetwork::new_sealed(NetworkConfig::default(), 0, seal).unwrap();
+        let (fd, service) = network.sealed_packet_pair().unwrap();
+        let stream = UnixStream::from(fd);
+        stream.set_nonblocking(true).unwrap();
+        let mut peer = AsyncStream::from_std(stream).unwrap();
+        let task = tokio::spawn(service);
+        // Frames of an unknown EtherType: the stack drops them, no reply.
+        let mut frame = vec![0xff; 6];
+        frame.extend(network.guest_mac());
+        frame.extend([0x88, 0xb5]);
+        frame.resize(60, 0);
+        let mut burst = Vec::new();
+        for _ in 0..4 * crate::shared::DEFAULT_QUEUE_CAPACITY {
+            burst.extend((frame.len() as u32).to_be_bytes());
+            burst.extend(&frame);
+        }
+        if let Err(e) = timeout(FRAME_TIME, peer.write_all(&burst)).await.unwrap() {
+            panic!("relay ended on a guest burst ({e}): {:?}", task.await);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished(), "relay ended on a guest burst");
+        drop(peer);
+        assert_eq!(
+            timeout(FRAME_TIME, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 
     #[tokio::test]

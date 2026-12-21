@@ -267,6 +267,16 @@ pub fn parse_bundle_resources(
         }
     }
 
+    // P43: macOS rounds a fractional request up to whole vCPUs, with a warning.
+    #[cfg(target_os = "macos")]
+    let requested_cpus = match doc.get("resources").and_then(|r| r.get("cpus")) {
+        Some(v) if v.as_u64().is_none() => v
+            .as_f64()
+            .and_then(crate::cli::worker_manifest::macos_cpus)
+            .unwrap_or(DEFAULT_BUNDLE_CPUS),
+        _ => read_u32(&doc, "cpus", DEFAULT_BUNDLE_CPUS),
+    };
+    #[cfg(not(target_os = "macos"))]
     let requested_cpus = read_u32(&doc, "cpus", DEFAULT_BUNDLE_CPUS);
     let requested_memory = read_u32(&doc, "memory", DEFAULT_BUNDLE_MEMORY_MB);
 
@@ -445,6 +455,23 @@ mod tests {
         assert_eq!(res.memory_mb, DEFAULT_BUNDLE_MEMORY_MB);
         assert!(res.clamped_cpus.is_none());
         assert!(res.clamped_memory_mb.is_none());
+    }
+
+    /// P43: macOS rounds a fractional request up; Linux keeps the default.
+    #[test]
+    fn parse_bundle_resources_rounds_fractional_cpus_on_macos() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_manifest(
+            tmp.path(),
+            "name: foo\nresources:\n  cpus: 1.5\nscripts:\n  start: x\n",
+        );
+        let res = parse_bundle_resources(tmp.path(), ResourceCaps::default()).unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            2
+        } else {
+            DEFAULT_BUNDLE_CPUS
+        };
+        assert_eq!(res.cpus, expected);
     }
 
     #[test]

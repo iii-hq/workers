@@ -19,7 +19,7 @@ const BUNDLE: &[u8] =
 
 #[test]
 fn admission_invariant_snapshot_reads_the_selected_directory() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp_dir();
     let (src, run) = dirs(tmp.path());
     let src = src.canonicalize().unwrap();
     fs::write(src.join("marker"), b"selected").unwrap();
@@ -44,7 +44,7 @@ fn fixture_pin(src: &Path, manager: &Path) -> crate::sealed::mounts::PinnedSourc
 #[test]
 fn compose_package_snapshot_is_leaf_only_and_keeps_its_object() {
     use crate::sealed::mounts::ProjectMountRoot;
-    let t = tempfile::tempdir().unwrap();
+    let t = tmp_dir();
     let tmp = t.path().canonicalize().unwrap();
     let project = tmp.join("project");
     let manager = tmp.join("manager");
@@ -84,7 +84,7 @@ fn compose_package_snapshot_is_leaf_only_and_keeps_its_object() {
 #[test]
 fn snapshot_rejects_reserved_directory_identity_from_a_non_selected_root() {
     use crate::sealed::mounts::ProjectMountRoot;
-    let t = tempfile::tempdir().unwrap();
+    let t = tmp_dir();
     let tmp = t.path().canonicalize().unwrap();
     let a = tmp.join("a");
     let b = tmp.join("b");
@@ -253,7 +253,7 @@ fn exercise_source_copy(w: &Workload, root: &Path) {
 
 #[tokio::test]
 async fn local_build_keeps_current_source_private_and_the_installed_lower_intact() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp_dir();
     let t = tmp.path();
     let (src, run) = dirs(t);
     fs::write(src.join("iii.worker.yaml"), MANIFEST).unwrap();
@@ -323,7 +323,7 @@ async fn local_build_keeps_current_source_private_and_the_installed_lower_intact
 
 #[tokio::test]
 async fn built_binary_materializes_only_the_verified_image_for_jail() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp_dir();
     let t = tmp.path();
     let (src, run) = dirs(t);
     fs::write(src.join("tool"), b"benign package fixture").unwrap();
@@ -366,7 +366,7 @@ async fn built_binary_materializes_only_the_verified_image_for_jail() {
 /// in a one-id jail and stays refused.
 #[tokio::test]
 async fn a_jail_lowers_a_build_owned_by_the_adapter_and_refuses_another_owner() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp_dir();
     let t = tmp.path();
     let (src, run) = dirs(t);
     fs::write(src.join("tool"), b"benign package fixture").unwrap();
@@ -433,7 +433,7 @@ async fn a_jail_lowers_a_build_owned_by_the_adapter_and_refuses_another_owner() 
 
 #[tokio::test]
 async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_files() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp_dir();
     let t = tmp.path();
     let (src, run) = dirs(t);
     let (artifact, build) = image(t, &[("workspace/iii.worker.yaml", BUNDLE, 0o644)]);
@@ -658,8 +658,18 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
 fn private_tmp() -> tempfile::TempDir {
     tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in(tmp_root())
         .unwrap()
+}
+
+/// The temp folder without links on its path: the staging walk refuses a
+/// link, and macOS keeps `TMPDIR` under `/var`, a link to `/private/var`.
+fn tmp_root() -> PathBuf {
+    std::env::temp_dir().canonicalize().unwrap()
+}
+
+fn tmp_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in(tmp_root()).unwrap()
 }
 
 /// A warm local cache of `reference` under `home`, as the provisioner leaves it.
@@ -677,6 +687,7 @@ fn warm_cache(home: &Path, reference: &str) {
     fs::rename(file, cache.join(format!("{slug}.erofs"))).unwrap();
 }
 
+#[cfg(target_os = "linux")]
 fn tree(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![PathBuf::new()];
@@ -698,7 +709,8 @@ fn tree(root: &Path) -> Vec<String> {
 
 // A base image may hold only busybox, whose tar has no --exclude. The sealed
 // copy passes none: the snapshot already left those names out. Each tool
-// set's tar refuses --exclude, the host's too.
+// set's tar refuses --exclude, the host's too. Linux: the guest tool sets.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_sealed_local_worker_copies_in_with_busybox() {
     let reference = "docker.io/library/fixture:local";
@@ -857,7 +869,7 @@ fn a_local_snapshot_leaves_out_what_the_copy_excluded() {
     use crate::cli::local_worker::{BUILD_COPIES, left_out};
     use crate::cli::source_watcher::ROOT_IGNORED_DIR_NAMES;
     for built in [true, false] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmp_dir();
         let (src, run) = dirs(tmp.path());
         for (name, at) in left_out(&[]).flat_map(|n| [(n, ""), (n, "deep/")]) {
             fs::create_dir_all(src.join(format!("{at}{name}"))).unwrap();

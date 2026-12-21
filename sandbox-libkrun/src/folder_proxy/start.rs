@@ -52,7 +52,12 @@ fn receive_fds(control: &UnixStream) -> io::Result<(u8, Vec<OwnedFd>)> {
         msg.msg_iovlen = 1;
         msg.msg_control = space.as_mut_ptr().cast();
         msg.msg_controllen = SPACE as _;
+        // macOS has no MSG_CMSG_CLOEXEC: each fd is marked below. The proxy
+        // spawns nothing, so no exec can inherit one in between.
+        #[cfg(target_os = "linux")]
         let n = libc::recvmsg(control.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
+        #[cfg(target_os = "macos")]
+        let n = libc::recvmsg(control.as_raw_fd(), &mut msg, 0);
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -70,6 +75,13 @@ fn receive_fds(control: &UnixStream) -> io::Result<(u8, Vec<OwnedFd>)> {
         }
         (n, msg.msg_flags)
     };
+    #[cfg(target_os = "macos")]
+    for fd in &fds {
+        // SAFETY: F_SETFD on a descriptor this process owns.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
     if flags & libc::MSG_CTRUNC != 0 {
         return Err(invalid("truncated descriptors"));
     }
@@ -120,7 +132,9 @@ pub(super) fn check_roots(
 }
 
 /// The soft descriptor limit raised to the hard one: the host is the
-/// limit; past it an op fails with EMFILE.
+/// limit; past it an op fails with EMFILE. macOS refuses a soft limit over
+/// `kern.maxfilesperproc` (EINVAL), so it is that when the hard one is
+/// higher (often `RLIM_INFINITY`).
 pub(super) fn raise_nofile() -> io::Result<()> {
     let mut lim = libc::rlimit {
         rlim_cur: 0,
@@ -131,10 +145,105 @@ pub(super) fn raise_nofile() -> io::Result<()> {
         if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) != 0 {
             return Err(io::Error::last_os_error());
         }
-        lim.rlim_cur = lim.rlim_max;
+        #[cfg(target_os = "linux")]
+        {
+            lim.rlim_cur = lim.rlim_max;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            lim.rlim_cur = lim.rlim_max.min(max_files_per_process()?);
+        }
         if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
             return Err(io::Error::last_os_error());
         }
     }
     Ok(())
+}
+
+/// macOS `kern.maxfilesperproc`: the highest soft `RLIMIT_NOFILE`.
+#[cfg(target_os = "macos")]
+fn max_files_per_process() -> io::Result<libc::rlim_t> {
+    let mut max: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>();
+    // SAFETY: a C name and an int-sized output with its length.
+    if unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut max).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    libc::rlim_t::try_from(max).map_err(|_| invalid("kern.maxfilesperproc"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+
+    /// One `ROOTS_BYTE` message with `fds`, as the manager sends it.
+    fn send(socket: &UnixStream, fds: &[RawFd]) {
+        let mut byte = [ROOTS_BYTE];
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr().cast(),
+            iov_len: 1,
+        };
+        let len = size_of_val(fds);
+        let mut space = vec![0usize; SPACE.div_ceil(size_of::<usize>())];
+        // SAFETY: a zeroed msghdr is valid; every pointer outlives sendmsg.
+        unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = space.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(len as _) as _;
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(len as _) as _;
+            std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(c).cast(), fds.len());
+            assert_eq!(libc::sendmsg(socket.as_raw_fd(), &msg, 0), 1);
+        }
+    }
+
+    #[test]
+    fn roots_arrive_in_full_batches_and_close_on_exec() {
+        let d = tempfile::tempdir().unwrap();
+        let roots: Vec<std::fs::File> = (0..(FDS_PER_MESSAGE + 3))
+            .map(|_| std::fs::File::open(d.path()).unwrap())
+            .collect();
+        let (ours, proxy) = UnixStream::pair().unwrap();
+        let sender = std::thread::spawn(move || {
+            for batch in roots.chunks(FDS_PER_MESSAGE) {
+                let fds: Vec<RawFd> = batch.iter().map(AsRawFd::as_raw_fd).collect();
+                send(&ours, &fds);
+            }
+            ours
+        });
+        let got = receive_roots(&proxy, FDS_PER_MESSAGE + 3).unwrap();
+        drop(sender.join().unwrap());
+        assert_eq!(got.len(), FDS_PER_MESSAGE + 3);
+        for fd in &got {
+            // SAFETY: F_GETFD on a descriptor we own.
+            let flags = unsafe { libc::fcntl(fd.as_fd().as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+        }
+    }
+
+    #[test]
+    fn the_soft_descriptor_limit_rises() {
+        raise_nofile().unwrap();
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes one rlimit we own.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) }, 0);
+        assert!(lim.rlim_cur >= 1024, "{}", lim.rlim_cur);
+    }
 }

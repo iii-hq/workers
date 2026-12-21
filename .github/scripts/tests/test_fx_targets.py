@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -202,6 +203,19 @@ def test_the_jail_runs_its_workers_when_they_or_the_adapter_changed() -> None:
     assert plan(["orders/src/index.ts"])["jail"] == []
     assert plan(["sandbox-libkrun/src/main.rs"]) == {"targets": [], "relink": [], "jail": ["state"]}
     assert plan(["sandbox-libkrun/README.md", "sandbox-libkrun/CHANGELOG.md"])["jail"] == []
+
+
+def test_a_change_to_a_script_of_the_jail_job_runs_the_jail() -> None:
+    assert plan([".github/scripts/door_ci.sh"]) == {"targets": [], "relink": [], "jail": ["state"]}
+
+
+def test_each_repo_script_of_the_fx_check_workflow_triggers_a_check() -> None:
+    text = (SCRIPTS.parents[1] / ".github/workflows/_fx-check.yml").read_text()
+    # fx_publish.py runs from the tooling checkout of the run (publication only).
+    run = {m.group(1) for m in re.finditer(r"(?<!run-tooling/)(?:\.\./)?(\.github/scripts/[\w.-]+)", text)}
+    run.discard(".github/scripts/fx_publish.py")
+    assert run, "no script found in _fx-check.yml"
+    assert run <= set(fx_targets.CHECK_FILES) | set(fx_targets.JAIL_FILES)
 
 
 def test_the_jail_skips_a_worker_that_is_not_typed() -> None:

@@ -174,6 +174,43 @@ impl FolderRoot {
         Err(unknown())
     }
 
+    /// macOS (R8, C2): [`Self::of`] with `O_SEARCH` (no `O_PATH` there),
+    /// else a plain directory open; every step `O_NOFOLLOW`.
+    #[cfg(target_os = "macos")]
+    pub(in crate::worker_vm) fn of(pin: &File) -> Result<Self, SandboxError> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let up = |dir: &File, name: &std::ffi::CStr| {
+            let open = |flags| {
+                // SAFETY: a live directory fd and a C string.
+                let fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        flags | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                // SAFETY: openat gave us this fresh descriptor.
+                (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
+            };
+            open(libc::O_SEARCH)
+                .or_else(|| open(libc::O_RDONLY))
+                .ok_or_else(unknown)
+        };
+        let mut here = up(pin, c".")?;
+        let mut chain = vec![identity(here.as_fd())?];
+        while chain.len() <= LEVELS {
+            let parent = up(&here, c"..")?;
+            let id = identity(parent.as_fd())?;
+            if chain.last() == Some(&id) {
+                chain.reverse();
+                return Ok(Self { chain });
+            }
+            chain.push(id);
+            here = parent;
+        }
+        Err(unknown())
+    }
+
     /// The chain of the directory at `path`, opened with no read access
     /// (never a blocking FIFO open); `None` if it cannot be read.
     #[cfg(target_os = "linux")]
@@ -305,9 +342,21 @@ fn identity(fd: BorrowedFd<'_>) -> Result<Id, SandboxError> {
     })
 }
 
+/// macOS: `fstat` and the volume's `f_fsid` (`platform::mount_id`); a user
+/// cannot make a bind view there. `dev` as std's `MetadataExt::dev` gives it.
+#[cfg(target_os = "macos")]
+fn identity(fd: BorrowedFd<'_>) -> Result<Id, SandboxError> {
+    let st = nix::sys::stat::fstat(fd).map_err(|_| unknown())?;
+    Ok(Id {
+        dev: st.st_dev as u64,
+        ino: st.st_ino,
+        mount: crate::sealed::platform::mount_id(fd).map_err(|_| unknown())?,
+    })
+}
+
 // Device numbers alone do not distinguish bind views. Keep ordinary build authorization on
 // these hosts, but do not turn missing mount-view evidence into a positive reservation.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn identity(_: BorrowedFd<'_>) -> Result<Id, SandboxError> {
     Err(refused(
         "sealed write overlap proof requires Linux mount-view identity",
@@ -460,7 +509,7 @@ impl Witness {
 
     /// Rev 3.4: a host-admitted exact file, compared and audited by the host
     /// rules.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn host_leaf(path: &Path, pin: &PinnedMount) -> Result<Self, SandboxError> {
         let mut w = Self::pinned(path, pin)?;
         w.host = true;
@@ -524,6 +573,13 @@ impl Witness {
                 ));
             }
         }
+        // macOS: a local APFS volume only (no folder hard links there).
+        #[cfg(target_os = "macos")]
+        if !matches!(crate::sealed::platform::fs_refusal(fd.as_fd()), Ok(None)) {
+            return Err(refused(
+                "writable overlap index requires a supported local filesystem",
+            ));
+        }
         audit(
             &fd,
             *self.chain.last().ok_or_else(unknown)?,
@@ -550,7 +606,7 @@ impl Witness {
     }
 
     /// Rev 3.4: the control (the adapter base) against a host-admitted leaf.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     pub(super) fn exclude_host_leaf(&self, leaf: &Self) -> Result<(), SandboxError> {
         self.host_rule(leaf, false)
     }
@@ -751,7 +807,7 @@ mod trust_tests {
 
     /// Review L4: the control witness names the folder that was proven and
     /// locked, not one a path resolves to later.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_state_witness_must_end_at_the_proven_folder() {
         use super::Witness;

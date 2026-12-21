@@ -116,6 +116,11 @@ impl SandboxErrorCode {
     pub fn retryable(&self) -> bool {
         matches!(self, Self::S102 | Self::S218 | Self::S506)
     }
+
+    /// The `docs_url` of an error with this code.
+    pub fn docs_url(&self) -> String {
+        format!("{DOCS_BASE}{}", self.as_str())
+    }
 }
 
 #[derive(Debug, Error, Clone)]
@@ -176,6 +181,12 @@ pub enum SandboxError {
     /// system does, so it has its own `fix_note`.
     #[error("boundary unavailable: {0}")]
     UnsupportedFilesystem(String),
+
+    /// S305 too (R8, macOS): a grant is in a folder that macOS privacy
+    /// (TCC) keeps from this adapter (`sealed::platform::privacy_refusal`).
+    /// Found before use, without a prompt; never a retry, never unsealed.
+    #[error("boundary unavailable: {0}")]
+    PrivacyProtected(String),
 
     #[error("resource limit exceeded: {0}")]
     ResourceLimit(String),
@@ -323,7 +334,9 @@ impl SandboxError {
             Self::FsChannelAborted(_) => SandboxErrorCode::S218,
             Self::FsUnsupported => SandboxErrorCode::S219,
             Self::BootFailed(_) | Self::StateFolderRefused(_) => SandboxErrorCode::S300,
-            Self::BoundaryUnavailable(_) | Self::UnsupportedFilesystem(_) => SandboxErrorCode::S305,
+            Self::BoundaryUnavailable(_)
+            | Self::UnsupportedFilesystem(_)
+            | Self::PrivacyProtected(_) => SandboxErrorCode::S305,
             Self::ResourceLimit(_) => SandboxErrorCode::S400,
             Self::SourceRejected(_) => SandboxErrorCode::S501,
             Self::StateBusy { .. } => SandboxErrorCode::S502,
@@ -370,7 +383,7 @@ impl SandboxError {
             "type": code.error_type(),
             "code": code.as_str(),
             "message": self.to_string(),
-            "docs_url": format!("{}{}", DOCS_BASE, code.as_str()),
+            "docs_url": code.docs_url(),
             "retryable": code.retryable(),
             // Magical-moment field (D4). When non-null, contains a JSON
             // payload the caller can resubmit verbatim as the next call.
@@ -461,6 +474,21 @@ impl SandboxError {
                      seal_unavailable says when it is needed and why",
                 ),
             ),
+            // R8 (owner decision Q4): on macOS only a local APFS volume.
+            #[cfg(target_os = "macos")]
+            Self::UnsupportedFilesystem(_) => (
+                None,
+                Some(
+                    "operator action required: a sealed grant needs a local APFS volume \
+                     (case-sensitive or not). Move the granted folder or file to one (the \
+                     startup disk, or a local APFS disk image), then start again. The grant \
+                     must stay under the project root (Compose's directory), or a host root \
+                     when no project root is set. The adapter refuses HFS+, exFAT, FAT32/msdos, \
+                     SMB, NFS, AFP, WebDAV and FUSE (macFUSE, FUSE-T) for every grant, \
+                     read-only too; the project folder and unsealed workers are not checked",
+                ),
+            ),
+            #[cfg(not(target_os = "macos"))]
             Self::UnsupportedFilesystem(_) => (
                 None,
                 Some(
@@ -472,6 +500,16 @@ impl SandboxError {
                      refuses vfat/msdos, exfat, cifs, smb, smb2, ntfs, ntfs3 and FUSE for every \
                      grant, read-only too, and overlayfs for a writable exact file. Another \
                      boundary, /dev/kvm or the root step does not change this",
+                ),
+            ),
+            Self::PrivacyProtected(_) => (
+                None,
+                Some(
+                    "operator action required: macOS privacy settings (TCC) keep the adapter out \
+                     of the granted folder. Give Full Disk Access to the app that runs Compose \
+                     (System Settings > Privacy & Security > Full Disk Access), or move the \
+                     folder out of Desktop, Documents, Downloads, iCloud Drive or a removable \
+                     volume, then start again",
                 ),
             ),
             // S502/S503 carry the live VM so Compose can stop that instance
@@ -866,8 +904,28 @@ mod tests {
         assert!(!note.contains("iii-sealed-vmm"), "{note}");
     }
 
+    /// R8 (Q4): on macOS the remedy is a local APFS volume.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s305_for_a_grant_off_local_apfs_names_its_own_remedy() {
+        let text = "folder grant at guest path /data/in: a sealed grant needs a local APFS \
+                    volume (this one is exfat)";
+        let fs = SandboxError::UnsupportedFilesystem(text.into()).to_payload();
+        assert_eq!(fs["code"], "S305");
+        assert_eq!(fs["message"], format!("boundary unavailable: {text}"));
+        let note = fs["fix_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("operator action required: a sealed grant needs a local APFS volume"),
+            "{note}"
+        );
+        for name in ["HFS+", "exFAT", "FAT32", "SMB", "NFS", "FUSE"] {
+            assert!(note.contains(name), "{name}: {note}");
+        }
+    }
+
     /// F18 (smoke case 82): an unstable file system is S305 with the same
     /// type and text as any S305, but its own remedy.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn s305_for_an_unstable_file_system_names_its_own_remedy() {
         let text = "folder grant at guest path /data/in: filesystem exfat is not supported \
@@ -964,6 +1022,7 @@ mod tests {
             (SandboxError::StateFolderRefused("x".into()), "S300"),
             (SandboxError::BoundaryUnavailable("x".into()), "S305"),
             (SandboxError::UnsupportedFilesystem("x".into()), "S305"),
+            (SandboxError::PrivacyProtected("x".into()), "S305"),
             (SandboxError::ResourceLimit("x".into()), "S400"),
         ];
         for (err, expected) in cases {

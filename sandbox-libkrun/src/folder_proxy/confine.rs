@@ -10,6 +10,7 @@
 //! Without Landlock ABI 3 the proxy runs on the filter and its `openat2`
 //! rules alone (one line on stderr). The filter allows no new process, no
 //! socket, no exec and no executable memory; any other call fails with EPERM.
+use crate::sealed::landlock_abi::{RulesetAttr, ruleset};
 use libc::*;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -132,41 +133,10 @@ const READ_DIR: u64 = 1 << 3;
 /// WRITE_FILE, REMOVE_DIR, REMOVE_FILE, MAKE_DIR, MAKE_REG, REFER, TRUNCATE.
 const WRITES: u64 = (1 << 1) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 13) | (1 << 14);
 
-#[repr(C)]
-struct RulesetAttr {
-    handled_access_fs: u64,
-    handled_access_net: u64,
-    scoped: u64,
-}
 #[repr(C, packed)]
 struct PathBeneath {
     allowed_access: u64,
     parent_fd: i32,
-}
-
-/// The highest Landlock ABI whose rights this code knows. A newer kernel
-/// gets the rights of this one: never a guessed right.
-const KNOWN_ABI: u32 = 8;
-
-/// Every right Landlock ABI `abi` (>= 3, at most `KNOWN_ABI`) handles, and
-/// the attribute size.
-fn ruleset(abi: u32) -> (RulesetAttr, usize) {
-    let abi = abi.min(KNOWN_ABI);
-    let fs_rights = match abi {
-        3 | 4 => 15,
-        _ => 16,
-    };
-    let attr = RulesetAttr {
-        handled_access_fs: (1 << fs_rights) - 1,
-        handled_access_net: if abi >= 4 { 3 } else { 0 },
-        scoped: if abi >= 6 { 3 } else { 0 },
-    };
-    let size = match abi {
-        3 => 8,
-        4 | 5 => 16,
-        _ => size_of::<RulesetAttr>(),
-    };
-    (attr, size)
 }
 
 fn version() -> Result<u32, i32> {
@@ -274,11 +244,12 @@ pub(super) fn seccomp() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sealed::landlock_abi::KNOWN_ABI;
 
     #[test]
     fn a_newer_landlock_abi_gets_only_the_known_rights() {
         let (known, known_size) = ruleset(KNOWN_ABI);
-        assert_eq!(known.handled_access_fs, (1 << 16) - 1);
+        assert_eq!(known.handled_access_fs, (1 << 17) - 1);
         for abi in [KNOWN_ABI + 1, 40] {
             let (attr, size) = ruleset(abi);
             assert_eq!(attr.handled_access_fs, known.handled_access_fs);
@@ -287,5 +258,19 @@ mod tests {
             assert_eq!(size, known_size);
         }
         assert_eq!(ruleset(3).0.handled_access_fs, (1 << 15) - 1);
+    }
+
+    /// LANDLOCK_ACCESS_FS_RESOLVE_UNIX (bit 16, ABI 9): the jail view in this
+    /// binary handles it, so the proxy must too.
+    #[test]
+    fn abi_9_handles_resolve_unix() {
+        const RESOLVE_UNIX: u64 = 1 << 16;
+        for abi in [9, 10, u32::MAX] {
+            assert_ne!(
+                ruleset(abi).0.handled_access_fs & RESOLVE_UNIX,
+                0,
+                "ABI {abi}"
+            );
+        }
     }
 }

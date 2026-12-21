@@ -6,7 +6,7 @@
 
 use std::io;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", sealed_hvf, test))]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::BootPlan;
@@ -65,7 +65,7 @@ impl BootPlan {
         Ok(frame)
     }
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", sealed_hvf, test))]
     pub(crate) async fn read_frame(mut input: impl AsyncRead + Unpin) -> io::Result<Self> {
         let len = input.read_u32().await?;
         if len < 5 {

@@ -92,6 +92,8 @@ CHECK_FILES = (
     ".github/scripts/fx_targets.py",
     ".github/scripts/fx_check.py",
 )
+# A change to one of these files changes how the jail check runs (only the jail job runs them).
+JAIL_FILES = (".github/scripts/door_ci.sh",)
 # The sandbox adapter that the checks build from this repository.
 ADAPTER = "sandbox-libkrun"
 # The workers whose check also runs in a jail: the jail must give the bytes of the VM.
@@ -232,7 +234,8 @@ def plan(changed: set[str], added: set[str], head: Tree, base: Tree) -> dict[str
     check_changed = bool(changed & set(CHECK_FILES))
     relink = [folder for folder in typed if folder not in targets and (check_changed or head.calls(folder) & called)]
     adapter = any(under(path, ADAPTER) is not None and not path.endswith(".md") for path in changed)
-    jail = [folder for folder in JAIL_WORKERS if folder in typed and (folder in targets or adapter)]
+    jail_changed = adapter or bool(changed & set(JAIL_FILES))
+    jail = [folder for folder in JAIL_WORKERS if folder in typed and (folder in targets or jail_changed)]
     return {"targets": targets, "relink": relink, "jail": jail}
 
 

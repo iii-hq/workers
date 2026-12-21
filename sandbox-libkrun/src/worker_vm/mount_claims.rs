@@ -26,14 +26,14 @@ pub(super) use index::FOREIGN_FS;
 pub(super) use index::FolderRoot;
 use index::{RootSet, Witness};
 use ledger::Record;
-pub(super) use ledger::{Marker, launch_key, wait_build_child};
+pub(super) use ledger::{Marker, launch_key, spawn_build_child, wait_build_child};
 
 pub(super) enum ReservationPins<'a> {
     Direct(&'a PinnedMountSet),
     #[cfg(target_os = "linux")]
     Eligible(&'a crate::sealed::mounts::mediated::EligibleFiles),
     /// Rev 3.4: exact files admitted by the host folder rules.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     Host(&'a crate::sealed::mounts::mediated::EligibleFiles),
 }
 impl ReservationPins<'_> {
@@ -41,7 +41,9 @@ impl ReservationPins<'_> {
         match self {
             Self::Direct(p) => p.mounts(),
             #[cfg(target_os = "linux")]
-            Self::Eligible(e) | Self::Host(e) => e.pins().mounts(),
+            Self::Eligible(e) => e.pins().mounts(),
+            #[cfg(any(target_os = "linux", sealed_hvf))]
+            Self::Host(e) => e.pins().mounts(),
         }
     }
 }
@@ -95,7 +97,7 @@ fn live_overlap(other: &str) -> SandboxError {
 }
 /// Rev 3.6: the ledger holds each live writable folder by its root chain.
 /// A folder whose chain cannot be read is refused, with no path.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(super) fn writable_root(pin: &File) -> Result<FolderRoot, SandboxError> {
     FolderRoot::of(pin).map_err(|_| {
         SandboxError::SourceRejected(
@@ -428,13 +430,13 @@ impl SealedWriteReservation<'_> {
     /// Consume, rather than look up, the slot and its write-generation evidence.
     pub(super) fn spawn_sealed(
         &self,
-        cmd: Command,
+        cmd: impl Into<Launch>,
         process: Arc<sealed_start::Process>,
     ) -> Result<SpawnedVm, SandboxError> {
         let Self { pending, marker } = self;
         pending.owner.spawn_instance(
             &pending.key,
-            cmd,
+            cmd.into(),
             Some(pending.start),
             Some(marker),
             Some(process),
@@ -654,6 +656,8 @@ impl WorkerVms {
         }
         // Smoke case 47: a claim whose run ended with its adapter is released.
         let kept = ended::reclaim(&self.base, &mut released)?;
+        // R7 soak S1: so is the record of a build whose adapter is gone.
+        let writers = ledger::reclaim_writers(&self.base)?;
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
             return Err(ledger::full("sealed generations with a write claim"));
@@ -688,7 +692,7 @@ impl WorkerVms {
                 return Err(refused("noncanonical writable label"));
             }
             let scope = match &mounts {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", sealed_hvf))]
                 ReservationPins::Host(_) => Witness::host_leaf(path, pin)?,
                 #[cfg(target_os = "linux")]
                 ReservationPins::Eligible(_) => Witness::placement_leaf(path, pin)?,
@@ -698,7 +702,7 @@ impl WorkerVms {
                 match &mounts {
                     #[cfg(target_os = "linux")]
                     ReservationPins::Eligible(_) => control.exclude_eligible_leaf(&scope)?,
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", sealed_hvf))]
                     ReservationPins::Host(_) => control.exclude_host_leaf(&scope)?,
                     ReservationPins::Direct(_) => control.exclude(&scope, false)?,
                 }
@@ -709,11 +713,17 @@ impl WorkerVms {
             batch.hold(scope);
         }
         let mine = RootSet::of(roots);
-        for record in records.into_iter().chain(ledger::writers(&self.base)?) {
+        let writers = writers.into_iter().map(|(record, why)| (record, Some(why)));
+        for (record, writer) in records.into_iter().map(|r| (r, None)).chain(writers) {
             if record.vm == vm {
-                return Err(refused(match kept.iter().find(|(_, id)| *id == vm) {
-                    Some((refusal, _)) => refusal,
-                    None => "state key already has a write generation",
+                // A writer's refusal names its record; a seal's, its claim.
+                const HELD: &str = "state key already has a write generation";
+                return Err(refused(&match &writer {
+                    Some(writer) => writer.refusal(HELD),
+                    None => match kept.iter().find(|(_, id)| *id == vm) {
+                        Some((refusal, _)) => refusal.clone(),
+                        None => HELD.into(),
+                    },
                 }));
             }
             if !writes && roots.is_empty() {
@@ -745,7 +755,12 @@ impl WorkerVms {
             if !writes {
                 continue;
             }
-            for w in record.scopes()? {
+            // R7 soak S1: a writer's refusal names its record.
+            let scopes = record.scopes().map_err(|e| match &writer {
+                Some(writer) => refused(&writer.refusal("unproved writer footprint")),
+                None => e,
+            })?;
+            for w in scopes {
                 batch.compare(&w, false)?;
                 batch.audit(self, &w)?;
             }

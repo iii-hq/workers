@@ -15,18 +15,27 @@ pub(crate) mod cgroup;
 pub(crate) mod control;
 #[cfg(target_os = "linux")]
 pub(crate) mod door;
-#[cfg(target_os = "linux")]
+// R8 (C2): on macOS the callers land with the VMM (B1) and the sealed
+// start (D); G3 removes the `allow`.
+#[cfg(any(target_os = "linux", sealed_hvf))]
+#[cfg_attr(sealed_hvf, allow(dead_code))]
 pub(crate) mod exact_file;
 pub(crate) mod handoff;
 #[cfg(target_os = "linux")]
 pub(crate) mod inherited;
+#[cfg(target_os = "linux")]
+pub(crate) mod landlock_abi;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod limits;
 pub(crate) mod manifest;
 pub(crate) mod mounts;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod output;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod platform;
 #[cfg(target_os = "linux")]
 pub(crate) mod root_step;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", sealed_hvf))]
 pub(crate) mod runtime;
 pub(crate) mod staging;
 #[cfg(target_os = "linux")]

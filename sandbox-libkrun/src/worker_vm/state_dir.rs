@@ -481,6 +481,10 @@ pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File,
             ),
         ));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(why) = acl_fault(&dir) {
+        return Err(refused(&folder, &path, why));
+    }
     // Review M4: exactly 0700; only a lost group or other write is told.
     if m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
@@ -807,9 +811,10 @@ const VM_ENTRIES: &[(&str, Entry)] = &[
 ];
 
 /// Rev 3.6h: the entries of the state folder the adapter itself uses. The
-/// claim records in `SEALS` and the `.active-build-writer-<n>` records have
-/// variable names: made with O_EXCL, and read only when a regular 0600 file
-/// of this user with one name.
+/// claim records in `SEALS`, the `.active-build-writer-<n>` records and the
+/// `.active-build-owner-<n>` and `.active-build-child-<n>` records beside
+/// them have variable names: made with O_EXCL (or linked whole, R7 soak S1),
+/// and read only when a regular 0600 file of this user with one name.
 const STATE_ENTRIES: &[(&str, Entry)] = &[
     (super::mount_claims::SEALED_INSTANCES, Entry::Folder),
     (super::mount_claims::SEALS, Entry::Folder),
@@ -881,6 +886,27 @@ fn check_entry(
     }
     if !folder && st.st_nlink as u64 != 1 {
         return Err(bad(format!("has {} names (hard links)", st.st_nlink)));
+    }
+    // P17: the adapter's own entries, not the guest's folders.
+    #[cfg(target_os = "macos")]
+    if !matches!(entry, Entry::Guest) {
+        let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+        match openat(dir, name, flags, Mode::empty()) {
+            Err(nix::errno::Errno::ENOENT) => return Ok(true),
+            Err(e) => return Err(io(who, &at, "cannot be opened", e.into())),
+            Ok(fd) => {
+                // The list of the object checked above, not of a swap.
+                let fd = File::from(fd);
+                let now = nix::sys::stat::fstat(&fd)
+                    .map_err(|e| io(who, &at, "cannot be read", e.into()))?;
+                if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) {
+                    return Err(bad("changed while it was checked".into()));
+                }
+                if let Some(why) = acl_fault(&fd) {
+                    return Err(bad(why));
+                }
+            }
+        }
     }
     // `st_mode` is a u16 on macOS.
     #[allow(clippy::useless_conversion)]
@@ -1044,6 +1070,10 @@ fn own_rules(
             ),
         ));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(why) = acl_fault(dir) {
+        return Err(refused(name, path, why));
+    }
     // Review M4: exactly 0700 (an older adapter under umask 022 left
     // 0755); only a lost group write is told.
     if fix && m.mode() & 0o077 != 0 {
@@ -1054,6 +1084,25 @@ fn own_rules(
         }
     }
     Ok(())
+}
+
+/// P17 on macOS: why an access control list of `dir` lets another user
+/// than its owner write it (deny entries pass); `None` when none does. A
+/// list that cannot be read counts as one (fail closed).
+#[cfg(target_os = "macos")]
+fn acl_fault(dir: &File) -> Option<String> {
+    use std::os::fd::AsFd;
+    match crate::sealed::platform::others_may_write_acl(dir.as_fd()) {
+        Ok(false) => None,
+        Ok(true) => Some(
+            "has an access control list (ACL) that lets another user write it; check its \
+             contents, then remove the entry (`ls -led` shows it, `chmod -N` removes all)"
+                .into(),
+        ),
+        Err(e) => Some(format!(
+            "has an access control list that cannot be read ({e})"
+        )),
+    }
 }
 
 /// Path-free names for the caller's errors: the fixed locations as a
@@ -1097,15 +1146,22 @@ pub(super) fn private_dirs(path: &Path) -> std::io::Result<()> {
 }
 
 /// A folder above the adapter's own: held by this user or root, and not
-/// writable by others unless sticky. Group write is allowed.
+/// writable by others unless sticky. Group write is allowed. macOS: no ACL
+/// entry lets another user write it (P17).
 fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxError> {
     let m = dir
         .metadata()
         .map_err(|e| refused(name, path, format!("cannot be read ({e})")))?;
-    match host_fault(m.uid(), m.mode(), euid) {
-        Some(fault) => Err(refused(name, path, fault)),
-        None => Ok(()),
+    if let Some(fault) = host_fault(m.uid(), m.mode(), euid) {
+        return Err(refused(name, path, fault));
     }
+    // Review G6 L3: an ACL entry that lets another user write a folder
+    // above the adapter's own is a lax mode too (`~/.iii` and above).
+    #[cfg(target_os = "macos")]
+    if let Some(why) = acl_fault(dir) {
+        return Err(refused(name, path, why));
+    }
+    Ok(())
 }
 
 /// Review round 5: the kernel's `protected_symlinks` rule, which macOS does

@@ -287,16 +287,27 @@ async fn data_loss_revokes_even_with_incomplete_control() -> io::Result<()> {
             if partial {
                 ctrl.write_all(&G[..13])?;
             }
-            if half {
+            let kept = if half {
+                // Before the shutdown: macOS refuses socket options after it.
+                data.set_read_timeout(Some(Duration::from_secs(5)))?;
                 data.shutdown(std::net::Shutdown::Write)?;
+                Some(data)
             } else {
                 drop(data);
-            }
+                None
+            };
             tokio::time::timeout(Duration::from_secs(5), loss.changed())
                 .await
                 .unwrap()
                 .unwrap();
             assert!(*loss.borrow());
+            // The owner's end reaches a half-closed peer too (macOS: a
+            // SHUT_RDWR after the peer's SHUT_WR shuts nothing there).
+            if let Some(mut data) = kept {
+                use std::io::Read;
+                let mut byte = [0; 1];
+                assert_eq!(data.read(&mut byte)?, 0, "no EOF from the owner");
+            }
             assert!(closed(
                 request(&mut ctrl, G, [1, 2, 0, 0, 0, 0, 0])
                     .and_then(|()| reply(&mut ctrl))

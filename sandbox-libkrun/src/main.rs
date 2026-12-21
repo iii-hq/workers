@@ -35,8 +35,9 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for ResilientStderr {
 }
 
 fn main() -> anyhow::Result<()> {
-    // FIRST: the sealed VMM exec is not dumpable before any other work.
-    #[cfg(target_os = "linux")]
+    // FIRST: the sealed VMM exec is not dumpable (Linux) or not attachable
+    // (macOS, PT_DENY_ATTACH) before any other work.
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     sandbox_libkrun::cli::undumpable_first();
     // Single-threaded here: no thread or child keeps an inheritable or
     // ambient capability that a sealed entry check refuses.
@@ -50,7 +51,8 @@ fn main() -> anyhow::Result<()> {
         );
         return Ok(sandbox_libkrun::run_inherited_folder_host()?);
     }
-    #[cfg(target_os = "linux")]
+    // R8 (C2): the folder proxy runs on macOS too.
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__folder-proxy")) {
         anyhow::ensure!(
             std::env::args_os().nth(2).is_none(),
@@ -73,7 +75,7 @@ fn main() -> anyhow::Result<()> {
     // see daemon_exit::capture_early.
     sandbox_libkrun::daemon_exit::capture_early();
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", sealed_hvf))]
     if let Some(code) = sandbox_libkrun::cli::try_vmm_early() {
         // This is the dedicated VMM exec, never the adapter process.
         std::process::exit(code);
