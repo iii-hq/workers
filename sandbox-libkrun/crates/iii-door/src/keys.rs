@@ -66,7 +66,7 @@ pub struct TrustedKey {
 pub const TEST_ONLY_KEY_ID: KeyId = KeyId(*b"30e136a4bc5601f4");
 
 /// The release keys compiled from `keys/release-<id>.pub`, sorted by id.
-/// Empty until the owner commits the production public key.
+/// The production key is `release-5bcac0bd73997a6d` (epoch 1).
 pub const RELEASE_KEYS: &[TrustedKey] = include!(concat!(env!("OUT_DIR"), "/release_keys.rs"));
 
 /// The lowest epoch this door accepts in a signature (from `EPOCH`). Pins
