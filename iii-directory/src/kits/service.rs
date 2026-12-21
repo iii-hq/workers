@@ -842,7 +842,7 @@ fn counts_for(env: &KitsEnv, kit: &str, locked: &LockedKit) -> (FileCounts, Vec<
                 match owner {
                     claude::FolderOwner::ThisKit { others } => others
                         .iter()
-                        .find(|o| o.files.get(path) == Some(local))
+                        .find(|o| o.wrote(path, local))
                         .map(|o| WrittenBy {
                             project: o.project.display().to_string(),
                             version: o.version.clone(),

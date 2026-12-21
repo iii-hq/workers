@@ -1355,9 +1355,10 @@ pub struct OtherOwner {
     pub project: PathBuf,
     /// Its installed version; `None` when unknown (see `why_unknown`).
     pub version: Option<String>,
-    /// Its recorded sha256 per Claude install path of this folder (empty
-    /// when unknown).
-    pub files: BTreeMap<String, String>,
+    /// The sha256 it recorded per install path of this folder, as this
+    /// project names the paths (empty when unknown). More than one where its
+    /// own targets record different versions of the file.
+    pub files: BTreeMap<String, BTreeSet<String>>,
     pub why_unknown: Option<UnknownOwner>,
     /// An apply of it registered and has not confirmed yet (within the
     /// grace period): its `kits.lock`, if any, may not list yet what it is
@@ -1369,6 +1370,11 @@ impl OtherOwner {
     /// Its version and files are unknown.
     pub fn unknown(&self) -> bool {
         self.version.is_none()
+    }
+
+    /// It installed `path` with these bytes.
+    pub fn wrote(&self, path: &str, sha: &str) -> bool {
+        self.files.get(path).is_some_and(|shas| shas.contains(sha))
     }
 
     /// Any file of the folder may be its: its files are unknown, or its
@@ -1476,29 +1482,21 @@ fn owner_state(owner: &str, kit: &str, skill: &SkillFolder, pending: Option<u64>
         return gone();
     };
     // Its settings may reach this folder as another target (its
-    // `claude_skills_folder` is this project's `kit_agents_skills_folder`):
-    // the marker says it owns the folder, so its files of that target are
-    // these, told here by this project's paths.
-    let files = std::iter::once(skill.target)
-        .chain(FileTarget::ALL.into_iter().filter(|t| *t != skill.target))
-        .map(|target| {
-            let theirs = SkillFolder {
-                target,
-                name: skill.name.clone(),
-            }
-            .prefix();
-            locked
-                .files
-                .iter()
-                .filter(|(_, f)| !f.skipped)
-                .filter_map(|(p, f)| {
-                    let rest = p.strip_prefix(&theirs)?;
-                    Some((format!("{}{rest}", skill.prefix()), f.sha256.clone()))
-                })
-                .collect::<BTreeMap<String, String>>()
-        })
-        .find(|files| !files.is_empty())
-        .unwrap_or_default();
+    // `claude_skills_folder` is this project's `kit_agents_skills_folder`),
+    // and the marker does not say which: whatever it records of this skill,
+    // for any target, counts. That keeps a file too many, never too few.
+    let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (path, file) in &locked.files {
+        if let Some((_, name, rest)) = split_path(path)
+            && name == skill.name
+            && !file.skipped
+        {
+            files
+                .entry(format!("{}{rest}", skill.prefix()))
+                .or_default()
+                .insert(file.sha256.clone());
+        }
+    }
     if files.is_empty() {
         return gone();
     }

@@ -722,8 +722,10 @@ update check is cached in `.iii/directory/kit-updates.json`.
 ### Precedence and collisions
 
 Kit profiles take precedence over profiles workers ship, but an install or
-update never replaces an existing file silently, nor one that appeared or
-changed after the plan was made. Every `agents/<id>.md` has an
+update never replaces an existing file silently. A project file that appeared
+or changed after the plan was made stops the apply, and planning again shows
+it (**limit:** an edit saved in the instant between the last read and the
+rename is still replaced, as below for the coding agents' folders). Every `agents/<id>.md` has an
 owner: a kit (`kits.lock`), a worker (its completion marker records the
 profiles it wrote, with their sha256), or the project itself (`local`).
 

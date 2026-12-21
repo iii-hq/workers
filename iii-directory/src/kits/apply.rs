@@ -713,35 +713,32 @@ pub async fn apply_plan(
         if let Some(text) = &action.write {
             let journaled = progress.written.get(&file.path).map(String::as_str);
             let written = match claude_root {
-                // Nobody is there to say yes to a replacement, not even one
-                // with a copy: what appeared meanwhile stops this apply.
-                Some(root) if record.auto => claude::read_sha(root, &abs)
-                    .and_then(|now| unchanged(file, now.as_deref(), journaled, text)),
-                _ => Ok(()),
-            }
-            .and_then(|()| match claude_root {
-                Some(root) => write_claude_file(root, &abs, file, &plan.kit, text, &backup_root)
-                    .map(|done| match done {
-                        // An earlier attempt of this plan wrote it: its copy
-                        // (if it made one) is the one journaled.
-                        ClaudeWrite::Resumed => {
-                            if let Some(copy) = journaled_backups.get(&file.path) {
-                                report.backups.insert(file.path.clone(), copy.clone());
-                            }
+                Some(root) => if record.auto {
+                    write_unreviewed(root, &abs, file, journaled, text)
+                } else {
+                    write_claude_file(root, &abs, file, &plan.kit, text, &backup_root)
+                }
+                .map(|done| match done {
+                    // An earlier attempt of this plan wrote it: its copy
+                    // (if it made one) is the one journaled.
+                    ClaudeWrite::Resumed => {
+                        if let Some(copy) = journaled_backups.get(&file.path) {
+                            report.backups.insert(file.path.clone(), copy.clone());
                         }
-                        // This attempt replaced it: the journal records what
-                        // this replacement replaced (a copy, or none), so a
-                        // retry reports that and not an earlier attempt's.
-                        ClaudeWrite::Replaced(Some(copy)) => {
-                            progress.backups.insert(file.path.clone(), copy.clone());
-                            report.backups.insert(file.path.clone(), copy);
-                        }
-                        ClaudeWrite::Replaced(None) => {
-                            progress.backups.remove(&file.path);
-                        }
-                    }),
+                    }
+                    // This attempt replaced it: the journal records what
+                    // this replacement replaced (a copy, or none), so a
+                    // retry reports that and not an earlier attempt's.
+                    ClaudeWrite::Replaced(Some(copy)) => {
+                        progress.backups.insert(file.path.clone(), copy.clone());
+                        report.backups.insert(file.path.clone(), copy);
+                    }
+                    ClaudeWrite::Replaced(None) => {
+                        progress.backups.remove(&file.path);
+                    }
+                }),
                 None => write_project_file(&abs, file, journaled, text),
-            });
+            };
             if let Err(e) = written {
                 set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
                 progress.error = Some(e.clone());
@@ -1147,10 +1144,14 @@ fn unchanged(
     if now == file.ours.as_deref() || journaled || now == Some(&sha256_hex(text.as_bytes())) {
         return Ok(());
     }
-    Err(format!(
+    Err(left_alone(file))
+}
+
+fn left_alone(file: &PlanFile) -> String {
+    format!(
         "{} changed on disk after the plan was made; it was left as it is",
         file.path
-    ))
+    )
 }
 
 /// Write a file of the project, only over what the plan saw there: a file
@@ -1179,10 +1180,25 @@ fn write_project_file(
     if crate::sources::create_file_atomic(abs, text.as_bytes())? {
         return Ok(());
     }
-    Err(format!(
-        "{} appeared on disk after the plan was made; it was left as it is",
-        file.path
-    ))
+    Err(left_alone(file))
+}
+
+/// Write a coding agent's file for an apply nobody reviewed: what is not as
+/// the plan saw it is left as it is, not replaced with a copy saved first
+/// ([`write_claude_file`]).
+fn write_unreviewed(
+    root: &std::path::Path,
+    abs: &std::path::Path,
+    file: &PlanFile,
+    journaled: Option<&str>,
+    text: &str,
+) -> Result<ClaudeWrite, String> {
+    let now = claude::read_sha(root, abs)?;
+    unchanged(file, now.as_deref(), journaled, text)?;
+    if claude::replace_file(root, abs, text.as_bytes(), now.as_deref())? {
+        return Ok(ClaudeWrite::Replaced(None));
+    }
+    Err(left_alone(file))
 }
 
 /// Times [`write_claude_file`] judges a file again when it keeps changing

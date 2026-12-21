@@ -4244,6 +4244,40 @@ async fn owners_that_reach_the_folder_as_another_target_count() {
     }
 }
 
+/// An owner whose own targets record different files of the skill: which of
+/// them this folder is cannot be told, so every one of them counts.
+#[tokio::test]
+async fn an_owner_whose_targets_differ_keeps_every_file() {
+    let a = with_agents(project());
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let mut lock = lock_of(&a);
+    let files = &mut lock.kits.get_mut(KIT).unwrap().files;
+    files
+        .remove("claude-skills/iii-storage/reference.md")
+        .unwrap();
+    files
+        .get_mut("claude-skills/iii-storage/SKILL.md")
+        .unwrap()
+        .sha256 = "older".into();
+    lock.write(&a.env.lock_path).unwrap();
+
+    // This project's Claude Code folder is the other one's shared folder.
+    let mut b = project();
+    b.env.claude_skills_folder = a.env.agents_skills_folder.clone();
+    publish_claude_v1(&b);
+    download(&b, KIT, true).await;
+    let plan = service::plan_remove(&b.env, &b.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    apply(&b, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    let skill = agents_root(&a).join("iii-storage");
+    assert_eq!(read(&skill.join("SKILL.md")), STORAGE_V1);
+    assert_eq!(read(&skill.join("reference.md")), STORAGE_REF);
+}
+
 // ───────────────────────── what installs by itself ───────────────────
 
 const DEFAULT_MD: &str = "---\nname: Default\n---\nYou are an iii agent.\n";
@@ -4426,6 +4460,13 @@ async fn what_cannot_be_read_is_never_replaced() {
         std::fs::create_dir_all(&r.env.global_agent_roots[0]).unwrap();
         let link = r.env.global_agent_roots[0].join("default.md");
         std::os::unix::fs::symlink(r.root.join("not-mounted"), &link).unwrap();
+        auto_round(&r).await;
+        assert!(!r.env.agents_folder.join("default.md").exists());
+
+        // Nor is a path that cannot be looked at (here a file where the
+        // folder should be).
+        let r = base_project();
+        write(&r.env.global_agent_roots[0], "not a folder\n");
         auto_round(&r).await;
         assert!(!r.env.agents_folder.join("default.md").exists());
     }

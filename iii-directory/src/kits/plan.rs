@@ -656,9 +656,10 @@ fn skill_entry(detail: &KitDetail, source: &str) -> Option<SkillEntry> {
     detail.skills.iter().find(|s| s.path == source).cloned()
 }
 
-/// Is anything at `path`, readable or not?
+/// May anything be at `path`, readable or not? Only a sure "no such file"
+/// says there is not (a folder that cannot be searched does not).
 fn exists(path: &Path) -> bool {
-    path.symlink_metadata().is_ok()
+    !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Who already owns a path the kit wants to write (install, or a file an
@@ -1199,10 +1200,7 @@ fn claude_group_files(
                 let Some(local) = &locals[i] else {
                     return false;
                 };
-                !identical(i)
-                    && !others
-                        .iter()
-                        .any(|o| o.files.get(&entries[i].0) == Some(local))
+                !identical(i) && !others.iter().any(|o| o.wrote(&entries[i].0, local))
             })
             .collect();
         let (default, issue) = if let Some(o) = unknown {
@@ -1442,7 +1440,7 @@ fn claude_written_by(
     match owner {
         FolderOwner::ThisKit { others } => others
             .iter()
-            .find(|o| o.files.get(path).map(String::as_str) == Some(local))
+            .find(|o| o.wrote(path, local))
             .map(|o| o.describe()),
         _ => None,
     }
@@ -1507,7 +1505,7 @@ fn new_file_in_owned_folder(
     };
     let writer = others
         .iter()
-        .filter(|o| o.files.get(path) == Some(&on_disk))
+        .filter(|o| o.wrote(path, &on_disk))
         .max_by_key(|o| version(o));
     let (collision, default, issue) = match writer {
         Some(o) => {
