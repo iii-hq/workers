@@ -37,6 +37,17 @@ impl PinnedFrom {
             Self::Project(id) => format!("project:{id}"),
         }
     }
+
+    /// As the wire says it: who, and the project when one did.
+    pub fn wire(&self) -> (PinnedBy, Option<String>) {
+        match self {
+            Self::Window => (PinnedBy::Window, None),
+            Self::Project(id) => (
+                PinnedBy::Project,
+                Some(id.clone()).filter(|id| !id.is_empty()),
+            ),
+        }
+    }
 }
 
 /// The account marks a pane carries (tmux user options, D4).
@@ -44,7 +55,7 @@ impl PinnedFrom {
 pub struct Marks {
     /// `global` or an account id.
     pub account: Option<String>,
-    /// Who pinned it. A pin made by a worker before 0.5.0 doesn't say.
+    /// Who pinned it. A pin an older worker made doesn't say.
     pub from: Option<PinnedFrom>,
     pub skip: bool,
     pub pending: Option<String>,
@@ -89,13 +100,8 @@ impl Marks {
         if self.pinned().is_none() {
             return (None, None);
         }
-        match &self.from {
-            Some(PinnedFrom::Project(id)) => (
-                Some(PinnedBy::Project),
-                Some(id.clone()).filter(|id| !id.is_empty()),
-            ),
-            Some(PinnedFrom::Window) | None => (Some(PinnedBy::Window), None),
-        }
+        let (by, project_id) = self.from.as_ref().unwrap_or(&PinnedFrom::Window).wire();
+        (Some(by), project_id)
     }
 }
 

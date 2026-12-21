@@ -16,7 +16,8 @@
   global account, whatever the project says. Without it `tmux::panes::account` with `global`
   gives a pane back to its project's account.
 - The feed's `claude` object of a pinned pane says who pinned it: `pinned_by` (`window` or
-  `project`) and `project_id`. `follow` stays `pinned`. tmux keeps both, and the folder the
+  `project`) and `project_id`, and so does `tmux::panes::account`'s answer. `follow` stays
+  `pinned`. tmux keeps both, and the folder the
   pane was opened for, as `@iii_account_from` and `@iii_folder`.
 - `sign_in_refused` on an account whose sign-in Anthropic refused to renew. A new sign-in
   clears it; it is kept in memory, so a restarted worker says it again once the renewal is

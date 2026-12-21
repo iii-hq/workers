@@ -3193,6 +3193,7 @@ async fn who_pinned_a_window_stays_with_it() {
     // says; "global" gives it back to the project, `over_project` doesn't.
     let moved = pane_account(&w, &pane, "team").await;
     assert_eq!(moved.account, "team");
+    assert_eq!(moved.pinned_by, Some(PinnedBy::Window));
     assert_eq!(
         pin_of(&w.settled_on(&pane, "team").await),
         (Some("team"), Follow::Pinned, Some(PinnedBy::Window), None)
@@ -3201,6 +3202,8 @@ async fn who_pinned_a_window_stays_with_it() {
     harness.asked();
     let moved = pane_account(&w, &pane, "global").await;
     assert_eq!(moved.account, "client");
+    assert_eq!(moved.pinned_by, Some(PinnedBy::Project));
+    assert_eq!(moved.project_id.as_deref(), Some("acme"));
     assert_eq!(harness.asked(), [acme.to_string_lossy()]);
     assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_acme);
     let over = panes::account(
@@ -3214,6 +3217,7 @@ async fn who_pinned_a_window_stays_with_it() {
     .await
     .unwrap();
     assert_eq!(over.account, "default");
+    assert_eq!((over.pinned_by, over.project_id), (None, None));
     assert!(harness.asked().is_empty());
     assert_eq!(
         pin_of(&w.settled_on(&pane, "default").await),

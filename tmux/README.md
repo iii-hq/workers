@@ -752,7 +752,8 @@ In a folder of a project pinned to an account, `global` pins the pane to
 that account, as opening it would (`accounts_unavailable` when the harness
 doesn't say; nothing changes then), and `over_project: true` makes it follow
 the global account all the same. The folder is the one the pane was opened
-for, else the one its Claude Code was started in.
+for, else the one its Claude Code was started in. The answer has the pane's
+`account`, and `pinned_by` with its `project_id` as in the feed.
 When Claude Code has to run elsewhere for that, the account must be signed
 in, and the pane moves:
 

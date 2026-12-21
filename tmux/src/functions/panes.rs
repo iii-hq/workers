@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Ctx, FunctionSpec, register_fn, spec};
+use crate::model::PinnedBy;
 use crate::tmux_cli::{
     HOLD, SEP, Tmux, TmuxError, format_literal, is_pane_id, resolve_cwd, unescape_separators,
     validate_command,
@@ -471,6 +472,12 @@ pub struct PaneAccountOutput {
     pub state: PaneAccountState,
     /// The account it runs on now, or will after its turn.
     pub account: String,
+    /// Who pins it there: `window` (the account was chosen) or `project` (`global` in the folder of a pinned project). Absent when it follows the global account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<PinnedBy>,
+    /// With `pinned_by: project`: the project's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// The folder a project may pin `pane` by: the one it was opened for
@@ -541,12 +548,12 @@ pub async fn account(ctx: &Ctx, input: PaneAccountInput) -> Result<PaneAccountOu
             }
         }
         let done = moves::apply(&tmux, accounts, state, &plan, from.as_ref()).await?;
-        Ok((done, plan))
+        Ok((done, plan, from))
     })
     .await
     .and_then(|done| done);
     ctx.monitor.poke();
-    let (done, plan) = done?;
+    let (done, plan, from) = done?;
     let state = match done {
         "following" => PaneAccountState::Following,
         "pinned" => PaneAccountState::Pinned,
@@ -559,7 +566,13 @@ pub async fn account(ctx: &Ctx, input: PaneAccountInput) -> Result<PaneAccountOu
         | moves::Plan::Now { to, .. }
         | moves::Plan::AfterTurn { to, .. } => to,
     };
-    Ok(PaneAccountOutput { state, account })
+    let (pinned_by, project_id) = from.map(|from| from.wire()).unzip();
+    Ok(PaneAccountOutput {
+        state,
+        account,
+        pinned_by,
+        project_id: project_id.flatten(),
+    })
 }
 
 pub fn catalog() -> Vec<FunctionSpec> {
