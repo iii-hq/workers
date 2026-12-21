@@ -72,6 +72,10 @@ pub async fn start(iii: Arc<IIIClient>, config: StateConfig) -> anyhow::Result<B
     // exists whenever the console calls it.
     crate::ui::register(&iii);
 
+    // The native app for the iii app: one function serving its bundle, with
+    // the descriptor the app lists workers by.
+    crate::native_ui::register(&iii);
+
     Ok(BootHandle {
         ctx,
         config: cell,

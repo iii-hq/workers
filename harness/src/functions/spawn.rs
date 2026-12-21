@@ -145,7 +145,8 @@ pub struct SpawnRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Display-only name/icon/color for the child session; never affects ids,
-    /// policy, or routing.
+    /// policy, or routing. Give one: without it the child is named by the
+    /// start of its task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<SubagentDisplay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,11 +1,27 @@
 # Changelog
 
+## 0.1.2
+
+- **Default speaks of observers, not wakes.** `agents/default.md` now says an observer with no `target` notifies the
+  session, that an observer you create on the work in a turn makes that turn's children report only their failures,
+  and that a child is finished once it is no longer `observing` (`expects_wake` on a harness before 1.23.6), where it
+  said you arm a wake and checked `expects_wake`. The rules and their conditions are unchanged.
+
 ## 0.1.1
 
-- **Default speaks of observers, not wakes.** `agents/default.md` (and the iii-directory prompt it starts with) now
-  says an observer with no `target` notifies the session, and that an observer you create on the work in a turn makes
-  that turn's children report only their failures, where it said you arm a wake. The rules and their conditions are
-  unchanged.
+- **A child spawned at the session's 64-observer limit is no longer left to chance.** Default counts its wakes and
+  timers against the limit too (`harness::observe` refuses one more), checks `harness::observers::list` before
+  spawning and spawns no more children than there are free observers. When a spawn still says "No report will
+  come", it follows the child with a deadline timer (which leaves the other children's reports as they are), freeing
+  for it only an observer it no longer needs, never another child's report, or waiting for a report to free one.
+  When the timer fires it reads `harness::status { session_id, verbose: true }` and takes an `iii` child's `result`
+  as its report only for the turn the spawn started, once that turn has ended and no wake of the child's own is
+  left (`expects_wake` false); an external child's status has no result, so near the limit its `task` names a
+  result destination, read once it has ended. It removes the timer when the child ends or the user stops the
+  work. Before, it armed a wake that the limit refused, or waited to check the child "when it next acted", which
+  nothing triggered.
+- **A child in the `iii` harness gets the skill's id as well as its path**: it may have no file reader loaded, and
+  reads the same file with `directory::skills::get`.
 
 ## 0.1.0
 

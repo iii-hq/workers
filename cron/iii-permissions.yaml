@@ -1,0 +1,23 @@
+# Agent permissions for the cron worker.
+version: 1
+
+rules:
+  # The saved schedules and their runs as the state worker keeps them: cron's
+  # own, whoever reaches for them. A write there would skip every check.
+  - '!cron::state::*'
+  # cron::on-run and cron::on-schedule-changed have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide. A call,
+  # which would make an event up, asks.
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # form offers.
+  - '!cron::native-ui'
+  - '!cron::schedules::options'
+  - '!cron::schedules::agents'
+  # Reading what is scheduled, what it did, and what an expression would do,
+  # is safe. `create`, `run`, `update`, `pause`, `resume`, `skip` and `delete`
+  # ask.
+  - cron::schedules::list
+  - cron::schedules::get
+  - cron::schedules::fires
+  - cron::schedules::preview
+  - cron::runs::list

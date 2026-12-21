@@ -21,6 +21,7 @@ use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
+use crate::options::Records;
 use crate::probe::{ProbeTimings, probe};
 use crate::reconcile::Registry;
 use crate::runtime::{RunTimings, Runs};
@@ -166,6 +167,8 @@ pub struct Manager {
     /// Set first by `shutdown`: no apply, probe or timer runs after it.
     closing: AtomicBool,
     pub(crate) sign_ins: SignIns,
+    /// The options each chat picked.
+    pub(crate) records: Records,
 }
 
 impl Manager {
@@ -191,6 +194,7 @@ impl Manager {
             rechecks: Mutex::new(None),
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
+            records: Records::default(),
         })
     }
 
@@ -487,7 +491,8 @@ impl Manager {
         };
         let Some(stored) = stored else { return };
         match serde_json::from_value::<AgentCache>(stored) {
-            Ok(cache) if cache.fingerprint == entry.fingerprint() => {
+            Ok(mut cache) if cache.fingerprint == entry.fingerprint() => {
+                cache.drop_thinking_level_modes();
                 // The runtime may have filled it meanwhile, and that is newer.
                 self.lock().caches.entry(entry.key.clone()).or_insert(cache);
             }

@@ -24,6 +24,9 @@ pub struct Builtin {
     pub iii_cli_env: &'static [(&'static str, &'static str)],
     /// The ACP version the worker offers it first: 2 or 1.
     pub protocol: u8,
+    /// A session resumed in another folder runs there, as seen live: a chat
+    /// that moves to another folder keeps its session.
+    pub moves_sessions: bool,
 }
 
 /// The agent's npm package, run through `npx`, when the row's command is not
@@ -118,6 +121,13 @@ pub fn iii_cli_env(
     row.map_or(&[], |r| r.iii_cli_env)
 }
 
+/// Whether `entry` is the built-in of a row in `table` whose sessions move
+/// to the folder they are resumed in.
+pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.moves_sessions)
+}
+
 /// The command line a built-in runs, with its arguments; for an entry of the
 /// person's the command alone, as its arguments may hold a secret.
 pub fn command_line(entry: &AgentEntry) -> String {
@@ -149,6 +159,7 @@ pub const BUILTINS: &[Builtin] = &[
         }),
         iii_cli_env: CODEX_III_CLI_ENV,
         protocol: 2,
+        moves_sessions: true,
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
@@ -175,6 +186,7 @@ pub const BUILTINS: &[Builtin] = &[
     row("kimi", "Kimi Code", "kimi", &["acp"]),
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
+    row("pi", "pi", "pi-acp", &[]),
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -200,6 +212,7 @@ const fn row(
         fallback: None,
         iii_cli_env: &[],
         protocol: 1,
+        moves_sessions: false,
     }
 }
 
@@ -484,6 +497,7 @@ mod tests {
             fallback: None,
             iii_cli_env: &[],
             protocol: 1,
+            moves_sessions: false,
         },
         Builtin {
             key: "k2",
@@ -493,6 +507,7 @@ mod tests {
             fallback: None,
             iii_cli_env: &[],
             protocol: 1,
+            moves_sessions: false,
         },
     ];
 
@@ -579,7 +594,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 30);
+        assert_eq!(BUILTINS.len(), 31);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -590,6 +605,7 @@ mod tests {
                 &["exec", "--output-format", "acp-daemon"][..],
             ),
             ("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[][..]),
+            ("pi", "pi", "pi-acp", &[][..]),
             (
                 "qwen",
                 "Qwen Code",
@@ -609,6 +625,7 @@ mod tests {
                     fallback: row.fallback,
                     iii_cli_env: row.iii_cli_env,
                     protocol: row.protocol,
+                    moves_sessions: row.moves_sessions,
                 }
             );
         }
@@ -642,7 +659,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[29].key, "vibe");
+        assert_eq!(BUILTINS[30].key, "vibe");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -704,6 +721,7 @@ mod tests {
                     fallback: None,
                     iii_cli_env: &[],
                     protocol: 1,
+                    moves_sessions: false,
                 })
                 .collect()
         };
@@ -1034,6 +1052,7 @@ mod tests {
             }
         );
         assert_eq!(iii_cli_env(BUILTINS, &s.agents["codex"]), CODEX_III_CLI_ENV);
+        assert!(moves_sessions(BUILTINS, &s.agents["codex"]));
     }
 
     #[test]
@@ -1271,6 +1290,13 @@ mod tests {
         );
         assert!(!own.agents["codex"].builtin);
         assert!(iii_cli_env(BUILTINS, &own.agents["codex"]).is_empty());
+        assert!(!moves_sessions(BUILTINS, &own.agents["codex"]));
+    }
+
+    #[test]
+    fn only_codex_is_known_to_move_its_sessions() {
+        let moving = BUILTINS.iter().filter(|r| r.moves_sessions);
+        assert_eq!(moving.map(|r| r.key).collect::<Vec<_>>(), ["codex"]);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 - **The agents speak of observers, not wakes.** Every profile and data file now says observe, observer, observing and notify, the words iii uses, where it said arm a wake, an armed wake, re-arm or wakes you. Every rule keeps its conditions. The run protocol's resume guard reads `observing` from `harness::status` (`"observing":true`), and every rule that matched `wake expired unfired` or `wake removed` matches the renamed notices `[notification] observer expired without firing:` and `[notification] observer removed:`.
 - **`workflow-wake` is now `workflow-result`.** The data file that reads a lean run that ended, stopped or ran past its deadline is `agents/workflow-result.md`, and the core loads it with `directory::agents::get {"id":"workflow-result"}`. A locally edited `agents/workflow-wake.md` is no longer read: move your edits to the new file. A run in flight is read by the new name once the kit is updated.
 - **A goal's own command tool is now its command function.** The rules that send every command through the container or sandbox function a goal names call it a function, as iii does; they work as before.
-- **Requires harness 1.23.4**, the first release that reports `observing` and sends those notices; an older harness says `expects_wake` and `wake …`, which these rules no longer match.
+- **Requires harness 1.23.6**, the first release that reports `observing` and sends those notices; an older harness says `expects_wake` and `wake …`, which these rules no longer match.
 
 ## 0.2.7
 

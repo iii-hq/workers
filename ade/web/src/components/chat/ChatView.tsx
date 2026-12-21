@@ -247,7 +247,12 @@ import type {
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
+import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
+import {
+  optionChanges,
+  useAgentOptions,
+} from './agent-options/use-agent-options'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -473,6 +478,18 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
+
+/**
+ * The Stops of each chat so far: a send compares the count before and after
+ * it waits, also when the person left the chat and came back meanwhile.
+ */
+const stops = new Map<string, number>()
+
+/**
+ * Remount the composers of each chat's open views, also for a draft that a
+ * view that is gone put back.
+ */
+const composerRefills = new Map<string, Set<() => void>>()
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
@@ -1090,7 +1107,6 @@ export function ChatView({
     // the harness answers for its own items and tags their notices with it.
     transcript: conversation.parentId !== undefined,
   })
-
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
   // covers the gap before the first status event lands.
@@ -1109,6 +1125,18 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+
+  // The ACP agent's mode and other options in this chat, kept by acp-client.
+  // `harnessUi` is never true in a side chat, which runs on its parent's.
+  const agentOptions = useAgentOptions({
+    sessionId: conversation.id,
+    harness:
+      realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
+        ? harnessId
+        : null,
+    running: streamingIndicator,
+    ready: harness.state === 'ready',
+  })
 
   // Stop requested but not yet finalized server-side. Disables the stop button
   // until status-changed flips the indicator off. The ref is the dedupe guard:
@@ -1172,6 +1200,15 @@ export function ChatView({
   // only checked after that: a send it turns away goes back into the draft, and the Composer
   // remounts to pick the text and chips up again.
   const [composerGeneration, setComposerGeneration] = useState(0)
+  useEffect(() => {
+    const refill = () => setComposerGeneration((generation) => generation + 1)
+    const refills = composerRefills.get(conversation.id) ?? new Set()
+    composerRefills.set(conversation.id, refills.add(refill))
+    return () => {
+      refills.delete(refill)
+      if (refills.size === 0) composerRefills.delete(conversation.id)
+    }
+  }, [conversation.id])
   const queuedDraftsRef = useRef(queuedDrafts)
   queuedDraftsRef.current = queuedDrafts
   // The send path is defined further down (it needs the turn machinery);
@@ -2532,7 +2569,7 @@ export function ChatView({
           ...payload.attachments,
         ])
       }
-      setComposerGeneration((generation) => generation + 1)
+      for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
     [conversationsCtx, conversation.id],
   )
@@ -2544,6 +2581,45 @@ export function ChatView({
     async (payload: ComposerSubmitPayload) => {
       if (submitBlockedRef.current) return
       const conversationId = conversation.id
+      // A message never runs in a mode other than the one just picked.
+      const harnessBefore = harnessSendRef.current.harness
+      const stopsBefore = stops.get(conversationId) ?? 0
+      // Stop gives back what waits, as it does with the queue.
+      const stopped = () => {
+        if ((stops.get(conversationId) ?? 0) === stopsBefore) return false
+        restoreDraft(payload)
+        onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
+        return true
+      }
+      const optionsChange = optionChanges(conversationId, harnessBefore)
+      if (optionsChange) {
+        try {
+          await optionsChange
+        } catch (err) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `the agent's option was not changed, so nothing was sent — ${errText(err)}`,
+              'error',
+            ),
+          )
+          return
+        }
+        if (stopped()) return
+        // The rest of this send has the model of the harness it started in.
+        if (harnessSendRef.current.harness !== harnessBefore) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              'the chat moved to another harness, so nothing was sent.',
+              'warn',
+            ),
+          )
+          return
+        }
+      }
       // Only the session's first send carries the prompt selection and the
       // agent; the harness inherits them afterwards and refuses a repeated
       // options.agent (see selectionForSend / agentIdForSend). Gate on a row
@@ -2984,6 +3060,8 @@ export function ChatView({
       // above the composer stands in until the drained row (same predicted
       // entry id) arrives via session events and pops it into the chat.
       if (willQueue && backend.queueMessage) {
+        // Also a Stop pressed while this send was prepared.
+        if (stopped()) return
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
@@ -3489,6 +3567,7 @@ export function ChatView({
     if (readOnly || stopRequestedRef.current) return
     stopRequestedRef.current = true
     stopSeenRef.current = true
+    stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
     setStopping(true)
     setStopRequested(true)
     abortRef.current?.abort()
@@ -4798,7 +4877,12 @@ export function ChatView({
                           spawnContext={{
                             title: conversation.title,
                             model: effectiveModel,
-                            appearance: conversation.subagentAppearance,
+                            appearance: conversation.subagentAppearance && {
+                              ...conversation.subagentAppearance,
+                              name:
+                                subagentName(conversation) ??
+                                conversation.subagentAppearance.name,
+                            },
                           }}
                           transcriptHydrated={conversation.hydrated !== false}
                           isThinking={isThinking || showWaitingOnAnswer}
@@ -5084,6 +5168,7 @@ export function ChatView({
                 onMemoryBankChange={(next) =>
                   conversationsCtx?.setMemoryBank(conversation.id, next)
                 }
+                agentOptions={agentOptions}
                 workingDirLocked={false}
                 defaultWorkingDir={defaultWorkingDir}
                 onWorkingDirChange={handleWorkingDirChange}

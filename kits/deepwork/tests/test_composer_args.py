@@ -15,8 +15,8 @@ OPTION_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
 OPTION_VALUE = re.compile(r"[A-Za-z0-9_.,:/@+-]{0,64}")
 COMPOSER_OPTIONS = {"approve": ["on", "off"], "finish": ["pr"]}
 # The first releases with composer run settings: the harness's `Composer args:` line and iii-directory's gear.
-# 1.23.4 raised the harness floor: `observing` on harness::status and the `[notification] observer …` notices.
-HARNESS_FLOOR = "1.23.4"
+# 1.23.6 raised the harness floor: `observing` on harness::status and the `[notification] observer …` notices.
+HARNESS_FLOOR = "1.23.6"
 DIRECTORY_FLOOR = "1.3.14"
 
 

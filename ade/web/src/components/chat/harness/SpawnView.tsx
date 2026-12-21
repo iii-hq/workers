@@ -12,6 +12,7 @@ import {
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
 import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
+import { subagentName } from '@/components/chat/active-subagents'
 import {
   ActionLine,
   Chip,
@@ -159,8 +160,7 @@ export function SpawnActivityDisplay({
   const task = taskText(req.task) ?? 'Waiting for the assigned task.'
   const display = child?.subagentAppearance ?? req.display ?? undefined
   const childTitle =
-    display?.name?.trim() ||
-    (child?.title && child.title !== child.id ? child.title : task)
+    (child && subagentName(child)) || display?.name?.trim() || task
   const open =
     ctx && childSessionId
       ? () => {

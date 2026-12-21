@@ -1020,6 +1020,13 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         ("acp-fake", Some("acp-fake"))
     );
     assert_eq!(snapshot.timestamp, 7);
+    // The end's numbers replace a progress report's.
+    let ended = ExtTurnRecord {
+        last_report_at: Some(8),
+        ended_at: Some(9),
+        ..record.clone()
+    };
+    assert_eq!(foreign_snapshot(&ended).unwrap().timestamp, 9);
     assert!(
         foreign_snapshot(&ExtTurnRecord {
             context: None,
@@ -1207,6 +1214,44 @@ async fn progress_keeps_the_context_and_changes_nothing_else() {
         before
     );
     assert_eq!(stack.calls("session::set-status").len(), 1);
+}
+
+// Prevents: the ADE's meter saying "waiting for usage" for good in a chat
+// that runs an ACP agent: it reads the row iii's own generations write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reported_context_reaches_the_meters_row() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let row = async || {
+        crate::context_snapshot::get(&stack.deps.iii, "s1", 5_000)
+            .await
+            .unwrap()
+    };
+    assert_eq!(row().await, None);
+    let send = async |mut value: Value| {
+        value["session_id"] = json!("s1");
+        value["turn_id"] = json!(turn);
+        assert!(report(&stack.deps, report_req(value)).await.unwrap().ok);
+    };
+
+    send(json!({ "kind": "progress", "context": { "used": 1200, "size": 200000 } })).await;
+    let mut stored = row().await.unwrap();
+    assert_eq!((stored.total, stored.usable), (1200, 200000));
+
+    // What an iii turn of the conversation cost before is not lost.
+    stored.session_cost_usd = Some(0.5);
+    crate::context_snapshot::put(&stack.deps.iii, &stored, 5_000)
+        .await
+        .unwrap();
+    // A report with no context leaves the row alone.
+    send(json!({ "kind": "progress" })).await;
+    assert_eq!(row().await.as_ref(), Some(&stored));
+    send(json!({ "kind": "completed", "context": { "used": 1500, "size": 200000 } })).await;
+    let last = row().await.unwrap();
+    assert_eq!((last.total, last.free), (1500, 198500));
+    assert_eq!(last.session_cost_usd, Some(0.5));
+    assert!(last.timestamp >= stored.timestamp);
 }
 
 // Prevents: two error rows for one failure, the worker's and the harness's.

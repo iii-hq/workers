@@ -1227,6 +1227,9 @@ pub async fn report(
                     "the turn record of session {session_id} changed during a progress report"
                 )));
             }
+            if req.context.is_some() {
+                store_context(deps, &next).await;
+            }
         }
         ReportKind::Completed => {
             let status = match req.status.unwrap_or(ReportStatus::Completed) {
@@ -1469,6 +1472,9 @@ async fn settle(
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while turn {turn_id} ended"
         )));
+    }
+    if end.context.is_some() {
+        store_context(deps, &done).await;
     }
     deps.ext_turns
         .stop_timers
@@ -1744,6 +1750,9 @@ async fn withdraw_worker_cards(
     }
 }
 
+/// Who counted a foreign turn's tokens, as the snapshot's `estimator`.
+const AGENT_ESTIMATOR: &str = "agent";
+
 /// The context meter of a foreign turn: the three numbers the ADE reads
 /// (`total`, `usable`, `free`), the rest zero. `None` before any report.
 pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1> {
@@ -1754,7 +1763,8 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
         step: 0,
         model: rec.model.clone().unwrap_or_else(|| rec.harness.clone()),
         provider: Some(rec.harness.clone()),
-        estimator: None,
+        // The agent's own count, not an estimate of ours.
+        estimator: Some(AGENT_ESTIMATOR.into()),
         usable: context.size,
         effective_max_output_tokens: 0,
         total: context.used,
@@ -1769,8 +1779,32 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
         prefix_divergences: Vec::new(),
         autocompact: None,
         inherited: None,
-        timestamp: rec.last_report_at.unwrap_or(rec.started_at),
+        // The end's numbers are the newest: a reader keeps the later of two.
+        timestamp: rec
+            .ended_at
+            .or(rec.last_report_at)
+            .unwrap_or(rec.started_at),
     })
+}
+
+/// Stores a foreign turn's context where the ADE's meter reads it live, the
+/// row iii's own generations write (`harness_context`). Best effort: the
+/// next report writes it again, and `harness::status` answers from the turn.
+async fn store_context(deps: &Deps, rec: &ExtTurnRecord) {
+    let Some(mut snapshot) = foreign_snapshot(rec) else {
+        return;
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let stored = async {
+        // What iii's own turns of the conversation counted stays theirs.
+        let prior = crate::context_snapshot::get(&deps.iii, &snapshot.session_id, timeout).await?;
+        crate::context_snapshot::carry_forward(&mut snapshot, prior.as_ref());
+        snapshot.session_cost_usd = prior.and_then(|prior| prior.session_cost_usd);
+        crate::context_snapshot::put(&deps.iii, &snapshot, timeout).await
+    };
+    if let Err(error) = stored.await {
+        tracing::warn!(session_id = %rec.session_id, %error, "could not store a foreign turn's context");
+    }
 }
 
 /// `harness::stop` for a foreign session; `None` when the session has no

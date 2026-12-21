@@ -24,6 +24,8 @@ use crate::functions::send;
 use crate::functions::spawn::SpawnRequest;
 use crate::prompt::SystemPromptStrategy;
 use crate::subagent::{self, ChildIds};
+use crate::types::content::ContentBlock;
+use crate::types::message::AgentMessage;
 use crate::types::turn::{ParentLink, TurnRecord, fs_scope_metadata};
 
 /// The harness a spawn names, when it is not `iii`.
@@ -254,6 +256,12 @@ pub(crate) async fn spawn(
     }
     let task = send::normalize_message(req.task.clone())?;
     let display = subagent::normalize_display(req.display.as_ref())?;
+    let display = display.or_else(|| match &task {
+        AgentMessage::User(user) => {
+            subagent::named_by_task(&ContentBlock::join_text(&user.content))
+        }
+        _ => None,
+    });
     let options = req.options.clone().unwrap_or_default();
     let cwd = child_root(cfg, parent, options.filesystem_root.as_deref())?;
     let (route, _) =

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 /// A terminal's output kept for its tool card: the last 64 KiB.
-const MAX_TERMINAL_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_TERMINAL_BYTES: usize = 64 * 1024;
 /// Streamed command output reaches the card at most this often per terminal.
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 /// Calls and terminals kept per connection: their ids are the agent's.
@@ -73,7 +73,8 @@ pub fn sign_in_params(wire: Wire) -> Value {
     params
 }
 
-/// `option_type` is the option's own `type`: v2 names the value's type.
+/// `option_type` is the option's own `type`: both versions name a boolean
+/// value's type, v2 a select's too.
 pub fn set_config_option(
     wire: Wire,
     session_id: &str,
@@ -82,13 +83,11 @@ pub fn set_config_option(
     value: &str,
 ) -> Value {
     let mut params = json!({"sessionId": session_id, "configId": config_id, "value": value});
-    if wire == Wire::V2 {
-        if option_type == Some("boolean") {
-            params["type"] = json!("boolean");
-            params["value"] = json!(value == "true");
-        } else {
-            params["type"] = json!("id");
-        }
+    if option_type == Some("boolean") {
+        params["type"] = json!("boolean");
+        params["value"] = json!(value == "true");
+    } else if wire == Wire::V2 {
+        params["type"] = json!("id");
     }
     params
 }
@@ -153,14 +152,7 @@ struct Terminal {
 
 impl Terminal {
     fn text(&self) -> String {
-        let text = String::from_utf8_lossy(&self.output).replace("\r\n", "\n");
-        // A bare `\r` rewrites its line: keep what a terminal would show.
-        let lines = plain(&text);
-        let lines = lines.split('\n').map(|line| {
-            let line = line.trim_end_matches('\r');
-            line.rsplit('\r').next().unwrap_or(line)
-        });
-        let mut text = lines.collect::<Vec<_>>().join("\n");
+        let mut text = shown(&String::from_utf8_lossy(&self.output));
         let last = match (self.code, &self.signal) {
             (Some(code), _) if code != 0 => Some(format!("exit code {code}")),
             (None, Some(signal)) => Some(format!("killed by {signal}")),
@@ -190,6 +182,18 @@ impl Terminal {
         }
         self.output = bytes;
     }
+}
+
+/// What a terminal shows of `text`: no escape sequences, and of a line a
+/// bare `\r` rewrote, only its last text.
+pub(crate) fn shown(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let lines = plain(&text);
+    let lines = lines.split('\n').map(|line| {
+        let line = line.trim_end_matches('\r');
+        line.rsplit('\r').next().unwrap_or(line)
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// `text` without its escape sequences: CSI (`ESC [` up to a final byte),
@@ -965,6 +969,16 @@ mod tests {
             set_config_option(Wire::V2, "s", "fast-mode", Some("boolean"), "true"),
             json!({"sessionId": "s", "configId": "fast-mode", "type": "boolean", "value": true})
         );
+    }
+
+    #[test]
+    fn a_boolean_option_is_set_as_a_boolean_on_both_versions() {
+        for wire in [Wire::V1, Wire::V2] {
+            assert_eq!(
+                set_config_option(wire, "s", "fast-mode", Some("boolean"), "true"),
+                json!({"sessionId": "s", "configId": "fast-mode", "type": "boolean", "value": true})
+            );
+        }
     }
 
     #[test]

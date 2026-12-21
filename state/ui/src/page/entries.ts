@@ -42,8 +42,8 @@ export function validateNewEntry(draft: NewEntryDraft): NewEntryErrors {
 export const KEY_EXISTS = 'A key with this name already exists in this scope.'
 
 /**
- * Write a new key, only if it is absent: `state::compare-and-set` without
- * `expected` swaps only when nothing is stored, so an existing value is never
+ * Write a new key, only if it is absent: `state::compare-and-set` with `create`
+ * swaps only when there is no such key, so an existing value, `null` too, is never
  * overwritten by "New key". Rejects with {@link KEY_EXISTS} when it is taken.
  */
 export async function createEntry(
@@ -59,6 +59,7 @@ export async function createEntry(
     scope,
     key,
     value: JSON.parse(draft.value),
+    create: true,
   })
   if (!result?.swapped) throw new Error(KEY_EXISTS)
   return { scope, key }

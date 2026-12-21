@@ -74,6 +74,16 @@ telegram-bot/architecture/internals.md:are woken by a per-chat
 harness/src/functions/status.rs:expects_wake|armed_wakes
 harness/src/functions/ext_turn.rs:expects_wake|armed_wakes
 harness/src/types/turn.rs:took_wakes
+
+# cron reads `expects_wake` from a harness older than the rename (and a test
+# covers that fallback); its native UI reads the `wakes` key of saved drafts.
+cron/src/fire.rs:expects_wake
+cron/native-ui/src/model/draft.ts:wakes
+
+# Default (kits/base) has no harness floor, so it names the field an older
+# harness reports instead of `observing`.
+kits/base/agents/default.md:expects_wake
+kits/base/tests/test_base.py:expects_wake
 harness/tests/golden/schemas/harness.status.json:expects_wake|armed_wakes
 harness/tests/quickstart/run-ci.sh:expects_wake
 harness/README.md:expects_wake|armed_wakes?|took_wakes|wake expired unfired|wake removed

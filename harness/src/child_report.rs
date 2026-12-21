@@ -1278,22 +1278,12 @@ pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> 
     }
 }
 
-/// A sub-agent's name in its parent's report: its display name, else its
-/// title, else its id.
+/// A sub-agent's name in its parent's report, else its id.
 async fn child_name(deps: &Deps, child: &str) -> String {
     let summary = deps.session().await.summary(child).await.ok().flatten();
     summary
         .as_ref()
-        .and_then(|s| {
-            s.metadata
-                .as_ref()
-                .and_then(|m| m.get("subagent_display"))
-                .and_then(|d| d.get("name"))
-                .and_then(Value::as_str)
-                .filter(|name| !name.trim().is_empty())
-                .map(str::to_string)
-                .or_else(|| (!s.title.trim().is_empty()).then(|| s.title.clone()))
-        })
+        .and_then(|s| s.subagent_name())
         .unwrap_or_else(|| child.to_string())
 }
 

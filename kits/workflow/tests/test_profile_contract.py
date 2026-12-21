@@ -217,7 +217,7 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.6: the check sub-agent's reply reaches the agent only on a harness whose spawned child notifies its parent.
         self.assertIn("# 1.11.9: a spawned child's end notifies its parent", self.manifest)
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.2.8", 'workflow: ">=0.3.18"', "harness: ^1.23.4", 'fp: ">=0.4.10"',
+                          ["version: 0.2.8", 'workflow: ">=0.3.18"', "harness: ^1.23.6", 'fp: ">=0.4.10"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -1563,7 +1563,7 @@ class ProfileContractTests(unittest.TestCase):
             "An error that starts `run budget exceeded` is the run's ceiling, never a model's failure: it skips no model."])
 
     def test_readme_and_changelog_describe_the_budget(self):
-        self.assertHasAll(self.readme, ["harness 1.23.4 or newer", "workflow 0.3.18 or newer", "`fp` 0.4.10 or newer"])
+        self.assertHasAll(self.readme, ["harness 1.23.6 or newer", "workflow 0.3.18 or newer", "`fp` 0.4.10 or newer"])
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertIn("- **A run stops at the budget left.**", changelog.split("\n## 0.1.25", 1)[0])
         self.assertNotRegex(changelog.split("\n## 0.1.25", 1)[0], r"\b(MOT|KAN)-\d")
@@ -2721,7 +2721,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertTrue(changelog.startswith("# Changelog\n\n## 0.2.8\n\n- **The agents speak of observers, not wakes.**"))
         section = changelog.split("\n## 0.2.8\n", 1)[1].split("\n## 0.2.7\n", 1)[0]
         self.assertHasAll(section, ["**`workflow-wake` is now `workflow-result`.**", "`[notification] observer expired without firing:`",
-                                    "`[notification] observer removed:`", "**Requires harness 1.23.4**"])
+                                    "`[notification] observer removed:`", "**Requires harness 1.23.6**"])
         self.assertIn("version: 0.2.8\n", self.manifest)
         self.assertFalse((KIT / "agents/workflow-wake.md").exists())
         for path in sorted((KIT / "agents").glob("*.md")):

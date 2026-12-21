@@ -191,6 +191,27 @@ impl SessionSummary {
             .as_str()
             .filter(|value| !value.is_empty())
     }
+
+    /// A sub-agent's name: the title it was given since it started, by
+    /// itself or by a person, else the display name it was spawned with,
+    /// else its title.
+    pub fn subagent_name(&self) -> Option<String> {
+        let title = Some(self.title.trim()).filter(|title| !title.is_empty());
+        let metadata = self.metadata.as_ref();
+        let get = |key: &str| metadata.and_then(|m| m.get(key));
+        let renamed = get("title_manual").and_then(Value::as_bool) == Some(true)
+            || get("title_by").and_then(Value::as_str) == Some("agent");
+        let display = get("subagent_display")
+            .and_then(|display| display.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        title
+            .filter(|_| renamed)
+            .or(display)
+            .or(title)
+            .map(str::to_string)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
