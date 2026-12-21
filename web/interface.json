@@ -5,15 +5,15 @@
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/config-client/src/lib.rs": "sha256:f6a0d7bee51dac457a8e1ee05cbc87e19a5147d17292af1d39b28d7d68727a5b",
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
-    "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
+    "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
-    "Cargo.lock": "sha256:a84b8228b928b2624e13754950fdd42f2e42ad6fa9eb5eb967b91cfca1115838",
-    "Cargo.toml": "sha256:d510c98dff007b32f41ece22723639f6715c09a43f7a0b76dfbd1ffd02a73274",
+    "Cargo.lock": "sha256:0a9fda1b0ec95e54a1a8ee0825522b392af13a3f1361662543876865adb1c4aa",
+    "Cargo.toml": "sha256:f11337eb3b0ee9133b3883786eb27cea43565a288af3721e68c95d720061e049",
     "build.rs": "sha256:a4bc142de494e37dddb422636b27b0f9fee004e69c874fb3cf34d727ccae1a6c",
     "cases.json": "sha256:16fc5fb1c8f1bec802105c2d45632c3326bcc81574ea72c0cc4d67fa1ed8604f",
     "iii.worker.yaml": "sha256:ffe6d24ef40b7847c0da2b0c99edb785e0fca2437234f8556f216cfd9d5127fb",
     "src/config.rs": "sha256:2e2be87df5e569576dae31f7d331b700761012065e269f8fc7389b68218e4797",
-    "src/configuration.rs": "sha256:8eb3c9b8c4df050f34ff115412e2ffa188ba017a0b54de3cd960505d9ea7683b",
+    "src/configuration.rs": "sha256:e90bec443044e6ad38962c7bd0afca7f0f92f3237a08944716a413330fa84e14",
     "src/content/filter.rs": "sha256:fc8837beaaaf17bedd1aa33d53fd79e9dc7cb448ab11053f72aa66ceea5df0a6",
     "src/content/links.rs": "sha256:f9dc353232df16d269abfce97328ddf75f7e29686099a0b33baf6136ad2b55f9",
     "src/content/meta.rs": "sha256:925f8d56d47d17ac5a6e7294e20ab025a06ab2f173b03911f40eb52b233ad473",
@@ -326,7 +326,10 @@
         "title": "PreGenerateResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "web::inject-guidance: src/content/filter.rs:70 did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -358,13 +361,21 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "web::on-config-change: ../crates/config-client/src/lib.rs:268: the check cannot read its code: it calls the function that `self.f` holds, which the scan does not follow"
+      ],
       "laws": [],
       "effects": [
         {
           "kind": "call",
           "function": "configuration::get",
           "grade": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "grade": "in code"
         }
       ]
     },
@@ -401,7 +412,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     }
