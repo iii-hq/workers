@@ -177,15 +177,18 @@ export function WorkerEditor({
     return () => onDirtyChange(false)
   }, [onDirtyChange])
 
-  const handleDraftChange = useCallback((next: JsonValue) => {
-    setDraft(next)
-    // Clear previous errors on edit so a stale validation message
-    // doesn't linger past the fix.
-    setErrors((cur) => (cur.size === 0 ? cur : new Map()))
-    setStatus((cur) =>
-      cur.kind === 'error' || cur.kind === 'saved' ? { kind: 'idle' } : cur,
-    )
-  }, [setDraft])
+  const handleDraftChange = useCallback(
+    (next: JsonValue) => {
+      setDraft(next)
+      // Clear previous errors on edit so a stale validation message
+      // doesn't linger past the fix.
+      setErrors((cur) => (cur.size === 0 ? cur : new Map()))
+      setStatus((cur) =>
+        cur.kind === 'error' || cur.kind === 'saved' ? { kind: 'idle' } : cur,
+      )
+    },
+    [setDraft],
+  )
 
   const handleReset = useCallback(() => {
     if (valueQuery.data === undefined) return
