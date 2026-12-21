@@ -191,7 +191,11 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
                 .content
                 .iter()
                 .filter_map(|block| match block {
-                    ContentBlock::FunctionCall { function_id, .. } => Some(function_id.clone()),
+                    ContentBlock::FunctionCall {
+                        function_id,
+                        arguments,
+                        ..
+                    } => Some(called(function_id, arguments)),
                     _ => None,
                 })
                 .collect();
@@ -205,6 +209,21 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
         }
         AgentMessage::FunctionResult(_) | AgentMessage::Custom(_) => None,
     }
+}
+
+/// The function a call reached: an `agent_call` wrapper names its target in
+/// `function`; the wrapper's own name says nothing of what was done.
+fn called(function_id: &str, arguments: &Value) -> String {
+    if crate::policy::is_agent_call_name(function_id)
+        && let Some(target) = arguments
+            .get("function")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+    {
+        return target.to_owned();
+    }
+    function_id.to_owned()
 }
 
 #[cfg(test)]
@@ -281,6 +300,38 @@ mod tests {
             assert!(!wire.contains(sentinel), "{sentinel} leaked: {wire}");
         }
         assert!(!wire.contains("arguments"), "{wire}");
+    }
+
+    #[test]
+    fn a_call_through_agent_call_names_the_function_it_reached() {
+        let entries = vec![entry(
+            "e1",
+            assistant(
+                json!([
+                    { "type": "function_call", "id": "c1", "function_id": "agent_call",
+                      "arguments": { "function": "control-plane::attention::respond",
+                                     "description": "Answer the question",
+                                     "payload": { "input": SENTINEL_ARG } } },
+                    { "type": "function_call", "id": "c2", "function_id": "agent_call",
+                      "arguments": { "description": "no target" } },
+                    { "type": "function_call", "id": "c3", "function_id": "agent_trigger",
+                      "arguments": { "function": "control-plane::summary::get" } },
+                ]),
+                1,
+            ),
+            None,
+        )];
+        let page = page_of(entries, None);
+        assert_eq!(
+            page.messages[0].calls,
+            [
+                "control-plane::attention::respond",
+                "agent_call",
+                "control-plane::summary::get"
+            ]
+        );
+        let wire = serde_json::to_string(&page).unwrap();
+        assert!(!wire.contains(SENTINEL_ARG), "{wire}");
     }
 
     #[test]

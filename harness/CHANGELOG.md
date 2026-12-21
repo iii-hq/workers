@@ -111,6 +111,11 @@
 
 ### Fixed
 
+- `harness::activities::transcript` names the function an `agent_call` reached
+  (`control-plane::attention::respond`), not the wrapper.
+- A question's attention item carries the question, whole, as its `description`
+  (it carried the conversation's title, so the Console and the channels showed
+  the title instead of what was asked).
 - A restart during delivery no longer loses a queued message. The harness keeps the row until
   the transcript accepts it and retries a failed deletion once. If cleanup still fails or the
   worker stops after appending, the console may show an already delivered row until the next

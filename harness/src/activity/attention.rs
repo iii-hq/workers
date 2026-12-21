@@ -109,6 +109,8 @@ pub fn parse_attention_id(
 /// What an `answer` action asks for, from the card's first question.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskShape {
+    /// The question, whole: what the person reads before answering.
+    pub question: String,
     pub options: Vec<String>,
     pub multiple: bool,
 }
@@ -121,6 +123,7 @@ impl AskShape {
             return None;
         };
         Some(Self {
+            question: question.question.clone(),
             options: question.options.iter().map(|o| o.label.clone()).collect(),
             multiple: question.multi_select,
         })
@@ -171,6 +174,16 @@ pub fn record(
             ("failure", AttentionSeverity::Warning, Vec::new())
         }
     };
+    // A question's detail is the question, whole (its title is the first
+    // line); the conversation's title says nothing of what is asked.
+    let description = match item.kind {
+        ItemKind::Question => ask
+            .map(|shape| shape.question.trim())
+            .filter(|question| !question.is_empty())
+            .unwrap_or(&item.summary)
+            .to_owned(),
+        _ => item.title.clone().unwrap_or_default(),
+    };
     let subject = item
         .reference
         .function_id
@@ -187,7 +200,7 @@ pub fn record(
         kind: kind.to_owned(),
         severity,
         title: item.summary.clone(),
-        description: item.title.clone().unwrap_or_default(),
+        description,
         subject,
         actions,
         state: AttentionState::Open,
@@ -320,6 +333,9 @@ mod tests {
     #[test]
     fn a_question_becomes_an_ask_item_with_answer_and_dismiss() {
         let shape = AskShape {
+            question:
+                "Which runner should builds use?\n\nHosted is faster; self-hosted keeps the cache."
+                    .into(),
             options: vec!["Hosted".into(), "Self-hosted".into()],
             multiple: false,
         };
@@ -333,6 +349,11 @@ mod tests {
         );
         assert_eq!(record.project_id.as_deref(), Some("prj_1"));
         assert_eq!(record.title, "Which runner should builds use?");
+        // The detail is the question, never the conversation's title.
+        assert_eq!(
+            record.description,
+            "Which runner should builds use?\n\nHosted is faster; self-hosted keeps the cache."
+        );
         assert_eq!(record.state, AttentionState::Open);
         let ids: Vec<_> = record.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["answer", "dismiss"]);
@@ -347,6 +368,7 @@ mod tests {
         let record = record("default", &question(), None, None).unwrap();
         let ids: Vec<_> = record.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["dismiss"]);
+        assert_eq!(record.description, "Which runner should builds use?");
     }
 
     #[test]
