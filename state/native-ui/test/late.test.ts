@@ -1,0 +1,278 @@
+/**
+ * Where the places of changes alone would mislead: a page that has read
+ * nothing yet, a store whose places go back, a scope whose keys come and go,
+ * and a read that took long. A doubt costs a read, never a wrong screen.
+ */
+
+import { describe, expect, it } from 'vitest'
+import { acme, FakeState, type Json, start, words } from './fake'
+
+type Any = Record<string, any>
+type Host = Awaited<ReturnType<typeof start>>['host']
+const shown = (host: Host) => (host.findAll('value').at(-1)?.props?.value as [Json] | undefined)?.[0] as Any
+const list = (host: Host) => (host.findAll('keys').length ? 'keys' : 'table')
+const opens = (host: Host) => async (key: string) =>
+  list(host) === 'keys' ? host.itemPress('keys', key) : host.select('table', key)
+const rows = (host: Host) => (host.items(list(host)) as Any[]).map((row) => row.key ?? row.title)
+const flags = (fake: FakeState) => fake.get('feature-flags', 'new-search') as Any
+
+describe('a page that has read nothing yet', () => {
+  it('reads the store, whatever it hears before the read can go', async () => {
+    const { host, fake } = await start({ page: 'scope', params: { scope: 'feature-flags' } })
+    const open = opens(host)
+    fake.hold('entries')
+    await open('maintenance')
+    await host.tick(300)
+    await host.back()
+    await host.tick(50)
+    const was = flags(fake)
+    const first = fake.change('feature-flags', 'new-search', { ...was, owner: 'ana' }, 'search::a')
+    const last = fake.change('feature-flags', 'new-search', { ...was, owner: 'bia' }, 'search::b')
+    await fake.tell(last)
+    await open('new-search')
+    await host.tick(20)
+    // Heard while the read of `maintenance` holds the store: the last one by its place, for now.
+    await fake.tell(first)
+    await fake.release('entries')
+    await host.tick(10_000)
+    expect(shown(host)).toEqual(flags(fake))
+    expect(fake.reads('new-search').length).toBeGreaterThan(0)
+  })
+
+  it('reads the store when two or three late changes come before the read can go', async () => {
+    for (const late of [2, 3]) {
+      const { host, fake } = await start({ page: 'scope', params: { scope: 'feature-flags' } })
+      const open = opens(host)
+      fake.hold('entries')
+      await open('maintenance')
+      await host.tick(300)
+      await host.back()
+      await host.tick(50)
+      const was = flags(fake)
+      const owners = ['ana', 'bia', 'carla', 'dora'].slice(0, late + 1)
+      const changes = owners.map((owner) => fake.change('feature-flags', 'new-search', { ...was, owner }, 'search::a'))
+      // The last one is told before the page opens; the others come late, after the first of them was taken.
+      await fake.tell(changes[late])
+      await open('new-search')
+      await host.tick(20)
+      for (const change of changes.slice(0, -1)) await fake.tell(change)
+      await fake.release('entries')
+      await host.tick(120_000)
+      expect([late, shown(host).owner]).toEqual([late, owners.at(-1)])
+      expect(fake.reads('new-search').length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('a store whose places go back', () => {
+  it('a change that begins where the key is is read, not dropped', async () => {
+    for (const back of [3_000_000, 12_000_000]) {
+      const { host, fake } = await start({ page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+      const was = flags(fake)
+      await fake.write('feature-flags', 'new-search', { ...was, owner: 'from-a' }, 'search::a')
+      await host.tick(500)
+      // A second worker whose clock is behind, or a store that came back with an older clock.
+      fake.setBack(back)
+      await fake.write('feature-flags', 'new-search', { ...was, owner: 'from-b' }, 'search::b')
+      await host.tick(5000)
+      expect(shown(host).owner).toBe('from-b')
+      expect(words(host)).not.toContain('Not live')
+    }
+  })
+
+  it('changes taken as late are read when one goes on from what comes after them', async () => {
+    const { host, fake } = await start({ page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+    const was = flags(fake)
+    await host.tick(500)
+    const reads = fake.reads('new-search').length
+    // Each change gets a place further back, as from a store whose clock steps back with each write.
+    const first = fake.change('feature-flags', 'new-search', { ...was, owner: 'ana' }, 'search::a')
+    fake.setBack(3_000_000)
+    const second = fake.change('feature-flags', 'new-search', { ...was, owner: 'ana', team: 'search' }, 'search::b')
+    fake.setBack(3_000_000)
+    const third = fake.change('feature-flags', 'new-search', { ...was, owner: 'bia', team: 'search' }, 'search::c')
+    // The last two come first: older than what was read, and not going on from it, they look late.
+    await fake.tell(third)
+    await fake.tell(second)
+    await fake.tell(first)
+    await host.tick(5000)
+    expect(shown(host)).toEqual(flags(fake))
+    expect(fake.reads('new-search').length).toBeGreaterThan(reads)
+  })
+
+  it('what the person saved stays on screen', async () => {
+    const { host, fake } = await start({ page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+    const was = flags(fake)
+    await fake.write('feature-flags', 'new-search', { ...was, owner: 'search-team' }, 'search::own')
+    await host.tick(500)
+    fake.setBack(3_000_000)
+    await host.edit('value', ['enabled'], true)
+    await host.press('save')
+    await host.tick(5000)
+    expect(flags(fake)).toEqual({ enabled: true, owner: 'search-team' })
+    expect(shown(host)).toEqual(flags(fake))
+    expect(host.findAll('save')).toHaveLength(0)
+  })
+
+  it('what the person saved stays on screen when its event comes during the read after it', async () => {
+    const { host, fake } = await start({ page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+    const was = flags(fake)
+    await fake.write('feature-flags', 'new-search', { ...was, owner: 'search-team' }, 'search::own')
+    await host.tick(500)
+    fake.setBack(3_000_000)
+    // The save's event waits, and the read that follows the save is out when it comes.
+    const tell = fake.tell.bind(fake)
+    const told: Any[] = []
+    fake.overrides.update = (p) => {
+      fake.tell = async (event) => void told.push(event)
+      const answer = fake.own('update', p)
+      fake.tell = tell
+      fake.hold('entries')
+      return answer
+    }
+    await host.edit('value', ['enabled'], true)
+    await host.press('save')
+    await host.tick(1000)
+    expect(fake.reads('new-search').length).toBeGreaterThan(0)
+    for (const event of told) await fake.tell(event)
+    await fake.release('entries')
+    await host.tick(500)
+    expect(shown(host)).toEqual({ enabled: true, owner: 'search-team' })
+    await host.tick(30_000)
+    expect(flags(fake)).toEqual({ enabled: true, owner: 'search-team' })
+    expect(shown(host)).toEqual(flags(fake))
+    expect(host.findAll('save')).toHaveLength(0)
+  })
+
+  it('a row of the scope is read, not dropped', async () => {
+    const { host, fake } = await start({ page: 'scope', params: { scope: 'feature-flags' } })
+    const was = flags(fake)
+    await fake.write('feature-flags', 'new-search', { ...was, owner: 'from-a' }, 'search::a')
+    await host.tick(500)
+    fake.setBack(3_000_000)
+    await fake.write('feature-flags', 'new-search', { ...was, owner: 'from-b' }, 'search::b')
+    await host.tick(5000)
+    expect(JSON.stringify(host.items(list(host)))).toContain('from-b')
+  })
+})
+
+describe('a value that comes back to what it was', () => {
+  // Off and on again in an instant, heard on first: the off goes on from what is known, as a change of a
+  // store whose places went back does. Only a read tells them apart.
+  it('heard out of order, costs one read', async () => {
+    const { host, fake } = await start({ storage: { pins: [{ scope: 'feature-flags', key: 'checkout-v2' }] } })
+    const on = fake.get('feature-flags', 'checkout-v2') as Any
+    const read = fake.reads('checkout-v2').length
+    const off = fake.change('feature-flags', 'checkout-v2', { ...on, enabled: false }, 'flags::a')
+    const back = fake.change('feature-flags', 'checkout-v2', on, 'flags::b')
+    await fake.tell(back)
+    await fake.tell(off)
+    await host.tick(3000)
+    expect(host.prop('pin-switch', 'checked')).toBe(true)
+    expect(fake.reads('checkout-v2')).toHaveLength(read + 1)
+  })
+})
+
+describe('a scope whose keys come and go', () => {
+  const churn = async (count: number, more: (fake: FakeState) => Promise<void>) => {
+    const fake = new FakeState().put('sessions', { keep: { user: 'ana' } })
+    const { host } = await start({ fake, page: 'scope', params: { scope: 'sessions' } })
+    let n = 0
+    const pair = async () => {
+      const i = n++
+      await fake.write('sessions', `s${i}`, { user: `u${i}` }, 'auth::login')
+      await fake.write('sessions', `s${i}`, undefined, 'auth::logout')
+    }
+    for (let i = 0; i < count; i++) {
+      await pair()
+      if (i % 500 === 0) await host.tick(50)
+    }
+    await more(fake)
+    return { host, fake, pair }
+  }
+
+  it('a new key heard a moment late is shown, and costs no read', async () => {
+    let late = {} as Any
+    const { host, fake, pair } = await churn(7999, async (fake) => {
+      late = fake.change('sessions', 'late', { user: 'bia' }, 'auth::login')
+    })
+    await pair()
+    await fake.tell(late)
+    await host.tick(5000)
+    expect(rows(host)).toEqual(['late', 'keep'])
+    expect(fake.reads()).toHaveLength(0)
+  }, 300_000)
+
+  it('the places of keys gone long ago are let go, and a late key still counts', async () => {
+    let late = {} as Any
+    const { host, fake, pair } = await churn(3999, async (fake) => {
+      // Eleven seconds on: what went before is let go.
+      fake.setBack(-11_000_000)
+      late = fake.change('sessions', 'late', { user: 'bia' }, 'auth::login')
+    })
+    await pair()
+    await fake.tell(late)
+    await host.tick(5000)
+    expect(rows(host)).toEqual(['late', 'keep'])
+    expect(fake.reads()).toHaveLength(0)
+  }, 300_000)
+
+  it('a key heard after thousands of others came and went is read', async () => {
+    let late = {} as Any
+    const { host, fake } = await churn(0, async (fake) => {
+      late = fake.change('sessions', 'late', { user: 'bia' }, 'auth::login')
+    })
+    let n = 0
+    for (let i = 0; i < 8200; i++) {
+      await fake.write('sessions', `t${n}`, { user: 'x' }, 'auth::login')
+      await fake.write('sessions', `t${n++}`, undefined, 'auth::logout')
+      if (i % 500 === 0) await host.tick(50)
+    }
+    await fake.tell(late)
+    await host.tick(5000)
+    expect(rows(host)).toEqual(['late', 'keep'])
+  }, 300_000)
+})
+
+describe('a read that took long', () => {
+  it('does not hold the next one back for more than half a minute', async () => {
+    const fake = acme()
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+    const was = flags(fake)
+    const told = async (a: string, b: string) => {
+      const first = fake.change('feature-flags', 'new-search', { ...was, owner: a }, 'search::a')
+      const second = fake.change('feature-flags', 'new-search', { ...was, owner: b }, 'search::b')
+      await fake.tell(second)
+      await fake.tell(first)
+    }
+    // Heard out of order: a doubt, and its read takes twenty seconds.
+    fake.hold('entries')
+    await told('one', 'two')
+    await host.tick(20_000)
+    await fake.release('entries')
+    await host.tick(1000)
+    const before = fake.reads().length
+    await told('three', 'four')
+    await host.tick(31_000)
+    expect(fake.reads().length).toBeGreaterThan(before)
+    expect(shown(host).owner).toBe('four')
+  })
+})
+
+describe('a value the list does not keep', () => {
+  const wide = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}`, i]))
+
+  it('says what its page does with it', async () => {
+    const fake = acme().put('sessions', {
+      json: wide(5000),
+      long: 'x'.repeat(300_000),
+      wide: wide(12_000),
+    })
+    const { host } = await start({ fake, page: 'scope', params: { scope: 'sessions' } })
+    const preview = (key: string) => (host.items('keys') as Any[]).find((row) => row.title === key)?.preview
+    expect(preview('json')).toBe('Over 3,000 fields: its page shows it as JSON, read-only')
+    expect(preview('long')).toBe('Over 300 KB: shown on its page')
+    expect(preview('wide')).toBe('Too large to show (over 10,000 fields)')
+  })
+})
